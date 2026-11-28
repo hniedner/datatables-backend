@@ -74,7 +74,7 @@ async def users_table_route(
 
 Save it as `app.py` and run `uvicorn app:app`. It serves no page: point a DataTable with `serverSide: true` and
 `ajax: { url: '/users/table', type: 'POST' }` at it from a page of the same app (the FastAPI section below shows the
-client), or try the
+client; set its columns to `id`, `email` and `team`), or try the
 [example application](https://github.com/hniedner/datatables-backend/tree/main/examples), whose page is pictured here:
 
 ![The example page: the Colour filter set to blue, a two-column sort with its order numbers by the arrows, and the paging footer](https://raw.githubusercontent.com/hniedner/datatables-backend/main/docs/images/example-page.jpg)
@@ -85,17 +85,17 @@ counts the 30 matching rows of 120.*
 
 ## The same table on OpenSearch
 
-The declaration and the handle change: an `AsyncSession` on SQL, a client on OpenSearch. The columns, the safety rules
-and the route's line `(await users.fetch(params, handle)).to_dict()` stay the same.
+The table class, the declared types and the handle change: an `AsyncSession` on SQL, a client on OpenSearch. The column
+names, the safety rules and the route's `fetch` call stay the same.
 
 ```python
-from datatables_backend import Column
 from datatables_backend.opensearch import IndexColumn, SearchTable
 
 users = SearchTable(
     'users',
     [
-        Column('id', type='number'),  # a string unless declared: declare every date, number, boolean
+        # A string unless declared: declare every date, number and boolean, and a number's kind
+        IndexColumn('id', type='number', number='integer'),
         IndexColumn('email', text='text+keyword'),  # the dynamic-mapping default
         IndexColumn('team', text='keyword'),
     ],
@@ -127,7 +127,7 @@ rules][rules-opensearch].
 | Extra | Adds | For |
 |---|---|---|
 | `sqlalchemy` | SQLAlchemy 2 | SQL, sync |
-| `sqlalchemy-async` | SQLAlchemy 2 and greenlet; also your async driver, e.g. aiosqlite or asyncpg | SQL, async |
+| `sqlalchemy-async` | SQLAlchemy 2 and greenlet (install your async driver too, e.g. aiosqlite or asyncpg) | SQL, async |
 | `opensearch` | `opensearch-py` | OpenSearch, sync |
 | `opensearch-async` | `opensearch-py` and aiohttp | OpenSearch, async |
 | `fastapi` | FastAPI and python-multipart | the FastAPI dependency |
@@ -163,7 +163,7 @@ from datatables_backend.fastapi import DataTablesParams
 
 
 @app.post('/users/table')
-async def users_table(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
+async def users_table_route(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
     return (await users.fetch(params, session)).to_dict()
 ```
 
