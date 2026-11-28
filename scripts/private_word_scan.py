@@ -76,6 +76,8 @@ import unicodedata
 VARIABLE = 'DTB_PRIVATE_WORDS'
 FOUND = 1
 COULD_NOT_CHECK = 2
+_MESSAGE_ARGS = 2  # ``--message`` and the file that holds the message
+_HEADER_FIELDS = 3  # the id, the kind and the size of an object in ``git cat-file --batch`` output
 
 type Words = list[tuple[int, str]]  # (line in the list, squeezed word)
 
@@ -337,7 +339,7 @@ def batch(out: bytes) -> Iterator[tuple[str, str, bytes]]:
 
 def _is_header(parts: list[bytes]) -> bool:
     """Whether the fields are the ``<id> <kind> <size>`` git prints before an object, with a size of digits."""
-    return len(parts) == 3 and parts[2].isdigit()
+    return len(parts) == _HEADER_FIELDS and parts[2].isdigit()
 
 
 def _unreadable() -> CouldNotCheckError:
@@ -454,7 +456,7 @@ def _message_scan(argv: list[str], words: Words) -> list[str]:
 
     Reading the file and running git can fail too, as ``_scan`` says.
     """
-    if len(argv) != 2:
+    if len(argv) != _MESSAGE_ARGS:
         raise CouldNotCheckError('--message needs exactly one message file')
     found = text_hits(message_text(Path(argv[1]).read_bytes()), words)
     return [report('commit message', found)] if found else []
