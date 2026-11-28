@@ -39,9 +39,9 @@ and a negative number too close to zero for a double now answers as `0`. Nothing
     global search) raised `TypeError`, and a falsy one silently made the column compare by whole value. Pass a function
     from the search text to the value to compare, or remove it.
   - **An empty column name or `field`, or a name of `None`** (both backends): on OpenSearch an empty or `None` name
-    reached the index as an empty or `null` field name; on SQL an empty name was refused as a missing column with no
-    fix and a `None` one raised SQLAlchemy's `ArgumentError`; an empty `field=` was silently read as the name. Give the
-    column a non-empty name, and drop an empty `field=` or give it the source's name.
+    with no `field=` reached the index as an empty or `null` field name; on SQL such an empty name was refused as a
+    missing column with no fix and a `None` one raised SQLAlchemy's `ArgumentError`; an empty `field=` was silently read
+    as the name. Give the column a non-empty name, and drop an empty `field=` or give it the source's name.
   - **A `number=` or `text=` on an `IndexColumn`, or a `type=` on a `Column`, that is none of its accepted
     values**, such as a misspelling: a `number=` failed the first filter that carried a number to the column, and a
     `type=` the first SearchBuilder condition on it (each a 500 through the FastAPI adapter; on SQL a string column
