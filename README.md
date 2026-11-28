@@ -142,8 +142,8 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]). The rules below are
   takes another limit as `max_length`, and the dependency keeps the default ([page length][usage-length]). A
   `DTParams` you build another way, such as a plain Pydantic body, is not held to that ceiling.
 - The library's own error messages and log lines never contain a search value or a name the client sent; a name is
-  logged only when you declared it. A SQL error that passes through lists the bound values, unless the engine is made with
-  `hide_parameters=True` (`create_engine` or `create_async_engine`); a message the database or OpenSearch writes
+  logged only when you declared it. A SQL error that passes through lists the bound values, unless the engine is made
+  with `hide_parameters=True` (`create_engine` or `create_async_engine`); a message the database or OpenSearch writes
   itself can still quote a value.
 - Values reach SQL as bound parameters, and OpenSearch as the values of structured queries, never as query text. A
   pattern built from a value has its special characters escaped, and its limits are in section 5 of [the PRD][prd].
