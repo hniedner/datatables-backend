@@ -802,8 +802,9 @@ def test_a_declared_type_that_can_never_match_the_sql_type_fails_at_construction
 
 def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(session: Session):
     """SPEC-D22.2: an integer or a boolean column declared `string`, a boolean declared `number`, an expression
-    without a type declared `number` and a `Uuid` declared `string` are the declarations a mismatch rule must leave
-    alone: some answer today, and the database decides the others."""
+    without a type declared `number`, a `Uuid` declared `string` and a `Date` or a `DateTime` column declared `string`
+    or `boolean` are the declarations a mismatch rule must leave alone: some answer today, and the database decides the
+    others."""
     tags = Table(
         'dtb_test_tags',
         MetaData(),
@@ -811,12 +812,18 @@ def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(
         SQLColumn('n', Integer, nullable=True),
         SQLColumn('flag', Boolean, nullable=True),
         SQLColumn('uid', Uuid, nullable=True),
+        SQLColumn('day', Date, nullable=True),
+        SQLColumn('stamp', DateTime, nullable=True),
     )
     tags.create(session.connection())
     session.execute(
         tags.insert(),
-        [{'id': 1, 'n': 5, 'flag': True, 'uid': uuid.UUID(ref(1))}, {'id': 2, 'n': None, 'flag': None, 'uid': None}],
-    )
+        [
+            {'id': 1, 'n': 5, 'flag': True, 'uid': uuid.UUID(ref(1)), 'day': date(2024, 3, 5),
+             'stamp': datetime(2024, 3, 5, 10, 0)},
+            {'id': 2, 'n': None, 'flag': None, 'uid': None, 'day': None, 'stamp': None},
+        ],
+    )  # fmt: skip
     table = SQLTable(
         tags,
         [
@@ -825,9 +832,13 @@ def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(
             Column('flag', type='string'),
             Column('flag_number', field='flag', type='number'),
             Column('uid', type='string'),
+            Column('day_string', field='day', type='string'),
+            Column('day_boolean', field='day', type='boolean'),
+            Column('stamp_string', field='stamp', type='string'),
+            Column('stamp_boolean', field='stamp', type='boolean'),
         ],
     )
-    for name in ('n', 'flag', 'flag_number', 'uid'):
+    for name in ('n', 'flag', 'flag_number', 'uid', 'day_string', 'day_boolean', 'stamp_string', 'stamp_boolean'):
         found = table.fetch_sync(request('id', name, **criterion(name, 'null')), session)
         assert ids(found) == [2], name
     untyped = SQLTable(

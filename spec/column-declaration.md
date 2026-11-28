@@ -113,7 +113,7 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   storing a `String` declared `number`.
 - **SPEC-D22.2** [SQL] Each of these constructs and answers as before: an `Integer` and a `Boolean` column declared
   `string`, a `Boolean` declared `number`, an expression without a type declared `number`, a `Uuid` declared
-  `string`.
+  `string`, a `Date` and a `DateTime` column declared `string` or `boolean`.
 - **SPEC-D23.1** [OS] A number column declared with each kind that refuses a number (all but `double` and
   `scaled_float`), SearchBuilder `=`: a value OpenSearch answers is sent and answered, and one it refuses is answered
   with `invalid_number` and nothing sent. The pairs are the last value answered and the first refused (the last and
