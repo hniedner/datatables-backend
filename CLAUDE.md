@@ -10,7 +10,8 @@ requirements and milestones. Notes about the application this was derived from l
 - `uv run pytest`
 - `uv run ruff format . && uv run ruff check .`
 - `uv run basedpyright`
-- `uv run --frozen python scripts/trace_check.py` checks that every PRD requirement is traced to a statement in `spec/`.
+- `uv run --frozen python scripts/trace_check.py` checks that the specs in `spec/` trace to the PRD; its
+  docstring lists every check.
 - `uv run pre-commit install` once per clone (it installs the pre-commit, commit-msg, pre-push and post-checkout
   hooks); `uv run pre-commit run --all-files` runs every hook by hand.
 - `uv run pytest --cov=datatables_backend --cov=scripts --cov-branch --cov-report=xml && uv run diff-cover coverage.xml
