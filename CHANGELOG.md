@@ -5,6 +5,28 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Changed
+
+- A table now raises `SchemaError` when it is built for a declaration on a column that no search reaches, which built
+  before and was never used. If your table declares one of these, it raises now:
+  - a `search_value` on a column declared `searchable=False`, or (OpenSearch) on a column that reads the document id
+    (`_id`): the hook never ran, because no search reaches such a column (a column search, a SearchBuilder condition or
+    ColumnControl's `contains` on it is refused with `invalid_filter`, and the global search leaves it out). Remove the
+    hook, or (not on `_id`) declare the column searchable. The hook did change which requests were refused: a column
+    search of only `"` or `!` on such a column was refused `invalid_filter` with it and is ignored without it, and a
+    column search of more than 16 words on it was refused `invalid_filter` with it and is refused `too_many_words`
+    without it. (A hook on a column that is no string column, or holds analysed text only, was refused already, and
+    still is.);
+  - (OpenSearch) a `number=` on a number column declared `searchable=False` or on `_id`: the kind only bounds the
+    numbers a filter sends. Drop it, or (not on `_id`) declare the column searchable. (On a column that is no number
+    column, `number=` was refused already, and still is; on a column that is not searched that message now says only
+    to drop it.);
+  - (OpenSearch) a `text=` on a string column that reads `_id`, or on a string column declared `searchable=False` and
+    `orderable=False` that is not in `unique_key`: no string field of it was read. Drop it, or (on the second) declare
+    the column searchable. A `text=` on the key, and on an unsearchable column with the default `orderable`, stays: it
+    picks the field the column is sorted by. (On a column that is no string column, `text=` is refused too, since 0.2.0:
+    see its Changed.)
+
 ## [0.2.0] - 2026-11-28
 
 This release makes a table refuse at construction several declarations that never worked as declared, changes the
