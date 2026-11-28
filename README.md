@@ -2,7 +2,7 @@
 
 Answer DataTables server-side requests (paging, sorting, search and SearchBuilder filters) from SQL or OpenSearch with
 one table declaration. It is secure by default: every request is checked against that declaration before any query runs
-(see [Safety](#safety)).
+(see [Safety](https://github.com/hniedner/datatables-backend#safety)).
 
 [![PyPI](https://img.shields.io/pypi/v/datatables-backend)](https://pypi.org/project/datatables-backend/)
 [![CI](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml)
@@ -126,23 +126,26 @@ rules][rules-opensearch].
 
 ## Safety
 
-The declaration is all a client can reach. Each rule is stated in full in [docs/rules.md][rules]:
+The declaration limits the columns a client reaches, not the rows: to limit rows, set `base_filter` on the table, or
+pass `scope` to `fetch` for one user ([usage][usage-scope]). The rules below are stated in [docs/rules.md][rules] and
+[the PRD][prd].
 
-- A client can search, sort or filter only the columns you declared. A filter, or an order the request marks
-  orderable, on another name is refused as `invalid_filter`; the global search leaves it out, and an order the request
-  itself marks unorderable is skipped.
+- A client can search, sort or filter only the columns you declared. A filter on another name is refused as
+  `invalid_filter`, and so is an order on one, unless the request marks that column unorderable: then the order is
+  skipped. The global search leaves such a column out.
 - A bad filter, date, number or page is answered with a stable error code (`invalid_filter`, `invalid_date`,
   `invalid_number`, `page_out_of_range`; [all eight][rules-errors]), not with a failed query. The FastAPI adapter sends
-  it as HTTP 200. It is found before the page is queried: on OpenSearch a page beyond the result window runs the two
-  counts first.
-- The page length has a ceiling, `MAX_PAGE_LENGTH` (1000 by default). `parse_request` and the FastAPI dependency
-  `DataTablesParams` refuse a longer request with `MalformedRequest`, answered 422 ([requests][rules-requests]). A
+  it as HTTP 200. It is found before the page is queried: on OpenSearch a page beyond the result window runs the
+  counts first, one or two.
+- The page length has a ceiling of 1000 rows by default (`MAX_PAGE_LENGTH`). `parse_request` and the FastAPI
+  dependency `DataTablesParams` refuse a request for more with `MalformedRequest`, answered 422; `parse_request`
+  takes another limit as `max_length`, and the dependency keeps the default ([page length][usage-length]). A
   `DTParams` you build another way, such as a plain Pydantic body, is not capped.
-- An error message or a log line never contains a search value or a name the client sent; a name is logged only when
-  you declared it.
+- The library's own error messages and log lines never contain a search value or a name the client sent; a name is
+  logged only when you declared it. A database error that passes through can carry bound values, unless the engine is
+  made with `create_engine(..., hide_parameters=True)`.
 - Values reach SQL as bound parameters, and OpenSearch as the values of structured queries, never as query text. A
-  pattern built from a value has its special characters escaped, and one limit of that is stated in
-  [the PRD][prd].
+  pattern built from a value has its special characters escaped, and its limits are in section 5 of [the PRD][prd].
 
 ## Install options
 
@@ -316,6 +319,8 @@ The library does not change how a database compares values. Each rule below is s
 [decision-007]: https://github.com/hniedner/datatables-backend/blob/main/docs/decisions/007-columncontrol-wire-form.md#the-lists-options-under-server-side-processing-167
 [usage-columncontrol]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#columncontrol-list-options-from-the-data
 [usage]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md
+[usage-scope]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-filter-per-user-pass-it-to-fetch
+[usage-length]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#page-length
 [rules]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md
 [databases]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md
 [rules-columns]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#columns-and-ordering
