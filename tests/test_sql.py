@@ -588,6 +588,17 @@ def test_a_column_search_on_a_number_or_a_date_reads_its_text(
     assert ids(table.fetch_sync(request(*ALL, column_search={column: {'value': text}}), session)) == expected
 
 
+def test_a_search_on_a_date_time_column_reads_its_day_not_its_time(session: Session):
+    """SPEC-F23.2: row 1 was seen at 23:59 on 2026-07-15. A column search and the global search match the day text of
+    a `DateTime` column, as they do a `Date` column's, so the time of day finds no row."""
+    assert ids(table.fetch_sync(request(*ALL, column_search={'seen': {'value': '07-15'}}), session)) == [1]
+    for params in (
+        request(*ALL, column_search={'seen': {'value': '23:59'}}),
+        request(*ALL, search={'value': '23:59'}),
+    ):
+        assert ids(table.fetch_sync(params, session)) == []
+
+
 @pytest.mark.parametrize('column', ['double', 'decimal'])
 @pytest.mark.parametrize(
     ('text', 'expected'),
