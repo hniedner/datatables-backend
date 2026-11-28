@@ -3302,8 +3302,8 @@ def test_an_unsigned_integer_column_is_bounded_from_zero_up(session: Session):
     (MEASURED 2026-11-24 on MariaDB 12.3.3: `bigint(20) unsigned` holds 18446744073709551615)."""
     numbers = wide(session)
     refused(numbers.fetch_sync(request(*WIDE, **criterion('count', '=', '-1')), session), 'invalid_number')
-    # The declared type's lowest number, 0, is answered; 2^64, one above the highest the declared type takes, is refused with the type's
-    # range, on every database
+    # The declared type's lowest number, 0, is answered; 2^64, one above the highest the declared type takes, is
+    # refused with the type's range, on every database
     assert numbers.fetch_sync(request(*WIDE, **criterion('count', '=', '0')), session).error is None
     above = numbers.fetch_sync(request(*WIDE, **criterion('count', '=', str(TWO_64))), session)
     assert refused(above, 'invalid_number') == (f'The filter on "count" needs a number between 0 and {TWO_64 - 1}.')
