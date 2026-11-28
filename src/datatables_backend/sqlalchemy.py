@@ -8,7 +8,6 @@ async with AsyncSession(engine) as session:
 from __future__ import annotations
 
 from collections.abc import Callable
-from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC
@@ -19,6 +18,7 @@ import logging
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import assert_never
+from typing import cast
 
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
@@ -44,6 +44,8 @@ from sqlalchemy import type_coerce
 from sqlalchemy.dialects.mssql import DATETIMEOFFSET
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Dialect
+from sqlalchemy.engine import Engine
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import FromClause
@@ -56,6 +58,7 @@ from sqlalchemy.sql.expression import FunctionElement
 from sqlalchemy.sql.util import find_tables
 from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
+from sqlalchemy.types import TypeEngine
 
 from ._plan import Bound
 from ._plan import Capabilities
@@ -105,6 +108,10 @@ log = logging.getLogger('datatables_backend')
 
 type _AsyncSource = AsyncSession | AsyncConnection
 type _SyncSource = Session | Connection
+#: A column or an expression of any SQL type: the library reads and compares it, and never needs its Python type
+type _Expr = ColumnElement[object]
+#: The SELECT of a page: one value per declared column
+type _Rows = Select[*tuple[object, ...]]
 
 #: The digits SQL Server's decimal type holds at most. Its ODBC driver refuses to bind a longer number (measured)
 _MSSQL_DECIMAL_DIGITS = 38
@@ -117,9 +124,9 @@ _NULL_IS_LOWEST = frozenset({'mysql', 'mariadb', 'mssql', 'sqlite'})
 
 @dataclass(frozen=True)
 class _Statements:
-    total: Select[Any]
-    filtered: Select[Any]
-    page: Select[Any]
+    total: Select[int]
+    filtered: Select[int]
+    page: _Rows
 
 
 class SQLTable:
@@ -138,6 +145,13 @@ class SQLTable:
         total_cache: Keeps ``recordsTotal`` (one ``COUNT(*)`` per TTL instead of per draw): a ``TotalCache``, or any
             ``TotalStore`` (``AsyncTotalStore`` for ``fetch`` only), PRD-C18.
     """
+
+    source: FromClause
+    columns: tuple[Column, ...]
+    base_filter: ColumnElement[bool] | None
+    rows: RowHooks
+    total_cache: TotalStore | AsyncTotalStore | None
+    _tie_breakers: list[_Expr]
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
         self,
@@ -229,7 +243,7 @@ class SQLTable:
         page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(params.length)
         return _Statements(total, filtered, page)
 
-    def _sql(self, column: Column) -> ColumnElement[Any]:
+    def _sql(self, column: Column) -> _Expr:
         return self.source.columns[column.source]
 
     def _describe(self, column: Column) -> Capabilities:
@@ -279,7 +293,7 @@ class SQLTable:
             return _condition(node, self._sql(node.column), dialect)
         return None
 
-    def _ordered(self, stmt: Select[Any], request: Plan, dialect: Dialect) -> Select[Any]:
+    def _ordered(self, stmt: _Rows, request: Plan, dialect: Dialect) -> _Rows:
         """The user's order with NULL as the lowest value, then the unique key (the declared one, else the primary
         key) in the direction of the first entry: the same rows come in the same order, a tie never splits across
         pages, and a descending order is the exact reverse of the ascending one."""
@@ -294,7 +308,7 @@ class SQLTable:
                 stmt = stmt.order_by(self._by(key, descending, dialect))
         return stmt
 
-    def _by(self, column: ColumnElement[Any], descending: bool, dialect: Dialect) -> ColumnElement[Any]:
+    def _by(self, column: _Expr, descending: bool, dialect: Dialect) -> _Expr:
         """One term of the order. Where NULL goes is written only where it must be: not on a database that orders
         NULL lowest itself, and not for a column that holds none, since on PostgreSQL an index in the default order
         does not serve an order that says where NULL goes. Only a column of a table, declared not nullable (a
@@ -308,7 +322,7 @@ class SQLTable:
 
     # -- running ----------------------------------------------------------------------------------------------------
 
-    def _total_key(self, source: _AsyncSource | _SyncSource, total: Select[Any]) -> str:
+    def _total_key(self, source: _AsyncSource | _SyncSource, total: Select[int]) -> str:
         """The database (its URL without the password) and the count as this database runs it, with every bound
         value of the source, the base filter and the request's scope: two scopes that differ only in a value never
         share a total."""
@@ -337,7 +351,7 @@ class SQLTable:
             write_total(store, key, count)
         return count
 
-    def _response(self, params: DTParams, total: int, filtered: int, rows: Sequence[Mapping[Any, Any]]) -> DTResponse:
+    def _response(self, params: DTParams, total: int, filtered: int, rows: Sequence[RowMapping]) -> DTResponse:
         return DTResponse(
             draw=params.draw,
             recordsTotal=total,
@@ -354,10 +368,12 @@ def _escape_like(value: str) -> str:
     return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_').replace('[', '\\[')
 
 
-def _bind(source: _AsyncSource | _SyncSource) -> Any:
+def _bind(source: _AsyncSource | _SyncSource) -> Engine | Connection | AsyncConnection:
     """The engine or connection behind a session, or the connection itself."""
     get_bind = getattr(source, 'get_bind', None)  # a Session or an AsyncSession
-    return get_bind() if get_bind else source
+    # A source without `get_bind` is one of the two connections; AsyncConnection is imported for the checker only, so
+    # no isinstance can tell it
+    return get_bind() if get_bind else cast('Connection | AsyncConnection', source)
 
 
 def _dialect(source: _AsyncSource | _SyncSource) -> Dialect:
@@ -378,7 +394,7 @@ def _check_columns(columns: Sequence[Column]) -> None:
 
 def _tie_breakers_of(
     columns: Sequence[Column], source: FromClause, unique_key: str | Sequence[str] | None
-) -> list[ColumnElement[Any]]:
+) -> list[_Expr]:
     """The columns that end every order: the declared key's, which wins over the source's primary key, else the
     primary key itself, which must be unique for every row the source shows (PRD-D11)."""
     if unique_key is not None:
@@ -411,7 +427,7 @@ def _key_is_not_unique(source: FromClause) -> bool:
     )
 
 
-def _stored_type(column: ColumnElement[Any]) -> Any:
+def _stored_type(column: _Expr) -> TypeEngine[object]:
     """The type the column stores, seen through every ``TypeDecorator`` around it."""
     stored = column.type
     while isinstance(stored, TypeDecorator):
@@ -436,7 +452,7 @@ def _check_declared_types(columns: Sequence[Column], source: FromClause) -> None
             )
 
 
-def _type_to_declare(declared: ColumnType, stored: Any) -> ColumnType | None:
+def _type_to_declare(declared: ColumnType, stored: TypeEngine[object]) -> ColumnType | None:
     """The type to declare instead, when ``declared`` does not fit what the column stores (a string column declared
     anything else, a date column declared a number); None when it fits or the stored type is left to the database."""
     if isinstance(stored, String):
@@ -446,12 +462,12 @@ def _type_to_declare(declared: ColumnType, stored: Any) -> ColumnType | None:
     return None
 
 
-def _sql_type(column: ColumnElement[Any]) -> Any:
+def _sql_type(column: _Expr) -> TypeEngine[object]:
     """The column's SQL type, seen through a ``TypeDecorator`` to the type it stores."""
     return getattr(column.type, 'impl_instance', column.type)
 
 
-def _is_text(column: ColumnElement[Any]) -> bool:
+def _is_text(column: _Expr) -> bool:
     """Whether the column holds text. A ``TypeDecorator`` without ``python_type`` is not assumed to."""
     try:
         return issubclass(column.type.python_type, str)
@@ -459,7 +475,7 @@ def _is_text(column: ColumnElement[Any]) -> bool:
         return False
 
 
-def _condition(node: Filter, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
+def _condition(node: Filter, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
     """One condition on its column: the kind of ``node`` picks the family of conditions that builds it. This match and
     each family of several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error,
     not a runtime miss.
@@ -480,7 +496,7 @@ def _condition(node: Filter, column: ColumnElement[Any], dialect: Dialect) -> Co
             assert_never(node)
 
 
-def _wrapper_condition(node: Not | Empty, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
+def _wrapper_condition(node: Not | Empty, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
     match node:
         case Not():
             negated = not_(_condition(node.node, column, dialect))
@@ -493,7 +509,7 @@ def _wrapper_condition(node: Not | Empty, column: ColumnElement[Any], dialect: D
             assert_never(node)
 
 
-def _text_condition(node: Contains | Part, column: ColumnElement[Any]) -> ColumnElement[bool]:
+def _text_condition(node: Contains | Part, column: _Expr) -> ColumnElement[bool]:
     match node:
         case Contains():
             return _contains_condition(node, column)
@@ -503,7 +519,7 @@ def _text_condition(node: Contains | Part, column: ColumnElement[Any]) -> Column
             assert_never(node)
 
 
-def _values_condition(node: Equals | OneOf, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
+def _values_condition(node: Equals | OneOf, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
     match node:
         case Equals():
             return _equals_condition(node, column, dialect)
@@ -513,7 +529,7 @@ def _values_condition(node: Equals | OneOf, column: ColumnElement[Any], dialect:
             assert_never(node)
 
 
-def _contains_condition(node: Contains, column: ColumnElement[Any]) -> ColumnElement[bool]:
+def _contains_condition(node: Contains, column: _Expr) -> ColumnElement[bool]:
     pattern = f'%{_escape_like(str(node.value))}%'
     sql_type = _sql_type(column)
     if isinstance(sql_type, Date | DateTime):
@@ -521,13 +537,13 @@ def _contains_condition(node: Contains, column: ColumnElement[Any]) -> ColumnEle
     return _text(column).ilike(pattern, escape='\\')
 
 
-def _part_condition(node: Part, column: ColumnElement[Any]) -> ColumnElement[bool]:
+def _part_condition(node: Part, column: _Expr) -> ColumnElement[bool]:
     escaped = _escape_like(str(node.value))
     pattern = {'any': f'%{escaped}%', 'start': f'{escaped}%', 'end': f'%{escaped}'}[node.where]
     return _text(column).ilike(pattern, escape='\\')
 
 
-def _equals_condition(node: Equals, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
+def _equals_condition(node: Equals, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
     if node.type == 'number':
         return column == _number(column, node.value, node.column, dialect, listed=False)
     if node.type == 'boolean':
@@ -537,7 +553,7 @@ def _equals_condition(node: Equals, column: ColumnElement[Any], dialect: Dialect
     return _lower(column) == func.lower(node.value) if fold else column == node.value
 
 
-def _list_condition(node: OneOf, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
+def _list_condition(node: OneOf, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
     values: list[Any] = list(node.values)
     if node.type == 'number':
         values = [_number(column, value, node.column, dialect, listed=True) for value in values]
@@ -546,7 +562,7 @@ def _list_condition(node: OneOf, column: ColumnElement[Any], dialect: Dialect) -
     return _one_of(node, column, values, dialect)
 
 
-def _range_condition(node: Range, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
+def _range_condition(node: Range, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
     if node.type == 'number':
         several = node.lower is not None and node.upper is not None  # the two values of a `between`
         return _between(
@@ -555,9 +571,7 @@ def _range_condition(node: Range, column: ColumnElement[Any], dialect: Dialect) 
     return _days(column, node.lower, node.upper)
 
 
-def _number(
-    column: ColumnElement[Any], value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool
-) -> Any:
+def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool) -> object:
     """``value`` as the column compares it, by the type the column stores (PRD-F25).
 
     An integer column has a range (as SQL Server's and PostgreSQL's integers have it): 16 bits for a ``SmallInteger``,
@@ -591,7 +605,7 @@ def _number(
     return _decimal(column, value, needed, declared, dialect)
 
 
-def _integer(column: ColumnElement[Any], value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> Any:
+def _integer(column: _Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> object:
     """``value`` for an integer column: a whole number must lie in the column's range, a fraction compares as a
     decimal (``_number`` says how)."""
     # No integer equals a fraction: a decimal compares as it is (a float on SQLite), a converting type's as a float
@@ -608,7 +622,7 @@ def _integer(column: ColumnElement[Any], value: int | Decimal, needed: str, decl
     return number
 
 
-def _integer_range(sql_type: Any) -> tuple[int, int]:
+def _integer_range(sql_type: TypeEngine[object]) -> tuple[int, int]:
     """The lowest and the highest number an integer type holds: 16 bits for a ``SmallInteger``, 64 for a
     ``BigInteger``, 32 for any other ``Integer``, from zero up where the type says it is unsigned (MySQL's)."""
     bits = 16 if isinstance(sql_type, SmallInteger) else 64 if isinstance(sql_type, BigInteger) else 32
@@ -623,8 +637,8 @@ def _fraction(value: int | Decimal) -> bool:
 
 
 def _decimal(
-    column: ColumnElement[Any], value: int | Decimal, needed: str, declared: Column, dialect: Dialect
-) -> int | Decimal | ColumnElement[Any]:
+    column: _Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect
+) -> int | Decimal | _Expr:
     """``value`` for a column that compares exactly: an ``int`` within 64 bits as that ``int`` (the driver's own
     integer), any other number as a ``Decimal`` with every digit written but a fraction's trailing zeros. SQL Server
     refuses a number of more than 38 digits in all, which is the user's mistake here (``_number``)."""
@@ -656,13 +670,13 @@ def _digits(value: int | Decimal) -> int:
     return max(len(digits) + exponent, 0) + max(-exponent, 0)
 
 
-def _boolean(column: ColumnElement[Any], value: bool) -> bool | int:
+def _boolean(column: _Expr, value: bool) -> bool | int:
     """``value`` as the column holds it: 1 or 0 for a number column declared boolean (a MySQL ``TINYINT(1)``), which
     PostgreSQL does not compare with a boolean."""
     return value if isinstance(_sql_type(column), Boolean) else int(value)
 
 
-def _empty(column: ColumnElement[Any], declared: ColumnType, dialect: Dialect) -> ColumnElement[bool]:
+def _empty(column: _Expr, declared: ColumnType, dialect: Dialect) -> ColumnElement[bool]:
     """ "Empty" (PRD-F26): no value, and the empty string too where the column stores text, whatever type it is
     declared as. What it stores is its SQL type on this database, seen through every ``TypeDecorator`` around it:
     one may store another type on another database, as SQLAlchemy's GUID recipe does (a ``CHAR`` here, a ``UUID``
@@ -673,7 +687,7 @@ def _empty(column: ColumnElement[Any], declared: ColumnType, dialect: Dialect) -
 
     The empty string is compared with what is stored, not sent through a ``TypeDecorator``, whose conversion is
     written for the values of its column and may refuse ``''``."""
-    stored: Any = column.type
+    stored: TypeEngine[object] = column.type
     while isinstance(stored, TypeDecorator):
         stored = stored.load_dialect_impl(dialect)
     if isinstance(stored, Enum):
@@ -689,7 +703,7 @@ def _empty(column: ColumnElement[Any], declared: ColumnType, dialect: Dialect) -
 
 
 def _between(
-    column: ColumnElement[Any], lower: Bound | None, upper: Bound | None, value: Callable[[Any], Any]
+    column: _Expr, lower: Bound | None, upper: Bound | None, value: Callable[[Any], object]
 ) -> ColumnElement[bool]:
     """The column lies between the bounds, each included or not as it says; one of them may be open. ``value``
     gives a bound's value as the column compares it."""
@@ -701,7 +715,7 @@ def _between(
     return and_(*parts) if len(parts) == _BOTH_BOUNDS else parts[0]
 
 
-def _folds(declared: Column, column: ColumnElement[Any]) -> bool:
+def _folds(declared: Column, column: _Expr) -> bool:
     """Whether an exact match on a string column ignores case: its own SQL type is a string type (``String`` and
     its family, an ``Enum`` among them), it is not declared ``fold_case=False``, and no hook transforms what is
     searched for. Otherwise the comparison is sent plain, and the column's collation decides (PRD-D21, PRD-F9).
@@ -712,24 +726,24 @@ def _folds(declared: Column, column: ColumnElement[Any]) -> bool:
     return declared.fold_case and declared.search_value is None and isinstance(column.type, String)
 
 
-def _text(column: ColumnElement[Any]) -> ColumnElement[Any]:
+def _text(column: _Expr) -> ColumnElement[str]:
     """The column as text, for a search or a fold: itself when it holds text, else cast. An ``Enum`` is cast too:
     PostgreSQL stores one as a type of its own, which has no text functions. A float column (``Float``, ``REAL``,
     ``DOUBLE``, also under a ``TypeDecorator``; a ``Numeric`` is none) is written by ``_number_text``, so that no
     database writes it with fewer digits than the table shows (PRD-F23)."""
     if _is_text(column) and not isinstance(column.type, Enum):
-        return column
+        return cast('ColumnElement[str]', column)  # its type's Python type is str (`_is_text`)
     if isinstance(_sql_type(column), Float):
         return _number_text(column)
     return sql_cast(column, String)
 
 
-def _lower(column: ColumnElement[Any]) -> ColumnElement[Any]:
+def _lower(column: _Expr) -> _Expr:
     """The column in lower case, as the database folds it, so that a case-sensitive collation matches too."""
     return func.lower(_text(column))
 
 
-def _days(column: ColumnElement[Any], lower: Bound | None, upper: Bound | None) -> ColumnElement[bool]:
+def _days(column: _Expr, lower: Bound | None, upper: Bound | None) -> ColumnElement[bool]:
     """The column's day lies between two days, whether it holds dates or datetimes: a datetime is compared with the
     midnight that begins the day, in UTC where the column carries a zone."""
     sql_type = _sql_type(column)
@@ -743,7 +757,7 @@ def _days(column: ColumnElement[Any], lower: Bound | None, upper: Bound | None) 
     return _between(column, lower, upper, at)
 
 
-def _one_of(node: OneOf, column: ColumnElement[Any], values: list[Any], dialect: Dialect) -> ColumnElement[bool]:
+def _one_of(node: OneOf, column: _Expr, values: list[Any], dialect: Dialect) -> ColumnElement[bool]:
     """A list of exact values (``values``: the node's, as the column compares them), and the rows without a value
     where the list holds an empty entry (PRD-F17, PRD-F20), which is never one of the values sent. On a date
     column the row's day is one of the list's days. A column whose SQL type is a ``Date`` holds a day and nothing
@@ -756,7 +770,7 @@ def _one_of(node: OneOf, column: ColumnElement[Any], values: list[Any], dialect:
     return or_(*parts)
 
 
-def _value_parts(node: OneOf, column: ColumnElement[Any], values: list[Any]) -> list[ColumnElement[bool]]:
+def _value_parts(node: OneOf, column: _Expr, values: list[Any]) -> list[ColumnElement[bool]]:
     """The conditions of a list's values, none for a list of an empty entry alone."""
     if node.type == 'date' and not isinstance(_sql_type(column), Date):
         return [_days(column, Bound(day, True), Bound(next_day(day), False)) for day in node.values]
@@ -767,7 +781,7 @@ def _value_parts(node: OneOf, column: ColumnElement[Any], values: list[Any]) -> 
     return []
 
 
-def _numbers_in(node: OneOf, column: ColumnElement[Any], values: list[Any]) -> ColumnElement[bool]:
+def _numbers_in(node: OneOf, column: _Expr, values: list[Any]) -> ColumnElement[bool]:
     # Each number is typed as `=` types it, by the column's own rules for a value of its Python type.
     # SQLAlchemy would type a whole list by its first entry: `1, 18446744073709551616` made both an INTEGER on
     # PostgreSQL, and SQLite binds no Decimal. A number with a fraction equals no whole number, and a cast to
@@ -783,13 +797,13 @@ def _numbers_in(node: OneOf, column: ColumnElement[Any], values: list[Any]) -> C
     return column.in_(typed) if held else false()
 
 
-def _values_in(node: OneOf, column: ColumnElement[Any], values: list[Any]) -> ColumnElement[bool]:
+def _values_in(node: OneOf, column: _Expr, values: list[Any]) -> ColumnElement[bool]:
     if node.type == 'string' and _folds(node.column, column):
         return _lower(column).in_([func.lower(value) for value in values])
     return column.in_(values)
 
 
-def _aware(sql_type: Any) -> bool:
+def _aware(sql_type: TypeEngine[object]) -> bool:
     """Whether a column of this type carries a time zone (PRD-F21): a ``DateTime(timezone=True)``, or SQL Server's
     own ``DATETIMEOFFSET``, which a reflected table has and which does not set that flag."""
     return isinstance(sql_type, DATETIMEOFFSET) or (
@@ -803,59 +817,59 @@ class _utc(FunctionElement[datetime]):  # noqa: N801
     column itself: SQLite and a MySQL ``DATETIME`` store no offset, and a MySQL ``TIMESTAMP`` is read through the
     session's ``time_zone``, which the app sets (PRD-F21)."""
 
-    type = DateTime()
-    inherit_cache = True
+    type: TypeEngine[datetime] = DateTime()
+    inherit_cache: bool | None = True
 
 
 @compiles(_utc)
-def _utc_default(element: _utc, compiler: SQLCompiler, **kw: Any) -> str:
+def _utc_default(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
     return compiler.process(element.clauses, **kw)
 
 
 # Not measured: coverage is taken on the SQLite leg and this runs only on PostgreSQL, where
 # test_the_global_search_finds_a_timezone_aware_column_by_its_utc_day runs it
 @compiles(_utc, 'postgresql')
-def _utc_postgresql(element: _utc, compiler: SQLCompiler, **kw: Any) -> str:  # pragma: no cover
+def _utc_postgresql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
     return f"({compiler.process(element.clauses, **kw)} AT TIME ZONE 'UTC')"
 
 
 # Not measured: coverage is taken on the SQLite leg and this runs only on SQL Server, where
 # test_a_column_search_finds_a_value_stored_at_another_offset_by_its_utc_day runs it
 @compiles(_utc, 'mssql')
-def _utc_mssql(element: _utc, compiler: SQLCompiler, **kw: Any) -> str:  # pragma: no cover
+def _utc_mssql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
     return f"SWITCHOFFSET({compiler.process(element.clauses, **kw)}, '+00:00')"
 
 
 class _day_text(FunctionElement[str]):  # noqa: N801
     """A date or datetime column as ``YYYY-MM-DD`` text, so a free-text search can match a day."""
 
-    type = String()
-    inherit_cache = True
+    type: TypeEngine[str] = String()
+    inherit_cache: bool | None = True
 
 
 @compiles(_day_text)
-def _day_text_default(element: _day_text, compiler: SQLCompiler, **kw: Any) -> str:
+def _day_text_default(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
     return f'CAST({compiler.process(element.clauses, **kw)} AS VARCHAR(10))'
 
 
 @compiles(_day_text, 'sqlite')
-def _day_text_sqlite(element: _day_text, compiler: SQLCompiler, **kw: Any) -> str:
+def _day_text_sqlite(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
     return f"strftime('%Y-%m-%d', {compiler.process(element.clauses, **kw)})"
 
 
 @compiles(_day_text, 'mssql')
-def _day_text_mssql(element: _day_text, compiler: SQLCompiler, **kw: Any) -> str:
+def _day_text_mssql(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
     return f'CONVERT(VARCHAR(10), {compiler.process(element.clauses, **kw)}, 23)'
 
 
 @compiles(_day_text, 'postgresql')
-def _day_text_postgresql(element: _day_text, compiler: SQLCompiler, **kw: Any) -> str:
+def _day_text_postgresql(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
     return f"to_char({compiler.process(element.clauses, **kw)}, 'YYYY-MM-DD')"
 
 
 @compiles(_day_text, 'mysql')
 @compiles(_day_text, 'mariadb')
-def _day_text_mysql(element: _day_text, compiler: SQLCompiler, **kw: Any) -> str:
+def _day_text_mysql(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
     return f"DATE_FORMAT({compiler.process(element.clauses, **kw)}, '%%Y-%%m-%%d')"
 
 
@@ -864,12 +878,12 @@ class _number_text(FunctionElement[str]):  # noqa: N801
     database's own cast, except on SQL Server, whose ``CAST`` keeps six digits (``1.23457e+006`` for 1234567) and
     would lose the row to a search for the number shown. Not on a ``Numeric``, which every database writes whole."""
 
-    type = String()
-    inherit_cache = True
+    type: TypeEngine[str] = String()
+    inherit_cache: bool | None = True
 
 
 @compiles(_number_text)
-def _number_text_default(element: _number_text, compiler: SQLCompiler, **kw: Any) -> str:
+def _number_text_default(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:
     return compiler.process(sql_cast(element.clauses.clauses[0], String), **kw)
 
 
@@ -878,5 +892,5 @@ def _number_text_default(element: _number_text, compiler: SQLCompiler, **kw: Any
 # (Microsoft's documentation, not run here); with 'de-DE' it writes a comma, and it refuses 'invariant' (measured,
 # docs/decisions/006)
 @compiles(_number_text, 'mssql')
-def _number_text_mssql(element: _number_text, compiler: SQLCompiler, **kw: Any) -> str:  # pragma: no cover
+def _number_text_mssql(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
     return f"FORMAT({compiler.process(element.clauses, **kw)}, 'R', 'en-US')"
