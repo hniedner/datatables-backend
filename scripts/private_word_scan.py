@@ -221,7 +221,7 @@ def hits(text: str, words: Words) -> list[int]:
 def line_hits(text: str, words: Words) -> dict[int, set[int]]:
     """The list lines of the words ``text`` contains, by the line of ``text`` each match starts on, so a phrase whose
     words a line break separates is found and reported at the line it starts on. Lines are counted at newlines only,
-    as git and editors count them, not at the form feed or U+2028 that ``str.splitlines()`` also breaks at."""
+    as git counts them, not at the form feed or U+2028 that ``str.splitlines()`` also breaks at."""
     kept = [(number, piece) for number, line in enumerate(text.split('\n'), 1) if (piece := squeeze(line))]
     squeezed = ' '.join(piece for _, piece in kept)
     starts = list(itertools.accumulate((len(piece) + 1 for _, piece in kept), initial=0))

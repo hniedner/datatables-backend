@@ -615,7 +615,7 @@ def test_a_phrase_with_two_spaces_in_the_list_matches_single_spaces(tmp_path: Pa
 
 
 def test_each_line_a_word_starts_on_is_reported_once_in_a_long_file(tmp_path: Path, words: Path):
-    """The line offsets must hold deep in a file, across blank lines and several matches: a word that opens a line, a
+    """The line offsets must hold deep in a file, across a blank line and several matches: a word that opens a line, a
     second word on the next, and one that appears twice on a line far down."""
     lines = ['filler'] * 200
     lines[0] = ''
@@ -634,7 +634,7 @@ def test_each_line_a_word_starts_on_is_reported_once_in_a_long_file(tmp_path: Pa
 
 @pytest.mark.parametrize('breaker', ['\x0c', '\x85', '\u2028'], ids=['form feed', 'next line', 'line separator'])
 def test_a_finding_is_reported_at_the_line_git_counts(tmp_path: Path, words: Path, breaker: str):
-    """Git and editors count lines at newlines only: a form feed (a page break in GNU sources) must not add a line."""
+    """Git counts lines at newlines only: a form feed (a page break in GNU sources) must not add a line."""
     planted = write(tmp_path / 'notes.md', f'import os\n{breaker}\nsee {WORD}\n')
     result = scan(str(planted), words=words)
     assert f'{planted}:3: private word #3' in result.stderr, result.stderr
