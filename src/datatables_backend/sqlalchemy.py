@@ -365,8 +365,8 @@ def _dialect(source: _AsyncSource | _SyncSource) -> Dialect:
 
 
 def _check_columns(columns: Sequence[Column]) -> None:
-    """Raise ``SchemaError`` for the first column, in order, that is an ``IndexColumn`` or has no usable name. One
-    loop, so a table with two bad columns names the first column's mistake first."""
+    """Raise ``SchemaError`` for the first column, in order, that is an ``IndexColumn`` or has an empty ``name`` or
+    ``field``. One loop, so a table with two bad columns names the first column's mistake first."""
     for column in columns:
         if isinstance(column, IndexColumn):
             raise SchemaError(
@@ -460,8 +460,9 @@ def _is_text(column: ColumnElement[Any]) -> bool:
 
 
 def _condition(node: Filter, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
-    """One condition on its column: the kind of ``node`` picks the family of conditions that builds it. Each family
-    ends in ``assert_never``, so a kind the plan gains and no arm handles is a type error, not a runtime miss.
+    """One condition on its column: the kind of ``node`` picks the family of conditions that builds it. This match and
+    each family of several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error,
+    not a runtime miss.
 
     Raises:
         InvalidFilter: a number of the condition is one the column cannot be compared with (``_number``).
@@ -591,7 +592,8 @@ def _number(
 
 
 def _integer(column: ColumnElement[Any], value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> Any:
-    """``value`` for an integer column, whose range it must lie in (``_number`` says how)."""
+    """``value`` for an integer column: a whole number must lie in the column's range, a fraction compares as a
+    decimal (``_number`` says how)."""
     # No integer equals a fraction: a decimal compares as it is (a float on SQLite), a converting type's as a float
     if _fraction(value):
         if isinstance(column.type, TypeDecorator):
