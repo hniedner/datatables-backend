@@ -393,7 +393,7 @@ def check_hook(column: Column) -> None:
         )
 
 
-def check_declaration(columns: Sequence[Column], describe: Callable[[Column], Capabilities]) -> None:
+def check_declaration(columns: Sequence[Column], describe: Callable[[Column], Capabilities]) -> None:  # noqa: C901  # #223 (PR a2)
     """Raise ``SchemaError`` for a declaration the table cannot answer from: no column (PRD-D1), two of one name, whose
     second would silently replace the first (PRD-D1), a ``type`` that is none of the four, an empty name or ``field``, a
     search-value hook that cannot be called, or a search-value hook on a column that is no string (PRD-D14) or holds no
@@ -443,7 +443,7 @@ def declared_key(columns: Sequence[Column], key: str | Sequence[str]) -> tuple[C
     return tuple(by_name[name] for name in names)
 
 
-def plan(
+def plan(  # noqa: C901  # #223 (PR a2)
     params: DTParams,
     columns: Sequence[Column],
     describe: Callable[[Column], Capabilities],
@@ -536,7 +536,7 @@ def _conditions(node: Filter | Group) -> int:
             return 1
 
 
-def _global_search(
+def _global_search(  # noqa: C901  # #223 (PR a1)
     params: DTParams,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
@@ -590,7 +590,7 @@ def _global_search(
     return _all('OR', alternatives) if alternatives else None
 
 
-def _words(text: str) -> list[tuple[str, bool]]:
+def _words(text: str) -> list[tuple[str, bool]]:  # noqa: C901  # #223 (PR a1)
     """The words of search text and whether each is negated, as DataTables' smart search reads them (PRD-F3 to
     PRD-F7, PRD-F35): a phrase is read only where a word begins, a negated word keeps its quotes unless a matching
     pair encloses it, and a word that reduces to nothing is dropped."""
@@ -698,7 +698,7 @@ _COLUMNCONTROL_CONDITIONS: Mapping[str, Condition] = {
 }
 
 
-def _column_parts(
+def _column_parts(  # noqa: C901  # #223 (PR a1)
     params: DTParams, declared: Mapping[str, Column], mistakes: Mistakes
 ) -> list[tuple[str, Search | SearchCriterion]]:
     """The filters the request's columns hold, each with the request's name for its column, in the order PRD-E3 reads
@@ -782,7 +782,7 @@ def _within_the_lists(search: Search, column: Column | None, listed: int) -> int
     return listed + size
 
 
-def _within_the_bounds(root: SearchGroup) -> None:
+def _within_the_bounds(root: SearchGroup) -> None:  # noqa: C901  # #223 (PR a2)
     """Raise the mistake of a SearchBuilder tree beyond PRD-F38's bounds. No call recurses, so no depth can exhaust
     the stack: the depth is checked first and stops at the first group below level ``MAX_DEPTH``, and the criteria
     are counted only in a tree that passed, stopping at one too many."""
@@ -863,7 +863,7 @@ def _no_control_character(texts: Iterable[str], column: Column | None) -> None:
         )
 
 
-def _criterion(
+def _criterion(  # noqa: C901, PLR0912  # #223 (PR a2)
     item: SearchCriterion,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
@@ -942,7 +942,7 @@ def _criterion(
     return Not(positive) if condition.startswith('!') else positive
 
 
-def _positive(
+def _positive(  # noqa: C901, PLR0911  # #223 (PR a2)
     column: Column, kind: ColumnType, condition: Condition, values: Sequence[Any]
 ) -> Equals | Part | Range | Empty:
     """What a condition matches, or for a negative one what it does not. A date is matched by whole days (PRD-F21):
@@ -1135,7 +1135,7 @@ def next_day(day: date) -> date:
     return day + timedelta(days=1)
 
 
-def _day_span(text: str, column: Column) -> tuple[date, date]:
+def _day_span(text: str, column: Column) -> tuple[date, date]:  # noqa: C901  # #223 (PR a2)
     """The days a date "contains" on ``column`` names, from the first up to, not including, the second: ``YYYY`` a
     year, ``YYYY-MM`` a month, both in ASCII digits, or a day as ``_written_day`` reads it, so `contains` and `=`
     take the same day. A span that holds the last day there is, is refused as that day is."""
@@ -1162,7 +1162,7 @@ def _day_span(text: str, column: Column) -> tuple[date, date]:
     return start, date(start.year + 1, 1, 1) if last == _DECEMBER else date(start.year, last + 1, 1)
 
 
-def _column_search(
+def _column_search(  # noqa: C901, PLR0911, PLR0912  # #223 (PR a1)
     search: Search, column: Column, able: Capabilities, hooked: Callable[[Column, str], Any]
 ) -> Filter | Group | None:
     """One column's search: a list of exact values (``multi_values`` or a multi-select regex), or the words of its text
@@ -1235,7 +1235,7 @@ def _column_search(
     return OneOf(column, kind, values, empty)
 
 
-def _alternatives(pattern: str) -> list[str] | None:
+def _alternatives(pattern: str) -> list[str] | None:  # noqa: C901  # #223 (PR a1)
     """The exact values of a categorical filter's regex, in one of the four forms of PRD-F16: ``abc``, ``a|b``,
     ``^a$`` or ``^(a|b)$``; None for any other regex. Alternatives need the group once the anchors are there
     (``^a|b$`` anchors each value at one end only), and a backslash escapes only a character of PRD-F19's set

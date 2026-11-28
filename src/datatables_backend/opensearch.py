@@ -186,7 +186,7 @@ class SearchTable:
             counts, or answered empty when ``start`` is past the last row.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
         self,
         index: str,
         columns: Sequence[Column],
@@ -226,7 +226,7 @@ class SearchTable:
                 f'{", ".join(unsortable)}: analysed text has no whole string to sort by, so it cannot be orderable'
             )
 
-    async def fetch(
+    async def fetch(  # noqa: C901  # #223 (PR b2)
         self, params: DTParams, client: _AsyncClient, *, scope: Mapping[str, Any] | None = None
     ) -> DTResponse:
         """Answer one request with an async client (``AsyncOpenSearch``).
@@ -268,7 +268,7 @@ class SearchTable:
             await self._remember_async(total, request.key)
         return self._response(params, answer, total, filtered)
 
-    def fetch_sync(
+    def fetch_sync(  # noqa: C901  # #223 (PR b2)
         self, params: DTParams, client: _SyncClient, *, scope: Mapping[str, Any] | None = None
     ) -> DTResponse:
         """``fetch`` with a sync client (``OpenSearch``), with the same ``scope``.
@@ -614,7 +614,7 @@ def _string_contains(column: Column, value: str) -> dict[str, Any]:
     return _any([text_match, wildcard])
 
 
-def _compile(node: Filter | Group) -> dict[str, Any]:
+def _compile(node: Filter | Group) -> dict[str, Any]:  # noqa: C901, PLR0911, PLR0912  # #223 (PR b2)
     """The clause of one node of the plan."""
     if isinstance(node, Group):
         clauses = [_compile(item) for item in node.items]

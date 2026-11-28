@@ -45,7 +45,7 @@ def answer(method: str, url: str, body: bytes | str | None) -> tuple[int, dict[s
 
 
 class StubConnection(Connection):
-    def perform_request(  # noqa: PLR0917
+    def perform_request(  # noqa: PLR0913, PLR0917  # the signature of opensearch-py's Connection
         self,
         method: str,
         url: str,
@@ -59,7 +59,7 @@ class StubConnection(Connection):
 
 
 class StubAsyncConnection(AsyncConnection):
-    async def perform_request(  # noqa: PLR0917
+    async def perform_request(  # noqa: PLR0913, PLR0917  # the signature of opensearch-py's AsyncConnection
         self,
         method: str,
         url: str,

@@ -253,7 +253,7 @@ def test_a_filtered_draw_counts_the_total_apart(client: OpenSearch):
     ],
     ids=['unfiltered', 'filtered', 'empty-page-with-a-base-filter'],
 )
-def test_the_counts_before_a_refusal_are_the_ones_the_search_reports(
+def test_the_counts_before_a_refusal_are_the_ones_the_search_reports(  # noqa: PLR0913  # #223 (PR e2)
     client: OpenSearch,
     *,
     search: str,

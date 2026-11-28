@@ -429,7 +429,7 @@ def column_search(draw: st.DrawFn, name: str, refused: bool, active: bool = Fals
 
 
 @st.composite
-def columncontrol(draw: st.DrawFn, name: str, refused: bool, active: bool = False) -> dict[str, Any]:
+def columncontrol(draw: st.DrawFn, name: str, refused: bool, active: bool = False) -> dict[str, Any]:  # noqa: C901  # #223 (PR e2)
     """ColumnControl's part: mostly none; a search of a logic that fits the column, now and then one that does not, or
     a list. When it must be active, its `contains` half the time, beside the column's own search (PRD-F45)."""
     kind = KINDS.get(name, 'string')
@@ -484,7 +484,7 @@ def nameless(column: dict[str, Any]) -> bool:
 
 
 @st.composite
-def request_columns(draw: st.DrawFn, server: dict[str, tuple[bool, bool]]) -> list[dict[str, Any]]:
+def request_columns(draw: st.DrawFn, server: dict[str, tuple[bool, bool]]) -> list[dict[str, Any]]:  # noqa: C901  # #223 (PR e2)
     """The request's columns, with their searches: declared ones, now and then one named twice, a nameless one and an
     undeclared one."""
     names: list[str | None] = list(draw(st.lists(st.sampled_from(NAMES), min_size=1, max_size=5, unique=True)))
@@ -539,7 +539,7 @@ def added_criteria(draw: st.DrawFn) -> list[dict[str, Any]]:
 
 
 @st.composite
-def cases(draw: st.DrawFn) -> tuple[list[dict[str, Any]], tuple[Declared, ...], dict[str, Any]]:
+def cases(draw: st.DrawFn) -> tuple[list[dict[str, Any]], tuple[Declared, ...], dict[str, Any]]:  # noqa: C901  # #223 (PR e2)
     """Rows, a declaration and a request body."""
     rows = draw(table_rows())
     decl = draw(declarations())
@@ -601,7 +601,7 @@ LIKE_CELLS = ['a\\b', '5%', 'x_y', '[a]', 'ab', 'a', '50', None]
 LIKE_WORDS = ['\\', '%', '_', '[', '[a]', 'a\\b', '5%', 'x_y']
 
 
-def compared(
+def compared(  # noqa: C901, PLR0912  # #223 (PR e2)
     draw: st.DrawFn, rows: list[dict[str, Any]], *, server: dict[str, tuple[bool, bool]], body: dict[str, Any]
 ) -> None:
     """Now and then a request whose answer hangs on how a database compares or searches text, each from a few rows set
@@ -680,7 +680,7 @@ def dated(draw: st.DrawFn, rows: list[dict[str, Any]]) -> None:
     draw(st.sampled_from(rows))['d'] = date(2024, 12, 31)
 
 
-def decimal(
+def decimal(  # noqa: C901, PLR0913  # #223 (PR e2)
     draw: st.DrawFn,
     rows: list[dict[str, Any]],
     *,
@@ -747,7 +747,7 @@ def padded(draw: st.DrawFn, column: dict[str, Any], body: dict[str, Any]) -> Non
                       'value': [] if form in ('null', '!null') else [value]})  # fmt: skip
 
 
-def outranked(
+def outranked(  # noqa: C901  # #223 (PR e2)
     draw: st.DrawFn, rows: list[dict[str, Any]], *, server: dict[str, tuple[bool, bool]], body: dict[str, Any]
 ) -> None:
     """Now and then a request that tells more mutants apart, each only adding to the request's filters (a criterion
@@ -805,7 +805,7 @@ def joined(body: dict[str, Any], *criteria: dict[str, Any]) -> None:
         body['searchBuilder'] = {'logic': 'AND', 'criteria': [*([existing] if existing else []), *criteria]}
 
 
-def focused(
+def focused(  # noqa: C901, PLR0913  # #223 (PR e2)
     draw: st.DrawFn,
     rows: list[dict[str, Any]],
     *,
@@ -1084,7 +1084,7 @@ def reversed_bounds(leaf: dict[str, Any]) -> bool:
         return False
 
 
-def paths(
+def paths(  # noqa: C901, PLR0912  # #223 (PR e2)
     rows: list[dict[str, Any]], decl: tuple[Declared, ...], body: dict[str, Any], engine: Engine = SQLITE
 ) -> list[str]:
     """The paths of an answered request that the generator is tuned to reach."""
@@ -1140,7 +1140,7 @@ def paths(
     return list(dict.fromkeys([*reached, *no_word_paths(decl, body), *survivor_paths(rows, decl, body, engine)]))
 
 
-def survivor_paths(
+def survivor_paths(  # noqa: C901  # #223 (PR e2)
     rows: list[dict[str, Any]], decl: tuple[Declared, ...], body: dict[str, Any], engine: Engine = SQLITE
 ) -> list[str]:
     """The paths that tell three mutants of the library apart, each read from the evaluator's answers to the request
@@ -1276,7 +1276,7 @@ def events(
     return reached + (paths(rows, decl, body, engine) if isinstance(answer, Answer) else [])
 
 
-def compared_paths(
+def compared_paths(  # noqa: C901  # #223 (PR e2)
     rows: list[dict[str, Any]],
     decl: tuple[Declared, ...],
     body: dict[str, Any],
@@ -1355,7 +1355,7 @@ def first_applied(decl: tuple[Declared, ...], body: dict[str, Any]) -> tuple[str
     return None
 
 
-def shapes(body: dict[str, Any]) -> list[str]:
+def shapes(body: dict[str, Any]) -> list[str]:  # noqa: C901  # #223 (PR e2)
     """Values of step 1 that no condition reads, and ColumnControl text over the word cap, as sent (#205)."""
 
     def bad(value: str) -> bool:

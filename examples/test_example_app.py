@@ -28,7 +28,7 @@ FORM = 'application/x-www-form-urlencoded; charset=UTF-8'  # what DataTables sen
 KEYS = {'draw', 'recordsTotal', 'recordsFiltered', 'data'}  # an answer holds no `error: null`
 
 
-def page_request(
+def page_request(  # noqa: PLR0913  # #223 (PR e2)
     draw: int = 1,
     *,
     search: str = '',

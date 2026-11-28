@@ -3843,7 +3843,7 @@ def test_the_budget_is_the_last_mistake_of_step_1(
         ),
     ],
 )
-def test_a_condition_binds_at_most_two_parameters(
+def test_a_condition_binds_at_most_two_parameters(  # noqa: C901  # #223 (PR e2)
     dialect: Callable[[], Dialect], body: dict[str, Any], conditions: int
 ):
     """SPEC-C17.4, PRD-C17: the budget counts a condition as one, which holds only while a condition binds at most two

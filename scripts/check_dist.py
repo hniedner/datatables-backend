@@ -97,7 +97,7 @@ def check_metadata(what: str, text: str, version: str) -> list[str]:
     ]
 
 
-def check_sdist(path: Path, version: str, tracked: set[str]) -> list[str]:
+def check_sdist(path: Path, version: str, tracked: set[str]) -> list[str]:  # noqa: C901  # #223 (PR d2)
     prefix = f'{NAME}-{version}/'
     with tarfile.open(path) as archive:
         findings = [f'sdist: {name.removeprefix(prefix)} {TWICE}' for name in repeated(archive.getnames())]
@@ -120,7 +120,7 @@ def check_sdist(path: Path, version: str, tracked: set[str]) -> list[str]:
     return findings
 
 
-def check_wheel(path: Path, version: str, tracked: set[str]) -> list[str]:
+def check_wheel(path: Path, version: str, tracked: set[str]) -> list[str]:  # noqa: C901  # #223 (PR d2)
     info = f'{NAME}-{version}.dist-info/'
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()

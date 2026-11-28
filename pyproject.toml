@@ -117,8 +117,8 @@ src = ["src", "tests", "scripts", "examples"]
 quote-style = "single"
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "B", "A", "SIM", "ARG", "PL", "PERF", "S", "FURB", "T20"]
-ignore = ["PLR0911", "PLR0912", "PLR0913", "N815", "N818"]
+select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "ARG", "PL", "PERF", "S", "FURB", "T20"]
+ignore = ["N815", "N818"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "PLR2004", "ARG", "E501", "PLC0415"]
@@ -132,6 +132,11 @@ ignore = ["PLR0911", "PLR0912", "PLR0913", "N815", "N818"]
 "scripts/test_cliff_config.py" = ["S607"]
 "scripts/check_release.py" = ["S603", "S607", "T201"]
 "scripts/test_check_release.py" = ["S607"]
+
+[tool.ruff.lint.mccabe]
+# A function over 5 is refused. Each `# noqa: C901  # #223 (PR x)` marks a function that issue #223's PR x splits and then
+# unmarks; no new marker is added.
+max-complexity = 5
 
 [tool.ruff.lint.isort]
 force-single-line = true
