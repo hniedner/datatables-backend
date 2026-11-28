@@ -2352,6 +2352,9 @@ def test_a_whole_number_is_compared_as_the_integer_it_writes(session: Session):
     wide = SQLTable(source, [Column('id'), Column('big')])
     params = request('id', 'big', **criterion('big', '=', '-9223372036854775807'))
     assert ids(wide.fetch_sync(params, session)) == [1]
+    # A whole number written with a point is the same integer, not a float that loses its low digits
+    pointed = request('id', 'big', **criterion('big', '=', '-9223372036854775807.0'))
+    assert ids(wide.fetch_sync(pointed, session)) == [1]
 
 
 def test_the_last_month_before_the_last_day_is_answered(session: Session):
@@ -2508,12 +2511,6 @@ def test_the_lowest_and_the_highest_number_of_an_integer_column_are_answered(ses
         # A day that does not exist: `contains` also takes a year or a month, so its text must say so
         (WORDED, criterion('born', 'contains', '1980-02-30'), 'invalid_date', SPAN),
         # SPEC-E4.9: the bounds are those of the column's own width
-        (
-            WORDED,
-            criterion('age', '=', '40000'),
-            'invalid_number',
-            'The filter on "age" needs a number between -32768 and 32767.',
-        ),
         (
             WORDED,
             criterion('age', '=', '32768'),
@@ -3303,7 +3300,10 @@ def test_an_unsigned_integer_column_is_bounded_from_zero_up(session: Session):
     (MEASURED 2026-11-24 on MariaDB 12.3.3: `bigint(20) unsigned` holds 18446744073709551615)."""
     numbers = wide(session)
     refused(numbers.fetch_sync(request(*WIDE, **criterion('count', '=', '-1')), session), 'invalid_number')
-    assert numbers.fetch_sync(request(*WIDE, **criterion('count', '=', '0')), session).error is None  # its lowest
+    # Its lowest number is answered, not refused; one step above its highest is refused with the range
+    assert numbers.fetch_sync(request(*WIDE, **criterion('count', '=', '0')), session).error is None
+    above = numbers.fetch_sync(request(*WIDE, **criterion('count', '=', str(TWO_64))), session)
+    assert refused(above, 'invalid_number') == (f'The filter on "count" needs a number between 0 and {TWO_64 - 1}.')
     if session.get_bind().dialect.name in ('mysql', 'mariadb'):
         assert ids(numbers.fetch_sync(request(*WIDE, **criterion('count', '=', str(TWO_64 - 1))), session)) == [1]
 
@@ -4108,10 +4108,10 @@ def test_a_composite_primary_key_of_the_source_breaks_ties_in_key_order(
     session: Session, key: tuple[str, str], expected: list[tuple[int, int]]
 ):
     """SPEC-D11.4, PRD-O3: with no declared key, the source's own primary key breaks ties on `c`, in the order of its
-    constraint and in the direction `c` runs. The rows are inserted as (1, 2), (1, 1), (2, 1): where ties come back in
-    insertion order (SQLite), a key cut to its first column fails the ascending case; a clustered key (MySQL, SQL
-    Server) stores them in key order, so there the descending case catches it. A key read in another order fails on
-    all."""
+    constraint and in the direction `c` runs. The rows are inserted as (1, 2), (1, 1), (2, 1) and each case runs both
+    directions: whether ties come back in insertion order (SQLite) or in key order (a clustered key: MySQL, SQL
+    Server), one of the two directions fails for a key cut to its first column. A key read in another order fails
+    both directions on every database."""
     source = Table(
         'dtb_test_tags',
         MetaData(),
