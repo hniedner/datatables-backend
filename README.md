@@ -85,7 +85,7 @@ counts the 30 matching rows of 120.*
 
 ## The same table on OpenSearch
 
-The table class, the declared types and the handle change: an `AsyncSession` on SQL, a client on OpenSearch. The column
+The table and column classes, the declared types and the handle change: an `AsyncSession` on SQL, a client on OpenSearch. The column
 names, the safety rules and the route's `fetch` call stay the same.
 
 ```python
