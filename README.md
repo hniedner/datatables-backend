@@ -1,5 +1,10 @@
 # datatables-backend
 
+Answer DataTables server-side requests (paging, sorting, search and SearchBuilder filters) from SQL or OpenSearch with
+one table declaration. It is secure by default: every request is checked against that declaration before any query runs
+(see [Safety](https://github.com/hniedner/datatables-backend#safety)).
+
+[![PyPI](https://img.shields.io/pypi/v/datatables-backend)](https://pypi.org/project/datatables-backend/)
 [![CI](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/hniedner/datatables-backend/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/hniedner/datatables-backend/actions/workflows/github-code-scanning/codeql)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hniedner/datatables-backend/badge)](https://scorecard.dev/viewer/?uri=github.com/hniedner/datatables-backend)
@@ -8,49 +13,155 @@
 [![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https://raw.githubusercontent.com/hniedner/datatables-backend/main/pyproject.toml)](https://github.com/hniedner/datatables-backend/blob/main/pyproject.toml)
 [![Licence: MIT](https://img.shields.io/github/license/hniedner/datatables-backend)](https://github.com/hniedner/datatables-backend/blob/main/LICENSE)
 
-Server-side processing for [DataTables](https://datatables.net): paging, sorting, the global and column searches,
-and [SearchBuilder](https://datatables.net/manual/extensions/searchbuilder/) criteria. Data can come from:
-
-- **SQL**: SQLAlchemy 2, async or sync.
-- **OpenSearch**: async or sync client.
-
-The library is read-only and framework-agnostic.
-
-Other backends are not a supported extension point before 1.0: a backend outside this repository would have to import
-the plan's nodes (`datatables_backend._plan`), which are private and still change. That may open later.
-
-> Status: 0.2.0, alpha (PyPI classifier "Development Status :: 3 - Alpha"). Before 1.0, a patch release (0.x.y) may add
-> features and never breaks; a minor release (0.x) may break the Python API and lists each such change in
-> [CHANGELOG.md][changelog], so `~=0.1.1` takes every feature and fix and no break. The same holds on the wire: a patch
-> release may answer a request that an earlier one refused, and nothing else changes, except that a patch release may
-> refuse a request to close a security hole, and that a patch release may correct an answer that was wrong, or refuse a
-> number that the database or the library cannot represent, and its notes say so; what an accepted request means, the
-> shape of the answer and the set of error codes change only in a minor release whose notes say so. See
-> [docs/PRD.md][prd] for the scope and design.
-
-If you need a SQL backend with editing (DataTables Editor), use SpryMedia's own
-[`datatables_server`](https://pypi.org/project/datatables-server/). This library adds:
-
-- async SQLAlchemy;
-- a search-engine backend;
-- the same server-declared columns and safety rules on every source.
-
-datatables-backend is not affiliated with or endorsed by DataTables or SpryMedia.
-
-## Install
-
 ```sh
-pip install "datatables-backend[sqlalchemy]"        # SQL, sync
-pip install "datatables-backend[sqlalchemy-async]"  # SQL, async (adds greenlet): also your async driver, e.g. asyncpg
-pip install "datatables-backend[opensearch]"        # OpenSearch, sync (installs opensearch-py)
-pip install "datatables-backend[opensearch-async]"  # OpenSearch, async (adds aiohttp)
-pip install "datatables-backend[fastapi]"           # the FastAPI dependency
+pip install "datatables-backend[sqlalchemy-async,fastapi]" aiosqlite uvicorn
 ```
+
+```python
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI
+from sqlalchemy import Column as SQLColumn, Integer, MetaData, String, Table, insert
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from datatables_backend import Column
+from datatables_backend.fastapi import DataTablesParams
+from datatables_backend.sqlalchemy import SQLTable
+
+metadata = MetaData()
+users_table = Table(
+    'users',
+    metadata,
+    SQLColumn('id', Integer, primary_key=True),
+    SQLColumn('email', String),
+    SQLColumn('team', String),
+)
+engine = create_async_engine('sqlite+aiosqlite://', poolclass=StaticPool)  # in memory: one shared connection
+
+# The table: which columns the page may see, search and sort. Types come from the SQL columns.
+users = SQLTable(users_table, [Column('id'), Column('email'), Column('team')])
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+    async with engine.begin() as connection:
+        await connection.run_sync(metadata.create_all)
+        await connection.execute(
+            insert(users_table),
+            [
+                {'id': 1, 'email': 'ann@example.org', 'team': 'red'},
+                {'id': 2, 'email': 'bob@example.org', 'team': 'blue'},
+            ],
+        )
+    yield
+
+
+async def session() -> AsyncIterator[AsyncSession]:
+    async with AsyncSession(engine) as opened:
+        yield opened
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.post('/users/table')
+async def users_table_route(
+    params: DataTablesParams, opened: Annotated[AsyncSession, Depends(session)]
+) -> dict[str, Any]:
+    return (await users.fetch(params, opened)).to_dict()
+```
+
+Save it as `app.py` and run `uvicorn app:app`. It serves no page: point a DataTable with `serverSide: true` and
+`ajax: { url: '/users/table', type: 'POST' }` at it from a page of the same app (the FastAPI section below shows the
+client; set its columns to `id`, `email` and `team`), or try the
+[example application](https://github.com/hniedner/datatables-backend/tree/main/examples), whose page is pictured here:
+
+![The example page: the Colour filter set to blue, a two-column sort with its order numbers by the arrows, and the paging footer](https://raw.githubusercontent.com/hniedner/datatables-backend/main/docs/images/example-page.jpg)
+
+*The page of [`examples/`](https://github.com/hniedner/datatables-backend/tree/main/examples), served by this library on
+SQLite. The Colour control is set to blue, the table is sorted by Status, then by Size descending, and the footer
+counts the 30 matching rows of 120.*
+
+## The same table on OpenSearch
+
+The table and column classes, the declared types and the handle change: an `AsyncSession` on SQL, a client on
+OpenSearch. The column names, the safety rules and the route's `fetch` call stay the same.
+
+```python
+from datatables_backend.opensearch import IndexColumn, SearchTable
+
+users = SearchTable(
+    'users',
+    [
+        # A string unless declared: declare every date, number and boolean, and a number's kind
+        IndexColumn('id', type='number', number='integer'),
+        IndexColumn('email', text='text+keyword'),  # the dynamic-mapping default
+        IndexColumn('team', text='keyword'),
+    ],
+    unique_key='id',  # required: an index has no primary key to break ties with
+)
+response = await users.fetch(params, AsyncOpenSearch(hosts=['http://localhost:9200']))
+```
+
+An application that serves either backend writes one function over the tables' two Protocols, `SyncTable` and
+`AsyncTable`. The handle is positional-only, because each table names it for what it is:
+
+```python
+from typing import Any
+
+from datatables_backend import AsyncTable, DTParams
+
+
+async def answer[H, S](table: AsyncTable[H, S], params: DTParams, handle: H, /) -> dict[str, Any]:
+    return (await table.fetch(params, handle)).to_dict()
+```
+
+**The unique key.** `unique_key` names a declared column (a tuple of names for a key of several) whose values are
+unique for every document; OpenSearch needs it, since an index has no primary key to break ties with, and on SQL it
+replaces the primary key. Its rules, the document `_id` and paging past the window are in [the OpenSearch
+rules][rules-opensearch].
+
+## Safety
+
+The declaration limits the columns a client reaches, not the rows: to limit rows, set `base_filter` on the table, or
+pass `scope` to `fetch` for one user ([usage][usage-scope]). The rules below are stated in [docs/rules.md][rules] and
+[the PRD][prd].
+
+- A client can search, sort or filter only the columns you declared. A filter on another name is refused as
+  `invalid_filter`, and so is an order on one, unless the request marks that column unorderable or gives it no
+  name: then the order is skipped. The global search leaves such a column out.
+- A bad filter, date, number or page is answered with a stable error code (`invalid_filter`, `invalid_date`,
+  `invalid_number`, `page_out_of_range`; [all eight][rules-errors]), not with a failed query. The FastAPI adapter sends
+  it as HTTP 200. It is found before the page is queried: on OpenSearch a page beyond the result window runs the
+  counts first, one or two.
+- The page length has a ceiling of 1000 rows by default (`MAX_PAGE_LENGTH`). A request for more is refused:
+  `parse_request` raises `MalformedRequest`, and the FastAPI dependency `DataTablesParams` answers 422. `parse_request`
+  takes another limit as `max_length`, and the dependency keeps the default ([page length][usage-length]). A
+  `DTParams` you build another way, such as a plain Pydantic body, is not held to that ceiling.
+- The library's own error messages and log lines never contain a search value or a name the client sent; a name is
+  logged only when you declared it. A SQL error that passes through lists the bound values, unless the engine is made
+  with `hide_parameters=True` (`create_engine` or `create_async_engine`); a message the database or OpenSearch writes
+  itself can still quote a value.
+- Values reach SQL as bound parameters, and OpenSearch as the values of structured queries, never as query text. A
+  pattern built from a value has its special characters escaped, and its limits are in section 5 of [the PRD][prd].
+
+## Install options
+
+| Extra | Adds | For |
+|---|---|---|
+| `sqlalchemy` | SQLAlchemy 2 | SQL, sync |
+| `sqlalchemy-async` | SQLAlchemy 2 and greenlet (install your async driver too, e.g. aiosqlite or asyncpg) | SQL, async |
+| `opensearch` | `opensearch-py` | OpenSearch, sync |
+| `opensearch-async` | `opensearch-py` and aiohttp | OpenSearch, async |
+| `fastapi` | FastAPI and python-multipart | the FastAPI dependency |
 
 Import from `datatables_backend` and from its `sqlalchemy`, `opensearch` and `fastapi` modules; any other module is
 internal.
 
-## SQL
+## SQL options
 
 ```python
 from datatables_backend import Column, parse_request
@@ -71,32 +182,6 @@ return response.to_dict()
 A filter that differs per user goes to `fetch(params, session, scope=...)`, not to the table (`SearchTable.fetch` takes
 the same keyword).
 
-## OpenSearch
-
-```python
-from datatables_backend import Column
-from datatables_backend.opensearch import IndexColumn, SearchTable
-
-reports = SearchTable(
-    'reports',
-    [
-        IndexColumn('id', text='keyword'),
-        IndexColumn('title', text='text+keyword'),  # the dynamic-mapping default
-        IndexColumn('body', text='text'),  # analysed only: no sorting
-        Column('pages', type='number'),
-        Column('created', type='date'),
-        Column('published', type='boolean'),  # a string unless declared: declare every date, number, boolean
-    ],
-    unique_key='id',  # required: an index has no primary key to break ties with
-)
-response = await reports.fetch(params, AsyncOpenSearch(hosts=['http://localhost:9200']))
-```
-
-**The unique key.** `unique_key` names a declared column (a tuple of names for a key of several) whose values are
-unique for every document; OpenSearch needs it, since an index has no primary key to break ties with, and on SQL it
-replaces the primary key. Its rules, the document `_id` and paging past the window are in [the OpenSearch
-rules][rules-opensearch].
-
 ## FastAPI
 
 ```python
@@ -104,11 +189,11 @@ from datatables_backend.fastapi import DataTablesParams
 
 
 @app.post('/users/table')
-async def users_table(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
+async def users_table_route(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
     return (await users.fetch(params, session)).to_dict()
 ```
 
-On the page, DataTables' default POST (a form) is read as it comes, so the client needs no `data` or `contentType`:
+On the page, DataTables' default POST (a form) is read as it comes. The client sets neither `data` nor `contentType`:
 
 ```js
 DataTable.ext.errMode = (settings, techNote, message) => console.warn(message); // no alert(); the page shows the error
@@ -127,8 +212,8 @@ table.on('xhr', (e, settings, json) => {
 ```
 
 A user's mistake comes back as HTTP 200 with `error` and `error_code` in the answer. DataTables shows an `error` in a
-browser `alert()` unless `DataTable.ext.errMode` says otherwise, and `errMode: 'none'` would also silence its own
-configuration warnings, so the example logs them. `#users-error` is an element of yours.
+browser `alert()` unless `DataTable.ext.errMode` says otherwise, and `errMode: 'none'` would also hide its own
+configuration warnings. The example logs them instead. `#users-error` is an element of yours.
 
 What was checked, in DataTables 3.1.5 and 3.1.6: the source of both (the default `errMode` is `'alert'`, and a failed
 request fires `xhr` with a null `json`: `js/dataTables.js` line 5582 in 3.1.5, 5587 in 3.1.6), and the requests each
@@ -161,6 +246,31 @@ Options (`TotalCache` or a total store of your own, `RowHooks`, page limits, `sc
 
 A runnable example, FastAPI on SQLite with a DataTables page, is in
 [`examples/`](https://github.com/hniedner/datatables-backend/tree/main/examples); it is not part of the package.
+
+## Scope, status and alternatives
+
+The library is read-only and framework-agnostic.
+
+Other backends are not a supported extension point before 1.0: a backend outside this repository would have to import
+the plan's nodes (`datatables_backend._plan`), which are private and still change. That may open later.
+
+> Status: 0.2.0, alpha (PyPI classifier "Development Status :: 3 - Alpha"). Before 1.0, a patch release (0.x.y) may add
+> features and never breaks; a minor release (0.x) may break the Python API and lists each such change in
+> [CHANGELOG.md][changelog], so `~=0.2.0` takes every feature and fix and no break. The same holds on the wire: a patch
+> release may answer a request that an earlier one refused, and nothing else changes, except that a patch release may
+> refuse a request to close a security hole, and that a patch release may correct an answer that was wrong, or refuse a
+> number that the database or the library cannot represent, and its notes say so; what an accepted request means, the
+> shape of the answer and the set of error codes change only in a minor release whose notes say so. See
+> [docs/PRD.md][prd] for the scope and design.
+
+If you need a SQL backend with editing (DataTables Editor), use SpryMedia's own
+[`datatables_server`](https://pypi.org/project/datatables-server/). This library adds:
+
+- async SQLAlchemy;
+- a search-engine backend;
+- the same server-declared columns and safety rules on every source.
+
+datatables-backend is not affiliated with or endorsed by DataTables or SpryMedia.
 
 ## Tested with
 
@@ -210,6 +320,8 @@ The library does not change how a database compares values. Each rule below is s
 [decision-007]: https://github.com/hniedner/datatables-backend/blob/main/docs/decisions/007-columncontrol-wire-form.md#the-lists-options-under-server-side-processing-167
 [usage-columncontrol]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#columncontrol-list-options-from-the-data
 [usage]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md
+[usage-scope]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-filter-per-user-pass-it-to-fetch
+[usage-length]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#page-length
 [rules]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md
 [databases]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md
 [rules-columns]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#columns-and-ordering

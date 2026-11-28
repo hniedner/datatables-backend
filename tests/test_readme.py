@@ -1,5 +1,6 @@
 """The README's code blocks run as written: the PyPI page is the first thing an adopter copies, so a renamed argument or
-a removed export fails here. SQL runs on SQLite (aiosqlite), OpenSearch on a recording client; the names a block takes
+a removed export fails here. The first block is a whole application and runs as pasted, with nothing supplied. The
+others are fragments: SQL runs on SQLite (aiosqlite), OpenSearch on a recording client, and the names a fragment takes
 from the reader's app (a table, a session, a request) are supplied."""
 
 import asyncio
@@ -37,8 +38,39 @@ def run(marker: str, **names: Any) -> Any:
     return scope['example']()
 
 
-def test_the_readme_holds_the_three_examples_this_file_runs():
-    assert len(BLOCKS) == 3
+def pasted(marker: str) -> dict[str, Any]:
+    """Run the one block that holds ``marker`` as a module would, with no name supplied, and return its names."""
+    (block,) = (block for block in BLOCKS if marker in block)
+    scope: dict[str, Any] = {'__name__': 'app'}
+    exec(compile(block, 'README.md', 'exec'), scope)  # noqa: S102
+    return scope
+
+
+def test_the_readme_holds_the_five_examples_this_file_runs():
+    assert len(BLOCKS) == 5
+
+
+def test_the_first_example_is_an_application_that_answers_a_request_as_pasted():
+    """The README's first block: pasted into `app.py` it serves its two rows, searched and sorted by the table it
+    declares, with nothing else defined by the reader."""
+    app = pasted('lifespan')['app']
+    sent = {**REQUEST, 'order': [{'column': 1, 'dir': 'desc'}], 'search': {'value': 'example.org'}}
+    with TestClient(app) as client:
+        answer = client.post('/users/table', json=sent).json()
+        narrowed = client.post('/users/table', json={**sent, 'search': {'value': 'ann'}}).json()
+    assert [row['email'] for row in answer['data']] == ['bob@example.org', 'ann@example.org']
+    assert [row['email'] for row in narrowed['data']] == ['ann@example.org']
+
+
+async def test_the_function_over_both_tables_protocols_answers_for_either():
+    """The block under "The same table on OpenSearch": one function, typed once, for any table."""
+    answer = pasted('AsyncTable[H, S]')['answer']
+
+    class Table:
+        async def fetch(self, params: DTParams, handle: str, /, *, scope: None = None) -> DTResponse:
+            return DTResponse(draw=params.draw, recordsTotal=len(handle))
+
+    assert (await answer(Table(), parse_request(REQUEST), 'abc'))['recordsTotal'] == 3
 
 
 async def test_the_sql_example_answers_a_request_on_sqlite(tmp_path: Path):
@@ -62,7 +94,7 @@ async def test_the_sql_example_answers_a_request_on_sqlite(tmp_path: Path):
             ],
         )
     answer = await run(
-        'SQLTable(', users_table=users_table, request_json=REQUEST, AsyncSession=AsyncSession, engine=engine
+        'base_filter', users_table=users_table, request_json=REQUEST, AsyncSession=AsyncSession, engine=engine
     )
     await engine.dispose()
     assert answer['draw'] == 3
@@ -89,7 +121,7 @@ async def test_the_opensearch_example_searches_its_index():
 
     params = parse_request(REQUEST)
     await run('SearchTable(', params=params, AsyncOpenSearch=RecordingClient)
-    assert searches[0]['index'] == 'reports'
+    assert searches[0]['index'] == 'users'
 
 
 def bracketed(value: Any, key: str = '') -> dict[str, str]:
@@ -117,7 +149,7 @@ def test_the_fastapi_example_reads_a_form_post_and_a_json_post_alike():
             return DTResponse(draw=params.draw)
 
     app = FastAPI()
-    asyncio.run(run('DataTablesParams', app=app, users=Users(), Any=Any, SessionDep=Annotated[int, Depends(lambda: 1)]))
+    asyncio.run(run('SessionDep', app=app, users=Users(), Any=Any, SessionDep=Annotated[int, Depends(lambda: 1)]))
     client = TestClient(app)
     assert client.post('/users/table', json=sent).json()['draw'] == 3  # `ajax.submitAs: 'json'`
     assert client.post('/users/table', data=bracketed(sent)).json()['draw'] == 3  # DataTables' default POST
