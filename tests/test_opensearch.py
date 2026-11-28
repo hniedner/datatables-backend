@@ -147,6 +147,25 @@ async def test_the_async_fetch_fills_the_total_cache_with_an_unfiltered_request_
     assert client.counts == []
 
 
+def test_an_unfiltered_draw_answers_its_own_count_and_not_a_cached_total():
+    """PRD-C8: when nothing filters, `recordsTotal` is the search's own count. A filtered draw cached 40, and the
+    index has 41 documents since: the unfiltered draw answers 41 of 41, never 41 of 40."""
+    client = Client(total=41, count=40)
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
+    cached.fetch_sync(request(*NAMES, search={'value': 'x'}), client)
+    response = cached.fetch_sync(request(*NAMES), client)
+    assert (response.recordsTotal, response.recordsFiltered) == (41, 41)
+
+
+async def test_the_async_fetch_answers_an_unfiltered_draw_by_its_own_count_and_not_a_cached_total():
+    """PRD-C8 through `fetch`, which reads the cache in a copy of its own."""
+    client = AsyncClient(total=41, count=40)
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
+    await cached.fetch(request(*NAMES, search={'value': 'x'}), client)
+    response = await cached.fetch(request(*NAMES), client)
+    assert (response.recordsTotal, response.recordsFiltered) == (41, 41)
+
+
 async def test_the_async_fetch_answers_a_user_error_too():
     """SPEC-E1.1 says `fetch` and `fetch_sync`: each has its own place where the mistake becomes an answer, and
     nothing is sent from either."""
