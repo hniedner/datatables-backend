@@ -76,17 +76,16 @@ Save it as `app.py` and run `uvicorn app:app` (`pip install uvicorn`). Point a D
 `ajax: { url: '/users/table', type: 'POST' }` at it (the FastAPI section below shows the client), or try the
 [example application](https://github.com/hniedner/datatables-backend/tree/main/examples), whose page is pictured here:
 
-![The example page: a Colour filter set to blue above a table, and the server's message for a search that holds a tab character](https://raw.githubusercontent.com/hniedner/datatables-backend/main/docs/images/example-page.jpg)
+![The example page: a Colour filter set to blue above a table, and the server's message for a search with a tab character in it](https://raw.githubusercontent.com/hniedner/datatables-backend/main/docs/images/example-page.jpg)
 
 *The page of [`examples/`](https://github.com/hniedner/datatables-backend/tree/main/examples), served by this library on
-SQLite: a filter set on the Colour control, and the message the server answers for a search that holds a tab character,
-shown by the page next to the table.*
+SQLite. The Colour control is set, and the page shows the message the server answers for a search with a tab character
+in it.*
 
 ## The same table on OpenSearch
 
-The declaration changes and the route does not: the same columns, the same safety rules, and the same line in the
-endpoint, `(await users.fetch(params, handle)).to_dict()`, where the handle is an `AsyncSession` on SQL and a client on
-OpenSearch.
+Only the declaration changes. The columns and the safety rules are the same, and so is the route's line
+`(await users.fetch(params, handle)).to_dict()`: the handle is an `AsyncSession` on SQL and a client on OpenSearch.
 
 ```python
 from datatables_backend import Column
@@ -105,7 +104,7 @@ response = await users.fetch(params, AsyncOpenSearch(hosts=['http://localhost:92
 ```
 
 An application that serves either backend writes one function over the tables' two Protocols, `SyncTable` and
-`AsyncTable`; the handle is positional-only, so each table keeps its own name for it:
+`AsyncTable`. The handle is positional-only, because each table names it for what it is:
 
 ```python
 from datatables_backend import AsyncTable, DTParams
@@ -165,7 +164,7 @@ async def users_table(params: DataTablesParams, session: SessionDep) -> dict[str
     return (await users.fetch(params, session)).to_dict()
 ```
 
-On the page, DataTables' default POST (a form) is read as it comes, so the client needs no `data` or `contentType`:
+On the page, DataTables' default POST (a form) is read as it comes. The client sets neither `data` nor `contentType`:
 
 ```js
 DataTable.ext.errMode = (settings, techNote, message) => console.warn(message); // no alert(); the page shows the error
@@ -184,8 +183,8 @@ table.on('xhr', (e, settings, json) => {
 ```
 
 A user's mistake comes back as HTTP 200 with `error` and `error_code` in the answer. DataTables shows an `error` in a
-browser `alert()` unless `DataTable.ext.errMode` says otherwise, and `errMode: 'none'` would also silence its own
-configuration warnings, so the example logs them. `#users-error` is an element of yours.
+browser `alert()` unless `DataTable.ext.errMode` says otherwise, and `errMode: 'none'` would also hide its own
+configuration warnings. The example logs them instead. `#users-error` is an element of yours.
 
 What was checked, in DataTables 3.1.5 and 3.1.6: the source of both (the default `errMode` is `'alert'`, and a failed
 request fires `xhr` with a null `json`: `js/dataTables.js` line 5582 in 3.1.5, 5587 in 3.1.6), and the requests each
