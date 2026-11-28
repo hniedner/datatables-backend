@@ -5,6 +5,7 @@ import logging
 import time
 from typing import Any
 
+from pydantic import ValidationError
 import pytest
 
 from datatables_backend import DTColumn
@@ -1080,12 +1081,52 @@ def test_a_length_from_one_to_the_limit_is_read(length: int):
     assert parse_request({'length': length}).length == length
 
 
-@pytest.mark.parametrize(('length', 'limit'), [(0, 1000), (-1, 1000), (1001, 1000), (51, 50)])
-def test_a_length_outside_one_to_the_limit_is_refused(length: int, limit: int):
-    """SPEC-P13.1: the limit is the caller's `max_length`, 1000 by default."""
+@pytest.mark.parametrize(
+    ('length', 'limit', 'message'),
+    [
+        (0, 1000, 'Invalid length parameter: send a whole number from 1 to 2147483647.'),
+        (-1, 1000, 'Invalid length parameter: send a whole number from 1 to 2147483647.'),
+        (1001, 1000, 'Invalid length parameter: at most 1000 rows per request.'),
+        (51, 50, 'Invalid length parameter: at most 50 rows per request.'),
+    ],
+)
+def test_a_length_outside_one_to_the_limit_is_refused(length: int, limit: int, message: str):
+    """SPEC-P13.1: the limit is the caller's `max_length`, 1000 by default, and the message says it."""
     with pytest.raises(MalformedRequest) as refused:
         parse_request({'length': length}, max_length=limit)
-    assert refused.value.parameter == 'length'
+    assert (refused.value.parameter, str(refused.value)) == ('length', message)
+
+
+def test_a_dtparams_validated_without_parse_request_is_held_to_the_default_limit():
+    """SPEC-P13.2: code that validates `DTParams` itself gets the ceiling too; without it a page could ask the database
+    for 2^31-1 rows."""
+    assert DTParams.model_validate({'length': 1000}).length == 1000
+    with pytest.raises(ValidationError, match='at most 1000 rows per request'):
+        DTParams.model_validate({'length': 1001})
+
+
+@pytest.mark.parametrize('index', [1, -1])
+def test_a_dtparams_validated_without_parse_request_refuses_an_order_outside_its_columns(index: int):
+    """SPEC-O1.9: index 1 of one column raised IndexError in `fetch`, and -1 sorted by the last column without a
+    word."""
+    with pytest.raises(ValidationError, match="index of one of the request's columns"):
+        DTParams.model_validate({'columns': [{'data': 'a'}], 'order': [{'column': index}]})
+
+
+@pytest.mark.parametrize(
+    ('body', 'parameter'),
+    [
+        ({'columns': [{'searchable': 'yes'}], 'order': [{'column': 5}]}, 'columns'),
+        ({'columns': [{'searchable': 'yes'}], 'length': 5000}, 'columns'),
+        ({'order': [{'column': 5}], 'length': 5000}, 'order'),
+    ],
+    ids=['field-before-order', 'field-before-length', 'order-before-length'],
+)
+def test_of_two_malformed_parameters_the_earlier_check_is_named(body: dict[str, Any], parameter: str):
+    """SPEC-P12.3: a value Pydantic refuses first, then an order index outside the columns, then the page length."""
+    with pytest.raises(MalformedRequest) as refused:
+        parse_request(body)
+    assert refused.value.parameter == parameter
 
 
 def test_a_response_holds_exactly_the_fields_datatables_and_the_error_use():

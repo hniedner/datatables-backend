@@ -139,8 +139,7 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]). The rules below are
   counts first, one or two.
 - The page length has a ceiling of 1000 rows by default (`MAX_PAGE_LENGTH`). A request for more is refused:
   `parse_request` raises `MalformedRequest`, and the FastAPI dependency `DataTablesParams` answers 422. `parse_request`
-  takes another limit as `max_length`, and the dependency keeps the default ([page length][usage-length]). A
-  `DTParams` you build another way, such as a plain Pydantic body, is not held to that ceiling.
+  takes another limit as `max_length`, and the dependency keeps the default ([page length][usage-length]).
 - The library's own error messages and log lines never contain a search value or a name the client sent; a name is
   logged only when you declared it. A SQL error that passes through lists the bound values, unless the engine is made
   with `hide_parameters=True` (`create_engine` or `create_async_engine`); a message the database or OpenSearch writes

@@ -98,8 +98,17 @@ Statements tagged `[core]` check `parse_request` alone; those tagged `[all]` als
   false.` (`orderable`, `regex`, and for `data` text, a whole number, an object or null), `Invalid order parameter:
   dir must be asc or desc.`; an order index outside the columns says it must name one of the request's columns. A
   field is named only from the protocol's own, never a client's key, and the value is never shown.
+- **SPEC-P12.3** [core] Of two refusals in one request, `parse_request` names the earlier check's parameter: a value
+  Pydantic refuses (`columns[0][searchable]` `yes`) before an `order` index outside the columns and before `length`
+  5000; that `order` index before `length` 5000.
 - **SPEC-P13.1** [core] `length` 1 and 1000 parse; 0, -1 and 1001 → `MalformedRequest`; with the maximum set to 50,
-  51 → `MalformedRequest`.
+  51 → `MalformedRequest`. The message of 1001 is `Invalid length parameter: at most 1000 rows per request.`, and of
+  51 with the maximum 50 `Invalid length parameter: at most 50 rows per request.`
+- **SPEC-P13.2** [core] `DTParams.model_validate` reads `length` 1000 and refuses 1001 with a `ValidationError` whose
+  message is that of `SPEC-P13.1`.
+- **SPEC-P13.3** [FastAPI] A route that takes `params: DTParams` as its JSON body answers `length` 1001, and an
+  `order` index 1 on a request of one column, with FastAPI's own HTTP 422, whose one error has `loc` `["body"]` and
+  the message `parse_request` gives.
 - **SPEC-P14.1** [core] `columns[0][searchable]`, `columns[0][orderable]`, `columns[0][search][regex]` and
   `search[regex]` as the JSON booleans, and as the text `true` and `false` (form and JSON), read as `True` and
   `False`; as `"yes"`, `"True"`, `"TRUE"`, `"on"`, `"1"`, the empty text, the JSON integers 0, 1 and 2, or `null`, →

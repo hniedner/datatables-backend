@@ -198,10 +198,12 @@ the request's columns (PRD-O1) names `order`.
 #### PRD-P13
 
 `length` is between 1 and a configured maximum (default 1000); any other value, "All" (`-1`) included, raises
-`MalformedRequest`.
+`MalformedRequest`. A `DTParams` validated without `parse_request` is held by Pydantic's own validation to the default
+maximum, and to `order` indexes within its columns (PRD-O1).
 
 - **Reason:** An unbounded page is the first way a table query goes wrong; SvelteDT pages at most 1000 rows (its
-  `docs/departures.md`, DEP-13).
+  `docs/departures.md`, DEP-13). A route that takes `DTParams` as its body is the most natural use of Pydantic, so it
+  gets the same ceiling, not none.
 - **Priority:** must
 
 #### PRD-P14

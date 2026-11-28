@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from datatables_backend import Column
+from datatables_backend import DTParams
 from datatables_backend import DTResponse
 from datatables_backend.fastapi import DataTablesParams
 from datatables_backend.opensearch import SearchTable
@@ -51,6 +52,30 @@ def test_a_malformed_request_answers_422_with_its_draw_naming_only_the_parameter
     assert response.json() == {
         'detail': {'message': 'Invalid length parameter: send a whole number, as DataTables does.', 'draw': 5}
     }
+
+
+@app.post('/plain')
+def plain(params: DTParams) -> dict[str, int]:
+    return {'length': params.length}
+
+
+@pytest.mark.parametrize(
+    ('body', 'message'),
+    [
+        ({'length': 1001}, 'Invalid length parameter: at most 1000 rows per request.'),
+        (
+            {'columns': [{'data': 'a'}], 'order': [{'column': 1}]},
+            "Invalid order parameter: column must be the index of one of the request's columns.",
+        ),
+    ],
+    ids=['length', 'order'],
+)
+def test_a_route_that_takes_dtparams_as_its_body_answers_fastapis_own_422(body: dict[str, Any], message: str):
+    """SPEC-P13.3: FastAPI's validation answer, at the body as a whole, never a page over the ceiling nor a 500."""
+    response = TestClient(app, raise_server_exceptions=False).post('/plain', json=body)
+    assert response.status_code == 422
+    [error] = response.json()['detail']
+    assert (error['loc'], error['msg']) == (['body'], message)
 
 
 def test_a_422_leaves_out_a_draw_that_could_not_be_read():
