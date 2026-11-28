@@ -8,7 +8,7 @@ fetch; the tag names where each is checked (see `README.md`).
 - **SPEC-Q2.1** [CI install-isolation] The wheel's metadata declares the extras `sqlalchemy`, `opensearch` and
   `fastapi`, and no other (the job asserts its matrix equals core plus the declared extras).
 - **SPEC-Q3.1** [CI install-isolation] With only the core installed, importing `datatables_backend` and its core
-  modules (`protocol`, `columns`, `_plan`, `rows`, `cache`) succeeds; with one extra installed, its backend imports
+  modules (`protocol`, `columns`, `_plan`, `rows`, `cache`, `tables`) succeeds; with one extra installed, its backend imports
   without the others.
 - **SPEC-Q3.2** [CI install-isolation] With every extra and `greenlet` installed, importing each backend loads no
   top-level package that another extra requires directly, and importing the SQL backend loads no
