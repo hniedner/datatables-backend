@@ -519,8 +519,8 @@ def _lookup(declared: Mapping[str, Column], name: str, reason: str) -> Column:
 def _orders(
     params: DTParams, declared: Mapping[str, Column], describe: Callable[[Column], Capabilities], mistakes: Mistakes
 ) -> list[Order]:
-    """The entries of the request's order, in order, each kept unless it is skipped or a mistake (kept in
-    ``mistakes``)."""
+    """The entries of the request's order, in order. An entry is left out when it is skipped, when it is a mistake
+    (kept in ``mistakes``), or when an earlier entry already sorts by its field."""
     order: list[Order] = []
     for item in params.order:
         with mistakes.part():
@@ -562,7 +562,8 @@ def _column_filter(
     describe: Callable[[Column], Capabilities],
     hooked: Callable[[Column, str], Any],
 ) -> Filter | Group | None:
-    """The filter of one column search, after the checks that run before every refusal of step 4 (PRD-E3)."""
+    """The filter of one column search. It checks the control characters and the bounds first, since they come before
+    every refusal of step 4 (PRD-E3), then the column."""
     _no_control_character([part.value, *(part.multi_values or [])], declared.get(key))
     _within_the_bounds_of(part, declared.get(key), describe)  # before step 4 can hide them
     column = _filterable(_lookup(declared, key, FILTER_NOT_OFFERED))
@@ -1347,7 +1348,7 @@ def _day_span(text: str, column: Column) -> tuple[date, date]:
 
 def _span_start(value: str, form: re.Match[str] | None) -> date | None:
     """The first day of ``value``, a year or a month as ``_YEAR_OR_MONTH`` matched it (``form``), else a day as
-    ``_written_day`` reads it; None for none that exists."""
+    ``_written_day`` reads it; None when it names no day that exists or is written in none of these forms."""
     try:
         return date(int(form['year']), int(form['month'] or 1), 1) if form else _written_day(value)
     except ValueError:  # the year 0000, or a month that does not exist
