@@ -518,8 +518,8 @@ def _encodable(body: dict[str, Any]) -> None:
 
 
 def _validated(body: dict[str, Any]) -> DTParams:
-    """``body`` as ``DTParams``. Raises ``MalformedRequest`` naming the request parameter that failed, and what to send
-    for it."""
+    """``body`` as ``DTParams``. Raises ``MalformedRequest`` naming the request parameter that failed and, where known,
+    what to send for it."""
     try:
         return DTParams.model_validate(body)
     except ValidationError as exc:
@@ -622,7 +622,8 @@ def _items_of(data: Mapping[str, Any] | Iterable[tuple[str, Any]]) -> Iterable[t
 
 def _add(root: dict[str, Any], key: str, raw: Any) -> None:
     """Put the value or values of one flat key into ``root``, under its path; a key that is not the request's own is
-    left out. Raises ``MalformedRequest`` for a key that is no text."""
+    left out. Raises ``MalformedRequest`` for a key that is no text, and as ``_path``, ``_values_of`` and ``_assign``
+    do."""
     if not isinstance(key, str):
         raise MalformedRequest('The table request is malformed.')
     path = _path(key)
@@ -698,8 +699,8 @@ def _appended(mapping: dict[str, Any]) -> list[Any] | None:
 
 
 def _indexed(converted: dict[str, Any]) -> Any:
-    """``converted`` as a list when its keys are the indexes 0..n-1, in order; otherwise as it is. Raises
-    ``MalformedRequest`` for indexes with a gap or a repeat."""
+    """``converted`` as a list in index order when its keys are the indexes 0..n-1; otherwise as it is. Raises
+    ``MalformedRequest`` for indexes with a gap."""
     if converted and all(_index(key) for key in converted):
         indexes = sorted(int(key) for key in converted)
         if indexes != list(range(len(indexes))):

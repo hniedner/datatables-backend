@@ -64,7 +64,7 @@ async def _data(request: Request) -> Any:
 
 
 def _unprocessable(exc: MalformedRequest) -> HTTPException:
-    """The 422 for a request the library could not read: its message, which names a parameter and never a value, and
+    """The 422 for a request the library could not read: its message, which may name a parameter and never a value, and
     the request's own ``draw`` when it could be read."""
     detail: dict[str, Any] = {'message': str(exc)}
     if exc.draw is not None:
