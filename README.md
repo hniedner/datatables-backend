@@ -1,6 +1,8 @@
 # datatables-backend
 
-Answer DataTables server-side requests (paging, sorting, search and SearchBuilder filters) from SQL or OpenSearch with one table declaration and the same safety rules on both.
+Answer DataTables server-side requests (paging, sorting, search and SearchBuilder filters) from SQL or OpenSearch with
+one table declaration. It is secure by default: every request is checked against that declaration before any query runs
+(see [Safety](#safety)).
 
 [![PyPI](https://img.shields.io/pypi/v/datatables-backend)](https://pypi.org/project/datatables-backend/)
 [![CI](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml)
@@ -121,6 +123,24 @@ async def answer[H, S](table: AsyncTable[H, S], params: DTParams, handle: H, /) 
 unique for every document; OpenSearch needs it, since an index has no primary key to break ties with, and on SQL it
 replaces the primary key. Its rules, the document `_id` and paging past the window are in [the OpenSearch
 rules][rules-opensearch].
+
+## Safety
+
+The declaration is all a client can reach. Each rule is stated in full in [docs/rules.md][rules]:
+
+- A client can search, sort or filter only the columns you declared. A filter or an order on another name is refused
+  as `invalid_filter`, and the global search leaves it out.
+- A bad filter, date, number or page is answered with a stable error code (`invalid_filter`, `invalid_date`,
+  `invalid_number`, `page_out_of_range`; [all eight][rules-errors]), not with a failed query. The FastAPI adapter sends
+  it as HTTP 200. It is found before the page is queried: on OpenSearch a page beyond the result window runs the two
+  counts first.
+- The page length has a ceiling, `MAX_PAGE_LENGTH` (1000 by default). A longer request raises `MalformedRequest`, which
+  the FastAPI dependency answers with 422 ([requests][rules-requests]).
+- An error message or a log line never contains a search value or a name the client sent; a name is logged only when
+  you declared it.
+- Values reach SQL as bound parameters, and OpenSearch as the values of structured queries, never as query text. A
+  pattern built from a value has its special characters escaped, and one limit of that is stated in
+  [the PRD][prd].
 
 ## Install options
 
