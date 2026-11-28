@@ -155,7 +155,7 @@ class _AsyncClient(Protocol):
 @dataclass(frozen=True)
 class _Request:
     search: dict[str, Any]
-    count: dict[str, Any] | None  # None: the search's own count is the total
+    count: dict[str, Any] | None  # None: nothing filters, so the filtered count is the total
     beyond: InvalidFilter | None = None  # set: the page is past the result window, so the counts run first (PRD-C11)
     flipped: list[dict[str, Any]] = field(default_factory=list)  # the sort of a reversed page (PRD-C10), if beyond
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
@@ -258,8 +258,9 @@ class SearchTable:
         return await self._fetch_within(params, request, client)
 
     async def _fetch_beyond(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
-        """A page beyond the result window: the counts run first (PRD-C11), then the reversed search of a page near the
-        end, if there is one."""
+        """A page beyond the result window: the filtered count runs first, and the total's when ``_total`` needs one
+        (PRD-C11). Then comes the reversed search of a page near the end or, when there is none, the empty page or the
+        refusal with those counts (``_past_the_window``)."""
         filtered = self._count(await client.count(index=self.index, body=request.filtered_count))
         total = await self._total_async(client, request, filtered)
         if (page := self._reversed_page(params, request, filtered)) is None:
@@ -269,8 +270,8 @@ class SearchTable:
         return self._response(params, answer, total, filtered, reverse=True)
 
     async def _fetch_within(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
-        """A page within the window: the search first, then a count where its own is only a lower bound, then the
-        total."""
+        """A page within the window: the search first; then a count of its query when the search's total is only a
+        lower bound; then the total (``_total``)."""
         answer = await client.search(index=self.index, body=request.search)
         filtered = self._filtered(answer)
         if _lower_bound(answer):
@@ -374,8 +375,8 @@ class SearchTable:
         return int(total['value'] if isinstance(total, Mapping) else total)
 
     def _total(self, client: _SyncClient, request: _Request, filtered: int) -> int:
-        """``recordsTotal``: the search's own count when the request filters nothing, else the store's, else a count,
-        which the store keeps."""
+        """``recordsTotal``: ``filtered`` when the request filters nothing, else the store's, else a count of the
+        limits. A total the store does not already hold is written to it; a stored one is returned as it is."""
         if request.count is None:
             total = filtered
         else:
@@ -388,7 +389,7 @@ class SearchTable:
         return total
 
     async def _total_async(self, client: _AsyncClient, request: _Request, filtered: int) -> int:
-        """``_total`` for ``fetch``, which awaits an async store and an async client."""
+        """``_total`` for ``fetch``: it awaits the client, and the store when that is async."""
         if request.count is None:
             total = filtered
         else:
@@ -753,6 +754,7 @@ def _filter_clause(node: Filter) -> dict[str, Any]:
 
 
 def _wrapper_clause(node: Not | Empty) -> dict[str, Any]:
+    """The clause of a negation or an empty test; the one family that recurses, since ``Not`` compiles its node."""
     field = node.column.source
     match node:
         case Not(node=Empty()):  # "not empty" is asked for directly, not as the negation of a negation
