@@ -583,8 +583,9 @@ def _searchable_columns(
 
 
 def _adds_something(search: Search, searched_words: Sequence[tuple[str, bool]], found: Sequence[object]) -> bool:
-    """Whether the global search adds anything: False for text with no word (PRD-F6). Raises the refusals that come
-    after the cap on words, in the order of PRD-E3: a list, a regex, no column to search."""
+    """Whether the global search adds anything: False for text with no word (PRD-F6). Raises its refusals of step 4
+    (PRD-E3), after the cap on words, in this order: a list, then, where the text has a word, a regex, then no column
+    to search."""
     if search.multi_values:  # refused as a form, so its entries are never read
         raise mistake('datatables_values_refused', SEARCH_VALUES)
     if not searched_words:  # text with no word adds nothing (PRD-F6)
@@ -603,8 +604,8 @@ def _alternatives_of(
     text: str,
     hooked: Callable[[Column, str], Any],
 ) -> Filter | Group | None:
-    """The global search as a filter: every word in some plain column, or, for a hooked column, the whole text equal
-    to its value; None where there is neither."""
+    """The global search as a filter: the words of the text matched in the plain columns (``_word``), or, for a hooked
+    column, the whole text equal to its value; None where there is neither."""
     alternatives: list[Filter | Group] = []
     if plain:
         alternatives.append(_all('AND', [_word(plain, word, negated) for word, negated in searched_words]))
@@ -1233,23 +1234,23 @@ def _plain_text_search(
     search: Search, column: Column, able: Capabilities, hooked: Callable[[Column, str], Any]
 ) -> Filter | Group | None:
     """A column search that holds text only: a hooked column's whole text, a single value where the column is
-    searched for one, else the words of the text."""
+    searched for one, else the words of the text. Text with no word is no search on a column of any type (PRD-F6):
+    ``_is_search`` leaves it out before this is called, so it holds a word here."""
     kind = able.type
     if column.search_value is not None:  # before the words: its text has no grammar, only a whole value (PRD-D17)
         # Python's strip is Unicode White_Space for admitted text: the characters it adds (U+001C to U+001F) are
         # control characters, which `_control_character` refuses
         whole = search.value.strip()
         return Equals(column, kind, hooked(column, whole)) if whole else None
-    searched_words = _words(search.value)
-    if not searched_words:  # no word is no search, on a column of any type (PRD-F6)
-        return None
     single = _single_value(search.value, column, able)
-    return single if single is not None else _all('AND', [_word([(column, kind)], w, n) for w, n in searched_words])
+    if single is not None:
+        return single
+    return _all('AND', [_word([(column, kind)], word, negated) for word, negated in _words(search.value)])
 
 
 def _single_value(text: str, column: Column, able: Capabilities) -> Filter | None:
-    """The exact value a boolean column's text, or a number or date column's where the backend has no text of it to
-    search in, names; None for a column searched for words."""
+    """The exact value (for a date, the span) a boolean column's text, or a number or date column's where the backend
+    has no text of it to search in, names; None for a column searched for words."""
     kind = able.type
     if kind == 'boolean':
         return OneOf(column, kind, (parse_boolean(text, column),))
@@ -1321,10 +1322,11 @@ def _alternatives(pattern: str) -> list[str] | None:
 
 
 def _unanchored(pattern: str) -> tuple[str, bool]:
-    """``pattern`` without its anchors and group, and whether it is anchored without a group, which holds one value."""
+    """``pattern`` without its anchors and the group inside them, and whether it is anchored without a group, which
+    holds one value."""
     # A `$` at the end is taken for the anchor also after a backslash: after escaped backslashes it is one (the
     # value `C:\` is written `^C:\\$`), and were it escaped itself, what is left would end in a lone backslash,
-    # which `_tokens` refuses as the unanchored `^` would be
+    # which `_tokens` refuses, as `_split_on_bars` refuses the unanchored `^`
     if not (pattern.startswith('^') and pattern.endswith('$')):
         return pattern, False
     body = pattern[1:-1]
