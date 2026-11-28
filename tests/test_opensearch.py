@@ -2159,22 +2159,10 @@ async def test_the_async_fetch_counts_a_cached_total_once_between_two_requests_w
     assert len(client.counts) == 1
 
 
-class Puts(Store):
-    """`Store` that counts its `put` calls."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.puts = 0
-
-    def put(self, key: str, total: int) -> None:
-        self.puts += 1
-        super().put(key, total)
-
-
 def test_a_cached_total_is_read_and_not_written_again():
-    """PRD-C14, PRD-C16: a hit is not put again, so `TotalCache` (whose `put` starts the TTL anew) ends a total `ttl`
-    after it was counted, however often it is read. Two filtered draws put the total once."""
-    store = Puts()
+    """PRD-C14, PRD-C16: a hit is not put again, so `TotalCache` (whose `put` starts the TTL anew) ends a total `ttl` after
+    it was counted, however often it is read. Two filtered draws put the total once."""
+    store = Store()
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
     for _ in range(2):
         cached.fetch_sync(request(*NAMES, search={'value': 'x'}), Client(total=3, count=40))
@@ -2184,11 +2172,10 @@ def test_a_cached_total_is_read_and_not_written_again():
 async def test_the_async_fetch_reads_a_cached_total_and_does_not_write_it_again():
     """PRD-C14, PRD-C16 through `fetch`, which reads and writes the store in a copy of its own."""
     store = AsyncStore()
-    store.inner = puts = Puts()
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
     for _ in range(2):
         await cached.fetch(request(*NAMES, search={'value': 'x'}), AsyncClient(total=3, count=40))
-    assert puts.puts == 1
+    assert store.inner.puts == 1
 
 
 SCOPE_VALUE = 'tenant-zq-4711'

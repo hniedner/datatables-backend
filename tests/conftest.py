@@ -387,11 +387,13 @@ def reshaped(key: str, form: str) -> str:
 
 
 class Store:
-    """A total store that is no `TotalCache`: a dict, with the keys it was given kept for the tests to read."""
+    """A total store that is no `TotalCache`: a dict, with the keys it was given and the number of `put` calls kept for
+    the tests to read."""
 
     def __init__(self) -> None:
         self.totals: dict[str, int] = {}
         self.keys: list[str] = []
+        self.puts = 0
 
     def get(self, key: str) -> int | None:
         self.keys.append(key)
@@ -399,6 +401,7 @@ class Store:
 
     def put(self, key: str, total: int) -> None:
         self.keys.append(key)
+        self.puts += 1
         self.totals[key] = total
 
 
