@@ -735,6 +735,15 @@ def test_a_field_and_a_value_under_one_append_are_refused_in_either_order(key: s
         parse_request(pairs if field_first else pairs[::-1])
 
 
+@pytest.mark.parametrize('value_first', [True, False])
+def test_a_value_and_a_field_under_one_key_are_refused_in_either_order(value_first: bool):
+    """PRD-P6: keys that collide are refused wherever they stand. Catches a field read under a part that
+    already holds a value and let through, which makes the refusal depend on the order of the keys."""
+    pairs = [('draw', '1'), ('start', '0'), ('start[x]', '2')]
+    with pytest.raises(MalformedRequest):
+        parse_request(pairs if value_first else [pairs[0], pairs[2], pairs[1]])
+
+
 def _with_columncontrol(columncontrol: dict[str, Any]) -> dict[str, Any]:
     """A request whose third column holds ColumnControl's part, as the client's JSON body (`submitAs: 'json'`) has it;
     `as_pairs` writes the same as the form DataTables posts by default."""
