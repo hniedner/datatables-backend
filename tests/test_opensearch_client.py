@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 import json
 from typing import Any
+from typing import override
 
 from opensearchpy import AsyncConnection
 from opensearchpy import AsyncOpenSearch
@@ -45,7 +46,8 @@ def answer(method: str, url: str, body: bytes | str | None) -> tuple[int, dict[s
 
 
 class StubConnection(Connection):
-    def perform_request(  # noqa: PLR0913, PLR0917  # the signature of opensearch-py's Connection
+    @override
+    def perform_request(
         self,
         method: str,
         url: str,
@@ -59,7 +61,8 @@ class StubConnection(Connection):
 
 
 class StubAsyncConnection(AsyncConnection):
-    async def perform_request(  # noqa: PLR0913, PLR0917  # the signature of opensearch-py's AsyncConnection
+    @override
+    async def perform_request(
         self,
         method: str,
         url: str,
@@ -71,6 +74,7 @@ class StubAsyncConnection(AsyncConnection):
     ) -> Any:
         return answer(method, url, body)
 
+    @override
     async def close(self) -> None:
         pass
 
