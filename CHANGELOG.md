@@ -38,44 +38,30 @@ and a number too close to zero for a double now answers as `0`. Nothing else nee
     a whole string, the first request that compared a search value with the column (`=`, `!=`, a column search or the
     global search) raised `TypeError`, and a falsy one silently made the column compare by whole value. Pass a function
     from the search text to the value to compare, or remove it.
-  - **An empty column name or `field`, or a name of `None`** (both backends): an empty `field` was read as the name, and
-    an empty name with no `field` sent an empty field name to OpenSearch (`null` for `None`); on SQL it was refused only
-    as a missing column, with no fix, and a `None` name with no `field` raised SQLAlchemy's `ArgumentError`. Give the
-    column a non-empty name, and drop an empty `field=` or give it the source's name.
-  - **A `number=` or `text=` on an `IndexColumn`, or a `type=` on a `Column`, that is none of its accepted values**: a
-    number kind this library did not know (`number='double'`, until it was added above) or a misspelled one failed the
-    first filter that carried a number to that column (a SearchBuilder condition, a column search or a list) with a
-    `KeyError`, and a misspelled `type=` failed the first SearchBuilder condition on it, both a 500 through the FastAPI
-    adapter (on SQL, unless the check that a declared `type=` fits the column's SQL type refused a `type=` first). A
-    misspelled `text=` on a string column had its whole-string conditions (`=`, `!=`, starts with, ends with and their
-    negations), its lists of exact values (a `multi_values` list, a categorical regex, a ColumnControl list) and its
-    ordering wrongly refused, and matched contains, a column search and the global search as analysed text only (no
-    substring inside a word). Use one of the accepted values, which the message lists.
+  - **An empty column name or `field`, or a name of `None`** (both backends): it reached the source as an empty or
+    `null` field name, or was refused as a missing column with no fix. Give the column a non-empty name, and drop an
+    empty `field=` or give it the source's name.
+  - **A `number=` or `text=` on an `IndexColumn`, or a `type=` on a `Column`, that is none of its accepted
+    values**, such as a misspelling: a `number=` failed the first filter that carried a number to the column, and a
+    `type=` the first SearchBuilder condition on it (each a 500 through the FastAPI adapter), and a `text=` wrongly
+    refused the column's whole-string conditions, lists and ordering and matched its searches as analysed text only. Use
+    one of the accepted values, which the message lists; `number='double'` and `'scaled_float'` are accepted now (see
+    Added).
 - **`IndexColumn.text` is `None` when it is not declared** (OpenSearch), where it was `'text+keyword'`. If your code
   reads `column.text`, or compares an `IndexColumn` with one built with `text='text+keyword'` (`IndexColumn('x') ==
   IndexColumn('x', text='text+keyword')` is now false), read `None` as `'text+keyword'` on a string column; a string
   column that does not declare it is still read as `text+keyword`, so its answers do not change. An explicit
-  `text=None` (which the type did not allow) now behaves as not declaring it: 0.1.3 refused its whole-string conditions
-  (`=`, `!=`, starts with, ends with and their negations), its lists of exact values and its ordering, and matched
-  contains, a column search and the global search as analysed text only.
+  `text=None`, which the type did not allow, now behaves as not declaring it.
 
 ### Fixed
 
-- On OpenSearch, a number written as zero with a sign, such as `-0.00`, or too close to zero for a double, such as
-  `-1e-400`, is sent as `0`, as `0` is: a whole number goes as written, and one written with a point or an exponent as
-  the nearest double, or as `0` when that double is zero, as a SQL `Float` column compares it. Before, such a number
-  with a minus sign (a whole `-0` was always sent as `0`) was sent as -0.0, which a `double`, `float` or `half_float`
-  field keeps apart from 0.0. So on a document holding 0.0 there, SearchBuilder `=` and `<=` with it, a column search
-  of it and a list entry of it (a `multi_values` list, a categorical regex or a ColumnControl list) missed the
-  document, while `>` and `!=` found it. Each now answers as for `0`.
-  - For `-0.00`, which is zero, that is the fix. For `-1e-400`, which is not exactly zero, it trades the exact answer
-    for the nearest double's: `=`, `<=`, a column search and a list entry now find the document where they found none,
-    and `>` and `!=` no longer find it.
-  - For a document holding -0.0 in a `double` or a `float` field, `=`, `>=`, a column search and a list entry with
-    either no longer find it, and `<` and `!=` now do; `between` and `!between` with it as a bound answer as for `0`
-    too.
-  - A number that is tiny only in a `float` or `half_float` field's own format (`-1e-50`, `-1e-10`) is sent as it is,
-    as before.
+- On OpenSearch, a number written as zero with a minus sign and a point or an exponent, such as `-0.00`, or too close
+  to zero for a double, such as `-1e-400`, is sent as `0` and answers as `0` does, as a SQL `Float` column compares it.
+  Before, it was sent as -0.0, which a `double`, `float` or `half_float` field keeps apart from 0.0: on a document
+  holding 0.0, `=`, `<=`, a column search and a list entry missed it, while `>` and `!=` found it. Two answers to know:
+  `-1e-400` is not exactly zero, so it now gets the nearest double's answer where it got the exact one; and a document
+  that itself holds -0.0 is no longer found by `=` with such a number, as it is not by `= 0`. docs/databases.md has
+  every operator ("A `double`, `float` or `half_float` field keeps -0.0 apart from 0.0").
 - On OpenSearch, a column declared `half_float` (`IndexColumn(number='half_float')`) answers `invalid_number` for
   `65519.999`, which the field reads through a 32-bit float as 65520.0 and refuses; before, the request failed with the
   server's own 400 (`[half_float] supports only finite values, but got [65520.0]`).
@@ -84,8 +70,8 @@ and a number too close to zero for a double now answers as `0`. Nothing else nee
   too (it was refused for having too many digits after the point), as are `100e-16385` and `0e-16384`; `1e-16384` and
   its spellings are still `invalid_number`, and so is a nonzero number with a negative exponent beyond what a decimal
   holds (`1e-9999999999999999999`), which used to be told "needs one number" and now gets this limit's reason. On SQL
-  Server, on a `Numeric` column (behind a `TypeDecorator` too) or a plain integer column, of the numbers answered above
-  only `0e-16384` is answered there: its limit of 38 digits refuses the others.
+  Server, on a `Numeric` column (behind a `TypeDecorator` too) or a plain integer column, the limit of 38 digits still
+  refuses these, except `0e-16384`.
 - SearchBuilder's `between` and `!between` take their two values in either order, as SearchBuilder's own filter does:
   `between` `8` and `7` is the range from 7 to 8. Before, a reversed pair answered no row for `between` and every row,
   rows without a value too, for `!between`. Numbers are compared as numbers and dates as days, so `10` and `9` are taken
