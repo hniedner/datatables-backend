@@ -571,8 +571,9 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F45.11** [SQL] A control character in a ColumnControl value (`contains`, `equal`, a list entry) →
   `invalid_character`, and a value over 255 code points → `value_too_long`, each before the `invalid_filter` of another
   column's refused logic, and also on a column with no name, whose own refusal is of a later step (PRD-E3).
-- **SPEC-F45.12** [SQL] A ColumnControl search or list on a column the server declares unsearchable, on one it does not
-  declare and on one with no name → `invalid_filter` (PRD-F41), never dropped.
+- **SPEC-F45.12** [SQL] A ColumnControl search (for `contains`, a value with a word, see `SPEC-F6.6`) or list on a
+  column the server declares unsearchable, on one it does not declare and on one with no name → `invalid_filter`
+  (PRD-F41), never dropped.
 - **SPEC-F45.13** [all] On `price`: `greater` `7` → rows 2, 3; `greaterOrEqual` `8` → 2, 3; `less` `8` → 1; `lessOrEqual`
   `8` → 1, 3. Row 4, with no price, is in none (section 5). On OS each sends the body of `>`, `>=`, `<` and `<=`,
   whose rows the live module pins, the missing value left out (`test_searchbuilder_conditions` on `pages`).
