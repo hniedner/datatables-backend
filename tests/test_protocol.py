@@ -378,6 +378,20 @@ def test_a_key_that_is_no_text_is_refused():
         parse_request([('draw', '1'), (1, 'x')])  # pyright: ignore[reportArgumentType]  # what the test sends
 
 
+def test_an_item_of_three_is_no_pair_and_is_refused():
+    """PRD-P6: a list of key-value pairs holds pairs only. Catches an item of more than two read as a pair, which fails
+    to unpack instead of being refused."""
+    with pytest.raises(MalformedRequest):
+        parse_request([('draw', '1', 'x')])  # pyright: ignore[reportArgumentType]  # what the test sends
+
+
+def test_a_tuple_value_is_the_wrong_type_and_not_a_list_of_values():
+    """PRD-P6: only a list holds several values of one flat key. Catches a tuple read as a list, whose single item
+    would then be a valid ``start``."""
+    with pytest.raises(MalformedRequest):
+        parse_request({'draw': '1', 'columns[0][data]': 'a', 'start': ('5',)})  # pyright: ignore[reportArgumentType]
+
+
 @pytest.mark.parametrize(
     ('parameter', 'value'), [('draw', 2147483647), ('draw', 0), ('start', 0), ('start', 2**53 - 1)]
 )

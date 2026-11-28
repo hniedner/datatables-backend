@@ -7,9 +7,11 @@ async def users_table(params: DataTablesParams, session: SessionDep) -> dict[str
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from collections.abc import Sequence
 import json
 from typing import Annotated
-from typing import Any
+from typing import cast
 from urllib.parse import parse_qsl
 
 from fastapi import Depends
@@ -53,7 +55,7 @@ async def parse_datatables_request(request: Request) -> DTParams:
         raise HTTPException(status_code=422, detail={'message': _MALFORMED}) from None
 
 
-async def _data(request: Request) -> Any:
+async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, object]]:
     """What the request holds of the DataTables parameters, for ``parse_request``: the query string when the body is
     empty, else the body as a JSON object when it is one, else as a form."""
     body = await request.body()
@@ -66,24 +68,25 @@ async def _data(request: Request) -> Any:
 def _unprocessable(exc: MalformedRequest) -> HTTPException:
     """The 422 for a request the library could not read: its message, which may name a parameter and never a value, and
     the request's own ``draw`` when it could be read."""
-    detail: dict[str, Any] = {'message': str(exc)}
+    detail: dict[str, object] = {'message': str(exc)}
     if exc.draw is not None:
         detail['draw'] = exc.draw
     return HTTPException(status_code=422, detail=detail)
 
 
-def _json_object(body: bytes) -> dict[str, Any] | None:
+def _json_object(body: bytes) -> dict[str, object] | None:
     """``body`` as a JSON object, or None for anything else: text, a list, and a body nested too deep to decode."""
     if not body.lstrip().startswith(b'{'):
         return None
     try:
-        decoded = json.loads(body)
+        decoded: object = json.loads(body)  # typed Any
     except (ValueError, RecursionError):  # JSONDecodeError and UnicodeDecodeError are ValueErrors
         return None
-    return decoded if isinstance(decoded, dict) else None
+    # A JSON object's keys are text; `isinstance` alone leaves its keys and values unknown to the type checker
+    return cast(dict[str, object], decoded) if isinstance(decoded, dict) else None
 
 
-async def _form(request: Request, body: bytes) -> list[tuple[str, Any]]:
+async def _form(request: Request, body: bytes) -> Sequence[tuple[str, object]]:
     """``body`` as the form it is: through Starlette's parser under a form media type, as urlencoded text under any
     other."""
     media_type = request.headers.get('content-type', '').split(';')[0].strip().lower()
