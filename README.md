@@ -128,14 +128,16 @@ rules][rules-opensearch].
 
 The declaration is all a client can reach. Each rule is stated in full in [docs/rules.md][rules]:
 
-- A client can search, sort or filter only the columns you declared. A filter or an order on another name is refused
-  as `invalid_filter`, and the global search leaves it out.
+- A client can search, sort or filter only the columns you declared. A filter, or an order the request marks
+  orderable, on another name is refused as `invalid_filter`; the global search leaves it out, and an order the request
+  itself marks unorderable is skipped.
 - A bad filter, date, number or page is answered with a stable error code (`invalid_filter`, `invalid_date`,
   `invalid_number`, `page_out_of_range`; [all eight][rules-errors]), not with a failed query. The FastAPI adapter sends
   it as HTTP 200. It is found before the page is queried: on OpenSearch a page beyond the result window runs the two
   counts first.
-- The page length has a ceiling, `MAX_PAGE_LENGTH` (1000 by default). A longer request raises `MalformedRequest`, which
-  the FastAPI dependency answers with 422 ([requests][rules-requests]).
+- The page length has a ceiling, `MAX_PAGE_LENGTH` (1000 by default). `parse_request` and the FastAPI dependency
+  `DataTablesParams` refuse a longer request with `MalformedRequest`, answered 422 ([requests][rules-requests]). A
+  `DTParams` you build another way, such as a plain Pydantic body, is not capped.
 - An error message or a log line never contains a search value or a name the client sent; a name is logged only when
   you declared it.
 - Values reach SQL as bound parameters, and OpenSearch as the values of structured queries, never as query text. A
