@@ -109,7 +109,8 @@ log = logging.getLogger('datatables_backend')
 type _AsyncSource = AsyncSession | AsyncConnection
 type _SyncSource = Session | Connection
 #: A column or an expression. No code relies on its static value type (the T of ColumnElement[T]); where the SQL type
-#: matters, the code reads ``column.type`` at run time. A table's columns are typed Any by SQLAlchemy, so they fit
+#: matters, the code reads ``column.type`` at run time. SQLTable reads its columns through a plain FromClause, whose
+#: columns SQLAlchemy types ``KeyedColumnElement[Any]``, so they fit
 type _Expr = ColumnElement[object]
 #: The SELECT of a page: one value per declared column
 type _Rows = Select[*tuple[object, ...]]
