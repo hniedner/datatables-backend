@@ -1083,11 +1083,11 @@ def test_a_length_from_one_to_the_limit_is_read(length: int):
     assert parse_request({'length': length}).length == length
 
 
-@pytest.mark.parametrize(('length', 'limit'), [(0, 1000), (-1, 1000), (1001, 1000), (51, 50)])
-def test_a_length_outside_one_to_the_limit_is_refused(length: int, limit: int):
-    """SPEC-P13.1: the limit is the caller's `max_length`, 1000 by default."""
+@pytest.mark.parametrize('length', [0, -1, 1001])
+def test_a_length_outside_one_to_the_default_limit_is_refused(length: int):
+    """SPEC-P13.1: without a `max_length`, the limit is 1000."""
     with pytest.raises(MalformedRequest) as refused:
-        parse_request({'length': length}, max_length=limit)
+        parse_request({'length': length})
     assert refused.value.parameter == 'length'
 
 
@@ -1095,7 +1095,10 @@ def test_a_length_over_the_limit_is_refused_with_the_limit():
     """SPEC-P13.1: the message tells the integrator the number its `lengthMenu` must stay within, the caller's own."""
     with pytest.raises(MalformedRequest) as refused:
         parse_request({'length': 51}, max_length=50)
-    assert str(refused.value) == 'Invalid length parameter: at most 50 rows per request.'
+    assert (refused.value.parameter, str(refused.value)) == (
+        'length',
+        'Invalid length parameter: at most 50 rows per request.',
+    )
 
 
 @pytest.mark.parametrize(

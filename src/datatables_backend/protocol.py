@@ -350,8 +350,8 @@ class DTParams(_Model):
             raise PydanticCustomError(
                 'order_column', "Invalid order parameter: column must be the index of one of the request's columns."
             )
-        # An app's own context, of any type, reaches here when the app validates DTParams, or a model of its own that
-        # holds one, with a context
+        # An app's own context, of any type, reaches here when the app validates a request's data as DTParams, or as a
+        # DTParams field of a model of its own, with a context
         context = info.context
         max_length: int = context.get(_MAX_LENGTH, MAX_PAGE_LENGTH) if isinstance(context, dict) else MAX_PAGE_LENGTH
         if params.length > max_length:
