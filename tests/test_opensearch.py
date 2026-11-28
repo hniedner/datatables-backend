@@ -2160,7 +2160,7 @@ async def test_the_async_fetch_counts_a_cached_total_once_between_two_requests_w
 
 
 def test_a_cached_total_is_read_and_not_written_again():
-    """PRD-C14, PRD-C16: a hit is not put again, so `TotalCache` (whose `put` starts the TTL anew) ends a total `ttl` after
+    """SPEC-C14.7: a hit is not put again, so `TotalCache` (whose `put` starts the TTL anew) ends a total `ttl` after
     it was counted, however often it is read. Two filtered draws put the total once."""
     store = Store()
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
@@ -2170,7 +2170,7 @@ def test_a_cached_total_is_read_and_not_written_again():
 
 
 async def test_the_async_fetch_reads_a_cached_total_and_does_not_write_it_again():
-    """PRD-C14, PRD-C16 through `fetch`, which reads and writes the store in a copy of its own."""
+    """SPEC-C14.7 through `fetch`, which reads and writes the store in a copy of its own."""
     store = AsyncStore()
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
     for _ in range(2):
