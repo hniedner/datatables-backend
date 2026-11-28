@@ -33,6 +33,7 @@ from sqlalchemy import Float
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
 from sqlalchemy import Numeric
+from sqlalchemy import PrimaryKeyConstraint
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Uuid
@@ -2423,8 +2424,8 @@ LAST_DAY = 'The filter on "born" reaches the last day of the year 9999, which ca
     ],
 )
 def test_the_lowest_and_the_highest_number_of_an_integer_column_are_answered(session: Session, column: str, edge: int):
-    """SPEC-E4.9: the bounds it names are in the range, and one step beyond each is refused (the cases below): a
-    16-bit, a 32-bit and a 64-bit column each take their own lowest and highest number, and find no row."""
+    """SPEC-E4.9: a 16-bit, a 32-bit and a 64-bit column each take their own lowest and highest number, and find no
+    row; the refusals one step beyond each bound are in the cases below."""
     response = worded.fetch_sync(request(*WORDED, **criterion(column, '=', str(edge))), session)
     assert response.error is None, response.error
     assert response.data == []
@@ -2512,6 +2513,30 @@ def test_the_lowest_and_the_highest_number_of_an_integer_column_are_answered(ses
             criterion('age', '=', '40000'),
             'invalid_number',
             'The filter on "age" needs a number between -32768 and 32767.',
+        ),
+        (
+            WORDED,
+            criterion('age', '=', '32768'),
+            'invalid_number',
+            'The filter on "age" needs a number between -32768 and 32767.',
+        ),
+        (
+            WORDED,
+            criterion('age', '=', '-32769'),
+            'invalid_number',
+            'The filter on "age" needs a number between -32768 and 32767.',
+        ),
+        (
+            WORDED,
+            criterion('id', '=', '-2147483649'),
+            'invalid_number',
+            'The filter on "id" needs a number between -2147483648 and 2147483647.',
+        ),
+        (
+            WORDED,
+            criterion('big', '=', '-9223372036854775809'),
+            'invalid_number',
+            'The filter on "big" needs a number between -9223372036854775808 and 9223372036854775807.',
         ),
         (
             WORDED,
@@ -3278,6 +3303,7 @@ def test_an_unsigned_integer_column_is_bounded_from_zero_up(session: Session):
     (MEASURED 2026-11-24 on MariaDB 12.3.3: `bigint(20) unsigned` holds 18446744073709551615)."""
     numbers = wide(session)
     refused(numbers.fetch_sync(request(*WIDE, **criterion('count', '=', '-1')), session), 'invalid_number')
+    assert numbers.fetch_sync(request(*WIDE, **criterion('count', '=', '0')), session).error is None  # its lowest
     if session.get_bind().dialect.name in ('mysql', 'mariadb'):
         assert ids(numbers.fetch_sync(request(*WIDE, **criterion('count', '=', str(TWO_64 - 1))), session)) == [1]
 
@@ -4071,18 +4097,36 @@ def composite() -> Table:
     )
 
 
-def test_a_composite_primary_key_of_the_source_breaks_ties_in_key_order(session: Session):
-    """SPEC-D11.4, PRD-O3: with no declared key, the source's own primary key (a, b) breaks ties on `c`, `a` first and
-    then `b`, in the direction `c` runs. The rows are stored as (1, 2), (1, 1), (2, 1), so neither the storage order
-    nor a key cut to its first column, nor one read as (b, a), gives the expected order."""
-    source = composite()
+@pytest.mark.parametrize(
+    ('key', 'expected'),
+    [
+        (('a', 'b'), [(1, 1), (1, 2), (2, 1)]),
+        (('b', 'a'), [(1, 1), (2, 1), (1, 2)]),  # the constraint's order, not the columns' or the alphabet's
+    ],
+)
+def test_a_composite_primary_key_of_the_source_breaks_ties_in_key_order(
+    session: Session, key: tuple[str, str], expected: list[tuple[int, int]]
+):
+    """SPEC-D11.4, PRD-O3: with no declared key, the source's own primary key breaks ties on `c`, in the order of its
+    constraint and in the direction `c` runs. The rows are inserted as (1, 2), (1, 1), (2, 1): where ties come back in
+    insertion order (SQLite), a key cut to its first column fails the ascending case; a clustered key (MySQL, SQL
+    Server) stores them in key order, so there the descending case catches it. A key read in another order fails on
+    all."""
+    source = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('a', Integer),
+        SQLColumn('b', Integer),
+        SQLColumn('c', String(5)),
+        PrimaryKeyConstraint(*key),
+    )
     source.create(session.connection())
     session.execute(source.insert(), [{'a': a, 'b': b, 'c': 'x'} for a, b in ((1, 2), (1, 1), (2, 1))])
     keyed_by_the_source = SQLTable(source, [Column('a'), Column('b'), Column('c')])
-    for direction, expected in (('asc', [(1, 1), (1, 2), (2, 1)]), ('desc', [(2, 1), (1, 2), (1, 1)])):
+    for direction, rows in (('asc', expected), ('desc', expected[::-1])):
         params = request('a', 'b', 'c', order=[{'column': 2, 'dir': direction}])
         response = keyed_by_the_source.fetch_sync(params, session)
-        assert [(row['a'], row['b']) for row in response.data] == expected
+        assert [(row['a'], row['b']) for row in response.data] == rows
 
 
 def part_of_a_composite_key() -> Any:

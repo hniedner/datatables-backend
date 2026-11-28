@@ -51,7 +51,8 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   column selected it is accepted. The same holds for a subquery inside a join. (A `UNION` is not checked.)
 - **SPEC-D11.4** [all] A unique key of several columns breaks ties in the order of its names, each in the direction
   of the first applied entry (PRD-O3); a column the order already names is not named again. [SQL] With no declared key,
-  a source's own composite primary key is that key, in the order SQLAlchemy lists its columns.
+  a source's own composite primary key is that key, in the order of its `primary_key` as
+  SQLAlchemy reports it.
 - **SPEC-D11.5** [OS] `_id` cannot be the unique key: `unique_key='_id'` with no declared column is an unknown name
   (`SchemaError`), and a key column whose field is `_id` raises `SchemaError` that says OpenSearch deprecates
   sorting on `_id` (field data) and to copy the id into a `keyword` field of the documents and name that column.
