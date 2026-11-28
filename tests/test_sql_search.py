@@ -280,12 +280,14 @@ def test_a_list_beside_the_regex_flag_and_no_text_is_the_list(session: Session):
 
 
 @pytest.mark.parametrize('name', ['team', 'extra'])
-@pytest.mark.parametrize('text', ['!\x01', '!\t'])
+@pytest.mark.parametrize('text', ['!\x01', '!\t', '\t'])
 def test_a_column_search_with_no_word_but_a_control_character_is_refused(session: Session, name: str, text: str):
     """SPEC-F6.6 with PRD-F15: the word is dropped, but the control character is refused first, on a declared column
-    and on an undeclared one alike."""
+    and on an undeclared one alike. A bare tab is no space character (`_SPACES`), so it is no idle text either."""
     params = request('id', 'team', 'extra', column_search={name: {'value': text}})
     refused(table.fetch_sync(params, session), 'invalid_character')
+    control = request('id', 'team', 'extra', flags=columncontrol(name, 'contains', text))
+    refused(table.fetch_sync(control, session), 'invalid_character')
 
 
 def test_a_search_with_no_word_asks_for_no_searchable_column(session: Session):
