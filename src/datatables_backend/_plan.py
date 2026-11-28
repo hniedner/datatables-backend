@@ -363,7 +363,7 @@ def check_type(column: Column) -> None:
     """Raise ``SchemaError`` for a ``type`` that is none of the four: a ``Literal`` checks nothing at run time, and the
     table would build and then fail on a filter. The message names the column, the type written and the accepted ones;
     the name and the value are the server's, never the client's."""
-    accepted = get_args(ColumnType.__value__)  # pyright: ignore[reportAny]  # typed Any: the alias's value is unknown
+    accepted = get_args(ColumnType.__value__)  # pyright: ignore[reportAny]  # typeshed types TypeAliasType.__value__ as Any
     if column.type is not None and column.type not in accepted:
         raise SchemaError(
             f'The column "{column.name}" declares type={column.type!r}, which is not a type. Declare one of '
@@ -1048,7 +1048,8 @@ class _Comparable(Protocol):
 
 def _descending(values: Sequence[object]) -> bool:
     """Whether the two values of a ``between`` are in descending order. They are two numbers or two days, which compare
-    with ``<`` among themselves; the type checker has no type for that but this Protocol."""
+    with ``<`` among themselves, which this Protocol says to the type checker. The cast is interim: it goes when the
+    plan's node values are typed (#224)."""
     first, second = cast('Sequence[_Comparable]', values)
     return second < first
 
@@ -1128,7 +1129,8 @@ def _positive(
 
 def _date_range(column: Column, condition: Condition, values: Sequence[object]) -> Range:
     """The days a condition on a date column matches: ``contains`` its span, else the days from one, included, up to
-    another, not included. ``values`` holds the spans of ``contains``, else the days."""
+    another, not included. ``values`` holds the spans of ``contains``, else the days. The casts are interim: they go
+    when the plan's node values are typed (#224)."""
     start: date | None
     end: date | None
     if condition in ('contains', '!contains'):
@@ -1176,7 +1178,8 @@ def _part(column: Column, kind: ColumnType, condition: _PartCondition, value: ob
 def _range(column: Column, kind: ColumnType, condition: _RangeCondition, values: Sequence[object]) -> Range:
     """What a ``between``, ``<``, ``<=``, ``>`` or ``>=`` condition matches: its bounds, included or not as the
     condition says. The values are numbers: a date goes to ``_date_range``, and any other kind refuses these conditions
-    (``_allowed``)."""
+    (``_allowed``). The cast says so to the type checker and is interim: it goes when the plan's node values are typed
+    (#224)."""
     numbers = cast('Sequence[int | Decimal]', values)
     match condition:
         case 'between' | '!between':
@@ -1335,9 +1338,8 @@ def _written_day(value: str) -> date | None:
     if form is None:
         return None
     try:
-        _ = time(
-            int(form['hour'] or 0), int(form['minute'] or 0), int(form['second'] or 0)
-        )  # raises for a time that is none
+        # raises ValueError for a time of day that does not exist
+        _ = time(int(form['hour'] or 0), int(form['minute'] or 0), int(form['second'] or 0))
         return date(int(form['year']), int(form['month']), int(form['day']))
     except ValueError:  # a day or a time of day that does not exist
         return None
