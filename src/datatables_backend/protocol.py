@@ -491,23 +491,14 @@ def _what_to_send(error: Mapping[str, Any]) -> str | None:
     return _FIELDS.get(where[-1]) if where and isinstance(where[-1], str) else None
 
 
-def _parse(data: Mapping[str, Any] | Iterable[tuple[str, Any]], max_length: int) -> DTParams:  # noqa: C901  # #223 (PR c)
+def _parse(data: Mapping[str, Any] | Iterable[tuple[str, Any]], max_length: int) -> DTParams:
     body = _unflatten(data) if _is_flat(data) else dict(cast(Mapping[str, Any], data))
     if not body.keys() & DTParams.model_fields.keys():  # empty, or another protocol (e.g. DataTables 1.9's sEcho)
         raise MalformedRequest(
             'The table request holds no DataTables parameter: send them as a JSON object or as a form.'
         )
-    try:
-        json.dumps(body, ensure_ascii=False).encode()
-    except (UnicodeEncodeError, TypeError, ValueError):  # a lone surrogate (no driver can encode it), or no JSON
-        raise _malformed() from None
-    try:
-        params = DTParams.model_validate(body)
-    except ValidationError as exc:
-        # The request parameter, and a field of the protocol's own under it: the path is otherwise the client's key
-        first = exc.errors()[0]
-        where = first['loc']
-        raise _malformed(str(where[0]) if where else None, _what_to_send(first)) from None
+    _encodable(body)
+    params = _validated(body)
     if any(not 0 <= item.column < len(params.columns) for item in params.order):
         # only an integration bug orders by a column the request does not hold
         raise _malformed('order', "column must be the index of one of the request's columns.")
@@ -518,23 +509,54 @@ def _parse(data: Mapping[str, Any] | Iterable[tuple[str, Any]], max_length: int)
     return params
 
 
+def _encodable(body: dict[str, Any]) -> None:
+    """Raise ``MalformedRequest`` for a body no driver can take: a lone surrogate, or something that is no JSON."""
+    try:
+        json.dumps(body, ensure_ascii=False).encode()
+    except (UnicodeEncodeError, TypeError, ValueError):  # a lone surrogate (no driver can encode it), or no JSON
+        raise _malformed() from None
+
+
+def _validated(body: dict[str, Any]) -> DTParams:
+    """``body`` as ``DTParams``. Raises ``MalformedRequest`` naming the request parameter that failed, and what to send
+    for it."""
+    try:
+        return DTParams.model_validate(body)
+    except ValidationError as exc:
+        # The request parameter, and a field of the protocol's own under it: the path is otherwise the client's key
+        first = exc.errors()[0]
+        where = first['loc']
+        raise _malformed(str(where[0]) if where else None, _what_to_send(first)) from None
+
+
 _DRAW: TypeAdapter[int] = TypeAdapter(Draw)
 
 
-def _draw(data: object) -> int | None:  # noqa: C901  # #223 (PR c)
+def _draw(data: object) -> int | None:
     """The request's ``draw`` when it alone reads as a valid one, whatever else is wrong with the request."""
-    values: list[Any]
+    values = _draw_values(data)
+    if values is None:
+        return None
+    return _valid_draw(values)
+
+
+def _draw_values(data: object) -> list[Any] | None:
+    """The values the request holds for ``draw``, as its shape gives them: a multi-dict's ``getlist``, a mapping's one
+    value (or the list of a flat key), the pairs of a list that are named ``draw``; None for any other request."""
     if hasattr(data, 'getlist'):
-        values = cast(Any, data).getlist('draw')
-    elif isinstance(data, Mapping):
+        return cast(Any, data).getlist('draw')
+    if isinstance(data, Mapping):
         fields = cast(Mapping[Any, Any], data)
         raw = fields.get('draw')
         # Among flat keys a list is the values of one key (as urllib's parse_qs gives them)
-        values = cast(list[Any], raw) if isinstance(raw, list) and _is_flat(fields) else [raw]
-    elif isinstance(data, list):
-        values = [pair[1] for pair in cast(list[Any], data) if _is_pair(pair) and pair[0] == 'draw']
-    else:
-        return None
+        return cast(list[Any], raw) if isinstance(raw, list) and _is_flat(fields) else [raw]
+    if isinstance(data, list):
+        return [pair[1] for pair in cast(list[Any], data) if _is_pair(pair) and pair[0] == 'draw']
+    return None
+
+
+def _valid_draw(values: list[Any]) -> int | None:
+    """The one value of ``draw`` when there is exactly one and it reads as a valid draw, else None."""
     if len(values) != 1 or values[0] is None:
         return None
     try:
@@ -573,44 +595,67 @@ def _path(key: str) -> list[str] | None:
     return [head, *(dotted or bracketed for bracketed, dotted in _PART.findall(key, len(head)))]
 
 
-def _unflatten(data: Mapping[str, Any] | Iterable[tuple[str, Any]]) -> dict[str, Any]:  # noqa: C901  # #223 (PR c)
+def _unflatten(data: Mapping[str, Any] | Iterable[tuple[str, Any]]) -> dict[str, Any]:
     """``{'columns[0][data]': 'a'}`` or ``{'columns.0.data': 'a'}`` as ``{'columns': [{'data': 'a'}]}``.
 
     A ``key[]`` repeated is a list. Keys that are not the request's own are left out.
     """
-    items: Iterable[tuple[str, Any]]
-    if hasattr(data, 'getlist'):  # a multi-dict (Starlette, Werkzeug, Django): every value of a repeated key
-        multi = cast(Any, data)
-        items = [(key, value) for key in multi for value in multi.getlist(key)]
-    elif isinstance(data, Mapping):
-        items = cast(Mapping[str, Any], data).items()
-    else:  # key-value pairs; a decoded JSON list of anything else, or a value that is no list at all, is refused
-        items = cast(list[Any], data) if isinstance(data, list) else []
-        if not isinstance(data, list) or not all(_is_pair(item) for item in items):
-            raise _malformed()
     root: dict[str, Any] = {}
-    for key, raw in items:
-        if not isinstance(key, str):
-            raise MalformedRequest('The table request is malformed.')
-        path = _path(key)
-        if path is None:
-            continue
-        if isinstance(raw, list) and not raw and not key.endswith('[]'):  # no value for a single-value key
-            raise _malformed(path[0])
-        values = cast(list[Any], raw if isinstance(raw, list) else [raw])
-        if any(isinstance(value, dict) for value in values):  # an object among flat keys: JSON and form mixed
-            raise _malformed(path[0])
-        for value in values:
-            _assign(root, path, value)
+    for key, raw in _items_of(data):
+        _add(root, key, raw)
     return _lists(root)
 
 
-def _assign(node: dict[str, Any], path: list[str], value: Any) -> None:  # noqa: C901  # #223 (PR c)
-    for part in path[:-1]:
+def _items_of(data: Mapping[str, Any] | Iterable[tuple[str, Any]]) -> Iterable[tuple[str, Any]]:
+    """The key-value pairs of a flat request: every value of a repeated key of a multi-dict, the items of a mapping, or
+    the pairs of a list. A decoded JSON list of anything else, or a value that is no list at all, is refused."""
+    if hasattr(data, 'getlist'):  # a multi-dict (Starlette, Werkzeug, Django): every value of a repeated key
+        multi = cast(Any, data)
+        return [(key, value) for key in multi for value in multi.getlist(key)]
+    if isinstance(data, Mapping):
+        return cast(Mapping[str, Any], data).items()
+    items = cast(list[Any], data) if isinstance(data, list) else []
+    if not isinstance(data, list) or not all(_is_pair(item) for item in items):
+        raise _malformed()
+    return items
+
+
+def _add(root: dict[str, Any], key: str, raw: Any) -> None:
+    """Put the value or values of one flat key into ``root``, under its path; a key that is not the request's own is
+    left out. Raises ``MalformedRequest`` for a key that is no text."""
+    if not isinstance(key, str):
+        raise MalformedRequest('The table request is malformed.')
+    path = _path(key)
+    if path is None:
+        return
+    for value in _values_of(key, raw, path):
+        _assign(root, path, value)
+
+
+def _values_of(key: str, raw: Any, path: list[str]) -> list[Any]:
+    """The values one flat key holds: a list is its values, anything else is one. Raises ``MalformedRequest`` for an
+    empty list under a single-value key, and for an object among the values (JSON and form mixed)."""
+    if isinstance(raw, list) and not raw and not key.endswith('[]'):  # no value for a single-value key
+        raise _malformed(path[0])
+    values = cast(list[Any], raw if isinstance(raw, list) else [raw])
+    if any(isinstance(value, dict) for value in values):  # an object among flat keys: JSON and form mixed
+        raise _malformed(path[0])
+    return values
+
+
+def _descend(node: dict[str, Any], path: list[str]) -> dict[str, Any]:
+    """The dict at the end of ``path`` below ``node``, creating each part that is missing. Raises ``MalformedRequest``
+    for a part that already holds something that is no dict."""
+    for part in path:
         child = node.setdefault(part, {})
         if not isinstance(child, dict):
             raise MalformedRequest('The table request is malformed.')
         node = cast(dict[str, Any], child)
+    return node
+
+
+def _assign(node: dict[str, Any], path: list[str], value: Any) -> None:
+    node = _descend(node, path[:-1])
     last = path[-1]
     if last == '':  # key[]: append
         appended = node.setdefault('', [])
@@ -628,18 +673,33 @@ def _index(key: str) -> bool:
     return key == '0' or (key.isascii() and key.isdigit() and len(key) <= _MAX_INDEX_DIGITS and not key.startswith('0'))
 
 
-def _lists(node: Any) -> Any:  # noqa: C901  # #223 (PR c)
+def _lists(node: Any) -> Any:
     """Dicts whose keys are 0..n-1 become lists; a ``key[]`` list replaces its holder."""
     if not isinstance(node, dict):
         return node
     mapping = cast(dict[str, Any], node)
+    appended = _appended(mapping)
+    if appended is not None:
+        return appended
+    return _indexed({key: _lists(value) for key, value in mapping.items()})
+
+
+def _appended(mapping: dict[str, Any]) -> list[Any] | None:
+    """The list a ``key[]`` holder stands for, with its values read in turn, or None for a holder that has no ``''``
+    key. Raises ``MalformedRequest`` for ``key[]`` beside ``key[part]``, and for a ``key[][part]`` (a field under an
+    append, which nothing sends)."""
     if '' in mapping and len(mapping) > 1:  # key[] beside key[part]: an append and a field under one parent
         raise MalformedRequest('The table request is malformed.')
     if set(mapping) == {''}:
         if not isinstance(mapping[''], list):  # key[][part]: a field under an append, which nothing sends
             raise MalformedRequest('The table request is malformed.')
         return [_lists(value) for value in cast(list[Any], mapping[''])]
-    converted = {key: _lists(value) for key, value in mapping.items()}
+    return None
+
+
+def _indexed(converted: dict[str, Any]) -> Any:
+    """``converted`` as a list when its keys are the indexes 0..n-1, in order; otherwise as it is. Raises
+    ``MalformedRequest`` for indexes with a gap or a repeat."""
     if converted and all(_index(key) for key in converted):
         indexes = sorted(int(key) for key in converted)
         if indexes != list(range(len(indexes))):

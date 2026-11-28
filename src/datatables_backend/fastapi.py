@@ -31,7 +31,7 @@ _FORM_FIELD_LIMIT = 1000
 _FORM_TYPES = ('application/x-www-form-urlencoded', 'multipart/form-data')
 
 
-async def parse_datatables_request(request: Request) -> DTParams:  # noqa: C901  # #223 (PR c)
+async def parse_datatables_request(request: Request) -> DTParams:
     """The request's DataTables parameters: from the body when there is one, otherwise from the query string; the two
     are never merged (PRD-A9). A body that decodes to a JSON object is read as JSON whatever its Content-Type, since
     DataTables' ``submitAs: 'json'`` keeps the form's; any other body is read as a form.
@@ -44,23 +44,32 @@ async def parse_datatables_request(request: Request) -> DTParams:  # noqa: C901 
     exception leaves for the server to report as an unhandled error.
     """
     try:
-        body = await request.body()
-        if not body.strip():
-            data: Any = list(request.query_params.multi_items())
-        else:
-            data = _json_object(body)
-            if data is None:
-                data = await _form(request, body)
-        return parse_request(data)
+        return parse_request(await _data(request))
     except ClientDisconnect:  # an ordinary event (a page left, a proxy timed out), nobody is there to read an error
         raise HTTPException(status_code=400, detail=_DISCONNECTED) from None
     except MalformedRequest as exc:
-        detail: dict[str, Any] = {'message': str(exc)}
-        if exc.draw is not None:
-            detail['draw'] = exc.draw
-        raise HTTPException(status_code=422, detail=detail) from None
+        raise _unprocessable(exc) from None
     except (ValueError, RecursionError):  # not UTF-8, or too many fields; the parser's message would quote the body
         raise HTTPException(status_code=422, detail={'message': _MALFORMED}) from None
+
+
+async def _data(request: Request) -> Any:
+    """What the request holds of the DataTables parameters, for ``parse_request``: the query string when the body is
+    empty, else the body as a JSON object when it is one, else as a form."""
+    body = await request.body()
+    if not body.strip():
+        return list(request.query_params.multi_items())
+    data = _json_object(body)
+    return data if data is not None else await _form(request, body)
+
+
+def _unprocessable(exc: MalformedRequest) -> HTTPException:
+    """The 422 for a request the library could not read: its message, which names a parameter and never a value, and
+    the request's own ``draw`` when it could be read."""
+    detail: dict[str, Any] = {'message': str(exc)}
+    if exc.draw is not None:
+        detail['draw'] = exc.draw
+    return HTTPException(status_code=422, detail=detail)
 
 
 def _json_object(body: bytes) -> dict[str, Any] | None:
