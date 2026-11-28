@@ -33,6 +33,7 @@ from sqlalchemy import Float
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
 from sqlalchemy import Numeric
+from sqlalchemy import PrimaryKeyConstraint
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Uuid
@@ -588,6 +589,17 @@ def test_a_column_search_on_a_number_or_a_date_reads_its_text(
     assert ids(table.fetch_sync(request(*ALL, column_search={column: {'value': text}}), session)) == expected
 
 
+def test_a_search_on_a_date_time_column_reads_its_day_not_its_time(session: Session):
+    """SPEC-F23.2: row 1 was seen at 23:59 on 2026-07-15. A column search and the global search match the day text of
+    a `DateTime` column, as they do a `Date` column's, so the time of day finds no row."""
+    assert ids(table.fetch_sync(request(*ALL, column_search={'seen': {'value': '07-15'}}), session)) == [1]
+    for params in (
+        request(*ALL, column_search={'seen': {'value': '23:59'}}),
+        request(*ALL, search={'value': '23:59'}),
+    ):
+        assert ids(table.fetch_sync(params, session)) == []
+
+
 @pytest.mark.parametrize('column', ['double', 'decimal'])
 @pytest.mark.parametrize(
     ('text', 'expected'),
@@ -802,8 +814,9 @@ def test_a_declared_type_that_can_never_match_the_sql_type_fails_at_construction
 
 def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(session: Session):
     """SPEC-D22.2: an integer or a boolean column declared `string`, a boolean declared `number`, an expression
-    without a type declared `number` and a `Uuid` declared `string` are the declarations a mismatch rule must leave
-    alone: some answer today, and the database decides the others."""
+    without a type declared `number`, a `Uuid` declared `string` and a `Date` or a `DateTime` column declared `string`
+    or `boolean` are the declarations a mismatch rule must leave alone: some answer today, and the database decides the
+    others."""
     tags = Table(
         'dtb_test_tags',
         MetaData(),
@@ -811,12 +824,18 @@ def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(
         SQLColumn('n', Integer, nullable=True),
         SQLColumn('flag', Boolean, nullable=True),
         SQLColumn('uid', Uuid, nullable=True),
+        SQLColumn('day', Date, nullable=True),
+        SQLColumn('stamp', DateTime, nullable=True),
     )
     tags.create(session.connection())
     session.execute(
         tags.insert(),
-        [{'id': 1, 'n': 5, 'flag': True, 'uid': uuid.UUID(ref(1))}, {'id': 2, 'n': None, 'flag': None, 'uid': None}],
-    )
+        [
+            {'id': 1, 'n': 5, 'flag': True, 'uid': uuid.UUID(ref(1)), 'day': date(2024, 3, 5),
+             'stamp': datetime(2024, 3, 5, 10, 0)},
+            {'id': 2, 'n': None, 'flag': None, 'uid': None, 'day': None, 'stamp': None},
+        ],
+    )  # fmt: skip
     table = SQLTable(
         tags,
         [
@@ -825,9 +844,13 @@ def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(
             Column('flag', type='string'),
             Column('flag_number', field='flag', type='number'),
             Column('uid', type='string'),
+            Column('day_string', field='day', type='string'),
+            Column('day_boolean', field='day', type='boolean'),
+            Column('stamp_string', field='stamp', type='string'),
+            Column('stamp_boolean', field='stamp', type='boolean'),
         ],
     )
-    for name in ('n', 'flag', 'flag_number', 'uid'):
+    for name in ('n', 'flag', 'flag_number', 'uid', 'day_string', 'day_boolean', 'stamp_string', 'stamp_boolean'):
         found = table.fetch_sync(request('id', name, **criterion(name, 'null')), session)
         assert ids(found) == [2], name
     untyped = SQLTable(
@@ -2324,12 +2347,16 @@ def test_a_value_the_column_cannot_take_is_refused_with_its_code_without_echoing
 
 
 def test_a_whole_number_is_compared_as_the_integer_it_writes(session: Session):
-    """SPEC-F25.2: a whole number written without a point, signed or not, reaches the query as an integer. Read as
-    a float, which holds 53 bits, -9223372036854775807 is -9223372036854775808: in the column's range, and no row."""
+    """SPEC-F25.2, SPEC-F25.10: on an integer column a whole number, written with or without a point, reaches the query
+    as an integer. Read as a float, which holds 53 bits, -9223372036854775807 is -9223372036854775808: in the column's
+    range, and no row."""
     source = select(people.c.id, (cast(people.c.id, BigInteger) - 9223372036854775807 - 1).label('big')).subquery()
     wide = SQLTable(source, [Column('id'), Column('big')])
     params = request('id', 'big', **criterion('big', '=', '-9223372036854775807'))
     assert ids(wide.fetch_sync(params, session)) == [1]
+    # A whole number written with a point is the same integer, not a float that loses its low digits
+    pointed = request('id', 'big', **criterion('big', '=', '-9223372036854775807.0'))
+    assert ids(wide.fetch_sync(pointed, session)) == [1]
 
 
 def test_the_last_month_before_the_last_day_is_answered(session: Session):
@@ -2388,6 +2415,25 @@ SPAN = (
     '2024-03.'
 )
 LAST_DAY = 'The filter on "born" reaches the last day of the year 9999, which cannot be searched. Use an earlier date.'
+
+
+@pytest.mark.parametrize(
+    ('column', 'edge'),
+    [
+        ('age', -32768),
+        ('age', 32767),
+        ('id', -2147483648),
+        ('id', 2147483647),
+        ('big', -9223372036854775808),
+        ('big', 9223372036854775807),
+    ],
+)
+def test_the_lowest_and_the_highest_number_of_an_integer_column_are_answered(session: Session, column: str, edge: int):
+    """SPEC-E4.9: a 16-bit, a 32-bit and a 64-bit column each take their own lowest and highest number, and find no
+    row; the refusals one step beyond each bound are in the cases below."""
+    response = worded.fetch_sync(request(*WORDED, **criterion(column, '=', str(edge))), session)
+    assert response.error is None, response.error
+    assert response.data == []
 
 
 @pytest.mark.parametrize(
@@ -2469,9 +2515,27 @@ LAST_DAY = 'The filter on "born" reaches the last day of the year 9999, which ca
         # SPEC-E4.9: the bounds are those of the column's own width
         (
             WORDED,
-            criterion('age', '=', '40000'),
+            criterion('age', '=', '32768'),
             'invalid_number',
             'The filter on "age" needs a number between -32768 and 32767.',
+        ),
+        (
+            WORDED,
+            criterion('age', '=', '-32769'),
+            'invalid_number',
+            'The filter on "age" needs a number between -32768 and 32767.',
+        ),
+        (
+            WORDED,
+            criterion('id', '=', '-2147483649'),
+            'invalid_number',
+            'The filter on "id" needs a number between -2147483648 and 2147483647.',
+        ),
+        (
+            WORDED,
+            criterion('big', '=', '-9223372036854775809'),
+            'invalid_number',
+            'The filter on "big" needs a number between -9223372036854775808 and 9223372036854775807.',
         ),
         (
             WORDED,
@@ -3238,6 +3302,11 @@ def test_an_unsigned_integer_column_is_bounded_from_zero_up(session: Session):
     (MEASURED 2026-11-24 on MariaDB 12.3.3: `bigint(20) unsigned` holds 18446744073709551615)."""
     numbers = wide(session)
     refused(numbers.fetch_sync(request(*WIDE, **criterion('count', '=', '-1')), session), 'invalid_number')
+    # The declared type's lowest number, 0, is answered; 2^64, one above the highest the declared type takes, is
+    # refused with the type's range, on every database
+    assert numbers.fetch_sync(request(*WIDE, **criterion('count', '=', '0')), session).error is None
+    above = numbers.fetch_sync(request(*WIDE, **criterion('count', '=', str(TWO_64))), session)
+    assert refused(above, 'invalid_number') == (f'The filter on "count" needs a number between 0 and {TWO_64 - 1}.')
     if session.get_bind().dialect.name in ('mysql', 'mariadb'):
         assert ids(numbers.fetch_sync(request(*WIDE, **criterion('count', '=', str(TWO_64 - 1))), session)) == [1]
 
@@ -4029,6 +4098,39 @@ def composite() -> Table:
         SQLColumn('b', Integer, primary_key=True),
         SQLColumn('c', String(5)),
     )
+
+
+@pytest.mark.parametrize(
+    ('key', 'expected'),
+    [
+        (('a', 'b'), [(1, 1), (1, 2), (2, 1)]),
+        (('b', 'a'), [(1, 1), (2, 1), (1, 2)]),  # the constraint's order, not the columns' or the alphabet's
+    ],
+)
+def test_a_composite_primary_key_of_the_source_breaks_ties_in_key_order(
+    session: Session, key: tuple[str, str], expected: list[tuple[int, int]]
+):
+    """SPEC-D11.4, PRD-O3: with no declared key, the source's own primary key breaks ties on `c`, in the order of its
+    constraint and in the direction `c` runs. The rows are inserted as (1, 2), (1, 1), (2, 1) and each case runs both
+    directions. Where tied rows come back in the same order whichever way `c` runs (seen: insertion order on SQLite,
+    key order under a clustered key on MySQL and SQL Server), a key cut to its first column fails one of the two
+    directions, since the expected order flips; elsewhere it may pass both. A key read in another order fails both
+    directions on every database, because the full key is unique."""
+    source = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('a', Integer),
+        SQLColumn('b', Integer),
+        SQLColumn('c', String(5)),
+        PrimaryKeyConstraint(*key),
+    )
+    source.create(session.connection())
+    session.execute(source.insert(), [{'a': a, 'b': b, 'c': 'x'} for a, b in ((1, 2), (1, 1), (2, 1))])
+    keyed_by_the_source = SQLTable(source, [Column('a'), Column('b'), Column('c')])
+    for direction, rows in (('asc', expected), ('desc', expected[::-1])):
+        params = request('a', 'b', 'c', order=[{'column': 2, 'dir': direction}])
+        response = keyed_by_the_source.fetch_sync(params, session)
+        assert [(row['a'], row['b']) for row in response.data] == rows
 
 
 def part_of_a_composite_key() -> Any:
