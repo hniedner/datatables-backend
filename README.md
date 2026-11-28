@@ -76,11 +76,11 @@ Save it as `app.py` and run `uvicorn app:app` (`pip install uvicorn`). Point a D
 `ajax: { url: '/users/table', type: 'POST' }` at it (the FastAPI section below shows the client), or try the
 [example application](https://github.com/hniedner/datatables-backend/tree/main/examples), whose page is pictured here:
 
-![The example page: a Colour filter set to blue above a table, and the server's message for a search with a tab character in it](https://raw.githubusercontent.com/hniedner/datatables-backend/main/docs/images/example-page.jpg)
+![The example page: the Colour filter set to blue, a two-column sort with its order numbers by the arrows, and the paging footer](https://raw.githubusercontent.com/hniedner/datatables-backend/main/docs/images/example-page.jpg)
 
 *The page of [`examples/`](https://github.com/hniedner/datatables-backend/tree/main/examples), served by this library on
-SQLite. The Colour control is set, and the page shows the message the server answers for a search with a tab character
-in it.*
+SQLite. The Colour control is set to blue, the table is sorted by Status and then by Size, descending, and the footer
+counts the 30 matching rows of 120.*
 
 ## The same table on OpenSearch
 
