@@ -408,7 +408,7 @@ _HEAD = re.compile(r'[^.\[\]]*')
 _KEY = re.compile(r'[^.\[\]]+(?:\[[^.\[\]]*\]|\.[^.\[\]]+)*')
 _PART = re.compile(r'\[([^.\[\]]*)\]|\.([^.\[\]]+)')
 
-#: What a caller hands ``parse_request``: its values are whatever the client sent
+#: What a caller hands ``parse_request``: its values, and a mapping's keys, are whatever the client sent (SPEC-P6.3)
 type _Request = Mapping[str, object] | Iterable[tuple[str, object]]
 #: The decoded request as it is built from flat keys: scalars, lists and dicts that hold the same
 type _Tree = dict[str, object]
@@ -525,7 +525,7 @@ def _what_to_send(error: ErrorDetails) -> str | None:
 
 
 def _parse(data: _Request, max_length: int) -> DTParams:
-    # `_is_flat` is False only for a mapping (pairs and multi-dicts are always flat)
+    # `_is_flat` is False only for a mapping (pairs and multi-dicts are always flat); its keys stay as sent, text or not
     body = _unflatten(data) if _is_flat(data) else dict(cast(Mapping[str, object], data))
     if not body.keys() & DTParams.model_fields.keys():  # empty, or another protocol (e.g. DataTables 1.9's sEcho)
         raise MalformedRequest(
@@ -650,7 +650,7 @@ def _items_of(data: _Request) -> Iterable[tuple[object, object]]:
         return cast(Mapping[object, object], data).items()  # keys are whatever the caller sent (SPEC-P6.3)
     if not _is_list(data) or not all(_is_pair(item) for item in data):
         raise _malformed()
-    return cast(list[tuple[object, object]], data)  # every item is a pair, which `_is_pair` checked
+    return cast(list[tuple[object, object]], data)  # each item is a tuple or a list of two (`_is_pair`), only unpacked
 
 
 def _add(root: _Tree, key: object, raw: object) -> None:
