@@ -131,14 +131,14 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]). The rules below are
 [the PRD][prd].
 
 - A client can search, sort or filter only the columns you declared. A filter on another name is refused as
-  `invalid_filter`, and so is an order on one, unless the request marks that column unorderable: then the order is
-  skipped. The global search leaves such a column out.
+  `invalid_filter`, and so is an order on one, unless the request marks that column unorderable or gives it no name: then the
+  order is skipped. The global search leaves such a column out.
 - A bad filter, date, number or page is answered with a stable error code (`invalid_filter`, `invalid_date`,
   `invalid_number`, `page_out_of_range`; [all eight][rules-errors]), not with a failed query. The FastAPI adapter sends
   it as HTTP 200. It is found before the page is queried: on OpenSearch a page beyond the result window runs the
   counts first, one or two.
-- The page length has a ceiling of 1000 rows by default (`MAX_PAGE_LENGTH`). `parse_request` and the FastAPI
-  dependency `DataTablesParams` refuse a request for more with `MalformedRequest`, answered 422; `parse_request`
+- The page length has a ceiling of 1000 rows by default (`MAX_PAGE_LENGTH`). A request for more is refused:
+  `parse_request` raises `MalformedRequest`, and the FastAPI dependency `DataTablesParams` answers 422. `parse_request`
   takes another limit as `max_length`, and the dependency keeps the default ([page length][usage-length]). A
   `DTParams` you build another way, such as a plain Pydantic body, is not held to that ceiling.
 - The library's own error messages and log lines never contain a search value or a name the client sent; a name is
