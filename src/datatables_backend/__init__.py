@@ -26,9 +26,12 @@ from .protocol import SearchCriterion
 from .protocol import SearchGroup
 from .protocol import parse_request
 from .rows import RowHooks
+from .tables import AsyncTable
+from .tables import SyncTable
 
 __all__ = [
     'MAX_PAGE_LENGTH',
+    'AsyncTable',
     'AsyncTotalStore',
     'Column',
     'ColumnType',
@@ -44,6 +47,7 @@ __all__ = [
     'Search',
     'SearchCriterion',
     'SearchGroup',
+    'SyncTable',
     'TotalCache',
     'TotalStore',
     'parse_request',
