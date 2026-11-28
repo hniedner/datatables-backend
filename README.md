@@ -140,10 +140,11 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]). The rules below are
 - The page length has a ceiling of 1000 rows by default (`MAX_PAGE_LENGTH`). `parse_request` and the FastAPI
   dependency `DataTablesParams` refuse a request for more with `MalformedRequest`, answered 422; `parse_request`
   takes another limit as `max_length`, and the dependency keeps the default ([page length][usage-length]). A
-  `DTParams` you build another way, such as a plain Pydantic body, is not capped.
+  `DTParams` you build another way, such as a plain Pydantic body, is not held to that ceiling.
 - The library's own error messages and log lines never contain a search value or a name the client sent; a name is
-  logged only when you declared it. A database error that passes through can carry bound values, unless the engine is
-  made with `create_engine(..., hide_parameters=True)`.
+  logged only when you declared it. A SQL error that passes through lists the bound values, unless the engine is made with
+  `hide_parameters=True` (`create_engine` or `create_async_engine`); a message the database or OpenSearch writes
+  itself can still quote a value.
 - Values reach SQL as bound parameters, and OpenSearch as the values of structured queries, never as query text. A
   pattern built from a value has its special characters escaped, and its limits are in section 5 of [the PRD][prd].
 
