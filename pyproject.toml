@@ -10,6 +10,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "R. Hannes Niedner" }]
 requires-python = ">=3.12"
+keywords = ["datatables", "server-side", "sqlalchemy", "opensearch", "fastapi", "searchbuilder", "pagination", "async"]
 dynamic = ["version"]
 dependencies = [
     "pydantic>=2.10",
@@ -20,6 +21,7 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Framework :: AsyncIO",
     "Framework :: FastAPI",
+    "Framework :: Pydantic :: 2",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3 :: Only",
@@ -29,6 +31,7 @@ classifiers = [
     "Programming Language :: Python :: 3.15",
     "Topic :: Database :: Front-Ends",
     "Topic :: Internet :: WWW/HTTP :: Indexing/Search",
+    "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
 
@@ -42,6 +45,7 @@ fastapi = ["fastapi>=0.133", "python-multipart>=0.0.9"]
 
 [project.urls]
 Homepage = "https://github.com/hniedner/datatables-backend"
+Repository = "https://github.com/hniedner/datatables-backend"
 Documentation = "https://github.com/hniedner/datatables-backend#readme"
 Issues = "https://github.com/hniedner/datatables-backend/issues"
 Changelog = "https://github.com/hniedner/datatables-backend/blob/main/CHANGELOG.md"
