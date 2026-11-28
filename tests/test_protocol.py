@@ -362,12 +362,20 @@ def test_a_request_nested_deeper_than_it_can_be_walked_is_malformed(request_data
         ({'draw': 2147483648}, None),  # SPEC-E6.2, SPEC-P10.2: one above the largest draw
         ({'length': 'abc'}, None),  # no draw sent
         ([('draw', '1'), ('draw', '2')], None),  # two draws: neither is the request's
+        ({'draw': [3], 'length': 'abc'}, None),  # a JSON list is no draw: only a flat key's list holds its values
     ],
 )
 def test_a_malformed_request_carries_the_draw_it_could_read(request_data: Any, draw: int | None):
     with pytest.raises(MalformedRequest) as refused:
         parse_request(request_data)
     assert refused.value.draw == draw
+
+
+def test_a_key_that_is_no_text_is_refused():
+    """PRD-P6: a pair whose key is no text is refused, where a text key that is not the request's own is left out.
+    Catches a key read as its text form, which is left out and lets the rest of the request through."""
+    with pytest.raises(MalformedRequest):
+        parse_request([('draw', '1'), (1, 'x')])  # pyright: ignore[reportArgumentType]  # what the test sends
 
 
 @pytest.mark.parametrize(
@@ -725,6 +733,15 @@ def test_a_field_and_a_value_under_one_append_are_refused_in_either_order(key: s
     pairs = [(f'{key}[][x]', '1'), (f'{key}[]', '2')]
     with pytest.raises(MalformedRequest):
         parse_request(pairs if field_first else pairs[::-1])
+
+
+@pytest.mark.parametrize('value_first', [True, False])
+def test_a_value_and_a_field_under_one_key_are_refused_in_either_order(value_first: bool):
+    """PRD-P6: keys that collide are refused wherever they stand. Catches a field read under a part that
+    already holds a value and let through, which makes the refusal depend on the order of the keys."""
+    pairs = [('draw', '1'), ('start', '0'), ('start[x]', '2')]
+    with pytest.raises(MalformedRequest):
+        parse_request(pairs if value_first else [pairs[0], pairs[2], pairs[1]])
 
 
 def _with_columncontrol(columncontrol: dict[str, Any]) -> dict[str, Any]:
