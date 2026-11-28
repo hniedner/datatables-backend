@@ -2412,6 +2412,25 @@ LAST_DAY = 'The filter on "born" reaches the last day of the year 9999, which ca
 
 
 @pytest.mark.parametrize(
+    ('column', 'edge'),
+    [
+        ('age', -32768),
+        ('age', 32767),
+        ('id', -2147483648),
+        ('id', 2147483647),
+        ('big', -9223372036854775808),
+        ('big', 9223372036854775807),
+    ],
+)
+def test_the_lowest_and_the_highest_number_of_an_integer_column_are_answered(session: Session, column: str, edge: int):
+    """SPEC-E4.9: the bounds it names are in the range, and one step beyond each is refused (the cases below): a
+    16-bit, a 32-bit and a 64-bit column each take their own lowest and highest number, and find no row."""
+    response = worded.fetch_sync(request(*WORDED, **criterion(column, '=', str(edge))), session)
+    assert response.error is None, response.error
+    assert response.data == []
+
+
+@pytest.mark.parametrize(
     ('names', 'body', 'code', 'text'),
     [
         # SPEC-E4.3, SPEC-E4.4, SPEC-E4.5: the owner's case, a tab nobody sees, and where it is
