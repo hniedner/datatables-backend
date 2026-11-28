@@ -199,7 +199,7 @@ the request's columns (PRD-O1) names `order`.
 
 `length` is between 1 and a configured maximum (default 1000); any other value, "All" (`-1`) included, raises
 `MalformedRequest`. A `DTParams` validated without `parse_request` is held by Pydantic's own validation to the default
-maximum, and to `order` indexes within its columns (PRD-O1).
+maximum; one that `parse_request` read keeps its length when it is validated again.
 
 - **Reason:** An unbounded page is the first way a table query goes wrong; SvelteDT pages at most 1000 rows (its
   `docs/departures.md`, DEP-13). A route that takes `DTParams` as its body is the most natural use of Pydantic, so it
@@ -1046,7 +1046,7 @@ is neither an array nor an object keyed by whole-number indexes.
 #### PRD-O1
 
 An order on an index outside the request's columns raises `MalformedRequest` (PRD-P6): only an integration bug sends
-one. For a column in the request, the request's `orderable` and the server's declaration decide together: request
+one. A `DTParams` validated without `parse_request` refuses such an index with Pydantic's `ValidationError`. For a column in the request, the request's `orderable` and the server's declaration decide together: request
 orderable and server unorderable, the order is refused (PRD-E1); request unorderable and server orderable, the order is
 answered; both unorderable, the entry is skipped. An entry the request marks unorderable on an undeclared name is
 skipped, not refused, so an undeclared column that only renders cannot fail a first request; an entry the request marks

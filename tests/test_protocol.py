@@ -5,6 +5,7 @@ import logging
 import time
 from typing import Any
 
+from pydantic import BaseModel
 from pydantic import ValidationError
 import pytest
 
@@ -100,7 +101,6 @@ def test_a_searchbuilder_tree_keeps_groups_and_criteria_apart():
     ('body', 'message'),
     [
         ({'length': -1}, 'length'),  # DataTables' "All"
-        ({'length': 1001}, 'at most 1000'),
         ({'start': -5}, 'start'),
         ({'start': -1}, 'start'),  # SPEC-P9.1
         ({'start': 2**53}, 'start'),  # SPEC-P10.1: one above the largest start
@@ -415,12 +415,14 @@ def warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
     [
         ({'draw': 2, 'start': 'ten'}, 'datatables_request_malformed'),
         ({'draw': 2, 'length': 1001}, 'datatables_length_refused'),
+        ({'draw': 2, 'columns': [{'data': 'a'}], 'order': [{'column': 1}]}, 'datatables_request_malformed'),
     ],
-    ids=['wrong-type', 'length-limit'],
+    ids=['wrong-type', 'length-limit', 'order-index'],
 )
 def test_a_malformed_request_is_logged_exactly_once(caplog: pytest.LogCaptureFixture, request_data: Any, event: str):
-    """SPEC-E13.1: one WARNING per refusal, under the event of its case. Every refusal is logged in one place, so
-    these two stand for all of them."""
+    """SPEC-E13.1: one WARNING per refusal, under the event of its case. Every refusal is logged in one place; a
+    field's refusal and the two checks of `DTParams` take their event from different tables, so these three stand
+    for all of them."""
     with caplog.at_level(logging.DEBUG), pytest.raises(MalformedRequest):
         parse_request(request_data)
     assert warnings(caplog) == [event]
@@ -1081,28 +1083,48 @@ def test_a_length_from_one_to_the_limit_is_read(length: int):
     assert parse_request({'length': length}).length == length
 
 
-@pytest.mark.parametrize(
-    ('length', 'limit', 'message'),
-    [
-        (0, 1000, 'Invalid length parameter: send a whole number from 1 to 2147483647.'),
-        (-1, 1000, 'Invalid length parameter: send a whole number from 1 to 2147483647.'),
-        (1001, 1000, 'Invalid length parameter: at most 1000 rows per request.'),
-        (51, 50, 'Invalid length parameter: at most 50 rows per request.'),
-    ],
-)
-def test_a_length_outside_one_to_the_limit_is_refused(length: int, limit: int, message: str):
-    """SPEC-P13.1: the limit is the caller's `max_length`, 1000 by default, and the message says it."""
+@pytest.mark.parametrize(('length', 'limit'), [(0, 1000), (-1, 1000), (1001, 1000), (51, 50)])
+def test_a_length_outside_one_to_the_limit_is_refused(length: int, limit: int):
+    """SPEC-P13.1: the limit is the caller's `max_length`, 1000 by default."""
     with pytest.raises(MalformedRequest) as refused:
         parse_request({'length': length}, max_length=limit)
-    assert (refused.value.parameter, str(refused.value)) == ('length', message)
+    assert refused.value.parameter == 'length'
 
 
-def test_a_dtparams_validated_without_parse_request_is_held_to_the_default_limit():
+@pytest.mark.parametrize('limit', [1000, 50])
+def test_a_length_over_the_limit_is_refused_with_the_limit(limit: int):
+    """SPEC-P13.1: the message tells the integrator the number its `lengthMenu` must stay within."""
+    with pytest.raises(MalformedRequest) as refused:
+        parse_request({'length': limit + 1}, max_length=limit)
+    assert str(refused.value) == f'Invalid length parameter: at most {limit} rows per request.'
+
+
+@pytest.mark.parametrize(
+    'context',
+    [None, {'max_length': 50}, {'max_length': 5000}, 'an app context'],
+    ids=['none', 'app-key-lower', 'app-key-higher', 'not-a-dict'],
+)
+def test_a_dtparams_validated_without_parse_request_is_held_to_the_default_limit(context: object):
     """SPEC-P13.2: code that validates `DTParams` itself gets the ceiling too; without it a page could ask the database
-    for 2^31-1 rows."""
-    assert DTParams.model_validate({'length': 1000}).length == 1000
-    with pytest.raises(ValidationError, match='at most 1000 rows per request'):
-        DTParams.model_validate({'length': 1001})
+    for 2^31-1 rows. An app's own validation context, whatever it holds, neither lowers nor lifts it."""
+    assert DTParams.model_validate({'length': 1000}, context=context).length == 1000
+    with pytest.raises(ValidationError) as refused:
+        DTParams.model_validate({'length': 1001}, context=context)
+    assert refused.value.errors()[0]['msg'] == 'Invalid length parameter: at most 1000 rows per request.'
+
+
+def test_a_dtparams_read_over_the_default_limit_stays_valid_in_a_model_of_the_apps():
+    """SPEC-P13.4: an app that lets `parse_request` read 5000 rows and puts the result in a model of its own, or
+    validates it again, keeps it; only its dumped data, validated anew, is held to the default."""
+
+    class Job(BaseModel):
+        params: DTParams
+
+    read = parse_request({'length': 5000}, max_length=10000)
+    assert Job(params=read).params.length == 5000
+    assert DTParams.model_validate(read).length == 5000
+    with pytest.raises(ValidationError):
+        DTParams.model_validate(read.model_dump())
 
 
 @pytest.mark.parametrize('index', [1, -1])
@@ -1123,7 +1145,7 @@ def test_a_dtparams_validated_without_parse_request_refuses_an_order_outside_its
     ids=['field-before-order', 'field-before-length', 'order-before-length'],
 )
 def test_of_two_malformed_parameters_the_earlier_check_is_named(body: dict[str, Any], parameter: str):
-    """SPEC-P12.3: a value Pydantic refuses first, then an order index outside the columns, then the page length."""
+    """SPEC-P12.3: a field's own refusal first, then an order index outside the columns, then the page length."""
     with pytest.raises(MalformedRequest) as refused:
         parse_request(body)
     assert refused.value.parameter == parameter

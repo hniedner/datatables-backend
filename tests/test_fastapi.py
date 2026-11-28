@@ -78,6 +78,16 @@ def test_a_route_that_takes_dtparams_as_its_body_answers_fastapis_own_422(body: 
     assert (error['loc'], error['msg']) == (['body'], message)
 
 
+def test_the_dependency_keeps_the_default_page_length_limit():
+    """SPEC-P13.5: the dependency has no setting for the limit, so 1001 rows are refused as `parse_request` refuses
+    them."""
+    response = client.post('/table', json={'draw': 6, 'length': 1001})
+    assert (response.status_code, response.json()) == (
+        422,
+        {'detail': {'message': 'Invalid length parameter: at most 1000 rows per request.', 'draw': 6}},
+    )
+
+
 def test_a_422_leaves_out_a_draw_that_could_not_be_read():
     """SPEC-A10.1: no `draw` key at all, rather than a null or a guess."""
     response = client.post('/table', data={'draw': 'x', 'length': '10'})

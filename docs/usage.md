@@ -108,8 +108,11 @@ held to the default 1000 and to `order` indexes within its columns. It raises Py
 plain body answers with FastAPI's own 422. That error's `loc` is `["body"]`, since the check reads the whole request
 (its `loc` inside the model is empty), and its message is the one `parse_request` gives. FastAPI's 422 also echoes the
 request, search text included, as `input`, and reads only JSON, so `DataTablesParams` stays the way to take a request.
-`DTParams.model_construct` and `model_copy(update=...)` skip validation by design: they are for server code, not for
-a client's request.
+
+A `DTParams` that `parse_request` read under a higher `max_length` keeps its length as a field of a model of yours and
+through `DTParams.model_validate`; its `model_dump()`, validated anew, is held to 1000 again, since the dump no longer
+carries the limit. `DTParams.model_construct`, `model_copy(update=...)` and assigning a field (`params.length = ...`)
+skip validation by design: they are for server code, not for a client's request.
 
 Source: `parse_request`'s signature and docstring; `datatables_backend/fastapi.py`; `DTParams`; PRD-P13 for the cap
 and PRD-E6 for the refusal.
