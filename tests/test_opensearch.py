@@ -1228,6 +1228,23 @@ async def test_the_async_fetch_serves_a_reversed_page_too():
     assert (client.searches[0]['from'], client.searches[0]['size']) == (0, 2)
 
 
+def test_a_reversed_page_of_a_filtered_set_is_reached_and_sized_by_the_filtered_count():
+    """SPEC-C10.5 with a search: the reverse sort starts from the end of the 7 rows that match, not of the 40 in the
+    table. Sized by the total, rows 6 and 7 would be 35 from the end, past the window of 3, and refused."""
+    client = Counting(total=40, filtered=7)
+    response = bounded(3).fetch_sync(request(*NAMES, start=5, length=3, search={'value': 'x'}), client)
+    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == (None, 40, 7)
+    assert (client.searches[0]['from'], client.searches[0]['size']) == (0, 2)
+
+
+async def test_the_async_fetch_sizes_a_reversed_page_of_a_filtered_set_by_the_filtered_count_too():
+    """SPEC-C10.5 with a search through `fetch`, which picks the count that sizes the page in a copy of its own."""
+    client = AsyncCounting(total=40, filtered=7)
+    response = await bounded(3).fetch(request(*NAMES, start=5, length=3, search={'value': 'x'}), client)
+    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == (None, 40, 7)
+    assert (client.searches[0]['from'], client.searches[0]['size']) == (0, 2)
+
+
 PARTIAL = {'total': 2, 'successful': 1, 'failed': 1}
 
 
