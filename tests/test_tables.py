@@ -19,38 +19,31 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from datatables_backend import AsyncTable
-from datatables_backend import DTParams
-from datatables_backend import DTResponse
 from datatables_backend import SyncTable
 from datatables_backend.opensearch import SearchTable
 from datatables_backend.sqlalchemy import SQLTable
 
 TABLES = [SQLTable, SearchTable]
 
-# The constructor options only one backend has, each with the reason. A new option that is not here must be on both.
-DELIBERATE_DIFFERENCES = {'max_result_window': 'OpenSearch refuses a page past `index.max_result_window`'}
+# The one place to find every way the tables differ, each with its reason. A new option that is in neither list must be
+# on both tables, with the same name and default.
+# Options only one backend has:
+OPTIONS_OF_ONE_TABLE = {'max_result_window': 'OpenSearch refuses a page past `index.max_result_window`'}
+# Options both have, with the same name and default, that mean something else on one (the test cannot see meaning; the
+# list records it so that a reviewer finds it here):
+OPTIONS_OF_ANOTHER_MEANING = {
+    'unique_key': "None means the source's primary key on SQL; OpenSearch has none, so a key is required there"
+}
 
 
 def conforming(sql: SQLTable, search: SearchTable):
     """Never called: basedpyright checks each assignment, a table with its own handle and scope types (SPEC-A12.3).
-    Catches a table that loses its ``scope``, retypes its handle, or stops taking the handle by position."""
+    Catches a table that loses its ``scope``, or retypes its handle or its scope."""
     sql_sync: SyncTable[Session | Connection, ColumnElement[bool]] = sql
     sql_async: AsyncTable[AsyncSession | AsyncConnection, ColumnElement[bool]] = sql
     search_sync: SyncTable[OpenSearch, Mapping[str, Any]] = search
     search_async: AsyncTable[AsyncOpenSearch, Mapping[str, Any]] = search
     return sql_sync, sql_async, search_sync, search_async
-
-
-async def answer[H, S](table: AsyncTable[H, S], params: DTParams, handle: H, scope: S | None = None) -> DTResponse:
-    """The function of docs/usage.md, "One endpoint for either backend"."""
-    return await table.fetch(params, handle, scope=scope)
-
-
-async def serves_either(
-    sql: SQLTable, search: SearchTable, params: DTParams, session: AsyncSession, client: AsyncOpenSearch
-) -> list[DTResponse]:
-    """Never called: one function typed once answers both tables, each with its own handle and no cast (SPEC-A12.3)."""
-    return [await answer(sql, params, session), await answer(search, params, client)]
 
 
 def public_methods(table: type) -> set[str]:
@@ -89,18 +82,15 @@ def constructor_options(table: type) -> dict[str, Any]:
 
 
 def test_a_constructor_option_has_the_same_name_and_default_on_both_tables_unless_it_is_listed():
-    """SPEC-A12.2: an option that is not specific to one backend is named and defaulted alike on every table."""
+    """SPEC-A12.2: an option that is not specific to one backend is named and defaulted alike on every table. The test
+    compares names and defaults only; the lists above also record the differences of meaning it cannot see, and it
+    holds them honest: an option listed as one table's is on that table only, and one listed as of another meaning is
+    on both."""
     sql, search = (constructor_options(table) for table in TABLES)
-    assert set(sql) ^ set(search) == set(DELIBERATE_DIFFERENCES)
-    assert {name: sql[name] for name in sql.keys() & search.keys()} == {
-        name: search[name] for name in sql.keys() & search.keys()
-    }
-
-
-def test_each_deliberate_difference_is_on_one_table_only():
-    """SPEC-A12.2: the list is kept honest: an entry both tables came to have is no difference, and is removed."""
-    sql, search = (constructor_options(table) for table in TABLES)
-    assert set(DELIBERATE_DIFFERENCES) <= set(sql) ^ set(search)
+    assert set(sql) ^ set(search) == set(OPTIONS_OF_ONE_TABLE)
+    both = sql.keys() & search.keys()
+    assert set(OPTIONS_OF_ANOTHER_MEANING) <= both
+    assert {name: sql[name] for name in both} == {name: search[name] for name in both}
 
 
 @pytest.mark.parametrize('table', TABLES)

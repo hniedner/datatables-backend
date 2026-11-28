@@ -137,12 +137,13 @@ async def answer[H, S](table: AsyncTable[H, S], params: DTParams, handle: H, sco
 
 `answer(users, params, session)` then accepts only a SQL handle for a `SQLTable`, and `answer(reports, params, client)`
 only an OpenSearch client for a `SearchTable`; a mismatched pair is a type error. Both tables take `params` and the
-handle by position, so `table.fetch(params, session)` works for either and `table.fetch(params, client=...)` for
+handle by position, so `table.fetch(params, handle)` works for either and `table.fetch(params, client=...)` for
 neither (the handle is `source` on one table and `client` on the other). `scope` is by keyword on both.
 
 A table's attributes are not part of its interface: use `fetch`, `fetch_sync` and the constructor options. The two
 tables name their options alike, and the test `tests/test_tables.py` fails when one gains an option the other lacks,
-unless that option is one of the listed differences (today `max_result_window`, which OpenSearch only has). The two
+unless that option is one of its listed differences: `max_result_window`, which only OpenSearch has, and `unique_key`,
+which is optional on SQL (`None` means the source's primary key) and required on OpenSearch, which has none. The two
 protocols are not `runtime_checkable`, so `isinstance(table, AsyncTable)` raises `TypeError`.
 
 Source: PRD-A12; `datatables_backend/tables.py`; `tests/test_tables.py`.

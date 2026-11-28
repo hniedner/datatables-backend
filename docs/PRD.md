@@ -1626,10 +1626,10 @@ name, the same default and the same meaning on every table.
   the other) calls `fetch(params, handle, scope=...)` or `fetch_sync(...)` the same way on both, typed once with
   `SyncTable` and `AsyncTable` (`datatables_backend/tables.py`). The handle is positional-only because the tables name
   it for what it is (`source`, `client`). A Protocol sees a table lose or retype a parameter, not one gain an option,
-  so `tests/test_tables.py` compares the constructor options and lists the deliberate differences (today
-  `max_result_window`, which only OpenSearch has). `unique_key` has the same name and default on both: SQL
-  falls back to the primary key when it is None, and OpenSearch, which has none, refuses None (PRD-D11). Owner's decision of
-  2026-11-28 (issue #245).
+  so `tests/test_tables.py` compares the constructor options and lists the deliberate differences, of name and of
+  meaning (today `max_result_window`, which only OpenSearch has, and `unique_key`, which has the same name and default
+  on both: SQL falls back to the primary key when it is None, and OpenSearch, which has none, refuses None, PRD-D11).
+  Owner's decision of 2026-11-28 (issue #245).
 - **Priority:** must
 
 ### 4.9 Packaging and quality (Q)

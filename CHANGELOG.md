@@ -15,7 +15,7 @@ and the versioning policy is in the README.
 ### Changed
 
 - The handle of `fetch` and `fetch_sync` (`source` on `SQLTable`, `client` on `SearchTable`) and `params` are now
-  positional-only on both tables, so `table.fetch(params, session, scope=...)` is the one call that works on either. A
+  positional-only on both tables, so `table.fetch(params, handle, scope=...)` is the one call that works on either. A
   call that passed `params=`, `source=` or `client=` by keyword raises `TypeError` now: pass them by position, as every
   documented call already does.
 

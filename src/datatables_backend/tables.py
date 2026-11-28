@@ -30,7 +30,8 @@ class SyncTable[Handle, Scope](Protocol):
 
 
 class AsyncTable[Handle, Scope](Protocol):
-    """``SyncTable`` for ``fetch``, which awaits: a table whose ``Handle`` is an ``AsyncSession`` or an async client."""
+    """``SyncTable`` for ``fetch``, which awaits: a table whose ``Handle`` is an ``AsyncSession``, an
+    ``AsyncConnection`` or an async client."""
 
     async def fetch(self, params: DTParams, handle: Handle, /, *, scope: Scope | None = None) -> DTResponse:
         """Answer one request on ``handle``."""
