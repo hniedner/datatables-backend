@@ -120,6 +120,35 @@ Three names serve code that sits beside a table, not inside `fetch`:
 
 Source: the docstrings of `partial_answer`, `parse_request` and `DTResponse`.
 
+## One endpoint for either backend
+
+An application is one backend and one style, so most never need this. Code that serves a SQL table and an OpenSearch
+table through one function types the table with `datatables_backend.AsyncTable` (for `fetch`) or `SyncTable` (for
+`fetch_sync`). Each is generic over the handle and the scope the table takes, and a type checker infers both from the
+table you pass:
+
+```python
+from datatables_backend import AsyncTable, DTParams, DTResponse
+
+
+async def answer[H, S](table: AsyncTable[H, S], params: DTParams, handle: H, scope: S | None = None) -> DTResponse:
+    return await table.fetch(params, handle, scope=scope)
+```
+
+`answer(users, params, session)` then accepts only a SQL handle for a `SQLTable`, and `answer(reports, params, client)`
+only an OpenSearch client for a `SearchTable`; a mismatched pair is a type error. Both tables take `params` and the
+handle by position, so `table.fetch(params, handle)` works for either and `table.fetch(params, client=...)` for
+neither (the handle is `source` on one table and `client` on the other). `scope` is by keyword on both.
+
+A table's attributes are not part of its interface: use `fetch`, `fetch_sync` and the constructor options. The two
+tables name their options alike, and the test `tests/test_tables.py` fails when one gains an option the other lacks,
+unless that option is `max_result_window`, which only OpenSearch has. `unique_key` has the same name and default on
+both but another meaning of `None`, which the test lists: on SQL it is the source's primary key (refused when the
+source has no primary key unique for every row it shows, PRD-D11), and on OpenSearch, whose index has none, it is
+refused. The two protocols are not `runtime_checkable`, so `isinstance(table, AsyncTable)` raises `TypeError`.
+
+Source: PRD-A12; `datatables_backend/tables.py`; `tests/test_tables.py`.
+
 ## How an OpenSearch string column is mapped
 
 `IndexColumn.text` says how the field of a string column is mapped: `'keyword'`, `'text'` or `'text+keyword'`. `None`,

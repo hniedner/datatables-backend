@@ -180,7 +180,7 @@ class SQLTable:
             self._tie_breakers = list(source.primary_key)
 
     async def fetch(
-        self, params: DTParams, source: _AsyncSource, *, scope: ColumnElement[bool] | None = None
+        self, params: DTParams, source: _AsyncSource, /, *, scope: ColumnElement[bool] | None = None
     ) -> DTResponse:
         """Answer one request on an ``AsyncSession`` or ``AsyncConnection``.
 
@@ -203,7 +203,7 @@ class SQLTable:
         return self._response(params, total, filtered, result.mappings().all())
 
     def fetch_sync(
-        self, params: DTParams, source: _SyncSource, *, scope: ColumnElement[bool] | None = None
+        self, params: DTParams, source: _SyncSource, /, *, scope: ColumnElement[bool] | None = None
     ) -> DTResponse:
         """``fetch`` for a ``Session`` or ``Connection``, with the same ``scope``.
 

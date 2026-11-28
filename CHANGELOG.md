@@ -5,7 +5,19 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Added
+
+- `SyncTable` and `AsyncTable` (importable from `datatables_backend`): Protocols that `SQLTable` and `SearchTable` both
+  satisfy, for code that serves either backend through one function. `AsyncTable[Handle, Scope]` types `fetch` and
+  `SyncTable[Handle, Scope]` types `fetch_sync`, and a type checker infers both parameters from the table you pass. See
+  "One endpoint for either backend" in docs/usage.md.
+
 ### Changed
+
+- The handle of `fetch` and `fetch_sync` (`source` on `SQLTable`, `client` on `SearchTable`) and `params` are now
+  positional-only on both tables, so `table.fetch(params, handle, scope=...)` is the one call that works on either. A
+  call that passed `params=`, `source=` or `client=` by keyword raises `TypeError` now: pass them by position, as every
+  documented call already does.
 
 - A table now raises `SchemaError` when it is built for a declaration on a column that no search reaches, which built
   before and was never used. If your table declares one of these, it raises now:

@@ -14,6 +14,8 @@ APPROVED = {
         'TotalCache',
         'TotalStore',
         'AsyncTotalStore',
+        'SyncTable',  # owner-approved on #245
+        'AsyncTable',
         'SchemaError',
         'MalformedRequest',
         'PartialResultError',

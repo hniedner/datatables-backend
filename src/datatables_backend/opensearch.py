@@ -232,7 +232,7 @@ class SearchTable:
         _check_unused_kinds(self.columns, self.unique_key)
 
     async def fetch(  # noqa: C901  # #223 (PR b2)
-        self, params: DTParams, client: _AsyncClient, *, scope: Mapping[str, Any] | None = None
+        self, params: DTParams, client: _AsyncClient, /, *, scope: Mapping[str, Any] | None = None
     ) -> DTResponse:
         """Answer one request with an async client (``AsyncOpenSearch``).
 
@@ -274,7 +274,7 @@ class SearchTable:
         return self._response(params, answer, total, filtered)
 
     def fetch_sync(  # noqa: C901  # #223 (PR b2)
-        self, params: DTParams, client: _SyncClient, *, scope: Mapping[str, Any] | None = None
+        self, params: DTParams, client: _SyncClient, /, *, scope: Mapping[str, Any] | None = None
     ) -> DTResponse:
         """``fetch`` with a sync client (``OpenSearch``), with the same ``scope``.
 

@@ -65,3 +65,15 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   status.
 - **SPEC-A11.3** [FastAPI] Through an app over an OpenSearch table of 61 text columns, a global search of 16 words
   (976 conditions) → HTTP 200 with error_code `request_too_large` and the request's `draw`.
+- **SPEC-A12.1** [all] `SQLTable` and the OpenSearch table have the same public methods, `fetch` and `fetch_sync`. Each
+  takes `params` and the handle by position only and `scope` by keyword only, with the default `None`, as
+  `fetch(params, handle, /, *, scope=None)` says, whatever the handle's own name is (`source` on SQL, `client` on
+  OpenSearch).
+- **SPEC-A12.2** [all] The two tables are built from two positional arguments, and their keyword-only constructor
+  options have the same names and defaults, except `max_result_window`, which only the OpenSearch table has. The
+  option `unique_key` too has the same name and default, and another meaning of `None`: on SQL it is the source's
+  primary key (refused when the source has no primary key unique for every row it shows, PRD-D11); on OpenSearch,
+  where an index has none, it is refused.
+- **SPEC-A12.3** [review] Each table is assignable to `SyncTable` and `AsyncTable` with its own handle and scope types
+  (`Session | Connection` and `ColumnElement[bool]`; `OpenSearch` and `Mapping[str, Any]`, and the async forms):
+  basedpyright checks `tests/test_tables.py`.
