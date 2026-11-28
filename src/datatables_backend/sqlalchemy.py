@@ -475,7 +475,7 @@ def _condition(node: Filter, column: ColumnElement[Any], dialect: Dialect) -> Co
             return _values_condition(node, column, dialect)
         case Range():
             return _range_condition(node, column, dialect)
-        case _:
+        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
             assert_never(node)
 
 
@@ -488,7 +488,7 @@ def _wrapper_condition(node: Not | Empty, column: ColumnElement[Any], dialect: D
             return negated if isinstance(node.node, Empty) else or_(negated, column.is_(None))
         case Empty():
             return _empty(column, node.type, dialect)
-        case _:
+        case _:  # pragma: no cover  # unreachable, as in _condition
             assert_never(node)
 
 
@@ -498,7 +498,7 @@ def _text_condition(node: Contains | Part, column: ColumnElement[Any]) -> Column
             return _contains_condition(node, column)
         case Part():
             return _part_condition(node, column)
-        case _:
+        case _:  # pragma: no cover  # unreachable, as in _condition
             assert_never(node)
 
 
@@ -508,7 +508,7 @@ def _values_condition(node: Equals | OneOf, column: ColumnElement[Any], dialect:
             return _equals_condition(node, column, dialect)
         case OneOf():
             return _list_condition(node, column, dialect)
-        case _:
+        case _:  # pragma: no cover  # unreachable, as in _condition
             assert_never(node)
 
 
