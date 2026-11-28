@@ -108,10 +108,13 @@ log = logging.getLogger('datatables_backend')
 
 type _AsyncSource = AsyncSession | AsyncConnection
 type _SyncSource = Session | Connection
-#: A column or an expression of any SQL type: the library reads and compares it, and never needs its Python type
+#: A column or an expression. No code relies on its static value type (the T of ColumnElement[T]); where the SQL type
+#: matters, the code reads ``column.type`` at run time. A table's columns are typed Any by SQLAlchemy, so they fit
 type _Expr = ColumnElement[object]
 #: The SELECT of a page: one value per declared column
 type _Rows = Select[*tuple[object, ...]]
+#: A number as a column compares it (``_number``): a Python value, or a bound parameter that carries its own type
+type _Compared = int | float | Decimal | _Expr
 
 #: The digits SQL Server's decimal type holds at most. Its ODBC driver refuses to bind a longer number (measured)
 _MSSQL_DECIMAL_DIGITS = 38
@@ -571,7 +574,7 @@ def _range_condition(node: Range, column: _Expr, dialect: Dialect) -> ColumnElem
     return _days(column, node.lower, node.upper)
 
 
-def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool) -> object:
+def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool) -> _Compared:
     """``value`` as the column compares it, by the type the column stores (PRD-F25).
 
     An integer column has a range (as SQL Server's and PostgreSQL's integers have it): 16 bits for a ``SmallInteger``,
@@ -605,7 +608,7 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
     return _decimal(column, value, needed, declared, dialect)
 
 
-def _integer(column: _Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> object:
+def _integer(column: _Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> _Compared:
     """``value`` for an integer column: a whole number must lie in the column's range, a fraction compares as a
     decimal (``_number`` says how)."""
     # No integer equals a fraction: a decimal compares as it is (a float on SQLite), a converting type's as a float
@@ -703,7 +706,7 @@ def _empty(column: _Expr, declared: ColumnType, dialect: Dialect) -> ColumnEleme
 
 
 def _between(
-    column: _Expr, lower: Bound | None, upper: Bound | None, value: Callable[[Any], object]
+    column: _Expr, lower: Bound | None, upper: Bound | None, value: Callable[[Any], _Compared | date]
 ) -> ColumnElement[bool]:
     """The column lies between the bounds, each included or not as it says; one of them may be open. ``value``
     gives a bound's value as the column compares it."""
@@ -727,12 +730,12 @@ def _folds(declared: Column, column: _Expr) -> bool:
 
 
 def _text(column: _Expr) -> ColumnElement[str]:
-    """The column as text, for a search or a fold: itself when it holds text, else cast. An ``Enum`` is cast too:
-    PostgreSQL stores one as a type of its own, which has no text functions. A float column (``Float``, ``REAL``,
-    ``DOUBLE``, also under a ``TypeDecorator``; a ``Numeric`` is none) is written by ``_number_text``, so that no
-    database writes it with fewer digits than the table shows (PRD-F23)."""
+    """The column as text, for a search or a fold: itself when it holds text, else converted by a SQL ``CAST``. An
+    ``Enum`` is cast too: PostgreSQL stores one as a type of its own, which has no text functions. A float column
+    (``Float``, ``REAL``, ``DOUBLE``, also under a ``TypeDecorator``; a ``Numeric`` is none) is written by
+    ``_number_text``, so that no database writes it with fewer digits than the table shows (PRD-F23)."""
     if _is_text(column) and not isinstance(column.type, Enum):
-        return cast('ColumnElement[str]', column)  # its type's Python type is str (`_is_text`)
+        return cast('ColumnElement[str]', column)  # its type's Python type is str or a subclass (`_is_text`)
     if isinstance(_sql_type(column), Float):
         return _number_text(column)
     return sql_cast(column, String)
