@@ -6,12 +6,12 @@ module that turns a request into a plan (`plan()`) and holds what the backends s
 
 ## What the limit did to the file
 
-`_plan.py` had 1,163 lines and 35 functions when the issue was planned, and 1,527 lines and 78 functions after the two
-parts that split it (#243 and #248). Most of the 43 added functions are stages that were a branch of a longer one, now
-in separate functions in the order they ran; the others came from #221 (the number helpers) and from #227, #231 and #238
-(the declaration checks), which also added part of the lines. PRD-E3's order of refusals did not
-change: for each part a differential run over the old and the new source answered alike, and a mutant of each stage's
-order or condition was killed by the tests.
+`_plan.py` had 1,163 lines and 35 functions when the issue was planned, and about 1,530 lines and 78 functions after
+the two parts that split it (#243 and #248). Most of the 43 added functions are stages that were a branch of a longer
+one, now in separate functions in the order they ran; the others came from #221 (the number helpers) and from #227,
+#231 and #238 (the declaration checks), which also added part of the lines. PRD-E3's order of refusals did not change:
+for each part a differential run over the old and the new source answered alike, and a mutant of each stage's order or
+condition was killed by the tests.
 
 ## Decision 1: `_plan.py` stays one module
 
@@ -20,7 +20,7 @@ Two seams exist. Both depend only on the standard library and on other core modu
 
 | Seam | Functions | Size |
 |---|---|---|
-| the number and day parsers | `parse_number` to `_span_end` | about 190 lines, imported by both backends (`next_day`, `without_trailing_zeros`) |
+| the number and day parsers | `parse_number` to `_span_end` | about 190 lines, imported by the backends (`next_day` by both, `without_trailing_zeros` by SQL) |
 | the search-text grammar | `_words`, `_idle_text`, `_alternatives` and their helpers | about 120 lines, used only by the global search and the column-search path (its bounds checks included) |
 
 They are not split now:
