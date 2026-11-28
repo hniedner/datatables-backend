@@ -61,8 +61,8 @@ Don't use `uv run --with ... pytest`: the project's `pytest` script runs the pro
 
 ## Rules
 
-- The core (`protocol`, `columns`, `_plan`, `rows`, `cache`) imports only Pydantic and the standard library. Each
-  backend imports only its own extra. `sqlalchemy.ext.asyncio` is imported only under `TYPE_CHECKING`, because it
+- The core (`protocol`, `columns`, `_plan`, `rows`, `cache`, `tables`) imports only Pydantic and the standard library.
+  Each backend imports only its own extra. `sqlalchemy.ext.asyncio` is imported only under `TYPE_CHECKING`, because it
   needs `greenlet`.
 - Every user mistake is found while parsing, planning (`_plan.plan()`) or building the query, before the page is
   queried; only the counts of PRD-C11 may run first. It is answered with one of the stable codes of PRD-E2
