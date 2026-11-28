@@ -1,5 +1,8 @@
 # datatables-backend
 
+Answer DataTables server-side requests (paging, sorting, search and SearchBuilder filters) from SQL or OpenSearch with one table declaration and the same safety rules on both.
+
+[![PyPI](https://img.shields.io/pypi/v/datatables-backend)](https://pypi.org/project/datatables-backend/)
 [![CI](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/hniedner/datatables-backend/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/hniedner/datatables-backend/actions/workflows/github-code-scanning/codeql)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hniedner/datatables-backend/badge)](https://scorecard.dev/viewer/?uri=github.com/hniedner/datatables-backend)
@@ -8,49 +11,129 @@
 [![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https://raw.githubusercontent.com/hniedner/datatables-backend/main/pyproject.toml)](https://github.com/hniedner/datatables-backend/blob/main/pyproject.toml)
 [![Licence: MIT](https://img.shields.io/github/license/hniedner/datatables-backend)](https://github.com/hniedner/datatables-backend/blob/main/LICENSE)
 
-Server-side processing for [DataTables](https://datatables.net): paging, sorting, the global and column searches,
-and [SearchBuilder](https://datatables.net/manual/extensions/searchbuilder/) criteria. Data can come from:
-
-- **SQL**: SQLAlchemy 2, async or sync.
-- **OpenSearch**: async or sync client.
-
-The library is read-only and framework-agnostic.
-
-Other backends are not a supported extension point before 1.0: a backend outside this repository would have to import
-the plan's nodes (`datatables_backend._plan`), which are private and still change. That may open later.
-
-> Status: 0.2.0, alpha (PyPI classifier "Development Status :: 3 - Alpha"). Before 1.0, a patch release (0.x.y) may add
-> features and never breaks; a minor release (0.x) may break the Python API and lists each such change in
-> [CHANGELOG.md][changelog], so `~=0.1.1` takes every feature and fix and no break. The same holds on the wire: a patch
-> release may answer a request that an earlier one refused, and nothing else changes, except that a patch release may
-> refuse a request to close a security hole, and that a patch release may correct an answer that was wrong, or refuse a
-> number that the database or the library cannot represent, and its notes say so; what an accepted request means, the
-> shape of the answer and the set of error codes change only in a minor release whose notes say so. See
-> [docs/PRD.md][prd] for the scope and design.
-
-If you need a SQL backend with editing (DataTables Editor), use SpryMedia's own
-[`datatables_server`](https://pypi.org/project/datatables-server/). This library adds:
-
-- async SQLAlchemy;
-- a search-engine backend;
-- the same server-declared columns and safety rules on every source.
-
-datatables-backend is not affiliated with or endorsed by DataTables or SpryMedia.
-
-## Install
-
 ```sh
-pip install "datatables-backend[sqlalchemy]"        # SQL, sync
-pip install "datatables-backend[sqlalchemy-async]"  # SQL, async (adds greenlet): also your async driver, e.g. asyncpg
-pip install "datatables-backend[opensearch]"        # OpenSearch, sync (installs opensearch-py)
-pip install "datatables-backend[opensearch-async]"  # OpenSearch, async (adds aiohttp)
-pip install "datatables-backend[fastapi]"           # the FastAPI dependency
+pip install "datatables-backend[sqlalchemy-async,fastapi]" aiosqlite
 ```
+
+```python
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI
+from sqlalchemy import Column as SQLColumn, Integer, MetaData, String, Table, insert
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from datatables_backend import Column
+from datatables_backend.fastapi import DataTablesParams
+from datatables_backend.sqlalchemy import SQLTable
+
+metadata = MetaData()
+users_table = Table(
+    'users',
+    metadata,
+    SQLColumn('id', Integer, primary_key=True),
+    SQLColumn('email', String),
+    SQLColumn('team', String),
+)
+engine = create_async_engine('sqlite+aiosqlite://', poolclass=StaticPool)  # in memory: one shared connection
+
+# The table: which columns the page may see, search and sort. Types come from the SQL columns.
+users = SQLTable(users_table, [Column('id'), Column('email'), Column('team')])
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+    async with engine.begin() as connection:
+        await connection.run_sync(metadata.create_all)
+        await connection.execute(
+            insert(users_table),
+            [
+                {'id': 1, 'email': 'ann@example.org', 'team': 'red'},
+                {'id': 2, 'email': 'bob@example.org', 'team': 'blue'},
+            ],
+        )
+    yield
+
+
+async def session() -> AsyncIterator[AsyncSession]:
+    async with AsyncSession(engine) as opened:
+        yield opened
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.post('/users/table')
+async def users_table_route(
+    params: DataTablesParams, opened: Annotated[AsyncSession, Depends(session)]
+) -> dict[str, Any]:
+    return (await users.fetch(params, opened)).to_dict()
+```
+
+Save it as `app.py` and run `uvicorn app:app` (`pip install uvicorn`). Point a DataTable with `serverSide: true` and
+`ajax: { url: '/users/table', type: 'POST' }` at it (the FastAPI section below shows the client), or try the
+[example application](https://github.com/hniedner/datatables-backend/tree/main/examples), whose page is pictured here:
+
+![The example page: a Colour filter set to blue above a table, and the server's message for a search that holds a tab character](https://raw.githubusercontent.com/hniedner/datatables-backend/main/docs/images/example-page.jpg)
+
+*The page of [`examples/`](https://github.com/hniedner/datatables-backend/tree/main/examples), served by this library on
+SQLite: a filter set on the Colour control, and the message the server answers for a search that holds a tab character,
+shown by the page next to the table.*
+
+## The same table on OpenSearch
+
+The declaration changes and the route does not: the same columns, the same safety rules, and the same line in the
+endpoint, `(await users.fetch(params, handle)).to_dict()`, where the handle is an `AsyncSession` on SQL and a client on
+OpenSearch.
+
+```python
+from datatables_backend import Column
+from datatables_backend.opensearch import IndexColumn, SearchTable
+
+users = SearchTable(
+    'users',
+    [
+        Column('id', type='number'),
+        IndexColumn('email', text='text+keyword'),  # the dynamic-mapping default
+        IndexColumn('team', text='keyword'),  # a string unless declared: declare every date, number, boolean
+    ],
+    unique_key='id',  # required: an index has no primary key to break ties with
+)
+response = await users.fetch(params, AsyncOpenSearch(hosts=['http://localhost:9200']))
+```
+
+An application that serves either backend writes one function over the tables' two Protocols, `SyncTable` and
+`AsyncTable`; the handle is positional-only, so each table keeps its own name for it:
+
+```python
+from datatables_backend import AsyncTable, DTParams
+
+
+async def answer[H, S](table: AsyncTable[H, S], params: DTParams, handle: H, /) -> dict[str, Any]:
+    return (await table.fetch(params, handle)).to_dict()
+```
+
+**The unique key.** `unique_key` names a declared column (a tuple of names for a key of several) whose values are
+unique for every document; OpenSearch needs it, since an index has no primary key to break ties with, and on SQL it
+replaces the primary key. Its rules, the document `_id` and paging past the window are in [the OpenSearch
+rules][rules-opensearch].
+
+## Install options
+
+| Extra | Adds | For |
+|---|---|---|
+| `sqlalchemy` | SQLAlchemy 2 | SQL, sync |
+| `sqlalchemy-async` | SQLAlchemy 2 and greenlet; also your async driver, e.g. aiosqlite or asyncpg | SQL, async |
+| `opensearch` | `opensearch-py` | OpenSearch, sync |
+| `opensearch-async` | `opensearch-py` and aiohttp | OpenSearch, async |
+| `fastapi` | FastAPI and python-multipart | the FastAPI dependency |
 
 Import from `datatables_backend` and from its `sqlalchemy`, `opensearch` and `fastapi` modules; any other module is
 internal.
 
-## SQL
+## SQL options
 
 ```python
 from datatables_backend import Column, parse_request
@@ -70,32 +153,6 @@ return response.to_dict()
 
 A filter that differs per user goes to `fetch(params, session, scope=...)`, not to the table (`SearchTable.fetch` takes
 the same keyword).
-
-## OpenSearch
-
-```python
-from datatables_backend import Column
-from datatables_backend.opensearch import IndexColumn, SearchTable
-
-reports = SearchTable(
-    'reports',
-    [
-        IndexColumn('id', text='keyword'),
-        IndexColumn('title', text='text+keyword'),  # the dynamic-mapping default
-        IndexColumn('body', text='text'),  # analysed only: no sorting
-        Column('pages', type='number'),
-        Column('created', type='date'),
-        Column('published', type='boolean'),  # a string unless declared: declare every date, number, boolean
-    ],
-    unique_key='id',  # required: an index has no primary key to break ties with
-)
-response = await reports.fetch(params, AsyncOpenSearch(hosts=['http://localhost:9200']))
-```
-
-**The unique key.** `unique_key` names a declared column (a tuple of names for a key of several) whose values are
-unique for every document; OpenSearch needs it, since an index has no primary key to break ties with, and on SQL it
-replaces the primary key. Its rules, the document `_id` and paging past the window are in [the OpenSearch
-rules][rules-opensearch].
 
 ## FastAPI
 
@@ -161,6 +218,31 @@ Options (`TotalCache` or a total store of your own, `RowHooks`, page limits, `sc
 
 A runnable example, FastAPI on SQLite with a DataTables page, is in
 [`examples/`](https://github.com/hniedner/datatables-backend/tree/main/examples); it is not part of the package.
+
+## Scope, status and alternatives
+
+The library is read-only and framework-agnostic.
+
+Other backends are not a supported extension point before 1.0: a backend outside this repository would have to import
+the plan's nodes (`datatables_backend._plan`), which are private and still change. That may open later.
+
+> Status: 0.2.0, alpha (PyPI classifier "Development Status :: 3 - Alpha"). Before 1.0, a patch release (0.x.y) may add
+> features and never breaks; a minor release (0.x) may break the Python API and lists each such change in
+> [CHANGELOG.md][changelog], so `~=0.1.1` takes every feature and fix and no break. The same holds on the wire: a patch
+> release may answer a request that an earlier one refused, and nothing else changes, except that a patch release may
+> refuse a request to close a security hole, and that a patch release may correct an answer that was wrong, or refuse a
+> number that the database or the library cannot represent, and its notes say so; what an accepted request means, the
+> shape of the answer and the set of error codes change only in a minor release whose notes say so. See
+> [docs/PRD.md][prd] for the scope and design.
+
+If you need a SQL backend with editing (DataTables Editor), use SpryMedia's own
+[`datatables_server`](https://pypi.org/project/datatables-server/). This library adds:
+
+- async SQLAlchemy;
+- a search-engine backend;
+- the same server-declared columns and safety rules on every source.
+
+datatables-backend is not affiliated with or endorsed by DataTables or SpryMedia.
 
 ## Tested with
 
