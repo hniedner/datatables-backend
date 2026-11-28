@@ -2139,6 +2139,25 @@ async def test_the_async_fetch_counts_a_cached_total_once_between_two_requests_w
     assert len(client.counts) == 1
 
 
+def test_a_cached_total_is_read_and_not_written_again():
+    """PRD-C14, PRD-C16: a read changes nothing, so a total ends `ttl` after it was counted however often it is read.
+    The first filtered draw reads the store and writes the total it counted; the second only reads it."""
+    store = Store()
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
+    for _ in range(2):
+        cached.fetch_sync(request(*NAMES, search={'value': 'x'}), Client(total=3, count=40))
+    assert len(store.keys) == 3  # get and put, then get
+
+
+async def test_the_async_fetch_reads_a_cached_total_and_does_not_write_it_again():
+    """PRD-C14, PRD-C16 through `fetch`, which reads and writes the store in a copy of its own."""
+    store = AsyncStore()
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
+    for _ in range(2):
+        await cached.fetch(request(*NAMES, search={'value': 'x'}), AsyncClient(total=3, count=40))
+    assert len(store.keys) == 3  # get and put, then get
+
+
 SCOPE_VALUE = 'tenant-zq-4711'
 SCOPE = {'term': {'tenant': SCOPE_VALUE}}
 
