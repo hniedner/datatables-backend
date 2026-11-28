@@ -16,6 +16,7 @@ from datatables_backend import Column
 from datatables_backend import DTResponse
 from datatables_backend.sqlalchemy import SQLTable
 
+from .conftest import columncontrol
 from .conftest import criterion
 from .conftest import people
 from .conftest import request
@@ -232,6 +233,41 @@ def test_a_column_search_with_no_word_is_idle_where_a_word_would_be_refused(
         assert ids(answer(search)) == ids(answer({}))
     else:
         refused(answer(search))
+
+
+@pytest.mark.parametrize('place', ['undeclared', 'unsearchable'])
+@pytest.mark.parametrize('text', ['   ', '"', '!', '!x'])
+def test_a_columncontrol_search_with_no_word_is_idle_where_a_word_would_be_refused(
+    session: Session, place: str, text: str
+):
+    """SPEC-F6.6 for ColumnControl's `contains`, which is a column search (PRD-F45): text with no word adds nothing, so
+    it is answered as without it where the same text with a word is refused (SPEC-F45.12). Catches a `contains` that
+    is kept for its text alone, whatever the text reduces to."""
+    source, names, name, _, _ = REFUSING[place]
+    assert ids(source.fetch_sync(request(*names, flags=columncontrol(name, 'contains', text)), session)) == ids(
+        source.fetch_sync(request(*names), session)
+    )
+    refused(source.fetch_sync(request(*names, flags=columncontrol(name, 'contains', 'red')), session))
+
+
+@pytest.mark.parametrize('text', ['"', '!x'])
+def test_text_with_no_word_beside_a_list_is_refused_on_a_hooked_column(session: Session, text: str):
+    """PRD-D17: a hooked column's text has no grammar, so `!x` and `"` are whole values, not text with no word as on
+    any other column (SPEC-F6.6), and beside a list they are refused as both. Catches the text being measured as for a
+    column without a hook."""
+    params = request('id', 'name', 'secret', column_search={'secret': {'value': text, 'multi_values': ['x']}})
+    message = refused(mixed.fetch_sync(params, session))
+    assert message == 'The filter on "secret" holds both text and a list of values. Send only one of them.'
+
+
+def test_a_list_beside_the_regex_flag_and_no_text_is_the_list(session: Session):
+    """PRD-F6, PRD-F20: with no text the flag has nothing to read, so the list answers as it does without the flag.
+    Catches the regex read first, as the one empty value it would make of the empty text, which finds nothing."""
+    listed = {'team': {'multi_values': ['red']}}
+    flagged = {'team': {'value': '', 'regex': True, 'multi_values': ['red']}}
+    expected = ids(table.fetch_sync(request(*ALL, column_search=listed), session))
+    assert expected
+    assert ids(table.fetch_sync(request(*ALL, column_search=flagged), session)) == expected
 
 
 @pytest.mark.parametrize('name', ['team', 'extra'])
