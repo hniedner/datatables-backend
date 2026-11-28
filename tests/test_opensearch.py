@@ -460,24 +460,28 @@ async def test_the_total_cache_serves_the_async_refusal_too():
     ids=['unfiltered', 'filtered'],
 )
 def test_a_lower_bound_is_replaced_by_an_exact_count(filtering: dict[str, Any], total: int, counts: int):
-    """SPEC-C9.1, SPEC-C9.2: a search that answers `gte` 10,000 says only that there are at least that many."""
+    """SPEC-C9.1, SPEC-C9.2: a search that answers `gte` 10,000 says only that there are at least that many. The
+    recount sends the search's query alone, not the whole search body."""
     client = Counting(total=total, filtered=23456)
     client.answer['hits']['total'] = {'value': 10000, 'relation': 'gte'}
     response = SearchTable('docs', COLUMNS, unique_key='id').fetch_sync(request(*NAMES, **filtering), client)
     assert (response.recordsTotal, response.recordsFiltered) == (total, 23456)
     assert len(client.counts) == counts
+    assert {'query': client.searches[0]['query']} in client.counts
 
 
 @pytest.mark.parametrize(
     ('filtering', 'total'), [({}, 23456), ({'search': {'value': 'x'}}, 40000)], ids=['unfiltered', 'filtered']
 )
 async def test_the_async_fetch_replaces_a_lower_bound_too(filtering: dict[str, Any], total: int):
-    """SPEC-C9.1, SPEC-C9.2 through `fetch`: unfiltered, the total is the exact count, not the lower bound."""
+    """SPEC-C9.1, SPEC-C9.2 through `fetch`: unfiltered, the total is the exact count, not the lower bound; the
+    recount sends the search's query alone."""
     client = AsyncCounting(total=total, filtered=23456)
     client.answer['hits']['total'] = {'value': 10000, 'relation': 'gte'}
     plain = SearchTable('docs', COLUMNS, unique_key='id')
     response = await plain.fetch(request(*NAMES, **filtering), client)
     assert (response.recordsTotal, response.recordsFiltered) == (total, 23456)
+    assert {'query': client.searches[0]['query']} in client.counts
 
 
 @pytest.mark.parametrize(
