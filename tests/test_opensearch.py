@@ -150,19 +150,17 @@ async def test_the_async_fetch_fills_the_total_cache_with_an_unfiltered_request_
 def test_an_unfiltered_draw_answers_its_own_count_and_not_a_cached_total():
     """PRD-C8: when nothing filters, `recordsTotal` is the search's own count. A filtered draw cached 40, and the
     index has 41 documents since: the unfiltered draw answers 41 of 41, never 41 of 40."""
-    client = Client(total=41, count=40)
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
-    cached.fetch_sync(request(*NAMES, search={'value': 'x'}), client)
-    response = cached.fetch_sync(request(*NAMES), client)
+    cached.fetch_sync(request(*NAMES, search={'value': 'x'}), Client(total=3, count=40))
+    response = cached.fetch_sync(request(*NAMES), Client(total=41))
     assert (response.recordsTotal, response.recordsFiltered) == (41, 41)
 
 
 async def test_the_async_fetch_answers_an_unfiltered_draw_by_its_own_count_and_not_a_cached_total():
     """PRD-C8 through `fetch`, which reads the cache in a copy of its own."""
-    client = AsyncClient(total=41, count=40)
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
-    await cached.fetch(request(*NAMES, search={'value': 'x'}), client)
-    response = await cached.fetch(request(*NAMES), client)
+    await cached.fetch(request(*NAMES, search={'value': 'x'}), AsyncClient(total=3, count=40))
+    response = await cached.fetch(request(*NAMES), AsyncClient(total=41))
     assert (response.recordsTotal, response.recordsFiltered) == (41, 41)
 
 
@@ -490,9 +488,11 @@ def test_a_lower_bound_is_replaced_by_an_exact_count(filtering: dict[str, Any], 
 
 
 @pytest.mark.parametrize(
-    ('filtering', 'total'), [({}, 23456), ({'search': {'value': 'x'}}, 40000)], ids=['unfiltered', 'filtered']
+    ('filtering', 'total', 'counts'),
+    [({}, 23456, 1), ({'search': {'value': 'x'}}, 40000, 2)],
+    ids=['unfiltered', 'filtered'],
 )
-async def test_the_async_fetch_replaces_a_lower_bound_too(filtering: dict[str, Any], total: int):
+async def test_the_async_fetch_replaces_a_lower_bound_too(filtering: dict[str, Any], total: int, counts: int):
     """SPEC-C9.1, SPEC-C9.2 through `fetch`: unfiltered, the total is the exact count, not the lower bound; the
     recount sends the search's query alone."""
     client = AsyncCounting(total=total, filtered=23456)
@@ -500,6 +500,7 @@ async def test_the_async_fetch_replaces_a_lower_bound_too(filtering: dict[str, A
     plain = SearchTable('docs', COLUMNS, unique_key='id')
     response = await plain.fetch(request(*NAMES, **filtering), client)
     assert (response.recordsTotal, response.recordsFiltered) == (total, 23456)
+    assert len(client.counts) == counts
     assert {'query': client.searches[0]['query']} in client.counts
 
 
@@ -1256,7 +1257,7 @@ async def test_the_async_fetch_serves_a_reversed_page_too():
 
 def test_a_reversed_page_of_a_filtered_set_is_reached_and_sized_by_the_filtered_count():
     """SPEC-C10.5 with a search: the reverse sort starts from the end of the 7 rows that match, not of the 40 in the
-    table. Sized by the total, rows 6 and 7 would be 35 from the end, past the window of 3, and refused."""
+    table. Sized by the total, `from + size` would be 40 - 5 = 35, past the window of 3, and the page refused."""
     client = Counting(total=40, filtered=7)
     response = bounded(3).fetch_sync(request(*NAMES, start=5, length=3, search={'value': 'x'}), client)
     assert (response.error_code, response.recordsTotal, response.recordsFiltered) == (None, 40, 7)
@@ -2158,23 +2159,36 @@ async def test_the_async_fetch_counts_a_cached_total_once_between_two_requests_w
     assert len(client.counts) == 1
 
 
+class Puts(Store):
+    """`Store` that counts its `put` calls."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.puts = 0
+
+    def put(self, key: str, total: int) -> None:
+        self.puts += 1
+        super().put(key, total)
+
+
 def test_a_cached_total_is_read_and_not_written_again():
-    """PRD-C14, PRD-C16: a read changes nothing, so a total ends `ttl` after it was counted however often it is read.
-    The first filtered draw reads the store and writes the total it counted; the second only reads it."""
-    store = Store()
+    """PRD-C14, PRD-C16: a hit is not put again, so `TotalCache` (whose `put` starts the TTL anew) ends a total `ttl`
+    after it was counted, however often it is read. Two filtered draws put the total once."""
+    store = Puts()
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
     for _ in range(2):
         cached.fetch_sync(request(*NAMES, search={'value': 'x'}), Client(total=3, count=40))
-    assert len(store.keys) == 3  # get and put, then get
+    assert store.puts == 1
 
 
 async def test_the_async_fetch_reads_a_cached_total_and_does_not_write_it_again():
     """PRD-C14, PRD-C16 through `fetch`, which reads and writes the store in a copy of its own."""
     store = AsyncStore()
+    store.inner = puts = Puts()
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
     for _ in range(2):
         await cached.fetch(request(*NAMES, search={'value': 'x'}), AsyncClient(total=3, count=40))
-    assert len(store.keys) == 3  # get and put, then get
+    assert puts.puts == 1
 
 
 SCOPE_VALUE = 'tenant-zq-4711'
