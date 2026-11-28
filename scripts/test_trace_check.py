@@ -46,7 +46,7 @@ VALID = '\n\nText.\n\n- **Reason:** Why.\n- **Priority:** must\n\n'
 COMPLETE = '- **SPEC-F1.1** One.\n- **SPEC-F2.1** Two, see PRD-F1.\n'
 
 
-def run(
+def run(  # noqa: C901  # #223 (PR d2)
     tmp_path: Path,
     specs: dict[str, str] | None,
     prd: str | bytes | None = PRD,

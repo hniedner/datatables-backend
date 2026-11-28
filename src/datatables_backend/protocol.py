@@ -491,7 +491,7 @@ def _what_to_send(error: Mapping[str, Any]) -> str | None:
     return _FIELDS.get(where[-1]) if where and isinstance(where[-1], str) else None
 
 
-def _parse(data: Mapping[str, Any] | Iterable[tuple[str, Any]], max_length: int) -> DTParams:
+def _parse(data: Mapping[str, Any] | Iterable[tuple[str, Any]], max_length: int) -> DTParams:  # noqa: C901  # #223 (PR c)
     body = _unflatten(data) if _is_flat(data) else dict(cast(Mapping[str, Any], data))
     if not body.keys() & DTParams.model_fields.keys():  # empty, or another protocol (e.g. DataTables 1.9's sEcho)
         raise MalformedRequest(
@@ -521,7 +521,7 @@ def _parse(data: Mapping[str, Any] | Iterable[tuple[str, Any]], max_length: int)
 _DRAW: TypeAdapter[int] = TypeAdapter(Draw)
 
 
-def _draw(data: object) -> int | None:
+def _draw(data: object) -> int | None:  # noqa: C901  # #223 (PR c)
     """The request's ``draw`` when it alone reads as a valid one, whatever else is wrong with the request."""
     values: list[Any]
     if hasattr(data, 'getlist'):
@@ -573,7 +573,7 @@ def _path(key: str) -> list[str] | None:
     return [head, *(dotted or bracketed for bracketed, dotted in _PART.findall(key, len(head)))]
 
 
-def _unflatten(data: Mapping[str, Any] | Iterable[tuple[str, Any]]) -> dict[str, Any]:
+def _unflatten(data: Mapping[str, Any] | Iterable[tuple[str, Any]]) -> dict[str, Any]:  # noqa: C901  # #223 (PR c)
     """``{'columns[0][data]': 'a'}`` or ``{'columns.0.data': 'a'}`` as ``{'columns': [{'data': 'a'}]}``.
 
     A ``key[]`` repeated is a list. Keys that are not the request's own are left out.
@@ -605,7 +605,7 @@ def _unflatten(data: Mapping[str, Any] | Iterable[tuple[str, Any]]) -> dict[str,
     return _lists(root)
 
 
-def _assign(node: dict[str, Any], path: list[str], value: Any) -> None:
+def _assign(node: dict[str, Any], path: list[str], value: Any) -> None:  # noqa: C901  # #223 (PR c)
     for part in path[:-1]:
         child = node.setdefault(part, {})
         if not isinstance(child, dict):
@@ -628,7 +628,7 @@ def _index(key: str) -> bool:
     return key == '0' or (key.isascii() and key.isdigit() and len(key) <= _MAX_INDEX_DIGITS and not key.startswith('0'))
 
 
-def _lists(node: Any) -> Any:
+def _lists(node: Any) -> Any:  # noqa: C901  # #223 (PR c)
     """Dicts whose keys are 0..n-1 become lists; a ``key[]`` list replaces its holder."""
     if not isinstance(node, dict):
         return node

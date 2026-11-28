@@ -99,7 +99,7 @@ class Statement:
     exempt: bool = False
 
 
-def requirements(name: str, text: str) -> tuple[list[tuple[str, str]], list[str]]:
+def requirements(name: str, text: str) -> tuple[list[tuple[str, str]], list[str]]:  # noqa: C901  # #223 (PR d2)
     """The requirements as (id, priority), and the findings on the PRD's sections."""
     rows: list[tuple[str, str]] = []
     findings: list[str] = []
@@ -121,7 +121,7 @@ def requirements(name: str, text: str) -> tuple[list[tuple[str, str]], list[str]
     return rows, findings
 
 
-def statements(files: list[tuple[str, str]]) -> tuple[list[Statement], list[str]]:
+def statements(files: list[tuple[str, str]]) -> tuple[list[Statement], list[str]]:  # noqa: C901  # #223 (PR d2)
     """The statements, and the findings on stray ids and unindented continuations."""
     found: list[Statement] = []
     findings: list[str] = []
@@ -152,7 +152,7 @@ def statements(files: list[tuple[str, str]]) -> tuple[list[Statement], list[str]
     return found, findings
 
 
-def xfail_findings(name: str, text: str) -> list[str]:
+def xfail_findings(name: str, text: str) -> list[str]:  # noqa: C901  # #223 (PR d2)
     """The xfail uses of a test file that are not a strict mark naming its exception and an issue."""
     tree = ast.parse(text)
     calls = {id(node.func): node for node in ast.walk(tree) if isinstance(node, ast.Call)}
@@ -179,7 +179,7 @@ def xfail_findings(name: str, text: str) -> list[str]:
     return findings
 
 
-def check(
+def check(  # noqa: C901  # #223 (PR d2)
     prd_name: str,
     prd_text: str,
     files: list[tuple[str, str]],
@@ -243,7 +243,7 @@ def check(
     return findings, summary
 
 
-def main() -> int:
+def main() -> int:  # noqa: C901  # #223 (PR d2)
     parser = argparse.ArgumentParser(description='Check that the specs trace to the PRD.')
     parser.add_argument('--prd', type=Path, default=Path('docs/PRD.md'))
     parser.add_argument('--specs', type=Path, default=Path('spec'))

@@ -429,7 +429,7 @@ def column_search(draw: st.DrawFn, name: str, refused: bool, active: bool = Fals
 
 
 @st.composite
-def columncontrol(draw: st.DrawFn, name: str, refused: bool, active: bool = False) -> dict[str, Any]:
+def columncontrol(draw: st.DrawFn, name: str, refused: bool, active: bool = False) -> dict[str, Any]:  # noqa: C901  # #223 (PR e2)
     """ColumnControl's part: mostly none; a search of a logic that fits the column, now and then one that does not, or
     a list. When it must be active, its `contains` half the time, beside the column's own search (PRD-F45)."""
     kind = KINDS.get(name, 'string')
@@ -484,7 +484,7 @@ def nameless(column: dict[str, Any]) -> bool:
 
 
 @st.composite
-def request_columns(draw: st.DrawFn, server: dict[str, tuple[bool, bool]]) -> list[dict[str, Any]]:
+def request_columns(draw: st.DrawFn, server: dict[str, tuple[bool, bool]]) -> list[dict[str, Any]]:  # noqa: C901  # #223 (PR e2)
     """The request's columns, with their searches: declared ones, now and then one named twice, a nameless one and an
     undeclared one."""
     names: list[str | None] = list(draw(st.lists(st.sampled_from(NAMES), min_size=1, max_size=5, unique=True)))
@@ -538,8 +538,14 @@ def added_criteria(draw: st.DrawFn) -> list[dict[str, Any]]:
     return added
 
 
+def orderable_indexes(columns: list[dict[str, Any]], server: dict[str, tuple[bool, bool]]) -> list[int]:
+    """The positions of the request's named columns that the server declares orderable."""
+    return [index for index, column in enumerate(columns)
+            if isinstance(column['data'], str) and server.get(column['data'], (False, False))[1]]  # fmt: skip
+
+
 @st.composite
-def cases(draw: st.DrawFn) -> tuple[list[dict[str, Any]], tuple[Declared, ...], dict[str, Any]]:
+def cases(draw: st.DrawFn) -> tuple[list[dict[str, Any]], tuple[Declared, ...], dict[str, Any]]:  # noqa: C901  # #223 (PR e2)
     """Rows, a declaration and a request body."""
     rows = draw(table_rows())
     decl = draw(declarations())
@@ -555,8 +561,7 @@ def cases(draw: st.DrawFn) -> tuple[list[dict[str, Any]], tuple[Declared, ...], 
     skips = [index for index, column in enumerate(columns) if skipped(column)]
     paging: dict[str, int] = {}
     unfiltered = False
-    applies = [index for index, column in enumerate(columns)
-               if isinstance(column['data'], str) and server.get(column['data'], (False, False))[1]]  # fmt: skip
+    applies = orderable_indexes(columns, server)
     if skips and applies and not draw(chance(4)):  # a skipped entry first, then one applied, in the other direction
         direction = draw(st.sampled_from(['asc', 'desc']))
         other = 'desc' if direction == 'asc' else 'asc'
@@ -590,7 +595,7 @@ def cases(draw: st.DrawFn) -> tuple[list[dict[str, Any]], tuple[Declared, ...], 
         body['searchBuilder'] = draw(tree)
     if added := draw(added_criteria()):
         body.setdefault('searchBuilder', {'logic': 'AND', 'criteria': []})['criteria'].extend(added)
-    focused(draw, rows, server=server, body=body, applies=applies, unfiltered=unfiltered)
+    focused(draw, rows, server=server, body=body, unfiltered=unfiltered)
     outranked(draw, rows, server=server, body=body)
     compared(draw, rows, server=server, body=body)
     return rows, decl, body
@@ -601,7 +606,7 @@ LIKE_CELLS = ['a\\b', '5%', 'x_y', '[a]', 'ab', 'a', '50', None]
 LIKE_WORDS = ['\\', '%', '_', '[', '[a]', 'a\\b', '5%', 'x_y']
 
 
-def compared(
+def compared(  # noqa: C901, PLR0912  # #223 (PR e2)
     draw: st.DrawFn, rows: list[dict[str, Any]], *, server: dict[str, tuple[bool, bool]], body: dict[str, Any]
 ) -> None:
     """Now and then a request whose answer hangs on how a database compares or searches text, each from a few rows set
@@ -668,7 +673,7 @@ def compared(
         columns[present['d']]['search'] = {'value': word, 'regex': False}
     if scenario == 'decimal' and rows and server['m'][0]:  # PRD-F23, PRD-F25, PRD section 5
         clear()
-        decimal(draw, rows, columns=columns, present=present, orderable=server['m'][1], body=body)
+        decimal(draw, rows, present=present, orderable=server['m'][1], body=body)
 
 
 def dated(draw: st.DrawFn, rows: list[dict[str, Any]]) -> None:
@@ -680,20 +685,15 @@ def dated(draw: st.DrawFn, rows: list[dict[str, Any]]) -> None:
     draw(st.sampled_from(rows))['d'] = date(2024, 12, 31)
 
 
-def decimal(
-    draw: st.DrawFn,
-    rows: list[dict[str, Any]],
-    *,
-    columns: list[dict[str, Any]],
-    present: dict[str, int],
-    orderable: bool,
-    body: dict[str, Any],
+def decimal(  # noqa: C901  # #223 (PR e2)
+    draw: st.DrawFn, rows: list[dict[str, Any]], *, present: dict[str, int], orderable: bool, body: dict[str, Any]
 ) -> None:
     """Rows that may hold two of the three numbers a float cannot tell apart and 0.30, and a filter on `m` whose answer
     hangs on how a number is compared with a `Numeric` or how a decimal is spelled: a criterion, a list or
     ColumnControl's comparison with a number of `DECIMAL_OPERANDS` (half the time one of the first five, one in four
     one of the others and one in four one of `DECIMAL_BOUNDS`), or a column or global search with a word of
     `DECIMAL_WORDS`."""
+    columns = body['columns']
     if 'm' not in present:  # the request names `m` last, after the columns its order entries point at
         present['m'] = len(columns)
         columns.append({'data': 'm', 'name': '', 'searchable': True, 'orderable': orderable,
@@ -747,7 +747,7 @@ def padded(draw: st.DrawFn, column: dict[str, Any], body: dict[str, Any]) -> Non
                       'value': [] if form in ('null', '!null') else [value]})  # fmt: skip
 
 
-def outranked(
+def outranked(  # noqa: C901  # #223 (PR e2)
     draw: st.DrawFn, rows: list[dict[str, Any]], *, server: dict[str, tuple[bool, bool]], body: dict[str, Any]
 ) -> None:
     """Now and then a request that tells more mutants apart, each only adding to the request's filters (a criterion
@@ -805,13 +805,12 @@ def joined(body: dict[str, Any], *criteria: dict[str, Any]) -> None:
         body['searchBuilder'] = {'logic': 'AND', 'criteria': [*([existing] if existing else []), *criteria]}
 
 
-def focused(
+def focused(  # noqa: C901  # #223 (PR e2)
     draw: st.DrawFn,
     rows: list[dict[str, Any]],
     *,
     server: dict[str, tuple[bool, bool]],
     body: dict[str, Any],
-    applies: list[int],
     unfiltered: bool,
 ) -> None:
     """Now and then one of three requests that tell a mutant of the library apart (M4 and M6 about once in four, M7
@@ -819,6 +818,7 @@ def focused(
     over NULLs and values with a short page (PRD-O2); M7, a range written high to low over a row inside it (PRD-F27);
     M6, a list and ColumnControl's `contains` on one column, ANDed (PRD-F45)."""
     columns = body['columns']
+    applies = orderable_indexes(columns, server)
     nulls_first = draw(chance(4)) and [index for index in applies if columns[index]['data'] != 'id']
     anded = draw(chance(4)) and [
         index
@@ -1084,7 +1084,7 @@ def reversed_bounds(leaf: dict[str, Any]) -> bool:
         return False
 
 
-def paths(
+def paths(  # noqa: C901, PLR0912  # #223 (PR e2)
     rows: list[dict[str, Any]], decl: tuple[Declared, ...], body: dict[str, Any], engine: Engine = SQLITE
 ) -> list[str]:
     """The paths of an answered request that the generator is tuned to reach."""
@@ -1140,7 +1140,7 @@ def paths(
     return list(dict.fromkeys([*reached, *no_word_paths(decl, body), *survivor_paths(rows, decl, body, engine)]))
 
 
-def survivor_paths(
+def survivor_paths(  # noqa: C901  # #223 (PR e2)
     rows: list[dict[str, Any]], decl: tuple[Declared, ...], body: dict[str, Any], engine: Engine = SQLITE
 ) -> list[str]:
     """The paths that tell three mutants of the library apart, each read from the evaluator's answers to the request
@@ -1276,7 +1276,7 @@ def events(
     return reached + (paths(rows, decl, body, engine) if isinstance(answer, Answer) else [])
 
 
-def compared_paths(
+def compared_paths(  # noqa: C901  # #223 (PR e2)
     rows: list[dict[str, Any]],
     decl: tuple[Declared, ...],
     body: dict[str, Any],
@@ -1355,7 +1355,7 @@ def first_applied(decl: tuple[Declared, ...], body: dict[str, Any]) -> tuple[str
     return None
 
 
-def shapes(body: dict[str, Any]) -> list[str]:
+def shapes(body: dict[str, Any]) -> list[str]:  # noqa: C901  # #223 (PR e2)
     """Values of step 1 that no condition reads, and ColumnControl text over the word cap, as sent (#205)."""
 
     def bad(value: str) -> bool:

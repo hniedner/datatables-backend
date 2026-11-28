@@ -139,7 +139,7 @@ class SQLTable:
             ``TotalStore`` (``AsyncTotalStore`` for ``fetch`` only), PRD-C18.
     """
 
-    def __init__(
+    def __init__(  # noqa: C901, PLR0913  # C901: #223 (PR b1); PLR0913: public constructor: two positional arguments, every option keyword-only with a default
         self,
         source: FromClause,
         columns: Sequence[Column],
@@ -304,7 +304,7 @@ class SQLTable:
             return self._condition(node, dialect)
         return None
 
-    def _condition(self, node: Filter, dialect: Dialect) -> ColumnElement[bool]:
+    def _condition(self, node: Filter, dialect: Dialect) -> ColumnElement[bool]:  # noqa: C901, PLR0911, PLR0912  # #223 (PR b1)
         """One condition on one column.
 
         Raises:
@@ -462,7 +462,7 @@ def _stored_type(column: ColumnElement[Any]) -> Any:
     return stored
 
 
-def _check_declared_types(columns: Sequence[Column], source: FromClause) -> None:
+def _check_declared_types(columns: Sequence[Column], source: FromClause) -> None:  # noqa: C901  # #223 (PR b1)
     """A declared type that does not fit the column's SQL type is the integrator's mistake (PRD-D22): a string
     column declared a number, a date or a boolean, and a date column declared a number. Every other declaration,
     and a column whose type is none of these, is left to the database."""
@@ -498,7 +498,7 @@ def _is_text(column: ColumnElement[Any]) -> bool:
         return False
 
 
-def _number(
+def _number(  # noqa: C901  # #223 (PR b1)
     column: ColumnElement[Any], value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool
 ) -> Any:
     """``value`` as the column compares it, by the type the column stores (PRD-F25).
@@ -674,7 +674,7 @@ def _days(column: ColumnElement[Any], lower: Bound | None, upper: Bound | None) 
     return _between(column, lower, upper, at)
 
 
-def _one_of(node: OneOf, column: ColumnElement[Any], values: list[Any], dialect: Dialect) -> ColumnElement[bool]:
+def _one_of(node: OneOf, column: ColumnElement[Any], values: list[Any], dialect: Dialect) -> ColumnElement[bool]:  # noqa: C901  # #223 (PR b1)
     """A list of exact values (``values``: the node's, as the column compares them), and the rows without a value
     where the list holds an empty entry (PRD-F17, PRD-F20), which is never one of the values sent. On a date
     column the row's day is one of the list's days. A column whose SQL type is a ``Date`` holds a day and nothing

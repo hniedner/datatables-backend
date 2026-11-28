@@ -35,10 +35,9 @@ def page_request(
     colour: str = '',
     statuses: tuple[str, ...] = (),
     order: tuple[tuple[int, str], ...] = ((0, 'asc'),),
-    start: int = 0,
-    length: int = 10,
 ) -> dict[str, Any]:
-    """The request DataTables 3.1.6 builds for the page, as the nested object it serialises."""
+    """The request DataTables 3.1.6 builds for the page, as the nested object it serialises: the first ten rows
+    (`start` 0, `length` 10), which a test that reads another page overrides with `| {'start': ..., 'length': ...}`."""
     columns: list[dict[str, Any]] = []
     for index, name in enumerate(COLUMNS):
         column: dict[str, Any] = {
@@ -55,8 +54,8 @@ def page_request(
         'draw': draw,
         'columns': columns,
         'order': [{'column': column, 'dir': direction, 'name': ''} for column, direction in order],
-        'start': start,
-        'length': length,
+        'start': 0,
+        'length': 10,
         'search': {'value': search, 'regex': False},
     }
 
@@ -148,7 +147,7 @@ def test_a_person_using_the_page_gets_the_rows_that_match(
     that no longer reaches the database, and an answer that no longer has DataTables' keys."""
     wanted = expected()
     assert wanted  # a request of this test finds something
-    answer = post(client, page_request(2, length=200, **body), as_json=as_json)
+    answer = post(client, page_request(2, **body) | {'length': 200}, as_json=as_json)
     assert set(answer) == KEYS
     assert answer['recordsFiltered'] == len(wanted)
     assert answer['recordsTotal'] == len(example_app.SEED)
@@ -158,7 +157,7 @@ def test_a_person_using_the_page_gets_the_rows_that_match(
 def test_the_second_page_in_descending_size_order(client: TestClient):
     """The page's sort click and its next page: the sizes are the seed's, sorted, from the eleventh to the twentieth.
     A tie is no matter: the sizes do not depend on how the database orders it."""
-    answer = post(client, page_request(3, order=((3, 'desc'),), start=10))
+    answer = post(client, page_request(3, order=((3, 'desc'),)) | {'start': 10})
     sizes = sorted((row['size'] for row in example_app.SEED), reverse=True)
     assert [row['size'] for row in answer['data']] == sizes[10:20]
 
@@ -167,7 +166,7 @@ def test_the_second_page_in_descending_size_order(client: TestClient):
 def test_a_shift_click_orders_by_colour_then_size(client: TestClient, as_json: bool):
     """The page's click on Colour and two Shift+clicks on Size: every row by colour ascending, then size descending,
     a tie by the unique key in the first entry's direction (docs/rules.md, Columns and ordering): `id` ascending."""
-    answer = post(client, page_request(4, order=((2, 'asc'), (3, 'desc')), length=200), as_json=as_json)
+    answer = post(client, page_request(4, order=((2, 'asc'), (3, 'desc'))) | {'length': 200}, as_json=as_json)
     wanted = sorted(example_app.SEED, key=lambda row: (row['colour'], -row['size'], row['id']))
     assert [row['id'] for row in answer['data']] == [row['id'] for row in wanted]
 

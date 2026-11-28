@@ -189,7 +189,7 @@ def _finite(written: str) -> None:
 _FRACTION_DIGITS = 16383
 
 
-def _decimal_reader(engine: 'Engine') -> Callable[[str], int | Decimal]:
+def _decimal_reader(engine: 'Engine') -> Callable[[str], int | Decimal]:  # noqa: C901  # #223 (PR e1)
     """PRD-F25 on a `decimal` column: the spelling of `_number`; a whole number written without a point or an exponent
     is an `int` of any size, any other number a `Decimal` that keeps every digit written, its fraction's trailing zeros
     dropped. Not finite: step 2. More than 16,383 digits after the point: a limit of every column, step 3 (PRD-E3).
@@ -199,7 +199,7 @@ def _decimal_reader(engine: 'Engine') -> Callable[[str], int | Decimal]:
     `Decimal` holds is out of scope (the generator does not send one), unless the number is not zero and the exponent
     positive: that is not finite, step 2."""
 
-    def read(text: str) -> int | Decimal:
+    def read(text: str) -> int | Decimal:  # noqa: C901  # #223 (PR e1)
         written = text.strip()
         if not _NUMBER.fullmatch(written):
             raise _Refused(2, 'invalid_number')
@@ -343,7 +343,7 @@ _CURLY_PAIR = re.compile('\u201c(.*)\u201d', re.DOTALL)
 _ESCAPED = frozenset('/.*+?|()[]{}\\$^-')
 
 
-def words(text: str) -> tuple[list[str], list[str]]:
+def words(text: str) -> tuple[list[str], list[str]]:  # noqa: C901  # #223 (PR e1)
     """The positive and the negated words of search text. PRD-F7: LF, CR, U+2028 and U+2029 are spaces. PRD-F3: a
     phrase starts where a word does and ends at its closing quote. PRD-F4: a matching pair of quotes is stripped, and
     any other straight quote of a positive word is removed; a negated word keeps it. PRD-F35: a negated word excludes
@@ -409,7 +409,7 @@ def _typed(kind: Kind, column: str, text: str, reading: '_Reading') -> Predicate
 _META = frozenset('.*+?|()[]{}\\$^')
 
 
-def categorical(pattern: str) -> list[str] | None:
+def categorical(pattern: str) -> list[str] | None:  # noqa: C901, PLR0912  # #223 (PR e1)
     """The values of a categorical filter, unescaped, or None for any other regex (PRD-F18). PRD-F16: `abc`, `a|b`,
     `^a$` or `^(a|b)$`, a value holding no unescaped character of the metacharacter set; only escapes of PRD-F19's
     set are read. PRD-F17: an empty alternative stands for empty, and `^()$`, `^$` and `|` hold only that."""
@@ -485,7 +485,7 @@ def _reader(kind: Kind, condition: str, engine: Engine) -> Callable[[str], Any]:
     return str
 
 
-def _compared(kind: Kind, column: str, condition: str, values: Sequence[Any], engine: Engine) -> Predicate:
+def _compared(kind: Kind, column: str, condition: str, values: Sequence[Any], engine: Engine) -> Predicate:  # noqa: C901  # #223 (PR e1)
     """A condition that fits the column, over read values. PRD-F9: text folds; `=` and `!=` are exact matches, which
     PAD SPACE compares without trailing spaces (PRD section 5). PRD-F21: days compare as days, and PRD-F22's span is a
     range of days. PRD-F37: NULL satisfies every negative condition and no positive one."""
@@ -562,7 +562,7 @@ def _key(column: DTColumn, declared: Mapping[str, Declared]) -> str | None:
     return column.data
 
 
-def _exact(kind: Kind, column: str, values: Sequence[str], reading: _Reading) -> Predicate | None:
+def _exact(kind: Kind, column: str, values: Sequence[str], reading: _Reading) -> Predicate | None:  # noqa: C901  # #223 (PR e1)
     """A categorical filter's values or a list (`multi_values`, ColumnControl's list) matched exactly. PRD-F9: text
     folds. PRD-F20: an empty entry means empty, an entry of only white space is that value on a string column and
     empty on any other. PRD-F21, PRD-F33, PRD-F44: a value on a date, number or boolean column is read as `=` reads it;
@@ -607,7 +607,7 @@ def _boolean_searched(column: str, text: str, reading: _Reading) -> Predicate | 
     return lambda row: row[column] == value
 
 
-def _global(params: DTParams, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:
+def _global(params: DTParams, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:  # noqa: C901  # #223 (PR e1)
     """PRD-F1: every word is found in some searchable column of the row, and no negated word in any (PRD-F5). PRD-F41:
     the columns are those the request names that both sides mark searchable and the server declares; PRD-F38: a column
     the request names twice is covered if any of its entries is searchable. PRD-F44 leaves out boolean columns, PRD-P21
@@ -648,7 +648,7 @@ def _global(params: DTParams, declared: Mapping[str, Declared], reading: _Readin
     return matches
 
 
-def _plain(search: Search, key: str | None, found: Declared | None, reading: _Reading) -> Predicate | None:
+def _plain(search: Search, key: str | None, found: Declared | None, reading: _Reading) -> Predicate | None:  # noqa: C901, PLR0911  # #223 (PR e1)
     """One column's search. PRD-F6: with `regex` false, text that reduces to no word (spaces only, a lone quote, a `!`
     word PRD-F35 drops) is idle, as an empty value is, wherever it is sent (a control character in it was refused
     first, PRD-F15). PRD-D6, PRD-F41, PRD-P21: one with a value or a non-empty list on a column the server does not
@@ -719,7 +719,7 @@ def _condition(kind: Kind, column: str, condition: str, values: Sequence[str], r
     return _compared(kind, column, condition, read, reading.engine)
 
 
-def _columncontrol(
+def _columncontrol(  # noqa: C901  # #223 (PR e1)
     column: DTColumn, key: str | None, found: Declared | None, reading: _Reading
 ) -> list[Predicate | None]:
     """PRD-F45: ColumnControl's search, then its list, each a clause of its own beside the plain search (AND). A
@@ -754,7 +754,7 @@ def _columncontrol(
     return clauses
 
 
-def _criterion(criterion: SearchCriterion, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:
+def _criterion(criterion: SearchCriterion, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:  # noqa: C901  # #223 (PR e1)
     """One SearchBuilder criterion. PRD-F30: one with no condition, no column, or without the values its condition
     takes (an empty value counts as missing) adds nothing. PRD-D6, PRD-F41: one on a column the server does not
     declare searchable is refused, and PRD-F27: one whose condition does not fit the declared type, each without its
@@ -827,7 +827,7 @@ def _ordering(params: DTParams, declared: Mapping[str, Declared], reading: _Read
     return applied
 
 
-def _sorted(
+def _sorted(  # noqa: C901  # #223 (PR e1)
     rows: Sequence[Row], applied: list[tuple[str, bool]], declared: Mapping[str, Declared], unique: str, engine: Engine
 ) -> list[Row]:
     """PRD-O8: the first applied entry is primary. PRD-O2: NULL is the lowest value, false before true. PRD-O6: text in
@@ -863,7 +863,7 @@ def _control(text: str) -> bool:
     return any(unicodedata.category(character) == 'Cc' and character not in '\n\r' for character in text)
 
 
-def _step_one_filters(
+def _step_one_filters(  # noqa: C901  # #223 (PR e1)
     params: DTParams, declared: Mapping[str, Declared], engine: Engine
 ) -> Iterator[tuple[list[str], list[str], list[str]]]:
     """The filters of the request in PRD-E3's read order, each as the values a control character is looked for in,
