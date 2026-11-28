@@ -1541,11 +1541,15 @@ def test_white_space_is_a_value_on_a_string_column(session: Session):
     assert ids(every_type.fetch_sync(params, session)) == found
 
 
-@pytest.mark.parametrize('pattern', [*REGEXES, '^red|blue$', r'r\ed', '^red', 'red\\', r'^red\$', r'^(red|blue\)$'])
+@pytest.mark.parametrize(
+    'pattern',
+    [*REGEXES, '^red|blue$', r'r\ed', '^red', 'red$', '^(red|blue$', 'red\\', r'^red\$', r'^(red|blue\)$'],
+)
 def test_a_regex_that_is_no_categorical_filter_is_refused(session: Session, pattern: str):
     """SPEC-F18.1: each form the statement names, and more: anchors without the group anchor each value at one end
-    only, a backslash escapes only the characters of PRD-F19 (`\\e` is no `e`), and an anchor at the start alone or a
-    backslash left at the end escapes nothing. Read as values, these would find rows."""
+    only, a backslash escapes only the characters of PRD-F19 (`\\e` is no `e`), an anchor at one end alone or a group
+    left open is no form of PRD-F16, and a backslash left at the end escapes nothing. Some of these, read as values,
+    would find rows."""
     params = request(*EVERY_TYPE, column_search={'team': {'value': pattern, 'regex': True}})
     refused(every_type.fetch_sync(params, session))
 

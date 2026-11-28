@@ -1239,7 +1239,7 @@ def _column_search(
 
 def _refuse_text_and_list(search: Search, column: Column) -> None:
     """Raise the mistake of a column search that holds both a list and text that adds something."""
-    if search.multi_values and not _idle_text(search, column):  # text with no word adds nothing (PRD-F6)
+    if search.multi_values and not _idle_text(search, column):  # text that adds nothing (`_idle_text`, PRD-F6)
         # Only a client that builds its own request sends both, so this one tells the integrator what to send
         raise mistake(
             'datatables_values_refused',
@@ -1252,8 +1252,8 @@ def _plain_text_search(
     search: Search, column: Column, able: Capabilities, hooked: Callable[[Column, str], Any]
 ) -> Filter | Group | None:
     """A column search that holds text only: a hooked column's whole text, a single value where the column is
-    searched for one, else the words of the text. Text with no word is no search on a column of any type (PRD-F6):
-    ``_is_search`` leaves it out before this is called, so it holds a word here."""
+    searched for one, else the words of the text. ``_is_search`` leaves out text that adds nothing (PRD-F6) before
+    this is called, so the text holds a word here, or, on a hooked column (PRD-D17), is not spaces only."""
     kind = able.type
     if column.search_value is not None:  # before the words: its text has no grammar, only a whole value (PRD-D17)
         # Python's strip is Unicode White_Space for admitted text: the characters it adds (U+001C to U+001F) are
