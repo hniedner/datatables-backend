@@ -362,12 +362,20 @@ def test_a_request_nested_deeper_than_it_can_be_walked_is_malformed(request_data
         ({'draw': 2147483648}, None),  # SPEC-E6.2, SPEC-P10.2: one above the largest draw
         ({'length': 'abc'}, None),  # no draw sent
         ([('draw', '1'), ('draw', '2')], None),  # two draws: neither is the request's
+        ({'draw': [3], 'length': 'abc'}, None),  # a JSON list is no draw: only a flat key's list holds its values
     ],
 )
 def test_a_malformed_request_carries_the_draw_it_could_read(request_data: Any, draw: int | None):
     with pytest.raises(MalformedRequest) as refused:
         parse_request(request_data)
     assert refused.value.draw == draw
+
+
+def test_a_key_that_is_no_text_is_refused():
+    """PRD-P6: a pair whose key is no text is refused, where a text key that is not the request's own is left out.
+    Catches a key read as its text form, which is left out and lets the rest of the request through."""
+    with pytest.raises(MalformedRequest):
+        parse_request([('draw', '1'), (1, 'x')])  # pyright: ignore[reportArgumentType]  # what the test sends
 
 
 @pytest.mark.parametrize(
