@@ -4052,6 +4052,20 @@ def composite() -> Table:
     )
 
 
+def test_a_composite_primary_key_of_the_source_breaks_ties_in_key_order(session: Session):
+    """SPEC-D11.4, PRD-O3: with no declared key, the source's own primary key (a, b) breaks ties on `c`, `a` first and
+    then `b`, in the direction `c` runs. The rows are stored as (1, 2), (1, 1), (2, 1), so neither the storage order
+    nor a key cut to its first column, nor one read as (b, a), gives the expected order."""
+    source = composite()
+    source.create(session.connection())
+    session.execute(source.insert(), [{'a': a, 'b': b, 'c': 'x'} for a, b in ((1, 2), (1, 1), (2, 1))])
+    keyed_by_the_source = SQLTable(source, [Column('a'), Column('b'), Column('c')])
+    for direction, expected in (('asc', [(1, 1), (1, 2), (2, 1)]), ('desc', [(2, 1), (1, 2), (1, 1)])):
+        params = request('a', 'b', 'c', order=[{'column': 2, 'dir': direction}])
+        response = keyed_by_the_source.fetch_sync(params, session)
+        assert [(row['a'], row['b']) for row in response.data] == expected
+
+
 def part_of_a_composite_key() -> Any:
     source = composite()
     return select(source.c.a, source.c.c).subquery()
