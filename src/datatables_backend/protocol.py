@@ -408,7 +408,8 @@ _HEAD = re.compile(r'[^.\[\]]*')
 _KEY = re.compile(r'[^.\[\]]+(?:\[[^.\[\]]*\]|\.[^.\[\]]+)*')
 _PART = re.compile(r'\[([^.\[\]]*)\]|\.([^.\[\]]+)')
 
-#: What a caller hands ``parse_request``: its values, and a mapping's keys, are whatever the client sent (SPEC-P6.3)
+#: What a caller hands ``parse_request``: its values, and a mapping's keys, are whatever the caller passes, not only
+#: text (SPEC-P6.3)
 type _Request = Mapping[str, object] | Iterable[tuple[str, object]]
 #: The decoded request as it is built from flat keys: scalars, lists and dicts that hold the same
 type _Tree = dict[str, object]
