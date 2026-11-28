@@ -23,6 +23,7 @@ import struct
 from typing import Any
 from typing import Literal
 from typing import Protocol
+from typing import assert_never
 from typing import cast
 from typing import get_args
 
@@ -154,7 +155,7 @@ class _AsyncClient(Protocol):
 @dataclass(frozen=True)
 class _Request:
     search: dict[str, Any]
-    count: dict[str, Any] | None  # None: the search's own count is the total
+    count: dict[str, Any] | None  # None: nothing filters, so the filtered count is the total
     beyond: InvalidFilter | None = None  # set: the page is past the result window, so the counts run first (PRD-C11)
     flipped: list[dict[str, Any]] = field(default_factory=list)  # the sort of a reversed page (PRD-C10), if beyond
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
@@ -231,7 +232,7 @@ class SearchTable:
             )
         _check_unused_kinds(self.columns, self.unique_key)
 
-    async def fetch(  # noqa: C901  # #223 (PR b2)
+    async def fetch(
         self, params: DTParams, client: _AsyncClient, /, *, scope: Mapping[str, Any] | None = None
     ) -> DTResponse:
         """Answer one request with an async client (``AsyncOpenSearch``).
@@ -253,27 +254,32 @@ class SearchTable:
         except InvalidFilter as found:
             return refused(params, found)
         if request.beyond is not None:
-            filtered = self._count(await client.count(index=self.index, body=request.filtered_count))
-            total = await self._cached_total_async(request, filtered)
-            if total is None:
-                total = self._count(await client.count(index=self.index, body=cast(dict[str, Any], request.count)))
-                await self._remember_async(total, request.key)
-            if (page := self._reversed_page(params, request, filtered)) is None:
-                return self._past_the_window(params, request.beyond, total, filtered)
-            answer = await client.search(index=self.index, body=page)
-            self._filtered(answer)  # raises on a partial answer; the counts that decided the page are the answer's
-            return self._response(params, answer, total, filtered, reverse=True)
+            return await self._fetch_beyond(params, request, client)
+        return await self._fetch_within(params, request, client)
+
+    async def _fetch_beyond(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
+        """A page beyond the result window: the filtered count runs first, and the total's when ``_total`` needs one
+        (PRD-C11). Then comes the reversed search of a page near the end or, when there is none, the empty page or the
+        refusal with those counts (``_past_the_window``)."""
+        filtered = self._count(await client.count(index=self.index, body=request.filtered_count))
+        total = await self._total_async(client, request, filtered)
+        if (page := self._reversed_page(params, request, filtered)) is None:
+            return self._past_the_window(params, cast(InvalidFilter, request.beyond), total, filtered)
+        answer = await client.search(index=self.index, body=page)
+        self._filtered(answer)  # raises on a partial answer; the counts that decided the page are the answer's
+        return self._response(params, answer, total, filtered, reverse=True)
+
+    async def _fetch_within(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
+        """A page within the window: the search first; then a count of its query when the search's total is only a
+        lower bound; then the total (``_total``)."""
         answer = await client.search(index=self.index, body=request.search)
         filtered = self._filtered(answer)
         if _lower_bound(answer):
             filtered = self._count(await client.count(index=self.index, body=request.filtered_count))
-        total = await self._cached_total_async(request, filtered)
-        if total is None:
-            total = self._count(await client.count(index=self.index, body=cast(dict[str, Any], request.count)))
-            await self._remember_async(total, request.key)
+        total = await self._total_async(client, request, filtered)
         return self._response(params, answer, total, filtered)
 
-    def fetch_sync(  # noqa: C901  # #223 (PR b2)
+    def fetch_sync(
         self, params: DTParams, client: _SyncClient, /, *, scope: Mapping[str, Any] | None = None
     ) -> DTResponse:
         """``fetch`` with a sync client (``OpenSearch``), with the same ``scope``.
@@ -288,24 +294,26 @@ class SearchTable:
         except InvalidFilter as found:
             return refused(params, found)
         if request.beyond is not None:
-            filtered = self._count(client.count(index=self.index, body=request.filtered_count))
-            total = self._cached_total(request, filtered)
-            if total is None:
-                total = self._count(client.count(index=self.index, body=cast(dict[str, Any], request.count)))
-                self._remember(total, request.key)
-            if (page := self._reversed_page(params, request, filtered)) is None:
-                return self._past_the_window(params, request.beyond, total, filtered)
-            answer = client.search(index=self.index, body=page)
-            self._filtered(answer)  # raises on a partial answer; the counts that decided the page are the answer's
-            return self._response(params, answer, total, filtered, reverse=True)
+            return self._fetch_beyond_sync(params, request, client)
+        return self._fetch_within_sync(params, request, client)
+
+    def _fetch_beyond_sync(self, params: DTParams, request: _Request, client: _SyncClient) -> DTResponse:
+        """``_fetch_beyond`` on a sync client."""
+        filtered = self._count(client.count(index=self.index, body=request.filtered_count))
+        total = self._total(client, request, filtered)
+        if (page := self._reversed_page(params, request, filtered)) is None:
+            return self._past_the_window(params, cast(InvalidFilter, request.beyond), total, filtered)
+        answer = client.search(index=self.index, body=page)
+        self._filtered(answer)  # raises on a partial answer; the counts that decided the page are the answer's
+        return self._response(params, answer, total, filtered, reverse=True)
+
+    def _fetch_within_sync(self, params: DTParams, request: _Request, client: _SyncClient) -> DTResponse:
+        """``_fetch_within`` on a sync client."""
         answer = client.search(index=self.index, body=request.search)
         filtered = self._filtered(answer)
         if _lower_bound(answer):
             filtered = self._count(client.count(index=self.index, body=request.filtered_count))
-        total = self._cached_total(request, filtered)
-        if total is None:
-            total = self._count(client.count(index=self.index, body=cast(dict[str, Any], request.count)))
-            self._remember(total, request.key)
+        total = self._total(client, request, filtered)
         return self._response(params, answer, total, filtered)
 
     # -- building ---------------------------------------------------------------------------------------------------
@@ -366,27 +374,32 @@ class SearchTable:
         # track_total_hits makes it exact; an older engine may still answer a bare number
         return int(total['value'] if isinstance(total, Mapping) else total)
 
-    def _cached_total(self, request: _Request, filtered: int) -> int | None:
-        """The total without asking again: the search's own count when the request filters nothing, else the store."""
+    def _total(self, client: _SyncClient, request: _Request, filtered: int) -> int:
+        """``recordsTotal``: ``filtered`` when the request filters nothing, else the store's, else a count of the
+        limits. A total the store does not already hold is written to it; a stored one is returned as it is."""
         if request.count is None:
-            self._remember(filtered, request.key)
-            return filtered
-        return read_total(self.total_cache, request.key) if self.total_cache is not None else None
-
-    def _remember(self, total: int, key: str) -> None:
+            total = filtered
+        else:
+            cached = read_total(self.total_cache, request.key) if self.total_cache is not None else None
+            if cached is not None:
+                return cached
+            total = self._count(client.count(index=self.index, body=request.count))
         if self.total_cache is not None:
-            write_total(self.total_cache, key, total)
+            write_total(self.total_cache, request.key, total)
+        return total
 
-    async def _cached_total_async(self, request: _Request, filtered: int) -> int | None:
-        """``_cached_total`` for ``fetch``, which awaits an async store."""
+    async def _total_async(self, client: _AsyncClient, request: _Request, filtered: int) -> int:
+        """``_total`` for ``fetch``: it awaits the client, and the store when that is async."""
         if request.count is None:
-            await self._remember_async(filtered, request.key)
-            return filtered
-        return await read_total_async(self.total_cache, request.key) if self.total_cache is not None else None
-
-    async def _remember_async(self, total: int, key: str) -> None:
+            total = filtered
+        else:
+            cached = await read_total_async(self.total_cache, request.key) if self.total_cache is not None else None
+            if cached is not None:
+                return cached
+            total = self._count(await client.count(index=self.index, body=request.count))
         if self.total_cache is not None:
-            await write_total_async(self.total_cache, key, total)
+            await write_total_async(self.total_cache, request.key, total)
+        return total
 
     def _count(self, answer: Mapping[str, Any]) -> int:
         if partial_answer(answer, index=self.index):
@@ -715,12 +728,34 @@ def _string_contains(column: Column, value: str) -> dict[str, Any]:
     return _any([text_match, wildcard])
 
 
-def _compile(node: Filter | Group) -> dict[str, Any]:  # noqa: C901, PLR0911, PLR0912  # #223 (PR b2)
+def _compile(node: Filter | Group) -> dict[str, Any]:
     """The clause of one node of the plan."""
     if isinstance(node, Group):
         clauses = [_compile(item) for item in node.items]
         return {'bool': {'must': clauses}} if node.logic == 'AND' else _any(clauses)
-    column, field = node.column, node.column.source
+    return _filter_clause(node)
+
+
+def _filter_clause(node: Filter) -> dict[str, Any]:
+    """The clause of one filter: the kind of ``node`` picks the family that builds it. This match and each family of
+    several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error, not a runtime
+    miss."""
+    match node:
+        case Not() | Empty():
+            return _wrapper_clause(node)
+        case Contains() | Part():
+            return _text_clause(node)
+        case Equals() | OneOf():
+            return _values_clause(node)
+        case Range():
+            return _range_clause(node)
+        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
+            assert_never(node)
+
+
+def _wrapper_clause(node: Not | Empty) -> dict[str, Any]:
+    """The clause of a negation or an empty test; the one family that recurses, since ``Not`` compiles its node."""
+    field = node.column.source
     match node:
         case Not(node=Empty()):  # "not empty" is asked for directly, not as the negation of a negation
             return {'exists': {'field': field}}
@@ -728,22 +763,14 @@ def _compile(node: Filter | Group) -> dict[str, Any]:  # noqa: C901, PLR0911, PL
             return _not(_compile(node.node))
         case Empty():
             return _not({'exists': {'field': field}})
-        case Contains():  # one word: the query syntax is no part of a search (PRD-F8)
-            return _string_contains(column, str(node.value))
-        case Range():
-            bounds: dict[str, Any] = {}
-            if node.lower is not None:
-                bounds['gte' if node.lower.included else 'gt'] = _number(column, node.lower.value)
-            if node.upper is not None:
-                bounds['lte' if node.upper.included else 'lt'] = _number(column, node.upper.value)
-            if node.type == 'date':  # days, in the one format every date field reads
-                bounds = {**{key: str(day) for key, day in bounds.items()}, 'format': 'strict_date'}  # ISO days
-            return {'range': {field: bounds}}
-        case Equals() if node.type != 'string':
-            return {'term': {field: _number(column, node.value)}}
-        case Equals():  # the plan lets no analysed-only text through to a match that needs the whole string (PRD-D19)
-            return _term(column, cast(str, _keyword(column)), str(node.value))
-        case Part() if node.where == 'any':
+        case _:  # pragma: no cover  # unreachable, as in _filter_clause
+            assert_never(node)
+
+
+def _text_clause(node: Contains | Part) -> dict[str, Any]:
+    column = node.column
+    match node:
+        case Contains() | Part(where='any'):  # one word: the query syntax is no part of a search (PRD-F8)
             return _string_contains(column, str(node.value))
         case Part():
             return _part(
@@ -753,8 +780,33 @@ def _compile(node: Filter | Group) -> dict[str, Any]:  # noqa: C901, PLR0911, PL
                 start=node.where == 'start',
                 end=node.where == 'end',
             )
+        case _:  # pragma: no cover  # unreachable, as in _filter_clause
+            assert_never(node)
+
+
+def _values_clause(node: Equals | OneOf) -> dict[str, Any]:
+    column = node.column
+    match node:
+        case Equals() if node.type != 'string':
+            return {'term': {column.source: _number(column, node.value)}}
+        case Equals():  # the plan lets no analysed-only text through to a match that needs the whole string (PRD-D19)
+            return _term(column, cast(str, _keyword(column)), str(node.value))
         case OneOf():
             return _one_of(node)
+        case _:  # pragma: no cover  # unreachable, as in _filter_clause
+            assert_never(node)
+
+
+def _range_clause(node: Range) -> dict[str, Any]:
+    column = node.column
+    bounds: dict[str, Any] = {}
+    if node.lower is not None:
+        bounds['gte' if node.lower.included else 'gt'] = _number(column, node.lower.value)
+    if node.upper is not None:
+        bounds['lte' if node.upper.included else 'lt'] = _number(column, node.upper.value)
+    if node.type == 'date':  # days, in the one format every date field reads
+        bounds = {**{key: str(day) for key, day in bounds.items()}, 'format': 'strict_date'}  # ISO days
+    return {'range': {column.source: bounds}}
 
 
 def _accepted(kind: str, sent: int | float) -> bool:

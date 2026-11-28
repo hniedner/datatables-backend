@@ -147,6 +147,23 @@ async def test_the_async_fetch_fills_the_total_cache_with_an_unfiltered_request_
     assert client.counts == []
 
 
+def test_an_unfiltered_draw_answers_its_own_count_and_not_a_cached_total():
+    """PRD-C8: when nothing filters, `recordsTotal` is the search's own count. A filtered draw cached 40, and the
+    index has 41 documents since: the unfiltered draw answers 41 of 41, never 41 of 40."""
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
+    cached.fetch_sync(request(*NAMES, search={'value': 'x'}), Client(total=3, count=40))
+    response = cached.fetch_sync(request(*NAMES), Client(total=41))
+    assert (response.recordsTotal, response.recordsFiltered) == (41, 41)
+
+
+async def test_the_async_fetch_answers_an_unfiltered_draw_by_its_own_count_and_not_a_cached_total():
+    """PRD-C8 through `fetch`, which reads the cache in a copy of its own."""
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(60))
+    await cached.fetch(request(*NAMES, search={'value': 'x'}), AsyncClient(total=3, count=40))
+    response = await cached.fetch(request(*NAMES), AsyncClient(total=41))
+    assert (response.recordsTotal, response.recordsFiltered) == (41, 41)
+
+
 async def test_the_async_fetch_answers_a_user_error_too():
     """SPEC-E1.1 says `fetch` and `fetch_sync`: each has its own place where the mistake becomes an answer, and
     nothing is sent from either."""
@@ -460,21 +477,31 @@ async def test_the_total_cache_serves_the_async_refusal_too():
     ids=['unfiltered', 'filtered'],
 )
 def test_a_lower_bound_is_replaced_by_an_exact_count(filtering: dict[str, Any], total: int, counts: int):
-    """SPEC-C9.1, SPEC-C9.2: a search that answers `gte` 10,000 says only that there are at least that many."""
+    """SPEC-C9.1, SPEC-C9.2: a search that answers `gte` 10,000 says only that there are at least that many. The
+    recount sends the search's query alone, not the whole search body."""
     client = Counting(total=total, filtered=23456)
     client.answer['hits']['total'] = {'value': 10000, 'relation': 'gte'}
     response = SearchTable('docs', COLUMNS, unique_key='id').fetch_sync(request(*NAMES, **filtering), client)
     assert (response.recordsTotal, response.recordsFiltered) == (total, 23456)
     assert len(client.counts) == counts
+    assert {'query': client.searches[0]['query']} in client.counts
 
 
-async def test_the_async_fetch_replaces_a_lower_bound_too():
-    """SPEC-C9.2 through `fetch`."""
-    client = AsyncCounting(total=40000, filtered=23456)
+@pytest.mark.parametrize(
+    ('filtering', 'total', 'counts'),
+    [({}, 23456, 1), ({'search': {'value': 'x'}}, 40000, 2)],
+    ids=['unfiltered', 'filtered'],
+)
+async def test_the_async_fetch_replaces_a_lower_bound_too(filtering: dict[str, Any], total: int, counts: int):
+    """SPEC-C9.1, SPEC-C9.2 through `fetch`: unfiltered, the total is the exact count, not the lower bound; the
+    recount sends the search's query alone."""
+    client = AsyncCounting(total=total, filtered=23456)
     client.answer['hits']['total'] = {'value': 10000, 'relation': 'gte'}
     plain = SearchTable('docs', COLUMNS, unique_key='id')
-    response = await plain.fetch(request(*NAMES, search={'value': 'x'}), client)
-    assert (response.recordsTotal, response.recordsFiltered) == (40000, 23456)
+    response = await plain.fetch(request(*NAMES, **filtering), client)
+    assert (response.recordsTotal, response.recordsFiltered) == (total, 23456)
+    assert len(client.counts) == counts
+    assert {'query': client.searches[0]['query']} in client.counts
 
 
 @pytest.mark.parametrize(
@@ -1225,6 +1252,23 @@ async def test_the_async_fetch_serves_a_reversed_page_too():
     response = await bounded(3).fetch(request(*NAMES, start=8, length=3), client)
     assert row_ids(response) == ['9', '10']
     assert (response.recordsTotal, response.recordsFiltered) == (10, 10)
+    assert (client.searches[0]['from'], client.searches[0]['size']) == (0, 2)
+
+
+def test_a_reversed_page_of_a_filtered_set_is_reached_and_sized_by_the_filtered_count():
+    """SPEC-C10.5 with a search: the reverse sort starts from the end of the 7 rows that match, not of the 40 in the
+    table. Sized by the total, `from + size` would be 40 - 5 = 35, past the window of 3, and the page refused."""
+    client = Counting(total=40, filtered=7)
+    response = bounded(3).fetch_sync(request(*NAMES, start=5, length=3, search={'value': 'x'}), client)
+    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == (None, 40, 7)
+    assert (client.searches[0]['from'], client.searches[0]['size']) == (0, 2)
+
+
+async def test_the_async_fetch_sizes_a_reversed_page_of_a_filtered_set_by_the_filtered_count_too():
+    """SPEC-C10.5 with a search through `fetch`, which picks the count that sizes the page in a copy of its own."""
+    client = AsyncCounting(total=40, filtered=7)
+    response = await bounded(3).fetch(request(*NAMES, start=5, length=3, search={'value': 'x'}), client)
+    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == (None, 40, 7)
     assert (client.searches[0]['from'], client.searches[0]['size']) == (0, 2)
 
 
@@ -2113,6 +2157,24 @@ async def test_the_async_fetch_counts_a_cached_total_once_between_two_requests_w
     answers = [await cached.fetch(request(*NAMES, search={'value': 'x'}), client) for _ in range(2)]
     assert [answer.recordsTotal for answer in answers] == [40, 40]
     assert len(client.counts) == 1
+
+
+def test_a_cached_total_is_read_and_not_written_again():
+    """SPEC-C14.7: two draws with a global search put the total once; the second reads it and does not put it again."""
+    store = Store()
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
+    for _ in range(2):
+        cached.fetch_sync(request(*NAMES, search={'value': 'x'}), Client(total=3, count=40))
+    assert store.puts == 1
+
+
+async def test_the_async_fetch_reads_a_cached_total_and_does_not_write_it_again():
+    """SPEC-C14.7 through `fetch`, which reads and writes the store in a copy of its own."""
+    store = AsyncStore()
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
+    for _ in range(2):
+        await cached.fetch(request(*NAMES, search={'value': 'x'}), AsyncClient(total=3, count=40))
+    assert store.inner.puts == 1
 
 
 SCOPE_VALUE = 'tenant-zq-4711'
