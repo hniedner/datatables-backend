@@ -468,13 +468,16 @@ def test_a_lower_bound_is_replaced_by_an_exact_count(filtering: dict[str, Any], 
     assert len(client.counts) == counts
 
 
-async def test_the_async_fetch_replaces_a_lower_bound_too():
-    """SPEC-C9.2 through `fetch`."""
-    client = AsyncCounting(total=40000, filtered=23456)
+@pytest.mark.parametrize(
+    ('filtering', 'total'), [({}, 23456), ({'search': {'value': 'x'}}, 40000)], ids=['unfiltered', 'filtered']
+)
+async def test_the_async_fetch_replaces_a_lower_bound_too(filtering: dict[str, Any], total: int):
+    """SPEC-C9.1, SPEC-C9.2 through `fetch`: unfiltered, the total is the exact count, not the lower bound."""
+    client = AsyncCounting(total=total, filtered=23456)
     client.answer['hits']['total'] = {'value': 10000, 'relation': 'gte'}
     plain = SearchTable('docs', COLUMNS, unique_key='id')
-    response = await plain.fetch(request(*NAMES, search={'value': 'x'}), client)
-    assert (response.recordsTotal, response.recordsFiltered) == (40000, 23456)
+    response = await plain.fetch(request(*NAMES, **filtering), client)
+    assert (response.recordsTotal, response.recordsFiltered) == (total, 23456)
 
 
 @pytest.mark.parametrize(
