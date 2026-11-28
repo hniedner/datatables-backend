@@ -2347,9 +2347,9 @@ def test_a_value_the_column_cannot_take_is_refused_with_its_code_without_echoing
 
 
 def test_a_whole_number_is_compared_as_the_integer_it_writes(session: Session):
-    """SPEC-F25.2: on an integer column a whole number, signed or not and written with or without a point, reaches the
-    query as an integer. Read as
-    a float, which holds 53 bits, -9223372036854775807 is -9223372036854775808: in the column's range, and no row."""
+    """SPEC-F25.2, SPEC-F25.10: on an integer column a whole number, written with or without a point, reaches the query
+    as an integer. Read as a float, which holds 53 bits, -9223372036854775807 is -9223372036854775808: in the column's
+    range, and no row."""
     source = select(people.c.id, (cast(people.c.id, BigInteger) - 9223372036854775807 - 1).label('big')).subquery()
     wide = SQLTable(source, [Column('id'), Column('big')])
     params = request('id', 'big', **criterion('big', '=', '-9223372036854775807'))
@@ -3302,7 +3302,7 @@ def test_an_unsigned_integer_column_is_bounded_from_zero_up(session: Session):
     (MEASURED 2026-11-24 on MariaDB 12.3.3: `bigint(20) unsigned` holds 18446744073709551615)."""
     numbers = wide(session)
     refused(numbers.fetch_sync(request(*WIDE, **criterion('count', '=', '-1')), session), 'invalid_number')
-    # Its lowest number is answered; 2^64, one above the highest the declared type takes, is refused with the type's
+    # The declared type's lowest number, 0, is answered; 2^64, one above the highest the declared type takes, is refused with the type's
     # range, on every database
     assert numbers.fetch_sync(request(*WIDE, **criterion('count', '=', '0')), session).error is None
     above = numbers.fetch_sync(request(*WIDE, **criterion('count', '=', str(TWO_64))), session)
@@ -4112,10 +4112,10 @@ def test_a_composite_primary_key_of_the_source_breaks_ties_in_key_order(
 ):
     """SPEC-D11.4, PRD-O3: with no declared key, the source's own primary key breaks ties on `c`, in the order of its
     constraint and in the direction `c` runs. The rows are inserted as (1, 2), (1, 1), (2, 1) and each case runs both
-    directions. A key cut to its first column returns the tied rows in the same order both ways while the expected
-    order flips, so one direction fails wherever ties come back in a fixed order (insertion order on SQLite, key order
-    under a clustered key on MySQL and SQL Server). A key read in another order fails both directions on every
-    database."""
+    directions. Where tied rows come back in the same order whichever way `c` runs (seen: insertion order on SQLite,
+    key order under a clustered key on MySQL and SQL Server), a key cut to its first column fails one of the two
+    directions, since the expected order flips; elsewhere it may pass both. A key read in another order fails both
+    directions on every database, because the full key is unique."""
     source = Table(
         'dtb_test_tags',
         MetaData(),
