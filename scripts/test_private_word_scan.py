@@ -594,7 +594,7 @@ PHRASE = f'{WORD[:5]} {WORD[5:]}'  # a two-word private name: 'Zebra finch'
 @pytest.mark.parametrize('where', ['file', 'history'])
 def test_a_phrase_is_found_across_whitespace_and_line_breaks(tmp_path: Path, repo: Path, where: str, wrapped: str):
     """Docs are hard-wrapped, so a two-word private name can split across a line break or carry two spaces; it must
-    still be found, and reported at the line its first word is on."""
+    still be found and, in a file, reported at the line its first word is on."""
     listed = write(tmp_path / 'list.txt', f'{PHRASE}\n')
     data = f'first line\nsee {wrapped} here\n'
     if where == 'file':
