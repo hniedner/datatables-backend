@@ -102,8 +102,7 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   field's own refusal (`columns[0][searchable]` `yes`) before an `order` index outside the columns and before `length`
   5000; that `order` index before `length` 5000.
 - **SPEC-P13.1** [core] `length` 1 and 1000 parse; 0, -1 and 1001 → `MalformedRequest`; with the maximum set to 50,
-  51 → `MalformedRequest`. The message of 1001 is `Invalid length parameter: at most 1000 rows per request.`, and of
-  51 with the maximum 50 `Invalid length parameter: at most 50 rows per request.`
+  51 → `MalformedRequest`, whose message is `Invalid length parameter: at most 50 rows per request.`
 - **SPEC-P13.2** [core] `DTParams.model_validate` reads `length` 1000 and refuses 1001 with a `ValidationError` whose
   message is `Invalid length parameter: at most 1000 rows per request.`, with no context and with a context of the
   app's own: `{"max_length": 50}`, `{"max_length": 5000}` or a text.
@@ -112,7 +111,7 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   the message `parse_request` gives.
 - **SPEC-P13.4** [core] A `DTParams` that `parse_request` read with `length` 5000 and the maximum 10000 keeps
   `length` 5000 as a field of an app's model and through `DTParams.model_validate`; its `model_dump`, validated
-  anew, → `ValidationError`.
+  anew, → `ValidationError` of type `page_too_long`.
 - **SPEC-P13.5** [FastAPI] `length` 1001 through the dependency, with `draw` 6 → HTTP 422 whose `detail` is
   `{"message": "Invalid length parameter: at most 1000 rows per request.", "draw": 6}`.
 - **SPEC-P14.1** [core] `columns[0][searchable]`, `columns[0][orderable]`, `columns[0][search][regex]` and

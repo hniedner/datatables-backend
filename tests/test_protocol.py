@@ -1091,12 +1091,11 @@ def test_a_length_outside_one_to_the_limit_is_refused(length: int, limit: int):
     assert refused.value.parameter == 'length'
 
 
-@pytest.mark.parametrize('limit', [1000, 50])
-def test_a_length_over_the_limit_is_refused_with_the_limit(limit: int):
-    """SPEC-P13.1: the message tells the integrator the number its `lengthMenu` must stay within."""
+def test_a_length_over_the_limit_is_refused_with_the_limit():
+    """SPEC-P13.1: the message tells the integrator the number its `lengthMenu` must stay within, the caller's own."""
     with pytest.raises(MalformedRequest) as refused:
-        parse_request({'length': limit + 1}, max_length=limit)
-    assert str(refused.value) == f'Invalid length parameter: at most {limit} rows per request.'
+        parse_request({'length': 51}, max_length=50)
+    assert str(refused.value) == 'Invalid length parameter: at most 50 rows per request.'
 
 
 @pytest.mark.parametrize(
@@ -1123,8 +1122,9 @@ def test_a_dtparams_read_over_the_default_limit_stays_valid_in_a_model_of_the_ap
     read = parse_request({'length': 5000}, max_length=10000)
     assert Job(params=read).params.length == 5000
     assert DTParams.model_validate(read).length == 5000
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as refused:
         DTParams.model_validate(read.model_dump())
+    assert refused.value.errors()[0]['type'] == 'page_too_long'
 
 
 @pytest.mark.parametrize('index', [1, -1])

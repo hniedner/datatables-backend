@@ -1046,12 +1046,13 @@ is neither an array nor an object keyed by whole-number indexes.
 #### PRD-O1
 
 An order on an index outside the request's columns raises `MalformedRequest` (PRD-P6): only an integration bug sends
-one. A `DTParams` validated without `parse_request` refuses such an index with Pydantic's `ValidationError`. For a column in the request, the request's `orderable` and the server's declaration decide together: request
-orderable and server unorderable, the order is refused (PRD-E1); request unorderable and server orderable, the order is
-answered; both unorderable, the entry is skipped. An entry the request marks unorderable on an undeclared name is
-skipped, not refused, so an undeclared column that only renders cannot fail a first request; an entry the request marks
-orderable on an undeclared name is refused (PRD-D6), which surfaces a misconfigured table. An entry on a nameless column
-is skipped (PRD-P21). When every entry is skipped, PRD-O4 applies (ascending). The order list is refused whole when any
+one. A `DTParams` validated without `parse_request` refuses such an index with Pydantic's `ValidationError`. For a
+column in the request, the request's `orderable` and the server's declaration decide together: request orderable and
+server unorderable, the order is refused (PRD-E1); request unorderable and server orderable, the order is answered;
+both unorderable, the entry is skipped. An entry the request marks unorderable on an undeclared name is skipped, not
+refused, so an undeclared column that only renders cannot fail a first request; an entry the request marks orderable
+on an undeclared name is refused (PRD-D6), which surfaces a misconfigured table. An entry on a nameless column is
+skipped (PRD-P21). When every entry is skipped, PRD-O4 applies (ascending). The order list is refused whole when any
 entry is refused, wherever that entry stands among the others.
 
 - **Reason:** The server decides what can be sorted. DataTables sends its default order `[[0, 'asc']]` even when that

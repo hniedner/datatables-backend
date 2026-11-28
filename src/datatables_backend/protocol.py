@@ -310,14 +310,16 @@ def _no_selection(panes: dict[str, Any]) -> dict[str, Any]:
 
 type Draw = Annotated[_Integer, Field(ge=0, le=MAX_PAGING_NUMBER)]
 
-#: The validation-context key of ``parse_request``'s ``max_length``, named so that no app's own context holds it
+#: The validation-context key of ``parse_request``'s ``max_length``, namespaced so that an app's own context does not
+#: hold it by accident
 _MAX_LENGTH = 'datatables_backend.max_length'
 
 
 class DTParams(_Model):
     """A parsed DataTables request. Validated, by ``parse_request`` or any other way, its ``order`` indexes are within
     its ``columns`` and its ``length`` is at most ``MAX_PAGE_LENGTH``, or the ``max_length`` ``parse_request`` was
-    given. ``model_construct``, ``model_copy(update=...)`` and assigning a field do not validate."""
+    given. ``model_construct``, ``model_copy(update=...)`` and assigning a field do not validate, and such an instance
+    stays unchecked when it is validated again or is a field of another model."""
 
     draw: Draw = 0
     start: _Integer = Field(default=0, ge=0, le=MAX_START)
@@ -337,8 +339,9 @@ class DTParams(_Model):
     def _bounded(cls, value: object, handler: ModelWrapValidatorHandler[DTParams], info: ValidationInfo) -> DTParams:
         """Refuses an order index outside the request's columns, then a ``length`` over the limit: the one
         ``parse_request`` passes in the validation context, else ``MAX_PAGE_LENGTH``. Both are checked once every field
-        is valid, so a field's own refusal comes first, whoever validates the request. A ``DTParams`` is passed as it
-        is: it was checked when it was validated, against the limit it was read with."""
+        is valid, so a field's own refusal comes first, whoever validates the request. A ``DTParams`` instance is
+        returned as it is, unchecked: one that was validated was checked then, against the limit it was read with; one
+        made by ``model_construct``, ``model_copy(update=...)`` or assigning a field stays unchecked."""
         if isinstance(value, DTParams):
             return handler(value)
         params = handler(value)
@@ -347,7 +350,8 @@ class DTParams(_Model):
             raise PydanticCustomError(
                 'order_column', "Invalid order parameter: column must be the index of one of the request's columns."
             )
-        # An app's own context, of any type, reaches here when DTParams is a field of the app's model
+        # An app's own context, of any type, reaches here when the app validates DTParams, or a model of its own that
+        # holds one, with a context
         context = info.context
         max_length: int = context.get(_MAX_LENGTH, MAX_PAGE_LENGTH) if isinstance(context, dict) else MAX_PAGE_LENGTH
         if params.length > max_length:
