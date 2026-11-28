@@ -10,6 +10,7 @@ requirements and milestones. Notes about the application this was derived from l
 - `uv run pytest`
 - `uv run ruff format . && uv run ruff check .`
 - `uv run basedpyright`
+- `uv run --frozen python scripts/trace_check.py` checks that every PRD requirement is traced to a statement in `spec/`.
 - `uv run pre-commit install` once per clone (it installs the pre-commit, commit-msg, pre-push and post-checkout
   hooks); `uv run pre-commit run --all-files` runs every hook by hand.
 - `uv run pytest --cov=datatables_backend --cov=scripts --cov-branch --cov-report=xml && uv run diff-cover coverage.xml
@@ -83,24 +84,5 @@ Don't use `uv run --with ... pytest`: the project's `pytest` script runs the pro
 - Optimise for the current release of OpenSearch and SQLAlchemy, with a bias to the most used one. An older
   supported release may need configuration or pay a stated performance or feature penalty.
 - A decision that is not a requirement, and the measurements behind a requirement, go to
-  `docs/decisions/NNN-title.md`; the PRD's rationale stays short and points there.
-
-## Status (2026-11-22)
-
-- **The core is code-complete** (SQL, OpenSearch, FastAPI adapter). The GitHub repo `hniedner/datatables-backend`
-  is public. Publishing still needs the user's explicit OK.
-- **PRD draft 2 is approved and merged** (`docs/PRD.md`). The owner decides a requirement's first
-  sentence and priority, goals, public names and error codes; the reviewer decides further clauses, reasons and
-  section 5 in PR review. Engine facts go to `docs/databases.md`, measurements to `docs/decisions/`. The behaviour
-  statements live in `spec/`; `uv run --frozen python scripts/trace_check.py` checks every requirement is traced to
-  them.
-- **Done:** CI (lint, types, tests on 3.12–3.15, minimum versions, install isolation) and container tests on
-  PostgreSQL 18, MySQL 8.4, SQL Server 2022 and OpenSearch 3.10 and 2.19; the PRD's layout (#39); dates and numbers
-  (#12); ordering, paging, the categorical grammar, empty values, NULL in negations and numbers by column type (#14
-  parts 1 and 2); the plan's typed nodes (#49).
-- **Milestones** (their names count them and are not versions): v0.1 Request rules (#14 part 3, #57); v0.2 Search
-  and hooked columns; v0.3 OpenSearch paging and first release (0.1.0, once the first adopter can move); v0.4
-  Acceptance and parsing (sources in `CLAUDE.local.md`); v0.5 Engines and automatic releases; v0.6 First adoption;
-  v1.0.
-- **Retired predecessor:** `sqlalchemy2-datatables` 0.7.0 is on PyPI. Its GitHub repo is archived, and its README
-  and its `DeprecationWarning` link to this repo.
+  `docs/decisions/NNN-title.md`; the PRD's rationale stays short and points there. Engine facts go to
+  `docs/databases.md`.
