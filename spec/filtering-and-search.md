@@ -280,7 +280,9 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `2024-03-05`, and a year with white space around it as the year; `2024` in digits outside ASCII, and
   `2024-03-05xyz` → error_code `invalid_date`.
 - **SPEC-F23.1** [SQL] Global search `17` → rows 2; column search `7` on `price` → rows 1, 2.
-- **SPEC-F23.2** [SQL] Column search `2024-12` on `made` → rows 2; `03-05` → rows 1 (date text is `YYYY-MM-DD`).
+- **SPEC-F23.2** [SQL] Column search `2024-12` on `made` → rows 2; `03-05` → rows 1 (date text is `YYYY-MM-DD`). A
+  search on a date-time column reads its day text, not its time: given a value `2026-07-15 23:59`, a column search for
+  `07-15` finds it, and a column search or the global search for `23:59` does not find it.
 - **SPEC-F23.3** [SQL] Global search `2023` → rows 4 (the `made` and `at` text).
 - **SPEC-F23.4** [SQL] Given a double-precision column and a `Numeric(10, 2)` column, each holding 17, 12.5, 1234567
   and -3.25: a column search `7` → the rows of 17 and 1234567; `12.5` → the row of 12.5; `1234567` → the row of

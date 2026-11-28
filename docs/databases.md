@@ -183,9 +183,10 @@ or an OpenSearch setting has an entry below.
   unknown.
 - **Example:** a database set to `COMPATIBILITY_LEVEL = 120` is the case no run of this project covers.
 - **How it is known:** the level is MEASURED 2026-11-24 on SQL Server 2022 (16.0.4325.4), CI run 45305352267
-  (`docs/decisions/006-number-search-text.md`). The functions are READ in `src/datatables_backend/sqlalchemy.py:637`,
-  `:659` and `:692`, and the job in `.github/workflows/ci.yml` (job `sqlserver`, no level set). Documented, not run:
-  the pages for [SWITCHOFFSET](https://learn.microsoft.com/en-us/sql/t-sql/functions/switchoffset-transact-sql) and
+  (`docs/decisions/006-number-search-text.md`). The functions are READ in `src/datatables_backend/sqlalchemy.py`
+  (`_utc_mssql`, `_day_text_mssql` and `_number_text_mssql`), and the job in `.github/workflows/ci.yml` (job
+  `sqlserver`, no level set). Documented, not run: the pages for
+  [SWITCHOFFSET](https://learn.microsoft.com/en-us/sql/t-sql/functions/switchoffset-transact-sql) and
   [CAST and CONVERT](https://learn.microsoft.com/en-us/sql/t-sql/functions/cast-and-convert-transact-sql) (both opened
   2026-11-23) name no compatibility level for `SWITCHOFFSET` or for style 23. The second names levels only for the
   default style of `time` and `datetime2` (110).
@@ -202,8 +203,8 @@ or an OpenSearch setting has an entry below.
 - **Example:** a column holding `Äpfel`: the global search `äpfel` finds no row on SQLite, and `ÄPFEL` finds it.
 - **How it is known:** the global search is pinned by `tests/test_sql.py`
   (`test_the_global_search_finds_a_capital_beyond_ascii_by_its_own_case_and_a_small_one_where_the_database_folds`),
-  which CI's `tests` job runs on SQLite. An exact match is READ (`sqlalchemy.py:304` and `:551-553`: `lower(column) =
-  lower(value)`), and SQLite's manual says `lower()` converts ASCII characters only
+  which CI's `tests` job runs on SQLite. An exact match is READ (`sqlalchemy.py`, `_equals_condition` and `_lower`:
+  `lower(column) = lower(value)`), and SQLite's manual says `lower()` converts ASCII characters only
   (https://www.sqlite.org/lang_corefunc.html, opened 2026-11-23): documented, not run for the exact match.
 - **Requirement:** PRD-F9.
 

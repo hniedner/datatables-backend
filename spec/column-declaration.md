@@ -50,7 +50,9 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   key, which is not unique: without a declared key it is a `SchemaError` naming `unique_key=`, and with every key
   column selected it is accepted. The same holds for a subquery inside a join. (A `UNION` is not checked.)
 - **SPEC-D11.4** [all] A unique key of several columns breaks ties in the order of its names, each in the direction
-  of the first applied entry (PRD-O3); a column the order already names is not named again.
+  of the first applied entry (PRD-O3); a column the order already names is not named again. [SQL] With no declared key,
+  a source's own composite primary key is that key, in the order of its `primary_key` as
+  SQLAlchemy reports it.
 - **SPEC-D11.5** [OS] `_id` cannot be the unique key: `unique_key='_id'` with no declared column is an unknown name
   (`SchemaError`), and a key column whose field is `_id` raises `SchemaError` that says OpenSearch deprecates
   sorting on `_id` (field data) and to copy the id into a `keyword` field of the documents and name that column.
@@ -113,7 +115,7 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   storing a `String` declared `number`.
 - **SPEC-D22.2** [SQL] Each of these constructs and answers as before: an `Integer` and a `Boolean` column declared
   `string`, a `Boolean` declared `number`, an expression without a type declared `number`, a `Uuid` declared
-  `string`.
+  `string`, a `Date` and a `DateTime` column declared `string` or `boolean`.
 - **SPEC-D23.1** [OS] A number column declared with each kind that refuses a number (all but `double` and
   `scaled_float`), SearchBuilder `=`: a value OpenSearch answers is sent and answered, and one it refuses is answered
   with `invalid_number` and nothing sent. The pairs are the last value answered and the first refused (the last and

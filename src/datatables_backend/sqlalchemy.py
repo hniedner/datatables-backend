@@ -139,7 +139,7 @@ class SQLTable:
             ``TotalStore`` (``AsyncTotalStore`` for ``fetch`` only), PRD-C18.
     """
 
-    def __init__(  # noqa: C901, PLR0913  # C901: #223 (PR b1); PLR0913: public constructor: two positional arguments, every option keyword-only with a default
+    def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
         self,
         source: FromClause,
         columns: Sequence[Column],
@@ -151,13 +151,7 @@ class SQLTable:
     ) -> None:
         self.source = source
         self.columns = tuple(columns)
-        for column in self.columns:
-            if isinstance(column, IndexColumn):
-                raise SchemaError(
-                    f'The column "{column.name}" is an IndexColumn, which declares an OpenSearch field, and a SQL '
-                    f'table ignores what it adds. Declare it as Column("{column.name}", ...) instead.'
-                )
-            check_name(column)  # before the missing-column check, which cannot say what an empty name is
+        _check_columns(self.columns)
         self.base_filter = base_filter
         self.rows = rows or RowHooks()
         self.total_cache = total_cache
@@ -166,18 +160,7 @@ class SQLTable:
             raise SchemaError(f'{source} has no column {", ".join(missing)}')
         check_declaration(self.columns, self._describe)  # after the missing columns: a type is read from the source
         _check_declared_types(self.columns, source)
-        if unique_key is not None:  # a declared key wins over the source's primary key
-            self._tie_breakers = [self._sql(column) for column in declared_key(self.columns, unique_key)]
-        elif _key_is_not_unique(source):
-            raise SchemaError(
-                'The source has no primary key that is unique for every row it shows: it is a view, or a join or '
-                'subquery with no primary key, or a subquery that does not select every primary-key column of each '
-                'table it reads. Declare one: '
-                'SQLTable(..., unique_key="id") with the name of a declared column whose values are unique (a tuple '
-                'of names for a key of several).'
-            )
-        else:
-            self._tie_breakers = list(source.primary_key)
+        self._tie_breakers = _tie_breakers_of(self.columns, source, unique_key)
 
     async def fetch(
         self, params: DTParams, source: _AsyncSource, /, *, scope: ColumnElement[bool] | None = None
@@ -283,14 +266,6 @@ class SQLTable:
                 conditions.append(built)
         return conditions
 
-    def _contains(self, search: Contains) -> ColumnElement[bool]:
-        column = self._sql(search.column)
-        pattern = f'%{_escape_like(str(search.value))}%'
-        sql_type = _sql_type(column)
-        if isinstance(sql_type, Date | DateTime):
-            return _day_text(_utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
-        return _text(column).ilike(pattern, escape='\\')
-
     def _compile(self, node: Filter | Group, dialect: Dialect, mistakes: Mistakes) -> ColumnElement[bool] | None:
         """The condition of one node of the plan; None for a condition that holds a mistake (a number outside the
         column's range, kept in ``mistakes``) and for a group left with none."""
@@ -301,56 +276,8 @@ class SQLTable:
                 return None
             return and_(*parts) if node.logic == 'AND' else or_(*parts)
         with mistakes.part():
-            return self._condition(node, dialect)
+            return _condition(node, self._sql(node.column), dialect)
         return None
-
-    def _condition(self, node: Filter, dialect: Dialect) -> ColumnElement[bool]:  # noqa: C901, PLR0911, PLR0912  # #223 (PR b1)
-        """One condition on one column.
-
-        Raises:
-            InvalidFilter: a number of the condition is one the column cannot be compared with (``_number``).
-        """
-        column = self._sql(node.column)
-
-        def number(value: Any, *, listed: bool) -> Any:
-            return _number(column, value, node.column, dialect, listed=listed)
-
-        match node:
-            case Not():
-                negated = not_(self._condition(node.node, dialect))
-                # NULL is not equal to, does not contain and is not between anything, so it passes every negative
-                # condition (PRD-F37), where SQL's own NOT would drop it. "Not empty" is the one it does not pass
-                return negated if isinstance(node.node, Empty) else or_(negated, column.is_(None))
-            case Contains():
-                return self._contains(node)
-            case Empty():
-                return _empty(column, node.type, dialect)
-            case Equals() if node.type == 'number':
-                return column == number(node.value, listed=False)
-            case Equals() if node.type == 'boolean':
-                return column == _boolean(column, node.value)
-            case Equals():
-                # The value is folded by the database too: Python lowers letters that SQLite's lower() leaves alone
-                fold = _folds(node.column, column)
-                return _lower(column) == func.lower(node.value) if fold else column == node.value
-            case Part():
-                escaped = _escape_like(str(node.value))
-                pattern = {'any': f'%{escaped}%', 'start': f'{escaped}%', 'end': f'%{escaped}'}[node.where]
-                return _text(column).ilike(pattern, escape='\\')
-            case Range() if node.type == 'number':
-                several = node.lower is not None and node.upper is not None  # the two values of a `between`
-                return _between(column, node.lower, node.upper, lambda value: number(value, listed=several))
-            case Range():
-                return _days(column, node.lower, node.upper)
-            case OneOf():
-                values: list[Any] = list(node.values)
-                if node.type == 'number':
-                    values = [number(value, listed=True) for value in values]
-                elif node.type == 'boolean':
-                    values = [_boolean(column, value) for value in values]
-                return _one_of(node, column, values, dialect)
-            case _:
-                assert_never(node)
 
     def _ordered(self, stmt: Select[Any], request: Plan, dialect: Dialect) -> Select[Any]:
         """The user's order with NULL as the lowest value, then the unique key (the declared one, else the primary
@@ -437,6 +364,36 @@ def _dialect(source: _AsyncSource | _SyncSource) -> Dialect:
     return _bind(source).dialect
 
 
+def _check_columns(columns: Sequence[Column]) -> None:
+    """Raise ``SchemaError`` for the first column, in order, that is an ``IndexColumn`` or has an empty ``name`` or
+    ``field``. One loop, so a table with two bad columns names the first column's mistake first."""
+    for column in columns:
+        if isinstance(column, IndexColumn):
+            raise SchemaError(
+                f'The column "{column.name}" is an IndexColumn, which declares an OpenSearch field, and a SQL '
+                f'table ignores what it adds. Declare it as Column("{column.name}", ...) instead.'
+            )
+        check_name(column)  # before the missing-column check, which cannot say what an empty name is
+
+
+def _tie_breakers_of(
+    columns: Sequence[Column], source: FromClause, unique_key: str | Sequence[str] | None
+) -> list[ColumnElement[Any]]:
+    """The columns that end every order: the declared key's, which wins over the source's primary key, else the
+    primary key itself, which must be unique for every row the source shows (PRD-D11)."""
+    if unique_key is not None:
+        return [source.columns[column.source] for column in declared_key(columns, unique_key)]
+    if _key_is_not_unique(source):
+        raise SchemaError(
+            'The source has no primary key that is unique for every row it shows: it is a view, or a join or '
+            'subquery with no primary key, or a subquery that does not select every primary-key column of each '
+            'table it reads. Declare one: '
+            'SQLTable(..., unique_key="id") with the name of a declared column whose values are unique (a tuple '
+            'of names for a key of several).'
+        )
+    return list(source.primary_key)
+
+
 def _key_is_not_unique(source: FromClause) -> bool:
     """Whether the source's primary key cannot be trusted to tell its rows apart (PRD-D11): SQLAlchemy reports none,
     or a table under it has none, or it does not hold every primary-key column of each table it reads. A join is
@@ -462,7 +419,7 @@ def _stored_type(column: ColumnElement[Any]) -> Any:
     return stored
 
 
-def _check_declared_types(columns: Sequence[Column], source: FromClause) -> None:  # noqa: C901  # #223 (PR b1)
+def _check_declared_types(columns: Sequence[Column], source: FromClause) -> None:
     """A declared type that does not fit the column's SQL type is the integrator's mistake (PRD-D22): a string
     column declared a number, a date or a boolean, and a date column declared a number. Every other declaration,
     and a column whose type is none of these, is left to the database."""
@@ -471,18 +428,22 @@ def _check_declared_types(columns: Sequence[Column], source: FromClause) -> None
         stored = _stored_type(source.columns[column.source])
         if declared is None:
             continue
-        if isinstance(stored, String):
-            fits, mismatch = 'string', declared != 'string'
-        elif isinstance(stored, Date | DateTime):
-            fits, mismatch = 'date', declared == 'number'
-        else:
-            continue
-        if mismatch:
+        if (fits := _type_to_declare(declared, stored)) is not None:
             raise SchemaError(
                 f'The column "{column.name}" is declared {declared} but its SQL type is {stored}, which the databases '
                 f'compare differently or refuse: declare it {fits} to compare it as it is stored, or give the column '
                 f'(or its expression, by a cast) a {declared} type.'
             )
+
+
+def _type_to_declare(declared: ColumnType, stored: Any) -> ColumnType | None:
+    """The type to declare instead, when ``declared`` does not fit what the column stores (a string column declared
+    anything else, a date column declared a number); None when it fits or the stored type is left to the database."""
+    if isinstance(stored, String):
+        return 'string' if declared != 'string' else None
+    if isinstance(stored, Date | DateTime):
+        return 'date' if declared == 'number' else None
+    return None
 
 
 def _sql_type(column: ColumnElement[Any]) -> Any:
@@ -498,7 +459,103 @@ def _is_text(column: ColumnElement[Any]) -> bool:
         return False
 
 
-def _number(  # noqa: C901  # #223 (PR b1)
+def _condition(node: Filter, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
+    """One condition on its column: the kind of ``node`` picks the family of conditions that builds it. This match and
+    each family of several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error,
+    not a runtime miss.
+
+    Raises:
+        InvalidFilter: a number of the condition is one the column cannot be compared with (``_number``).
+    """
+    match node:
+        case Not() | Empty():
+            return _wrapper_condition(node, column, dialect)
+        case Contains() | Part():
+            return _text_condition(node, column)
+        case Equals() | OneOf():
+            return _values_condition(node, column, dialect)
+        case Range():
+            return _range_condition(node, column, dialect)
+        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
+            assert_never(node)
+
+
+def _wrapper_condition(node: Not | Empty, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
+    match node:
+        case Not():
+            negated = not_(_condition(node.node, column, dialect))
+            # NULL is not equal to, does not contain and is not between anything, so it passes every negative
+            # condition (PRD-F37), where SQL's own NOT would drop it. "Not empty" is the one it does not pass
+            return negated if isinstance(node.node, Empty) else or_(negated, column.is_(None))
+        case Empty():
+            return _empty(column, node.type, dialect)
+        case _:  # pragma: no cover  # unreachable, as in _condition
+            assert_never(node)
+
+
+def _text_condition(node: Contains | Part, column: ColumnElement[Any]) -> ColumnElement[bool]:
+    match node:
+        case Contains():
+            return _contains_condition(node, column)
+        case Part():
+            return _part_condition(node, column)
+        case _:  # pragma: no cover  # unreachable, as in _condition
+            assert_never(node)
+
+
+def _values_condition(node: Equals | OneOf, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
+    match node:
+        case Equals():
+            return _equals_condition(node, column, dialect)
+        case OneOf():
+            return _list_condition(node, column, dialect)
+        case _:  # pragma: no cover  # unreachable, as in _condition
+            assert_never(node)
+
+
+def _contains_condition(node: Contains, column: ColumnElement[Any]) -> ColumnElement[bool]:
+    pattern = f'%{_escape_like(str(node.value))}%'
+    sql_type = _sql_type(column)
+    if isinstance(sql_type, Date | DateTime):
+        return _day_text(_utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
+    return _text(column).ilike(pattern, escape='\\')
+
+
+def _part_condition(node: Part, column: ColumnElement[Any]) -> ColumnElement[bool]:
+    escaped = _escape_like(str(node.value))
+    pattern = {'any': f'%{escaped}%', 'start': f'{escaped}%', 'end': f'%{escaped}'}[node.where]
+    return _text(column).ilike(pattern, escape='\\')
+
+
+def _equals_condition(node: Equals, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
+    if node.type == 'number':
+        return column == _number(column, node.value, node.column, dialect, listed=False)
+    if node.type == 'boolean':
+        return column == _boolean(column, node.value)
+    # The value is folded by the database too: Python lowers letters that SQLite's lower() leaves alone
+    fold = _folds(node.column, column)
+    return _lower(column) == func.lower(node.value) if fold else column == node.value
+
+
+def _list_condition(node: OneOf, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
+    values: list[Any] = list(node.values)
+    if node.type == 'number':
+        values = [_number(column, value, node.column, dialect, listed=True) for value in values]
+    elif node.type == 'boolean':
+        values = [_boolean(column, value) for value in values]
+    return _one_of(node, column, values, dialect)
+
+
+def _range_condition(node: Range, column: ColumnElement[Any], dialect: Dialect) -> ColumnElement[bool]:
+    if node.type == 'number':
+        several = node.lower is not None and node.upper is not None  # the two values of a `between`
+        return _between(
+            column, node.lower, node.upper, lambda value: _number(column, value, node.column, dialect, listed=several)
+        )
+    return _days(column, node.lower, node.upper)
+
+
+def _number(
     column: ColumnElement[Any], value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool
 ) -> Any:
     """``value`` as the column compares it, by the type the column stores (PRD-F25).
@@ -528,24 +585,36 @@ def _number(  # noqa: C901  # #223 (PR b1)
         else f'The filter on "{declared.name}" needs a number'
     )
     if isinstance(sql_type, Integer):
-        # No integer equals a fraction: a decimal compares as it is (a float on SQLite), a converting type's as a float
-        if _fraction(value):
-            if isinstance(column.type, TypeDecorator):
-                # Bound as a float of its own: as the decorator's type, psycopg 3 and asyncpg would cast it to the
-                # impl's INTEGER, which rounds 7.5 to 8
-                return literal(float(value), Float())
-            return _decimal(column, value, needed, declared, dialect)
-        number = int(value)  # 8.0 is the whole number 8
-        bits = 16 if isinstance(sql_type, SmallInteger) else 64 if isinstance(sql_type, BigInteger) else 32
-        low, high = -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
-        if getattr(sql_type, 'unsigned', False):
-            low, high = 0, 2**bits - 1
-        if not low <= number <= high:
-            raise mistake('datatables_number_out_of_range', f'{needed} between {low} and {high}.', declared)
-        return number
+        return _integer(column, value, needed, declared, dialect)
     if not (isinstance(sql_type, Numeric) and not isinstance(sql_type, Float)):  # a Float is a Numeric to SQLAlchemy
         return float(value) if isinstance(value, Decimal) or not -(2**63) <= value < 2**63 else value
     return _decimal(column, value, needed, declared, dialect)
+
+
+def _integer(column: ColumnElement[Any], value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> Any:
+    """``value`` for an integer column: a whole number must lie in the column's range, a fraction compares as a
+    decimal (``_number`` says how)."""
+    # No integer equals a fraction: a decimal compares as it is (a float on SQLite), a converting type's as a float
+    if _fraction(value):
+        if isinstance(column.type, TypeDecorator):
+            # Bound as a float of its own: as the decorator's type, psycopg 3 and asyncpg would cast it to the
+            # impl's INTEGER, which rounds 7.5 to 8
+            return literal(float(value), Float())
+        return _decimal(column, value, needed, declared, dialect)
+    number = int(value)  # 8.0 is the whole number 8
+    low, high = _integer_range(_sql_type(column))
+    if not low <= number <= high:
+        raise mistake('datatables_number_out_of_range', f'{needed} between {low} and {high}.', declared)
+    return number
+
+
+def _integer_range(sql_type: Any) -> tuple[int, int]:
+    """The lowest and the highest number an integer type holds: 16 bits for a ``SmallInteger``, 64 for a
+    ``BigInteger``, 32 for any other ``Integer``, from zero up where the type says it is unsigned (MySQL's)."""
+    bits = 16 if isinstance(sql_type, SmallInteger) else 64 if isinstance(sql_type, BigInteger) else 32
+    if getattr(sql_type, 'unsigned', False):
+        return 0, 2**bits - 1
+    return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
 
 
 def _fraction(value: int | Decimal) -> bool:
@@ -674,38 +743,50 @@ def _days(column: ColumnElement[Any], lower: Bound | None, upper: Bound | None) 
     return _between(column, lower, upper, at)
 
 
-def _one_of(node: OneOf, column: ColumnElement[Any], values: list[Any], dialect: Dialect) -> ColumnElement[bool]:  # noqa: C901  # #223 (PR b1)
+def _one_of(node: OneOf, column: ColumnElement[Any], values: list[Any], dialect: Dialect) -> ColumnElement[bool]:
     """A list of exact values (``values``: the node's, as the column compares them), and the rows without a value
     where the list holds an empty entry (PRD-F17, PRD-F20), which is never one of the values sent. On a date
     column the row's day is one of the list's days. A column whose SQL type is a ``Date`` holds a day and nothing
     else, so its days are one IN list. A column of any other type, a datetime or one only declared a date, may hold
     a time, so each entry gets the day's two bounds, as ``=`` gives it: two parameters each, which PRD-F38's
     bounds keep within every database's limit (PRD-C17)."""
-    parts: list[ColumnElement[bool]] = []
-    if node.type == 'date' and not isinstance(_sql_type(column), Date):
-        parts += [_days(column, Bound(day, True), Bound(next_day(day), False)) for day in node.values]
-    elif node.type == 'number' and values:
-        # Each number is typed as `=` types it, by the column's own rules for a value of its Python type.
-        # SQLAlchemy would type a whole list by its first entry: `1, 18446744073709551616` made both an INTEGER on
-        # PostgreSQL, and SQLite binds no Decimal. A number with a fraction equals no whole number, and a cast to
-        # INTEGER would round it to one, so on an integer column it is left out, as `=` leaves it to match nothing
-        whole = isinstance(_sql_type(column), Integer)
-        held = [value for raw, value in zip(node.values, values, strict=True) if not (whole and _fraction(raw))]
-        typed = [
-            value
-            if isinstance(value, ClauseElement)
-            else literal(value, column.type.coerce_compared_value(operators.eq, value))
-            for value in held
-        ]
-        parts.append(column.in_(typed) if held else false())
-    elif values:
-        if node.type == 'string' and _folds(node.column, column):
-            parts.append(_lower(column).in_([func.lower(value) for value in values]))
-        else:
-            parts.append(column.in_(values))
+    parts = _value_parts(node, column, values)
     if node.empty:
         parts.append(_empty(column, node.type, dialect))
     return or_(*parts)
+
+
+def _value_parts(node: OneOf, column: ColumnElement[Any], values: list[Any]) -> list[ColumnElement[bool]]:
+    """The conditions of a list's values, none for a list of an empty entry alone."""
+    if node.type == 'date' and not isinstance(_sql_type(column), Date):
+        return [_days(column, Bound(day, True), Bound(next_day(day), False)) for day in node.values]
+    if node.type == 'number' and values:
+        return [_numbers_in(node, column, values)]
+    if values:
+        return [_values_in(node, column, values)]
+    return []
+
+
+def _numbers_in(node: OneOf, column: ColumnElement[Any], values: list[Any]) -> ColumnElement[bool]:
+    # Each number is typed as `=` types it, by the column's own rules for a value of its Python type.
+    # SQLAlchemy would type a whole list by its first entry: `1, 18446744073709551616` made both an INTEGER on
+    # PostgreSQL, and SQLite binds no Decimal. A number with a fraction equals no whole number, and a cast to
+    # INTEGER would round it to one, so on an integer column it is left out, as `=` leaves it to match nothing
+    whole = isinstance(_sql_type(column), Integer)
+    held = [value for raw, value in zip(node.values, values, strict=True) if not (whole and _fraction(raw))]
+    typed = [
+        value
+        if isinstance(value, ClauseElement)
+        else literal(value, column.type.coerce_compared_value(operators.eq, value))
+        for value in held
+    ]
+    return column.in_(typed) if held else false()
+
+
+def _values_in(node: OneOf, column: ColumnElement[Any], values: list[Any]) -> ColumnElement[bool]:
+    if node.type == 'string' and _folds(node.column, column):
+        return _lower(column).in_([func.lower(value) for value in values])
+    return column.in_(values)
 
 
 def _aware(sql_type: Any) -> bool:
