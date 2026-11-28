@@ -157,8 +157,8 @@ def leg() -> Iterator[Leg]:
 
 
 def table_of(decl: tuple[Declared, ...]) -> SearchTable:
-    """The declaration as an adopter of the mapping above writes it: a `text=` or `number=` only where something reads it
-    (a column that is not searched, is not ordered and is not the key reads no `text=`, and a column that is not
+    """The declaration as an adopter of the mapping above writes it: a `text=` or `number=` only where something reads
+    it (a column that is not searched, is not ordered and is not the key reads no `text=`, and a column that is not
     searched reads no `number=`, which the table refuses to build with: SPEC-D23.17, SPEC-D23.18)."""
     columns: list[Column] = []
     for name, kind, searchable, orderable in decl:

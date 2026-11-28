@@ -189,7 +189,7 @@ sorted: `searchable` is ignored on it, and `orderable=True` raises `SchemaError`
 **Declarations that nothing reads.** No search reaches a column declared `searchable=False`, so a `search_value` hook on
 it raises `SchemaError` (on SQL too), and so does a `number=` on it. A `text=` also picks the field a column is sorted
 by, so it raises only on a column that is not searched, is declared `orderable=False` and is not in `unique_key`; on the
-key, and on an unsearchable column with the default `orderable`, it stays. One limit: `searchable=False` with the default
+key, and on an unsearchable column with the default `orderable`, it stays. A limit: `searchable=False` with the default
 `orderable` and `text='text'` builds, though `text='text'` then only turns the column's ordering off; to say so, drop
 `text=` and declare `orderable=False`. Another: a `text=` on a column that is no string column, is not searched, is
 declared `orderable=False` and is not the key is first told to drop it or declare the column a string, and then, as a

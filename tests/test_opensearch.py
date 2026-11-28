@@ -3416,9 +3416,9 @@ def test_a_text_on_the_document_id_is_a_schema_error_that_says_to_drop_it():
 def test_the_document_id_is_told_that_it_cannot_be_ordered_or_the_key_before_what_nothing_reads(
     kwargs: dict[str, Any], unique_key: str, message: str
 ):
-    """SPEC-D23.17, SPEC-D23.16: a `text=` on `_id` is how someone tries to sort or key on it, so the more basic refusal,
-    which says to use a `keyword` field, comes first (so does an `orderable=True` before the hook, as SPEC-D23.16
-    says); dropping `text=` or the hook alone would only lead to it on the next build."""
+    """SPEC-D23.17, SPEC-D23.16: a `text=` on `_id` is how someone tries to sort or key on it, so the more basic
+    refusal, which says to use a `keyword` field, comes first (so does an `orderable=True` before the hook, as
+    SPEC-D23.16 says); dropping `text=` or the hook alone would only lead to it on the next build."""
     columns = [KEY, IndexColumn('_id', **kwargs)]
     with pytest.raises(SchemaError, match=message):
         SearchTable('docs', columns, unique_key=unique_key)
@@ -3613,11 +3613,6 @@ def test_the_documented_key_declaration_builds_and_its_text_picks_the_tie_break_
             id='number-column',
         ),
         pytest.param(
-            IndexColumn('s', text='text', searchable=False, search_value=str.upper),
-            r'"s".*search_value.*analysed text only',
-            id='analysed-text-only',
-        ),
-        pytest.param(
             IndexColumn('s', text='keyword', searchable=False, search_value=cast(Any, 'x')),
             r'"s".*search_value.*not callable',
             id='not-callable',
@@ -3626,7 +3621,7 @@ def test_the_documented_key_declaration_builds_and_its_text_picks_the_tie_break_
 )
 def test_a_hook_on_an_unsearchable_column_that_cannot_hold_one_is_told_that_first(column: IndexColumn, message: str):
     """SPEC-D23.16: the refusal that says to declare the column searchable would lead to a second error here, since a
-    number column and a column of analysed text only take no hook either, and a hook that cannot be called is no hook
-    at all; their own messages come first."""
+    number column takes no hook either, and a hook that cannot be called is no hook at all; their own messages come
+    first (a column of analysed text only has its own test)."""
     with pytest.raises(SchemaError, match=message):
         SearchTable('docs', [KEY, column], unique_key='id')

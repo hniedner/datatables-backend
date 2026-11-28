@@ -13,8 +13,10 @@ and the versioning policy is in the README.
     (`_id`): the hook never ran, because no search reaches such a column (a column search, a SearchBuilder condition or
     ColumnControl's `contains` on it is refused with `invalid_filter`, and the global search leaves it out). Remove the
     hook, or (not on `_id`) declare the column searchable. The hook did change which requests were refused: a column
-    search of only `"` or `!` on such a column was refused `invalid_filter` with it and is ignored without it. (A hook
-    on a column that is no string column, or holds analysed text only, was refused already, and still is.);
+    search of only `"` or `!` on such a column was refused `invalid_filter` with it and is ignored without it, and a
+    column search of more than 16 words on it was refused `invalid_filter` with it and is refused `too_many_words`
+    without it. (A hook on a column that is no string column, or holds analysed text only, was refused already, and
+    still is.);
   - (OpenSearch) a `number=` on a number column declared `searchable=False` or on `_id`: the kind only bounds the
     numbers a filter sends. Drop it, or (not on `_id`) declare the column searchable. (On a column that is no number
     column, `number=` was refused already, and still is; on a column that is not searched that message now says only
