@@ -22,6 +22,7 @@ import math
 import re
 from typing import Any
 from typing import Literal
+from typing import assert_never
 from typing import get_args
 import unicodedata
 
@@ -404,7 +405,7 @@ def check_hook_is_searched(column: Column) -> None:
         )
 
 
-def check_declaration(columns: Sequence[Column], describe: Callable[[Column], Capabilities]) -> None:  # noqa: C901  # #223 (PR a2)
+def check_declaration(columns: Sequence[Column], describe: Callable[[Column], Capabilities]) -> None:
     """Raise ``SchemaError`` for a declaration the table cannot answer from: no column (PRD-D1), two of one name, whose
     second would silently replace the first (PRD-D1), a ``type`` that is none of the four, an empty name or ``field``, a
     search-value hook that cannot be called, or a search-value hook on a column that is no string (PRD-D14), holds no
@@ -412,6 +413,13 @@ def check_declaration(columns: Sequence[Column], describe: Callable[[Column], Ca
     ``describe`` is the backend's: SQL reads the type of a column it did not declare one for from the source."""
     if not columns:
         raise SchemaError('No column is declared. Declare at least one Column.')
+    _check_names(columns)
+    _check_hooks(columns, describe)
+
+
+def _check_names(columns: Sequence[Column]) -> None:
+    """Raise ``SchemaError`` for the first column, in order, whose type, name or hook cannot be used, or whose name an
+    earlier column has."""
     names: set[str] = set()
     for column in columns:
         check_type(column)
@@ -423,6 +431,10 @@ def check_declaration(columns: Sequence[Column], describe: Callable[[Column], Ca
                 'Column(name, field=...) reads one field under another name.'
             )
         names.add(column.name)
+
+
+def _check_hooks(columns: Sequence[Column], describe: Callable[[Column], Capabilities]) -> None:
+    """Raise ``SchemaError`` for the first column, in order, whose ``search_value`` hook the column cannot take."""
     for column in columns:
         if column.search_value is None:
             continue
@@ -461,7 +473,7 @@ def declared_key(columns: Sequence[Column], key: str | Sequence[str]) -> tuple[C
     return tuple(by_name[name] for name in names)
 
 
-def plan(  # noqa: C901  # #223 (PR a2)
+def plan(
     params: DTParams,
     columns: Sequence[Column],
     describe: Callable[[Column], Capabilities],
@@ -477,16 +489,38 @@ def plan(  # noqa: C901  # #223 (PR a2)
     query from it and then calls ``mistakes.raise_first()``, before anything runs.
     """
     declared = {column.name: column for column in columns}
+    order = _orders(params, declared, describe, mistakes)
+    global_search: Filter | Group | None = None
+    with mistakes.part():
+        global_search = _global_search(params, declared, describe, _hooked)
+    column_searches = _column_searches(params, declared, describe, _hooked, mistakes)
+    search_builder = None
+    if params.searchBuilder:
+        with mistakes.part():
+            _within_the_bounds(params.searchBuilder)  # before `_node` recurses into it
+            search_builder = _node(params.searchBuilder, declared, describe, _hooked, mistakes)
+    _too_many_conditions([global_search, *column_searches, search_builder], mistakes)
+    return Plan(global_search, tuple(column_searches), search_builder, tuple(order))
 
-    def lookup(name: str, reason: str) -> Column:
-        column = declared.get(name)
-        if column is None:  # never logged or answered by its name: that is the client's text
-            raise mistake('datatables_name_not_declared', reason)
-        return column
 
-    def hooked(column: Column, text: str) -> Any:
-        return column.search_value(text) if column.search_value else text
+def _hooked(column: Column, text: str) -> Any:
+    """``text`` as ``column`` compares it: through its ``search_value`` hook when it has one (PRD-D14)."""
+    return column.search_value(text) if column.search_value else text
 
+
+def _lookup(declared: Mapping[str, Column], name: str, reason: str) -> Column:
+    """The declared column ``name``, or the mistake ``reason`` says."""
+    column = declared.get(name)
+    if column is None:  # never logged or answered by its name: that is the client's text
+        raise mistake('datatables_name_not_declared', reason)
+    return column
+
+
+def _orders(
+    params: DTParams, declared: Mapping[str, Column], describe: Callable[[Column], Capabilities], mistakes: Mistakes
+) -> list[Order]:
+    """The entries of the request's order, in order, each kept unless it is skipped or a mistake (kept in
+    ``mistakes``)."""
     order: list[Order] = []
     for item in params.order:
         with mistakes.part():
@@ -495,11 +529,18 @@ def plan(  # noqa: C901  # #223 (PR a2)
             # A field sorts by its first entry, also when two declared columns read it
             if all(entry.column.source != earlier.column.source for earlier in order):
                 order.append(entry)
+    return order
 
-    global_search: Filter | Group | None = None
-    with mistakes.part():
-        global_search = _global_search(params, declared, describe, hooked)
 
+def _column_searches(
+    params: DTParams,
+    declared: Mapping[str, Column],
+    describe: Callable[[Column], Capabilities],
+    hooked: Callable[[Column, str], Any],
+    mistakes: Mistakes,
+) -> list[Filter | Group]:
+    """The filters of the column searches and ColumnControl's entries, in the order PRD-E3 reads them; one with a
+    mistake (kept in ``mistakes``) or with nothing to add is left out."""
     column_searches: list[Filter | Group] = []
     listed = 0
     for key, part in _column_parts(params, declared, mistakes):
@@ -508,35 +549,54 @@ def plan(  # noqa: C901  # #223 (PR a2)
                 built = _criterion(part, declared, describe, hooked)
             else:
                 listed = _within_the_lists(part, declared.get(key), listed)
-                _no_control_character([part.value, *(part.multi_values or [])], declared.get(key))
-                _within_the_bounds_of(part, declared.get(key), describe)  # before step 4 can hide them
-                column = _filterable(lookup(key, FILTER_NOT_OFFERED))
-                built = _column_search(part, column, describe(column), hooked)
+                built = _column_filter(part, key, declared, describe, hooked)
             if built is not None:
                 column_searches.append(built)
+    return column_searches
 
-    def node(item: SearchGroup | SearchCriterion) -> Filter | Group | None:
-        if isinstance(item, SearchCriterion):
-            with mistakes.part():
-                return _criterion(item, declared, describe, hooked)
-            return None  # a criterion with a mistake is left out, like an empty group
-        built = [part for part in (node(child) for child in item.criteria) if part is not None]
-        if not built:
-            return None  # an empty group adds nothing
-        return built[0] if len(built) == 1 else Group(item.logic, tuple(built))
 
-    search_builder = None
-    if params.searchBuilder:
+def _column_filter(
+    part: Search,
+    key: str,
+    declared: Mapping[str, Column],
+    describe: Callable[[Column], Capabilities],
+    hooked: Callable[[Column, str], Any],
+) -> Filter | Group | None:
+    """The filter of one column search, after the checks that run before every refusal of step 4 (PRD-E3)."""
+    _no_control_character([part.value, *(part.multi_values or [])], declared.get(key))
+    _within_the_bounds_of(part, declared.get(key), describe)  # before step 4 can hide them
+    column = _filterable(_lookup(declared, key, FILTER_NOT_OFFERED))
+    return _column_search(part, column, describe(column), hooked)
+
+
+def _node(
+    item: SearchGroup | SearchCriterion,
+    declared: Mapping[str, Column],
+    describe: Callable[[Column], Capabilities],
+    hooked: Callable[[Column, str], Any],
+    mistakes: Mistakes,
+) -> Filter | Group | None:
+    """The filter of a SearchBuilder group or criterion. A criterion with a mistake (kept in ``mistakes``) is left
+    out, like an empty group, which adds nothing. The recursion is as deep as the tree, which ``_within_the_bounds``
+    checked."""
+    if isinstance(item, SearchCriterion):
         with mistakes.part():
-            _within_the_bounds(params.searchBuilder)  # before `node` recurses into it
-            search_builder = node(params.searchBuilder)
-    # Last, so that within step 1 every other mistake is found first (PRD-E3). A part left out for a mistake is not
-    # counted: such a request is answered with that mistake, and with this one once it is fixed
-    built = [global_search, *column_searches, search_builder]
-    if sum(_conditions(part) for part in built if part is not None) > MAX_CONDITIONS:
+            return _criterion(item, declared, describe, hooked)
+        return None
+    children = (_node(child, declared, describe, hooked, mistakes) for child in item.criteria)
+    built = [part for part in children if part is not None]
+    if not built:
+        return None  # an empty group adds nothing
+    return built[0] if len(built) == 1 else Group(item.logic, tuple(built))
+
+
+def _too_many_conditions(parts: Sequence[Filter | Group | None], mistakes: Mistakes) -> None:
+    """Keep the mistake of a request over ``MAX_CONDITIONS`` conditions in ``mistakes``. It runs last, so that within
+    step 1 every other mistake is found first (PRD-E3). A part left out for a mistake is not counted: such a request
+    is answered with that mistake, and with this one once it is fixed."""
+    if sum(_conditions(part) for part in parts if part is not None) > MAX_CONDITIONS:
         with mistakes.part():
             raise mistake('datatables_request_too_large', REQUEST_TOO_LARGE)
-    return Plan(global_search, tuple(column_searches), search_builder, tuple(order))
 
 
 def _conditions(node: Filter | Group) -> int:
@@ -842,16 +902,26 @@ def _within_the_lists(search: Search, column: Column | None, listed: int) -> int
     return listed + size
 
 
-def _within_the_bounds(root: SearchGroup) -> None:  # noqa: C901  # #223 (PR a2)
+def _within_the_bounds(root: SearchGroup) -> None:
     """Raise the mistake of a SearchBuilder tree beyond PRD-F38's bounds. No call recurses, so no depth can exhaust
     the stack: the depth is checked first and stops at the first group below level ``MAX_DEPTH``, and the criteria
     are counted only in a tree that passed, stopping at one too many."""
+    _check_depth(root)
+    _check_criteria(root)
+
+
+def _check_depth(root: SearchGroup) -> None:
+    """Raise the mistake of a tree with a group below level ``MAX_DEPTH``, found without recursion."""
     groups = [(root, 1)]
     while groups:
         group, depth = groups.pop()
         if depth > MAX_DEPTH:
             raise mistake('datatables_tree_too_deep', SEARCH_DEPTH)
         groups.extend((child, depth + 1) for child in group.criteria if isinstance(child, SearchGroup))
+
+
+def _check_criteria(root: SearchGroup) -> None:
+    """Raise the mistake of a tree with more than ``MAX_CRITERIA`` criteria, counted without recursion."""
     criteria = 0
     pending = [root]
     while pending:
@@ -923,7 +993,7 @@ def _no_control_character(texts: Iterable[str], column: Column | None) -> None:
         )
 
 
-def _criterion(  # noqa: C901, PLR0912  # #223 (PR a2)
+def _criterion(
     item: SearchCriterion,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
@@ -951,6 +1021,22 @@ def _criterion(  # noqa: C901, PLR0912  # #223 (PR a2)
     if column is None:  # never logged or answered by its name: that is the client's text
         raise mistake('datatables_name_not_declared', FILTER_NOT_OFFERED)
     able = describe(_filterable(column))
+    _allowed(condition, column, able)
+    values = _read_values(able.type, condition, column, texts, hooked)
+    _refuse_surplus(item, needed, column)
+    if len(texts) < needed:  # after the values there are, so that an unreadable one is the mistake answered
+        return None
+    if (
+        needed == _BETWEEN_VALUES and values[1] < values[0]
+    ):  # a range in either order, as SearchBuilder's own filter takes it
+        values = [values[1], values[0]]
+    positive = _positive(column, able.type, condition, values)
+    return Not(positive) if condition.startswith('!') else positive
+
+
+def _allowed(condition: Condition, column: Column, able: Capabilities) -> None:
+    """Raise the mistake of a condition ``column`` does not take: its type's, then its hook's (PRD-D18), then its
+    analysed text's (PRD-D19)."""
     kind = able.type
     if condition not in _CONDITIONS[kind]:
         # The condition is one of the protocol's literals, never free text
@@ -974,68 +1060,112 @@ def _criterion(  # noqa: C901, PLR0912  # #223 (PR a2)
             'the column for words, or choose contains, !contains, null or !null.',
             column,
         )
+
+
+def _read_values(
+    kind: ColumnType, condition: Condition, column: Column, texts: Sequence[str], hooked: Callable[[Column, str], Any]
+) -> Sequence[Any]:
+    """The values of a criterion as its column's type reads them, or the mistake of the first one that cannot be read.
+    A date's ``contains`` reads each as a span, any other condition as a day; the two of a ``between`` are a list."""
+    listed = condition in ('between', '!between')
     values: Sequence[Any]
     if kind == 'string':
         values = [hooked(column, text) for text in texts]
     elif kind == 'number':
-        values = [parse_number(text, column, listed=needed == _BETWEEN_VALUES) for text in texts]
+        values = [parse_number(text, column, listed=listed) for text in texts]
     elif kind == 'boolean':
         values = [parse_boolean(text, column) for text in texts]
     elif condition in ('contains', '!contains'):
         values = [_day_span(text, column) for text in texts]
     else:
-        values = parse_days(texts, column, listed=needed == _BETWEEN_VALUES)
-    if needed and len(item.value) > needed:  # the values beyond those the condition takes are never read
+        values = parse_days(texts, column, listed=listed)
+    return values
+
+
+def _refuse_surplus(item: SearchCriterion, needed: int, column: Column) -> None:
+    """Raise the mistake of a criterion with more values than its condition takes (``needed``), which are never read."""
+    if needed and len(item.value) > needed:
         raise mistake(
             'datatables_value_surplus',
             f'The filter on "{column.name}" holds more values than its condition takes. Remove the filter and set '
             'it again.',
             column,
         )
-    if len(texts) < needed:  # after the values there are, so that an unreadable one is the mistake answered
-        return None
-    if (
-        needed == _BETWEEN_VALUES and values[1] < values[0]
-    ):  # a range in either order, as SearchBuilder's own filter takes it
-        values = [values[1], values[0]]
-    positive = _positive(column, kind, condition, values)
-    return Not(positive) if condition.startswith('!') else positive
 
 
-def _positive(  # noqa: C901, PLR0911  # #223 (PR a2)
+type _PartCondition = Literal['contains', '!contains', 'starts', '!starts', 'ends', '!ends']
+type _RangeCondition = Literal['between', '!between', '<', '<=', '>', '>=']
+
+
+def _positive(
     column: Column, kind: ColumnType, condition: Condition, values: Sequence[Any]
 ) -> Equals | Part | Range | Empty:
     """What a condition matches, or for a negative one what it does not. A date is matched by whole days (PRD-F21):
     each condition is the days from one, included, up to another, not included."""
     if kind == 'date' and condition not in ('null', '!null'):
-        start: date | None
-        end: date | None
-        if condition in ('contains', '!contains'):
-            start, end = values[0]
-        else:
-            first, last = values[0], values[-1]
-            start = None if condition in ('<', '<=') else next_day(first) if condition == '>' else first
-            end = None if condition in ('>', '>=') else first if condition == '<' else next_day(last)
-        return Range(
-            column, kind, None if start is None else Bound(start, True), None if end is None else Bound(end, False)
-        )
+        return _date_range(column, condition, values)
+    return _plain(column, kind, condition, values)
+
+
+def _date_range(column: Column, condition: Condition, values: Sequence[Any]) -> Range:
+    """The days a condition on a date column matches: ``contains`` its span, else the days from one, included, up to
+    another, not included. ``values`` holds the spans of ``contains``, else the days."""
+    start: date | None
+    end: date | None
+    if condition in ('contains', '!contains'):
+        start, end = values[0]
+    else:
+        first, last = values[0], values[-1]
+        start = None if condition in ('<', '<=') else next_day(first) if condition == '>' else first
+        end = None if condition in ('>', '>=') else first if condition == '<' else next_day(last)
+    return Range(
+        column, 'date', None if start is None else Bound(start, True), None if end is None else Bound(end, False)
+    )
+
+
+def _plain(
+    column: Column, kind: ColumnType, condition: Condition, values: Sequence[Any]
+) -> Equals | Part | Range | Empty:
+    """What a condition matches on a column that is no date, or a date's ``null``: one family of conditions at a time,
+    so that a condition the protocol gains is found here by the type checker."""
     match condition:
         case 'null' | '!null':
             return Empty(column, kind)
         case '=' | '!=':
             return Equals(column, kind, values[0])
+        case 'contains' | '!contains' | 'starts' | '!starts' | 'ends' | '!ends':
+            return _part(column, kind, condition, values[0])
+        case 'between' | '!between' | '<' | '<=' | '>' | '>=':
+            return _range(column, kind, condition, values)
+        case _:  # pragma: no cover  # unreachable: the four cases hold every condition, the type checker checks it
+            assert_never(condition)
+
+
+def _part(column: Column, kind: ColumnType, condition: _PartCondition, value: Any) -> Part:
+    """What a ``contains``, ``starts`` or ``ends`` condition matches: ``value`` anywhere, at the start or at the end."""
+    match condition:
         case 'contains' | '!contains':
-            return Part(column, kind, values[0], 'any')
+            return Part(column, kind, value, 'any')
         case 'starts' | '!starts':
-            return Part(column, kind, values[0], 'start')
+            return Part(column, kind, value, 'start')
         case 'ends' | '!ends':
-            return Part(column, kind, values[0], 'end')
+            return Part(column, kind, value, 'end')
+        case _:  # pragma: no cover  # unreachable: the three cases hold every condition of the type
+            assert_never(condition)
+
+
+def _range(column: Column, kind: ColumnType, condition: _RangeCondition, values: Sequence[Any]) -> Range:
+    """What a ``between``, ``<``, ``<=``, ``>`` or ``>=`` condition matches: its bounds, included or not as the
+    condition says."""
+    match condition:
         case 'between' | '!between':
             return Range(column, kind, Bound(values[0], True), Bound(values[1], True))
         case '<' | '<=':
             return Range(column, kind, None, Bound(values[0], condition == '<='))
         case '>' | '>=':
             return Range(column, kind, Bound(values[0], condition == '>='), None)
+        case _:  # pragma: no cover  # unreachable: the three cases hold every condition of the type
+            assert_never(condition)
 
 
 def parse_number(text: str, column: Column, *, listed: bool = False) -> int | Decimal:
@@ -1195,17 +1325,13 @@ def next_day(day: date) -> date:
     return day + timedelta(days=1)
 
 
-def _day_span(text: str, column: Column) -> tuple[date, date]:  # noqa: C901  # #223 (PR a2)
+def _day_span(text: str, column: Column) -> tuple[date, date]:
     """The days a date "contains" on ``column`` names, from the first up to, not including, the second: ``YYYY`` a
     year, ``YYYY-MM`` a month, both in ASCII digits, or a day as ``_written_day`` reads it, so `contains` and `=`
     take the same day. A span that holds the last day there is, is refused as that day is."""
     value = text.strip()
     form = _YEAR_OR_MONTH.fullmatch(value)
-    try:
-        start = date(int(form['year']), int(form['month'] or 1), 1) if form else _written_day(value)
-    except ValueError:  # the year 0000, or a month that does not exist
-        start = None
-    if start is None:
+    if (start := _span_start(value, form)) is None:
         raise mistake(
             'datatables_date_unreadable',
             f'The filter on "{column.name}" needs a year, a month or a day that exists, written as YYYY, YYYY-MM '
@@ -1216,10 +1342,25 @@ def _day_span(text: str, column: Column) -> tuple[date, date]:  # noqa: C901  # 
         if start == date.max:
             raise _last_day(column)
         return start, next_day(start)
-    last = start.month if form['month'] else _DECEMBER
+    return start, _span_end(start, by_month=bool(form['month']), column=column)
+
+
+def _span_start(value: str, form: re.Match[str] | None) -> date | None:
+    """The first day of ``value``, a year or a month as ``_YEAR_OR_MONTH`` matched it (``form``), else a day as
+    ``_written_day`` reads it; None for none that exists."""
+    try:
+        return date(int(form['year']), int(form['month'] or 1), 1) if form else _written_day(value)
+    except ValueError:  # the year 0000, or a month that does not exist
+        return None
+
+
+def _span_end(start: date, *, by_month: bool, column: Column) -> date:
+    """The day after the year, or the month if ``by_month``, that starts on ``start``: the span's end, not included.
+    The span that holds the last day there is is refused."""
+    last = start.month if by_month else _DECEMBER
     if (start.year, last) == (date.max.year, _DECEMBER):
         raise _last_day(column)
-    return start, date(start.year + 1, 1, 1) if last == _DECEMBER else date(start.year, last + 1, 1)
+    return date(start.year + 1, 1, 1) if last == _DECEMBER else date(start.year, last + 1, 1)
 
 
 def _column_search(
