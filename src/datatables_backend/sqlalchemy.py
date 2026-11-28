@@ -139,7 +139,7 @@ class SQLTable:
             ``TotalStore`` (``AsyncTotalStore`` for ``fetch`` only), PRD-C18.
     """
 
-    def __init__(  # noqa: C901, PLR0913  # #223 (PR b1); PLR0913: public constructor, every option keyword-only
+    def __init__(  # noqa: C901, PLR0913  # C901: #223 (PR b1); PLR0913: public constructor: two positional arguments, every option keyword-only with a default
         self,
         source: FromClause,
         columns: Sequence[Column],
