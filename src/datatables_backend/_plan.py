@@ -554,7 +554,7 @@ def _conditions(node: Filter | Group) -> int:
             return 1
 
 
-def _global_search(  # noqa: C901  # #223 (PR a1)
+def _global_search(
     params: DTParams,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
@@ -568,6 +568,19 @@ def _global_search(  # noqa: C901  # #223 (PR a1)
     if len(text) > MAX_VALUE_LENGTH:  # before every refusal of step 4 that would hide it (PRD-E3)
         raise mistake('datatables_value_too_long', SEARCH_TOO_LONG)
     searched_words = _words(text)
+    found = _searchable_columns(params, declared, describe)
+    plain: list[tuple[Column, ColumnType]] = [(column, kind) for column, kind in found if column.search_value is None]
+    if plain or not found:  # the cap is lifted where every searchable column is hooked (PRD-D12)
+        _within_the_words(searched_words, None, in_column=False)
+    if not _adds_something(params.search, searched_words, found):
+        return None
+    return _alternatives_of(plain, found, searched_words, text, hooked)
+
+
+def _searchable_columns(
+    params: DTParams, declared: Mapping[str, Column], describe: Callable[[Column], Capabilities]
+) -> list[tuple[Column, ColumnType]]:
+    """The declared columns the global search looks in, each once, with the type it is searched as."""
     found: list[tuple[Column, ColumnType]] = []
     covered: set[str] = set()  # a column the request names again is searched once (PRD-F38)
     for requested in params.columns:
@@ -584,17 +597,33 @@ def _global_search(  # noqa: C901  # #223 (PR a1)
         ):
             covered.add(column.name)
             found.append((column, able.type))
-    plain: list[tuple[Column, ColumnType]] = [(column, kind) for column, kind in found if column.search_value is None]
-    if plain or not found:  # the cap is lifted where every searchable column is hooked (PRD-D12)
-        _within_the_words(searched_words, None, in_column=False)
-    if params.search.multi_values:  # refused as a form, so its entries are never read
+    return found
+
+
+def _adds_something(search: Search, searched_words: Sequence[tuple[str, bool]], found: Sequence[object]) -> bool:
+    """Whether the global search adds anything: False for text with no word (PRD-F6). Raises its refusals of step 4
+    (PRD-E3), after the cap on words, in this order: a list, then, where the text has a word, a regex, then no column
+    to search."""
+    if search.multi_values:  # refused as a form, so its entries are never read
         raise mistake('datatables_values_refused', SEARCH_VALUES)
     if not searched_words:  # text with no word adds nothing (PRD-F6)
-        return None
-    if params.search.regex:
+        return False
+    if search.regex:
         raise mistake('datatables_regex_refused', SEARCH_REGEX)
     if not found:
         raise mistake('datatables_no_searchable_column', NO_SEARCHABLE_COLUMN)
+    return True
+
+
+def _alternatives_of(
+    plain: Sequence[tuple[Column, ColumnType]],
+    found: Sequence[tuple[Column, ColumnType]],
+    searched_words: Sequence[tuple[str, bool]],
+    text: str,
+    hooked: Callable[[Column, str], Any],
+) -> Filter | Group | None:
+    """The global search as a filter: the words of the text matched in the plain columns (``_word``), or, for a hooked
+    column, the whole text equal to its value; None where there is neither."""
     alternatives: list[Filter | Group] = []
     if plain:
         alternatives.append(_all('AND', [_word(plain, word, negated) for word, negated in searched_words]))
@@ -608,25 +637,33 @@ def _global_search(  # noqa: C901  # #223 (PR a1)
     return _all('OR', alternatives) if alternatives else None
 
 
-def _words(text: str) -> list[tuple[str, bool]]:  # noqa: C901  # #223 (PR a1)
+def _words(text: str) -> list[tuple[str, bool]]:
     """The words of search text and whether each is negated, as DataTables' smart search reads them (PRD-F3 to
     PRD-F7, PRD-F35): a phrase is read only where a word begins, a negated word keeps its quotes unless a matching
     pair encloses it, and a word that reduces to nothing is dropped."""
     found: list[tuple[str, bool]] = []
     for token in _SPLIT.findall(text.translate(_AS_SPACE)):
         negated = token.startswith('!')
-        word = token[1:] if negated else token
-        for opening, closing in (('"', '"'), ('“', '”')):
-            if len(word) >= _QUOTE_MARKS and word.startswith(opening) and word.endswith(closing):
-                word = word[1:-1]
-                break
-        if negated:
-            # DataTables measures the word escaped for a regular expression, so `!-` excludes and `!x` does not
-            if len(word) + sum(char in _REGEX_ESCAPED for char in word) > 1:
-                found.append((word, True))
-        elif word := word.replace('"', ''):
+        word = _unquoted(token[1:] if negated else token)
+        if negated and _counts_when_negated(word):
+            found.append((word, True))
+        elif not negated and (word := word.replace('"', '')):
             found.append((word, False))
     return found
+
+
+def _unquoted(word: str) -> str:
+    """``word`` without the matching pair of quotes that encloses it, if one does."""
+    for opening, closing in (('"', '"'), ('“', '”')):
+        if len(word) >= _QUOTE_MARKS and word.startswith(opening) and word.endswith(closing):
+            return word[1:-1]
+    return word
+
+
+def _counts_when_negated(word: str) -> bool:
+    """Whether a negated ``word`` excludes anything. DataTables measures the word escaped for a regular expression,
+    so `!-` excludes and `!x` does not."""
+    return len(word) + sum(char in _REGEX_ESCAPED for char in word) > 1
 
 
 def _word(columns: Sequence[tuple[Column, ColumnType]], word: str, negated: bool) -> Filter | Group:
@@ -716,7 +753,7 @@ _COLUMNCONTROL_CONDITIONS: Mapping[str, Condition] = {
 }
 
 
-def _column_parts(  # noqa: C901  # #223 (PR a1)
+def _column_parts(
     params: DTParams, declared: Mapping[str, Column], mistakes: Mistakes
 ) -> list[tuple[str, Search | SearchCriterion]]:
     """The filters the request's columns hold, each with the request's name for its column, in the order PRD-E3 reads
@@ -730,24 +767,29 @@ def _column_parts(  # noqa: C901  # #223 (PR a1)
     for requested in params.columns:
         if _is_search(requested.search, declared.get(requested.key)):
             held.append((requested.key, requested.search))
-        control = requested.columnControl
-        if control.search.logic in ('', 'contains'):
-            contains = Search(value=control.search.value)
-            if _is_search(contains, declared.get(requested.key)):
-                held.append((requested.key, contains))
-        elif control.search.value or control.search.logic in ('empty', 'notEmpty'):
-            condition = _COLUMNCONTROL_CONDITIONS[control.search.logic]
-            named = requested.key or _NO_COLUMN
-            held.append(
-                (requested.key, SearchCriterion(condition=condition, origData=named, value=[control.search.value]))
-            )
-        if control.list:
-            held.append((requested.key, Search(multi_values=control.list)))
+        held.extend(_control_entries(requested, declared))
     if len(held) <= MAX_COLUMN_SEARCHES:
         return held
     with mistakes.part():
         raise mistake('datatables_too_many_column_searches', TOO_MANY_COLUMN_SEARCHES)
     return []
+
+
+def _control_entries(requested: DTColumn, declared: Mapping[str, Column]) -> list[tuple[str, Search | SearchCriterion]]:
+    """The filters a column's ColumnControl holds, in the order PRD-E3 reads them: its search, then its list."""
+    held: list[tuple[str, Search | SearchCriterion]] = []
+    control = requested.columnControl
+    if control.search.logic in ('', 'contains'):
+        contains = Search(value=control.search.value)
+        if _is_search(contains, declared.get(requested.key)):
+            held.append((requested.key, contains))
+    elif control.search.value or control.search.logic in ('empty', 'notEmpty'):
+        condition = _COLUMNCONTROL_CONDITIONS[control.search.logic]
+        named = requested.key or _NO_COLUMN
+        held.append((requested.key, SearchCriterion(condition=condition, origData=named, value=[control.search.value])))
+    if control.list:
+        held.append((requested.key, Search(multi_values=control.list)))
+    return held
 
 
 def _list_size(search: Search) -> int:
@@ -1180,7 +1222,7 @@ def _day_span(text: str, column: Column) -> tuple[date, date]:  # noqa: C901  # 
     return start, date(start.year + 1, 1, 1) if last == _DECEMBER else date(start.year, last + 1, 1)
 
 
-def _column_search(  # noqa: C901, PLR0911, PLR0912  # #223 (PR a1)
+def _column_search(
     search: Search, column: Column, able: Capabilities, hooked: Callable[[Column, str], Any]
 ) -> Filter | Group | None:
     """One column's search: a list of exact values (``multi_values`` or a multi-select regex), or the words of its text
@@ -1189,46 +1231,75 @@ def _column_search(  # noqa: C901, PLR0911, PLR0912  # #223 (PR a1)
     backend has no text of it to search in: one number, or the span a year, a month or a day names. On a date
     column each entry of a list is a day. A hooked column (a string, PRD-D14) is searched for its whole text, trimmed,
     by equality, and for its list entries by equality (PRD-D15, PRD-D17)."""
-    kind = able.type
-    if search.multi_values and not _idle_text(search, column):  # text with no word adds nothing (PRD-F6)
+    _refuse_text_and_list(search, column)
+    if not (search.multi_values or search.regex):
+        return _plain_text_search(search, column, able, hooked)
+    return _one_of_node(_list_texts(search, column), column, able, hooked)
+
+
+def _refuse_text_and_list(search: Search, column: Column) -> None:
+    """Raise the mistake of a column search that holds both a list and text that adds something."""
+    if search.multi_values and not _idle_text(search, column):  # text that adds nothing (`_idle_text`, PRD-F6)
         # Only a client that builds its own request sends both, so this one tells the integrator what to send
         raise mistake(
             'datatables_values_refused',
             f'The filter on "{column.name}" holds both text and a list of values. Send only one of them.',
             column,
         )
-    searched_words: list[tuple[str, bool]] = []
-    if not (search.multi_values or search.regex):
-        if column.search_value is not None:  # before the words: its text has no grammar, only a whole value (PRD-D17)
-            # Python's strip is Unicode White_Space for admitted text: the characters it adds (U+001C to U+001F) are
-            # control characters, which `_control_character` refuses
-            whole = search.value.strip()
-            return Equals(column, kind, hooked(column, whole)) if whole else None
-        searched_words = _words(search.value)
-        if not searched_words:  # no word is no search, on a column of any type (PRD-F6)
-            return None
-    texts: Sequence[str]
-    if search.multi_values:
-        texts = search.multi_values
-    elif search.regex:
-        alternatives = _alternatives(search.value)
-        if alternatives is None:
-            raise mistake(
-                'datatables_regex_refused',
-                f'The filter on "{column.name}" does not take regular expressions. Remove these characters and '
-                'search for plain text: . * + ? [ ] { } ( ) ^ $ | \\',
-                column,
-            )
-        texts = alternatives
-    elif kind == 'boolean':
-        return OneOf(column, kind, (parse_boolean(search.value, column),))
-    elif able.value_search and kind == 'number':
-        return Equals(column, kind, parse_number(search.value, column))
-    elif able.value_search and kind == 'date':
-        start, end = _day_span(search.value, column)
+
+
+def _plain_text_search(
+    search: Search, column: Column, able: Capabilities, hooked: Callable[[Column, str], Any]
+) -> Filter | Group | None:
+    """A column search that holds text only: a hooked column's whole text, a single value where the column is
+    searched for one, else the words of the text. ``_is_search`` leaves out text that adds nothing (PRD-F6) before
+    this is called, so the text holds a word here, or, on a hooked column (PRD-D17), is not spaces only."""
+    kind = able.type
+    if column.search_value is not None:  # before the words: its text has no grammar, only a whole value (PRD-D17)
+        # Python's strip is Unicode White_Space for admitted text: the characters it adds (U+001C to U+001F) are
+        # control characters, which `_control_character` refuses
+        whole = search.value.strip()
+        return Equals(column, kind, hooked(column, whole)) if whole else None
+    single = _single_value(search.value, column, able)
+    if single is not None:
+        return single
+    return _all('AND', [_word([(column, kind)], word, negated) for word, negated in _words(search.value)])
+
+
+def _single_value(text: str, column: Column, able: Capabilities) -> Filter | None:
+    """The exact value (for a date, the span) a boolean column's text, or a number or date column's where the backend
+    has no text of it to search in, names; None for a column searched for words."""
+    kind = able.type
+    if kind == 'boolean':
+        return OneOf(column, kind, (parse_boolean(text, column),))
+    if able.value_search and kind == 'number':
+        return Equals(column, kind, parse_number(text, column))
+    if able.value_search and kind == 'date':
+        start, end = _day_span(text, column)
         return Range(column, kind, Bound(start, True), Bound(end, False))
-    else:
-        return _all('AND', [_word([(column, kind)], word, negated) for word, negated in searched_words])
+    return None
+
+
+def _list_texts(search: Search, column: Column) -> Sequence[str]:
+    """The exact values a list search names: its ``multi_values``, or the alternatives of its categorical regex."""
+    if search.multi_values:
+        return search.multi_values
+    alternatives = _alternatives(search.value)
+    if alternatives is None:
+        raise mistake(
+            'datatables_regex_refused',
+            f'The filter on "{column.name}" does not take regular expressions. Remove these characters and '
+            'search for plain text: . * + ? [ ] { } ( ) ^ $ | \\',
+            column,
+        )
+    return alternatives
+
+
+def _one_of_node(
+    texts: Sequence[str], column: Column, able: Capabilities, hooked: Callable[[Column, str], Any]
+) -> OneOf:
+    """The list of exact values ``texts`` as a filter on ``column``."""
+    kind = able.type
     # An entry that holds nothing is no value: it matches a row without one (PRD-F17, PRD-F20), and no hook is
     # given it (PRD-D16). A string column takes an entry of white space as that exact value; on any other type
     # it holds nothing either
@@ -1241,51 +1312,75 @@ def _column_search(  # noqa: C901, PLR0911, PLR0912  # #223 (PR a1)
             'Type the text to search for instead.',
             column,
         )
-    values: tuple[Any, ...]
+    return OneOf(column, kind, _listed_values(held, column, kind, hooked), empty)
+
+
+def _listed_values(
+    held: Sequence[str], column: Column, kind: ColumnType, hooked: Callable[[Column, str], Any]
+) -> tuple[Any, ...]:
+    """The entries of a list read as the values of a ``kind`` column."""
     if kind == 'boolean':
-        values = tuple(parse_boolean(text, column) for text in held)
-    elif kind == 'date':
-        values = parse_days(held, column, listed=True)
-    elif kind == 'number':
-        values = tuple(parse_number(text, column, listed=True) for text in held)
-    else:
-        values = tuple(hooked(column, text) for text in held)
-    return OneOf(column, kind, values, empty)
+        return tuple(parse_boolean(text, column) for text in held)
+    if kind == 'date':
+        return parse_days(held, column, listed=True)
+    if kind == 'number':
+        return tuple(parse_number(text, column, listed=True) for text in held)
+    return tuple(hooked(column, text) for text in held)
 
 
-def _alternatives(pattern: str) -> list[str] | None:  # noqa: C901  # #223 (PR a1)
+def _alternatives(pattern: str) -> list[str] | None:
     """The exact values of a categorical filter's regex, in one of the four forms of PRD-F16: ``abc``, ``a|b``,
     ``^a$`` or ``^(a|b)$``; None for any other regex. Alternatives need the group once the anchors are there
     (``^a|b$`` anchors each value at one end only), and a backslash escapes only a character of PRD-F19's set
     (``\\d`` is a class, not the letter d). An alternative that holds nothing is the value ``''``, which means
     empty (PRD-F17): ``^(|a)$``, ``a|``, ``^()$``, ``^$``, a bare ``|``."""
-    body = pattern
-    alone = False  # anchored without a group, which holds one value
+    body, alone = _unanchored(pattern)
+    tokens = _tokens(body)
+    return None if tokens is None else _split_on_bars(tokens, alone)
+
+
+def _unanchored(pattern: str) -> tuple[str, bool]:
+    """``pattern`` without its anchors and the group inside them, and whether it is anchored without a group, which
+    holds one value."""
     # A `$` at the end is taken for the anchor also after a backslash: after escaped backslashes it is one (the
     # value `C:\` is written `^C:\\$`), and were it escaped itself, what is left would end in a lone backslash,
-    # which is refused below as the unanchored `^` would be
-    if body.startswith('^') and body.endswith('$'):
-        body = body[1:-1]
-        alone = not (body.startswith('(') and body.endswith(')'))
-        if not alone:
-            body = body[1:-1]
-    values: list[str] = []
-    current: list[str] = []
+    # which `_tokens` refuses, as `_split_on_bars` refuses the unanchored `^`
+    if not (pattern.startswith('^') and pattern.endswith('$')):
+        return pattern, False
+    body = pattern[1:-1]
+    if body.startswith('(') and body.endswith(')'):
+        return body[1:-1], False
+    return body, True
+
+
+def _tokens(body: str) -> list[tuple[str, bool]] | None:
+    """The characters of ``body``, each with whether a backslash escaped it, so that `\\|` stays a literal bar; None
+    for a backslash at the end or before a character PRD-F19 does not allow."""
+    tokens: list[tuple[str, bool]] = []
     chars = iter(body)
     for char in chars:
-        if char == '\\':
-            escaped = next(chars, None)
-            if escaped is None or escaped not in _REGEX_ESCAPED:
-                return None
-            current.append(escaped)
-        elif char == '|':
-            if alone:
-                return None
-            values.append(''.join(current))
-            current = []
-        elif char in _REGEX_SPECIAL:
+        if char != '\\':
+            tokens.append((char, False))
+            continue
+        escaped = next(chars, None)
+        if escaped is None or escaped not in _REGEX_ESCAPED:
+            return None
+        tokens.append((escaped, True))
+    return tokens
+
+
+def _split_on_bars(tokens: Sequence[tuple[str, bool]], alone: bool) -> list[str] | None:
+    """The values ``tokens`` hold, split at each bar that is not escaped; None for any other regex character that is
+    not escaped, and for a bar where ``alone`` says there is one value."""
+    values: list[str] = []
+    current: list[str] = []
+    for char, escaped in tokens:
+        if escaped or char not in _REGEX_SPECIAL:
+            current.append(char)
+        elif char != '|' or alone:
             return None
         else:
-            current.append(char)
+            values.append(''.join(current))
+            current = []
     values.append(''.join(current))
     return values
