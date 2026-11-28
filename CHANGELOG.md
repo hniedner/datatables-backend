@@ -9,15 +9,15 @@ and the versioning policy is in the README.
 
 This release makes a table refuse at construction several declarations that never worked as declared, changes the
 default of `IndexColumn.text` to `None`, adds the `double` and `scaled_float` number kinds for OpenSearch columns, and
-changes a few answers (see Fixed): a number written as minus zero or too close to zero, the limits on a number's digits
-and on a `half_float`, a reversed `between`, and a column search with no word.
+changes a few answers (see Fixed): a number written as minus zero or a negative one too close to zero, the limits on a
+number's digits and on a `half_float`, a reversed `between`, and a column search with no word.
 
 **Upgrade impact:** this is a minor release and it breaks the Python API in two ways; read Changed before upgrading.
 A table that declares something that never worked as declared now raises `SchemaError` when it is built, where it
 built before and then did nothing, answered wrongly, or failed on the first request that used it (some already failed
 to build with another message; see Changed), and `IndexColumn.text` reads `None` where it read `'text+keyword'`. Build
 each table once, as at start-up, to find the declarations to change. A few answers change (see Fixed): most were wrong,
-and a number too close to zero for a double now answers as `0`. Nothing else needs a change.
+and a negative number too close to zero for a double now answers as `0`. Nothing else needs a change.
 
 **Security:** none; this release fixes no known vulnerability.
 
@@ -38,15 +38,17 @@ and a number too close to zero for a double now answers as `0`. Nothing else nee
     a whole string, the first request that compared a search value with the column (`=`, `!=`, a column search or the
     global search) raised `TypeError`, and a falsy one silently made the column compare by whole value. Pass a function
     from the search text to the value to compare, or remove it.
-  - **An empty column name or `field`, or a name of `None`** (both backends): it reached the source as an empty or
-    `null` field name, or was refused as a missing column with no fix. Give the column a non-empty name, and drop an
-    empty `field=` or give it the source's name.
+  - **An empty column name or `field`, or a name of `None`** (both backends): on OpenSearch an empty or `None` name
+    reached the index as an empty or `null` field name; on SQL an empty name was refused as a missing column with no
+    fix and a `None` one raised SQLAlchemy's `ArgumentError`; an empty `field=` was silently read as the name. Give the
+    column a non-empty name, and drop an empty `field=` or give it the source's name.
   - **A `number=` or `text=` on an `IndexColumn`, or a `type=` on a `Column`, that is none of its accepted
     values**, such as a misspelling: a `number=` failed the first filter that carried a number to the column, and a
-    `type=` the first SearchBuilder condition on it (each a 500 through the FastAPI adapter), and a `text=` wrongly
-    refused the column's whole-string conditions, lists and ordering and matched its searches as analysed text only. Use
-    one of the accepted values, which the message lists; `number='double'` and `'scaled_float'` are accepted now (see
-    Added).
+    `type=` the first SearchBuilder condition on it (each a 500 through the FastAPI adapter; on SQL a string column
+    already refused a misspelled `type=` at build), and a `text=` wrongly refused the column's whole-string conditions,
+    lists of exact values (a `multi_values` list, a categorical regex, a ColumnControl list) and ordering, and matched
+    its searches as analysed text only. Use one of the accepted values, which the message lists; `number='double'` and
+    `'scaled_float'` are accepted now (see Added).
 - **`IndexColumn.text` is `None` when it is not declared** (OpenSearch), where it was `'text+keyword'`. If your code
   reads `column.text`, or compares an `IndexColumn` with one built with `text='text+keyword'` (`IndexColumn('x') ==
   IndexColumn('x', text='text+keyword')` is now false), read `None` as `'text+keyword'` on a string column; a string
@@ -55,13 +57,13 @@ and a number too close to zero for a double now answers as `0`. Nothing else nee
 
 ### Fixed
 
-- On OpenSearch, a number written as zero with a minus sign and a point or an exponent, such as `-0.00`, or too close
-  to zero for a double, such as `-1e-400`, is sent as `0` and answers as `0` does, as a SQL `Float` column compares it.
-  Before, it was sent as -0.0, which a `double`, `float` or `half_float` field keeps apart from 0.0: on a document
-  holding 0.0, `=`, `<=`, a column search and a list entry missed it, while `>` and `!=` found it. Two answers to know:
-  `-1e-400` is not exactly zero, so it now gets the nearest double's answer where it got the exact one; and a document
-  that itself holds -0.0 is no longer found by `=` with such a number, as it is not by `= 0`. docs/databases.md has
-  every operator ("A `double`, `float` or `half_float` field keeps -0.0 apart from 0.0").
+- On OpenSearch, a number written as zero with a minus sign and a point or an exponent, such as `-0.00`, or a negative
+  number too close to zero for a double, such as `-1e-400`, is sent as `0` and answers as `0` does, as a SQL
+  `Float` column compares it. Before, it was sent as -0.0, which a `double`, `float` or `half_float` field keeps apart
+  from 0.0: on a document holding 0.0, `=`, `<=`, a column search and a list entry missed it, while `>` and `!=` found
+  it. Two answers to know: `-1e-400` is not exactly zero, so it now gets the nearest double's answer where it got the
+  exact one; and a document that itself holds -0.0 is no longer found by `=` with such a number, as it is not by
+  `= 0`. docs/databases.md has every operator ("A `double`, `float` or `half_float` field keeps -0.0 apart from 0.0").
 - On OpenSearch, a column declared `half_float` (`IndexColumn(number='half_float')`) answers `invalid_number` for
   `65519.999`, which the field reads through a 32-bit float as 65520.0 and refuses; before, the request failed with the
   server's own 400 (`[half_float] supports only finite values, but got [65520.0]`).
@@ -70,8 +72,8 @@ and a number too close to zero for a double now answers as `0`. Nothing else nee
   too (it was refused for having too many digits after the point), as are `100e-16385` and `0e-16384`; `1e-16384` and
   its spellings are still `invalid_number`, and so is a nonzero number with a negative exponent beyond what a decimal
   holds (`1e-9999999999999999999`), which used to be told "needs one number" and now gets this limit's reason. On SQL
-  Server, on a `Numeric` column (behind a `TypeDecorator` too) or a plain integer column, the limit of 38 digits still
-  refuses these, except `0e-16384`.
+  Server, on a `Numeric` column (behind a `TypeDecorator` too) or a plain integer column, the limit of 38 digits
+  refuses the numbers now answered above, except `0e-16384`.
 - SearchBuilder's `between` and `!between` take their two values in either order, as SearchBuilder's own filter does:
   `between` `8` and `7` is the range from 7 to 8. Before, a reversed pair answered no row for `between` and every row,
   rows without a value too, for `!between`. Numbers are compared as numbers and dates as days, so `10` and `9` are taken
