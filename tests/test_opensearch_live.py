@@ -242,33 +242,38 @@ def test_a_filtered_draw_counts_the_total_apart(client: OpenSearch):
 
 
 @pytest.mark.parametrize(
-    ('search', 'base_filter', 'window', 'start', 'length', 'code', 'counts'),
+    ('narrowed', 'asked', 'expected'),
     [
         # 5 rows, window 2: start 2 asks for rows 3 to 3, and 5 - 2 = 3 rows from the end is beyond the window
-        ('', None, 2, 2, 1, 'page_out_of_range', (5, 5)),
+        ({'max_result_window': 2}, {'start': 2, 'length': 1, 'search': {'value': ''}}, ('page_out_of_range', (5, 5))),
         # 2 rows match, window 1: start 0 asks for 2 rows and 2 - 0 > 1; the filtered set and the total are counts of
         # their own
-        ('apple', None, 1, 0, 2, 'page_out_of_range', (5, 2)),
-        ('bread', {'range': {'pages': {'gte': 30}}}, 2, 5, 1, None, (2, 1)),  # the empty page, past the end of 1 row
+        (
+            {'max_result_window': 1},
+            {'start': 0, 'length': 2, 'search': {'value': 'apple'}},
+            ('page_out_of_range', (5, 2)),
+        ),
+        (  # the empty page, past the end of 1 row
+            {'max_result_window': 2, 'base_filter': {'range': {'pages': {'gte': 30}}}},
+            {'start': 5, 'length': 1, 'search': {'value': 'bread'}},
+            (None, (2, 1)),
+        ),
     ],
     ids=['unfiltered', 'filtered', 'empty-page-with-a-base-filter'],
 )
 def test_the_counts_before_a_refusal_are_the_ones_the_search_reports(
     client: OpenSearch,
-    *,
-    search: str,
-    base_filter: dict[str, Any] | None,
-    window: int,
-    start: int,
-    length: int,
-    code: str | None,
-    counts: tuple[int, int],
+    narrowed: dict[str, Any],
+    asked: dict[str, Any],
+    expected: tuple[str | None, tuple[int, int]],
 ):
     """SPEC-C12.1, SPEC-C12.3, SPEC-C3.3, measured: the count API takes the very query body the library builds for a
     search (the base filter, the clauses) and counts what the search reports. The recording client cannot show that
-    the cluster accepts the body, or that its count equals the search's own total."""
-    narrow = SearchTable(INDEX, COLUMNS, unique_key='id', base_filter=base_filter, max_result_window=window)
-    response = narrow.fetch_sync(request(*NAMES, start=start, length=length, search={'value': search}), client)
+    the cluster accepts the body, or that its count equals the search's own total. `narrowed` holds the table's
+    options, `asked` the request's, `expected` the error code and the (total, filtered) counts."""
+    code, counts = expected
+    narrow = SearchTable(INDEX, COLUMNS, unique_key='id', **narrowed)
+    response = narrow.fetch_sync(request(*NAMES, **asked), client)
     assert (response.error_code, response.data) == (code, [])
     assert (response.recordsTotal, response.recordsFiltered) == counts
 

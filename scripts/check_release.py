@@ -65,7 +65,7 @@ def version_in(text: str) -> str:
     return match[1] if match else ''
 
 
-def findings(version: str) -> list[str]:
+def findings(version: str) -> list[str]:  # noqa: C901  # #223 (PR d2)
     release = RELEASE.match(version)
     if not release:
         return [f'the version {version!r} in {INIT} is not a release version: set X.Y.Z, or X.Y.Z with a1, b1 or rc1']

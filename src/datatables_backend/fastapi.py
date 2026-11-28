@@ -31,7 +31,7 @@ _FORM_FIELD_LIMIT = 1000
 _FORM_TYPES = ('application/x-www-form-urlencoded', 'multipart/form-data')
 
 
-async def parse_datatables_request(request: Request) -> DTParams:
+async def parse_datatables_request(request: Request) -> DTParams:  # noqa: C901  # #223 (PR c)
     """The request's DataTables parameters: from the body when there is one, otherwise from the query string; the two
     are never merged (PRD-A9). A body that decodes to a JSON object is read as JSON whatever its Content-Type, since
     DataTables' ``submitAs: 'json'`` keeps the form's; any other body is read as a form.
