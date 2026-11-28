@@ -12,7 +12,7 @@ Answer DataTables server-side requests (paging, sorting, search and SearchBuilde
 [![Licence: MIT](https://img.shields.io/github/license/hniedner/datatables-backend)](https://github.com/hniedner/datatables-backend/blob/main/LICENSE)
 
 ```sh
-pip install "datatables-backend[sqlalchemy-async,fastapi]" aiosqlite
+pip install "datatables-backend[sqlalchemy-async,fastapi]" aiosqlite uvicorn
 ```
 
 ```python
@@ -72,20 +72,21 @@ async def users_table_route(
     return (await users.fetch(params, opened)).to_dict()
 ```
 
-Save it as `app.py` and run `uvicorn app:app` (`pip install uvicorn`). Point a DataTable with `serverSide: true` and
-`ajax: { url: '/users/table', type: 'POST' }` at it (the FastAPI section below shows the client), or try the
+Save it as `app.py` and run `uvicorn app:app`. It serves no page: point a DataTable with `serverSide: true` and
+`ajax: { url: '/users/table', type: 'POST' }` at it from a page of the same app (the FastAPI section below shows the
+client), or try the
 [example application](https://github.com/hniedner/datatables-backend/tree/main/examples), whose page is pictured here:
 
 ![The example page: the Colour filter set to blue, a two-column sort with its order numbers by the arrows, and the paging footer](https://raw.githubusercontent.com/hniedner/datatables-backend/main/docs/images/example-page.jpg)
 
 *The page of [`examples/`](https://github.com/hniedner/datatables-backend/tree/main/examples), served by this library on
-SQLite. The Colour control is set to blue, the table is sorted by Status and then by Size, descending, and the footer
+SQLite. The Colour control is set to blue, the table is sorted by Status, then by Size descending, and the footer
 counts the 30 matching rows of 120.*
 
 ## The same table on OpenSearch
 
-Only the declaration changes. The columns and the safety rules are the same, and so is the route's line
-`(await users.fetch(params, handle)).to_dict()`: the handle is an `AsyncSession` on SQL and a client on OpenSearch.
+The declaration and the handle change: an `AsyncSession` on SQL, a client on OpenSearch. The columns, the safety rules
+and the route's line `(await users.fetch(params, handle)).to_dict()` stay the same.
 
 ```python
 from datatables_backend import Column
@@ -94,9 +95,9 @@ from datatables_backend.opensearch import IndexColumn, SearchTable
 users = SearchTable(
     'users',
     [
-        Column('id', type='number'),
+        Column('id', type='number'),  # a string unless declared: declare every date, number, boolean
         IndexColumn('email', text='text+keyword'),  # the dynamic-mapping default
-        IndexColumn('team', text='keyword'),  # a string unless declared: declare every date, number, boolean
+        IndexColumn('team', text='keyword'),
     ],
     unique_key='id',  # required: an index has no primary key to break ties with
 )
@@ -107,6 +108,8 @@ An application that serves either backend writes one function over the tables' t
 `AsyncTable`. The handle is positional-only, because each table names it for what it is:
 
 ```python
+from typing import Any
+
 from datatables_backend import AsyncTable, DTParams
 
 
@@ -227,7 +230,7 @@ the plan's nodes (`datatables_backend._plan`), which are private and still chang
 
 > Status: 0.2.0, alpha (PyPI classifier "Development Status :: 3 - Alpha"). Before 1.0, a patch release (0.x.y) may add
 > features and never breaks; a minor release (0.x) may break the Python API and lists each such change in
-> [CHANGELOG.md][changelog], so `~=0.1.1` takes every feature and fix and no break. The same holds on the wire: a patch
+> [CHANGELOG.md][changelog], so `~=0.2.0` takes every feature and fix and no break. The same holds on the wire: a patch
 > release may answer a request that an earlier one refused, and nothing else changes, except that a patch release may
 > refuse a request to close a security hole, and that a patch release may correct an answer that was wrong, or refuse a
 > number that the database or the library cannot represent, and its notes say so; what an accepted request means, the
