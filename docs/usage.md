@@ -142,9 +142,10 @@ neither (the handle is `source` on one table and `client` on the other). `scope`
 
 A table's attributes are not part of its interface: use `fetch`, `fetch_sync` and the constructor options. The two
 tables name their options alike, and the test `tests/test_tables.py` fails when one gains an option the other lacks,
-unless that option is one of its listed differences: `max_result_window`, which only OpenSearch has, and `unique_key`,
-which is optional on SQL (`None` means the source's primary key) and required on OpenSearch, which has none. The two
-protocols are not `runtime_checkable`, so `isinstance(table, AsyncTable)` raises `TypeError`.
+unless that option is `max_result_window`, which only OpenSearch has. `unique_key` has the same name and default on
+both but another meaning of `None`, which the test lists: on SQL it is the source's primary key (refused when the
+source has none), and on OpenSearch, whose index has none, it is refused. The two protocols are not `runtime_checkable`, so
+`isinstance(table, AsyncTable)` raises `TypeError`.
 
 Source: PRD-A12; `datatables_backend/tables.py`; `tests/test_tables.py`.
 

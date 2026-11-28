@@ -71,8 +71,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   OpenSearch).
 - **SPEC-A12.2** [all] The two tables are built from two positional arguments, and their keyword-only constructor
   options have the same names and defaults, except `max_result_window`, which only the OpenSearch table has. The
-  option `unique_key` too has the same name and default, and a different meaning where there is no primary key: `None`
-  is the source's primary key on SQL and is refused on OpenSearch.
+  option `unique_key` too has the same name and default, and another meaning of `None`: on SQL it is the source's
+  primary key (refused when the source has none, PRD-D11); on OpenSearch, where an index has none, it is refused.
 - **SPEC-A12.3** [review] Each table is assignable to `SyncTable` and `AsyncTable` with its own handle and scope types
   (`Session | Connection` and `ColumnElement[bool]`; `OpenSearch` and `Mapping[str, Any]`, and the async forms):
   basedpyright checks `tests/test_tables.py`.
