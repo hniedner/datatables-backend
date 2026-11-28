@@ -398,6 +398,24 @@ async def test_the_async_fetch_uses_a_store_that_says_it_is_empty_too(async_sess
     assert (await cached.fetch(request(*ALL), async_session)).recordsTotal == 5
 
 
+def test_a_cached_total_is_read_and_not_written_again(session: Session):
+    """SPEC-C14.7: two unfiltered draws put the total once; the second reads it and does not put it again."""
+    store = Store()
+    cached = SQLTable(people, COLUMNS, total_cache=store)
+    for _ in range(2):
+        cached.fetch_sync(request(*ALL), session)
+    assert store.puts == 1
+
+
+async def test_the_async_fetch_reads_a_cached_total_and_does_not_write_it_again(async_session: AsyncSession):
+    """SPEC-C14.7 through `fetch`, which reads and writes the store in a copy of its own."""
+    store = AsyncStore()
+    cached = SQLTable(people, COLUMNS, total_cache=store)
+    for _ in range(2):
+        await cached.fetch(request(*ALL), async_session)
+    assert store.inner.puts == 1
+
+
 def test_fetch_sync_with_an_async_store_raises_before_any_statement_runs(session: Session):
     """SPEC-C18.4: the message names the condition and the fix, and the database saw nothing."""
     statements: list[str] = []
