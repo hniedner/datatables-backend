@@ -9,17 +9,17 @@ and the versioning policy is in the README.
 
 This release makes a table refuse more declarations that cannot work when it is built, adds an optional start-up check
 of an OpenSearch declaration against its index mapping (`check_mapping`), lets a `scaled_float` column refuse a number
-OpenSearch would clamp, and corrects several SQL answers: a single-precision `real` on PostgreSQL, a fraction compared
-with an integer column, and a date filter on 9999-12-31.
+OpenSearch would clamp, and corrects two SQL answers: a single-precision `real` on PostgreSQL and a fraction compared
+with an integer column. On every backend, a date filter on 9999-12-31 is now answered instead of refused.
 
 **Upgrade impact:** this is a minor release and it breaks the Python API; read Changed and Fixed before upgrading. These
 declarations now raise `SchemaError` when the table is built: on OpenSearch, a searchable number column without
 `number=` (write the field's mapping type); on SQL, a boolean column declared `number` or `date`, a number column
 declared `date`, and a source whose rows come from a `UNION` without `unique_key`; on either backend, a column whose
-name or `field` is blank, or whose `searchable`, `fold_case` or `orderable` is not a bool. Build each table once, as at
-start-up, to find them. `parse_request` raises `ValueError` or `TypeError` for a `max_length` that is not a whole number
-of at least 1. Some SQL searches answer differently where the old answer was wrong, and a date filter on 9999-12-31 is
-answered instead of refused (Changed and Fixed list each).
+name or `field` is blank, whose `searchable` or `fold_case` is not a bool, or whose `orderable` is neither a bool nor
+`None`. Build each table once, as at start-up, to find them. `parse_request` raises `ValueError` or `TypeError` for a
+`max_length` that is not a whole number of at least 1. Some SQL searches answer differently where the old answer was
+wrong, and a date filter on 9999-12-31 is answered instead of refused (Changed and Fixed list each).
 
 **Security:** none; this release fixes no known vulnerability.
 
@@ -473,7 +473,8 @@ The first release, a release candidate: install it with `pip install --pre datat
 
 What it does: see [0.1.0].
 
-[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.4.0
 [0.3.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.3.0
 [0.2.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.2.0
 [0.1.3]: https://github.com/hniedner/datatables-backend/releases/tag/v0.1.3
