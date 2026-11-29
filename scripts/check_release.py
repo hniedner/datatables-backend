@@ -65,7 +65,7 @@ def version_in(text: str) -> str:
     return match[1] if match else ''
 
 
-def findings(version: str) -> list[str]:  # noqa: C901  # #223 (PR d2)
+def findings(version: str) -> list[str]:
     release = RELEASE.match(version)
     if not release:
         return [f'the version {version!r} in {INIT} is not a release version: set X.Y.Z, or X.Y.Z with a1, b1 or rc1']
@@ -76,6 +76,11 @@ def findings(version: str) -> list[str]:  # noqa: C901  # #223 (PR d2)
     found += changelog_findings(version)
     if not Path('cliff.toml').is_file():
         return [*found, 'cliff.toml is missing: git-cliff would apply its default rules, which release docs: commits']
+    return [*found, *cliff_findings(tag, release[1])]
+
+
+def cliff_findings(tag: str, release: str) -> list[str]:
+    """The finding when git-cliff's version for this commit is not ``v<release>``, the release part of the version."""
     existing = set(git('tag', '--list').split())
     ignore: list[str] = []
     if tag in git('tag', '--points-at', 'HEAD').split():
@@ -83,16 +88,16 @@ def findings(version: str) -> list[str]:  # noqa: C901  # #223 (PR d2)
         existing.discard(tag)
     computed = cliff(*ignore, '--bumped-version')
     if computed in existing:  # git-cliff's answer when nothing releases, whatever the version says
-        found.append(
+        return [
             f'nothing to release: no feat, fix or breaking commit since the last release ({computed}); '
             'release nothing, or merge the change that releases first'
-        )
-    elif computed != f'v{release[1]}':
-        found.append(
-            f'git-cliff computes {computed} for this commit, not v{release[1]}: '
+        ]
+    if computed != f'v{release}':
+        return [
+            f'git-cliff computes {computed} for this commit, not v{release}: '
             f'set the version and the CHANGELOG heading to {computed.removeprefix("v")}'
-        )
-    return found
+        ]
+    return []
 
 
 def changelog_findings(version: str) -> list[str]:
