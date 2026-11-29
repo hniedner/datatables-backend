@@ -35,13 +35,17 @@ def test_no_job_of_a_tag_run_restores_a_cache() -> None:
         if step.get('uses', '').startswith('astral-sh/setup-uv@')
     ]
     assert [(name, value) for name, value in settings if value not in {'auto', False}] == []
-    assert ('dist', False) in settings
-    assert ('dist-check', False) in settings
+    assert {value for name, value in settings if name in {'dist', 'dist-check'}} == {False}
 
 
 def test_the_commits_job_checks_the_change_from_its_base_to_its_head() -> None:
-    """Swapped arguments check the empty range head..base and pass; a shallow clone lacks the base."""
+    """Swapped arguments, or a base that names the head, check an empty range and pass; a shallow clone lacks the
+    base."""
     steps = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']['commits']['steps']
     assert steps[0]['with']['fetch-depth'] == 0
-    runs = [step['run'] for step in steps if 'check_commits.py' in step.get('run', '')]
-    assert runs == ['uv run --frozen python scripts/check_commits.py "$HEAD_SHA" "$BASE"']
+    runs = [step for step in steps if 'check_commits.py' in step.get('run', '')]
+    assert [step['run'] for step in runs] == ['uv run --frozen python scripts/check_commits.py "$HEAD_SHA" "$BASE"']
+    assert runs[0]['env'] == {
+        'BASE': '${{ github.event.pull_request.base.sha || github.event.before }}',
+        'HEAD_SHA': '${{ github.event.pull_request.head.sha || github.sha }}',
+    }
