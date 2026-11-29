@@ -2887,6 +2887,9 @@ def test_a_global_search_list_is_not_counted_against_the_bounds_on_lists(session
         ('age', 'between', ['30', '40', '50'], 'invalid_filter'),  # SPEC-F36.1, beside the two a `between` takes
         ('name', '=', ['Bob', 'a\x00'], 'invalid_filter'),  # the surplus value is not read: no invalid_character
         ('age', '=', ['abc', '1'], 'invalid_number'),  # the value the condition reads is checked first (PRD-E3)
+        ('age', 'between', ['abc', '1', '2'], 'invalid_number'),  # so on each kind, which reads its own values
+        ('born', '=', ['abc', '2024-01-01'], 'invalid_date'),
+        ('born', 'contains', ['abc', '2024'], 'invalid_date'),
     ],
 )
 def test_a_criterion_with_more_values_than_its_condition_takes_is_refused(
