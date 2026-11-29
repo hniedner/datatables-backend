@@ -52,7 +52,10 @@ def refused_by_the_hook(headers: dict[str, bytes]) -> set[str]:
         h = hook()
         command = [sys.executable, '-m', 'pre_commit.languages.pygrep', *h['args'], h['entry'], *headers]
         run = subprocess.run(command, cwd=scratch, capture_output=True, check=False)
-    return set(run.stdout.decode().split())
+    refused = set(run.stdout.decode().split())
+    if run.returncode != (1 if refused else 0):  # it did not run: a crash prints no file and exits 1 too
+        sys.exit(f'the commit-header hook did not run (exit status {run.returncode}):\n{run.stderr.decode()}')
+    return refused
 
 
 def findings(headers: dict[str, bytes]) -> list[str]:

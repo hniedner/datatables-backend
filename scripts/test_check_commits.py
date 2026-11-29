@@ -79,3 +79,16 @@ def test_no_base_in_the_clone_checks_the_last_commit(base: str, repo: Path, caps
         f'checking {head}~1..{head}.\n'
         f'1 commit(s) checked, {head}~1..{head}\n'
     )
+
+
+def test_a_hook_that_does_not_run_fails(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A crash of the hook's command prints no refused file, which must not read as every header accepted."""
+    (repo / '.pre-commit-config.yaml').write_text(
+        'repos:\n- repo: local\n  hooks:\n  - {id: commit-header, language: pygrep, entry: "(", args: []}\n'
+    )
+    monkeypatch.setattr(check_commits, 'ROOT', repo)
+    head = commit(repo, b'feat: x')
+    with pytest.raises(
+        SystemExit, match=r'(?s)^the commit-header hook did not run \(exit status 1\):\n.*unterminated subpattern'
+    ):
+        check_commits.main([head, ''])
