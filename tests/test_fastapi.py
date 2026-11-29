@@ -417,7 +417,8 @@ def test_the_documented_422_is_the_object_a_malformed_request_gets(form: dict[st
 
 def test_the_documented_answer_is_the_response_with_its_error_code():
     """SPEC-A13.2: under the README's `-> dict[str, Any]` route, the 200 is the answer's own schema, with `errorCode`
-    beside `error`, and the disconnect's 400 is documented too."""
+    beside `error`, and the disconnect's 400 is documented too. The components, which a client generator turns into
+    type names, have the library's public names (owner 2026-11-29), never a private class's."""
     assert set(OPERATION['responses']) == {'200', '400', '422'}
     assert set(documented_body('200')['properties']) == {
         'draw',
@@ -428,6 +429,13 @@ def test_the_documented_answer_is_the_response_with_its_error_code():
         'errorCode',
     }
     assert conforms({'detail': _DISCONNECTED_TEXT}, documented_body('400'))
+    assert set(DOCUMENT['components']['schemas']) == {
+        'DTResponse',
+        'ErrorCode',
+        'DataTablesDisconnected',
+        'DataTablesMalformedRequest',
+        'DataTablesMalformedRequestDetail',
+    }
 
 
 _DISCONNECTED_TEXT = 'The request body could not be read: the client disconnected; send the request again.'

@@ -15,7 +15,9 @@ a committed snapshot of it, gets a missing contract for the request and the erro
 - The answers are documented through a mapping a route passes as `responses=` (owner, 2026-11-29; name
   `DATATABLES_OPENAPI_RESPONSES`). The 200 is `DTResponse`, which under a route annotated `-> dict[str, Any]`, as the
   README writes it, replaces FastAPI's untyped object. The 422's `detail` is the typed dict the dependency builds it
-  from, so the documented shape and the sent one have one source; the 400's `detail` is its text.
+  from, so the documented shape and the sent one have one source; the 400's `detail` is its text. Their components are named
+  `DataTablesMalformedRequest`, `DataTablesMalformedRequestDetail` and `DataTablesDisconnected` (owner, 2026-11-29):
+  FastAPI names a component after its class, and a client generator turns the name into a type name.
 - The request is documented too, through a mapping passed as `openapi_extra=` (owner, 2026-11-29, on the
   recommendation below; name `DATATABLES_OPENAPI_REQUEST`). FastAPI's own documentation gives `openapi_extra` for a
   route that reads the raw request.

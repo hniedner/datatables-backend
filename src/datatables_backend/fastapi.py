@@ -20,8 +20,6 @@ from urllib.parse import parse_qsl
 from fastapi import Depends
 from fastapi import HTTPException
 from fastapi import Request
-from pydantic import ConfigDict
-from pydantic import with_config
 from starlette.requests import ClientDisconnect  # Starlette is FastAPI's own dependency; FastAPI does not re-export it
 
 from .protocol import DTParams
@@ -63,7 +61,7 @@ async def parse_datatables_request(request: Request) -> DTParams:
     except MalformedRequest as exc:
         raise _unprocessable(exc) from None
     except (ValueError, RecursionError):  # not UTF-8, or too many fields; the parser's message would quote the body
-        raise HTTPException(status_code=422, detail=_MalformedDetail(message=_MALFORMED)) from None
+        raise HTTPException(status_code=422, detail=DataTablesMalformedRequestDetail(message=_MALFORMED)) from None
 
 
 async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, object]]:
@@ -79,7 +77,7 @@ async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, 
 def _unprocessable(exc: MalformedRequest) -> HTTPException:
     """The 422 for a request the library could not read: its message, which may name a parameter and never a value, and
     the request's own ``draw`` when it could be read."""
-    detail: _MalformedDetail = {'message': str(exc)}
+    detail: DataTablesMalformedRequestDetail = {'message': str(exc)}
     if exc.draw is not None:
         detail['draw'] = exc.draw
     return HTTPException(status_code=422, detail=detail)
@@ -110,8 +108,11 @@ async def _form(request: Request, body: bytes) -> Sequence[tuple[str, object]]:
 DataTablesParams = Annotated[DTParams, Depends(parse_datatables_request)]
 
 
-@with_config(ConfigDict(title='DataTablesMalformedRequestDetail'))
-class _MalformedDetail(TypedDict):
+# The three bodies below are named for the OpenAPI document, whose components take the class name and which a client
+# generator turns into type names; they are not exported
+
+
+class DataTablesMalformedRequestDetail(TypedDict):
     """What is wrong with the request: a message that may name a parameter and never a value, and the request's own
     ``draw`` when it could be read."""
 
@@ -119,15 +120,13 @@ class _MalformedDetail(TypedDict):
     draw: NotRequired[int]
 
 
-@with_config(ConfigDict(title='DataTablesMalformedRequest'))
-class _Unprocessable(TypedDict):
+class DataTablesMalformedRequest(TypedDict):
     """The 422 body: FastAPI's ``detail``, holding an object rather than its default list of validation errors."""
 
-    detail: _MalformedDetail
+    detail: DataTablesMalformedRequestDetail
 
 
-@with_config(ConfigDict(title='DataTablesDisconnected'))
-class _Disconnected(TypedDict):
+class DataTablesDisconnected(TypedDict):
     """The 400 body for a client that disconnected while its request was read."""
 
     detail: str
@@ -141,8 +140,11 @@ DATATABLES_OPENAPI_RESPONSES: dict[int | str, dict[str, Any]] = {
         'model': DTResponse,
         'description': "The table's answer; a mistake the user can fix sets error and errorCode",
     },
-    400: {'model': _Disconnected, 'description': 'The client disconnected while the request was read'},
-    422: {'model': _Unprocessable, 'description': 'The request is not a DataTables request the library can read'},
+    400: {'model': DataTablesDisconnected, 'description': 'The client disconnected while the request was read'},
+    422: {
+        'model': DataTablesMalformedRequest,
+        'description': 'The request is not a DataTables request the library can read',
+    },
 }
 
 
