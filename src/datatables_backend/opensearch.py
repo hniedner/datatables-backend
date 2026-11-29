@@ -153,7 +153,7 @@ class _Hit(TypedDict, total=False):
 
 
 class _Hits(TypedDict):
-    total: _Total | int  # an older engine may answer a bare number
+    total: _Total | int
     hits: list[_Hit]
 
 
@@ -167,8 +167,8 @@ class _CountAnswer(TypedDict):
     count: int
 
 
-#: A client's answer is typed ``Mapping[str, object]``, so that any client, or a wrapper typed ``-> dict[str, Any]``,
-#: fits; each reader casts it to the shape above once
+#: The client protocols' answers are typed ``Mapping[str, object]``, so that any client, or a wrapper typed
+#: ``-> dict[str, Any]``, fits; each reader casts the answer to OpenSearch's shape above once
 class _SyncClient(Protocol):
     def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]: ...
     def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]: ...
@@ -179,7 +179,8 @@ class _AsyncClient(Protocol):
     def count(self, *, index: str, body: Mapping[str, object]) -> Awaitable[Mapping[str, object]]: ...
 
 
-#: A query, a clause of one or a sort entry, as the request body carries it: plain JSON, built here and never read back
+#: A query, a clause of one or a sort entry, as the request body carries it; its values are not looked into, so
+#: ``object`` is enough
 type _Query = dict[str, object]
 
 #: The body of a search (``from`` is a keyword, hence the functional form)
@@ -307,7 +308,7 @@ class SearchTable:
         if (page := self._reversed_page(params, request, filtered)) is None:
             return self._past_the_window(params, cast(InvalidFilter, request.beyond), total, filtered)
         answer = await client.search(index=self.index, body=page)
-        _ = self._filtered(answer)  # raises on a partial answer; the counts that decided the page are the answer's
+        _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
         return self._response(params, answer, total, filtered, reverse=True)
 
     async def _fetch_within(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
@@ -345,7 +346,7 @@ class SearchTable:
         if (page := self._reversed_page(params, request, filtered)) is None:
             return self._past_the_window(params, cast(InvalidFilter, request.beyond), total, filtered)
         answer = client.search(index=self.index, body=page)
-        _ = self._filtered(answer)  # raises on a partial answer; the counts that decided the page are the answer's
+        _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
         return self._response(params, answer, total, filtered, reverse=True)
 
     def _fetch_within_sync(self, params: DTParams, request: _Request, client: _SyncClient) -> DTResponse:
@@ -411,8 +412,9 @@ class SearchTable:
     def _filtered(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self.index):
             raise PartialResultError(f'The search of {self.index} did not cover every shard.')
-        total = cast(_SearchAnswer, answer)['hits']['total']  # OpenSearch's shape, which the client's type cannot say
-        # track_total_hits makes it exact; an older engine may still answer a bare number
+        total = cast(_SearchAnswer, answer)['hits']['total']
+        # track_total_hits asks for it exact (_lower_bound catches a server that does not); an older engine may still
+        # answer a bare number
         return int(total['value'] if isinstance(total, Mapping) else total)
 
     def _total(self, client: _SyncClient, request: _Request, filtered: int) -> int:
@@ -445,7 +447,7 @@ class SearchTable:
     def _count(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self.index):
             raise PartialResultError(f'The count of {self.index} did not cover every shard.')
-        return int(cast(_CountAnswer, answer)['count'])  # OpenSearch's shape, which the client's type cannot say
+        return int(cast(_CountAnswer, answer)['count'])
 
     def _reversed_page(self, params: DTParams, request: _Request, filtered: int) -> _SearchBody | None:
         """The search of a page beyond the result window that the reverse sort reaches (PRD-C10): the rows
@@ -467,7 +469,7 @@ class SearchTable:
     def _response(
         self, params: DTParams, answer: Mapping[str, object], total: int, filtered: int, *, reverse: bool = False
     ) -> DTResponse:
-        hits = cast(_SearchAnswer, answer)['hits']['hits']  # OpenSearch's shape, which the client's type cannot say
+        hits = cast(_SearchAnswer, answer)['hits']['hits']
         if reverse:  # a reversed page comes back from the end: the rows are shown in the order asked
             hits = hits[::-1]
         data = [self.rows.apply(self._row(hit)) for hit in hits]
@@ -484,7 +486,7 @@ class SearchTable:
 def _lower_bound(answer: Mapping[str, object]) -> bool:
     """Whether the search's total says only "at least this many" (PRD-C9): ``track_total_hits`` is sent, but a server
     or a proxy in between may not honour it."""
-    total = cast(_SearchAnswer, answer)['hits']['total']  # OpenSearch's shape, which the client's type cannot say
+    total = cast(_SearchAnswer, answer)['hits']['total']
     return isinstance(total, Mapping) and total.get('relation') == 'gte'
 
 
