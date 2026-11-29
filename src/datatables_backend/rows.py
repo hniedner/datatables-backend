@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 #: `Any`, not `object`: a hook reads a row's values as the source's own types (`Model(**row)`) without a cast
-type Row = dict[str, Any]
+type Row = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # the reason is above
 
 
 @dataclass(frozen=True)

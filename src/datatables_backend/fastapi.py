@@ -88,11 +88,11 @@ def _json_object(body: bytes) -> dict[str, object] | None:
     if not body.lstrip().startswith(b'{'):
         return None
     try:
-        decoded: object = json.loads(body)  # typed Any
+        decoded = cast('object', json.loads(body))  # typed Any
     except (ValueError, RecursionError):  # JSONDecodeError and UnicodeDecodeError are ValueErrors
         return None
     # A JSON object's keys are text; `isinstance` alone leaves its keys and values unknown to the type checker
-    return cast(dict[str, object], decoded) if isinstance(decoded, dict) else None
+    return cast('dict[str, object]', decoded) if isinstance(decoded, dict) else None
 
 
 async def _form(request: Request, body: bytes) -> Sequence[tuple[str, object]]:
@@ -134,8 +134,9 @@ class DataTablesDisconnected(TypedDict):
 
 #: The answers of a route that reads ``DataTablesParams``, for ``@app.post(..., responses=...)``: the table's answer
 #: (``DTResponse``, a user's mistake included, PRD-A11), the 422 for a malformed request (PRD-A10) and the 400 for a
-#: client that disconnected (PRD-A9). Without it, the document shows only the route's own return type
-DATATABLES_OPENAPI_RESPONSES: dict[int | str, dict[str, Any]] = {
+#: client that disconnected (PRD-A9). Without it, the document shows only the route's own return type. `Any`, as
+#: FastAPI's ``responses`` parameter is typed: a ``dict`` is invariant, so a ``dict[str, object]`` would be refused
+DATATABLES_OPENAPI_RESPONSES: dict[int | str, dict[str, Any]] = {  # pyright: ignore[reportExplicitAny]
     200: {
         'model': DTResponse,
         'description': "The table's answer; a mistake the user can fix sets error and errorCode",
@@ -152,21 +153,23 @@ def _inlined(schema: object, definitions: Mapping[str, object], seen: tuple[str,
     """``schema`` with every ``$ref`` replaced by the definition it names, since a route's extra OpenAPI cannot add
     components; a definition met again inside itself (a SearchBuilder group in a group) becomes an untyped object."""
     if isinstance(schema, list):
-        return [_inlined(item, definitions, seen) for item in cast(list[object], schema)]
+        return [_inlined(item, definitions, seen) for item in cast('list[object]', schema)]
     if not isinstance(schema, dict):
         return schema
-    node = {key: value for key, value in cast(dict[str, object], schema).items() if key not in {'$ref', '$defs'}}
-    ref = cast(dict[str, object], schema).get('$ref')
+    node = {key: value for key, value in cast('dict[str, object]', schema).items() if key not in {'$ref', '$defs'}}
+    ref = cast('dict[str, object]', schema).get('$ref')
     if not isinstance(ref, str):
         return {key: _inlined(value, definitions, seen) for key, value in node.items()}
     name = ref.rsplit('/', 1)[-1]
     if name in seen:
         return {'type': 'object', 'description': f'A {name}, as above: it nests without limit', **node}
-    return {**cast(dict[str, object], _inlined(definitions[name], definitions, (*seen, name))), **node}
+    return {**cast('dict[str, object]', _inlined(definitions[name], definitions, (*seen, name))), **node}
 
 
 def _request_body() -> dict[str, object]:
     schema = DTParams.model_json_schema()
+    # Pydantic types the JSON schema `dict[str, Any]`; its `$defs` maps each model's name to its schema
+    definitions = cast('Mapping[str, object]', schema.get('$defs', {}))
     form = {'schema': {'type': 'object', 'additionalProperties': {'type': 'string'}}}
     return {
         'description': (
@@ -175,7 +178,7 @@ def _request_body() -> dict[str, object]:
             'read from the query string.'
         ),
         'content': {
-            'application/json': {'schema': _inlined(schema, schema.get('$defs', {}))},
+            'application/json': {'schema': _inlined(schema, definitions)},
             'application/x-www-form-urlencoded': form,
             'multipart/form-data': form,
         },

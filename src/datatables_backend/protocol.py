@@ -12,6 +12,7 @@ from collections.abc import Mapping
 import json
 import logging
 import re
+from typing import TYPE_CHECKING
 from typing import Annotated
 from typing import Any
 from typing import ClassVar
@@ -33,9 +34,11 @@ from pydantic import TypeAdapter
 from pydantic import ValidationError
 from pydantic import ValidationInfo
 from pydantic import model_validator
-from pydantic.functional_validators import ModelWrapValidatorHandler  # `pydantic` 2.10 does not export it
 from pydantic_core import ErrorDetails
 from pydantic_core import PydanticCustomError
+
+if TYPE_CHECKING:
+    from pydantic.functional_validators import ModelWrapValidatorHandler  # `pydantic` 2.10 does not export it
 
 log = logging.getLogger('datatables_backend')
 
@@ -59,7 +62,7 @@ type ErrorCode = Literal[
     'page_out_of_range',
 ]
 #: The same codes as a set, for an app that tells a user's mistake from its own ``query_failed`` at run time
-USER_ERROR_CODES: frozenset[ErrorCode] = frozenset(get_args(ErrorCode.__value__))
+USER_ERROR_CODES: frozenset[ErrorCode] = frozenset(get_args(cast('object', ErrorCode.__value__)))  # __value__ is Any
 
 type Condition = Literal[
     '=',
@@ -218,10 +221,10 @@ def _entries(value: object) -> list[str]:
     costs no more than one digit; a gap is closed up. An entry is text or a whole number, which reads as its text, since
     the client does not coerce an option's value."""
     if isinstance(value, Mapping):
-        fields = cast(Mapping[object, object], value)  # `isinstance` leaves its keys and values unknown
+        fields = cast('Mapping[object, object]', value)  # `isinstance` leaves its keys and values unknown
         if not all(isinstance(key, str) and _index(key) for key in fields):
             raise _refusal('columncontrol_list')
-        entries = [fields[key] for key in sorted(cast(Iterable[str], fields), key=int)]  # every key is text, checked
+        entries = [fields[key] for key in sorted(cast('Iterable[str]', fields), key=int)]  # every key is text, checked
     elif _is_list(value):
         entries = value
     else:
@@ -291,7 +294,7 @@ class SearchGroup(_Model):
 
 def _node_kind(value: object) -> str | None:
     if isinstance(value, Mapping):
-        fields = cast(Mapping[object, object], value)  # `isinstance` leaves its keys and values unknown
+        fields = cast('Mapping[object, object]', value)  # `isinstance` leaves its keys and values unknown
     elif isinstance(value, (SearchGroup, SearchCriterion)):
         fields = vars(value)
     else:  # neither: pydantic reports it, and the request is malformed
@@ -355,11 +358,11 @@ class DTParams(_Model):
             )
         # An app's own context, of any type, reaches here when the app validates a request's data as DTParams, or as a
         # DTParams field of a model of its own, with a context
-        context = cast(object, info.context)  # typed `Any | None`: whatever the validating code passed
+        context = cast('object', info.context)  # typed `Any | None`: whatever the validating code passed
         max_length = MAX_PAGE_LENGTH
         if isinstance(context, dict):
             # only `parse_request` sets this key, with a checked `int`; `isinstance` leaves a dict's items unknown
-            max_length = cast(dict[str, int], context).get(_MAX_LENGTH, MAX_PAGE_LENGTH)
+            max_length = cast('dict[str, int]', context).get(_MAX_LENGTH, MAX_PAGE_LENGTH)
         if params.length > max_length:
             raise PydanticCustomError(
                 'page_too_long',
@@ -390,7 +393,7 @@ class DTResponse(_Model):
     recordsFiltered: int = 0
     #: `Any`, not `object`, like `to_dict`: an app's own rows (`list[dict[str, str]]`, say) must be accepted, and its
     #: values read, without a cast
-    data: list[dict[str, Any]] = []
+    data: list[dict[str, Any]] = []  # pyright: ignore[reportExplicitAny]  # an app's own rows, as above
     error: str | None = None
     errorCode: ErrorCode | Literal['query_failed'] | None = None
 
@@ -399,7 +402,7 @@ class DTResponse(_Model):
         """The conventional answer for a failure that is not the user's, for an app that catches one."""
         return cls(draw=draw, error=message, errorCode='query_failed')
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny]  # its rows are `data`'s, read as `Any`
         """The JSON object DataTables reads; unset ``error`` and ``errorCode`` are left out."""
         return self.model_dump(exclude_none=True)
 
@@ -521,8 +524,8 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
     """
     _check_max_length(max_length)
     request: _Request = data
-    # A caller may pass anything, so `isinstance(data, Iterable)` is checked although the annotation says it holds
-    if not isinstance(data, Mapping) and not _is_multi(data) and isinstance(data, Iterable):
+    # `data` is checked as an `object` to be iterable: the annotation does not stop a caller passing anything
+    if not isinstance(data, Mapping) and not _is_multi(data) and isinstance(cast('object', data), Iterable):
         request = list(data)  # pairs may be an iterator, and a refusal reads them again for the draw
     try:
         try:
@@ -586,7 +589,7 @@ def _what_to_send(error: ErrorDetails) -> str | None:
 
 def _parse(data: _Request, max_length: int) -> DTParams:
     # `_is_flat` is False only for a mapping (pairs and multi-dicts are always flat); its keys stay as sent, text or not
-    body = _unflatten(data) if _is_flat(data) else dict(cast(Mapping[str, object], data))
+    body = _unflatten(data) if _is_flat(data) else dict(cast('Mapping[str, object]', data))
     if not body.keys() & DTParams.model_fields.keys():  # empty, or another protocol (e.g. DataTables 1.9's sEcho)
         raise MalformedRequest(
             'The table request holds no DataTables parameter: send them as a JSON object or as a form.'
@@ -643,7 +646,7 @@ def _draw_values(data: object) -> list[object] | None:
     if _is_multi(data):
         return data.getlist('draw')
     if isinstance(data, Mapping):
-        fields = cast(Mapping[str, object], data)  # `Mapping` alone leaves its keys and values unknown
+        fields = cast('Mapping[str, object]', data)  # `Mapping` alone leaves its keys and values unknown
         raw = fields.get('draw')
         # Among flat keys a list is the values of one key (as urllib's parse_qs gives them)
         return raw if _is_list(raw) and _is_flat(fields) else [raw]
@@ -665,18 +668,18 @@ def _valid_draw(values: list[object]) -> int | None:
 def _is_pair(item: object) -> TypeGuard[tuple[object, object] | list[object]]:
     """Whether ``item`` is a key and a value: a tuple or a list of two. ``isinstance`` alone leaves its items unknown
     to the type checker."""
-    return isinstance(item, (tuple, list)) and len(cast(tuple[object, ...] | list[object], item)) == _PAIR
+    return isinstance(item, (tuple, list)) and len(cast('tuple[object, ...] | list[object]', item)) == _PAIR
 
 
 def _is_flat(data: _Request) -> bool:
     if _is_multi(data) or not isinstance(data, Mapping):  # a multi-dict of form fields, or pairs
         return True
-    keys = cast(Mapping[object, object], data)  # a caller's keys are whatever it sent, not only text (SPEC-P6.3)
+    keys = cast('Mapping[object, object]', data)  # a caller's keys are whatever it sent, not only text (SPEC-P6.3)
     return any(isinstance(key, str) and _head(key) in DTParams.model_fields and _head(key) != key for key in keys)
 
 
 def _head(key: str) -> str:
-    return cast(re.Match[str], _HEAD.match(key)).group()
+    return cast('re.Match[str]', _HEAD.match(key)).group()
 
 
 def _path(key: str) -> list[str] | None:
@@ -689,7 +692,7 @@ def _path(key: str) -> list[str] | None:
         return None
     if not _KEY.fullmatch(key):
         raise _malformed(head)
-    parts = cast(list[tuple[str, str]], _PART.findall(key, len(head)))  # `findall` is typed `list[Any]`: two groups
+    parts = cast('list[tuple[str, str]]', _PART.findall(key, len(head)))  # `findall` is typed `list[Any]`: two groups
     return [head, *(dotted or bracketed for bracketed, dotted in parts)]
 
 
@@ -701,7 +704,7 @@ def _unflatten(data: _Request) -> _Tree:
     root: _Tree = {}
     for key, raw in _items_of(data):
         _add(root, key, raw)
-    return cast(_Tree, _lists(root))  # the keys of root are request parameters, never indexes: `_lists` leaves a dict
+    return cast('_Tree', _lists(root))  # the keys of root are request parameters, never indexes: `_lists` leaves a dict
 
 
 def _items_of(data: _Request) -> Iterable[tuple[object, object]]:
@@ -710,10 +713,10 @@ def _items_of(data: _Request) -> Iterable[tuple[object, object]]:
     if _is_multi(data):  # a multi-dict (Starlette, Werkzeug, Django): every value of a repeated key
         return [(key, value) for key in data for value in data.getlist(key)]
     if isinstance(data, Mapping):
-        return cast(Mapping[object, object], data).items()  # keys are whatever the caller sent (SPEC-P6.3)
+        return cast('Mapping[object, object]', data).items()  # keys are whatever the caller sent (SPEC-P6.3)
     if not _is_list(data) or not all(_is_pair(item) for item in data):
         raise _malformed()
-    return cast(list[tuple[object, object]], data)  # each item is a tuple or a list of two (`_is_pair`), only unpacked
+    return cast('list[tuple[object, object]]', data)  # each item is a pair, tuple or list (`_is_pair`), only unpacked
 
 
 def _add(root: _Tree, key: object, raw: object) -> None:

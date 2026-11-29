@@ -11,14 +11,17 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import subprocess
+from typing import TYPE_CHECKING
 
 import pytest
 
 import check_release
 from test_cliff_config import ROOT
 from test_cliff_config import build_repo
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 INIT = 'src/datatables_backend/__init__.py'
 

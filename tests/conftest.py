@@ -7,7 +7,7 @@ from datetime import date
 from datetime import datetime
 import os
 from pathlib import Path
-from types import CoroutineType
+from typing import TYPE_CHECKING
 from typing import Any
 
 from hypothesis import HealthCheck
@@ -34,6 +34,9 @@ from sqlalchemy.orm import Session
 from datatables_backend import DTParams
 from datatables_backend import RowHooks
 from datatables_backend import parse_request
+
+if TYPE_CHECKING:
+    from types import CoroutineType
 
 # The property tests (tests/test_parse_properties.py and tests/test_reference_properties.py). `ci` is the default and
 # runs the same examples on every run, so a red run is the code's and never luck's; `explore` is for a developer who

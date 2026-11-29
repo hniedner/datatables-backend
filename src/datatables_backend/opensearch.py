@@ -104,8 +104,9 @@ _NUMBER_BOUNDS: dict[str, tuple[int | float, int | float]] = {
     'double': (-1.7976931348623157e308, 1.7976931348623157e308),
     'scaled_float': (-1.7976931348623157e308, 1.7976931348623157e308),
 }
-_TEXT_KINDS = get_args(TextKind.__value__)
-_NUMBER_KINDS = get_args(NumberKind.__value__)
+# typeshed types `TypeAliasType.__value__` as `Any`
+_TEXT_KINDS: tuple[TextKind, ...] = get_args(cast('object', TextKind.__value__))
+_NUMBER_KINDS: tuple[NumberKind, ...] = get_args(cast('object', NumberKind.__value__))
 #: The IEEE 754 formats (``struct``'s single and half precision) a float field rounds a number through, in order: a
 #: ``half_float`` field reads the number as a 32-bit float first and rounds that to half (CI run 46091503895,
 #: OpenSearch 3.10.0 and 2.19.7: its 400 for 65519.999 names the float 65520.0; the exact edge, 65519.998046875, is
@@ -331,7 +332,7 @@ class SearchTable:
         filtered = self._count(await client.count(index=self.index, body=request.filtered_count))
         total = await self._total_async(client, request, filtered)
         if (page := self._reversed_page(params, request, filtered)) is None:
-            return self._past_the_window(params, cast(InvalidFilter, request.beyond), total, filtered)
+            return self._past_the_window(params, cast('InvalidFilter', request.beyond), total, filtered)
         answer = await client.search(index=self.index, body=page)
         _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
         return self._response(params, answer, total, filtered, reverse=True)
@@ -369,7 +370,7 @@ class SearchTable:
         filtered = self._count(client.count(index=self.index, body=request.filtered_count))
         total = self._total(client, request, filtered)
         if (page := self._reversed_page(params, request, filtered)) is None:
-            return self._past_the_window(params, cast(InvalidFilter, request.beyond), total, filtered)
+            return self._past_the_window(params, cast('InvalidFilter', request.beyond), total, filtered)
         answer = client.search(index=self.index, body=page)
         _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
         return self._response(params, answer, total, filtered, reverse=True)
@@ -460,7 +461,7 @@ class SearchTable:
                 f'No index matches "{self.index}", so its mapping cannot be checked. Name an index, an alias or a '
                 'pattern that matches one.'
             )
-        fields = cast(_FieldCaps, answer.get('fields') or {})
+        fields = cast('_FieldCaps', answer.get('fields') or {})
         found = [problem for column in self._checked() if (problem := self._mismatch(column, fields)) is not None]
         if found:
             listed = '\n'.join(f'- {problem}' for problem in found)
@@ -530,7 +531,7 @@ class SearchTable:
     def _filtered(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self.index):
             raise PartialResultError(f'The search of {self.index} did not cover every shard.')
-        total = cast(_SearchAnswer, answer)['hits']['total']
+        total = cast('_SearchAnswer', answer)['hits']['total']
         # track_total_hits asks for it exact (_lower_bound catches a server that does not); an older engine may still
         # answer a bare number
         return int(total['value'] if isinstance(total, Mapping) else total)
@@ -565,7 +566,7 @@ class SearchTable:
     def _count(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self.index):
             raise PartialResultError(f'The count of {self.index} did not cover every shard.')
-        return int(cast(_CountAnswer, answer)['count'])
+        return int(cast('_CountAnswer', answer)['count'])
 
     def _reversed_page(self, params: DTParams, request: _Request, filtered: int) -> _SearchBody | None:
         """The search of a page beyond the result window that the reverse sort reaches (PRD-C10): the rows
@@ -587,7 +588,7 @@ class SearchTable:
     def _response(
         self, params: DTParams, answer: Mapping[str, object], total: int, filtered: int, *, reverse: bool = False
     ) -> DTResponse:
-        hits = cast(_SearchAnswer, answer)['hits']['hits']
+        hits = cast('_SearchAnswer', answer)['hits']['hits']
         if reverse:  # a reversed page comes back from the end: the rows are shown in the order asked
             hits = hits[::-1]
         data = [self.rows.apply(self._row(hit)) for hit in hits]
@@ -604,7 +605,7 @@ class SearchTable:
 def _lower_bound(answer: Mapping[str, object]) -> bool:
     """Whether the search's total says only "at least this many" (PRD-C9): ``track_total_hits`` is sent, but a server
     or a proxy in between may not honour it."""
-    total = cast(_SearchAnswer, answer)['hits']['total']
+    total = cast('_SearchAnswer', answer)['hits']['total']
     return isinstance(total, Mapping) and total.get('relation') == 'gte'
 
 
@@ -630,7 +631,7 @@ def _check_scaling_factor(column: Column) -> None:
     number or none."""
     if not isinstance(column, IndexColumn) or column.scaling_factor is None:
         return
-    factor = column.scaling_factor
+    factor = cast('object', column.scaling_factor)  # `object`: the annotation does not stop a caller passing anything
     if column.number != 'scaled_float':
         raise SchemaError(
             f'The column "{column.name}" declares scaling_factor={factor!r} but not number="scaled_float", whose '
@@ -818,7 +819,8 @@ _FITTING: dict[str, str] = {
 def _forbidden(error: Exception) -> bool:
     """Whether the server refused the call with a 403, as for a privilege the user lacks: opensearch-py's
     ``AuthorizationException`` carries 403; any other error whose ``status_code`` is 403 counts too."""
-    return getattr(error, 'status_code', None) == _FORBIDDEN
+    status: object = getattr(error, 'status_code', None)
+    return status == _FORBIDDEN
 
 
 def _types(fields: _FieldCaps, field: str) -> dict[str, Mapping[str, object]]:
@@ -855,7 +857,7 @@ def _type_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | No
         return f"{where}, which is not mapped. Map the field, or correct the column's field=."
     if len(types) > 1:
         each = '; '.join(
-            f'{kind} in {", ".join(cast(list[str], entry.get("indices", [])))}' for kind, entry in types.items()
+            f'{kind} in {", ".join(cast("list[str]", entry.get("indices", [])))}' for kind, entry in types.items()
         )
         return f'{where}, which is mapped as {each}. No declaration fits each; map it one way in every index.'
     [mapped] = types
@@ -1078,7 +1080,7 @@ def _text_clause(node: Contains | Part) -> _Query:
         case Part():
             return _part(
                 column,
-                cast(str, _keyword(column)),
+                cast('str', _keyword(column)),
                 str(node.value),
                 start=node.where == 'start',
                 end=node.where == 'end',
@@ -1093,7 +1095,7 @@ def _values_clause(node: AnyEquals | AnyOneOf) -> _Query:
         case Equals() if node.type != 'string':
             return {'term': {column.source: _number(column, node.value)}}
         case Equals():  # the plan lets no analysed-only text through to a match that needs the whole string (PRD-D19)
-            return _term(column, cast(str, _keyword(column)), str(node.value))
+            return _term(column, cast('str', _keyword(column)), str(node.value))
         case OneOf():
             return _one_of(node)
         case _:  # pragma: no cover  # unreachable, as in _filter_clause
@@ -1146,7 +1148,8 @@ def _accepted(kind: str, sent: int | float, factor: float | None = None) -> bool
         number = float(sent)
         try:
             for form in _FLOAT_FORMATS[kind]:
-                number = struct.unpack(form, struct.pack(form, number))[0]
+                # `struct.unpack` is typed `tuple[Any, ...]`; the format is one float
+                number = cast('float', struct.unpack(form, struct.pack(form, number))[0])
         except OverflowError:
             return False
         return True
@@ -1240,12 +1243,14 @@ def _get(source: Mapping[str, object], path: str) -> object:
     """``source[path]``, or the value at a dotted path through nested objects."""
     if path in source:
         return source[path]
-    value: object = source
-    for part in path.split('.'):
-        if not isinstance(value, Mapping):
+    node = source
+    *parents, last = path.split('.')
+    for part in parents:
+        child = node.get(part)
+        if not isinstance(child, Mapping):
             return None
-        value = cast(Mapping[str, object], value).get(part)
-    return value
+        node = cast('Mapping[str, object]', child)  # a JSON object's keys are text
+    return node.get(last)
 
 
 # -- answers ---
@@ -1266,9 +1271,9 @@ def partial_answer(answer: object, *, index: str) -> bool:
     if not isinstance(answer, Mapping):
         log.error('opensearch_answer_unverifiable', extra={'index': index, 'unreadable': ['answer']})
         return True
-    fields = cast(Mapping[str, object], answer)
+    fields = cast('Mapping[str, object]', answer)
     shards = fields.get('_shards')
-    shard_fields: Mapping[str, object] = cast(Mapping[str, object], shards) if isinstance(shards, Mapping) else {}
+    shard_fields: Mapping[str, object] = cast('Mapping[str, object]', shards) if isinstance(shards, Mapping) else {}
     total = _whole_number(shard_fields.get('total'), 1)
     successful = _whole_number(shard_fields.get('successful'), 0)
     failed = _whole_number(shard_fields.get('failed'), 0)

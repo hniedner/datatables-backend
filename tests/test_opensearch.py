@@ -591,7 +591,7 @@ def test_a_hook_on_analysed_text_is_a_schema_error_that_names_the_column_and_the
 def test_a_hook_on_a_column_with_a_keyword_field_is_declared(kind: str):
     SearchTable(
         'docs',
-        [IndexColumn('id', text='keyword'), IndexColumn('secret', text=cast(Any, kind), search_value=str.upper)],
+        [IndexColumn('id', text='keyword'), IndexColumn('secret', text=cast('Any', kind), search_value=str.upper)],
         unique_key='id',
     )
 
@@ -1760,7 +1760,7 @@ def tally(query: Mapping[str, Any]) -> tuple[int, int, int]:
             continue
         for occurrences in node['bool'].values():
             if isinstance(occurrences, list):
-                children = cast(list[Mapping[str, Any]], occurrences)
+                children = cast('list[Mapping[str, Any]]', occurrences)
                 clauses += len(children)
                 widest = max(widest, len(children))
                 pending.extend(children)
@@ -2768,7 +2768,7 @@ async def test_a_partial_answer_is_logged_once_at_error_naming_the_index_and_the
     params = request(*NAMES, search={'value': 'MARKER_SEARCH'})
     with caplog.at_level(logging.DEBUG), pytest.raises(PartialResultError):
         if through == 'async-search':
-            await table.fetch(params, cast(AsyncClient, client))
+            await table.fetch(params, cast('AsyncClient', client))
         else:
             table.fetch_sync(params, client)
     (record,) = logged(caplog)
@@ -3406,14 +3406,14 @@ def test_a_kind_on_a_column_that_is_no_number_column_is_a_schema_error_that_name
     ('column', 'written', 'accepted'),
     [
         pytest.param(
-            lambda: IndexColumn('n', type='number', number=cast(Any, 'decimal')),
+            lambda: IndexColumn('n', type='number', number=cast('Any', 'decimal')),
             "'decimal'",
             'scaled_float',
             id='number',
         ),
-        pytest.param(lambda: IndexColumn('n', text=cast(Any, 'Keyword')), "'Keyword'", 'text+keyword', id='text'),
+        pytest.param(lambda: IndexColumn('n', text=cast('Any', 'Keyword')), "'Keyword'", 'text+keyword', id='text'),
         pytest.param(
-            lambda: IndexColumn('n', type=cast(Any, ['number']), number='long'),
+            lambda: IndexColumn('n', type=cast('Any', ['number']), number='long'),
             "['number']",
             'boolean',
             id='type-with-number',
@@ -3489,7 +3489,10 @@ def test_a_declared_scaling_factor_refuses_a_number_the_field_would_clamp(factor
         (IndexColumn('n', type='number', number='double', scaling_factor=100), r'"n".*scaling_factor.*scaled_float'),
         (IndexColumn('n', scaling_factor=100), r'"n".*scaling_factor.*scaled_float'),
         *(
-            (IndexColumn('n', type='number', number='scaled_float', scaling_factor=cast(Any, factor)), r'"n".*positive')
+            (
+                IndexColumn('n', type='number', number='scaled_float', scaling_factor=cast('Any', factor)),
+                r'"n".*positive',
+            )
             for factor in (0, -1, math.nan, math.inf, 10**400, True, '100')
         ),
     ],
@@ -3527,7 +3530,7 @@ def test_a_text_on_a_column_that_is_no_string_column_is_a_schema_error_that_name
     with pytest.raises(SchemaError, match=r'"n".*text.*not a string column') as raised:
         SearchTable(
             'docs',
-            [IndexColumn('id', text='keyword'), IndexColumn('n', type=cast(Any, kind), text=text)],
+            [IndexColumn('id', text='keyword'), IndexColumn('n', type=cast('Any', kind), text=text)],
             unique_key='id',
         )
     assert 'Drop text=' in str(raised.value)
@@ -3548,7 +3551,7 @@ def test_a_search_value_that_cannot_be_called_is_a_schema_error_that_names_the_c
     ('column', 'written', 'fix'),
     [
         pytest.param(lambda: Column(''), "name=''", 'Give it a non-empty name', id='name'),
-        pytest.param(lambda: Column(cast(Any, None)), 'name=None', 'Give it a non-empty name', id='name-none'),
+        pytest.param(lambda: Column(cast('Any', None)), 'name=None', 'Give it a non-empty name', id='name-none'),
         pytest.param(lambda: Column('', field='src'), "name=''", 'Give it a non-empty name', id='name-with-field'),
         pytest.param(lambda: Column('x', field=''), "field=''", 'Drop field=', id='field'),
         pytest.param(lambda: Column(' \t'), r"name=' \t'", 'Give it a non-empty name', id='blank-name'),
@@ -3654,7 +3657,7 @@ def test_a_number_kind_on_the_document_id_does_not_say_it_was_declared_unsearcha
     [
         pytest.param(IndexColumn('', field='_id', search_value=str.upper), r"name=''.*empty", id='empty-name'),
         pytest.param(
-            IndexColumn('i', field='_id', search_value=cast(Any, 'x')), r'"i".*search_value.*not callable', id='hook'
+            IndexColumn('i', field='_id', search_value=cast('Any', 'x')), r'"i".*search_value.*not callable', id='hook'
         ),
     ],
 )
@@ -3758,8 +3761,8 @@ def test_the_document_id_declared_as_an_index_column_with_nothing_unread_builds(
 @pytest.mark.parametrize(
     'column',
     [
-        pytest.param(IndexColumn('s', text='keyword', searchable=cast(Any, None), search_value=str.upper), id='hook'),
-        pytest.param(IndexColumn('n', type='number', number='long', searchable=cast(Any, None)), id='number'),
+        pytest.param(IndexColumn('s', text='keyword', searchable=cast('Any', None), search_value=str.upper), id='hook'),
+        pytest.param(IndexColumn('n', type='number', number='long', searchable=cast('Any', None)), id='number'),
     ],
 )
 def test_a_flag_that_is_not_false_is_named_as_it_was_written(column: IndexColumn):
@@ -3828,7 +3831,7 @@ def test_the_documented_key_declaration_builds_and_its_text_picks_the_tie_break_
             id='number-column',
         ),
         pytest.param(
-            IndexColumn('s', text='keyword', searchable=False, search_value=cast(Any, 'x')),
+            IndexColumn('s', text='keyword', searchable=False, search_value=cast('Any', 'x')),
             r'"s".*search_value.*not callable',
             id='not-callable',
         ),

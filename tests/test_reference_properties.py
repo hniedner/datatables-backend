@@ -162,7 +162,7 @@ from decimal import Decimal
 from decimal import InvalidOperation
 import json
 import os
-from pathlib import Path
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Literal
 from typing import NamedTuple
@@ -214,6 +214,9 @@ from .reference_evaluator import evaluate
 from .reference_evaluator import fixed_scale
 from .reference_evaluator import sqlite_text
 from .reference_evaluator import words
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 KINDS: dict[str, Kind] = {'id': 'number', 's': 'string', 't': 'string', 'n': 'number', 'd': 'date', 'b': 'boolean',
                          'm': 'decimal'}  # fmt: skip
