@@ -246,7 +246,7 @@ it only with a checkout of pull-request code (FETCHED, raw.githubusercontent.com
 
 | | A job after `gate` in ci.yml | A new workflow on `workflow_run` of CI |
 |---|---|---|
-| Concurrency | ci.yml's group cancels in progress (READ, `ci.yml:22-24`): a newer push can cancel the job between creating the tag and dispatching | its own group, `cancel-in-progress: false` |
+| Concurrency | ci.yml's group cancels in progress (READ, `ci.yml:22-24`, before section 12 gave a push its own group): a newer push can cancel the job between creating the tag and dispatching | its own group, `cancel-in-progress: false` |
 | Permissions | ci.yml is also called by `release.yml` (READ, `ci.yml:8-12`, `release.yml:59-67`); a write-permission job inside it would make the release run's CI grant them, or fail (NOT ESTABLISHED which) | only this workflow's one job has them |
 | Definition | the commit's own ci.yml | `main`'s copy |
 | Lint cost | none | one `# zizmor: ignore[dangerous-triggers]` with its reason |

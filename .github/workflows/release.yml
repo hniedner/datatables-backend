@@ -14,7 +14,7 @@ on:
 permissions: {}
 
 # One run per ref, and none is cancelled. The group must differ from the one ci.yml sets, which in a run of this
-# workflow is `Release-<ref>` (the called workflow sees the caller's `github.workflow`): with the same group the run
+# workflow is `Release-<sha>` (the called workflow sees the caller's `github.workflow`): with the same group the run
 # would cancel itself.
 concurrency:
   group: release-run-${{ github.ref }}
