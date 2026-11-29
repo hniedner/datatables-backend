@@ -77,13 +77,14 @@ async def users_table_route(
 Save it as `app.py` and run `uvicorn app:app`. It serves no page: point a DataTable with `serverSide: true` and
 `ajax: { url: '/users/table', type: 'POST' }` at it from a page of the same app (the FastAPI section below shows the
 client; set its columns to `id`, `email` and `team`), or try the
-[example application](https://github.com/hniedner/datatables-backend/tree/main/examples), whose page is pictured here:
+[example application](https://github.com/hniedner/datatables-backend/tree/main/examples), whose DataTables 3 page is
+pictured here:
 
 ![The example page: the Colour filter set to blue, a two-column sort with its order numbers by the arrows, and the paging footer](https://raw.githubusercontent.com/hniedner/datatables-backend/main/docs/images/example-page.jpg)
 
-*The page of [`examples/`](https://github.com/hniedner/datatables-backend/tree/main/examples), served by this library on
-SQLite. The Colour control is set to blue, the table is sorted by Status, then by Size descending, and the footer
-counts the 30 matching rows of 120.*
+*The DataTables 3 page of [`examples/`](https://github.com/hniedner/datatables-backend/tree/main/examples), served by
+this library on SQLite. The Colour control is set to blue, the table is sorted by Status, then by Size descending, and
+the footer counts the 30 matching rows of 120.*
 
 ## The same table on OpenSearch
 
@@ -224,7 +225,8 @@ configuration warnings. The example logs them instead. `#users-error` is an elem
 What was checked, in DataTables 3.1.5 and 3.1.6: the source of both (the default `errMode` is `'alert'`, and a failed
 request fires `xhr` with a null `json`: `js/dataTables.js` line 5582 in 3.1.5, 5587 in 3.1.6), and the requests each
 sends, in jsdom ([decision 007][decision-007]: both, with ColumnControl 2.1.3;
-[the example](https://github.com/hniedner/datatables-backend/tree/main/examples)'s page: 3.1.6).
+[the example](https://github.com/hniedner/datatables-backend/tree/main/examples)'s pages: 3.1.6, and 2.3.8 with
+ColumnControl 1.2.1, which send the same requests).
 
 ColumnControl's text, number and list filters are answered, and an active search of its date control is refused with a
 message that says so. They work with DataTables' default POST and with `submitAs: 'json'`, and not with an `ajax.data`
@@ -250,7 +252,7 @@ with `columnControl: {}` hides a list that has none.
 
 Options (`TotalCache` or a total store of your own, `RowHooks`, page limits, `scope=` on `fetch` for a per-user filter): [docs/usage.md][usage].
 
-A runnable example, FastAPI on SQLite with a DataTables page, is in
+A runnable example, FastAPI on SQLite with one route and a page each for DataTables 3 and DataTables 2, is in
 [`examples/`](https://github.com/hniedner/datatables-backend/tree/main/examples); it is not part of the package.
 
 ## Scope, status and alternatives
@@ -284,6 +286,11 @@ CI runs the tests on Python 3.12 to 3.15 and on SQLite (sync, and async with aio
 and async; psycopg2 with asyncpg); MySQL 8.4 (pymysql, aiomysql; also mysqlclient 2.3, sync only); MariaDB 12.3
 (pymysql, aiomysql); SQL Server 2022 (pyodbc, aioodbc, ODBC Driver 18); and OpenSearch 3.10.0 and 2.19.7. It also runs
 the oldest supported releases: SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6 and FastAPI 0.133.
+
+On the client side it is tested against DataTables 3.1.6 (with ColumnControl 2.1.3) and DataTables 2.3.8 (with jQuery
+4.1.0 and ColumnControl 1.2.1), through the requests each page of the example sends; DataTables 1.10 and later send
+the same protocol, but 1.x is not tested. The current major and the one before it are tested, and a major leaves once
+SpryMedia stops releasing it.
 
 ## What the server decides
 

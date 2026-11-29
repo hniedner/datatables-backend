@@ -1,9 +1,10 @@
-"""The example application answers the requests its page sends, so it cannot rot unnoticed.
+"""The example application answers the requests its pages send, so it cannot rot unnoticed.
 
-The page's requests are DataTables' own: ``page_requests.json`` holds four of them, captured from ``index.html`` with
-the pinned DataTables and ColumnControl files in jsdom. ``page_request`` builds the same bodies, and the first test
-pins it to the capture; the others use it for the requests of a person using the page. The expected rows are
-computed here from ``SEED``, in plain Python, never by the library.
+One route answers a page per tested DataTables major (``dt3.html``, ``dt2.html``). Their requests are DataTables' own:
+``page_requests_dt3.json`` and ``page_requests_dt2.json`` each hold four, captured from that page with its pinned files
+in jsdom. ``page_request`` builds the same bodies, and the first test pins it to both captures, so the two majors send
+one wire form and every other test speaks for both; the others use it for the requests of a person using a page. The
+expected rows are computed here from ``SEED``, in plain Python, never by the library.
 
 Run it with the rest: ``uv run pytest``. It is not in the wheel or the sdist (``examples/`` ships in neither).
 """
@@ -22,7 +23,9 @@ import pytest
 import example_app
 
 HERE = Path(__file__).parent
-CAPTURED = json.loads((HERE / 'page_requests.json').read_text(encoding='utf-8'))['requests']
+MAJORS = ('dt3', 'dt2')  # the current DataTables major and the one before it, each a page of its own
+CAPTURES = {major: json.loads((HERE / f'page_requests_{major}.json').read_text(encoding='utf-8')) for major in MAJORS}
+CAPTURED = {major: capture['requests'] for major, capture in CAPTURES.items()}
 COLUMNS = ['id', 'label', 'colour', 'size', 'added', 'status']
 FORM = 'application/x-www-form-urlencoded; charset=UTF-8'  # what DataTables sends, `submitAs: 'json'` included
 KEYS = {'draw', 'recordsTotal', 'recordsFiltered', 'data'}  # an answer holds no `error: null`
@@ -36,8 +39,9 @@ def page_request(
     statuses: tuple[str, ...] = (),
     order: tuple[tuple[int, str], ...] = ((0, 'asc'),),
 ) -> dict[str, Any]:
-    """The request DataTables 3.1.6 builds for the page, as the nested object it serialises: the first ten rows
-    (`start` 0, `length` 10), which a test that reads another page overrides with `| {'start': ..., 'length': ...}`."""
+    """The request either page builds (DataTables 3.1.6 and 2.3.8 alike), as the nested object it serialises: the first
+    ten rows (`start` 0, `length` 10), which a test that reads another page overrides with
+    `| {'start': ..., 'length': ...}`."""
     columns: list[dict[str, Any]] = []
     for index, name in enumerate(COLUMNS):
         column: dict[str, Any] = {
@@ -92,13 +96,15 @@ def post(client: TestClient, body: dict[str, Any], *, as_json: bool = False) -> 
     return answer
 
 
-def test_the_builder_makes_the_requests_the_page_sends():
-    """The four captured requests, from the page in jsdom, are the builder's: so a change of DataTables' wire form
-    that the test would not see is seen when the capture is renewed, and the test's other requests are the page's."""
-    assert as_form(page_request(1)) == CAPTURED['first_draw']
-    assert as_form(page_request(2, colour='red')) == CAPTURED['colour_red']
-    assert as_form(page_request(3, colour='red', statuses=('open',))) == CAPTURED['colour_red_and_status_open']
-    assert as_form(page_request(4, order=((2, 'asc'), (3, 'desc')))) == CAPTURED['colour_asc_size_desc']
+@pytest.mark.parametrize('major', MAJORS)
+def test_the_builder_makes_the_requests_the_page_sends(major: str):
+    """Each page's four captured requests, from jsdom, are the builder's: so the majors send one wire form, a change of
+    it that the test would not see is seen when a capture is renewed, and the test's other requests are both pages'."""
+    captured = CAPTURED[major]
+    assert as_form(page_request(1)) == captured['first_draw']
+    assert as_form(page_request(2, colour='red')) == captured['colour_red']
+    assert as_form(page_request(3, colour='red', statuses=('open',))) == captured['colour_red_and_status_open']
+    assert as_form(page_request(4, order=((2, 'asc'), (3, 'desc')))) == captured['colour_asc_size_desc']
 
 
 @pytest.mark.parametrize('as_json', [False, True], ids=['form', 'json'])
@@ -180,13 +186,25 @@ def test_a_user_mistake_is_the_error_the_page_shows(client: TestClient):
     assert answer['data'] == []
 
 
-def test_the_page_is_served_and_names_what_the_app_answers(client: TestClient):
-    """`GET /` is the page; its `ajax` url is the route the test posts to, its columns are the table's own, and the
-    list's static options are values the seed holds (a list shows only the options the page gives it)."""
+def test_the_index_links_every_page(client: TestClient):
+    """`GET /` links one page per tested major, and each link is served (the next test reads what it holds)."""
     response = client.get('/')
+    assert response.status_code == 200
+    links = re.findall(r'href="(/[^"]*)"', response.text)
+    assert links == [f'/{major}/' for major in MAJORS]
+
+
+@pytest.mark.parametrize('major', MAJORS)
+def test_the_page_is_served_and_names_what_the_app_answers(client: TestClient, major: str):
+    """`GET /<major>/` is the page; it pins the versions its capture was taken with (a pin moved without renewing the
+    capture is seen), its `ajax` url is the route the test posts to, its columns are the table's own, and the list's
+    static options are values the seed holds (a list shows only the options the page gives it)."""
+    response = client.get(f'/{major}/')
     assert response.status_code == 200
     assert response.headers['content-type'].startswith('text/html')
     page = response.text
+    pins = set(re.findall(r'cdn\.jsdelivr\.net/npm/((?:jquery|datatables\.net(?:-columncontrol)?)@[^/]+)/', page))
+    assert pins == {f'{package}@{version}' for package, version in CAPTURES[major]['versions'].items()}
     assert re.search(r"ajax:\s*\{\s*url:\s*'/items/table',\s*type:\s*'POST'", page)
     assert re.findall(r"data:\s*'(\w+)'", page) == COLUMNS
     options = re.findall(r"value:\s*'(\w+)'", page)

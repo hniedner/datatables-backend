@@ -1,11 +1,13 @@
-"""A FastAPI application on SQLite that answers a DataTables page, with invented data.
+"""A FastAPI application on SQLite that answers the same table to a DataTables 3 and a DataTables 2 page, with invented
+data.
 
 Run it from the repository root (the uvicorn here is an overlay: it adds nothing to pyproject.toml or the lockfile):
 
     uv sync
     uv run --with uvicorn uvicorn example_app:app --app-dir examples
 
-then open http://127.0.0.1:8000/. The page loads DataTables and ColumnControl from a CDN, so it needs the network.
+then open http://127.0.0.1:8000/, which links the two pages. Each loads its DataTables and ColumnControl (and, for
+DataTables 2, jQuery) from a CDN, so it needs the network.
 Nothing in `examples/` ships in the wheel or the sdist.
 """
 
@@ -88,9 +90,25 @@ SessionDep = Annotated[AsyncSession, Depends(session)]
 app = FastAPI(lifespan=lifespan)
 
 
+def static_page(name: str) -> str:
+    return Path(__file__).with_name(name).read_text(encoding='utf-8')
+
+
 @app.get('/', response_class=HTMLResponse)
-async def page() -> str:
-    return Path(__file__).with_name('index.html').read_text(encoding='utf-8')
+async def index() -> str:
+    return static_page('index.html')
+
+
+# One page per tested DataTables major, each a fixed file (no file name is built from the request); both post to the
+# one route below
+@app.get('/dt3/', response_class=HTMLResponse)
+async def page_dt3() -> str:
+    return static_page('dt3.html')
+
+
+@app.get('/dt2/', response_class=HTMLResponse)
+async def page_dt2() -> str:
+    return static_page('dt2.html')
 
 
 @app.post('/items/table')

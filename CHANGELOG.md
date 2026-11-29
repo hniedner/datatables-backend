@@ -5,6 +5,13 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Added
+
+- The example application serves the same table through one route to a DataTables 3 page (3.1.6, ColumnControl
+  2.1.3) and a DataTables 2 page (2.3.8 with jQuery 4.1.0, ColumnControl 1.2.1). Its test pins both pages' captured
+  requests, which are the same. The README's "Tested with" names both majors: the current one and the one before it
+  are tested, and DataTables 1.10 and later send the same protocol but are not tested (#296).
+
 ## [0.4.0] - 2026-11-29
 
 This release makes a table refuse more declarations that cannot work when it is built, adds an optional start-up check
