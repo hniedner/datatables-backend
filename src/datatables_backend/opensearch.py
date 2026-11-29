@@ -27,7 +27,6 @@ from typing import assert_never
 from typing import cast
 from typing import get_args
 
-from ._plan import Bound
 from ._plan import Capabilities
 from ._plan import Contains
 from ._plan import Empty
@@ -44,9 +43,9 @@ from ._plan import check_declaration
 from ._plan import check_hook
 from ._plan import check_name
 from ._plan import check_type
+from ._plan import day_bounds
 from ._plan import declared_key
 from ._plan import mistake
-from ._plan import next_day
 from ._plan import plan
 from ._plan import refused
 from .cache import AsyncTotalStore
@@ -841,7 +840,10 @@ def _values_clause(node: Equals | OneOf) -> _Query:
 
 
 def _range_clause(node: Range) -> _Query:
+    """A range, or with both bounds open (``<=`` the last day there is, PRD-F24) every document with a value."""
     column = node.column
+    if node.lower is None and node.upper is None:
+        return {'exists': {'field': column.source}}
     bounds: _Query = {}
     if node.lower is not None:
         bounds['gte' if node.lower.included else 'gt'] = _number(column, node.lower.value)
@@ -908,7 +910,7 @@ def _one_of(node: OneOf) -> _Query:
     column = node.column
     missing = [_compile(Empty(column, node.type))] if node.empty else []
     if node.type == 'date':  # each day as the range `=` gives it
-        days = [_compile(Range(column, 'date', Bound(day, True), Bound(next_day(day), False))) for day in node.values]
+        days = [_compile(Range(column, 'date', *day_bounds(day))) for day in node.values]
         return _any([*days, *missing])
     # The plan lets no list of values through on analysed text (PRD-D19), only an all-empty one, which names no field
     field = _keyword(column) if node.type == 'string' else column.source

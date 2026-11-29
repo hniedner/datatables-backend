@@ -5,8 +5,18 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Changed
+
+- A date filter takes 9999-12-31, the last day there is: a condition that reaches it has no upper bound, so `=`
+  9999-12-31 finds the rows that use it as an open-end marker, and `<=`, `between` up to it, a list entry and
+  `contains` of `9999` are answered too (PRD-F24). Only `>` 9999-12-31 is still refused, with a reason that says so.
+  Before, every condition with that day was refused with `invalid_date`.
+
 ### Fixed
 
+- On PostgreSQL a search finds a single-precision `real` as the table shows it: one of a million or more, written
+  with an exponent in its own text (`1.234567e+06`), is searched as a double's text (`1234567`). Before, a search for
+  `1234567` found nothing, and the documented remedy was a schema change.
 - A number with a fraction on an integer column is compared exactly on every database: a range bound becomes the
   whole number next to it inside the range (`< 7.5` is `<= 7`), and `=` or a list entry matches nothing. Before,
   SQLite compared the fraction as a float (`= 8.0000000000000000001` found 8), MySQL and MariaDB found 0 for

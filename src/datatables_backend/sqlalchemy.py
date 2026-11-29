@@ -78,9 +78,9 @@ from ._plan import Plan
 from ._plan import Range
 from ._plan import check_declaration
 from ._plan import check_name
+from ._plan import day_bounds
 from ._plan import declared_key
 from ._plan import mistake
-from ._plan import next_day
 from ._plan import plan
 from ._plan import refused
 from ._plan import without_trailing_zeros
@@ -743,12 +743,15 @@ def _between(
     column: _Expr, lower: Bound | None, upper: Bound | None, value: Callable[[Any], _Compared | date]
 ) -> ColumnElement[bool]:
     """The column lies between the bounds, each included or not as it says; one of them may be open. ``value``
-    gives a bound's value as the column compares it."""
+    gives a bound's value as the column compares it. With both open (``<=`` the last day there is, PRD-F24) it is
+    every row with a value."""
     parts: list[ColumnElement[bool]] = []
     if lower is not None:
         parts.append(column >= value(lower.value) if lower.included else column > value(lower.value))
     if upper is not None:
         parts.append(column <= value(upper.value) if upper.included else column < value(upper.value))
+    if not parts:
+        return column.is_not(None)
     return and_(*parts) if len(parts) == _BOTH_BOUNDS else parts[0]
 
 
@@ -810,7 +813,7 @@ def _one_of(node: OneOf, column: _Expr, values: list[Any], dialect: Dialect) -> 
 def _value_parts(node: OneOf, column: _Expr, values: list[Any]) -> list[ColumnElement[bool]]:
     """The conditions of a list's values, none for a list of an empty entry alone."""
     if node.type == 'date' and not isinstance(_sql_type(column), Date):
-        return [_days(column, Bound(day, True), Bound(next_day(day), False)) for day in node.values]
+        return [_days(column, *day_bounds(day)) for day in node.values]
     if node.type == 'number' and values:
         return [_numbers_in(node, column, values)]
     if values:
@@ -926,7 +929,7 @@ def _number_text_default(element: _number_text, compiler: SQLCompiler, **kw: obj
 # Coverage is not taken here, as on SQL Server below: this runs only on PostgreSQL, where
 # test_a_number_as_the_table_shows_it_finds_its_row runs it. A `real` of a million or more is written with an exponent
 # (1.234567e+06), so it is widened to a double, whose text writes it whole. A smaller one keeps its own text: a double
-# writes a `real` by its binary value (0.7 as 0.699999988079071). A double column is written as by the default
+# writes a `real` by its binary value (0.7 as 0.699999988079071). A double column's text is the same in both branches
 @compiles(_number_text, 'postgresql')
 def _number_text_postgresql(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
     number = element.clauses.clauses[0]

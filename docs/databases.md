@@ -33,6 +33,18 @@ or an OpenSearch setting has an entry below.
   and `DESC NULLS LAST` (https://www.postgresql.org/docs/current/indexes-ordering.html, opened 2026-11-23).
 - **Requirement:** PRD-O2.
 
+### A date after 9999-12-31 counts as that day
+
+- **What you see:** PostgreSQL's `date` and `timestamp` hold days after 9999-12-31, which Python cannot read. A filter
+  that reaches 9999-12-31 has no upper bound (PRD-F24), so `=` 9999-12-31 and `<=` it also find such a row, and `<` it
+  does not. OpenSearch's date fields can hold such a day too (see its entry).
+- **Example:** a `date` column holding 10000-01-05: `=` 9999-12-31 finds its row (and reading the row then fails in the
+  driver, as any read of it does).
+- **How it is known:** INFERRED from PostgreSQL's documented ranges (up to 5874897 AD for a `date`,
+  https://www.postgresql.org/docs/current/datatype-datetime.html) and the library's open range, which
+  `tests/test_sql.py` (`test_a_condition_that_reaches_the_last_day_has_no_upper_bound`) pins; not run with such a row.
+- **Requirement:** PRD-F24.
+
 ## MySQL
 
 ### An exact match ignores trailing spaces under a PAD SPACE collation
@@ -354,6 +366,16 @@ the count statement with its bound values, and it sees nothing else.
 - **Requirement:** PRD-C15.
 
 ## OpenSearch
+
+### A date after 9999-12-31 counts as that day
+
+- **What you see:** a date field can hold a day after 9999-12-31 (as epoch milliseconds, say). A filter that reaches
+  9999-12-31 sends a range with no upper bound, and `<=` it sends `exists` (PRD-F24), so either finds such a document.
+- **Example:** a document whose date is 10000-01-05: `=` 9999-12-31 finds it.
+- **How it is known:** INFERRED from the range the library sends, which `tests/test_opensearch.py`
+  (`test_a_condition_that_reaches_the_last_day_sends_no_upper_bound`) pins; `tests/test_opensearch_live.py` runs the
+  open range against a document holding 9999-12-31, not against a later one.
+- **Requirement:** PRD-F24.
 
 ### A `text+keyword` unique key skips long values
 

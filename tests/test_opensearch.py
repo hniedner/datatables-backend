@@ -736,6 +736,44 @@ def test_a_list_on_a_date_column_is_a_day_range_for_each_entry():
     ]
 
 
+@pytest.mark.parametrize(
+    ('body', 'sent'),
+    [
+        (
+            criterion('created', '=', '9999-12-31'),
+            {'range': {'created': {'gte': '9999-12-31', 'format': 'strict_date'}}},
+        ),
+        (
+            criterion('created', 'contains', '9999'),
+            {'range': {'created': {'gte': '9999-01-01', 'format': 'strict_date'}}},
+        ),
+        (criterion('created', '<=', '9999-12-31'), {'exists': {'field': 'created'}}),
+        (
+            {'column_search': {'created': {'multi_values': ['9999-12-31']}}},
+            {
+                'bool': {
+                    'should': [{'range': {'created': {'gte': '9999-12-31', 'format': 'strict_date'}}}],
+                    'minimum_should_match': 1,
+                }
+            },
+        ),
+        (
+            {'column_search': {'created': {'value': '9999-12'}}},
+            {'range': {'created': {'gte': '9999-12-01', 'format': 'strict_date'}}},
+        ),
+    ],
+    ids=['equals', 'contains-year', 'at-most', 'list', 'column-search'],
+)
+def test_a_condition_that_reaches_the_last_day_sends_no_upper_bound(body: dict[str, Any], sent: dict[str, Any]):
+    """SPEC-F24.1: no day follows 9999-12-31, so a condition that reaches it sends a range with no upper bound, and
+    `<=` it, which has no bound at all, the documents that have the field. It catches a next day computed past the last
+    day (OverflowError) and an empty range, whose answer would be OpenSearch's to choose."""
+    client = Client()
+    response = table.fetch_sync(request(*NAMES, **body), client)
+    assert response.error is None, response.error
+    assert query(client) == [sent]
+
+
 MISSING = {'bool': {'must_not': [{'exists': {'field': 'pages'}}]}}
 
 
@@ -2477,8 +2515,7 @@ USER_ERRORS = [
     ('SPEC-E4.7', ERROR_NAMES, criterion('born', '=', '15/07/1980'), 'invalid_date'),
     ('SPEC-E4.8', ERROR_NAMES, criterion('born', 'contains', '1980-13'), 'invalid_date'),
     ('SPEC-E4.8', ERROR_NAMES, criterion('born', 'contains', '1980-02-30'), 'invalid_date'),
-    ('SPEC-E4.10', ERROR_NAMES, criterion('born', '<', '9999-12-31'), 'invalid_date'),
-    ('SPEC-E4.10', ERROR_NAMES, criterion('born', 'contains', '9999'), 'invalid_date'),
+    ('SPEC-E4.10', ERROR_NAMES, criterion('born', '>', '9999-12-31'), 'invalid_date'),
     ('SPEC-E4.15', ('active',), {'search': {'value': 'x'}}, 'invalid_filter'),
     (
         'SPEC-E4.19',
@@ -3259,14 +3296,14 @@ def test_a_number_mistake_waits_for_an_earlier_step_of_the_plan_in_a_search_buil
 
 
 def test_within_step_3_the_last_day_comes_before_a_number_the_field_type_refuses():
-    """SPEC-E3.13: 2147483648 is past an `integer` field (PRD-D23), and `< 9999-12-31` uses the maximum date every
-    date column has as a bound; both are of step 3, and the maximum date is answered in either order, with nothing
+    """SPEC-E3.13: 2147483648 is past an `integer` field (PRD-D23), and `> 9999-12-31` asks for a day after the last
+    day every date column has; both are of step 3, and the day after the last day is answered in either order, with nothing
     sent. Catches step 3 answered in read order alone, which answers `invalid_number` when the number is read first."""
     searched = SearchTable(
         'docs', [Column('created', type='date'), IndexColumn('n', type='number', number='integer')], unique_key='n'
     )
     number = {'condition': '=', 'origData': 'n', 'value': ['2147483648']}
-    day = {'condition': '<', 'origData': 'created', 'value': ['9999-12-31']}
+    day = {'condition': '>', 'origData': 'created', 'value': ['9999-12-31']}
     refused(
         searched.fetch_sync(request('created', 'n', searchBuilder={'criteria': [number]}), Client()), 'invalid_number'
     )
@@ -3279,12 +3316,12 @@ def test_within_step_3_the_last_day_comes_before_a_number_the_field_type_refuses
 
 
 def test_a_number_that_is_not_finite_comes_before_the_last_day():
-    """SPEC-E3.15: `1e999` is no number its column can read, a mistake of step 2, and `< 9999-12-31` uses the maximum
-    date, a mistake of step 3, so the number is answered in either order, with nothing sent. Catches a non-finite number
+    """SPEC-E3.15: `1e999` is no number its column can read, a mistake of step 2, and `> 9999-12-31` asks for a day
+    after the last day, a mistake of step 3, so the number is answered in either order, with nothing sent. Catches a non-finite number
     treated as a step-3 mistake, which answers `invalid_date` when the last day is read first."""
     searched = SearchTable('docs', [Column('created', type='date'), Column('n', type='number')], unique_key='n')
     number = {'condition': '=', 'origData': 'n', 'value': ['1e999']}
-    day = {'condition': '<', 'origData': 'created', 'value': ['9999-12-31']}
+    day = {'condition': '>', 'origData': 'created', 'value': ['9999-12-31']}
     for criteria in ([number, day], [day, number]):
         client = Client()
         refused(

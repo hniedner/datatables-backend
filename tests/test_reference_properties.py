@@ -80,7 +80,7 @@ Rare cases, and what carries each:
 - an unfinished criterion holding a step-1 value: about 1 in 100 random examples, 7 on the current `ci` seed; an
   example;
 - ColumnControl's `contains` of more than 16 words: about 3% of the `ci` examples, and an example;
-- the order within step 3 of PRD-E3 (the maximum date of PRD-F24 as a bound before a number the column's own type
+- the order within step 3 of PRD-E3 (a day after the last day of PRD-F24 before a number the column's own type
   does not take): the examples and the hand-written tests, since the random draw seldom holds both mistakes at once.
 
 A choice is drawn by `chance` and `rarely` of `tests/conftest.py`: Hypothesis draws the first of a list of choices far
@@ -114,7 +114,7 @@ log records; the types a database adds of its own.
 Generator restrictions, each with its reason:
 - A number beyond 32 bits is sent only to `n`, the BigInteger, and to `m`, the `Numeric`; never to `id`, an Integer,
   whose width the evaluator does not model. The evaluator reads every integer column with a BigInteger's range, the
-  mistake of the column's own type that PRD-E3 answers in step 3 after the maximum date of PRD-F24 as a bound.
+  mistake of the column's own type that PRD-E3 answers in step 3 after a day after the last day of PRD-F24.
 - A number with a fraction or an exponent is sent only to `m`, so a non-finite number on an integer column is never
   compared here (the evaluator reads it as step 2 there too; the library's code for it on an integer column is pinned
   by the test of SPEC-F25.1 and its step by the OpenSearch hand test of SPEC-E3.15, on a number column without a kind);
@@ -319,7 +319,7 @@ CONTAINED: dict[str, list[str]] = {'string': ['a', 'red', 'b', 'x_y', '-'], 'num
 BIG = '9223372036854775808'  # 2^63, one past a BigInteger (PRD-F25, step 3)
 LAST = '9999-12-31'  # the last day there is (PRD-F24)
 #: The values a filter sends, by column: most of them read, some not (`abc`, `2024-13-01`, `yes`, and seldom a
-#: number or a day out of range)
+#: number out of range), and seldom the last day, which reads (PRD-F24)
 VALUES: dict[str, st.SearchStrategy[str]] = {
     's': st.sampled_from([*STRINGS, 'x', 'zz', 'REDDISH', 'A-B']),
     't': st.sampled_from([*STRINGS, 'x', 'zz', 'REDDISH', 'A-B']),
@@ -335,7 +335,8 @@ VALUES: dict[str, st.SearchStrategy[str]] = {
     'm': rarely(st.sampled_from(DECIMAL_OPERANDS), st.sampled_from([*DECIMAL_BOUNDS, 'abc']), 10),
 }  # fmt: skip
 VALUES['extra'] = VALUES['s']
-#: A day, a month or a year for `contains` on a date (PRD-F22), and now and then one that cannot be read
+#: A day, a month or a year for `contains` on a date (PRD-F22), and now and then one that cannot be read or a span
+#: that holds the last day
 SPANS = rarely(st.sampled_from(['2024', '2023', '2024-03', '2024-12', '2024-03-05', ' 2024 ']),
                st.sampled_from(['2024-3', '24', '2024-13', '9999', '9999-12']), 5)  # fmt: skip
 
@@ -534,7 +535,7 @@ def added_criteria(draw: st.DrawFn) -> list[dict[str, Any]]:
     """Criteria added to the tree now and then: a value the column cannot read, so that steps 2 and 3 of PRD-E3 meet
     the others, and a range written high to low, which PRD-F27 reads in either order."""
     added: list[dict[str, Any]] = []
-    for name, unreadable, one_in in (('d', ['2024-13-01', '2024', '9999-12-31', '05.03.2024'], 12),
+    for name, unreadable, one_in in (('d', ['2024-13-01', '2024', '05.03.2024'], 12),
                                      ('n', ['abc', '7.5.1', BIG], 18)):  # fmt: skip
         if draw(chance(one_in)):
             condition = draw(st.sampled_from(['=', '<', '!=', '>=']))
@@ -912,9 +913,9 @@ def one_word_global(
 
 def last_day_beside(draw: st.DrawFn, body: dict[str, Any]) -> None:
     """M10 and M10b of `outranked`: the last day beside a mistake of step 1 or 2, in either order (about once in
-    eight), or beside a global search with no searchable column (about once in twelve). The last day's condition is
-    drawn first, every time."""
-    last_day = {'origData': 'd', 'data': 'd', 'condition': draw(st.sampled_from(['=', '<', '>='])), 'value': [LAST]}
+    eight), or beside a global search with no searchable column (about once in twelve). The last day is asked for
+    with `>`, the one condition that refuses it (PRD-F24)."""
+    last_day = {'origData': 'd', 'data': 'd', 'condition': '>', 'value': [LAST]}
     if draw(chance(8)):
         # mostly a number mistake of step 2 read after the last day: an earlier step answers though read later
         other = {'origData': 'n', 'data': 'n', 'condition': '=',
@@ -1759,30 +1760,30 @@ EXAMPLES: dict[str, tuple[list[dict[str, Any]], tuple[Declared, ...], dict[str, 
     'step3 big first': (
         three_rows(),
         DECLARED,
-        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('n', '=', [BIG]), ('d', '<', ['9999-12-31']))),
+        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('n', '=', [BIG]), ('d', '>', [LAST]))),
     ),
     'step3 last first': (
         three_rows(),
         DECLARED,
-        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('d', '<', ['9999-12-31']), ('n', '=', [BIG]))),
+        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('d', '>', [LAST]), ('n', '=', [BIG]))),
     ),
     # M10: a mistake of step 2 comes before the last day (step 3), in either order: `invalid_number` (PRD-E3)
     'm10 last first': (
         three_rows(),
         DECLARED,
-        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('d', '=', [LAST]), ('n', '=', ['abc']))),
+        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('d', '>', [LAST]), ('n', '=', ['abc']))),
     ),
     'm10 abc first': (
         three_rows(),
         DECLARED,
-        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('n', '=', ['abc']), ('d', '=', [LAST]))),
+        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('n', '=', ['abc']), ('d', '>', [LAST]))),
     ),
     # M10b: the last day (step 3) comes before a global search with no searchable column (step 4): `invalid_date`
     'm10b': (
         three_rows(),
         DECLARED,
         request_of(
-            {'data': 'd', 'searchable': False}, search={'value': 'a'}, searchBuilder=tree_of(('d', '=', [LAST]))
+            {'data': 'd', 'searchable': False}, search={'value': 'a'}, searchBuilder=tree_of(('d', '>', [LAST]))
         ),
     ),
     # M5b: `ab` is in row 3's `s` and in no `t`: a word may be found in any searched column (PRD-F1), so row 3
