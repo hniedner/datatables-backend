@@ -4,6 +4,7 @@ import io
 from pathlib import Path
 import subprocess
 import tarfile
+import tomllib
 import zipfile
 
 import pytest
@@ -13,14 +14,24 @@ import check_dist
 VERSION = check_dist.source_version()
 SDIST = f'datatables_backend-{VERSION}'
 INFO = f'datatables_backend-{VERSION}.dist-info'
-METADATA = (
-    f'Name: x\nVersion: {VERSION}\nRequires-Dist: pydantic>=2.10\n'
-    "Requires-Dist: Python_Multipart>=0.0.9; extra == 'fastapi'\n"
-)
 
 
 def git(*args: str) -> bytes:
     return subprocess.run(['git', '-C', str(check_dist.ROOT), *args], capture_output=True, check=True).stdout
+
+
+# The metadata a build of the committed pyproject.toml writes, in hatchling's form: a requirement of an extra carries
+# `extra == '<name>'` after its own marker.
+PROJECT = tomllib.loads(git('show', 'HEAD:pyproject.toml').decode())['project']
+REQUIRES = [
+    *PROJECT['dependencies'],
+    *(f"{r}; extra == '{extra}'" for extra, listed in PROJECT['optional-dependencies'].items() for r in listed),
+]
+HEADER = (
+    f'Name: x\nVersion: {VERSION}\nLicense-Expression: {PROJECT["license"]}\n'
+    f'Requires-Python: {PROJECT["requires-python"]}\n'
+)
+METADATA = HEADER + ''.join(f'Requires-Dist: {r}\n' for r in REQUIRES)
 
 
 # The artefacts of a clean build, with every file as the commit holds it.
@@ -119,6 +130,22 @@ def test_sdist_member_that_differs_from_the_commit_fails(tmp_path: Path, capsys:
     assert capsys.readouterr().err == 'sdist: pyproject.toml is not the file as committed\n'
 
 
+def test_sdist_member_that_is_a_link_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A symlink by a tracked file's name has no content to compare: it is refused, never read as the file."""
+    build(tmp_path)
+    with tarfile.open(tmp_path / f'{SDIST}.tar.gz', 'w:gz') as archive:
+        for name, content in GOOD_SDIST.items():
+            info = tarfile.TarInfo(name)
+            if name.endswith('pyproject.toml'):
+                info.type, info.linkname = tarfile.SYMTYPE, '../../pyproject.toml'
+                archive.addfile(info)
+            else:
+                info.size = len(content)
+                archive.addfile(info, io.BytesIO(content))
+    assert check_dist.main(['dist', str(tmp_path)]) == 1
+    assert capsys.readouterr().err == 'sdist: pyproject.toml is not the file as committed\n'
+
+
 def test_sdist_member_that_appears_twice_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # The altered copy comes first and the committed one last: reading the member by name returns the last.
     name = f'{SDIST}/pyproject.toml'
@@ -169,31 +196,81 @@ def test_wheel_with_another_file_in_its_dist_info_fails(tmp_path: Path, capsys: 
     assert capsys.readouterr().err == f'wheel: {INFO}/entry_points.txt is not a file a wheel of this project holds\n'
 
 
-def test_requirement_that_pyproject_does_not_declare_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    added = (METADATA + 'Requires-Dist: Added.Package>=1\n').encode()
-    build(
-        tmp_path,
-        sdist={**GOOD_SDIST, f'{SDIST}/PKG-INFO': added},
-        wheel={**GOOD_WHEEL, f'{INFO}/METADATA': added},
-    )
+def both(metadata: str) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """A clean sdist and wheel whose PKG-INFO and METADATA are ``metadata``."""
+    return {**GOOD_SDIST, f'{SDIST}/PKG-INFO': metadata.encode()}, {**GOOD_WHEEL, f'{INFO}/METADATA': metadata.encode()}
+
+
+def line(requirement: str) -> str:
+    return f'Requires-Dist: {requirement}\n'
+
+
+# A plain requirement, one with a marker and one of an extra, as pyproject.toml declares them today
+PLAIN = next(r for r in PROJECT['dependencies'] if ';' not in r)
+MARKED = next(r for r in PROJECT['dependencies'] if ';' in r)
+EXTRA = next(r for r in REQUIRES if 'extra ==' in r)
+
+
+def test_metadata_in_the_builds_own_spelling_passes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Hatchling writes a name in lower case, and spacing and quotes of its own."""
+    spelled = MARKED[0].upper() + MARKED[1:].replace(' ', '').replace("'", '"').replace(';', ' ; ')
+    build(tmp_path, *both(METADATA.replace(line(MARKED), line(spelled))))
+    assert check_dist.main(['dist', str(tmp_path)]) == 0
+    assert capsys.readouterr().err == ''
+
+
+@pytest.mark.parametrize(
+    ('change', 'finding'),
+    [
+        # a changed floor, marker or extra: the metadata requires one thing and lacks another
+        *(
+            (
+                (line(declared), line(built)),
+                f'its metadata requires {built}, which pyproject.toml does not declare\n'
+                f'{{what}}: its metadata lacks {declared}, which pyproject.toml declares',
+            )
+            for declared, built in (
+                (PLAIN, f'{PLAIN}.1'),
+                (MARKED, f"{MARKED} and os_name == 'nt'"),
+                (EXTRA, EXTRA.partition(';')[0]),
+            )
+        ),
+        ((line(PLAIN), ''), f'its metadata lacks {PLAIN}, which pyproject.toml declares'),
+        (
+            (line(PLAIN), line(PLAIN) + line('Added.Package>=1')),
+            'its metadata requires Added.Package>=1, which pyproject.toml does not declare',
+        ),
+        (
+            (f'Requires-Python: {PROJECT["requires-python"]}\n', 'Requires-Python: >=3.11\n'),
+            f'its metadata states Requires-Python >=3.11, not {PROJECT["requires-python"]}',
+        ),
+        (
+            (f'Requires-Python: {PROJECT["requires-python"]}\n', ''),
+            f'its metadata states Requires-Python None, not {PROJECT["requires-python"]}',
+        ),
+        (
+            (f'License-Expression: {PROJECT["license"]}\n', 'License-Expression: Apache-2.0\n'),
+            f'its metadata states License-Expression Apache-2.0, not {PROJECT["license"]}',
+        ),
+    ],
+)
+def test_metadata_that_differs_from_pyproject_fails(
+    change: tuple[str, str], finding: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    changed = METADATA.replace(*change)
+    assert changed != METADATA
+    build(tmp_path, *both(changed))
     assert check_dist.main(['dist', str(tmp_path)]) == 1
-    assert capsys.readouterr().err == (
-        'sdist: its metadata requires added-package, which pyproject.toml does not declare\n'
-        'wheel: its metadata requires added-package, which pyproject.toml does not declare\n'
-    )
+    sdist, wheel = (f'{what}: ' + finding.format(what=what) for what in ('sdist', 'wheel'))
+    assert capsys.readouterr().err == f'{sdist}\n{wheel}\n'
 
 
 def test_metadata_of_another_version_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    other = b'Name: x\nVersion: 9.9.9\n'
-    build(
-        tmp_path,
-        sdist={**GOOD_SDIST, f'{SDIST}/PKG-INFO': other},
-        wheel={**GOOD_WHEEL, f'{INFO}/METADATA': other},
-    )
+    build(tmp_path, *both(METADATA.replace(f'Version: {VERSION}\n', 'Version: 9.9.9\n')))
     assert check_dist.main(['dist', str(tmp_path)]) == 1
     assert capsys.readouterr().err == (
-        f'sdist: its metadata states version 9.9.9, not {VERSION}\n'
-        f'wheel: its metadata states version 9.9.9, not {VERSION}\n'
+        f'sdist: its metadata states Version 9.9.9, not {VERSION}\n'
+        f'wheel: its metadata states Version 9.9.9, not {VERSION}\n'
     )
 
 

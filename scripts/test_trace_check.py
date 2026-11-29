@@ -64,6 +64,8 @@ def run(
 ) -> subprocess.CompletedProcess[str]:
     tests_path = tmp_path / 'tests'
     write_files(tests_path, tests or {})
+    others_path = tmp_path / 'others'  # the --xfail-dirs entry; a test may have written files into it
+    others_path.mkdir(exist_ok=True)
     prd_path = tmp_path / 'PRD.md'
     if isinstance(prd, bytes):
         prd_path.write_bytes(prd)
@@ -82,6 +84,8 @@ def run(
             str(specs_path),
             '--tests',
             str(tests_path),
+            '--xfail-dirs',
+            str(others_path),
             *([] if enforce is None else ['--enforce', *enforce]),
         ],
         capture_output=True,
@@ -339,6 +343,47 @@ def test_statement_with_no_text_is_stray(tmp_path: Path) -> None:
 def test_prose_naming_requirements_in_the_prd_is_not_a_requirement(tmp_path: Path) -> None:
     result = run(tmp_path, {'F.md': COMPLETE}, prd="PRD-F1's set, `a|b` included.\n\n" + PRD)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    'line', ['- PRD-F3: Text.', '* **PRD-F3** Text.', '1. PRD-F3 Text.', '**PRD-F3** Text.', '  - [PRD-F3](#x) Text.']
+)
+def test_requirement_written_as_a_list_item_or_in_bold_fails(tmp_path: Path, line: str) -> None:
+    """A requirement written as neither a heading nor a table row would be seen only once a statement states it."""
+    result = run(tmp_path, {'F.md': COMPLETE}, prd=line + '\n\n' + PRD)
+    assert result.returncode == 1
+    assert result.stderr == 'PRD.md:1 starts with a requirement id as a list item or in bold, not as a heading\n'
+
+
+def test_an_xfail_outside_the_tests_directory_is_checked(tmp_path: Path) -> None:
+    """The scripts' and examples' own tests may xfail too; only their xfails are read there, not their citations."""
+    write_files(
+        tmp_path / 'others', {'test_x.py': '@pytest.mark.xfail\ndef f(): ...\n', 'sub/y.py': 'z = "SPEC-F9.1"\n'}
+    )
+    result = run(tmp_path, {'F.md': COMPLETE})
+    assert result.returncode == 1
+    where = (tmp_path / 'others' / 'test_x.py').as_posix()
+    assert result.stderr == f'{where}:1 xfail is not called; write xfail(reason=..., strict=True, raises=...)\n'
+
+
+def test_the_scripts_and_examples_are_scanned_by_default(tmp_path: Path) -> None:
+    """CI and the pre-commit hook pass no --xfail-dirs: an emptied default would scan nothing there."""
+    write_files(tmp_path / 'specs', {'F.md': COMPLETE})
+    write_files(tmp_path / 'tests', {})
+    (tmp_path / 'PRD.md').write_text(PRD, encoding='utf-8')
+    write_files(tmp_path / 'scripts', {'test_x.py': '@pytest.mark.xfail\ndef f(): ...\n'})
+    write_files(tmp_path / 'examples', {'test_y.py': 'pytest.xfail("#7")\n'})
+    paths = [
+        f'--{name}={tmp_path / where}' for name, where in (('prd', 'PRD.md'), ('specs', 'specs'), ('tests', 'tests'))
+    ]
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), *paths, '--enforce'], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 1
+    assert result.stderr == (
+        'scripts/test_x.py:1 xfail is not called; write xfail(reason=..., strict=True, raises=...)\n'
+        'examples/test_y.py:1 xfail() cannot be strict; use a strict mark\n'
+    )
 
 
 def test_directory_named_like_markdown_is_skipped(tmp_path: Path) -> None:
