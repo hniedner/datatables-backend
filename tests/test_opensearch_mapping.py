@@ -151,6 +151,11 @@ def test_the_async_check_answers_as_the_sync_one():
             r'"id".*ip.*searchable=False, orderable=False and name another key',
             id='a-type-no-column-reads-on-the-key',
         ),
+        pytest.param(  # `author` is declared orderable=False, so only searchable is left to declare
+            {'meta.author': caps('ip')},
+            r'"author".*ip.*Declare it searchable=False\.',
+            id='a-type-no-column-reads-one-flag',
+        ),
         pytest.param({'title.keyword': caps('long')}, r'"title".*no keyword sub-field', id='sub-field-of-another-type'),
     ],
 )
@@ -215,8 +220,8 @@ def test_an_orderable_column_or_the_key_on_a_field_that_cannot_be_sorted_is_a_sc
     text = mismatch(
         {**FITTING, 'pages': caps('integer', aggregatable=False), 'id': caps('keyword', aggregatable=False)}
     )
-    assert re.search(r'"id".*cannot be sorted', text)
-    assert re.search(r'"pages".*cannot be sorted.*orderable=False', text)
+    assert re.search(r'"id".*cannot be sorted.*Declare it orderable=False and name another key', text)
+    assert re.search(r'"pages".*cannot be sorted.*Declare it orderable=False, or map', text)
     assert checked({**FITTING, 'meta.author': caps('keyword', aggregatable=False)}) is True
 
 
