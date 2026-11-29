@@ -164,6 +164,29 @@ refused. The two protocols are not `runtime_checkable`, so `isinstance(table, As
 
 Source: PRD-A12; `datatables_backend/tables.py`; `tests/test_tables.py`.
 
+## A column compared as another type
+
+On SQL a declared type that does not fit the column's SQL type raises `SchemaError` when the table is built (a boolean
+column declared `number`, a number column declared `date`, and the others PRD-D22 lists). To compare such a column as
+another type, give the table an expression of that type in a subquery and declare the expression:
+
+```python
+from sqlalchemy import DateTime, Integer, cast, func, select
+
+source = select(
+    events.c.id,
+    cast(events.c.archived, Integer).label('archived'),  # a Boolean, compared as 1 and 0
+    func.to_timestamp(events.c.created, type_=DateTime(timezone=True)).label('created'),  # seconds since 1970
+).subquery()
+events_table = SQLTable(source, [Column('id'), Column('archived', type='number'), Column('created', type='date')])
+```
+
+A boolean column declared `boolean` takes `1` and `0` too, so the cast is needed only for a number's conditions
+(`>`, `between`). The function that reads a date stored as a number is the engine's own (`to_timestamp` is
+PostgreSQL's); see [a date stored as a number](databases.md#a-date-stored-as-a-number-is-read-by-the-engines-own-function).
+
+Source: PRD-D22; `datatables_backend/sqlalchemy.py` (`_check_declared_types`).
+
 ## How an OpenSearch string column is mapped
 
 `IndexColumn.text` says how the field of a string column is mapped: `'keyword'`, `'text'` or `'text+keyword'`. `None`,

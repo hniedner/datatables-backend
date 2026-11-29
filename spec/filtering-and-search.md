@@ -320,8 +320,6 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F25.7** [SQL] With `price` redeclared as a `Numeric(32, 2)`, given a row whose `price` is
   18446744073709551616: a `multi_values` list of `1` and `18446744073709551616` → that row, on SQLite too (which
   sends the nearest float).
-- **SPEC-F25.8** [SQLite] With `active`, a Boolean column declared a number: a `multi_values` list of `2` → answered,
-  no row. (PostgreSQL and SQL Server refuse such a comparison themselves.)
 - **SPEC-F25.9** [all] SearchBuilder `=` on `price` with `nan`, `NaN`, `inf`, `-inf` or `Infinity` → error_code
   `invalid_number`: Python's own number reader takes these texts, and no column holds such a number (PRD-F25).
 - **SPEC-F25.10** [all] On `price`, an integer column, given a row whose `price` is 8: `>` `7.5` finds it, `<` `7.5`

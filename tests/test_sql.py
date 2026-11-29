@@ -809,22 +809,27 @@ def ref(row: int) -> str:
 
 
 @pytest.mark.parametrize(
-    ('sql_type', 'declared', 'fits', 'named'),
+    ('sql_type', 'declared', 'fits', 'named', 'escape'),
     [
-        (String(20), 'number', 'string', 'VARCHAR'),
-        (String(20), 'date', 'string', 'VARCHAR'),
-        (String(20), 'boolean', 'string', 'VARCHAR'),
-        (Date(), 'number', 'date', 'DATE'),
-        (DateTime(), 'number', 'date', 'DATETIME'),
-        (Wrapped(20), 'number', 'string', 'VARCHAR'),
+        (String(20), 'number', 'string', 'VARCHAR', 'by a cast) a number type'),
+        (String(20), 'date', 'string', 'VARCHAR', 'by a cast) a date type'),
+        (String(20), 'boolean', 'string', 'VARCHAR', 'by a cast) a boolean type'),
+        (Date(), 'number', 'date', 'DATE', 'by a cast) a number type'),
+        (DateTime(), 'number', 'date', 'DATETIME', 'by a cast) a number type'),
+        (Wrapped(20), 'number', 'string', 'VARCHAR', 'by a cast) a number type'),
+        (Boolean(), 'number', 'boolean', 'BOOLEAN', 'cast(column, Integer)'),
+        (Boolean(), 'date', 'boolean', 'BOOLEAN', 'cast(column, Integer)'),
+        (Integer(), 'date', 'number', 'INTEGER', 'an expression that yields a date'),
+        (Numeric(10, 2), 'date', 'number', 'NUMERIC(10, 2)', 'an expression that yields a date'),
+        (Float(), 'date', 'number', 'FLOAT', 'an expression that yields a date'),
     ],
 )
 def test_a_declared_type_that_can_never_match_the_sql_type_fails_at_construction(
-    sql_type: TypeEngine[Any], declared: Any, fits: str, named: str
+    sql_type: TypeEngine[Any], declared: Any, fits: str, named: str, escape: str
 ):
     """SPEC-D22.1: the column finds no row for any value, or the server refuses the comparison, so the declaration is
-    the integrator's mistake, found when the table is built. The message names the column and both types, and says
-    what to declare instead. A `TypeDecorator` is judged by the type it stores."""
+    the integrator's mistake, found when the table is built. The message names the column and both types, says what
+    to declare instead and how to keep the declared type. A `TypeDecorator` is judged by the type it stores."""
     source = Table(
         'dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('amount', sql_type)
     )
@@ -834,13 +839,16 @@ def test_a_declared_type_that_can_never_match_the_sql_type_fails_at_construction
     assert f'"amount" is declared {declared}' in message
     assert f'its SQL type is {named}' in message
     assert f'declare it {fits}' in message
+    assert escape in message
 
 
 def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(session: Session):
-    """SPEC-D22.2: an integer or a boolean column declared `string`, a boolean declared `number`, an expression
+    """SPEC-D22.2: an integer or a boolean column declared `string`, an integer declared `boolean`, an expression
     without a type declared `number`, a `Uuid` declared `string` and a `Date` or a `DateTime` column declared `string`
     or `boolean` are the declarations a mismatch rule must leave alone: some answer today, and the database decides the
-    others."""
+    others. The escapes the message names are judged by their own type: a boolean cast to an integer declared `number`,
+    and an expression over a number column that yields a date declared `date` (the `case` stands for any such
+    expression, such as one that reads a date stored as a number)."""
     tags = Table(
         'dtb_test_tags',
         MetaData(),
@@ -866,7 +874,7 @@ def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(
             Column('id'),
             Column('n', type='string'),
             Column('flag', type='string'),
-            Column('flag_number', field='flag', type='number'),
+            Column('n_boolean', field='n', type='boolean'),
             Column('uid', type='string'),
             Column('day_string', field='day', type='string'),
             Column('day_boolean', field='day', type='boolean'),
@@ -874,9 +882,19 @@ def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(
             Column('stamp_boolean', field='stamp', type='boolean'),
         ],
     )
-    for name in ('n', 'flag', 'flag_number', 'uid', 'day_string', 'day_boolean', 'stamp_string', 'stamp_boolean'):
+    for name in ('n', 'flag', 'n_boolean', 'uid', 'day_string', 'day_boolean', 'stamp_string', 'stamp_boolean'):
         found = table.fetch_sync(request('id', name, **criterion(name, 'null')), session)
         assert ids(found) == [2], name
+    escapes = SQLTable(
+        select(
+            tags.c.id,
+            cast(tags.c.flag, Integer).label('flag_number'),
+            case((tags.c.n.is_not(None), tags.c.day)).label('n_day'),
+        ).subquery(),
+        [Column('id'), Column('flag_number', type='number'), Column('n_day', type='date')],
+    )
+    assert ids(escapes.fetch_sync(request('id', **criterion('flag_number', '=', '1')), session)) == [1]
+    assert ids(escapes.fetch_sync(request('id', **criterion('n_day', '=', '2024-03-05')), session)) == [1]
     untyped = SQLTable(
         select(tags.c.id, literal_column('n').label('untyped')).subquery(),
         [Column('id'), Column('untyped', type='number')],
@@ -4076,21 +4094,6 @@ def test_a_value_the_number_column_cannot_hold_matches_nothing(session: Session)
     assert ids(table.fetch_sync(params, session)) == [1, 4]
     alone = request(*ALL, column_search={'age': {'multi_values': ['44.6']}})  # nothing left to compare with
     assert ids(table.fetch_sync(alone, session)) == []
-
-
-@pytest.mark.skipif(
-    os.environ.get('DTB_SQL_DIALECT', 'sqlite') != 'sqlite',
-    reason='a column declared a number that the database holds as a Boolean is refused by PostgreSQL (boolean = '
-    'integer) and SQL Server (bit and int) themselves, for a list as for `=` (the leg runs showed it): a wrong '
-    'declaration, not a request. SQLite compares across types',
-)
-def test_a_number_list_on_a_boolean_column_declared_a_number_matches_nothing(session: Session):
-    """SPEC-F25.8: a column declared a number that SQLite holds as a Boolean compares a list entry as `=` does, so `2`
-    finds no row. Binding it as the column's type made the type refuse it: `StatementError`. (A `Date` declared a
-    number is refused at construction, SPEC-D22.1.)"""
-    odd = SQLTable(people, [Column('id'), Column('active', type='number')])
-    params = request('id', 'active', column_search={'active': {'multi_values': ['2']}})
-    assert ids(odd.fetch_sync(params, session)) == []
 
 
 def test_a_value_longer_than_the_string_column_is_not_cut_to_match(session: Session):

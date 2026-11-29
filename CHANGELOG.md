@@ -11,6 +11,12 @@ and the versioning policy is in the README.
   9999-12-31 finds the rows that use it as an open-end marker, and `<=`, `between` up to it, a list entry and
   `contains` of `9999` are answered too (PRD-F24). Only `>` 9999-12-31 is still refused, with a reason that says so.
   Before, every condition with that day was refused with `invalid_date`.
+- On SQL, a boolean column declared `number` or `date`, and a number column (integer, numeric or float) declared
+  `date`, raise `SchemaError` when the table is built, as a string column declared another type already did
+  (PRD-D22). The message names the fix: declare a boolean column `boolean` (it takes `1` and `0` too) or declare
+  `cast(column, Integer)` a number; declare a number column `number`, or declare an expression that yields a date
+  from it. Before, PostgreSQL and SQL Server refused a boolean compared with a number at query time, and SQLite
+  answered it. An integer column declared `boolean` (a MySQL `TINYINT(1)`) is accepted as before.
 - A SQL source whose rows come from a `UNION` (or another compound select), such as a union's subquery, a subquery
   over one or a join with one, needs `unique_key`: without it the table raises `SchemaError` when it is built.
   SQLAlchemy reports the first branch's primary key for a union, which another branch can repeat, so rows that shared
