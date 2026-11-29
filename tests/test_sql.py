@@ -3898,6 +3898,29 @@ def test_the_budget_is_the_last_mistake_of_step_1(
     assert wide.fetch_sync(params, session).error_code == code
 
 
+class ParameterRecorder:
+    """A source that runs nothing: it counts the parameters of each statement as ``dialect`` would send them, in
+    ``sent``."""
+
+    def __init__(self, dialect: Dialect, sent: list[int]) -> None:
+        self.dialect = dialect
+        self.sent = sent
+
+    def execute(self, statement: Any) -> Any:
+        compiled = statement.compile(dialect=self.dialect, compile_kwargs={'render_postcompile': True})
+        self.sent.append(len(compiled.params))
+        return self
+
+    def scalar_one(self) -> int:
+        return 0
+
+    def mappings(self) -> Any:
+        return self
+
+    def all(self) -> list[Any]:
+        return []
+
+
 @pytest.mark.parametrize('dialect', [sqlite.dialect, postgresql.dialect, mysql.dialect, mssql.dialect])
 @pytest.mark.parametrize(
     ('body', 'conditions'),
@@ -3943,7 +3966,7 @@ def test_the_budget_is_the_last_mistake_of_step_1(
         ),
     ],
 )
-def test_a_condition_binds_at_most_two_parameters(  # noqa: C901  # #223 (PR e2)
+def test_a_condition_binds_at_most_two_parameters(
     dialect: Callable[[], Dialect], body: dict[str, Any], conditions: int
 ):
     """SPEC-C17.4, PRD-C17: the budget counts a condition as one, which holds only while a condition binds at most two
@@ -3951,28 +3974,7 @@ def test_a_condition_binds_at_most_two_parameters(  # noqa: C901  # #223 (PR e2)
     within SQL Server's 2,100. It catches a new kind of condition, or a change to one, that binds three, which the
     SQL Server leg shows only if the largest request holds that kind."""
     sent: list[int] = []
-
-    class Recorder:
-        """A source that runs nothing: it counts the parameters of each statement as `dialect` would send them."""
-
-        def __init__(self) -> None:
-            self.dialect = dialect()
-
-        def execute(self, statement: Any) -> Any:
-            compiled = statement.compile(dialect=self.dialect, compile_kwargs={'render_postcompile': True})
-            sent.append(len(compiled.params))
-            return self
-
-        def scalar_one(self) -> int:
-            return 0
-
-        def mappings(self) -> Any:
-            return self
-
-        def all(self) -> list[Any]:
-            return []
-
-    source: Any = Recorder()
+    source: Any = ParameterRecorder(dialect(), sent)
     table.fetch_sync(request(*ALL, **body), source)
     total, filtered, page = sent
     assert total == 0
