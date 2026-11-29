@@ -56,8 +56,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # Only the coverage leg (3.14, as in the two `if:`s below) needs history: diff-cover compares with the base.
-          fetch-depth: ${{ matrix.python == '3.14' && '0' || '1' }}
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ matrix.python }}
@@ -74,30 +72,19 @@ jobs:
           EOF
       - if: matrix.python != '3.14'
         run: uv run --frozen pytest
-      # One leg (3.14, named in both `if:`s and in fetch-depth above) measures line and branch coverage of the library
-      # and scripts/ (the word scan's subprocess runs included): the total is reported, and the lines this change
-      # touches must be 95 % covered. The change is the pull request against its base, or a push against the commit
-      # before it.
-      - name: Tests with branch coverage, then coverage of the changed lines
+      # One leg (3.14) measures line and branch coverage of the library and scripts/ (the subprocess runs of the
+      # scripts' tests included); the `coverage` job combines it with the container legs' and gates on it.
+      - name: Tests with branch coverage
         if: matrix.python == '3.14'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          uv run --frozen pytest --cov=datatables_backend --cov=scripts --cov-branch --cov-report=xml --cov-report=term
-          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
-            echo "This event names no base commit (a new branch or tag, or a manual run): comparing with HEAD~1."
-            BASE=HEAD~1
-          fi
-          uv run --frozen diff-cover coverage.xml --compare-branch="$BASE" --fail-under=95
-      # The coverage that leg wrote goes to Codecov for the README's badge. The upload cannot fail the build, and
-      # Codecov's own statuses are informational (codecov.yml): diff-cover above is the one coverage gate.
-      - name: Upload the coverage to Codecov
-        if: matrix.python == '3.14'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        run: uv run --frozen pytest --cov=datatables_backend --cov=scripts --cov-branch --cov-report=
+      - if: matrix.python == '3.14'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: coverage.xml
-          fail_ci_if_error: false
+          name: coverage-tests
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
 
   # Every pre-commit hook on every file. gitleaks' hook scans staged changes only, which here is nothing; the `secrets`
   # job scans the history.
@@ -450,7 +437,16 @@ jobs:
         with:
           python-version: '3.14'
       - run: uv sync --locked --group containers
-      - run: uv run --frozen pytest tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - run: >-
+          uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-postgresql
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
 
   # The same server through the other PostgreSQL drivers SQLAlchemy documents: psycopg2 (sync) and asyncpg (async).
   postgresql-psycopg2-asyncpg:
@@ -482,7 +478,16 @@ jobs:
         with:
           python-version: '3.14'
       - run: uv sync --locked --group containers
-      - run: uv run --frozen pytest tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - run: >-
+          uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-postgresql-psycopg2-asyncpg
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
 
   mysql:
     runs-on: ubuntu-latest
@@ -511,7 +516,16 @@ jobs:
         with:
           python-version: '3.14'
       - run: uv sync --locked --group containers
-      - run: uv run --frozen pytest tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - run: >-
+          uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-mysql
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
 
   # The same tests on MySQL 8.4 through mysqlclient, the C driver that most MySQL installations still use. Sync only:
   # mysqlclient has no async form, so the async half stays aiomysql. It builds from source, so it is a group of its own.
@@ -543,7 +557,16 @@ jobs:
           python-version: '3.14'
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends default-libmysqlclient-dev pkg-config
       - run: uv sync --locked --group containers --group mysqlclient
-      - run: uv run --frozen pytest tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - run: >-
+          uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-mysql-mysqlclient
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
 
   # MariaDB 12.3, the current long-term support line (https://mariadb.org/about/#maintenance-policy), through the
   # same drivers as MySQL. The `mariadb+` URLs make SQLAlchemy name the dialect `mariadb`, which the library's
@@ -575,7 +598,16 @@ jobs:
         with:
           python-version: '3.14'
       - run: uv sync --locked --group containers
-      - run: uv run --frozen pytest tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - run: >-
+          uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-mariadb
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
 
   sqlserver:
     runs-on: ubuntu-latest
@@ -629,7 +661,16 @@ jobs:
               raise SystemExit('SQL Server did not answer')
           connection.execute('CREATE DATABASE dtb')
           EOF
-      - run: uv run --frozen pytest tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - run: >-
+          uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-sqlserver
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
 
   # The OpenSearch backend against a real cluster (tests/test_opensearch_live.py and tests/test_reference_opensearch.py
   # read DTB_OPENSEARCH_URL), once on each server line the library is tested on. Docker runs the digest and ignores
@@ -677,7 +718,55 @@ jobs:
           done
           exit 1
       # -v: the log names each test and its outcome on this leg's server.
-      - run: uv run --frozen pytest -v tests/test_opensearch_live.py tests/test_reference_opensearch.py
+      - run: >-
+          uv run --frozen pytest -v --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_opensearch_live.py tests/test_reference_opensearch.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-opensearch-${{ matrix.version }}
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  # The coverage of the library and scripts/ as the 3.14 tests leg and every container leg measured it, combined, so a
+  # line that only a database or OpenSearch runs counts as covered. The total is reported, and the lines this change
+  # touches must be 95 % covered. The change is the pull request against its base, or a push against the commit
+  # before it.
+  coverage:
+    needs: [tests, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, sqlserver, opensearch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # diff-cover compares with the base
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: uv sync --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          path: legs
+      - name: Combined coverage, then coverage of the changed lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          uv run --frozen coverage combine legs/*/.coverage
+          uv run --frozen coverage report
+          uv run --frozen coverage xml
+          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+            echo "This event names no base commit (a new branch or tag, or a manual run): comparing with HEAD~1."
+            BASE=HEAD~1
+          fi
+          uv run --frozen diff-cover coverage.xml --compare-branch="$BASE" --fail-under=95
+      # The combined coverage goes to Codecov for the README's badge. The upload cannot fail the build, and Codecov's
+      # own statuses are informational (codecov.yml): diff-cover above is the one coverage gate.
+      - name: Upload the coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          fail_ci_if_error: false
 
   # The required status check on main. Runs even when a needed job failed, was cancelled or was skipped; passes only
   # if every needed job (every matrix leg included) succeeded.
@@ -686,7 +775,7 @@ jobs:
     needs:
       [lint, types, tests, pre-commit, commits, release-version, secrets, install-isolation, dist, dist-check,
        minimum-versions, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, sqlserver,
-       opensearch]
+       opensearch, coverage]
     runs-on: ubuntu-latest
     outputs:
       passed: ${{ steps.passed.outputs.passed }}

@@ -15,8 +15,9 @@ requirements and milestones. Notes about the application this was derived from l
 - `uv run pre-commit install` once per clone (it installs the pre-commit and commit-msg hooks);
   `uv run pre-commit run --all-files` runs every hook by hand.
 - `uv run pytest --cov=datatables_backend --cov=scripts --cov-branch --cov-report=xml && uv run diff-cover coverage.xml
-  --compare-branch=origin/main --fail-under=95` checks the changed lines close to CI (CI's 3.14 leg compares with the
-  PR base or the push's previous commit).
+  --compare-branch=origin/main --fail-under=95` checks the changed lines close to CI (CI's `coverage` job compares with
+  the PR base or the push's previous commit, and adds the container legs' coverage, so a line only a database or
+  OpenSearch runs counts there but not here).
 - `uv audit --locked` checks every package in `uv.lock` against the OSV advisory database, as the `Audit` workflow
   does daily; its header in `.github/workflows/audit.yml` says how a finding is dealt with.
 - Container tests (CI runs them; locally they need the servers): `uv sync --group containers`, then
