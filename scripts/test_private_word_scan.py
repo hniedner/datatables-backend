@@ -605,6 +605,17 @@ def test_a_list_word_that_folds_to_nothing_cannot_check(tmp_path: Path, listed: 
     assert ': retype the word or remove the line' in result.stderr  # the fix
 
 
+@pytest.mark.parametrize('listed', [f'{WORD}+', f'+{WORD}'], ids=['at the end', 'at the start'])
+def test_a_list_word_with_a_plus_at_an_end_cannot_check(tmp_path: Path, listed: str):
+    """A `+` reads as a space, so `c++` would load as `c` and block every text that holds the letter."""
+    word_list = write(tmp_path / 'list.txt', f'{SECOND}\n{listed}\n')
+    result = scan(str(write(tmp_path / 'notes.md', 'nothing here\n')), words=word_list)
+    assert result.returncode == 2, result.stderr
+    assert 'word list line 2 starts or ends with +, which reads as a space' in result.stderr
+    assert ': retype the word without it' in result.stderr  # the fix
+    assert WORD.casefold() not in result.stderr.casefold()
+
+
 def test_a_list_line_number_counts_newlines_as_an_editor_does(tmp_path: Path):
     """A form feed on an earlier line is no line break to an editor, so the message must not count it as one."""
     listed = write(tmp_path / 'list.txt', f'{SECOND}\x0c\n{WORD[:3]}\u200b{WORD[3:]}\n')
@@ -1050,7 +1061,16 @@ _ESCAPED = {  # (the list word, the text that holds it escaped)
     'JSON escape': (NON_ASCII, f'Gr{_BACKSLASH}u00fcnspecht'),
     'HTML named entity': (NON_ASCII, 'Gr&uuml;nspecht'),
     'HTML numeric entity': (WORD, f'{WORD[:5]}&#x66;{WORD[6:]}'),
+    'two escape kinds in one word': (WORD, f'{WORD[:4]}&#97;{WORD[5:8]}%63{WORD[9:]}'),
+    'zero-padded HTML entity': (WORD, f'{WORD[:5]}&#0000000102;{WORD[6:]}'),  # a long entity, but only `f`
 }
+
+
+def test_a_decimal_html_entity_too_long_for_a_number_is_read_without_a_crash(tmp_path: Path, words: Path):
+    """Python refuses to read more than 4300 digits as an integer, which `html.unescape` does for `&#...;`; such an
+    entity names no character, and a clean file holding one must stay clean, not crash or block every commit."""
+    result = scan(str(write(tmp_path / 'notes.md', f'hello &#{"1" * 5000};\n')), words=words)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize('where', ['file', 'history'])

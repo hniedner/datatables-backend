@@ -36,7 +36,8 @@ Every text the scan reads (a file's contents, path or link target, an object, a 
 commit message file) is read from its bytes as UTF-8 (or by its byte order mark) and also in the encodings
 ``other_readings`` tries, so a Latin-1 or UTF-16 word is found in any of them; after a byte order mark, the bytes
 that follow it are read in all of them too, since a mark need not match the text behind it. Each reading is read once
-more with one level of URL encoding (as UTF-8), HTML entities and JSON ``\\uXXXX`` escapes decoded (``unescaped``).
+more with one level of URL encoding (as UTF-8), HTML entities and JSON ``\\uXXXX`` escapes decoded, each kind on its
+own and, when it holds several, all of them together (``unescaped``).
 Only the word list is read as UTF-8 alone. Objects are read as stored: ``git replace`` is ignored, since a push sends
 the originals, and an object whose bytes are not the object its id names cannot be checked.
 
@@ -46,14 +47,14 @@ stash is held by ``refs/stash``, so drop it first (``git stash drop``).
 
 Not covered (#237): ``git branch NAME`` or ``git tag`` followed directly by a push with no commit or checkout between,
 and a push naming a remote ref that no local ref holds (``git push origin HEAD:refs/heads/NAME``) that brings no new
-commit, since pre-commit runs no pre-push hook for a push without a new commit; and the remote names of the other refs
-in one push, which pre-commit does not pass to the hook (their objects are still scanned). Closing them needs a git
-hook of its own outside pre-commit. Also not covered: a word escaped twice (``%2566``), percent-encoded in an encoding
-other than UTF-8, or in another escape (a Python ``\\x``, quoted-printable, base64); words inside compressed
-containers (zip-based office files, PDF streams, ``.gz``); a gitlink path at commit time, since the commit-stage hooks
-filter submodules out (``.gitmodules`` itself is scanned; the pre-push history scan finds the path); and anything
-authored on GitHub itself or pushed from a clone without the hooks, since no server-side scan exists (the owner's
-decision of 2026-11-28; #268 scans what is posted through ``gh``).
+commit, since pre-commit runs no pre-push hook for a new remote ref that brings no new commit; and the remote names of
+the other refs in one push, which pre-commit does not pass to the hook (their objects are still scanned). Closing them
+needs a git hook of its own outside pre-commit. Also not covered: a word escaped twice in one kind (``%2566``),
+percent-encoded in an encoding other than UTF-8, or in another escape (a Python ``\\x``, quoted-printable, base64);
+words inside compressed containers (zip-based office files, PDF streams, ``.gz``); a gitlink path at commit time,
+since the commit-stage hooks filter submodules out (``.gitmodules`` itself is scanned; the pre-push history scan finds
+the path); and anything authored on GitHub itself or pushed from a clone without the hooks, since no server-side scan
+exists (the owner's decision of 2026-11-28; #268 scans what is posted through ``gh``).
 
 The commit message is cut and stripped only where git's own commit template shows git will, and only in English: git
 must run with an English ``LC_MESSAGES`` for its template lines to be recognised. Under another locale the scan reads
@@ -70,6 +71,7 @@ import bisect
 import codecs
 from collections.abc import Iterable
 from collections.abc import Iterator
+import functools
 import hashlib
 import html
 import itertools
@@ -123,6 +125,8 @@ _DOT_ABOVE = chr(0x0307)
 _URL_ESCAPE = re.compile(r'%[0-9a-fA-F]{2}')
 _HTML_ENTITY = re.compile(r'&#|&[a-zA-Z]')
 _JSON_ESCAPE = re.compile(r'\\u([0-9a-fA-F]{4})')
+#: A decimal HTML entity of eight digits or more, leading zeros aside: above U+10FFFF, so it names no character
+_LONG_DECIMAL = re.compile(r'&#0*[1-9][0-9]{7,};?')
 
 _BOMS = [
     (codecs.BOM_UTF32_LE, 'utf-32'),
@@ -135,10 +139,10 @@ _BOMS = [
 
 class CouldNotCheckError(Exception):
     """The scan cannot check: no usable word list (none readable, not UTF-8, a format, control or separator character
-    (Unicode Cf but the joiners U+200C and U+200D, Cc, Zl, Zp), a replacement character U+FFFD, a note after a word or
-    a word that folds to nothing, or no word in it), a ``--message`` call that does not name exactly one file, or an
-    object could not be read. (A failing git or file system raises CalledProcessError or OSError, which ``main``
-    answers the same way.)"""
+    (Unicode Cf but the joiners U+200C and U+200D, Cc, Zl, Zp), a replacement character U+FFFD, a note after a word, a
+    word that folds to nothing or a ``+`` at a word's start or end, or no word in it), a ``--message`` call that does
+    not name exactly one file, or an object could not be read. (A failing git or file system raises
+    CalledProcessError or OSError, which ``main`` answers the same way.)"""
 
 
 def load_words() -> Words:
@@ -179,7 +183,8 @@ def _word(number: int, line: str) -> str:
 
     A ``+`` in a word is a space, as ``squeeze`` reads it on both sides, so ``c++x`` matches ``c x`` too: looser, never
     a miss. A word that folds to nothing (only ``+``, a joiner or a variation selector) is refused, since every text
-    holds it."""
+    holds it, and so is one that starts or ends with ``+``, which would load shorter than typed (``c++`` as ``c``) and
+    match far more than the word."""
     word = line.strip()
     if re.search(r'\s#', fold(word)):  # first: a note after a tab gets the note's fix, which keeps the note
         raise CouldNotCheckError(
@@ -194,10 +199,21 @@ def _word(number: int, line: str) -> str:
             f'word list line {number} holds a replacement character (a letter lost when the list was converted to '
             'UTF-8): retype the word'
         )
+    return _squeezed_word(number, word)
+
+
+def _squeezed_word(number: int, word: str) -> str:
+    """The squeezed word, or CouldNotCheckError when folding leaves no letter or a ``+`` at an end (``_word``)."""
+    folded = fold(word).strip()
     if not (squeezed := squeeze(word)):
         raise CouldNotCheckError(
             f'word list line {number} holds no letter once folded (only `+` or characters that render as nothing, '
             'which every text holds): retype the word or remove the line'
+        )
+    if folded.startswith('+') or folded.endswith('+'):
+        raise CouldNotCheckError(
+            f'word list line {number} starts or ends with +, which reads as a space, so the word would lose it: '
+            'retype the word without it'
         )
     return squeezed
 
@@ -248,26 +264,45 @@ def other_readings(data: bytes) -> list[str]:
 
 def unescaped(text: str) -> list[str]:
     """The text with one level of each escape a published file commonly holds decoded: URL encoding (``%C3%BC``) read
-    as UTF-8, HTML entities (``&uuml;``, ``&#252;``) and JSON's ``\\u00fc`` (a surrogate pair joined). An escape is
-    tried only when the text holds one, since each form is folded whole again. URL encoding's ``+`` for a space needs
-    no form of its own: ``squeeze`` reads a ``+`` as a space."""
-    forms: list[str] = []
-    if _URL_ESCAPE.search(text):
-        forms.append(urllib.parse.unquote(text))
-    if _HTML_ENTITY.search(text):
-        forms.append(html.unescape(text))
-    if _JSON_ESCAPE.search(text):
-        joined = _JSON_ESCAPE.sub(lambda escape: chr(int(escape[1], 16)), text)
-        forms.append(joined.encode('utf-16', 'surrogatepass').decode('utf-16', 'surrogatepass'))
+    as UTF-8, HTML entities (``&uuml;``, ``&#252;``) and JSON's ``\\u00fc`` (a surrogate pair joined), each on its
+    own, and all of them one after another when the text holds more than one kind, so a word whose letters use two
+    kinds is found. An escape is tried only when the text holds one, since each form is folded whole again. URL
+    encoding's ``+`` for a space needs no form of its own: ``squeeze`` reads a ``+`` as a space."""
+    held = [decoder for pattern, decoder in _DECODERS if pattern.search(text)]
+    forms = [decoder(text) for decoder in held]
+    if len(held) > 1:
+        forms.append(functools.reduce(lambda form, decoder: decoder(form), held, text))
     return forms
+
+
+def _html_unescaped(text: str) -> str:
+    """``html.unescape``, which reads a decimal entity's digits as an integer and so raises ValueError past Python's
+    4300 digits. A decimal entity of eight digits or more (leading zeros aside) is above U+10FFFF, which it answers
+    with U+FFFD, so such an entity is given U+FFFD first."""
+    return html.unescape(_LONG_DECIMAL.sub(chr(0xFFFD), text))
+
+
+def _json_unescaped(text: str) -> str:
+    """The text with JSON's ``\\uXXXX`` escapes decoded, a surrogate pair joined."""
+    joined = _JSON_ESCAPE.sub(lambda escape: chr(int(escape[1], 16)), text)
+    return joined.encode('utf-16', 'surrogatepass').decode('utf-16', 'surrogatepass')
+
+
+#: Each escape ``unescaped`` decodes: what shows the text holds one, and its decoder
+_DECODERS = [
+    (_URL_ESCAPE, urllib.parse.unquote),
+    (_HTML_ENTITY, _html_unescaped),
+    (_JSON_ESCAPE, _json_unescaped),
+]
 
 
 def content_hits(data: bytes, words: Words) -> list[int]:
     """The list lines of the words the bytes hold in any reading but ``decode``'s, and in any reading, ``decode``'s
-    too, once its escapes are decoded (``unescaped``)."""
+    too, once its escapes are decoded (``unescaped``). The decoded forms are made one reading at a time, so a large
+    object full of escapes is not held in memory several times over."""
     readings = other_readings(data)
-    escaped = [form for reading in (decode(data), *readings) for form in unescaped(reading)]
-    return sorted({number for reading in (*readings, *escaped) for number in hits(reading, words)})
+    escaped = (form for reading in (decode(data), *readings) for form in unescaped(reading))
+    return sorted({number for reading in itertools.chain(readings, escaped) for number in hits(reading, words)})
 
 
 def fold(text: str) -> str:
