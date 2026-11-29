@@ -381,7 +381,8 @@ class SearchTable:
         number kind other than the field's, a date or a boolean field declared a string, a field mapped two ways
         across the indices, one that is not mapped, or one that an order needs and cannot be sorted) raises one
         ``SchemaError`` that lists every such column with the declaration that fits. A column that only shows its
-        field is not checked. Nothing else depends on the check: ``fetch`` answers from the declaration alone.
+        field is not checked. An index pattern that matches no index raises ``SchemaError`` too. Nothing else depends
+        on the check: ``fetch`` answers from the declaration alone.
 
         Returns:
             True when the mapping fits. False when the server refuses the call because the user lacks the
@@ -456,7 +457,7 @@ class SearchTable:
         """What does not fit between ``column`` and the mapping of its field, or None: the type first, then the
         keyword sub-field of a ``text+keyword`` column, then whether an order or the key can sort by it."""
         return (
-            _type_mismatch(column, fields)
+            _type_mismatch(column, fields, key=column in self.unique_key)
             or _keyword_mismatch(column, fields)
             or _sort_mismatch(column, fields, key=column in self.unique_key)
         )
@@ -781,8 +782,8 @@ _FITTING: dict[str, str] = {
 
 
 def _forbidden(error: Exception) -> bool:
-    """Whether the server refused the call for a privilege the user lacks: opensearch-py's
-    ``AuthorizationException`` carries 403, as does any client error that gives a ``status_code``."""
+    """Whether the server refused the call with a 403, as for a privilege the user lacks: opensearch-py's
+    ``AuthorizationException`` carries 403; any other error whose ``status_code`` is 403 counts too."""
     return getattr(error, 'status_code', None) == _FORBIDDEN
 
 
@@ -803,7 +804,7 @@ def _expected(column: Column) -> frozenset[str]:
     }[_type_of(column)]
 
 
-def _type_mismatch(column: Column, fields: _FieldCaps) -> str | None:
+def _type_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | None:
     """Whether ``column``'s field is mapped once, as a type its declaration reads."""
     where = f'The column "{column.name}" reads the field "{column.source}"'
     types = _types(fields, column.source)
@@ -819,7 +820,8 @@ def _type_mismatch(column: Column, fields: _FieldCaps) -> str | None:
         return None
     fix = _FITTING.get(mapped)
     if fix is None:
-        return f'{where}, mapped as {mapped}, which no column type reads. Declare it searchable=False, orderable=False.'
+        only_show = 'Name another key' if key else 'Declare it searchable=False, orderable=False'
+        return f'{where}, mapped as {mapped}, which no column type reads. {only_show}.'
     return f'{where}, mapped as {mapped}, which its declaration does not read. Declare it {fix}.'
 
 

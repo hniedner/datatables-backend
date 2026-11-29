@@ -211,7 +211,8 @@ if not docs.check_mapping_sync(client):  # or: await docs.check_mapping(async_cl
 One `_field_caps` call reads the fields that a filter, an order or the key reaches. One `SchemaError` lists every
 column whose field does not fit, each with the declaration that does. A column whose field is mapped two ways across
 the indices of an alias or a pattern is listed, and so is one whose field is not mapped, or one that an order sorts by
-and that has no doc values. The check returns `True` when everything fits.
+and that has no doc values. An index pattern that matches no index raises `SchemaError` too. The check returns `True`
+when everything fits.
 
 The check needs the privilege `indices:data/read/field_caps`. The `read` action group has it and the `search` group
 has not (MEASURED, decision 013). Without it the server answers 403, and the check returns `False` and logs one

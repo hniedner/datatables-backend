@@ -617,8 +617,8 @@ A word on analysed text is a `match_phrase`, which needs the token positions the
 ### A character that a normalizer folds to `*`, `?` or `\` can be searched as a wildcard
 
 A keyword field with a normalizer that folds to ASCII (`asciifolding`) turns some characters into `*`, `?` or `\`,
-in what it stores and in a search pattern, where they are then the pattern's own syntax. The library does not
-read the mapping. It sends a substring search (the global search, a column search, `contains`, `starts`, `ends`
+in what it stores and in a search pattern, where they are then the pattern's own syntax. No request reads the
+mapping, and the start-up check does not see a normalizer (`_field_caps` does not report it). The library sends a substring search (the global search, a column search, `contains`, `starts`, `ends`
 and their negations) with a fullwidth `＊` (U+FF0A), `？` (U+FF1F) or `＼` (U+FF3C) in a form the server reads as
 that character, so it finds the rows holding the ASCII or the fullwidth character there. What is left is a limit
 of the library.

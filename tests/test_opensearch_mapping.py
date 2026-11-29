@@ -137,13 +137,17 @@ def test_the_async_check_answers_as_the_sync_one():
         pytest.param({'body': caps('keyword')}, r'"body".*keyword.*text="keyword"', id='text-on-keyword'),
         pytest.param({'pages': caps('long')}, r'"pages".*long.*number="long"', id='wrong-number-kind'),
         pytest.param({'pages': caps('keyword')}, r'"pages".*keyword.*text="keyword"', id='number-on-keyword'),
-        pytest.param({'created': caps('text', aggregatable=False)}, r'"created".*text', id='date-on-text'),
-        pytest.param({'active': caps('keyword')}, r'"active".*keyword', id='boolean-on-keyword'),
+        pytest.param({'created': caps('text', aggregatable=False)}, r'"created".*text.*text="text"', id='date-on-text'),
+        pytest.param({'active': caps('keyword')}, r'"active".*keyword.*text="keyword"', id='boolean-on-keyword'),
         # #264's cases 3 and 4: a date and a boolean field declared as string columns
         pytest.param({'body': caps('date')}, r'"body".*date.*type="date"', id='string-on-date'),
         pytest.param({'body': caps('boolean')}, r'"body".*boolean.*type="boolean"', id='string-on-boolean'),
-        pytest.param({'pages': None}, r'"pages".*not mapped', id='unmapped'),
-        pytest.param({'pages': caps('ip')}, r'"pages".*ip', id='a-type-no-column-reads'),
+        pytest.param({'pages': None}, r'"pages".*not mapped.*Map the field', id='unmapped'),
+        pytest.param(
+            {'pages': caps('ip')}, r'"pages".*ip.*searchable=False, orderable=False', id='a-type-no-column-reads'
+        ),
+        pytest.param({'id': caps('ip')}, r'"id".*ip.*Name another key', id='a-type-no-column-reads-on-the-key'),
+        pytest.param({'title.keyword': caps('long')}, r'"title".*no keyword sub-field', id='sub-field-of-another-type'),
     ],
 )
 def test_a_field_whose_mapping_does_not_fit_its_column_is_a_schema_error_that_names_the_fix(
@@ -152,6 +156,36 @@ def test_a_field_whose_mapping_does_not_fit_its_column_is_a_schema_error_that_na
     """SPEC-D8.5: the message names the column, what its field is mapped as and the declaration that fits it."""
     fields = {name: entry for name, entry in {**FITTING, **mapped}.items() if entry is not None}
     assert re.search(expected, mismatch(fields), re.DOTALL)
+
+
+@pytest.mark.parametrize(
+    ('column', 'mapped'),
+    [
+        (IndexColumn('n', text='text'), {'n': caps('match_only_text', aggregatable=False)}),
+        (IndexColumn('n', text='keyword'), {'n': caps('constant_keyword')}),
+        (Column('n', type='date'), {'n': caps('date_nanos')}),
+        (Column('n', type='number', searchable=False), {'n': caps('long')}),  # sorted by, with no kind
+    ],
+    ids=['match-only-text', 'constant-keyword', 'date-nanos', 'number-without-a-kind'],
+)
+def test_each_mapping_type_a_declaration_reads_fits_it(column: Column, mapped: dict[str, Any]):
+    """SPEC-D8.5: `match_only_text` is `text` without positions (the default of a logs mapping), `constant_keyword`
+    a `keyword` with one value, `date_nanos` a date; a number column that no filter reaches takes no kind (PRD-D23),
+    so any number type fits it."""
+    table = SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
+    assert checked({'id': caps('keyword'), **mapped}, table) is True
+
+
+def test_the_key_must_be_sortable_also_when_it_is_declared_neither_orderable_nor_searchable():
+    """SPEC-D8.5: every order ends with the key's sort, so its field is checked whatever its flags; a column
+    declared `orderable=False` outside the key is not."""
+    key = IndexColumn('id', text='keyword', orderable=False, searchable=False)
+    table = SearchTable('docs', [key, IndexColumn('code', text='keyword', orderable=False)], unique_key='id')
+    unsortable = caps('keyword', aggregatable=False)
+    assert re.search(
+        r'"id".*cannot be sorted.*Name another key', mismatch({'id': unsortable, 'code': caps('keyword')}, table)
+    )
+    assert checked({'id': caps('keyword'), 'code': unsortable}, table) is True
 
 
 def test_a_type_conflict_across_indices_is_a_schema_error_that_names_each_type_and_index():
@@ -214,6 +248,8 @@ def test_a_refused_privilege_returns_false_and_logs_once_what_to_grant(caplog: p
     assert '"docs"' in record.getMessage()
     assert 'indices:data/read/field_caps' in record.getMessage()
     assert 'secret-user' not in record.getMessage()
+    assert record.exc_info is None
+    assert 'secret-user' not in repr(vars(record))
 
 
 @pytest.mark.parametrize(

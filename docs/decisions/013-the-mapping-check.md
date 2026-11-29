@@ -12,7 +12,11 @@ measurements made for it on 2026-11-29. The requirement is PRD-D8. Nothing here 
 - A permission refusal does not fail start-up (owner's condition, 2026-11-29). The check returns `False`, logs one
   WARNING on the library's logger and leaves the table answering as before. Only a real mismatch raises `SchemaError`.
 - The return value is a bool, with no `strict=` option (advisor, 2026-11-29). An adopter who wants a hard start-up
-  writes `if not table.check_mapping_sync(client): raise ...`. Only a 403 maps to `False`: a missing index (404), a
+  writes `if not table.check_mapping_sync(client): raise ...`. Only a 403 maps to `False`, any 403: the owner's
+  condition names it, and a refusal is not always a `security_exception` (a managed service's own access policy may
+  answer with its own body, INFERRED). So a 403 for an index outside the user's patterns, such as a misspelt name, is
+  reported as "not checked", and the warning says the user may lack the privilege or may not reach the index. A
+  missing index (404), a
   user the cluster does not know (401) and a cluster out of reach raise as they come, since a check that swallowed
   them would report a wrong index name as fitting.
 - The warning is one line on `datatables_backend`. Its message starts with the event name

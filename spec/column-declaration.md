@@ -48,8 +48,9 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   column on `keyword`; a string column on a `date` (`type="date"`) or a `boolean` field (`type="boolean"`); an unmapped
   field (`not mapped`); a field of a type no column type reads (`ip`); and a field mapped `integer` in one index and
   `long` in another (naming each type and its indices). Several mismatches are listed in one error. A field
-  `unmapped` in some of the indices only fits. A field that is not aggregatable raises on the key and on an
-  orderable column (`orderable=False`), not on a column declared `orderable=False`. An answer with no indices raises
+  `unmapped` in some of the indices only fits. A field that is not aggregatable raises on the key (`Name another key`,
+  also when the key is declared `orderable=False` and `searchable=False`) and on an orderable column (whose message
+  says `orderable=False`), not on a column declared `orderable=False` outside the key. An answer with no indices raises
   `No index matches`.
 - **SPEC-D8.6** [OS] A 403 `AuthorizationException` (the user lacks `indices:data/read/field_caps`) returns False. It
   logs one WARNING on `datatables_backend` that holds `datatables_mapping_not_checked`, the index and the privilege,
