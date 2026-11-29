@@ -12,8 +12,9 @@ line of a requirement's section, its reason's further lines included, has ``#`` 
 space. A heading line that holds ``PRD-`` and is not a requirement's heading
 (another level, indented, with more text) is a finding, so a heading names a requirement id only when it is that
 requirement's own. A table line whose first cell starts with ``PRD-``, decorated or linked, which was the layout
-before the sections, is a finding too. A requirement written in neither form (a bold line, a list item) is not seen;
-it surfaces only when a statement states it.
+before the sections, is a finding too, as is a line that starts with a ``PRD-`` id as a list item or in bold, the
+forms a requirement written as neither would take. An id at the start of a plain line is read as prose (a wrapped
+sentence), so a requirement written as a plain paragraph is not seen; it surfaces only when a statement states it.
 
 A spec statement is one paragraph: a list item in a ``*.md`` file directly in the specs directory (not in a
 subdirectory, and not ``README.md``) that starts ``- **SPEC-X1.n** `` followed by text, plus the indented lines that
@@ -39,15 +40,18 @@ Findings, one line each on stderr, exit status 1:
   exercises the behaviour the statement states. ``ENFORCED`` holds the enforced PRD ids or letters; ``--enforce``
   replaces it;
 - a test file naming a statement that no spec holds;
-- an ``xfail`` in the tests that is not a call of a mark with ``strict=True``, ``raises=`` and a ``reason`` that names
-  an issue (``#47``): a bare mark, ``pytest.xfail()`` (it cannot be strict) and ``xfail`` imported by name are
-  findings too. That the issue is still open is not checked: a fixed behaviour makes a strict xfail fail, and the
+- an ``xfail`` in the tests, or in a ``*.py`` file under each ``--xfail-dirs`` directory (``scripts`` and
+  ``examples``, whose statement citations are not read), that is not a call of a mark with ``strict=True``,
+  ``raises=`` and a ``reason`` that names an issue (``#47``): a bare mark, ``pytest.xfail()`` (it cannot be strict)
+  and ``xfail`` imported by name are findings too. That the issue exists, is still open and is the right one is not
+  checked, as that needs GitHub and this check runs offline: a fixed behaviour makes a strict xfail fail, and the
   reviewer reads the rest at each issue close;
 - an ``--enforce`` entry (or ``ENFORCED`` one) that is neither a PRD id nor the letter of one.
 
-An unreadable PRD, specs or tests directory is a usage error (exit status 2).
+An unreadable PRD, specs, tests or ``--xfail-dirs`` directory is a usage error (exit status 2).
 
-Usage: trace_check.py [--prd docs/PRD.md] [--specs spec] [--tests tests] [--enforce ID ...]
+Usage: trace_check.py [--prd docs/PRD.md] [--specs spec] [--tests tests] [--xfail-dirs scripts examples]
+[--enforce ID ...]
 """
 
 import argparse
@@ -72,6 +76,7 @@ ENFORCED = (
     'F',
 )
 TABLE_ROW = re.compile(r'^\s*\|\s*[*_`~\[]*PRD-')
+LISTED = re.compile(r'^\s*(?:(?:[-*+]|\d+[.)])\s+[*_`~\[]*|\*\*|__)PRD-[A-Z]+\d')
 HEADING_LINE = re.compile(r'^\s*#')
 HEADING = re.compile(r'^#### (PRD-[A-Z]+\d+)$')
 SECTION = re.compile(
@@ -105,8 +110,8 @@ def requirements(name: str, text: str) -> tuple[list[tuple[str, str]], list[str]
     findings: list[str] = []
     lines = [line.rstrip() for line in text.splitlines()]
     for number, line in enumerate(lines, 1):
-        if TABLE_ROW.match(line):
-            findings.append(f'{name}:{number} is a requirement row, not a section')
+        if form := _form_finding(line):
+            findings.append(f'{name}:{number} {form}')
         if not HEADING_LINE.match(line) or 'PRD-' not in line:
             continue
         requirement = _requirement(lines, number)
@@ -115,6 +120,15 @@ def requirements(name: str, text: str) -> tuple[list[tuple[str, str]], list[str]
         else:
             rows.append(requirement)
     return rows, findings
+
+
+def _form_finding(line: str) -> str | None:
+    """What is wrong with a line that writes a requirement in a form other than its heading, if it does."""
+    if TABLE_ROW.match(line):
+        return 'is a requirement row, not a section'
+    if LISTED.match(line):
+        return 'starts with a requirement id as a list item or in bold, not as a heading'
+    return None
 
 
 def _requirement(lines: list[str], number: int) -> tuple[str, str] | str:
@@ -301,8 +315,9 @@ def _test_findings(
 
 def _read_inputs(
     args: argparse.Namespace, parser: argparse.ArgumentParser
-) -> tuple[str, list[tuple[str, str]], list[tuple[str, str]]]:
-    """The PRD's text, the spec files and the test files as (name, text); an unreadable input is a usage error."""
+) -> tuple[str, list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]]]:
+    """The PRD's text, the spec files, the test files and the other files to scan for xfails as (name, text); an
+    unreadable input is a usage error."""
     try:
         prd_text = args.prd.read_text(encoding='utf-8')
         if not args.specs.is_dir():
@@ -312,15 +327,18 @@ def _read_inputs(
             for path in sorted(args.specs.iterdir())
             if path.suffix == '.md' and path.name != 'README.md' and not path.is_dir()
         ]
-        if not args.tests.is_dir():
-            parser.error(f'{args.tests} is not a directory')
-        tests = [
-            (path.relative_to(args.tests).as_posix(), path.read_text(encoding='utf-8'))
-            for path in sorted(args.tests.rglob('*.py'))
-        ]
+        tests = [(path.relative_to(args.tests).as_posix(), text) for path, text in _python(args.tests, parser)]
+        others = [(path.as_posix(), text) for directory in args.xfail_dirs for path, text in _python(directory, parser)]
     except (OSError, UnicodeDecodeError) as error:
         parser.error(f'cannot read the input: {error}')
-    return prd_text, files, tests
+    return prd_text, files, tests, others
+
+
+def _python(directory: Path, parser: argparse.ArgumentParser) -> list[tuple[Path, str]]:
+    """Each ``*.py`` file under ``directory`` with its text; a missing directory is a usage error."""
+    if not directory.is_dir():
+        parser.error(f'{directory} is not a directory')
+    return [(path, path.read_text(encoding='utf-8')) for path in sorted(directory.rglob('*.py'))]
 
 
 def main() -> int:
@@ -328,10 +346,12 @@ def main() -> int:
     parser.add_argument('--prd', type=Path, default=Path('docs/PRD.md'))
     parser.add_argument('--specs', type=Path, default=Path('spec'))
     parser.add_argument('--tests', type=Path, default=Path('tests'))
+    parser.add_argument('--xfail-dirs', nargs='*', type=Path, default=[Path('scripts'), Path('examples')])
     parser.add_argument('--enforce', nargs='*', default=list(ENFORCED))
     args = parser.parse_args()
-    prd_text, files, tests = _read_inputs(args, parser)
+    prd_text, files, tests, others = _read_inputs(args, parser)
     findings, summary = check(args.prd.name, prd_text, files, tests, args.enforce)
+    findings.extend(finding for name, text in others for finding in xfail_findings(name, text))
     for finding in findings:
         print(finding, file=sys.stderr)
     if findings:

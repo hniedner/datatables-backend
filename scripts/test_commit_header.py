@@ -1,8 +1,8 @@
 """The commit-msg hook `commit-header` (decision 009, section 4).
 
 The test reads the hook from `.pre-commit-config.yaml` and runs pre-commit's own pygrep command on it, so it cannot
-drift from what a commit runs. CI's refusal of `fixup!`, `squash!`, `amend!`, `Merge ` and `#` headers is shell inside
-a workflow step and has no test here; its simulation is in the pull request that added it.
+drift from what a commit runs. CI's check of a change's commits, which runs the same hook, is tested in
+scripts/test_check_commits.py.
 """
 
 from __future__ import annotations
@@ -10,9 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 import subprocess
 import sys
-from typing import Any
 
-import yaml
+import check_commits
 
 ROOT = Path(__file__).parent.parent
 
@@ -64,24 +63,13 @@ CASES: dict[str, bool] = {
 }
 
 
-def config() -> dict[str, Any]:
-    return yaml.safe_load((ROOT / '.pre-commit-config.yaml').read_text())
-
-
-def hook() -> dict[str, Any]:
-    found = [h for repo in config()['repos'] for h in repo['hooks'] if h['id'] == 'commit-header']
-    assert len(found) == 1, 'the commit-msg hook `commit-header` is missing or listed twice'
-    return found[0]
-
-
 def test_a_header_is_accepted_or_refused(tmp_path: Path) -> None:
     """A change to the pattern, its flags or its YAML quoting changes which headers a commit may carry.
 
     The accepted and refused sets are the rule of section 4: a dropped `--multiline` or `--negate`, `^` for `\\A`, a
     lost or extra type, a length counted in bytes, or comment lines no longer skipped each turn a row of this table.
     """
-    h = hook()
-    assert h['language'] == 'pygrep'
+    h = check_commits.hook()
     assert h['stages'] == ['commit-msg']
     by_file: dict[str, str] = {}
     for index, message in enumerate(CASES):

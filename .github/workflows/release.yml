@@ -72,8 +72,10 @@ jobs:
       contents: read
     # zizmor asks for `$/...` here, which actionlint 1.7.12 rejects (rhysd/actionlint#711): the ignore goes when
     # actionlint accepts it. actionlint 1.7.12 also rejects the `cache-mode` key: once it accepts that, a top-level
-    # `cache-mode: none` belongs in this workflow, so that the jobs' tokens allow no cache access at all. Until then
-    # the jobs that build or check a release restore no cache because setup-uv runs with `enable-cache: false`.
+    # `cache-mode: none` belongs in this workflow, so that the jobs' tokens allow no cache access at all. Until then no
+    # job of a tag run restores a cache: setup-uv's default `enable-cache: auto` turns caching off for a tag push (the
+    # v0.4.0 run logs "Caching is disabled for tag pushes"), and `dist` and `dist-check` set `false`, so a rehearsal
+    # builds and checks without one too. scripts/test_ci_gate.py refuses any other setting in ci.yml.
     uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
 
   # Creates the GitHub release as a draft, before anything is uploaded: the notes are the version's CHANGELOG section

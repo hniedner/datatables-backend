@@ -8,8 +8,10 @@ the ``.gitignore`` that ``uv build`` writes there) and:
 
 - no member name appears more than once in the sdist or in the wheel (reading a member by name returns its last
   copy, and which copy an installer keeps depends on its reader);
-- each file's metadata states that version, and every requirement it states names a package that the committed
-  ``pyproject.toml`` declares as a dependency or under an extra;
+- each file's metadata states that version, and the ``Requires-Python``, ``License-Expression`` and set of
+  ``Requires-Dist`` that the committed ``pyproject.toml`` declares, a requirement of an extra carrying
+  ``extra == '<name>'`` as the build writes it (an extra's requirement with a marker of its own, which the build
+  writes as ``(<marker>) and extra == '<name>'``, would be a finding: none has one);
 - every sdist member lies under ``datatables_backend-<version>/`` and is ``PKG-INFO`` or a file git tracks, so a
   build in a working checkout cannot ship an untracked file;
 - no sdist member has ``local``, ``.claude`` or ``CLAUDE.local.md`` as any part of its path, at any depth (``local``
@@ -24,7 +26,9 @@ the ``.gitignore`` that ``uv build`` writes there) and:
   the commit holds ``LICENSE``.
 
 The build writes ``PKG-INFO``, ``METADATA``, ``WHEEL`` and ``RECORD`` itself, so git has nothing to compare them
-with: of their content only the version and the requirement names are checked.
+with: of their content only the fields above are checked. The build writes a requirement in its own spelling, so
+two are compared with the package name normalised and, in the rest, white space dropped, ``"`` read as ``'`` and
+case ignored.
 
 Findings go to stderr, one line each, with exit status 1. Run it from anywhere inside the checkout.
 """
@@ -73,14 +77,21 @@ def canonical(name: str) -> str:
     return re.sub(r'[-_.]+', '-', name).lower()
 
 
-def requirement_name(requirement: str) -> str:
-    return canonical(re.split(r'[^A-Za-z0-9._-]', requirement.strip(), maxsplit=1)[0])
+def normal(requirement: str) -> str:
+    """A requirement as compared: its name normalised, then the rest without white space, with ``'`` for ``"``."""
+    text = requirement.strip()
+    name = re.split(r'[^A-Za-z0-9._-]', text, maxsplit=1)[0]
+    return canonical(name) + re.sub(r'\s+', '', text.removeprefix(name)).replace('"', "'").lower()
 
 
-def declared_requirements() -> set[str]:
+def declared() -> tuple[dict[str, str], str, str]:
+    """The committed pyproject.toml's requirements, by their normal form, its Requires-Python and its license."""
     project = tomllib.loads((committed('pyproject.toml') or b'').decode())['project']  # no such file: a KeyError
-    extras = [r for requirements in project['optional-dependencies'].values() for r in requirements]
-    return {requirement_name(r) for r in [*project['dependencies'], *extras]}
+    extras = [
+        f"{r}; extra == '{canonical(e)}'" for e, listed in project['optional-dependencies'].items() for r in listed
+    ]
+    requirements = [*project['dependencies'], *extras]
+    return {normal(r): r for r in requirements}, project['requires-python'], project['license']
 
 
 def check_tag(tag: str, version: str) -> list[str]:
@@ -89,12 +100,24 @@ def check_tag(tag: str, version: str) -> list[str]:
 
 def check_metadata(what: str, text: str, version: str) -> list[str]:
     metadata = email.message_from_string(text)
-    stated = metadata['Version']
-    findings = [] if stated == version else [f'{what}: its metadata states version {stated}, not {version}']
-    required = {requirement_name(r) for r in metadata.get_all('Requires-Dist') or []}
-    return findings + [
-        f'{what}: its metadata requires {name}, which pyproject.toml does not declare'
-        for name in sorted(required - declared_requirements())
+    requirements, python, license_expression = declared()
+    wanted = {'Version': version, 'Requires-Python': python, 'License-Expression': license_expression}
+    findings = [
+        f'{what}: its metadata states {name} {metadata[name]}, not {value}'
+        for name, value in wanted.items()
+        if re.sub(r'\s+', '', metadata[name] or '') != re.sub(r'\s+', '', value)
+    ]
+    stated = {normal(r): r for r in metadata.get_all('Requires-Dist') or []}
+    return [
+        *findings,
+        *(
+            f'{what}: its metadata requires {stated[r]}, which pyproject.toml does not declare'
+            for r in sorted(stated.keys() - requirements.keys())
+        ),
+        *(
+            f'{what}: its metadata lacks {requirements[r]}, which pyproject.toml declares'
+            for r in sorted(requirements.keys() - stated.keys())
+        ),
     ]
 
 
@@ -104,8 +127,9 @@ def check_sdist(path: Path, version: str, tracked: set[str]) -> list[str]:
         findings = [f'sdist: {name.removeprefix(prefix)} {TWICE}' for name in repeated(archive.getnames())]
         for name in dict.fromkeys(archive.getnames()):
             inner = name.removeprefix(prefix)
-            member = archive.extractfile(name)
-            content = member.read() if member else None  # None: not a regular file
+            member = archive.getmember(name)  # the last copy, as a reader by name gets it
+            # None: not a regular file, never read (extractfile would follow a link, or fail on one that leads nowhere)
+            content = file.read() if member.isfile() and (file := archive.extractfile(member)) else None
             if inner == name:
                 findings.append(f'sdist: {name} is outside {prefix}')
             else:
