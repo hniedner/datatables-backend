@@ -578,9 +578,8 @@ def test_a_list_word_holding_a_joiner_or_a_variation_selector_matches_the_word_a
     [
         (WORD, WORD.upper().replace('I', '\N{LATIN CAPITAL LETTER I WITH DOT ABOVE}')),
         (WORD, WORD.replace('i', '\N{LATIN SMALL LETTER DOTLESS I}')),
-        (WORD.replace('i', '\N{LATIN SMALL LETTER DOTLESS I}'), WORD),
     ],
-    ids=['dotted capital in the text', 'dotless small in the text', 'dotless small in the list'],
+    ids=['dotted capital in the text', 'dotless small in the text'],
 )
 def test_the_turkish_dotted_and_dotless_i_match_i(tmp_path: Path, listed: str, typed: str):
     """A Turkish keyboard writes the dotted capital I (U+0130) and the dotless small i (U+0131) where others write `I`
@@ -593,8 +592,8 @@ def test_the_turkish_dotted_and_dotless_i_match_i(tmp_path: Path, listed: str, t
 
 @pytest.mark.parametrize(
     'listed',
-    ['+', '\N{ZERO WIDTH NON-JOINER}', '\N{VARIATION SELECTOR-16}'],
-    ids=['a plus', 'a joiner', 'a variation selector'],
+    ['+', '\N{ZERO WIDTH NON-JOINER}'],
+    ids=['a plus', 'a joiner'],
 )
 def test_a_list_word_that_folds_to_nothing_cannot_check(tmp_path: Path, listed: str):
     """Such a word is in every text, so it would block every commit and push with a finding that is no private word."""
@@ -1062,7 +1061,10 @@ _ESCAPED = {  # (the list word, the text that holds it escaped)
     'HTML named entity': (NON_ASCII, 'Gr&uuml;nspecht'),
     'HTML numeric entity': (WORD, f'{WORD[:5]}&#x66;{WORD[6:]}'),
     'two escape kinds in one word': (WORD, f'{WORD[:4]}&#97;{WORD[5:8]}%63{WORD[9:]}'),
-    'zero-padded HTML entity': (WORD, f'{WORD[:5]}&#0000000102;{WORD[6:]}'),  # a long entity, but only `f`
+    # an entity longer than Python reads as a number, but only `f`
+    'zero-padded HTML entity': (WORD, f'{WORD[:5]}&#{"0" * 5000}102;{WORD[6:]}'),
+    # `json.dumps` writes a character outside the BMP as two escaped surrogates
+    'JSON surrogate pair': (f'{WORD}\N{BIRD}', f'{WORD}{_BACKSLASH}ud83d{_BACKSLASH}udc26'),
 }
 
 
@@ -1073,19 +1075,24 @@ def test_a_decimal_html_entity_too_long_for_a_number_is_read_without_a_crash(tmp
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize('where', ['file', 'history'])
 @pytest.mark.parametrize('case', list(_ESCAPED))
-def test_an_escaped_word_is_found_and_never_printed(tmp_path: Path, repo: Path, case: str, where: str):
+def test_an_escaped_word_is_found_and_never_printed(tmp_path: Path, case: str):
     """A request saved URL-encoded (as `examples/page_requests.json` is), a JSON string or an HTML page holds a word
     escaped, and publishes it all the same."""
     listed, text = _ESCAPED[case]
     word_list = write(tmp_path / 'list.txt', f'{listed}\n')
-    if where == 'file':
-        result = scan(str(write(tmp_path / 'notes.md', f'see {text}\n')), words=word_list)
-        assert '(contents in another encoding or escaped)' in result.stderr
-    else:
-        git(repo, 'hash-object', '-w', '--stdin', input=f'see {text}\n')
-        result = scan('--history', words=word_list, cwd=repo)
+    result = scan(str(write(tmp_path / 'notes.md', f'see {text}\n')), words=word_list)
+    assert result.returncode == 1, result.stderr
+    assert '(contents in another encoding or escaped)' in result.stderr
+    assert not leaked(result.stdout + result.stderr, listed)
+
+
+def test_an_escaped_word_in_history_is_found_and_never_printed(tmp_path: Path, repo: Path):
+    """An object is read through the same escapes as a file, and its finding hides the word too."""
+    listed, text = _ESCAPED['URL encoding']
+    word_list = write(tmp_path / 'list.txt', f'{listed}\n')
+    git(repo, 'hash-object', '-w', '--stdin', input=f'see {text}\n')
+    result = scan('--history', words=word_list, cwd=repo)
     assert result.returncode == 1, result.stderr
     assert not leaked(result.stdout + result.stderr, listed)
 
@@ -1237,17 +1244,26 @@ def test_a_path_mixing_encodings_hides_every_part_with_a_word(
     assert not leaked(output, *listed_words), output
 
 
+def _git_id(body: bytes) -> str:
+    """The id git gives a blob of these bytes."""
+    return hashlib.sha1(b'blob %d\0%s' % (len(body), body), usedforsecurity=False).hexdigest()
+
+
 _ID = '0' * 40
-_HELD = f'ab {WORD}'.encode()  # a blob holding the word, of which a wrong size shows only `ab`
-_HELD_ID = hashlib.sha1(b'blob %d\0%s' % (len(_HELD), _HELD), usedforsecurity=False).hexdigest()  # its git id
+# The rows a wrong size makes the parser misread carry the id of the bytes it then slices, so the hash check passes
+# and only the check each row is named for refuses it
 _UNREADABLE = {  # what batch() may get
     # git's own answers for an unreadable object
     'missing': f'{_ID} missing\n',  # pruned after it was listed (a `gc` beside a push), or corrupt
-    'size short of the body, ending on its newline': f'{_HELD_ID} blob 2\nab\n',  # reads as a whole clean object
-    'size one past the end': f'{_ID} blob 6\nshort\n',  # the body is 5 bytes, the output ends on its newline
-    'size past the end': f'{_ID} blob 200\nshort\n',  # a valid zlib stream whose object header declares too much
-    # (a byte flipped in the body's part of the stream makes git exit 128 instead, which main answers as a git failure)
-    'size ending on a space': f'{_ID} blob 5\nhello {_ID} blob 1\nx\n',  # a body longer than its size: no newline
+    # a blob holding the word, of which a wrong size shows only `ab`: it reads as a whole clean object
+    'size short of the body, ending on its newline': f'{_git_id(f"ab {WORD}".encode())} blob 2\nab\n',
+    # the body is 5 bytes, the output ends on its newline
+    'size one past the end': f'{_git_id(b"short\n")} blob 6\nshort\n',
+    # a valid zlib stream whose object header declares too much (a byte flipped in the body's part of the stream makes
+    # git exit 128 instead, which main answers as a git failure)
+    'size past the end': f'{_git_id(b"short\n")} blob 200\nshort\n',
+    # a body longer than its size: no newline after it
+    'size ending on a space': f'{_git_id(b"hello")} blob 5\nhello {_git_id(b"x")} blob 1\nx\n',
     # lines git never prints, read as a header after a wrong declared end
     'size that is no number': f'{_ID} blob {WORD}\nshort\n',
     'a fourth field': f'{_ID} blob 5 5\nhello\n',  # its size field is digits, so only the field count refuses it

@@ -125,8 +125,9 @@ _DOT_ABOVE = chr(0x0307)
 _URL_ESCAPE = re.compile(r'%[0-9a-fA-F]{2}')
 _HTML_ENTITY = re.compile(r'&#|&[a-zA-Z]')
 _JSON_ESCAPE = re.compile(r'\\u([0-9a-fA-F]{4})')
-#: A decimal HTML entity of eight digits or more, leading zeros aside: above U+10FFFF, so it names no character
-_LONG_DECIMAL = re.compile(r'&#0*[1-9][0-9]{7,};?')
+#: A decimal HTML entity: its digits after any leading zeros (one ``0`` for a zero), and its ``;``
+_DECIMAL_ENTITY = re.compile(r'&#0*([0-9]+)(;?)')
+_MAX_CODE_POINT_DIGITS = 7  # U+10FFFF is 1114111, so a decimal entity of more significant digits names no character
 
 _BOMS = [
     (codecs.BOM_UTF32_LE, 'utf-32'),
@@ -276,10 +277,16 @@ def unescaped(text: str) -> list[str]:
 
 
 def _html_unescaped(text: str) -> str:
-    """``html.unescape``, which reads a decimal entity's digits as an integer and so raises ValueError past Python's
-    4300 digits. A decimal entity of eight digits or more (leading zeros aside) is above U+10FFFF, which it answers
-    with U+FFFD, so such an entity is given U+FFFD first."""
-    return html.unescape(_LONG_DECIMAL.sub(chr(0xFFFD), text))
+    """``html.unescape``, which reads a decimal entity's digits, leading zeros included, as an integer and so raises
+    ValueError past Python's 4300 digits. Each decimal entity loses its leading zeros first, and one of more than seven
+    digits left is above U+10FFFF, which ``html.unescape`` answers with U+FFFD, so it is given U+FFFD."""
+    return html.unescape(_DECIMAL_ENTITY.sub(_short_decimal, text))
+
+
+def _short_decimal(entity: re.Match[str]) -> str:
+    """A decimal entity without its leading zeros, or U+FFFD when it names no character (``_html_unescaped``)."""
+    digits, end = entity.groups()
+    return chr(0xFFFD) if len(digits) > _MAX_CODE_POINT_DIGITS else f'&#{digits}{end}'
 
 
 def _json_unescaped(text: str) -> str:
