@@ -152,9 +152,9 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
 - **SPEC-D23.6** [OS] A searchable number column that declares no kind, a plain `Column` or an `IndexColumn`, raises
   `SchemaError` at construction, naming the column, `number=`, every kind and the field's mapping type; one declared
   `searchable=False` and one that reads the document id (by its name or its `field`) build without one.
-- **SPEC-D23.7** [OS] Whatever the kind: `=` a number of 255 digits is sent on a `double`, one of 256 is
-  `value_too_long`, and 1e400 is `invalid_number`. Live: a `float` field refuses 255 digits, so the `float` kind
-  answers `invalid_number` and a column declared `double` over it fails with `RequestError`.
+- **SPEC-D23.7** [OS] On a `double`, which has only the floor every kind has: `=` a number of 255 digits is sent, one
+  of 256 is `value_too_long`, and 1e400 is `invalid_number`. Live: a `float` field refuses 255 digits, so the `float`
+  kind answers `invalid_number` and a column declared `double` over it fails with `RequestError`.
 - **SPEC-D23.8** [OS] A SearchBuilder with `created = xx` (a date mistake, step 2) and an `integer` column `=` 2147483648
   (a range mistake, step 3) is answered `invalid_date`.
 - **SPEC-D23.9** [OS] `number=` on a text column and on a date column raises `SchemaError` at construction, naming the

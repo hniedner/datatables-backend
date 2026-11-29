@@ -1951,7 +1951,8 @@ decides. Each difference is stated here; every other answer is the same.
   refuse no finite number); every number the library sends is finite as a double (PRD-F25), so a `double` field takes
   every one. Two answers are wrong without an error: `-1` in a list on an `unsigned_long` declared another kind finds
   the document holding 2^64-1, and a number beyond a `scaled_float`'s range finds the document holding its largest
-  value, which declaring `scaled_float` does not prevent (#287). The measurements are in
+  value, which declaring `scaled_float` does not prevent (#287). A kind narrower than the field's (`integer` over a
+  `long` field) refuses with `invalid_number` a number the field holds. The measurements are in
   docs/decisions/003-opensearch-number-ranges-and-fullwidth-marks.md and
   docs/decisions/011-opensearch-number-kinds.md.
   - **Between:** SQL and OpenSearch

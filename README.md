@@ -311,7 +311,7 @@ The library does not change how a database compares values. Each rule below is s
 - On OpenSearch a searchable number column declares its field's kind,
   `IndexColumn('pages', type='number', number='integer')`, or the table raises `SchemaError`: a number outside the
   range its mapping holds is then answered with `invalid_number` (a `scaled_float` clamps), and fails the request when
-  the declared kind is not the field's ([the entry][db-number-range]).
+  the declared kind is wider than the field's, such as `double` over an `integer` field ([the entry][db-number-range]).
 
 [prd]: https://github.com/hniedner/datatables-backend/blob/main/docs/PRD.md
 [changelog]: https://github.com/hniedner/datatables-backend/blob/main/CHANGELOG.md
