@@ -61,7 +61,8 @@
           integrity="sha384-SaILH+cWLKYHHh5fdhwiev9uYj6RSYI3vSkbD8u3xTob7ApCRnM0ED4b0rnmAS/L"
           crossorigin="anonymous"></script>
   <script>
-    DataTable.ext.errMode = (settings, techNote, message) => console.warn(message); // no alert(); the page shows the error
+    // No alert(): the page shows a failed or refused request (the `xhr` handler below), other warnings go to the console
+    DataTable.ext.errMode = (settings, techNote, message) => console.warn(message);
 
     const table = new DataTable('#items', {
       serverSide: true,
@@ -90,7 +91,8 @@
       const failure = xhr.status
         ? `the server answered HTTP ${xhr.status}. The response in the Network tab or the server's log says why.`
         : 'the server did not answer. Check that it is running.';
-      document.querySelector('#items-error').textContent = json ? (json.error ?? '') : `The table could not load: ${failure}`;
+      document.querySelector('#items-error').textContent =
+        json ? (json.error ?? '') : `The table could not load: ${failure}`;
     });
 
     // Multi-column order: DataTables adds a column on Shift+click or Shift+Enter, and removes it on the third press.
