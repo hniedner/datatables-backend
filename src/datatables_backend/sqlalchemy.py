@@ -464,31 +464,37 @@ def _stored_type(column: _Expr) -> TypeEngine[object]:
     return stored
 
 
+_CAST = ' to compare it as it is stored, or give the column (or its expression, by a cast) a {declared} type'
+# What each kind of stored type is refused as: the type it fits, the declarations it refuses and the other fix.
+_MISFITS: tuple[tuple[type | tuple[type, ...], ColumnType, frozenset[ColumnType], str], ...] = (
+    (String, 'string', frozenset({'number', 'date', 'boolean'}), _CAST),
+    ((Date, DateTime), 'date', frozenset({'number'}), _CAST),
+    (
+        Boolean,
+        'boolean',
+        frozenset({'number', 'date'}),
+        ', which takes 1 and 0 too, or declare cast(column, Integer) a number',
+    ),
+    ((Integer, Numeric, Float), 'number', frozenset({'date'}), ', or declare an expression that yields a date'),
+)
+
+
 def _check_declared_types(columns: Sequence[Column], source: FromClause) -> None:
     """A declared type that does not fit the column's SQL type is the integrator's mistake (PRD-D22): a string
-    column declared a number, a date or a boolean, and a date column declared a number. Every other declaration,
-    and a column whose type is none of these, is left to the database."""
+    column declared a number, a date or a boolean, a date column declared a number, a boolean column declared a
+    number or a date, and a number column declared a date. Every other declaration, and a column whose type is none
+    of these, is left to the database."""
     for column in columns:
         declared = column.type
-        stored = _stored_type(source.columns[column.source])
         if declared is None:
             continue
-        if (fits := _type_to_declare(declared, stored)) is not None:
-            raise SchemaError(
-                f'The column "{column.name}" is declared {declared} but its SQL type is {stored}, which the databases '
-                f'compare differently or refuse: declare it {fits} to compare it as it is stored, or give the column '
-                f'(or its expression, by a cast) a {declared} type.'
-            )
-
-
-def _type_to_declare(declared: ColumnType, stored: TypeEngine[object]) -> ColumnType | None:
-    """The type to declare instead, when ``declared`` does not fit what the column stores (a string column declared
-    anything else, a date column declared a number); None when it fits or the stored type is left to the database."""
-    if isinstance(stored, String):
-        return 'string' if declared != 'string' else None
-    if isinstance(stored, Date | DateTime):
-        return 'date' if declared == 'number' else None
-    return None
+        stored = _stored_type(source.columns[column.source])
+        for kind, fits, misfits, fix in _MISFITS:
+            if isinstance(stored, kind) and declared in misfits:
+                raise SchemaError(
+                    f'The column "{column.name}" is declared {declared} but its SQL type is {stored}, which the '
+                    f'databases compare differently or refuse: declare it {fits}{fix.format(declared=declared)}.'
+                )
 
 
 def _sql_type(column: _Expr) -> TypeEngine[object]:

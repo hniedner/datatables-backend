@@ -492,16 +492,22 @@ not affected.
 #### PRD-D22
 
 On SQL, a declared type that does not fit the column's SQL type raises `SchemaError` naming the column when the table is
-constructed: a string column declared `number`, `date` or `boolean`, and a date or date-time column declared `number`. A
-string column is one of a string type or an `Enum`; a date column one of a date or date-time type; a `TypeDecorator` is
-judged by the type it stores. Every other declaration constructs as before, an integer or a boolean column declared
-`string` included, and so does a column whose SQL type is none of these (an expression without a type, a `Uuid`, a
-`JSON`), except a `type` outside the four, which raises `SchemaError` when the table is built (PRD-D23). OpenSearch is
-not checked: the mapping is not read (PRD-D8).
+constructed: a string column declared `number`, `date` or `boolean`; a date or date-time column declared `number`; a
+boolean column declared `number` or `date`; and a number column declared `date`. A string column is one of a string
+type or an `Enum`; a date column one of a date or date-time type; a number column one of an integer, a numeric or a
+float type; a `TypeDecorator` is judged by the type it stores. The message names the fix: a boolean column is declared
+`boolean` (which takes 1 and 0 too), or cast to an integer and declared `number`; a number column is declared
+`number`, or an expression that yields a date from it is declared `date`. Every other declaration constructs as
+before, an integer or a boolean column declared `string` and an integer column declared `boolean` included, and so
+does a column whose SQL type is none of these (an expression without a type, a `Uuid`, a `JSON`), except a `type`
+outside the four, which raises `SchemaError` when the table is built (PRD-D23). OpenSearch is not checked: the mapping
+is not read (PRD-D8).
 
 - **Reason:** Such a column is answered differently on each database or fails on the server (MEASURED 2026-11-24: `=` 5
-  on text finds '5' on SQLite, '5', '05' and '5.0' on MySQL, and is an operator error on PostgreSQL); the mistake is
-  found at start-up, not by a user.
+  on text finds '5' on SQLite, '5', '05' and '5.0' on MySQL, and is an operator error on PostgreSQL; a boolean column
+  compared with a number is refused by PostgreSQL and SQL Server and answered by SQLite, MEASURED 2026-11-24 on CI's
+  SQL jobs, commit 641a097); the
+  mistake is found at start-up, not by a user.
 - **Priority:** must
 
 #### PRD-D23
