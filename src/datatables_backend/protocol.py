@@ -311,8 +311,6 @@ def _no_selection(panes: dict[str, object]) -> dict[str, object]:
     return panes
 
 
-type Draw = Annotated[_Integer, Field(ge=0, le=MAX_PAGING_NUMBER)]
-
 #: The validation-context key of ``parse_request``'s ``max_length``, namespaced so that an app's own context does not
 #: hold it by accident
 _MAX_LENGTH = 'datatables_backend.max_length'
@@ -324,7 +322,9 @@ class DTParams(_Model):
     given. ``model_construct``, ``model_copy(update=...)`` and assigning a field do not validate, and such an instance
     stays unchecked when it is validated again or is a field of another model."""
 
-    draw: Draw = 0
+    #: Bounds on the field, not in an alias: after `_Integer`'s validator, an alias's bounds reach the JSON schema as
+    #: `ge` and `le`, which JSON Schema does not know
+    draw: _Integer = Field(default=0, ge=0, le=MAX_PAGING_NUMBER)
     start: _Integer = Field(default=0, ge=0, le=MAX_START)
     length: _Integer = Field(default=10, ge=1, le=MAX_PAGING_NUMBER)
     columns: list[DTColumn] = []
@@ -626,7 +626,7 @@ def _validated(body: _Tree, max_length: int) -> DTParams:
         raise _malformed(str(where[0]) if where else None, _what_to_send(first)) from None
 
 
-_DRAW: TypeAdapter[int] = TypeAdapter(Draw)
+_DRAW: TypeAdapter[int] = TypeAdapter(Annotated[_Integer, Field(ge=0, le=MAX_PAGING_NUMBER)])
 
 
 def _draw(data: object) -> int | None:

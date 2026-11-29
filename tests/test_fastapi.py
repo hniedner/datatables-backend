@@ -450,3 +450,24 @@ def test_the_documented_request_is_the_json_object_and_the_forms_the_adapter_rea
         assert content[form]['schema'] == {'type': 'object', 'additionalProperties': {'type': 'string'}}
     components = DOCUMENT['components']['schemas']
     assert all(ref.removeprefix('#/components/schemas/') in components for ref in references(DOCUMENT))
+
+
+def keys(node: object) -> set[str]:
+    if isinstance(node, dict):
+        return set(node) | {key for value in node.values() for key in keys(value)}
+    return {key for item in node for key in keys(item)} if isinstance(node, list) else set()
+
+
+def test_the_documented_json_request_is_typed_inside_and_cuts_only_the_nested_group():
+    """SPEC-A13.4: the JSON schema is typed below its top level (a column's fields, a SearchBuilder criterion), a group
+    inside a group is the one untyped object, and no bound is written in a keyword JSON Schema does not know, so a
+    tool reads `draw`'s bounds as it reads `start`'s."""
+    schema = OPERATION['requestBody']['content']['application/json']['schema']
+    column = schema['properties']['columns']['items']['properties']
+    assert {'data', 'name', 'searchable', 'orderable', 'search'} <= set(column)
+    group = next(option for option in schema['properties']['searchBuilder']['anyOf'] if option.get('properties'))
+    nested_group, criterion = group['properties']['criteria']['items']['oneOf']
+    assert (nested_group['type'], 'properties' in nested_group) == ('object', False)
+    assert {'condition', 'origData', 'value'} <= set(criterion['properties'])
+    assert schema['properties']['draw']['maximum'] == schema['properties']['length']['maximum']
+    assert not keys(DOCUMENT) & {'ge', 'gt', 'le', 'lt'}

@@ -87,3 +87,7 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-A13.3** [FastAPI] The documented request body has the media types `application/json`,
   `application/x-www-form-urlencoded` and `multipart/form-data`; the JSON schema has the top-level properties of
   `DTParams`, each form an object of text fields, and every `$ref` in the document resolves to a component.
+- **SPEC-A13.4** [FastAPI] The JSON schema is typed below its top level: a column's items have `data`, `name`,
+  `searchable`, `orderable` and `search`, and a SearchBuilder criterion `condition`, `origData` and `value`; a group
+  inside a group is an object with no properties; `draw` has a `maximum`, as `length` does; and no key of the document
+  is `ge`, `gt`, `le` or `lt`.
