@@ -1064,6 +1064,12 @@ _ESCAPED = {  # (the list word, the text that holds it escaped)
     'JSON escape': (NON_ASCII, f'Gr{_BACKSLASH}u00fcnspecht'),
     'HTML named entity': (NON_ASCII, 'Gr&uuml;nspecht'),
     'HTML numeric entity': (WORD, f'{WORD[:5]}&#x66;{WORD[6:]}'),
+    # a word after a URL-encoded `&` whose start spells an HTML entity without its `;` (`&not`), and whose letters need
+    # a URL and a JSON escape: decoding HTML on what URL decoding left would read `&not` as `¬`
+    'a word after a URL-encoded & that spells an entity': ('Notquill', f'1%26no%74qu{_BACKSLASH}u0069ll'),
+    'a word after an & that spells an entity': ('Notquill', f'1&no%74qu{_BACKSLASH}u0069ll'),  # as in a query string
+    # an entity without its `;`, which HTML reads, in a word that also needs a URL escape
+    'an entity without its ; in the chain': (NON_ASCII, 'Gr&uumlnsp%65cht'),
     # the chain's last kind: a percent escape elsewhere, and a word that needs an HTML entity and a JSON escape
     'a JSON escape in the chain': (WORD, f'50%25 {WORD[:4]}&#97;{WORD[5:8]}{_BACKSLASH}u0063{WORD[9:]}'),
     # an HTML entity, URL-encoded: the URL escape is the only one the text shows

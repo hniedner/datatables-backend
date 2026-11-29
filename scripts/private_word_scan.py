@@ -37,9 +37,9 @@ commit message file) is read from its bytes as UTF-8 (or by its byte order mark)
 ``other_readings`` tries, so a Latin-1 or UTF-16 word is found in any of them; after a byte order mark, the bytes
 that follow it are read in all of them too, since a mark need not match the text behind it. Each reading is read once
 more with one level of URL encoding (as UTF-8), HTML entities and JSON ``\\uXXXX`` escapes decoded, each kind on its
-own, and once more in that order, each kind on what the one before it left (``unescaped``). Only the word list is
-read as UTF-8 alone. Objects are read as stored: ``git replace`` is ignored, since a push sends
-the originals, and an object whose bytes are not the object its id names cannot be checked.
+own and in that order one after another (``unescaped``). Only the word list is read as UTF-8 alone. Objects are read
+as stored: ``git replace`` is ignored, since a push sends the originals, and an object whose bytes are not the object
+its id names cannot be checked.
 
 A leftover object holding a word (a dropped commit, a reflog entry) therefore blocks every push until it is gone:
 ``git reflog expire --expire-unreachable=now --all`` and then ``git gc --prune=now`` drop the unreachable ones. A
@@ -52,9 +52,7 @@ the push brings no new commit; and the remote names of the other refs in one pus
 the hook (their objects are still scanned). Closing them needs a git hook of its own outside pre-commit. Also not
 covered: a word escaped twice in one kind (``%2566``), or in an escape of an earlier kind inside one of a later kind
 (a JSON ``\\u0025`` that spells a URL escape), percent-encoded in an encoding other than UTF-8, or in another escape
-(a Python ``\\x``, quoted-printable, base64); a word right after a URL-encoded ``&`` whose start spells an HTML
-entity name read without its ``;`` (``%26not...``), when its letters need the chain, since the HTML step then reads
-that entity; words inside compressed containers (zip-based office files, PDF
+(a Python ``\\x``, quoted-printable, base64); words inside compressed containers (zip-based office files, PDF
 streams, ``.gz``); a gitlink path at commit time, since the commit-stage hooks filter submodules out
 (``.gitmodules`` itself is scanned; the pre-push history scan finds the path); and anything authored on GitHub
 itself or pushed from a clone without the hooks, since no server-side scan exists (the owner's decision of
@@ -77,6 +75,7 @@ from collections.abc import Iterable
 from collections.abc import Iterator
 import hashlib
 import html
+import html.entities
 import itertools
 import os
 from pathlib import Path
@@ -131,6 +130,8 @@ _JSON_ESCAPE = re.compile(r'\\u([0-9a-fA-F]{4})')
 #: A decimal HTML entity: its digits after any leading zeros (one ``0`` for a zero), and its ``;``
 _DECIMAL_ENTITY = re.compile(r'&#0*([0-9]+)(;?)')
 _MAX_CODE_POINT_DIGITS = 7  # U+10FFFF is 1114111, so a decimal entity of more significant digits names no character
+#: An HTML entity with its ``;``: numeric, or a name
+_WHOLE_ENTITY = re.compile(r'&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);')
 
 _BOMS = [
     (codecs.BOM_UTF32_LE, 'utf-32'),
@@ -269,18 +270,29 @@ def other_readings(data: bytes) -> list[str]:
 def unescaped(text: str) -> list[str]:
     """The text with one level of each escape a published file commonly holds decoded: URL encoding (``%C3%BC``) read
     as UTF-8, HTML entities (``&uuml;``, ``&#252;``) and JSON's ``\\u00fc`` (a surrogate pair joined), each on its
-    own, and once more in that order, each kind on what the one before it left: so a word whose letters use two kinds
-    is found, and an escape of a later kind inside one of an earlier kind (an entity URL-encoded, ``%26%23102%3B``).
-    An escape is tried only when the text holds one, since each form is folded whole again. URL encoding's ``+`` for a
-    space needs no form of its own: ``squeeze`` reads a ``+`` as a space."""
+    own, and in that order one after another (``_chained``), so a word whose letters use two kinds is found, and an
+    escape of a later kind inside one of an earlier kind (an entity URL-encoded, ``%26%23102%3B``). An escape is tried
+    only when the text holds one, since each form is folded whole again. URL encoding's ``+`` for a space needs no form
+    of its own: ``squeeze`` reads a ``+`` as a space."""
     forms = [decoder(text) for pattern, decoder in _DECODERS if pattern.search(text)]
-    chained = text
-    for pattern, decoder in _DECODERS:
-        if pattern.search(chained):
-            chained = decoder(chained)
-    if chained != text and chained not in forms:
-        forms.append(chained)
+    for chained in _chained(text):
+        if chained != text and chained not in forms:
+            forms.append(chained)
     return forms
+
+
+def _chained(text: str) -> tuple[str, str]:
+    """The text with the escapes decoded one kind after another, in ``_DECODERS``' order, two ways. Each kind tried on
+    what the one before it left, which reads an entity a URL escape hides, with HTML read only as whole entities, so an
+    ``&`` (or a URL-encoded one) before letters such as ``not`` is not read as ``&not``, ``¬``. And only the kinds the
+    text itself shows, with ``html.unescape``'s reading, which also takes a name without its ``;`` (``caf&eacute``)."""
+    revealed = shown = text
+    for (pattern, decoder), (_, revealing) in zip(_DECODERS, _REVEALING, strict=True):
+        if pattern.search(revealed):
+            revealed = revealing(revealed)
+        if pattern.search(text):
+            shown = decoder(shown)
+    return revealed, shown
 
 
 def _html_unescaped(text: str) -> str:
@@ -302,10 +314,28 @@ def _json_unescaped(text: str) -> str:
     return joined.encode('utf-16', 'surrogatepass').decode('utf-16', 'surrogatepass')
 
 
+def _whole_entities_unescaped(text: str) -> str:
+    """The text with each HTML entity decoded that is whole: a numeric one, or a name with its ``;`` that HTML defines
+    (``&notin;``). ``html.unescape`` reads the start of an unknown name too (``&notebook;`` as ``¬ebook;``)."""
+    return _WHOLE_ENTITY.sub(_whole_entity, text)
+
+
+def _whole_entity(entity: re.Match[str]) -> str:
+    """One whole entity decoded, or left as it is when HTML defines no such name (``_whole_entities_unescaped``)."""
+    whole = entity[0]
+    return _html_unescaped(whole) if whole.startswith('&#') else html.entities.html5.get(whole[1:], whole)
+
+
 #: Each escape ``unescaped`` decodes: what shows the text holds one, and its decoder
 _DECODERS = [
     (_URL_ESCAPE, urllib.parse.unquote),
     (_HTML_ENTITY, _html_unescaped),
+    (_JSON_ESCAPE, _json_unescaped),
+]
+#: The decoders of ``_chained``'s first way, in ``_DECODERS``' order: HTML read only as whole entities
+_REVEALING = [
+    (_URL_ESCAPE, urllib.parse.unquote),
+    (_HTML_ENTITY, _whole_entities_unescaped),
     (_JSON_ESCAPE, _json_unescaped),
 ]
 
