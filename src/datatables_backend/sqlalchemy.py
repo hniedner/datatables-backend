@@ -8,6 +8,7 @@ async with AsyncSession(engine) as session:
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Collection
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC
@@ -53,7 +54,6 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import FromClause
 from sqlalchemy.sql import Select
 from sqlalchemy.sql import operators
-from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.expression import CompoundSelect
@@ -96,8 +96,7 @@ from .cache import read_total_async
 from .cache import require_sync_store
 from .cache import write_total
 from .cache import write_total_async
-from .columns import Column
-from .columns import ColumnType
+from .columns import Column  # noqa: TC001  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
 from .opensearch import IndexColumn  # loads no OpenSearch client library
 from .protocol import DTParams
 from .protocol import DTResponse
@@ -105,9 +104,13 @@ from .protocol import InvalidFilter
 from .protocol import SchemaError
 from .rows import RowHooks
 
-if TYPE_CHECKING:  # importing them needs greenlet, which a sync-only install may not have
+# Annotations only; the asyncio ones need greenlet, which a sync-only install may not have
+if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.sql.compiler import SQLCompiler
+
+    from .columns import ColumnType
 
 __all__ = ['SQLTable']
 
@@ -436,7 +439,8 @@ def _key_is_not_unique(source: FromClause) -> bool:
         return True
     if isinstance(source, Join):
         return _key_is_not_unique(source.left) or _key_is_not_unique(source.right)
-    primary_key = getattr(source, 'primary_key', None)
+    # `getattr` is typed `Any | None`
+    primary_key = cast('Collection[_Expr] | None', getattr(source, 'primary_key', None))
     tables = find_tables(source)
     if not primary_key or any(not table.primary_key for table in tables):
         return True

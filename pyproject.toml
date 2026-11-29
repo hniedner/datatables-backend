@@ -121,12 +121,12 @@ src = ["src", "tests", "scripts", "examples"]
 quote-style = "single"
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "ARG", "PL", "PERF", "S", "FURB", "T20", "FIX", "TD"]
+select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "ARG", "PL", "PERF", "S", "FURB", "T20", "FIX", "TD", "TC", "ANN401"]
 ignore = ["N815", "N818"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "PLR2004", "ARG", "E501", "PLC0415"]
-"examples/test_*.py" = ["S101", "PLR2004"]
+"tests/**" = ["S101", "PLR2004", "ARG", "E501", "PLC0415", "ANN401"]
+"examples/test_*.py" = ["S101", "PLR2004", "ANN401"]
 "scripts/trace_check.py" = ["T201"]
 "scripts/check_dist.py" = ["S603", "S607", "T201"]
 "scripts/test_*.py" = ["S101", "S603", "PLR2004"]
@@ -139,6 +139,11 @@ ignore = ["N815", "N818"]
 # A function over 5 is refused, as are the default limits of PLR0911 (returns) and PLR0912 (branches), which `PL` selects
 max-complexity = 5
 
+[tool.ruff.lint.flake8-type-checking]
+# `typing.get_type_hints` on a public class (`Column`, `RowHooks`, `SQLTable.__init__`) resolves its annotations, so
+# what they name from `collections.abc` stays a run-time import
+exempt-modules = ["typing", "typing_extensions", "collections.abc"]
+
 [tool.ruff.lint.isort]
 force-single-line = true
 force-sort-within-sections = true
@@ -149,6 +154,69 @@ include = ["src", "tests", "scripts", "examples"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 failOnWarnings = true
+# `recommended` rules that report nothing on the tests, scripts and examples, so they hold everywhere
+reportCallInDefaultInitializer = "warning"
+reportDuplicateImport = "warning"
+reportEmptyAbstractUsage = "warning"
+reportIgnoreCommentWithoutRule = "warning"
+reportImplicitAbstractClass = "warning"
+reportImportCycles = "warning"
+reportIncompleteStub = "warning"
+reportInconsistentConstructor = "warning"
+reportInvalidAbstractMethod = "warning"
+reportInvalidCast = "warning"
+reportInvalidStubStatement = "warning"
+reportMatchNotExhaustive = "warning"
+reportMissingParameterType = "warning"
+reportMissingSuperCall = "warning"
+reportMissingTypeArgument = "warning"
+reportMissingTypeStubs = "warning"
+reportPrivateLocalImportUsage = "warning"
+reportPrivateUsage = "warning"
+reportPropertyTypeMismatch = "warning"
+reportSelfClsDefault = "warning"
+reportTypeCommentUsage = "warning"
+reportUninitializedInstanceVariable = "warning"
+reportUnknownParameterType = "warning"
+reportUnnecessaryCast = "warning"
+reportUnnecessaryComparison = "warning"
+reportUnnecessaryContains = "warning"
+reportUnnecessaryIsInstance = "warning"
+reportUnreachable = "warning"
+reportUnsafeMultipleInheritance = "warning"
+reportUntypedBaseClass = "warning"
+reportUntypedClassDecorator = "warning"
+reportUntypedFunctionDecorator = "warning"
+reportUntypedNamedTuple = "warning"
+reportUnusedClass = "warning"
+reportUnusedFunction = "warning"
+reportUnusedImport = "warning"
+reportUnusedVariable = "warning"
+
+# The library itself takes the rest of `recommended` (a per-root `typeCheckingMode` is refused, a per-rule setting is
+# not), less implicit string concatenation, which is how `ruff format` wraps a long message
+[[tool.basedpyright.executionEnvironments]]
+root = "src"
+strictListInference = true
+strictSetInference = true
+strictDictionaryInference = true
+strictGenericNarrowing = true
+deprecateTypingAliases = true
+enableTypeIgnoreComments = false
+reportAny = "warning"
+reportConstantRedefinition = "warning"
+reportDeprecated = "warning"
+reportExplicitAny = "warning"
+reportImplicitOverride = "warning"
+reportImplicitRelativeImport = "warning"
+reportUnannotatedClassAttribute = "warning"
+reportUnknownArgumentType = "warning"
+reportUnknownLambdaType = "warning"
+reportUnknownMemberType = "warning"
+reportUnknownVariableType = "warning"
+reportUnnecessaryTypeIgnoreComment = "warning"
+reportUnusedCallResult = "warning"
+reportUnusedParameter = "warning"
 
 [tool.coverage.run]
 # The word-scan tests run the script as a subprocess, as its hooks do; this measures those runs too.

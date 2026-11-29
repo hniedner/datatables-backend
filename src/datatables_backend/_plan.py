@@ -418,7 +418,7 @@ def check_type(column: Column) -> None:
     """Raise ``SchemaError`` for a ``type`` that is none of the four: a ``Literal`` checks nothing at run time, and the
     table would build and then fail on a filter. The message names the column, the type written and the accepted ones;
     the name and the value are the server's, never the client's."""
-    accepted = get_args(ColumnType.__value__)  # pyright: ignore[reportAny]  # typeshed types TypeAliasType.__value__ as Any
+    accepted = get_args(cast('object', ColumnType.__value__))  # typeshed types TypeAliasType.__value__ as Any
     if column.type is not None and column.type not in accepted:
         raise SchemaError(
             f'The column "{column.name}" declares type={column.type!r}, which is not a type. Declare one of '

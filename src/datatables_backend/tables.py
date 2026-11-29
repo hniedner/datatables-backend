@@ -14,10 +14,12 @@ of a method and nothing else.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 from typing import Protocol
 
-from .protocol import DTParams
-from .protocol import DTResponse
+if TYPE_CHECKING:
+    from .protocol import DTParams
+    from .protocol import DTResponse
 
 
 class SyncTable[Handle, Scope](Protocol):

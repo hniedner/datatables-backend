@@ -7,21 +7,25 @@ retypes a parameter fails here before an application that serves either backend 
 from collections.abc import Mapping
 import inspect
 from inspect import Parameter
+from typing import TYPE_CHECKING
 from typing import Any
 
-from opensearchpy import AsyncOpenSearch
-from opensearchpy import OpenSearch
 import pytest
-from sqlalchemy import ColumnElement
-from sqlalchemy import Connection
-from sqlalchemy.ext.asyncio import AsyncConnection
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
 
-from datatables_backend import AsyncTable
-from datatables_backend import SyncTable
 from datatables_backend.opensearch import SearchTable
 from datatables_backend.sqlalchemy import SQLTable
+
+if TYPE_CHECKING:
+    from opensearchpy import AsyncOpenSearch
+    from opensearchpy import OpenSearch
+    from sqlalchemy import ColumnElement
+    from sqlalchemy import Connection
+    from sqlalchemy.ext.asyncio import AsyncConnection
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.orm import Session
+
+    from datatables_backend import AsyncTable
+    from datatables_backend import SyncTable
 
 TABLES = [SQLTable, SearchTable]
 
