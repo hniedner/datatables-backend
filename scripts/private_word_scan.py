@@ -66,6 +66,7 @@ import bisect
 import codecs
 from collections.abc import Iterable
 from collections.abc import Iterator
+import hashlib
 import itertools
 import os
 from pathlib import Path
@@ -79,6 +80,7 @@ FOUND = 1
 COULD_NOT_CHECK = 2
 _MESSAGE_ARGS = 2  # ``--message`` and the file that holds the message
 _HEADER_FIELDS = 3  # the id, the kind and the size of an object in ``git cat-file --batch`` output
+_SHA256_ID_LENGTH = 64  # the hex digits of an object id in a SHA-256 repository; a SHA-1 one has 40
 
 type Words = list[tuple[int, str]]  # (line in the list, squeezed word)
 
@@ -353,8 +355,8 @@ def batch(out: bytes) -> Iterator[tuple[str, str, bytes]]:
     scan cannot say it read every object. It does the same when a header is not ``<id> <kind> <size>`` with a size of
     digits, or the byte after the declared size is not the newline git writes (a corrupt object whose size is wrong):
     reading on would take the next bytes for a header and skip an object, or, at the end of the output, pass an
-    object git could not read whole. A wrong size whose declared end falls on a newline passes when that newline ends
-    the output or comes before a line that is a valid header. The id and the kind are git's own and are not checked."""
+    object git could not read whole. And it does the same when the bytes are not the object the id names
+    (``_is_whole``), which a wrong size whose declared end falls on a newline still leaves."""
     at = 0
     while at < len(out):
         end = out.index(b'\n', at)
@@ -364,10 +366,17 @@ def batch(out: bytes) -> Iterator[tuple[str, str, bytes]]:
         sha, kind, size = parts
         start = end + 1
         stop = start + int(size)
-        if out[stop : stop + 1] != b'\n':
+        if out[stop : stop + 1] != b'\n' or not _is_whole(sha, kind, out[start:stop]):
             raise _unreadable()
         at = stop + 1
         yield sha.decode(), kind.decode(), out[start:stop]
+
+
+def _is_whole(sha: bytes, kind: bytes, data: bytes) -> bool:
+    """Whether ``data`` is the object ``sha`` names: git's id is the hash of ``<kind> <size>\\0`` and the bytes, SHA-1
+    for a 40-character id and SHA-256 for a 64-character one."""
+    algorithm = hashlib.sha256 if len(sha) == _SHA256_ID_LENGTH else hashlib.sha1
+    return algorithm(b'%s %d\0%s' % (kind, len(data), data), usedforsecurity=False).hexdigest().encode() == sha
 
 
 def _is_header(parts: list[bytes]) -> bool:

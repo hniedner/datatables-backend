@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 from collections.abc import Callable
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -1167,9 +1168,12 @@ def test_a_path_mixing_encodings_hides_every_part_with_a_word(
 
 
 _ID = '0' * 40
+_HELD = f'ab {WORD}'.encode()  # a blob holding the word, of which a wrong size shows only `ab`
+_HELD_ID = hashlib.sha1(b'blob %d\0%s' % (len(_HELD), _HELD), usedforsecurity=False).hexdigest()  # its git id
 _UNREADABLE = {  # what batch() may get
     # git's own answers for an unreadable object
     'missing': f'{_ID} missing\n',  # pruned after it was listed (a `gc` beside a push), or corrupt
+    'size short of the body, ending on its newline': f'{_HELD_ID} blob 2\nab\n',  # reads as a whole clean object
     'size one past the end': f'{_ID} blob 6\nshort\n',  # the body is 5 bytes, the output ends on its newline
     'size past the end': f'{_ID} blob 200\nshort\n',  # a valid zlib stream whose object header declares too much
     # (a byte flipped in the body's part of the stream makes git exit 128 instead, which main answers as a git failure)
@@ -1178,6 +1182,19 @@ _UNREADABLE = {  # what batch() may get
     'size that is no number': f'{_ID} blob {WORD}\nshort\n',
     'a fourth field': f'{_ID} blob 5 5\nhello\n',  # its size field is digits, so only the field count refuses it
 }
+
+
+def test_a_sha256_repository_is_read(tmp_path: Path, words: Path):
+    """Its object ids are 64 characters long; the scan reads every object and still finds the word."""
+    repo = tmp_path / 'sha256'
+    repo.mkdir()
+    git(repo, 'init', '-q', '--object-format=sha256', '-b', 'main')
+    write(repo / 'a.txt', 'clean\n')
+    git(repo, 'add', '.')
+    git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-q', '-m', 'First')
+    assert scan('--history', words=words, cwd=repo).returncode == 0
+    git(repo, 'hash-object', '-w', '--stdin', input=f'{WORD}\n')
+    assert scan('--history', words=words, cwd=repo).returncode == 1
 
 
 @pytest.mark.parametrize('answer', list(_UNREADABLE))
