@@ -830,14 +830,14 @@ def _utc_default(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
     return compiler.process(element.clauses, **kw)
 
 
-# Not measured: coverage is taken on the SQLite leg and this runs only on PostgreSQL, where
+# Not measured: coverage is taken on the SQLite leg (#261) and this runs only on PostgreSQL, where
 # test_the_global_search_finds_a_timezone_aware_column_by_its_utc_day runs it
 @compiles(_utc, 'postgresql')
 def _utc_postgresql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
     return f"({compiler.process(element.clauses, **kw)} AT TIME ZONE 'UTC')"
 
 
-# Not measured: coverage is taken on the SQLite leg and this runs only on SQL Server, where
+# Not measured: coverage is taken on the SQLite leg (#261) and this runs only on SQL Server, where
 # test_a_column_search_finds_a_value_stored_at_another_offset_by_its_utc_day runs it
 @compiles(_utc, 'mssql')
 def _utc_mssql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
@@ -891,7 +891,7 @@ def _number_text_default(element: _number_text, compiler: SQLCompiler, **kw: obj
     return compiler.process(sql_cast(element.clauses.clauses[0], String), **kw)
 
 
-# Not measured: coverage is taken on the SQLite leg and this runs only on SQL Server, where
+# Not measured: coverage is taken on the SQLite leg (#261) and this runs only on SQL Server, where
 # test_a_number_as_the_table_shows_it_finds_its_row runs it. FORMAT without a culture follows the session's language
 # (Microsoft's documentation, not run here); with 'de-DE' it writes a comma, and it refuses 'invariant' (measured,
 # docs/decisions/006)
