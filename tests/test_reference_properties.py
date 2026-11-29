@@ -98,11 +98,9 @@ on the four servers, as SQLite stores a decimal on SQLite, section 5) and F23's 
 The OpenSearch leg adds typed search (F32, F33, F34), F26's reading there, where a NULL is a missing field and `''` a
 value, D23 on a `long` field, and `m` as a `double` field: a number compared as a double.
 
-A risk, not modelled: on SQL Server LIKE ignores trailing blanks of the matched non-Unicode value (Microsoft's
-documentation), so a criterion `ends` `a` over a stored `'a '` may match there while the evaluator says no
-(PRD-F11: a word matches as a substring; section 5 states trailing-space insensitivity only for an exact match). If
-that leg reports it, it is a finding to triage (an entry in section 5 and docs/databases.md, or a library fix), never a
-narrowed generator.
+On SQL Server `ends` `a` also finds a stored `'a '` (PRD section 5, MEASURED, pinned by SPEC-F11.10's test): its LIKE
+lets the stored value end in blanks beyond the pattern. The evaluator reads `ends` so there
+(`like_ignores_trailing_blanks`), since `STRINGS` holds `'a '`.
 
 Left out: case folding beyond ASCII and every character outside ASCII (curly quotes, U+2028 and U+2029 included);
 datetimes and time zones, and a time of day after a day; a number with a fraction or an exponent on an integer column
@@ -1017,6 +1015,8 @@ def engine_for(
     - `pad_space` (PRD section 5, `docs/databases.md`, `docs/decisions/004-numbers-and-the-empty-string-on-the-sql-
       servers.md`): SQL Server (MEASURED on 2022) and MariaDB's default collation (MEASURED on 12.3); not PostgreSQL,
       SQLite or MySQL's default collation (NO PAD).
+    - `like_ignores_trailing_blanks` (PRD section 5, `docs/databases.md`): SQL Server only (MEASURED on 2022, a
+      VARCHAR column), where `ends` `a` also finds `a `.
     - `order_key` (PRD-O6): the collation the leg measures on its backend, passed as ``order_key`` (on SQLite it must
       equal code-point order, its `BINARY`, the default when none is passed); without one, ordering by text is out of
       scope there.
@@ -1036,6 +1036,7 @@ def engine_for(
     spelled = decimal_text or DECIMAL_TEXT[dialect]
     return Engine(
         pad_space=pads,
+        like_ignores_trailing_blanks=dialect == 'mssql',
         order_key=order_key or (code_points if dialect == 'sqlite' else None),
         numeric='sqlite' if dialect == 'sqlite' else 'exact',
         decimal_digits=38 if dialect == 'mssql' else None,

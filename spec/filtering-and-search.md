@@ -153,6 +153,9 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   (PRD-F11), so what the analyser drops does not tell rows apart: given rows whose text is `-red` and `red`, global
   search `-red` → both rows; given rows ` a ` and `a`, `" a "` → both; given rows `a b”` and `a b`, `"a b”` → both;
   given rows `50%` and `50 plum`, global search `50%` → both; given rows `a*b` and `a?b`, column search `a*b` → both.
+- **SPEC-F11.10** [SQL] Given rows whose text is `a `, ` ` and `a` (rows 1, 2, 3) in a VARCHAR column: SearchBuilder
+  `ends` `a` → row 3; `!ends` `a` → rows 1, 2; `contains` ` ` → rows 1, 2; `ends` ` ` → rows 1, 2. On SQL Server
+  (PRD section 5) `ends` `a` → rows 1, 3 and `!ends` `a` → row 2.
 
 ## Combining and refusing
 

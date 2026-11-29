@@ -2011,6 +2011,14 @@ decides. Each difference is stated here; every other answer is the same.
   default collation; not measured for a MySQL PAD SPACE collation.
   - **Between:** SQL Server, MariaDB, MySQL with a PAD SPACE collation; PostgreSQL, SQLite
   - **Requirement:** PRD-F20, PRD-F26
+- On SQL Server, `ends` (and `!ends`) lets a stored value end in blanks after the text: `ends` `a` finds `a ` too,
+  where PRD-F11's substring match does not. `contains` and `ends` a blank count the blank, as every other database
+  does. SQL Server's LIKE lets the matched value end in blanks beyond the end of the pattern, which shows only in a
+  pattern that does not end in `%`, the one of `ends` (MEASURED 2026-11-29 on a VARCHAR column, CI run 46284003996,
+  SQL Server 2022; NVARCHAR not measured). The library does not work around it: a `CHAR(n)` column, which SQL Server
+  pads with blanks, would then no longer end in its own text (INFERRED from the padding, docs/databases.md).
+  - **Between:** SQL Server; PostgreSQL, MySQL, MariaDB, SQLite
+  - **Requirement:** PRD-F11
 - A route that takes `DTParams` as its plain body answers any refusal with FastAPI's own 422, which echoes what it
   refuses as `input`, the whole request or one field of it, search text included, and reads only a body sent as
   `application/json`: neither a form nor DataTables' `submitAs: 'json'` request, which keeps the form Content-Type.
