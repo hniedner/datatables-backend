@@ -12,7 +12,7 @@ differ (DataTables 2 has no CSS variables for its arrows).
 |---|---|
 | `example_app.py` | The FastAPI application: 120 seeded rows in an in-memory SQLite database, `GET /` for the index, `GET /dt3/` and `GET /dt2/` for the pages, `POST /items/table` for both |
 | `index.html` | A link to each page |
-| `dt2.html` | The DataTables 2 page: as `dt3.html`, with jQuery 4.1.0, DataTables 2.3.8 and ColumnControl 1.2.1 (ColumnControl 2 needs DataTables 3.1 or later) |
+| `dt2.html` | The DataTables 2 page: as `dt3.html`, with jQuery 4.1.0, DataTables 2.3.8 and ColumnControl 1.2.1 (ColumnControl 2 needs DataTables 3) |
 | `dt3.html` | The DataTables 3 page: DataTables 3.1.6 and ColumnControl 2.1.3 from jsDelivr, server-side processing, the global search, a column filter (the colour select) and a ColumnControl list on `status`, and multi-column ordering by Shift+click with each sorted column's place shown beside its arrow and spoken to a screen reader |
 | `test_example_app.py` | Starts the application with FastAPI's `TestClient` and replays the requests the pages send |
 | `page_requests_dt3.json`, `page_requests_dt2.json` | Four requests as each page's DataTables sent them, captured in jsdom (the fourth after a click on Colour and two Shift+clicks on Size), with the versions, the date and the gestures; the test pins its one builder to both, so the two majors send the same requests |
@@ -56,7 +56,7 @@ integrity equals the registry's):
 DataTables 3 needs no jQuery; DataTables 2 does. To move a page to another version, fetch its files, compute
 `openssl dgst -sha384 -binary FILE | openssl base64 -A`, change the URLs and hashes, renew that page's `page_requests_<major>.json`
 (the test says if the wire form moved, or if the two majors no longer send the same requests), and run the check by
-hand below on that page. Each pinned page adds that check to every pin change, which is why only two majors get one.
+hand below on that page. Each page adds one hand check to every pin change, which is why only two majors get a page.
 
 ## Check the page by hand
 

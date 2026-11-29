@@ -24,10 +24,8 @@ import example_app
 
 HERE = Path(__file__).parent
 MAJORS = ('dt3', 'dt2')  # the current DataTables major and the one before it, each a page of its own
-CAPTURED = {
-    major: json.loads((HERE / f'page_requests_{major}.json').read_text(encoding='utf-8'))['requests']
-    for major in MAJORS
-}
+CAPTURES = {major: json.loads((HERE / f'page_requests_{major}.json').read_text(encoding='utf-8')) for major in MAJORS}
+CAPTURED = {major: capture['requests'] for major, capture in CAPTURES.items()}
 COLUMNS = ['id', 'label', 'colour', 'size', 'added', 'status']
 FORM = 'application/x-www-form-urlencoded; charset=UTF-8'  # what DataTables sends, `submitAs: 'json'` included
 KEYS = {'draw', 'recordsTotal', 'recordsFiltered', 'data'}  # an answer holds no `error: null`
@@ -198,12 +196,15 @@ def test_the_index_links_every_page(client: TestClient):
 
 @pytest.mark.parametrize('major', MAJORS)
 def test_the_page_is_served_and_names_what_the_app_answers(client: TestClient, major: str):
-    """`GET /<major>/` is the page; its `ajax` url is the route the test posts to, its columns are the table's own,
-    and the list's static options are values the seed holds (a list shows only the options the page gives it)."""
+    """`GET /<major>/` is the page; it pins the versions its capture was taken with (a pin moved without renewing the
+    capture is seen), its `ajax` url is the route the test posts to, its columns are the table's own, and the list's
+    static options are values the seed holds (a list shows only the options the page gives it)."""
     response = client.get(f'/{major}/')
     assert response.status_code == 200
     assert response.headers['content-type'].startswith('text/html')
     page = response.text
+    pins = set(re.findall(r'cdn\.jsdelivr\.net/npm/((?:jquery|datatables\.net(?:-columncontrol)?)@[^/]+)/', page))
+    assert pins == {f'{package}@{version}' for package, version in CAPTURES[major]['versions'].items()}
     assert re.search(r"ajax:\s*\{\s*url:\s*'/items/table',\s*type:\s*'POST'", page)
     assert re.findall(r"data:\s*'(\w+)'", page) == COLUMNS
     options = re.findall(r"value:\s*'(\w+)'", page)
