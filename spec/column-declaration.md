@@ -133,7 +133,7 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   its edge: `byte`, `short` and `integer` 2147483647 and 2147483648, -2147483648 and -2147483649; `long` 2^63-1 and
   2^63, -2^63 and -2^63-1; `unsigned_long` 2^64-1 and 2^64, 0 and -1; `float` 3.4028235677973362e38 and
   3.4028235677973366e38 and their negatives; `half_float` 65519 and 65520 and their negatives, and `65519.99` and
-  `65519.999`. Live, on both servers: the same value through an undeclared column is the server's own 400, and `byte`
+  `65519.999`. Live, on both servers: the same value through a column declared `double` is the server's own 400, and `byte`
   and `short` are refused at 2^31 as the integer is. A `half_float` field reads a number as a 32-bit float before it
   rounds to half, so between 65519 and 65520 its edge is, computed from that, 65519.998046875, the tie that rounds to
   65520.0: `65519.99` is sent and `65519.999`, which reads as the float 65520.0, is refused with `invalid_number` and
@@ -141,20 +141,20 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
 - **SPEC-D23.2** [OS] With the kinds `integer`, `half_float` and `unsigned_long`, each way a number reaches the query is
   checked, and the first value refused of the high whole-number pair of `SPEC-D23.1` (the low one for `unsigned_long`)
   is refused by every one: SearchBuilder `=`, `!=`, `<`, `<=`, `>`, `>=`, `between` and `!between`, a column search, a
-  `multi_values` list, and ColumnControl's `equal` and its list. Live: a list of -1 on an undeclared `unsigned_long`
-  answers the document holding 2^64-1, and a declared one refuses it.
+  `multi_values` list, and ColumnControl's `equal` and its list. Live: a list of -1 on an `unsigned_long` declared
+  `double` answers the document holding 2^64-1, and one declared `unsigned_long` refuses it.
 - **SPEC-D23.3** [OS] A `byte` and a `short` answer `<=` with 128, 40000 and -129: they refuse only beyond an
   `integer`'s range.
 - **SPEC-D23.4** [OS] The refusal of a number of 47 digits, for each kind that refuses one (all but `double` and
   `scaled_float`), names the field type, says `within that range`, and holds no part of the value.
 - **SPEC-D23.5** [OS] On a `long`, `=` 9223372036854775807.5 and 9223372036854775806.5 are refused (each is sent as
   the float 2^63, which the server refuses), and 9223372036854774784.5 is sent.
-- **SPEC-D23.6** [OS] A number column with no kind: `=` 2^64 is sent as it is and answered with no error from the
-  library. Live: a column over an `integer` field fails with the client's `RequestError`; a `scaled_float` answers
-  1e300 with the document holding its largest value.
-- **SPEC-D23.7** [OS] A number column without a kind: `=` a number of 255 digits is sent, one of 256 is
-  `value_too_long`, and 1e400 is `invalid_number`. Live: a `float` field refuses 255 digits, so the declared kind
-  answers `invalid_number` and the undeclared column fails with `RequestError`.
+- **SPEC-D23.6** [OS] A searchable number column that declares no kind, a plain `Column` or an `IndexColumn`, raises
+  `SchemaError` at construction, naming the column, `number=`, every kind and the field's mapping type; one declared
+  `searchable=False` and one that reads the document id (by its name or its `field`) build without one.
+- **SPEC-D23.7** [OS] On a `double`, which has only the floor every kind has: `=` a number of 255 digits is sent, one
+  of 256 is `value_too_long`, and 1e400 is `invalid_number`. Live: a `float` field refuses 255 digits, so the `float`
+  kind answers `invalid_number` and a column declared `double` over it fails with `RequestError`.
 - **SPEC-D23.8** [OS] A SearchBuilder with `created = xx` (a date mistake, step 2) and an `integer` column `=` 2147483648
   (a range mistake, step 3) is answered `invalid_date`.
 - **SPEC-D23.9** [OS] `number=` on a text column and on a date column raises `SchemaError` at construction, naming the

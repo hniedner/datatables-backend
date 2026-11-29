@@ -455,24 +455,26 @@ filter, and it sees nothing else.
   scope); not run on a server.
 - **Requirement:** PRD-C15.
 
-### A number outside the range of an undeclared field fails the request
+### A number outside the range of a wrongly declared field fails the request
 
-This is a limit of the library, not of OpenSearch, which says clearly what it refuses. Declare the field's kind and
+This is a limit of the library, not of OpenSearch, which says clearly what it refuses. Declare the field's own kind and
 it goes away (PRD-D23).
 
-- **What you see:** a number that the field's own mapping cannot hold (`integer`, `long`, `unsigned_long`, `float`,
-  `half_float`) is refused by the server with a 400, which reaches the application as the client's `RequestError`, not
-  as `invalid_number`. The library does not read the mapping, so a column that declares no kind cannot know the range.
-  `IndexColumn('pages', type='number', number='integer')` makes the library answer `invalid_number` before the query,
-  with the range in the message and never the value. A `double` field took 255 digits, 1e308 and 2^64, and a
-  `scaled_float` 255 digits and 1e300 (MEASURED 2026-11-25, CI run 45639230811, decision 011); every other number the
-  library sends is INFERRED to pass. Both can be declared (`number='double'`, `number='scaled_float'`) and are then
-  checked only as every number column is: at most 255 characters (PRD-F14) and finite as a double (PRD-F25).
+- **What you see:** every searchable number column declares its field's kind (PRD-D23), and the library answers a
+  number that kind cannot hold with `invalid_number` before the query, with the range in the message and never the
+  value. A kind that does not match the mapping, such as `IndexColumn('pages', type='number', number='double')` over an
+  `integer` field, lets through a number the field refuses (`integer`, `long`, `unsigned_long`, `float`, `half_float`):
+  the server refuses it with a 400, which reaches the application as the client's `RequestError`, not as
+  `invalid_number`; a kind narrower than the field's (`integer` over a `long` field) refuses with `invalid_number` a
+  number the field holds. The library does not read the mapping, so it cannot know the kind is wrong. A `double` field
+  took 255 digits, 1e308 and 2^64, and a `scaled_float` 255 digits and 1e300 (MEASURED 2026-11-25, CI run
+  45639230811, decision 011); every other number the library sends is INFERRED to pass. Both kinds are checked only as every number
+  column is: at most 255 characters (PRD-F14) and finite as a double (PRD-F25).
 - **Two answers are wrong without an error:** `-1` in a list (`multi_values`, ColumnControl's list) on an
-  `unsigned_long` field finds the document holding 2^64-1, which OpenSearch reads it as; and a number beyond a
-  `scaled_float`'s range finds the document holding its largest value. A declared `unsigned_long` refuses the first; a
-  declared `scaled_float` still clamps (INFERRED: it sends the same body as an undeclared one), since its scaling factor
-  is in the mapping, which is never read; nothing fails.
+  `unsigned_long` field declared another kind finds the document holding 2^64-1, which OpenSearch reads it as; and a
+  number beyond a `scaled_float`'s range finds the document holding its largest value (pinned on a column declared
+  `scaled_float` by `tests/test_opensearch_live.py`), since its scaling factor is in the mapping, which is never read
+  (#287). Declared `unsigned_long`, the first is refused; nothing fails.
 - **`byte` and `short`:** OpenSearch refuses them only beyond an `integer`'s range and answers 128 on a `byte`, so a
   declared `byte` or `short` carries the `integer` bounds. SQL bounds a `SmallInteger` by 16 bits (PRD-F25) and refuses
   40000; OpenSearch answers 40000 on a `short`, and the library follows each engine.
@@ -560,7 +562,7 @@ as `invalid_number`, where the server answers it with a 400.
   the `opensearch` jobs on 3.10.0 and 2.19.7, against a `half_float` field: `= 65519.999` is refused by the server with
   a 400 (`[half_float] supports only finite values, but got [65520.0]`) where the library sent it. With the library
   refusing it, the `half_float-through-float` pair of `NUMBER_EDGES` (`65519.99` answered, `65519.999` refused before
-  the query and a `RequestError` through an undeclared column,
+  the query and a `RequestError` through a column declared `double`,
   `test_a_declared_kind_refuses_where_the_server_does_and_answers_where_it_answers`) is MEASURED 2026-11-28 UTC, CI (run
   46094665855), the `opensearch` jobs on 3.10.0 and 2.19.7: it passes on both.
 - **Requirement:** PRD-F25, PRD-D23.
@@ -588,7 +590,7 @@ global search puts a string column's text on its field.
   the same way is expected to fail alike.
 - **Example:** the global search `apple` over a table that declares `Column('created')` on a `date` field.
 - **What to do:** declare every date and number column `Column('created', type='date')` or
-  `Column('pages', type='number')`. A declared date or number column takes no part in the global search (see
+  `IndexColumn('pages', type='number', number='integer')`. A declared date or number column takes no part in the global search (see
   [The global search skips number and date columns](#the-global-search-skips-number-and-date-columns)).
 - **How it is known:** date: pinned by `tests/test_opensearch_live.py` (an undeclared column over a `date` field raises
   `RequestError`; the declared case is `test_the_global_search`, whose table declares `created` a date), which CI's

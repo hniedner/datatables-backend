@@ -18,7 +18,7 @@ A declaration is a tuple of `(name, type, searchable, orderable)`; the first col
 tie-breaker of PRD-O3, and every row holds every declared name. The type `number` is an integer column, read with a
 `BigInteger`'s range (whole numbers only); `decimal` is a number column the evaluator alone names, a `Numeric` column on
 SQL (a `double` field on OpenSearch) whose cells are `Decimal`s (#217), which a test declares to the library as
-`type='number'`.
+`type='number'` (on OpenSearch with `number='double'`).
 """
 
 from collections.abc import Callable

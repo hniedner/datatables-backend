@@ -12,6 +12,7 @@ import logging
 import re
 from typing import Any
 from typing import cast
+from typing import get_args
 
 from opensearchpy.exceptions import ConnectionError as NoConnection
 import pytest
@@ -51,7 +52,7 @@ COLUMNS = [
     IndexColumn('id', text='keyword'),
     IndexColumn('title'),  # text+keyword
     IndexColumn('body', text='text'),
-    Column('pages', type='number'),
+    IndexColumn('pages', type='number', number='integer'),
     Column('created', type='date'),
     Column('author', field='meta.author'),
 ]
@@ -264,7 +265,11 @@ def test_a_page_beyond_the_result_window_asks_for_the_count_and_never_for_a_page
             'The filter on "pages" needs one number, written like 42 or -3.5.',
         ),
         (
-            SearchTable('docs', [Column('pages', type='number'), Column('created', type='date')], unique_key='pages'),
+            SearchTable(
+                'docs',
+                [IndexColumn('pages', type='number', number='integer'), Column('created', type='date')],
+                unique_key='pages',
+            ),
             ('pages', 'created'),
             {'search': {'value': 'x'}},
             'invalid_filter',
@@ -311,7 +316,9 @@ def test_a_mistake_found_while_the_body_is_built_waits_for_an_earlier_step_of_th
         expected = 'invalid_character'
     else:  # step 4: only a number and a date column, which take no free text; beside a date of the wrong format
         searched = SearchTable(
-            'docs', [Column('pages', type='number'), Column('created', type='date')], unique_key='pages'
+            'docs',
+            [IndexColumn('pages', type='number', number='integer'), Column('created', type='date')],
+            unique_key='pages',
         )
         params = request('pages', 'created', search={'value': 'x'}, **criterion('created', '=', 'xx'))
         expected = 'invalid_date'
@@ -1153,7 +1160,10 @@ def test_a_key_of_several_columns_follows_the_order_one_after_the_other():
 
 def test_a_key_declared_unorderable_still_breaks_ties_but_cannot_be_ordered_by():
     """SPEC-D11.1: `orderable=False` keeps the key out of the client's controls, not out of the tie-breaker."""
-    hidden = keyed('id', [IndexColumn('id', text='keyword', orderable=False), Column('pages', type='number')])
+    hidden = keyed(
+        'id',
+        [IndexColumn('id', text='keyword', orderable=False), IndexColumn('pages', type='number', number='integer')],
+    )
     client = Client()
     hidden.fetch_sync(request('id', 'pages', order=[{'column': 1, 'dir': 'asc'}]), client)
     assert client.searches[0]['sort'] == [PAGES_ASC, ID_ASC]
@@ -1332,7 +1342,7 @@ async def test_a_partial_answer_to_an_async_reversed_page_raises():
 # OpenSearch deprecates sorting on `_id` (field data): its log says so on 3.10.0 and on 2.19.7, so it is no key. A
 # column declared for it reads `hit['_id']`, which needs no field data.
 
-DOC_COLUMNS = [Column('_id'), Column('pages', type='number')]
+DOC_COLUMNS = [Column('_id'), IndexColumn('pages', type='number', number='integer')]
 ID_ADVICE = 'Copy the id into a `keyword` field of the documents and name that column as the key.'
 
 
@@ -1343,8 +1353,11 @@ def doc_hit(identifier: str, pages: int) -> dict[str, Any]:
 @pytest.mark.parametrize(
     'columns',
     [
-        [Column('_id'), Column('pages', type='number')],
-        [Column('docid', field='_id'), Column('pages', type='number')],  # a column reads the id by its field
+        [Column('_id'), IndexColumn('pages', type='number', number='integer')],
+        [
+            Column('docid', field='_id'),
+            IndexColumn('pages', type='number', number='integer'),
+        ],  # a column reads the id by its field
     ],
     ids=['by-name', 'by-field'],
 )
@@ -1381,12 +1394,12 @@ def test_an_order_on_a_column_of_the_document_id_is_refused_or_skipped_as_the_re
 def test_a_column_of_the_document_id_declared_orderable_is_a_schema_error():
     """SPEC-D11.6: as for analysed text, an explicit `orderable=True` is refused; `None` and `False` are not."""
     with pytest.raises(SchemaError) as raised:
-        keyed('pages', [Column('_id', orderable=True), Column('pages', type='number')])
+        keyed('pages', [Column('_id', orderable=True), IndexColumn('pages', type='number', number='integer')])
     assert str(raised.value) == (
         'The column "_id" shows the document id and cannot be orderable: OpenSearch deprecates sorting on `_id` '
         '(field data). Order by a `keyword` field instead.'
     )
-    keyed('pages', [Column('_id', orderable=False), Column('pages', type='number')])
+    keyed('pages', [Column('_id', orderable=False), IndexColumn('pages', type='number', number='integer')])
 
 
 def test_the_document_id_is_not_searchable_and_the_global_search_skips_it():
@@ -1711,7 +1724,11 @@ def test_a_search_with_a_word_on_a_table_of_numbers_dates_and_booleans_is_refuse
     nothing to match."""
     typed = SearchTable(
         'docs',
-        [Column('pages', type='number'), Column('created', type='date'), Column('active', type='boolean')],
+        [
+            IndexColumn('pages', type='number', number='integer'),
+            Column('created', type='date'),
+            Column('active', type='boolean'),
+        ],
         unique_key='pages',
     )
     client = Client()
@@ -1887,7 +1904,9 @@ def test_a_data_of_the_integer_zero_is_a_column_named_zero():
     """SPEC-P20.2: the default `data` is the index, which a JSON body carries as the number 0; a column declared `'0'` is
     that column, so the body is the one the text `'0'` makes."""
     zero = SearchTable(
-        'docs', [IndexColumn('id', text='keyword'), Column('0', field='pages', type='number')], unique_key='id'
+        'docs',
+        [IndexColumn('id', text='keyword'), IndexColumn('0', field='pages', type='number', number='integer')],
+        unique_key='id',
     )
     as_text = request('id', '0', column_search={'0': {'value': '3'}})
     as_number = request('id', '0', column_search={'0': {'value': '3'}}, flags={'0': {'data': 0}})
@@ -2497,7 +2516,7 @@ errors = SearchTable(
     [
         IndexColumn('id', text='keyword'),
         IndexColumn('name'),
-        Column('age', type='number'),
+        IndexColumn('age', type='number', number='integer'),
         Column('born', type='date'),
         Column('active', type='boolean'),
         Column('secret', searchable=False),
@@ -3132,12 +3151,12 @@ PATHS: dict[str, Callable[[str], dict[str, Any]]] = {
 }
 
 
-def numbered(kind: NumberKind | None) -> SearchTable:
-    column = IndexColumn('n', type='number', number=kind) if kind else Column('n', type='number')
+def numbered(kind: NumberKind) -> SearchTable:
+    column = IndexColumn('n', type='number', number=kind)
     return SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
 
 
-def asked(kind: NumberKind | None, **body: Any) -> tuple[DTResponse, Client]:
+def asked(kind: NumberKind, **body: Any) -> tuple[DTResponse, Client]:
     client = Client()
     return numbered(kind).fetch_sync(request('id', 'n', **body), client), client
 
@@ -3183,7 +3202,7 @@ def test_every_way_a_number_reaches_the_query_is_checked(path: str, kind: Number
 @pytest.mark.parametrize('text', ['128', '40000', '-129'])
 def test_a_byte_or_a_short_refuses_only_beyond_an_integer(kind: NumberKind, text: str):
     """SPEC-D23.3: OpenSearch answers 128 on a `byte` and 40000 on a `short` (`=` finds nothing, `<=` every row), so a
-    refusal there would take away an answer the library gives without a kind."""
+    refusal there would take away an answer the server gives."""
     response, client = asked(kind, **criterion('n', '<=', text))
     assert response.error is None
     assert len(client.searches) == 1
@@ -3206,12 +3225,31 @@ def test_a_value_past_a_fraction_that_rounds_to_the_edge_is_refused_as_it_is_sen
     assert asked('long', **criterion('n', '=', '9223372036854774784.5'))[0].error is None  # a float below 2^63
 
 
-def test_a_column_without_a_kind_sends_what_the_plan_lets_through():
-    """SPEC-D23.6, PRD section 5: 2^64 reaches the server, which refuses it on a `long` or an `integer`; no kind, no
-    check beyond the finite double the plan insists on."""
-    response, client = asked(None, **criterion('n', '=', str(2**64)))
-    assert response.error is None
-    assert client.searches[0]['query']['bool']['must'][0] == {'term': {'n': 2**64}}
+@pytest.mark.parametrize(
+    'column',
+    [Column('n', type='number'), IndexColumn('n', type='number')],
+    ids=['column', 'index-column'],
+)
+def test_a_searchable_number_column_without_a_kind_is_a_schema_error_that_names_the_kinds(column: Column):
+    """SPEC-D23.6: without a kind a number its field refuses would fail the request on the server (#264), so the table
+    is not built; the message names the column, every kind and the fix."""
+    with pytest.raises(SchemaError, match=r'"n".*number=.*mapping type') as raised:
+        SearchTable('docs', [KEY, column], unique_key='id')
+    assert all(kind in str(raised.value) for kind in get_args(NumberKind.__value__))
+
+
+@pytest.mark.parametrize(
+    'column',
+    [
+        Column('n', type='number', searchable=False),
+        Column('_id', type='number'),
+        Column('d', field='_id', type='number'),
+    ],
+    ids=['unsearchable', 'document-id', 'document-id-by-field'],
+)
+def test_a_number_column_no_filter_reaches_builds_without_a_kind(column: Column):
+    """SPEC-D23.6: no number of a request reaches such a column, so it needs no kind (one would be refused, SPEC-D23.18)."""
+    assert SearchTable('docs', [KEY, column], unique_key='id').columns[1].name == column.name
 
 
 @pytest.mark.parametrize(
@@ -3221,21 +3259,24 @@ def test_a_column_without_a_kind_sends_what_the_plan_lets_through():
         ('long', 'equals', '-0.00'),
         # `-1e-400` covers each bound and a list (a `terms` list is built apart from a bound or a `term`), and its
         # equality is the `-2e-324` row and the two float kinds below
-        *((None, path, '-1e-400') for path in ('less', 'less-or-equal', 'greater', 'greater-or-equal', 'multi-values')),
-        (None, 'equals', '1e-400'),  # its double is 0.0, which goes as the integer `0` too, not as `0.0`
+        *(
+            ('double', path, '-1e-400')
+            for path in ('less', 'less-or-equal', 'greater', 'greater-or-equal', 'multi-values')
+        ),
+        ('double', 'equals', '1e-400'),  # its double is 0.0, which goes as the integer `0` too, not as `0.0`
         # zero with a sign and an exponent past the limit of 16383: accepted, since zero has no fraction, and the plan
         # drops its sign, so this row pins the acceptance and not a signed zero of `_json`
-        (None, 'equals', '-0.0e-16384'),
-        (None, 'equals', '-2e-324'),  # below half of the smallest subnormal double, so its double is -0.0
+        ('double', 'equals', '-0.0e-16384'),
+        ('double', 'equals', '-2e-324'),  # below half of the smallest subnormal double, so its double is -0.0
         # a column that declares a float kind: its numbers could be converted apart from `_json`
         ('float', 'equals', '-1e-400'),
         ('half_float', 'equals', '-1e-400'),
     ],
 )
-def test_a_number_whose_double_is_zero_sends_the_body_of_zero(kind: NumberKind | None, path: str, text: str):
+def test_a_number_whose_double_is_zero_sends_the_body_of_zero(kind: NumberKind, path: str, text: str):
     """SPEC-F25.15: `-0.00` is the number zero, and `-1e-400` is not zero but its double is -0.0, which a `double` field
     keeps apart from 0.0 in a `term` and a `range`; PRD-F25 sends a number whose double is zero as `0`, so every such
-    number is sent as `0`, in an equality, a bound and a list, on a column without a kind (over a `double` field), and
+    number is sent as `0`, in an equality, a bound and a list, on a column declared `double`, and
     `-1e-400` on a column declared `float` or `half_float`, where its double is the same -0.0 as `-0.00`'s. A `-0.00`
     row stays where no `-1e-400` row stands for it: `=` on a `long`, which shows the exact zero on an integer kind (one
     row, since every path reaches the kind in one place). The bodies are compared as JSON, since Python's -0.0 equals 0.
@@ -3255,14 +3296,14 @@ def test_a_number_whose_double_is_not_zero_is_sent_as_that_double(text: str):
     below half of it, would round to zero), so each is sent as the double it is, not as `0`. The negative row catches
     a rule for negatives alone, the positive row one for positives alone, and both a rule that sends `0` for every
     tiny number, subnormals included, or up to the smallest subnormal itself: no other test sends a subnormal."""
-    sent = asked(None, **criterion('n', '=', text))[1].searches[0]['query']['bool']['must'][0]
+    sent = asked('double', **criterion('n', '=', text))[1].searches[0]['query']['bool']['must'][0]
     assert sent == {'term': {'n': float(text)}}
 
 
 @pytest.mark.parametrize(('kind', 'text'), [('float', '-1e-50'), ('half_float', '-1e-10')])
 def test_a_number_that_is_zero_only_in_the_format_of_a_float_field_is_sent_as_it_is(kind: NumberKind, text: str):
     """SPEC-F25.15: `-1e-50` is a nonzero double that a `float` field rounds to -0.0 in a `term` (`-1e-10` on a
-    `half_float`), and the library sends it as it is, as a column without a kind does, not as `0`: the field's own
+    `half_float`), and the library sends it as it is, as a `double` column does, not as `0`: the field's own
     rounding gives the answers of docs/databases.md (the matrix of CI runs 46093159275 and 46093367670), the exact one
     for a tiny negative, where `0` would give the false one. It catches a rule that sends such a number as `0`; the
     live test of the same numbers, the positive ones too, pins what the field answers."""
@@ -3272,10 +3313,10 @@ def test_a_number_that_is_zero_only_in_the_format_of_a_float_field_is_sent_as_it
 
 def test_the_floor_is_a_finite_double_and_at_most_255_characters_whatever_the_kind():
     """SPEC-D23.7: a number the plan reads holds at most 255 characters, so a double holds it; `1e400` is no finite
-    double. Every number column has the floor, with or without a kind."""
-    assert asked(None, **criterion('n', '=', '9' * 255))[1].searches
-    refused(asked(None, **criterion('n', '=', '9' * 256))[0], 'value_too_long')
-    refused(asked(None, **criterion('n', '=', '1e400'))[0], 'invalid_number')
+    double. Every number column has the floor, whatever its kind."""
+    assert asked('double', **criterion('n', '=', '9' * 255))[1].searches
+    refused(asked('double', **criterion('n', '=', '9' * 256))[0], 'value_too_long')
+    refused(asked('double', **criterion('n', '=', '1e400'))[0], 'invalid_number')
 
 
 def test_a_number_mistake_waits_for_an_earlier_step_of_the_plan_in_a_search_builder_too():
@@ -3319,7 +3360,9 @@ def test_a_number_that_is_not_finite_comes_before_the_last_day():
     """SPEC-E3.15: `1e999` is no number its column can read, a mistake of step 2, and `> 9999-12-31` asks for a day
     after the last day, a mistake of step 3, so the number is answered in either order, with nothing sent. Catches a non-finite number
     treated as a step-3 mistake, which answers `invalid_date` when the last day is read first."""
-    searched = SearchTable('docs', [Column('created', type='date'), Column('n', type='number')], unique_key='n')
+    searched = SearchTable(
+        'docs', [Column('created', type='date'), IndexColumn('n', type='number', number='double')], unique_key='n'
+    )
     number = {'condition': '=', 'origData': 'n', 'value': ['1e999']}
     day = {'condition': '>', 'origData': 'created', 'value': ['9999-12-31']}
     for criteria in ([number, day], [day, number]):

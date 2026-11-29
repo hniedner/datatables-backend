@@ -130,10 +130,11 @@ class IndexColumn(Column):
     would read them. The same holds for a ``search_value`` or a ``number`` on any column declared ``searchable=False``,
     and for a ``text`` on one that is also ``orderable=False`` and is not the key (see ``docs/rules.md``).
 
-    A number column (``type='number'``) may say the mapping type of its field with ``number``. A number that OpenSearch
+    A number column (``type='number'``) says the mapping type of its field with ``number``. A number that OpenSearch
     refuses for that type is then answered with ``invalid_number`` before the query (PRD-D23), where it would otherwise
-    fail the request with the client's ``RequestError``. Without it nothing is checked beyond what every number column
-    is: finite as a double. A ``number`` other than ``None`` on a column that is not a number column raises
+    fail the request with the client's ``RequestError``. A searchable number column without it, a plain ``Column``
+    included, raises ``SchemaError``; one that no filter reaches (``searchable=False``, or the document id) needs none.
+    A ``number`` other than ``None`` on a column that is not a number column raises
     ``SchemaError``, and so does a ``text`` or a ``number`` other than ``None`` that is none of the kinds. A ``double``
     or ``scaled_float`` kind is checked by the floor alone (see ``NumberKind``).
     """
@@ -273,6 +274,7 @@ class SearchTable:
                 f'{", ".join(unsortable)}: analysed text has no whole string to sort by, so it cannot be orderable'
             )
         _check_unused_kinds(self.columns, self.unique_key)
+        _check_number_kinds(self.columns)
 
     async def fetch(
         self, params: DTParams, client: _AsyncClient, /, *, scope: Mapping[str, object] | None = None
@@ -637,6 +639,21 @@ def _check_unused_kinds(columns: Sequence[Column], key: Sequence[Column]) -> Non
     for column in columns:
         if (message := _unused_kind(column, key)) is not None:
             raise SchemaError(message)
+
+
+def _check_number_kinds(columns: Sequence[Column]) -> None:
+    """Raise ``SchemaError`` for a number column that a filter reaches and that declares no ``number`` (PRD-D23):
+    without it a number its field refuses fails the request on the server. The columns are held (``_held``), so one
+    that reads the document id is unsearchable here and needs no kind. It runs last, so every other mistake of the
+    declaration is told first."""
+    for column in columns:
+        declared = isinstance(column, IndexColumn) and column.number is not None
+        if _type_of(column) == 'number' and column.searchable and not declared:
+            raise SchemaError(
+                f'The column "{column.name}" is a number column that declares no number kind. Declare '
+                f'IndexColumn("{column.name}", type="number", number=...) with the mapping type of its field, one of '
+                f'{", ".join(_NUMBER_KINDS)}; a number that field refuses is then answered with invalid_number.'
+            )
 
 
 # -- query building ---

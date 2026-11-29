@@ -308,14 +308,14 @@ The library does not change how a database compares values. Each rule below is s
 - OpenSearch's global search skips number and date columns, and every backend's skips boolean columns
   ([the rule][rules-types]).
 - On OpenSearch a stored `""` is not empty, where on SQL it is ([the rule][rules-opensearch]).
-- On OpenSearch a number column should declare its field's kind,
-  `IndexColumn('pages', type='number', number='integer')`: a number outside the range its mapping holds is then answered
-  with `invalid_number` (a `scaled_float` clamps, declared or not), and fails the request when the kind is not declared
-  ([the entry][db-number-range]).
+- On OpenSearch a searchable number column declares its field's kind,
+  `IndexColumn('pages', type='number', number='integer')`, or the table raises `SchemaError`: a number outside the
+  range its mapping holds is then answered with `invalid_number` (a `scaled_float` clamps), and fails the request when
+  the declared kind is wider than the field's, such as `double` over an `integer` field ([the entry][db-number-range]).
 
 [prd]: https://github.com/hniedner/datatables-backend/blob/main/docs/PRD.md
 [changelog]: https://github.com/hniedner/datatables-backend/blob/main/CHANGELOG.md
-[db-number-range]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#a-number-outside-the-range-of-an-undeclared-field-fails-the-request
+[db-number-range]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#a-number-outside-the-range-of-a-wrongly-declared-field-fails-the-request
 [decision-007]: https://github.com/hniedner/datatables-backend/blob/main/docs/decisions/007-columncontrol-wire-form.md#the-lists-options-under-server-side-processing-167
 [usage-columncontrol]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#columncontrol-list-options-from-the-data
 [usage]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md

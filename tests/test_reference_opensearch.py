@@ -11,7 +11,7 @@ The index `dtb-test-docs-oracle` is this module's own: deleted first and at the 
 columns as an adopter would map them: `id` and `n` `long`, declared `IndexColumn(type='number', number='long')`, so a
 number outside 64 bits is refused before the query as on a SQL `BigInteger` (PRD-D23, step 3 of PRD-E3); `s` and `t`
 `keyword`, declared `IndexColumn(text='keyword')`; `d` a `date` of `strict_date`, declared `type='date'`; `b`
-`boolean`, declared `type='boolean'`; `m` a `double`, declared `type='number'` with no kind, whose documents hold the
+`boolean`, declared `type='boolean'`; `m` a `double`, declared `number='double'` when searchable, whose documents hold the
 cells of decision 010 written as floating-point numbers, so the evaluator compares them as doubles (`numeric='double'`,
 #217; decision 010 did not measure OpenSearch's parsing of a number, so this leg is that measurement); the key is `id`
 (PRD-D11). A NULL cell is a field the document does not hold (PRD-F26), so a stored `''` is a value there. Each
@@ -177,8 +177,9 @@ def table_of(decl: tuple[Declared, ...]) -> SearchTable:
                     orderable=orderable,
                 )
             )
-        elif kind == 'decimal':  # a `double` field, declared with no kind (PRD-D23)
-            columns.append(Column(name, type='number', searchable=searchable, orderable=orderable))
+        elif kind == 'decimal':  # a `double` field (PRD-D23)
+            number = 'double' if searchable else None
+            columns.append(IndexColumn(name, type='number', number=number, searchable=searchable, orderable=orderable))
         else:
             columns.append(Column(name, type=kind, searchable=searchable, orderable=orderable))
     return SearchTable(INDEX, columns, unique_key='id')
