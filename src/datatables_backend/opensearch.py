@@ -20,9 +20,9 @@ from decimal import Decimal
 import json
 import logging
 import struct
-from typing import Any
 from typing import Literal
 from typing import Protocol
+from typing import TypedDict
 from typing import assert_never
 from typing import cast
 from typing import get_args
@@ -142,28 +142,69 @@ class IndexColumn(Column):
     number: NumberKind | None = None
 
 
+class _Total(TypedDict):
+    value: int
+    relation: str
+
+
+class _Hit(TypedDict, total=False):
+    _id: str
+    _source: Mapping[str, object]
+
+
+class _Hits(TypedDict):
+    total: _Total | int  # an older engine may answer a bare number
+    hits: list[_Hit]
+
+
+class _SearchAnswer(TypedDict):
+    """The keys of a search answer read here; ``partial_answer`` checks ``_shards`` and ``timed_out``."""
+
+    hits: _Hits
+
+
+class _CountAnswer(TypedDict):
+    count: int
+
+
+#: A client's answer is typed ``Mapping[str, object]``, so that any client, or a wrapper typed ``-> dict[str, Any]``,
+#: fits; each reader casts it to the shape above once
 class _SyncClient(Protocol):
-    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]: ...
-    def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]: ...
+    def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]: ...
+    def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]: ...
 
 
 class _AsyncClient(Protocol):
-    def search(self, *, index: str, body: Mapping[str, Any]) -> Awaitable[Mapping[str, Any]]: ...
-    def count(self, *, index: str, body: Mapping[str, Any]) -> Awaitable[Mapping[str, Any]]: ...
+    def search(self, *, index: str, body: Mapping[str, object]) -> Awaitable[Mapping[str, object]]: ...
+    def count(self, *, index: str, body: Mapping[str, object]) -> Awaitable[Mapping[str, object]]: ...
+
+
+#: A query, a clause of one or a sort entry, as the request body carries it: plain JSON, built here and never read back
+type _Query = dict[str, object]
+
+#: The body of a search (``from`` is a keyword, hence the functional form)
+_SearchBody = TypedDict(
+    '_SearchBody',
+    {'query': _Query, 'from': int, 'size': int, 'track_total_hits': bool, '_source': list[str], 'sort': list[_Query]},
+)
+
+
+class _CountBody(TypedDict):
+    query: _Query
 
 
 @dataclass(frozen=True)
 class _Request:
-    search: dict[str, Any]
-    count: dict[str, Any] | None  # None: nothing filters, so the filtered count is the total
+    search: _SearchBody
+    count: _CountBody | None  # None: nothing filters, so the filtered count is the total
     beyond: InvalidFilter | None = None  # set: the page is past the result window, so the counts run first (PRD-C11)
-    flipped: list[dict[str, Any]] = field(default_factory=list)  # the sort of a reversed page (PRD-C10), if beyond
+    flipped: list[_Query] = field(default_factory=list)  # the sort of a reversed page (PRD-C10), if beyond
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
     #: async requests of one table run half way together. Empty when the table has no cache.
     key: str = ''
 
     @property
-    def filtered_count(self) -> dict[str, Any]:
+    def filtered_count(self) -> _CountBody:
         """The count of the search's own query: the filtered set, exact where a search's total may be a lower bound."""
         return {'query': self.search['query']}
 
@@ -197,24 +238,24 @@ class SearchTable:
         columns: Sequence[Column],
         *,
         unique_key: str | Sequence[str] | None = None,
-        base_filter: Mapping[str, Any] | None = None,
+        base_filter: Mapping[str, object] | None = None,
         rows: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_result_window: int = _MAX_RESULT_WINDOW,
     ) -> None:
-        self.index = index
-        self.columns = tuple(_held(column) for column in columns)
-        self.base_filter = dict(base_filter) if base_filter else None
-        self.rows = rows or RowHooks()
-        self.total_cache = total_cache
-        self.max_result_window = max_result_window
+        self.index: str = index
+        self.columns: tuple[Column, ...] = tuple(_held(column) for column in columns)
+        self.base_filter: dict[str, object] | None = dict(base_filter) if base_filter else None
+        self.rows: RowHooks = rows or RowHooks()
+        self.total_cache: TotalStore | AsyncTotalStore | None = total_cache
+        self.max_result_window: int = max_result_window
         check_declaration(self.columns, _describe)
         if unique_key is None:
             raise SchemaError(
                 'An index has no primary key to break ties with. Declare one: SearchTable(..., unique_key="id") with '
                 'the name of a declared column whose values are unique (a tuple of names for a key of several).'
             )
-        self.unique_key = declared_key(self.columns, unique_key)
+        self.unique_key: tuple[Column, ...] = declared_key(self.columns, unique_key)
         if any(column.source == _DOCUMENT_ID for column in self.unique_key):
             raise SchemaError(
                 'OpenSearch deprecates sorting on `_id` (field data). Copy the id into a `keyword` field of the '
@@ -233,7 +274,7 @@ class SearchTable:
         _check_unused_kinds(self.columns, self.unique_key)
 
     async def fetch(
-        self, params: DTParams, client: _AsyncClient, /, *, scope: Mapping[str, Any] | None = None
+        self, params: DTParams, client: _AsyncClient, /, *, scope: Mapping[str, object] | None = None
     ) -> DTResponse:
         """Answer one request with an async client (``AsyncOpenSearch``).
 
@@ -266,7 +307,7 @@ class SearchTable:
         if (page := self._reversed_page(params, request, filtered)) is None:
             return self._past_the_window(params, cast(InvalidFilter, request.beyond), total, filtered)
         answer = await client.search(index=self.index, body=page)
-        self._filtered(answer)  # raises on a partial answer; the counts that decided the page are the answer's
+        _ = self._filtered(answer)  # raises on a partial answer; the counts that decided the page are the answer's
         return self._response(params, answer, total, filtered, reverse=True)
 
     async def _fetch_within(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
@@ -280,7 +321,7 @@ class SearchTable:
         return self._response(params, answer, total, filtered)
 
     def fetch_sync(
-        self, params: DTParams, client: _SyncClient, /, *, scope: Mapping[str, Any] | None = None
+        self, params: DTParams, client: _SyncClient, /, *, scope: Mapping[str, object] | None = None
     ) -> DTResponse:
         """``fetch`` with a sync client (``OpenSearch``), with the same ``scope``.
 
@@ -304,7 +345,7 @@ class SearchTable:
         if (page := self._reversed_page(params, request, filtered)) is None:
             return self._past_the_window(params, cast(InvalidFilter, request.beyond), total, filtered)
         answer = client.search(index=self.index, body=page)
-        self._filtered(answer)  # raises on a partial answer; the counts that decided the page are the answer's
+        _ = self._filtered(answer)  # raises on a partial answer; the counts that decided the page are the answer's
         return self._response(params, answer, total, filtered, reverse=True)
 
     def _fetch_within_sync(self, params: DTParams, request: _Request, client: _SyncClient) -> DTResponse:
@@ -318,7 +359,7 @@ class SearchTable:
 
     # -- building ---------------------------------------------------------------------------------------------------
 
-    def _request(self, params: DTParams, scope: Mapping[str, Any] | None) -> _Request:
+    def _request(self, params: DTParams, scope: Mapping[str, object] | None) -> _Request:
         """Both request bodies, built before either is sent.
 
         Raises:
@@ -330,7 +371,7 @@ class SearchTable:
         request = plan(params, self.columns, _describe, mistakes)
         # The base filter and the scope limit every count; an empty mapping is no clause, which OpenSearch would refuse
         limits = [limit for limit in (self.base_filter, dict(scope) if scope else None) if limit]
-        must: list[dict[str, Any]] = list(limits)
+        must: list[_Query] = list(limits)
         if request.global_search is not None:
             must.append(_compile(request.global_search))
         for column_search in request.column_searches:
@@ -347,16 +388,16 @@ class SearchTable:
                 f'This table can be paged through its first {self.max_result_window:,} rows only. Go back to an '
                 'earlier page, or narrow the search so fewer rows match.',
             )
-        search = {
+        search: _SearchBody = {
             'query': {'bool': {'must': must}} if must else {'match_all': {}},
             'from': params.start,
             'size': params.length,
             'track_total_hits': True,
             # The id is in the hit, not in `_source`; the key is a column of another field, so the list is never empty
             '_source': [column.source for column in self.columns if column.source != _DOCUMENT_ID],
+            'sort': _sort(request, self.unique_key),
         }
-        search['sort'] = _sort(request, self.unique_key)
-        count = {'query': {'bool': {'must': limits}} if limits else {'match_all': {}}}
+        count: _CountBody = {'query': {'bool': {'must': limits}} if limits else {'match_all': {}}}
         flipped = _sort(request, self.unique_key, flip=True) if beyond else []
         key = (
             key_digest(f'{self.index} {json.dumps(limits, sort_keys=True, default=str)}')
@@ -367,10 +408,10 @@ class SearchTable:
 
     # -- running ----------------------------------------------------------------------------------------------------
 
-    def _filtered(self, answer: Mapping[str, Any]) -> int:
+    def _filtered(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self.index):
             raise PartialResultError(f'The search of {self.index} did not cover every shard.')
-        total = answer['hits']['total']
+        total = cast(_SearchAnswer, answer)['hits']['total']  # OpenSearch's shape, which the client's type cannot say
         # track_total_hits makes it exact; an older engine may still answer a bare number
         return int(total['value'] if isinstance(total, Mapping) else total)
 
@@ -401,12 +442,12 @@ class SearchTable:
             await write_total_async(self.total_cache, request.key, total)
         return total
 
-    def _count(self, answer: Mapping[str, Any]) -> int:
+    def _count(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self.index):
             raise PartialResultError(f'The count of {self.index} did not cover every shard.')
-        return int(answer['count'])
+        return int(cast(_CountAnswer, answer)['count'])  # OpenSearch's shape, which the client's type cannot say
 
-    def _reversed_page(self, params: DTParams, request: _Request, filtered: int) -> dict[str, Any] | None:
+    def _reversed_page(self, params: DTParams, request: _Request, filtered: int) -> _SearchBody | None:
         """The search of a page beyond the result window that the reverse sort reaches (PRD-C10): the rows
         ``start`` to ``end - 1``, ``end`` being ``min(start + length, filtered)``, are the first ones of the flipped
         sort from position ``filtered - end``, and ``from`` plus ``size`` is ``filtered - start``, within the window.
@@ -424,15 +465,15 @@ class SearchTable:
         return refused(params, beyond).model_copy(update={'recordsTotal': total, 'recordsFiltered': filtered})
 
     def _response(
-        self, params: DTParams, answer: Mapping[str, Any], total: int, filtered: int, *, reverse: bool = False
+        self, params: DTParams, answer: Mapping[str, object], total: int, filtered: int, *, reverse: bool = False
     ) -> DTResponse:
-        hits = cast(list[Mapping[str, Any]], answer['hits']['hits'])
+        hits = cast(_SearchAnswer, answer)['hits']['hits']  # OpenSearch's shape, which the client's type cannot say
         if reverse:  # a reversed page comes back from the end: the rows are shown in the order asked
             hits = hits[::-1]
         data = [self.rows.apply(self._row(hit)) for hit in hits]
         return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=data)
 
-    def _row(self, hit: Mapping[str, Any]) -> dict[str, Any]:
+    def _row(self, hit: _Hit) -> dict[str, object]:
         source = hit.get('_source') or {}
         return {
             column.name: hit.get(_DOCUMENT_ID) if column.source == _DOCUMENT_ID else _get(source, column.source)
@@ -440,10 +481,10 @@ class SearchTable:
         }
 
 
-def _lower_bound(answer: Mapping[str, Any]) -> bool:
+def _lower_bound(answer: Mapping[str, object]) -> bool:
     """Whether the search's total says only "at least this many" (PRD-C9): ``track_total_hits`` is sent, but a server
     or a proxy in between may not honour it."""
-    total = answer['hits']['total']
+    total = cast(_SearchAnswer, answer)['hits']['total']  # OpenSearch's shape, which the client's type cannot say
     return isinstance(total, Mapping) and total.get('relation') == 'gte'
 
 
@@ -634,11 +675,11 @@ def _describe(column: Column) -> Capabilities:
     return Capabilities(kind, orderable, searched=kind == 'string', value_search=True, whole_string=_sortable(column))
 
 
-def _any(clauses: list[dict[str, Any]]) -> dict[str, Any]:
+def _any(clauses: list[_Query]) -> _Query:
     return {'bool': {'should': clauses, 'minimum_should_match': 1}}
 
 
-def _not(clause: dict[str, Any]) -> dict[str, Any]:
+def _not(clause: _Query) -> _Query:
     return {'bool': {'must_not': [clause]}}
 
 
@@ -668,7 +709,7 @@ def _cased_beyond_ascii(value: str) -> bool:
 _FOLDED_TO_A_WILDCARD = frozenset({chr(0xFF0A), chr(0xFF1F), chr(0xFF3C)})
 
 
-def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = False) -> dict[str, Any] | None:
+def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = False) -> _Query | None:
     """The whole string is ``value`` in any case, between the patterns ``before`` and ``after``; None for a value
     that keeps its ``term`` or ``wildcard`` query: one without a cased character outside ASCII (and, where ``marks``
     is asked, without a fullwidth mark that a ``wildcard`` would misread). A value is at most 255 code points
@@ -692,19 +733,19 @@ def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = Fa
     return {'regexp': {field: {'value': f'{before}{literal}{after}', 'case_insensitive': True}}}
 
 
-def _term(column: Column, field: str, value: str) -> dict[str, Any]:
+def _term(column: Column, field: str, value: str) -> _Query:
     """The whole string equals ``value``, in any case where the column folds."""
     if not _folds(column):
         return {'term': {field: value}}
     return _regexp(field, '', value, '') or {'term': {field: {'value': value, 'case_insensitive': True}}}
 
 
-def _part(column: Column, field: str, value: str, *, start: bool = False, end: bool = False) -> dict[str, Any]:
+def _part(column: Column, field: str, value: str, *, start: bool = False, end: bool = False) -> _Query:
     """The whole string holds ``value`` in any case: anywhere, or at its ``start`` or its ``end``. A value with a
     fullwidth mark that a ``wildcard`` would misread is a ``regexp`` too. A hooked column's value is what its hook
     made of the text, and is sent as before."""
     pattern = f'{"" if start else "*"}{_escape_wildcard(value)}{"" if end else "*"}'
-    wildcard = {'wildcard': {field: {'value': pattern, 'case_insensitive': True}}}
+    wildcard: _Query = {'wildcard': {field: {'value': pattern, 'case_insensitive': True}}}
     if column.search_value is not None:
         return wildcard
     return _regexp(field, '' if start else '.*', value, '' if end else '.*', marks=True) or wildcard
@@ -715,11 +756,11 @@ def _escape_wildcard(value: str) -> str:
     return value.replace('\\', '\\\\').replace('*', '\\*').replace('?', '\\?')
 
 
-def _string_contains(column: Column, value: str) -> dict[str, Any]:
+def _string_contains(column: Column, value: str) -> _Query:
     """A string column contains ``value``: a wildcard on the whole string, a phrase of its tokens on analysed text, or
     either. A phrase also where the analyser splits one word (``a-b``): a ``match`` would find text with ``a`` alone."""
     keyword = _keyword(column)
-    text_match = {'match_phrase': {column.source: value}}
+    text_match: _Query = {'match_phrase': {column.source: value}}
     if keyword is None:
         return text_match
     wildcard = _part(column, keyword, value)
@@ -728,7 +769,7 @@ def _string_contains(column: Column, value: str) -> dict[str, Any]:
     return _any([text_match, wildcard])
 
 
-def _compile(node: Filter | Group) -> dict[str, Any]:
+def _compile(node: Filter | Group) -> _Query:
     """The clause of one node of the plan."""
     if isinstance(node, Group):
         clauses = [_compile(item) for item in node.items]
@@ -736,7 +777,7 @@ def _compile(node: Filter | Group) -> dict[str, Any]:
     return _filter_clause(node)
 
 
-def _filter_clause(node: Filter) -> dict[str, Any]:
+def _filter_clause(node: Filter) -> _Query:
     """The clause of one filter: the kind of ``node`` picks the family that builds it. This match and each family of
     several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error, not a runtime
     miss."""
@@ -753,7 +794,7 @@ def _filter_clause(node: Filter) -> dict[str, Any]:
             assert_never(node)
 
 
-def _wrapper_clause(node: Not | Empty) -> dict[str, Any]:
+def _wrapper_clause(node: Not | Empty) -> _Query:
     """The clause of a negation or an empty test; the one family that recurses, since ``Not`` compiles its node."""
     field = node.column.source
     match node:
@@ -767,7 +808,7 @@ def _wrapper_clause(node: Not | Empty) -> dict[str, Any]:
             assert_never(node)
 
 
-def _text_clause(node: Contains | Part) -> dict[str, Any]:
+def _text_clause(node: Contains | Part) -> _Query:
     column = node.column
     match node:
         case Contains() | Part(where='any'):  # one word: the query syntax is no part of a search (PRD-F8)
@@ -784,7 +825,7 @@ def _text_clause(node: Contains | Part) -> dict[str, Any]:
             assert_never(node)
 
 
-def _values_clause(node: Equals | OneOf) -> dict[str, Any]:
+def _values_clause(node: Equals | OneOf) -> _Query:
     column = node.column
     match node:
         case Equals() if node.type != 'string':
@@ -797,9 +838,9 @@ def _values_clause(node: Equals | OneOf) -> dict[str, Any]:
             assert_never(node)
 
 
-def _range_clause(node: Range) -> dict[str, Any]:
+def _range_clause(node: Range) -> _Query:
     column = node.column
-    bounds: dict[str, Any] = {}
+    bounds: _Query = {}
     if node.lower is not None:
         bounds['gte' if node.lower.included else 'gt'] = _number(column, node.lower.value)
     if node.upper is not None:
@@ -831,7 +872,7 @@ def _accepted(kind: str, sent: int | float) -> bool:
     return low <= sent <= high  # exact: Python compares an int and a float without rounding either
 
 
-def _number(column: Column, value: Any) -> Any:
+def _number(column: Column, value: object) -> object:
     """``value`` as the request body carries it (``_json``), checked against the field type the column declares: a
     number OpenSearch refuses for it is the user's mistake, answered before the query (PRD-D23). The check is on what is
     sent: a number with a point or an exponent goes as a float (or as ``0``), which may round to the edge."""
@@ -849,7 +890,7 @@ def _number(column: Column, value: Any) -> Any:
     )
 
 
-def _json(value: Any) -> Any:
+def _json(value: object) -> object:
     """``value`` as the request body carries it: a number with a point or an exponent is a float, which is what
     OpenSearch reads a query's number as, so the body stays plain JSON (SPEC-A8.1). A number whose double is zero is
     ``0``, as ``0`` is sent: ``-0.00`` or ``-1e-400`` would be the float -0.0, which a ``double``, ``float`` or
@@ -859,7 +900,7 @@ def _json(value: Any) -> Any:
     return float(value) or 0  # a falsy float is 0.0 or -0.0
 
 
-def _one_of(node: OneOf) -> dict[str, Any]:
+def _one_of(node: OneOf) -> _Query:
     """A list of exact values, and the documents without the field where the list holds an empty entry (PRD-F17,
     PRD-F20), which is never one of the values sent."""
     column = node.column
@@ -872,14 +913,14 @@ def _one_of(node: OneOf) -> dict[str, Any]:
     if field is not None and node.type == 'string' and _folds(column):
         # A terms query takes no case_insensitive, so a list of strings is one term query for each value
         return _any([*(_term(column, field, str(value)) for value in node.values), *missing])
-    clauses = [
+    clauses: list[_Query] = [
         *([{'terms': {field: [_number(column, value) for value in node.values]}}] if node.values else []),
         *missing,
     ]
     return clauses[0] if len(clauses) == 1 else _any(clauses)
 
 
-def _sort(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list[dict[str, Any]]:
+def _sort(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list[_Query]:
     """The user's order, then the unique key (PRD-O3) in the direction of the first applied entry, ascending when
     there is none (PRD-O4); a key column the order names is not named again. A document without the field is the
     lowest value: left to itself OpenSearch puts it last in either direction. A string is sorted by its keyword
@@ -896,7 +937,7 @@ def _sort(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list
         for column in key
         if all(column is not item.column for item in request.order)
     ]
-    sort: list[dict[str, Any]] = []
+    sort: list[_Query] = []
     for column, kind, original in entries:
         name = (_keyword(column) if kind == 'string' else None) or column.source
         reverse = original != flip
@@ -907,15 +948,15 @@ def _sort(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list
     return sort
 
 
-def _get(source: Mapping[str, Any], path: str) -> Any:
+def _get(source: Mapping[str, object], path: str) -> object:
     """``source[path]``, or the value at a dotted path through nested objects."""
     if path in source:
         return source[path]
-    value: Any = source
+    value: object = source
     for part in path.split('.'):
         if not isinstance(value, Mapping):
             return None
-        value = cast(Mapping[str, Any], value).get(part)
+        value = cast(Mapping[str, object], value).get(part)
     return value
 
 
@@ -937,9 +978,9 @@ def partial_answer(answer: object, *, index: str) -> bool:
     if not isinstance(answer, Mapping):
         log.error('opensearch_answer_unverifiable', extra={'index': index, 'unreadable': ['answer']})
         return True
-    fields = cast(Mapping[str, Any], answer)
+    fields = cast(Mapping[str, object], answer)
     shards = fields.get('_shards')
-    shard_fields = cast(Mapping[str, Any], shards) if isinstance(shards, Mapping) else {}
+    shard_fields: Mapping[str, object] = cast(Mapping[str, object], shards) if isinstance(shards, Mapping) else {}
     total = _whole_number(shard_fields.get('total'), 1)
     successful = _whole_number(shard_fields.get('successful'), 0)
     failed = _whole_number(shard_fields.get('failed'), 0)
