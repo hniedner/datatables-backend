@@ -117,7 +117,7 @@ Generator restrictions, each with its reason:
   mistake of the column's own type that PRD-E3 answers in step 3 after a day after the last day of PRD-F24.
 - A number with a fraction or an exponent is sent only to `m`, so a non-finite number on an integer column is never
   compared here (the evaluator reads it as step 2 there too; the library's code for it on an integer column is pinned
-  by the test of SPEC-F25.1 and its step by the OpenSearch hand test of SPEC-E3.15, on a number column without a kind);
+  by the test of SPEC-F25.1 and its step by the OpenSearch hand test of SPEC-E3.15, on a number column declared `double`);
   no curly quote and no character outside ASCII: out of scope above.
 - `m` holds only the six values of decision 010 and NULL: SQLite stores a `Numeric` as an integer or a floating-point
   number and compares it inexactly beyond about 15 significant digits (PRD section 5, `docs/databases.md` "A decimal is

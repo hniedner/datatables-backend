@@ -7,6 +7,11 @@ and the versioning policy is in the README.
 
 ### Changed
 
+- **Breaking:** on OpenSearch a searchable number column declares its field's kind,
+  `IndexColumn('pages', type='number', number='integer')`, or the table raises `SchemaError` when it is built, naming
+  the column and the kinds (PRD-D23). Write the field's mapping type. Before, a column without a kind sent a number
+  its field refuses to the server, and the request failed with the client's `RequestError` instead of
+  `invalid_number`; `-1` in a list on an `unsigned_long` found the document holding 2^64-1. A column declared `searchable=False`, and one that reads the document id, need no kind.
 - A date filter takes 9999-12-31, the last day there is: a condition that reaches it has no upper bound, so `=`
   9999-12-31 finds the rows that use it as an open-end marker, and `<=`, `between` up to it, a list entry and
   `contains` of `9999` are answered too (PRD-F24). Only `>` 9999-12-31 is still refused, with a reason that says so.

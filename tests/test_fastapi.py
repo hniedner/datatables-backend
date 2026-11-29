@@ -13,6 +13,7 @@ from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
 from datatables_backend.fastapi import DataTablesParams
+from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
 from datatables_backend.sqlalchemy import SQLTable
 
@@ -222,7 +223,7 @@ def test_a_json_body_over_a_megabyte_is_read_under_a_form_content_type():
 
 docs = SearchTable(
     'docs',
-    [Column('name'), Column('made', type='date'), Column('price', type='number')],
+    [Column('name'), Column('made', type='date'), IndexColumn('price', type='number', number='double')],
     unique_key='name',
     max_result_window=3,
 )

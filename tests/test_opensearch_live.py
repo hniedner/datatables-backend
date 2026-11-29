@@ -130,7 +130,7 @@ COLUMNS = [
     IndexColumn('id', text='keyword'),
     IndexColumn('title'),  # text+keyword
     IndexColumn('body', text='text'),
-    Column('pages', type='number'),
+    IndexColumn('pages', type='number', number='integer'),
     Column('created', type='date'),
     Column('author', field='meta.author'),
 ]
@@ -843,13 +843,11 @@ NUMBER_FIELDS = {
 }
 
 
-def numbers_in(field: str, kind: NumberKind | None) -> SearchTable:
-    """A table whose one number column reads ``field`` and declares ``kind``, or nothing."""
-    column = (
-        Column('n', field=field, type='number')
-        if kind is None
-        else IndexColumn('n', field=field, type='number', number=kind)
-    )
+def numbers_in(field: str, kind: NumberKind) -> SearchTable:
+    """A table whose one number column reads ``field`` and declares ``kind``. ``double`` on a field of another type is a
+    kind that does not match the mapping: the library refuses no finite number for it, so the server's own answer
+    shows (PRD section 5)."""
+    column = IndexColumn('n', field=field, type='number', number=kind)
     return SearchTable(INDEX, [IndexColumn('id', text='keyword'), column], unique_key='id')
 
 
@@ -858,42 +856,34 @@ def test_a_declared_kind_refuses_where_the_server_does_and_answers_where_it_answ
     client: OpenSearch, kind: NumberKind, last: str, first: str
 ):
     """SPEC-D23.1 on a real server: a value the server answers is answered through the declared column, a value it
-    refuses is `invalid_number` before the query, and the same value through an undeclared column is the server's own
-    400. So the edge the kind carries is the server's, including the exact edge of `byte` and `short` (an integer's)
-    and the rounding edge of `float`, which the measurement of decision 011 only bracketed; the `half_float` pair
-    through a float straddles its edge."""
+    refuses is `invalid_number` before the query, and the same value through a column declared `double` is the
+    server's own 400. So the edge the kind carries is the server's, including the exact edge of `byte` and `short` (an
+    integer's) and the rounding edge of `float`, which the measurement of decision 011 only bracketed; the
+    `half_float` pair through a float straddles its edge."""
     field = NUMBER_FIELDS[kind]
     assert numbers_in(field, kind).fetch_sync(request('id', 'n', **criterion('n', '=', last)), client).error is None
     params = request('id', 'n', **criterion('n', '=', first))
     assert numbers_in(field, kind).fetch_sync(params, client).error_code == 'invalid_number'
     with pytest.raises(RequestError):
-        numbers_in(field, None).fetch_sync(params, client)
-
-
-def test_a_number_outside_the_range_of_an_undeclared_column_fails_with_the_clients_error(client: OpenSearch):
-    """PRD section 5, today's result: the mapping is never read (PRD-D8), so a column that declares no kind sends 2^64 to
-    its `integer` field, which refuses it with a 400 that reaches the application as the client's `RequestError`. The
-    declared case is `test_a_declared_kind_refuses_where_the_server_does_and_answers_where_it_answers`."""
-    params = request(*NAMES, **criterion('pages', '=', str(2**64)))
-    with pytest.raises(RequestError):
-        table.fetch_sync(params, client)
+        numbers_in(field, 'double').fetch_sync(params, client)
 
 
 def test_a_declared_unsigned_long_refuses_minus_one_in_a_list_where_the_server_answers_the_largest_number(
     client: OpenSearch,
 ):
     """SPEC-D23.2, PRD section 5: a `terms` query reads -1 on an `unsigned_long` as 2^64-1 and answers the document that
-    holds it, without an error, so an undeclared column returns c3 for a list of -1. A declared kind refuses it."""
+    holds it, without an error, so a column declared `double` returns c3 for a list of -1. The right kind refuses it."""
     params = request('id', 'n', column_search={'n': {'multi_values': ['-1']}})
-    assert ids(numbers_in('n_unsigned', None).fetch_sync(params, client)) == ['c3']
+    assert ids(numbers_in('n_unsigned', 'double').fetch_sync(params, client)) == ['c3']
     assert numbers_in('n_unsigned', 'unsigned_long').fetch_sync(params, client).error_code == 'invalid_number'
 
 
 def test_a_scaled_float_answers_a_number_beyond_its_range_as_its_largest(client: OpenSearch):
-    """PRD section 5, decision 011: no request fails on a `scaled_float` (a declared one sends the same body, so it is
-    INFERRED to answer alike); 1e300 finds the document that holds the largest value, which is a wrong match without an
-    error."""
-    response = numbers_in('n_scaled', None).fetch_sync(request('id', 'n', **criterion('n', '=', '1e300')), client)
+    """PRD section 5, decision 011: no request fails on a `scaled_float`; 1e300 finds the document that holds the
+    largest value, which is a wrong match without an error (#287)."""
+    response = numbers_in('n_scaled', 'scaled_float').fetch_sync(
+        request('id', 'n', **criterion('n', '=', '1e300')), client
+    )
     assert ids(response) == ['c3']
 
 
@@ -903,7 +893,7 @@ def test_a_255_digit_number_is_answered_by_a_double_and_refused_by_a_float_field
     params = request('id', 'n', **criterion('n', '=', '9' * 255))
     assert numbers_in('n_float', 'float').fetch_sync(params, client).error_code == 'invalid_number'
     with pytest.raises(RequestError):
-        numbers_in('n_float', None).fetch_sync(params, client)
+        numbers_in('n_float', 'double').fetch_sync(params, client)
 
 
 #: What a number finds of b2, the only document with a value (0.0) in `n_double`, `n_float` and `n_half`, through the
@@ -913,7 +903,7 @@ def test_a_255_digit_number_is_answered_by_a_double_and_refused_by_a_float_field
 #: not run on `n_float`: the answers of `1e-50` there are the same, and the unit tests show it sent as `0`.
 ZERO_COUNTS = (1, 1, 0, 1, 0, 1)
 TINY_NUMBER_COUNTS = [
-    ('n_double', None, '-1e-400', ZERO_COUNTS),
+    ('n_double', 'double', '-1e-400', ZERO_COUNTS),
     ('n_half', 'half_float', '-1e-400', ZERO_COUNTS),
     ('n_float', 'float', '-1e-50', (0, 0, 0, 0, 1, 1)),
     ('n_float', 'float', '1e-50', (1, 1, 0, 1, 0, 1)),
@@ -924,7 +914,7 @@ TINY_NUMBER_COUNTS = [
 
 @pytest.mark.parametrize(('field', 'kind', 'text', 'counts'), TINY_NUMBER_COUNTS)
 def test_what_a_tiny_number_finds_of_a_zero_through_each_kind_of_field(
-    client: OpenSearch, field: str, kind: NumberKind | None, text: str, counts: tuple[int, ...]
+    client: OpenSearch, field: str, kind: NumberKind, text: str, counts: tuple[int, ...]
 ):
     """SPEC-F25.15 on a real server: b2 is the only document with a value, 0.0, in each of `n_double`, `n_float` and
     `n_half`, so the counts are its answers (another document with one would change them). A number whose double is
@@ -1388,7 +1378,7 @@ def test_a_searchbuilder_equality_on_a_hooked_column_keeps_a_document_without_th
 
 
 # What a recording client cannot show: that the cluster answers a value of 255 code points. The number `1` * 255 is
-# one no `integer` field takes (an undeclared column fails with the client's error, the test above), so here the numbers
+# one no `integer` field takes (it is refused with `invalid_number`, SPEC-D23.1), so here the numbers
 # are zeros and a one.
 LONG_ANSWERED = [
     ('search', everywhere('a' * 255)),
