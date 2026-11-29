@@ -2039,9 +2039,8 @@ decides. Each difference is stated here; every other answer is the same.
 5. Every question in section 8 is answered and in the specs.
 6. The package is published with the release workflow.
 
-Before 1.0 the work is grouped in GitHub milestones named `M<n>`, counted in due-date order, which are not versions
-(the closed ones keep their earlier names, `v0.1` to `v0.6`); the work for 1.0 is the milestone `v1.0`. The first
-release is published as version 0.1.0.
+Each milestone is named after the release it ships (`v0.4.0`, …, `v1.0.0`) and closes when that release is
+published; the closed milestones `M1` to `M7` grouped earlier work. The first release is published as version 0.1.0.
 
 ## 7. Changes from draft 1
 
@@ -2088,7 +2087,7 @@ release is published as version 0.1.0.
   refusal and none per allowed skip (PRD-E13), rows never HTML-escaped (PRD-R7), MySQL in the container tests
   (PRD-Q11) and CI (PRD-Q12).
 - Owner's decisions of 2026-11-19: a column with a search-value hook takes equality only (PRD-D12, PRD-D17, PRD-D18); a
-  `boolean` column type in milestone 2 (PRD-D3, PRD-D8, PRD-F43, PRD-F44); exact matches on string columns case-insensitive (PRD-F9).
+  `boolean` column type in that day's plan step v0.2 (PRD-D3, PRD-D8, PRD-F43, PRD-F44); exact matches on string columns case-insensitive (PRD-F9).
 - Boolean columns: draft 1 treated them as text, which raised a database error on PostgreSQL (and on SQL Server for
   non-numeric text), matched the false rows on MySQL for 'true', and matched nothing on OpenSearch (MEASURED,
   container probe run 44638017591); now a boolean type (PRD-F43, PRD-F44).
@@ -2164,6 +2163,6 @@ release is published as version 0.1.0.
 | R9 Pydantic-only core (from the project rules) | PRD-Q3 |
 | R9 Python, floors | PRD-Q4 to Q9 |
 | R9 typed, tests, licence | PRD-Q10, Q11, Q13 |
-| Milestones v0.1, v0.2 | Section 6, before 1.0 |
+| Milestones v0.1, v0.2 | Section 6, last paragraph |
 | Milestone "later" | PRD-L1, L2 |
 | Open questions (Elasticsearch adapter, write invalidation) | PRD-L1; section 8, question 5 |
