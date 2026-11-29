@@ -29,7 +29,9 @@ from pydantic import Field
 from pydantic import Tag
 from pydantic import TypeAdapter
 from pydantic import ValidationError
+from pydantic import ValidationInfo
 from pydantic import model_validator
+from pydantic.functional_validators import ModelWrapValidatorHandler  # `pydantic` 2.10 does not export it
 from pydantic_core import ErrorDetails
 from pydantic_core import PydanticCustomError
 
@@ -308,9 +310,16 @@ def _no_selection(panes: dict[str, Any]) -> dict[str, Any]:
 
 type Draw = Annotated[_Integer, Field(ge=0, le=MAX_PAGING_NUMBER)]
 
+#: The validation-context key of ``parse_request``'s ``max_length``, namespaced so that an app's own context does not
+#: hold it by accident
+_MAX_LENGTH = 'datatables_backend.max_length'
+
 
 class DTParams(_Model):
-    """A parsed DataTables request."""
+    """A parsed DataTables request. Validated, by ``parse_request`` or any other way, its ``order`` indexes are within
+    its ``columns`` and its ``length`` is at most ``MAX_PAGE_LENGTH``, or the ``max_length`` ``parse_request`` was
+    given. ``model_construct``, ``model_copy(update=...)`` and assigning a field do not validate, and such an instance
+    stays unchecked when it is validated again or is a field of another model."""
 
     draw: Draw = 0
     start: _Integer = Field(default=0, ge=0, le=MAX_START)
@@ -324,6 +333,34 @@ class DTParams(_Model):
     #: ``searchPanesLast`` with a selection; those are accepted or ignored.
     searchPanes: Annotated[dict[str, Any], AfterValidator(_no_selection)] = {}
     searchPanes_null: Annotated[dict[str, Any], AfterValidator(_no_selection)] = {}
+
+    @model_validator(mode='wrap')
+    @classmethod
+    def _bounded(cls, value: object, handler: ModelWrapValidatorHandler[DTParams], info: ValidationInfo) -> DTParams:
+        """Refuses an order index outside the request's columns, then a ``length`` over the limit: the one
+        ``parse_request`` passes in the validation context, else ``MAX_PAGE_LENGTH``. Both are checked once every field
+        is valid, so a field's own refusal comes first, whoever validates the request. A ``DTParams`` instance is
+        returned as it is, unchecked: one that was validated was checked then, against the limit it was read with; one
+        made by ``model_construct``, ``model_copy(update=...)`` or assigning a field stays unchecked."""
+        if isinstance(value, DTParams):
+            return handler(value)
+        params = handler(value)
+        if any(not 0 <= item.column < len(params.columns) for item in params.order):
+            # only an integration bug orders by a column the request does not hold
+            raise PydanticCustomError(
+                'order_column', "Invalid order parameter: column must be the index of one of the request's columns."
+            )
+        # An app's own context, of any type, reaches here when the app validates a request's data as DTParams, or as a
+        # DTParams field of a model of its own, with a context
+        context = info.context
+        max_length: int = context.get(_MAX_LENGTH, MAX_PAGE_LENGTH) if isinstance(context, dict) else MAX_PAGE_LENGTH
+        if params.length > max_length:
+            raise PydanticCustomError(
+                'page_too_long',
+                'Invalid length parameter: at most {max_length} rows per request.',
+                {'max_length': max_length},
+            )
+        return params
 
 
 class DTResponse(_Model):
@@ -533,15 +570,7 @@ def _parse(data: _Request, max_length: int) -> DTParams:
             'The table request holds no DataTables parameter: send them as a JSON object or as a form.'
         )
     _encodable(body)
-    params = _validated(body)
-    if any(not 0 <= item.column < len(params.columns) for item in params.order):
-        # only an integration bug orders by a column the request does not hold
-        raise _malformed('order', "column must be the index of one of the request's columns.")
-    if params.length > max_length:
-        refusal = MalformedRequest(f'Invalid length parameter: at most {max_length} rows per request.')
-        refusal.parameter, refusal.event = 'length', 'datatables_length_refused'
-        raise refusal
-    return params
+    return _validated(body, max_length)
 
 
 def _encodable(body: _Tree) -> None:
@@ -552,14 +581,25 @@ def _encodable(body: _Tree) -> None:
         raise _malformed() from None
 
 
-def _validated(body: _Tree) -> DTParams:
-    """``body`` as ``DTParams``. Raises ``MalformedRequest`` naming the request parameter that failed and, where known,
-    what to send for it."""
+#: The parameter and the log event of each refusal of `DTParams._bounded`, by its error type
+_BOUNDS = {
+    'order_column': ('order', 'datatables_request_malformed'),
+    'page_too_long': ('length', 'datatables_length_refused'),
+}
+
+
+def _validated(body: _Tree, max_length: int) -> DTParams:
+    """``body`` as ``DTParams``, its ``length`` at most ``max_length``. Raises ``MalformedRequest`` naming the request
+    parameter that failed and, where known, what to send for it."""
     try:
-        return DTParams.model_validate(body)
+        return DTParams.model_validate(body, context={_MAX_LENGTH: max_length})
     except ValidationError as exc:
-        # The request parameter, and a field of the protocol's own under it: the path is otherwise the client's key
         first = exc.errors()[0]
+        if first['type'] in _BOUNDS:  # DTParams' own check, whose message names its parameter (its `loc` is empty)
+            refusal = MalformedRequest(first['msg'])
+            refusal.parameter, refusal.event = _BOUNDS[first['type']]
+            raise refusal from None
+        # The request parameter, and a field of the protocol's own under it: the path is otherwise the client's key
         where = first['loc']
         raise _malformed(str(where[0]) if where else None, _what_to_send(first)) from None
 

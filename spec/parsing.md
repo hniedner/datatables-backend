@@ -1,7 +1,7 @@
 # Specs: parsing (P)
 
 Statements for PRD section 4.1. Form, tags, answers, the base request and the `items` fixture: see `README.md`.
-Statements tagged `[core]` check `parse_request` alone; those tagged `[all]` also fetch and name rows.
+Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagged `[all]` also fetch and name rows.
 
 - **SPEC-P1.1** [core] The base request as a nested JSON object, as a plain mapping of flat keys, as a multi-dict
   (`getlist`), and as a list of key-value pairs parses to equal `DTParams`.
@@ -98,8 +98,22 @@ Statements tagged `[core]` check `parse_request` alone; those tagged `[all]` als
   false.` (`orderable`, `regex`, and for `data` text, a whole number, an object or null), `Invalid order parameter:
   dir must be asc or desc.`; an order index outside the columns says it must name one of the request's columns. A
   field is named only from the protocol's own, never a client's key, and the value is never shown.
+- **SPEC-P12.3** [core] Of two refusals in one request, `parse_request` names the earlier check's parameter: a
+  field's own refusal (`columns[0][searchable]` `yes`) before an `order` index outside the columns and before `length`
+  5000; that `order` index before `length` 5000.
 - **SPEC-P13.1** [core] `length` 1 and 1000 parse; 0, -1 and 1001 → `MalformedRequest`; with the maximum set to 50,
-  51 → `MalformedRequest`.
+  51 → `MalformedRequest`, whose message is `Invalid length parameter: at most 50 rows per request.`
+- **SPEC-P13.2** [core] `DTParams.model_validate` reads `length` 1000 and refuses 1001 with a `ValidationError` whose
+  message is `Invalid length parameter: at most 1000 rows per request.`, with no context and with a context of the
+  app's own: `{"max_length": 50}`, `{"max_length": 5000}` or a text.
+- **SPEC-P13.3** [FastAPI] A route that takes `params: DTParams` as its JSON body answers `length` 1001, and an
+  `order` index 1 on a request of one column, with FastAPI's own HTTP 422, whose one error has `loc` `["body"]` and
+  the message `parse_request` gives.
+- **SPEC-P13.4** [core] A `DTParams` that `parse_request` read with `length` 5000 and the maximum 10000 keeps
+  `length` 5000 as a field of an app's model and through `DTParams.model_validate`; its `model_dump`, validated
+  anew, → `ValidationError` of type `page_too_long`.
+- **SPEC-P13.5** [FastAPI] `length` 1001 through the dependency, with `draw` 6 → HTTP 422 whose `detail` is
+  `{"message": "Invalid length parameter: at most 1000 rows per request.", "draw": 6}`.
 - **SPEC-P14.1** [core] `columns[0][searchable]`, `columns[0][orderable]`, `columns[0][search][regex]` and
   `search[regex]` as the JSON booleans, and as the text `true` and `false` (form and JSON), read as `True` and
   `False`; as `"yes"`, `"True"`, `"TRUE"`, `"on"`, `"1"`, the empty text, the JSON integers 0, 1 and 2, or `null`, →

@@ -55,8 +55,8 @@ table), as long as it asserts the behaviour the statement states.
 - A list (`[SQLite, PostgreSQL]`) means each backend named; a narrowed tag (`[OS, SQL join]`) means OpenSearch and a
   SQL table over a join. A tag in the middle of a statement applies to the clauses after it.
 - `[core]`: backend-independent; checks `parse_request` or a model alone.
-- `[FastAPI]`: through a FastAPI app using the library's dependency, with its `TestClient`, over the SQLite `items`
-  fixture unless the statement names another backend.
+- `[FastAPI]`: through a FastAPI app with its `TestClient`, using the library's dependency unless the statement names
+  another route, over the SQLite `items` fixture unless the statement names another backend.
 - `[CI <job>]`: checked by that CI job, written `[CI install-isolation]`, `[CI minimum-versions]`, `[CI tests]`,
   `[CI gate]` or `[CI opensearch]`.
 - `[review]`: checked by reading the code, the CI configuration, the built wheel or the repository settings; no
