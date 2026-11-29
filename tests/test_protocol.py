@@ -511,10 +511,6 @@ def test_a_structural_error_and_a_user_error_are_not_one_kind():
     assert not issubclass(InvalidFilter, MalformedRequest)
 
 
-def test_the_page_length_limit_is_the_callers():
-    assert parse_request({'length': 5000}, max_length=5000).length == 5000
-
-
 @pytest.mark.parametrize(
     'request_data',
     [

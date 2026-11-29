@@ -1963,6 +1963,11 @@ where a database decides. Each difference is stated here; every other answer is 
   default collation; not measured for a MySQL PAD SPACE collation.
   - **Between:** SQL Server, MariaDB, MySQL with a PAD SPACE collation; PostgreSQL, SQLite
   - **Requirement:** PRD-F20, PRD-F26
+- A route that takes `DTParams` as its plain body answers a refusal with FastAPI's own 422, which echoes the request as
+  `input`, search text included, and reads only JSON; `DataTablesParams` answers 422 with a fixed message and the
+  `draw` (PRD-A10), and reads a form too.
+  - **Between:** A plain `DTParams` body and the dependency `DataTablesParams`
+  - **Requirement:** PRD-P13, PRD-A10
 
 ## 6. Release criteria for 1.0
 
