@@ -365,6 +365,24 @@ the count statement with its bound values, and it sees nothing else.
   server.
 - **Requirement:** PRD-C15.
 
+### A date stored as a number is read by the engine's own function
+
+- **What you see:** a number column (seconds since 1970, or a day written `20240305`) declared `date` raises
+  `SchemaError` when the table is built (PRD-D22). Declare instead an expression that yields a date, with a date type,
+  as [Options and patterns](usage.md#a-column-compared-as-another-type) shows. Each engine has its own function for
+  it: for seconds since 1970, `to_timestamp(col)` on PostgreSQL, `FROM_UNIXTIME(col)` on MySQL,
+  `DATEADD(second, col, '1970-01-01')` on SQL Server and `datetime(col, 'unixepoch')` on SQLite.
+- **Example:** `func.to_timestamp(events.c.created, type_=DateTime(timezone=True)).label('created')` declared `date`
+  on PostgreSQL.
+- **How it is known:** the refusal and an expression that yields a date are pinned by `tests/test_sql.py`
+  (`test_a_declared_type_that_can_never_match_the_sql_type_fails_at_construction` and
+  `test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers`), which every SQL job of CI runs. The
+  four functions are documented, not run: <https://www.postgresql.org/docs/current/functions-datetime.html>,
+  <https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html>,
+  <https://learn.microsoft.com/en-us/sql/t-sql/functions/dateadd-transact-sql> and
+  <https://sqlite.org/lang_datefunc.html>.
+- **Requirement:** PRD-D22.
+
 ## OpenSearch
 
 ### A date after 9999-12-31 counts as that day
