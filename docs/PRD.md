@@ -801,14 +801,15 @@ The maximum date (9999-12-31) as a bound is a user error, not a failed query.
 
 A number is parsed and bounded: a non-finite or non-numeric value is refused, and so is a value outside the column's SQL
 integer range. A number with a fraction is compared as that number against an integer column (`> 7.5` finds 8, `= 7.5`
-finds nothing), never cut to a whole one (see section 5 for SQLite). An unsigned MySQL integer column is bounded by its
+finds nothing), never cut to a whole one, and exactly on every database: a bound is the whole number next to it inside
+the range (`< 7.5` is `<= 7`, `> 7.5` is `>= 8`, and so checked against the column's range), and `=` or a list entry
+matches nothing, so the database never gets the fraction (not through a `TypeDecorator`, whose number goes as the
+nearest float, since it may convert it). An unsigned MySQL integer column is bounded by its
 unsigned range. On SQL Server a number with more than 38 digits in all, before and after the decimal point (a fraction's
 trailing zeros not counted, nor a leading zero, the zero before the point of a number below one, for one; a zero between
 the point and the first digit counts), is out of range on a `Numeric` column, whatever precision the column declares
 (MEASURED 2026-11-22 for a whole number and 2026-11-24 for a fraction: its driver refuses a longer number; the boundary
-of 38 is pinned by the tests, not measured), and so is one with a fraction on an integer column (that its driver refuses
-it is INFERRED, from the same `Decimal` bind as a `Numeric` column; the library's own refusal is MEASURED 2026-11-28 UTC
-in CI's SQL Server job; not through a `TypeDecorator`, whose number goes as the nearest float); no other database bounds
+of 38 is pinned by the tests, not measured); no other database bounds
 a `Numeric` column, and a declared precision bounds nothing. On a SQL column that is not an integer, a number written
 with a decimal point or an exponent, and a whole number outside the signed 64-bit range, is compared as the column
 compares: exactly on a `Numeric` column (see section 5 for SQLite), and as the nearest floating-point number on a
@@ -1345,9 +1346,8 @@ request over the budget only through such a part is answered with that mistake, 
 fixed; (2) a value whose format a date or number column cannot read is `invalid_date` or `invalid_number`, including
 several words, `!` or quotes on an OpenSearch date column (PRD-F34) or number column (PRD-F33); (3) a readable value
 outside the range is `invalid_date` for the maximum date (PRD-F24) and `invalid_number` for a number its SQL column does
-not take (PRD-F25: outside an integer's range, signed or unsigned, or of more than 38 digits in all on SQL Server, on a
-`Numeric` column or with a fraction on an integer column (other than through a `TypeDecorator`, which gets a float), or
-of more than 16,383 digits after the decimal point on any backend); (4) every other filter error, a boolean value
+not take (PRD-F25: outside an integer's range, signed or unsigned, or of more than 38 digits in all on SQL Server on a
+`Numeric` column, or of more than 16,383 digits after the decimal point on any backend); (4) every other filter error, a boolean value
 outside PRD-F43's set included, is `invalid_filter`; (5) only then, a page of PRD-C12 is `page_out_of_range`, since it
 needs a valid count.
 
@@ -1947,14 +1947,12 @@ decides. Each difference is stated here; every other answer is the same.
   in the direction of the range (#226, docs/databases.md).
   - **Between:** OpenSearch fields by their format
   - **Requirement:** PRD-F25, PRD-D23
-- On SQLite a number is not compared exactly with a `Numeric` column, nor a fraction with an integer column, beyond
-  about 15 significant digits, or at all when the number is too small for a floating-point number (`1e-16383` matches 0:
-  MEASURED 2026-11-28 UTC on an integer column and on SQLite's `Numeric` one; INFERRED on MySQL's and MariaDB's
-  `Numeric` ones): SQLite stores the column as an integer or a floating-point number (MEASURED 2026-11-24:
+- On SQLite a number is not compared exactly with a `Numeric` column beyond about 15 significant digits, or at all
+  when the number is too small for a floating-point number (`1e-16383` matches 0: MEASURED 2026-11-28 UTC on SQLite's
+  `Numeric` column; INFERRED on MySQL's and MariaDB's `Numeric` ones): SQLite stores the column as an integer or a floating-point number (MEASURED 2026-11-24:
   12345678901234567.89 is stored as 12345678901234568), and SQLAlchemy binds a decimal as a floating-point number there,
   so the number can match a neighbouring value. PostgreSQL, MySQL, MariaDB and SQL Server compare it exactly (MEASURED
-  2026-11-24 for a `Numeric` column, `docs/decisions/010-decimal-numbers.md`; a fraction on an integer column: MEASURED
-  2026-11-28 UTC by CI), MySQL and MariaDB except a fraction of more than 30 digits (docs/databases.md).
+  2026-11-24 for a `Numeric` column, `docs/decisions/010-decimal-numbers.md`), MySQL and MariaDB except a fraction of more than 30 digits (docs/databases.md).
   - **Between:** SQLite and PostgreSQL, MySQL, MariaDB, SQL Server
   - **Requirement:** PRD-F25
 - On SQL Server, on MariaDB with its default collation (`utf8mb4_uca1400_ai_ci`) and on MySQL with a PAD SPACE
