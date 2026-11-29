@@ -151,8 +151,8 @@ is the tag pattern `v*` (RUN, above).
 | D. `repository_dispatch` | `GITHUB_REF`: "Default branch"; `GITHUB_SHA`: "Last commit on default branch" (FETCHED, events page) | **No** | ruled out |
 
 **Recommendation: A.** It meets the environment's rule with the token the run already has; `release.yml` tells a
-release from a rehearsal by `github.ref_type == 'tag'` instead of `github.event_name == 'push'` (READ,
-`release.yml:76-77, 114-115`). The job that dispatches has no `id-token`; the publish job has no `contents` or
+release from a rehearsal by `github.ref_type == 'tag'` instead of `github.event_name == 'push'` (READ, the
+conditions of `draft-release` and `publish`). The job that dispatches has no `id-token`; the publish job has no `contents` or
 `actions` permission. **Cost:** `actions: write` on one job (it can also cancel and re-run workflows).
 
 ## 3. The version from the tag at build time (Python only; automatic trigger only)
@@ -246,7 +246,7 @@ it only with a checkout of pull-request code (FETCHED, raw.githubusercontent.com
 
 | | A job after `gate` in ci.yml | A new workflow on `workflow_run` of CI |
 |---|---|---|
-| Concurrency | ci.yml's group cancels in progress (READ, `ci.yml:22-24`): a newer push can cancel the job between creating the tag and dispatching | its own group, `cancel-in-progress: false` |
+| Concurrency | ci.yml's group cancels in progress (READ, `ci.yml:22-24`, before section 12 gave a push its own group): a newer push can cancel the job between creating the tag and dispatching | its own group, `cancel-in-progress: false` |
 | Permissions | ci.yml is also called by `release.yml` (READ, `ci.yml:8-12`, `release.yml:59-67`); a write-permission job inside it would make the release run's CI grant them, or fail (NOT ESTABLISHED which) | only this workflow's one job has them |
 | Definition | the commit's own ci.yml | `main`'s copy |
 | Lint cost | none | one `# zizmor: ignore[dangerous-triggers]` with its reason |
@@ -400,7 +400,7 @@ and the owner's first sentence of the new PRD requirement.
    `protect_breaking_commits`, the final-only `tag_pattern` and the bump test (section 1); the `pygrep` commit-msg
    hook after the private-word hook plus the CI `commits` job, which also refuses `fixup!` commits (section 4); the
    tag ruleset unchanged (section 6); an unpublished tag handled as measured in section 7. Dispatch option A
-   (section 2) applies only if a tagging workflow is ever built.
+   (section 2) applies only if a tagging workflow is ever built; section 12 builds one.
 5. **Step 0: release 0.1.1 now by today's hand path** (section 8). The tag and the PyPI approval need the owner's
    explicit OK at that time.
 6. **Security: who can approve a publish.** Facts: the `pypi` environment has a branch policy and one required
@@ -461,6 +461,38 @@ The owner starts every release (section 9, item 1), and he starts one in three c
 Otherwise there is no release: merged changes wait under `## [Unreleased]` in CHANGELOG.md. Reason: adopters get fewer,
 coherent releases, as in section 9, and each release costs the owner a release PR, a tag and a PyPI approval. The
 cases are written for contributors in CONTRIBUTING.md, "Releases".
+
+## 12. A release merge tags itself (owner, 2026-11-29, following the advisor; #284)
+
+The owner still starts every release through a release pull request (section 9, item 1); merging it now also tags
+it. After CI passes on a push to `main`, `.github/workflows/tag.yml` runs on `workflow_run` (section 5) with `main`'s
+copy of itself. `scripts/release_tag.py` names the tag `v<version>` when the commit sets a new `__version__` (the
+version at its first parent differs), the tag does not exist yet, and the pull request whose merge commit it is was
+merged by the repository's owner. The job then creates the tag through the REST API and dispatches `release.yml` on it
+(option A of section 2), which runs as for a tag pushed by hand. `draft-release` and `publish` run on
+`github.ref_type == 'tag'`, not on the `push` event. Any other commit is logged with its reason and tags nothing; the
+owner can still push a tag by hand, and the job then finds it and does nothing.
+
+- **CI must pass on the merge itself.** A push to `main` has a concurrency group of its own commit in ci.yml, so a
+  later push cannot cancel or replace the release merge's run (with one group per ref it could, and the merge would
+  never be tagged: the later commit keeps the version). A merge whose run fails or is cancelled by hand is not tagged
+  and its Tag job shows as skipped; a re-run of that CI that passes tags it.
+- **A dispatch that fails** after the tag was created turns the job red, and a re-run finds the tag and does nothing:
+  `gh workflow run release.yml --ref v<version>` starts the release by hand.
+
+- **Who merges.** Only the owner merges a release pull request; a ruleset cannot single out one kind of pull request,
+  so the job checks the merger. **Limit:** a session acts with the owner's token, so a release pull request a session
+  merges counts as the owner's. What still stands between a merge and PyPI is the owner's approval of the `pypi`
+  deployment, which no session can give with its fine-grained token (section 9, item 6).
+- **The tag.** It is a lightweight tag on the merge commit; the hand-pushed ones were annotated. Nothing reads the
+  difference: `check_release.py` uses `git tag --list` and `--points-at`, and `gh release create --verify-tag` accepts
+  either.
+- **Settings** (RUN 2026-11-29, `gh api .../rulesets/27804950`): the "release tags" ruleset on `refs/tags/v*` has the
+  rules `deletion`, `non_fast_forward` and `update` and no bypass actor; with no `creation` rule, the workflow's token
+  may create a `v*` tag. The `pypi` environment, the `main` ruleset and the sessions' token are unchanged; no session
+  needs "Actions" write for this.
+- **Cost:** one workflow, one script, one zizmor ignore (`dangerous-triggers`, section 5), and `actions: write` on one
+  job.
 
 ## Observed after the token switch
 

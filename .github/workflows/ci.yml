@@ -19,8 +19,10 @@ defaults:
   run:
     shell: bash
 
+# A pull request's newer push cancels its older run. A push to main gets a group of its own commit, so no later push
+# cancels or replaces its run: tag.yml tags a release merge only after that merge's own run succeeded.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:

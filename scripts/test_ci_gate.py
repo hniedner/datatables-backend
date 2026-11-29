@@ -49,3 +49,44 @@ def test_the_commits_job_checks_the_change_from_its_base_to_its_head() -> None:
         'BASE': '${{ github.event.pull_request.base.sha || github.event.before }}',
         'HEAD_SHA': '${{ github.event.pull_request.head.sha || github.sha }}',
     }
+
+
+def test_a_tag_run_releases_whatever_started_it() -> None:
+    """tag.yml starts the release by a dispatch on the tag: a condition on the `push` event would build and publish
+    nothing, and the run would look like a rehearsal. Without `passed`, a build whose CI failed would be published."""
+    jobs = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())['jobs']
+    condition = "github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true'"
+    assert {name: jobs[name]['if'] for name in ('draft-release', 'publish')} == {
+        'draft-release': condition,
+        'publish': condition,
+    }
+
+
+def test_the_tagging_job_runs_only_after_a_passing_push_to_this_repository() -> None:
+    """A failed CI must not tag, nor a pull request (a fork's head branch may be called main); the job checks out main
+    with its history and tags, keeps no credential in the checkout, and its token holds nothing beyond creating the
+    tag, dispatching the release and reading who merged."""
+    workflow = yaml.safe_load((ROOT / '.github/workflows/tag.yml').read_text())
+    assert workflow[True]['workflow_run'] == {'workflows': ['CI'], 'types': ['completed'], 'branches': ['main']}
+    assert workflow['permissions'] == {}
+    job = workflow['jobs']['tag']
+    assert job['if'] == (
+        "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && "
+        'github.event.workflow_run.head_repository.full_name == github.repository'
+    )
+    assert job['permissions'] == {'contents': 'write', 'actions': 'write', 'pull-requests': 'read'}
+    assert job['steps'][0]['with'] == {'persist-credentials': False, 'fetch-depth': 0}
+    assert workflow['concurrency'] == {
+        'group': 'tag-${{ github.event.workflow_run.head_sha }}',
+        'cancel-in-progress': False,
+    }
+
+
+def test_no_push_to_main_cancels_another_runs_ci() -> None:
+    """With one group per ref, a later push to main would cancel or replace a release merge's CI, and tag.yml, which
+    waits for that run's success, would never tag it: the later commit keeps the version."""
+    concurrency = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['concurrency']
+    assert (
+        concurrency['group']
+        == "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}"
+    )
