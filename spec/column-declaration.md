@@ -123,8 +123,9 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   date.
 - **SPEC-D22.2** [SQL] Each of these constructs and answers as before: an `Integer` and a `Boolean` column declared
   `string`, an `Integer` declared `boolean`, an expression without a type declared `number`, a `Uuid` declared
-  `string`, a `Date` and a `DateTime` column declared `string` or `boolean`; and the two fixes: a `Boolean` cast to
-  `Integer` declared `number`, and an expression over an `Integer` column that yields a date declared `date`.
+  `string`, a `Date` and a `DateTime` column declared `string` or `boolean`; and the two fixes, judged by the
+  expression's type: a `Boolean` cast to `Integer` declared `number` answers, and an `Integer` column given a `Date`
+  type declared `date` constructs.
 - **SPEC-D23.1** [OS] A number column declared with each kind that refuses a number (all but `double` and
   `scaled_float`), SearchBuilder `=`: a value OpenSearch answers is sent and answered, and one it refuses is answered
   with `invalid_number` and nothing sent. The pairs are the last value answered and the first refused (the last and

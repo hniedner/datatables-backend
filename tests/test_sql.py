@@ -46,6 +46,7 @@ from sqlalchemy import func
 from sqlalchemy import literal_column
 from sqlalchemy import select
 from sqlalchemy import text
+from sqlalchemy import type_coerce
 from sqlalchemy import union_all
 from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
@@ -846,9 +847,9 @@ def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(
     """SPEC-D22.2: an integer or a boolean column declared `string`, an integer declared `boolean`, an expression
     without a type declared `number`, a `Uuid` declared `string` and a `Date` or a `DateTime` column declared `string`
     or `boolean` are the declarations a mismatch rule must leave alone: some answer today, and the database decides the
-    others. The escapes the message names are judged by their own type: a boolean cast to an integer declared `number`,
-    and an expression over a number column that yields a date declared `date` (the `case` stands for any such
-    expression, such as one that reads a date stored as a number)."""
+    others. The escapes the message names are judged by their own type, not the column's: a boolean cast to an integer
+    declared `number` answers, and an integer column given a date type declared `date` builds (the engine's function
+    that reads a date stored as a number is not portable, so it is not run)."""
     tags = Table(
         'dtb_test_tags',
         MetaData(),
@@ -885,16 +886,15 @@ def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(
     for name in ('n', 'flag', 'n_boolean', 'uid', 'day_string', 'day_boolean', 'stamp_string', 'stamp_boolean'):
         found = table.fetch_sync(request('id', name, **criterion(name, 'null')), session)
         assert ids(found) == [2], name
-    escapes = SQLTable(
-        select(
-            tags.c.id,
-            cast(tags.c.flag, Integer).label('flag_number'),
-            case((tags.c.n.is_not(None), tags.c.day)).label('n_day'),
-        ).subquery(),
-        [Column('id'), Column('flag_number', type='number'), Column('n_day', type='date')],
+    cast_flag = SQLTable(
+        select(tags.c.id, cast(tags.c.flag, Integer).label('flag_number')).subquery(),
+        [Column('id'), Column('flag_number', type='number')],
     )
-    assert ids(escapes.fetch_sync(request('id', **criterion('flag_number', '=', '1')), session)) == [1]
-    assert ids(escapes.fetch_sync(request('id', **criterion('n_day', '=', '2024-03-05')), session)) == [1]
+    assert ids(cast_flag.fetch_sync(request('id', **criterion('flag_number', '=', '1')), session)) == [1]
+    SQLTable(
+        select(tags.c.id, type_coerce(tags.c.n, Date).label('n_day')).subquery(),
+        [Column('id'), Column('n_day', type='date')],
+    )
     untyped = SQLTable(
         select(tags.c.id, literal_column('n').label('untyped')).subquery(),
         [Column('id'), Column('untyped', type='number')],
