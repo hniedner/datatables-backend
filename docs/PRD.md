@@ -2004,8 +2004,9 @@ decides. Each difference is stated here; every other answer is the same.
 5. Every question in section 8 is answered and in the specs.
 6. The package is published with the release workflow.
 
-Before 1.0 the work is grouped in GitHub milestones, whose names count them in due-date order and are not versions; the
-first release is published as version 0.1.0.
+Before 1.0 the work is grouped in GitHub milestones named `M<n>`, counted in due-date order, which are not versions
+(the closed ones keep their earlier names, `v0.1` to `v0.6`); the work for 1.0 is the milestone `v1.0`. The first
+release is published as version 0.1.0.
 
 ## 7. Changes from draft 1
 
