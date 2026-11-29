@@ -1061,6 +1061,8 @@ _ESCAPED = {  # (the list word, the text that holds it escaped)
     'HTML named entity': (NON_ASCII, 'Gr&uuml;nspecht'),
     'HTML numeric entity': (WORD, f'{WORD[:5]}&#x66;{WORD[6:]}'),
     'two escape kinds in one word': (WORD, f'{WORD[:4]}&#97;{WORD[5:8]}%63{WORD[9:]}'),
+    # an HTML entity, URL-encoded: the URL escape is the only one the text shows
+    'an HTML entity inside a URL escape': (WORD, f'{WORD[:5]}%26%23102%3B{WORD[6:]}'),
     # an entity longer than Python reads as a number, but only `f`
     'zero-padded HTML entity': (WORD, f'{WORD[:5]}&#{"0" * 5000}102;{WORD[6:]}'),
     # `json.dumps` writes a character outside the BMP as two escaped surrogates
@@ -1101,6 +1103,15 @@ def test_a_phrase_with_a_url_s_plus_for_a_space_is_found(tmp_path: Path):
     """URL encoding writes a space as `+` (`?name=First+Last`), with no percent escape around it."""
     word_list = write(tmp_path / 'list.txt', f'{WORD} {SECOND}\n')
     planted = write(tmp_path / 'notes.md', f'see ?q={WORD}+{SECOND}\n')
+    result = scan(str(planted), words=word_list)
+    assert result.returncode == 1, result.stderr
+    assert f'{planted}:1: private word #1' in result.stderr
+
+
+def test_a_list_word_with_a_plus_inside_loads_and_matches_its_spaced_spelling(tmp_path: Path):
+    """Only a `+` at an end is refused; `C++ Builder` is a name an owner may list."""
+    word_list = write(tmp_path / 'list.txt', f'{WORD}+{SECOND}\n')
+    planted = write(tmp_path / 'notes.md', f'see {WORD} {SECOND}\n')
     result = scan(str(planted), words=word_list)
     assert result.returncode == 1, result.stderr
     assert f'{planted}:1: private word #1' in result.stderr
@@ -1250,8 +1261,9 @@ def _git_id(body: bytes) -> str:
 
 
 _ID = '0' * 40
-# The rows a wrong size makes the parser misread carry the id of the bytes it then slices, so the hash check passes
-# and only the check each row is named for refuses it
+# A size row whose declared end is not followed by a newline carries the id of the bytes the parser slices, so the hash
+# check passes and only the newline check refuses it; the row whose declared end falls on a newline carries the whole
+# blob's id, so only the hash check refuses it
 _UNREADABLE = {  # what batch() may get
     # git's own answers for an unreadable object
     'missing': f'{_ID} missing\n',  # pruned after it was listed (a `gc` beside a push), or corrupt
