@@ -20,6 +20,7 @@ from decimal import Decimal
 import json
 import logging
 import struct
+import sys
 from typing import Literal
 from typing import Protocol
 from typing import TypedDict
@@ -77,8 +78,8 @@ type TextKind = Literal['keyword', 'text', 'text+keyword']
 #: The mapping type of a number field (decision 011). ``byte`` and ``short`` are refused by OpenSearch only beyond an
 #: ``integer``'s range, and carry its bounds. ``double`` and ``scaled_float`` refuse no finite number, so they are
 #: checked by the floor alone, which every number column has: at most 255 characters (PRD-F14) and finite as a double
-#: (PRD-F25). A ``scaled_float`` still clamps a number whose scaled value passes a ``long``, because its scaling factor
-#: lives in the mapping, which no request reads and ``_field_caps`` does not report.
+#: (PRD-F25). A ``scaled_float`` clamps a number whose scaled value passes a ``long`` unless the column declares its
+#: ``scaling_factor``, which lives in the mapping, which no request reads and ``_field_caps`` does not report.
 type NumberKind = Literal[
     'byte', 'short', 'integer', 'long', 'unsigned_long', 'float', 'half_float', 'double', 'scaled_float'
 ]
@@ -107,6 +108,10 @@ _NUMBER_KINDS = get_args(NumberKind.__value__)
 #: OpenSearch 3.10.0 and 2.19.7: its 400 for 65519.999 names the float 65520.0; the exact edge, 65519.998046875, is
 #: computed from that).
 _FLOAT_FORMATS = {'float': ('<f',), 'half_float': ('<f', '<e')}
+#: The largest scaled value a ``scaled_float`` field reads as it is: the number times its factor, as a double, is
+#: rounded to a long, and one beyond ±2^63 is clamped to the largest value the field holds (MEASURED 2026-11-29 on
+#: 3.10.0 and 2.19.7 with the factors 100 and 0.5, decision 011)
+_SCALED_EDGE = 2.0**63
 _AN = frozenset({'integer', 'unsigned_long'})  # the kinds whose name takes "an"
 
 #: OpenSearch's default ``index.max_result_window``: ``from + size`` beyond it fails the whole search
@@ -136,11 +141,15 @@ class IndexColumn(Column):
     included, raises ``SchemaError``; one that no filter reaches (``searchable=False``, or the document id) needs none.
     A ``number`` other than ``None`` on a column that is not a number column raises
     ``SchemaError``, and so does a ``text`` or a ``number`` other than ``None`` that is none of the kinds. A ``double``
-    or ``scaled_float`` kind is checked by the floor alone (see ``NumberKind``).
+    or ``scaled_float`` kind is checked by the floor alone (see ``NumberKind``), unless a ``scaled_float`` column also
+    declares its field's ``scaling_factor``: a number whose scaled value passes a ``long``, which the field would clamp
+    to the largest value it holds, is then answered with ``invalid_number`` too. A ``scaling_factor`` on another kind,
+    or one that is no positive finite number, raises ``SchemaError``.
     """
 
     text: TextKind | None = None
     number: NumberKind | None = None
+    scaling_factor: float | None = None
 
 
 class _Total(TypedDict):
@@ -612,6 +621,25 @@ def _check_kinds(column: Column) -> None:
             )
 
 
+def _check_scaling_factor(column: Column) -> None:
+    """Raise ``SchemaError`` for a ``scaling_factor`` on a column that does not declare ``number="scaled_float"``,
+    whose field has no factor, or one that is no positive finite number (a bool included), which would refuse every
+    number or none."""
+    if not isinstance(column, IndexColumn) or column.scaling_factor is None:
+        return
+    factor = column.scaling_factor
+    if column.number != 'scaled_float':
+        raise SchemaError(
+            f'The column "{column.name}" declares scaling_factor={factor!r} but not number="scaled_float", whose '
+            'mapping alone has a scaling factor. Drop scaling_factor=, or declare the column number="scaled_float".'
+        )
+    if isinstance(factor, bool) or not isinstance(factor, int | float) or not (0 < factor <= sys.float_info.max):
+        raise SchemaError(
+            f'The column "{column.name}" declares scaling_factor={factor!r}, which is not a positive finite number. '
+            "Declare the scaling_factor of the field's mapping."
+        )
+
+
 def _check_text_fits(column: Column) -> None:
     """Raise ``SchemaError`` for a ``text`` other than ``None`` on a column that is no string column: the declaration is
     for another column, and nothing would read it. Run after ``check_type``, which makes the type one of the four. Not
@@ -674,6 +702,7 @@ def _held(column: Column) -> Column:
     column message, which then says only to drop it."""
     check_type(column)  # first: what follows reads the type
     _check_kinds(column)
+    _check_scaling_factor(column)
     _check_text_fits(column)
     _check_number_fits(column)
     if column.source != _DOCUMENT_ID:
@@ -1073,14 +1102,15 @@ def _range_clause(node: Range) -> _Query:
     return {'range': {column.source: bounds}}
 
 
-def _accepted(kind: str, sent: int | float) -> bool:
+def _accepted(kind: str, sent: int | float, factor: float | None = None) -> bool:
     """Whether OpenSearch answers ``sent`` on a field of ``kind``. A float field refuses a number that rounds to
     infinity in its format, as it reads the number: through each of ``_FLOAT_FORMATS``, so a ``half_float`` field's
     ``65519.999`` is the float 65520.0 and overflows half, where straight to half it would be 65504. ``struct.pack``
     raises ``OverflowError`` there. It is given a float: ``struct`` would raise ``struct.error`` for an int too large to
     convert. ``float(sent)``, outside the ``try``, would raise ``OverflowError`` for one too large for a double, which
     a number never is: a whole number has at most 255 digits (PRD-F14) and any other is the finite double
-    ``_json`` made of what ``parse_number`` allowed."""
+    ``_json`` made of what ``parse_number`` allowed. With ``factor``, a ``scaled_float``'s: whether the number times
+    it stays within ±2^63."""
     if kind in _FLOAT_FORMATS:
         # A whole number of 39 digits in [M - 2^74, M), M = 2^128 - 2^103, rounds to exactly M as a double and is
         # refused here, where the server might round it straight to a float it holds: a conservative refusal
@@ -1091,6 +1121,8 @@ def _accepted(kind: str, sent: int | float) -> bool:
         except OverflowError:
             return False
         return True
+    if factor is not None:  # a scaled_float: the field reads the number times its factor as a long (decision 011)
+        return abs(float(sent) * factor) <= _SCALED_EDGE
     low, high = _NUMBER_BOUNDS[kind]
     return low <= sent <= high  # exact: Python compares an int and a float without rounding either
 
@@ -1100,15 +1132,19 @@ def _number(column: Column, value: object) -> object:
     number OpenSearch refuses for it is the user's mistake, answered before the query (PRD-D23). The check is on what is
     sent: a number with a point or an exponent goes as a float (or as ``0``), which may round to the edge."""
     sent = _json(value)
-    kind = column.number if isinstance(column, IndexColumn) else None
-    if kind is None or not isinstance(sent, int | float) or _accepted(kind, sent):
+    kind, factor = (column.number, column.scaling_factor) if isinstance(column, IndexColumn) else (None, None)
+    if kind is None or not isinstance(sent, int | float) or _accepted(kind, sent, factor):
         return sent
-    low, high = _NUMBER_BOUNDS[kind]
-    article = 'an' if kind in _AN else 'a'
+    field = f'{"an" if kind in _AN else "a"} {kind} field'
+    if factor is not None:
+        field = f'{field} with scaling_factor {factor}'
+        low, high = -_SCALED_EDGE / factor, _SCALED_EDGE / factor
+    else:
+        low, high = _NUMBER_BOUNDS[kind]
     raise mistake(
         'datatables_number_out_of_range',
-        f'A number in the filter on "{column.name}" must be one OpenSearch accepts for {article} {kind} field, between '
-        f'{low} and {high}; use a number within that range.',
+        f'A number in the filter on "{column.name}" must be one OpenSearch accepts for {field}, between {low} and '
+        f'{high}; use a number within that range.',
         column,
     )
 

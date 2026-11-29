@@ -7,6 +7,10 @@ and the versioning policy is in the README.
 
 ### Added
 
+- `IndexColumn(..., number='scaled_float', scaling_factor=...)`: with the field's scaling factor, a number whose
+  scaled value passes ±2^63 is refused with `invalid_number`, where OpenSearch would clamp it and find the document
+  holding the field's largest or smallest value (PRD-D23). A factor on another kind, or one that is no positive
+  finite number, raises `SchemaError`. `check_mapping` cannot compare the factor: `_field_caps` does not report it.
 - `SearchTable.check_mapping(client)` and `check_mapping_sync(client)`: an optional start-up check of the declaration
   against the index mapping (PRD-D8). One `_field_caps` call reads the fields a filter, an order or the key reaches,
   and one `SchemaError` lists every column whose field does not fit, with the declaration that does. Examples are a

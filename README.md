@@ -317,7 +317,8 @@ The library does not change how a database compares values. Each rule below is s
 - On OpenSearch a stored `""` is not empty, where on SQL it is ([the rule][rules-opensearch]).
 - On OpenSearch a searchable number column declares its field's kind,
   `IndexColumn('pages', type='number', number='integer')`, or the table raises `SchemaError`: a number outside the
-  range its mapping holds is then answered with `invalid_number` (a `scaled_float` clamps), and fails the request when
+  range its mapping holds is then answered with `invalid_number` (a `scaled_float` clamps unless its
+  `scaling_factor` is declared too), and fails the request when
   the declared kind is wider than the field's, such as `double` over an `integer` field, which `check_mapping` finds
   ([the entry][db-number-range]).
 

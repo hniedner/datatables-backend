@@ -147,7 +147,7 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   expression's type: a `Boolean` cast to `Integer` declared `number` answers, and an `Integer` column given a `Date`
   type declared `date` constructs.
 - **SPEC-D23.1** [OS] A number column declared with each kind that refuses a number (all but `double` and
-  `scaled_float`), SearchBuilder `=`: a value OpenSearch answers is sent and answered, and one it refuses is answered
+  `scaled_float` without `scaling_factor`, which `SPEC-D23.21` covers), SearchBuilder `=`: a value OpenSearch answers is sent and answered, and one it refuses is answered
   with `invalid_number` and nothing sent. The pairs are the last value answered and the first refused (the last and
   first whole numbers for `half_float`), but for the `half_float` pair of `65519.99` and `65519.999`, which straddles
   its edge: `byte`, `short` and `integer` 2147483647 and 2147483648, -2147483648 and -2147483649; `long` 2^63-1 and
@@ -251,3 +251,11 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   OpenSearch also on a column that reads the document id. Before, the table built
   and read the value as it happened to: `searchable='no'` made the column searchable, and on SQL `orderable=0` made it
   orderable.
+- **SPEC-D23.21** [OS] A column declared `number='scaled_float', scaling_factor=f`, for f 100 and 0.5: `=` 2^63/f and
+  -2^63/f (a scaled value of ±2^63) are sent; the next double beyond each, 1e300 and -1e300 are `invalid_number`,
+  naming `scaling_factor f`, with nothing sent; so are `>=` 1e300 and a `multi_values` list of it. Live, factor 100:
+  the next double past the edge and 1e300 find c3, which holds the field's largest value, through a column without the
+  factor, and are `invalid_number` with it; the edge itself finds c3 with it.
+- **SPEC-D23.22** [OS] `scaling_factor` on a column declared `number='double'`, and on a string column, raises
+  `SchemaError` at construction, naming the column and `scaled_float`; so does a factor of 0, -1, NaN, infinity,
+  `True` or `'100'` on a `scaled_float` column, saying `positive`.
