@@ -604,7 +604,11 @@ def test_a_list_word_that_folds_to_nothing_cannot_check(tmp_path: Path, listed: 
     assert ': retype the word or remove the line' in result.stderr  # the fix
 
 
-@pytest.mark.parametrize('listed', [f'{WORD}+', f'+{WORD}'], ids=['at the end', 'at the start'])
+@pytest.mark.parametrize(
+    'listed',
+    [f'{WORD}\N{FULLWIDTH PLUS SIGN}', f'+{WORD}'],  # a fullwidth plus is a `+` once folded
+    ids=['at the end', 'at the start'],
+)
 def test_a_list_word_with_a_plus_at_an_end_cannot_check(tmp_path: Path, listed: str):
     """A `+` reads as a space, so `c++` would load as `c` and block every text that holds the letter."""
     word_list = write(tmp_path / 'list.txt', f'{SECOND}\n{listed}\n')
@@ -1061,6 +1065,8 @@ _ESCAPED = {  # (the list word, the text that holds it escaped)
     'HTML named entity': (NON_ASCII, 'Gr&uuml;nspecht'),
     'HTML numeric entity': (WORD, f'{WORD[:5]}&#x66;{WORD[6:]}'),
     'two escape kinds in one word': (WORD, f'{WORD[:4]}&#97;{WORD[5:8]}%63{WORD[9:]}'),
+    # the chain's last kind: a percent escape elsewhere, and a word that needs an HTML entity and a JSON escape
+    'a JSON escape in the chain': (WORD, f'50%25 {WORD[:4]}&#97;{WORD[5:8]}{_BACKSLASH}u0063{WORD[9:]}'),
     # an HTML entity, URL-encoded: the URL escape is the only one the text shows
     'an HTML entity inside a URL escape': (WORD, f'{WORD[:5]}%26%23102%3B{WORD[6:]}'),
     # an entity longer than Python reads as a number, but only `f`
