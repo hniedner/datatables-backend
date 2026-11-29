@@ -614,9 +614,10 @@ def test_search_text_over_the_word_bound_is_counted_with_no_column_to_search(ses
 
 def test_a_trailing_blank_is_part_of_the_text_a_substring_condition_matches(session: Session):
     """SPEC-F11.10 (#263): PRD-F11 matches a substring, so a blank at the end of a stored value counts: `ends` `a`
-    finds `a` but not `a `, and `contains` and `ends` a blank find the two values that end in one. Microsoft's
-    documentation says SQL Server's LIKE ignores the trailing blanks of a non-Unicode value (`team` is a VARCHAR
-    there); this pins what each database answers."""
+    finds `a` but not `a `, and `contains` and `ends` a blank find the two values that end in one. SQL Server's LIKE
+    lets the stored value end in blanks beyond the end of the pattern (`team` is a VARCHAR there), so `ends` `a` also
+    finds `a ` (MEASURED, CI run 46284003996; PRD section 5): today's result, pinned."""
     conditions = [criterion('team', 'ends', 'a'), criterion('team', '!ends', 'a')]
     conditions += [criterion('team', 'contains', ' '), criterion('team', 'ends', ' ')]
-    assert found_by(session, ['a ', ' ', 'a'], *conditions) == [[3], [1, 2], [1, 2], [1, 2]]
+    ends = ([1, 3], [2]) if session.get_bind().dialect.name == 'mssql' else ([3], [1, 2])
+    assert found_by(session, ['a ', ' ', 'a'], *conditions) == [*ends, [1, 2], [1, 2]]

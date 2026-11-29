@@ -110,6 +110,9 @@ class Engine:
     #: PRD section 5 (`docs/databases.md`, `docs/decisions/004-numbers-and-the-empty-string-on-the-sql-servers.md`):
     #: an exact match, a list entry and the empty test ignore trailing spaces, so a stored `' '` equals `''`.
     pad_space: bool = False
+    #: PRD section 5 (`docs/databases.md`): SQL Server's LIKE lets the stored value end in blanks beyond the end of the
+    #: pattern, so `ends` `a` also finds `a ` (MEASURED, CI run 46284003996); the other conditions end in `%`.
+    like_ignores_trailing_blanks: bool = False
     #: PRD-O6: text order is the database's collation, given as a sort key of a text value; equal keys tie, and the
     #: unique key then breaks the tie (PRD-O3). None: the order is not known, and ordering by text raises
     #: `OutOfScope`.
@@ -560,7 +563,9 @@ def _test(kind: Kind, base: str, values: Sequence[Any], engine: Engine) -> Calla
             '=': lambda cell: _exactly(cell, engine) == exact,
             'contains': lambda cell: value in cell,
             'starts': lambda cell: cell.startswith(value),
-            'ends': lambda cell: cell.endswith(value),
+            'ends': lambda cell: (
+                cell.endswith(value) or (engine.like_ignores_trailing_blanks and cell.rstrip(' ').endswith(value))
+            ),
         }
         return lambda cell: tests[base](cell if base == '=' else _fold(cell))
     if base in ('between', 'contains'):

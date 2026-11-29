@@ -140,6 +140,20 @@ or an OpenSearch setting has an entry below.
   (`docs/decisions/004-numbers-and-the-empty-string-on-the-sql-servers.md`).
 - **Requirement:** PRD-F20, PRD-F26.
 
+### `ends` lets a value end in blanks after the text
+
+- **What you see:** `ends` `a` finds a stored `'a '` as well as `'a'`, and `!ends` `a` excludes both. `contains` and
+  `ends` with a value that ends in a blank count the blank, as on every other database.
+- **Why:** SQL Server's LIKE lets the matched value end in blanks beyond the end of the pattern, which shows only in
+  a pattern that does not end in `%`: the one of `ends`. The library sends `LIKE '%a'` and does not work around it. Appending a mark to both sides
+  (`column + '~' LIKE '%a~'`) would make `ends` exact on a VARCHAR, but a `CHAR(n)` column, which SQL Server pads
+  with blanks, would then no longer end in its own text (INFERRED from the padding).
+- **Example:** `ends` `a` over the values `'a '`, `' '` and `'a'` finds `'a '` and `'a'`; PostgreSQL, MySQL, MariaDB
+  and SQLite find `'a'` only.
+- **How it is known:** MEASURED 2026-11-29 on CI's `sqlserver` leg (SQL Server 2022, run 46284003996), pinned by
+  `test_a_trailing_blank_is_part_of_the_text_a_substring_condition_matches`.
+- **Requirement:** PRD-F11.
+
 ### A statement of more than 2,097 parameters is refused
 
 - **What you see:** SQL Server 2022 with ODBC Driver 18 answered a statement of 2,097 bound parameters and refused
