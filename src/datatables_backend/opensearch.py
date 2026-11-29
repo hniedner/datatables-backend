@@ -40,6 +40,7 @@ from ._plan import Part
 from ._plan import Plan
 from ._plan import Range
 from ._plan import check_declaration
+from ._plan import check_flags
 from ._plan import check_hook
 from ._plan import check_name
 from ._plan import check_type
@@ -571,6 +572,7 @@ def _held(column: Column) -> Column:
     _check_number_fits(column)
     if column.source != _DOCUMENT_ID:
         return column
+    check_flags(column)  # before the `replace` below, which would hide a flag that is not a bool from check_declaration
     if column.orderable:
         raise SchemaError(
             f'The column "{column.name}" shows the document id and cannot be orderable: OpenSearch deprecates sorting '

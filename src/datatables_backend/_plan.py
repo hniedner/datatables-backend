@@ -372,16 +372,38 @@ def check_type(column: Column) -> None:
 
 
 def check_name(column: Column) -> None:
-    """Raise ``SchemaError`` for an empty ``name`` or ``field``. On OpenSearch an empty name with no ``field`` built a
-    table that sent an empty field name (``null`` for ``None``); on both backends an empty ``field`` was silently read
-    as the name, and on SQL an empty name with no ``field`` was refused only as a missing column (``None`` raised
-    SQLAlchemy's ``ArgumentError``). The message says which was written."""
-    if not column.name:
-        raise SchemaError(f'A column is declared with name={column.name!r}, which is empty. Give it a non-empty name.')
-    if column.field == '':
+    """Raise ``SchemaError`` for a ``name`` or ``field`` that is empty or only white space. On OpenSearch an empty name
+    with no ``field`` built a table that sent an empty field name (``null`` for ``None``); on both backends an empty
+    ``field`` was silently read as the name, and on SQL an empty or blank name with no ``field``, or a blank ``field``,
+    was refused only as a missing column (``None`` raised SQLAlchemy's ``ArgumentError``). The message says which was
+    written."""
+    if not column.name or column.name.isspace():
         raise SchemaError(
-            f'The column "{column.name}" declares field="", which is empty. Drop field=, or give the source\'s name.'
+            f'A column is declared with name={column.name!r}, which is empty or only white space. Give it a '
+            'non-empty name.'
         )
+    if column.field is not None and (not column.field or column.field.isspace()):
+        raise SchemaError(
+            f'The column "{column.name}" declares field={column.field!r}, which is empty or only white space. Drop '
+            "field=, or give the source's name."
+        )
+
+
+def check_flags(column: Column) -> None:
+    """Raise ``SchemaError`` for a ``searchable``, ``orderable`` or ``fold_case`` that is not a bool (``orderable`` may
+    be ``None`` too): a dataclass field checks nothing at run time, and a truthy or falsy stand-in such as ``'no'`` or
+    ``0`` would build a table that reads it as the opposite or silently as a bool."""
+    flags = (
+        ('searchable', column.searchable, False),
+        ('orderable', column.orderable, True),
+        ('fold_case', column.fold_case, False),
+    )
+    for name, value, may_be_none in flags:
+        if not isinstance(value, bool) and not (may_be_none and value is None):
+            accepted = 'True, False or None' if may_be_none else 'True or False'
+            raise SchemaError(
+                f'The column "{column.name}" declares {name}={value!r}, which is not a bool. Declare {accepted}.'
+            )
 
 
 def check_hook(column: Column) -> None:
@@ -410,8 +432,9 @@ def check_hook_is_searched(column: Column) -> None:
 
 def check_declaration(columns: Sequence[Column], describe: Callable[[Column], Capabilities]) -> None:
     """Raise ``SchemaError`` for a declaration the table cannot answer from: no column (PRD-D1), two of one name, whose
-    second would silently replace the first (PRD-D1), a ``type`` that is none of the four, an empty name or ``field``, a
-    search-value hook that cannot be called, or a search-value hook on a column that is no string (PRD-D14), holds no
+    second would silently replace the first (PRD-D1), a ``type`` that is none of the four, an empty or blank name or
+    ``field``, a flag that is not a bool, a search-value hook that cannot be called, or a search-value hook on a column
+    that is no string (PRD-D14), holds no
     whole string to compare with (PRD-D20) or is declared unsearchable. The messages name only declared columns.
     ``describe`` is the backend's: SQL reads the type of a column it did not declare one for from the source."""
     if not columns:
@@ -421,12 +444,13 @@ def check_declaration(columns: Sequence[Column], describe: Callable[[Column], Ca
 
 
 def _check_names(columns: Sequence[Column]) -> None:
-    """Raise ``SchemaError`` for the first column, in order, whose type, name or hook cannot be used, or whose name an
-    earlier column has."""
+    """Raise ``SchemaError`` for the first column, in order, whose type, name, flags or hook cannot be used, or whose
+    name an earlier column has."""
     names: set[str] = set()
     for column in columns:
         check_type(column)
         check_name(column)
+        check_flags(column)
         check_hook(column)
         if column.name in names:
             raise SchemaError(
@@ -465,13 +489,15 @@ def declared_key(columns: Sequence[Column], key: str | Sequence[str]) -> tuple[C
     """The declared columns a table's ``unique_key`` names (PRD-D11), one name or several. Raises ``SchemaError`` for an
     empty key or a name that is no declared column. The messages name only what the server declared."""
     names = (key,) if isinstance(key, str) else tuple(key)
-    if not names:
-        raise SchemaError('unique_key is empty. Name at least one declared column whose values are unique.')
+    if not any(names):  # `()` and `''` alike
+        raise SchemaError(
+            f'unique_key={key!r} names no column. Name at least one declared column whose values are unique.'
+        )
     by_name = {column.name: column for column in columns}
     if unknown := [name for name in names if name not in by_name]:
         raise SchemaError(
-            f'unique_key names {", ".join(unknown)}, which no declared column has as its name. Name a declared '
-            'column: unique_key reads the name the column is declared with, not its field.'
+            f'unique_key names {", ".join(map(repr, unknown))}, which no declared column has as its name. Name a '
+            'declared column: unique_key reads the name the column is declared with, not its field.'
         )
     return tuple(by_name[name] for name in names)
 
@@ -512,7 +538,7 @@ type _Hooked = Callable[[Column, str], object]
 def _hooked(column: Column, text: str) -> object:
     """``text`` as ``column`` compares it: through its ``search_value`` hook when it has one (PRD-D14). The result is
     whatever the hook returns, so it is an ``object`` here."""
-    return column.search_value(text) if column.search_value else text
+    return text if column.search_value is None else column.search_value(text)  # a hook may be false as a bool
 
 
 def _lookup(declared: Mapping[str, Column], name: str, reason: str) -> Column:

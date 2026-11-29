@@ -57,6 +57,7 @@ from sqlalchemy.sql import operators
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.expression import CompoundSelect
 from sqlalchemy.sql.expression import FunctionElement
 from sqlalchemy.sql.util import find_tables
 from sqlalchemy.types import NullType
@@ -148,7 +149,8 @@ class SQLTable:
         unique_key: The name of a declared column, or of several, whose values are unique for every row: the
             tie-breaker of every order, in place of the primary key. Without it, a source must have a primary key,
             and a subquery must select every primary-key column of each table it reads (in a join too, and in a
-            ``WHERE`` or a scalar subquery); otherwise the table raises ``SchemaError``. A ``UNION`` is not checked.
+            ``WHERE`` or a scalar subquery), and its rows must not come from a ``UNION``; otherwise the table raises
+            ``SchemaError``.
         base_filter: The rows the table shows at all; it applies to ``recordsTotal`` too. For a filter that differs
             per request, such as a user's rows, pass ``scope`` to ``fetch`` instead.
         rows: Hooks that shape each row and add ``DT_RowId`` / ``DT_RowData``.
@@ -391,8 +393,8 @@ def _dialect(source: _AsyncSource | _SyncSource) -> Dialect:
 
 
 def _check_columns(columns: Sequence[Column]) -> None:
-    """Raise ``SchemaError`` for the first column, in order, that is an ``IndexColumn`` or has an empty ``name`` or
-    ``field``. One loop, so a table with two bad columns names the first column's mistake first."""
+    """Raise ``SchemaError`` for the first column, in order, that is an ``IndexColumn`` or has an empty or blank
+    ``name`` or ``field``. One loop, so a table with two bad columns names the first column's mistake first."""
     for column in columns:
         if isinstance(column, IndexColumn):
             raise SchemaError(
@@ -413,7 +415,7 @@ def _tie_breakers_of(
         raise SchemaError(
             'The source has no primary key that is unique for every row it shows: it is a view, or a join or '
             'subquery with no primary key, or a subquery that does not select every primary-key column of each '
-            'table it reads. Declare one: '
+            'table it reads, or its rows come from a UNION. Declare one: '
             'SQLTable(..., unique_key="id") with the name of a declared column whose values are unique (a tuple '
             'of names for a key of several).'
         )
@@ -425,7 +427,10 @@ def _key_is_not_unique(source: FromClause) -> bool:
     or a table under it has none, or it does not hold every primary-key column of each table it reads. A join is
     checked side by side, since its reduced key drops a column equal to one it joins on. Every table a subquery
     reads counts, also in a ``WHERE`` or a scalar subquery, so such a subquery is refused though its own key may be
-    whole: declare ``unique_key`` there. A ``UNION`` is not checked."""
+    whole: declare ``unique_key`` there. A source whose rows come from a ``UNION`` (or another compound select) is
+    refused too: SQLAlchemy reports the first branch's key for it, which another branch can repeat."""
+    if _rows_from_a_union(source):
+        return True
     if isinstance(source, Join):
         return _key_is_not_unique(source.left) or _key_is_not_unique(source.right)
     primary_key = getattr(source, 'primary_key', None)
@@ -435,6 +440,20 @@ def _key_is_not_unique(source: FromClause) -> bool:
     return any(
         not any(column in kept.proxy_set for kept in primary_key) for table in tables for column in table.primary_key
     )
+
+
+def _rows_from_a_union(source: FromClause) -> bool:
+    """Whether a compound select is on the path the source's rows come from: the source itself, a subquery or CTE of
+    one, a side of a join, or a ``FROM`` of a select under them. One in a ``WHERE`` or a scalar subquery filters or
+    adds a value, and the tables it reads are judged as any subquery's are."""
+    if isinstance(source, Join):
+        return _rows_from_a_union(source.left) or _rows_from_a_union(source.right)
+    element = getattr(source, 'element', None)  # a subquery, CTE or alias holds what it selects from
+    if isinstance(element, CompoundSelect):
+        return True
+    if isinstance(element, FromClause):  # an alias of a subquery
+        return _rows_from_a_union(element)
+    return isinstance(element, Select) and any(_rows_from_a_union(inner) for inner in element.get_final_froms())
 
 
 def _stored_type(column: _Expr) -> TypeEngine[object]:

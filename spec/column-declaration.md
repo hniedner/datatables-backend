@@ -37,7 +37,7 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
 - **SPEC-D8.3** [OS] `price` (mapped `long`) declared without a type is a string: SearchBuilder `<` `8` on it →
   `invalid_filter` (inferring the type from the mapping would answer rows 1).
 - **SPEC-D9.1** [all] A column search on `secret` with `Alpha` calls the hook once with `Alpha` and matches the stored
-  `enc:Alpha` → rows 1.
+  `enc:Alpha` → rows 1; so does a hook object that is false as a bool, which was skipped before.
 - **SPEC-D10.1** [SQLite] A column declared as the expression `lower(colour)` is ordered by it: order asc → rows 3,
   1, 4, 2, where the plain `colour` gives 4, 3, 1, 2 (PRD-O6); a column search `red` on it → rows 1, 2, 4.
 - **SPEC-D11.1** [OS] Constructing an OpenSearch table without a unique key → `SchemaError` naming `unique_key=`; so
@@ -45,10 +45,15 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   A key declared `orderable=False` is accepted: it breaks ties, and the client cannot order by it.
 - **SPEC-D11.2** [SQL] Constructing a table over a table, view, join or subquery that SQLAlchemy reports no primary
   key for, without a declared key → `SchemaError` naming `unique_key=`; with a key it is accepted; over a source with
-  a primary key, no key need be declared. A declared key that is not a declared column raises too.
+  a primary key, no key need be declared. A declared key that is not a declared column raises too, quoting the name as
+  written (a blank one could not be read), and an empty key, `''` as well as `()`, raises saying it names no column.
 - **SPEC-D11.3** [SQL] A subquery that selects some but not all of a table's primary-key columns reports a part of the
   key, which is not unique: without a declared key it is a `SchemaError` naming `unique_key=`, and with every key
-  column selected it is accepted. The same holds for a subquery inside a join. (A `UNION` is not checked.)
+  column selected it is accepted. The same holds for a subquery inside a join. A source whose rows come from a `UNION`
+  (the union's subquery, an alias or CTE of it, a subquery over it or a join with it) reports the first branch's key,
+  which another branch repeats: without a declared key it is a `SchemaError` naming `unique_key=`, and with one it is
+  accepted. Before, one whose first branch reported a whole key built. A union in a `WHERE` only filters, and the
+  source is accepted when its key is whole.
 - **SPEC-D11.4** [all] A unique key of several columns breaks ties in the order of its names, each in the direction
   of the first applied entry (PRD-O3); a column the order already names is not named again. [SQL] With no declared key,
   a source's own composite primary key is that key, in the order of its `primary_key` as
@@ -171,10 +176,12 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   search) raised `TypeError`, or, for a falsy value such as `''` or `0`, the column was silently compared by whole value
   with the text unchanged.
 - **SPEC-D23.15** [OS, SQL] A column declared with an empty name (or a name of `None`), or an empty `field`, raises
-  `SchemaError` at construction, naming what was written and the fix. Before, on OpenSearch an empty name with no
-  `field` built a table that sent an empty field name (`null` for a name of `None`), and an empty `field` was silently
-  read as the name on both backends; on SQL an empty name with no `field` was refused only as a missing column, with no
-  fix, and a name of `None` with no `field` raised SQLAlchemy's `ArgumentError`.
+  `SchemaError` at construction, naming what was written and the fix; so does a name or `field` of only white space,
+  which built before on OpenSearch, and on SQL when a `field` named the column (without one, or with a blank `field`,
+  SQL refused it only as a missing column). Before, on OpenSearch an empty
+  name with no `field` built a table that sent an empty field name (`null` for a name of `None`), and an empty `field`
+  was silently read as the name on both backends; on SQL an empty name with no `field` was refused only as a missing
+  column, with no fix, and a name of `None` with no `field` raised SQLAlchemy's `ArgumentError`.
 - **SPEC-D23.16** [OS, SQL] A `search_value` on a column declared `searchable=False` raises `SchemaError` at
   construction, naming the column and saying to remove the hook or declare the column searchable; on OpenSearch the
   same for a column that reads the document id (`_id`), whose message only says to remove the hook, since `searchable`
@@ -214,3 +221,8 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   with the default `orderable`; the document id declared `IndexColumn('_id')` with no hook, `text=` or `number=`; and a
   key declared `IndexColumn('id', text='keyword', searchable=False, orderable=False)`, alone or one of several in a
   tuple `unique_key`, whose tie-break sorts by `id`, not `id.keyword`.
+- **SPEC-D23.20** [OS, SQL] A `searchable` or `fold_case` that is not a bool, or an `orderable` that is neither a bool
+  nor `None`, raises `SchemaError` at construction, naming the column, what was written and the accepted values; on
+  OpenSearch also on a column that reads the document id. Before, the table built
+  and read the value as it happened to: `searchable='no'` made the column searchable, and on SQL `orderable=0` made it
+  orderable.
