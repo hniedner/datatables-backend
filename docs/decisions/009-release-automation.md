@@ -224,6 +224,9 @@ run <id> --hook-stage commit-msg --commit-msg-filename <file>` (RUN, `uvx --from
 3038-3115`). The private-word hooks are unchanged; what GitHub authors stays unscanned, as today (READ,
 `CLAUDE.md:31-33`).
 
+**Update, 2026-11-28:** the owner removed the private-word hooks and their scan, so `commit-header` is the only
+commit-msg hook, and CI's pre-commit job skips no hook.
+
 **Costs:** every contributor writes shorter, typed headers; one hook and one CI job; the types are listed in the hook's
 regex and in `cliff.toml`, so a test that the lists agree belongs in #76 (SvelteDT's decision 001 asks the same, READ,
 sveltedt `docs/decisions/001-quality-tooling.md:273-283`).
