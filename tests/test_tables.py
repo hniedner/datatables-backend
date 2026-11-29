@@ -34,6 +34,10 @@ OPTIONS_OF_ONE_TABLE = {'max_result_window': 'OpenSearch refuses a page past `in
 OPTIONS_OF_ANOTHER_MEANING = {
     'unique_key': "None means the source's primary key on SQL; OpenSearch has none, so a key is required there"
 }
+# Public methods only one backend has:
+METHODS_OF_ONE_TABLE = {
+    SearchTable: {'check_mapping', 'check_mapping_sync'},  # the start-up check of PRD-D8: SQL has no mapping to read
+}
 
 
 def conforming(sql: SQLTable, search: SearchTable):
@@ -58,8 +62,9 @@ def call_shape(table: type, method: str) -> list[tuple[object, Any]]:
 
 @pytest.mark.parametrize('table', TABLES)
 def test_both_tables_have_the_same_public_methods(table: type):
-    """SPEC-A12.1: a method one table offers and the other lacks cannot be called through the shared Protocols."""
-    assert public_methods(table) == {'fetch', 'fetch_sync'}
+    """SPEC-A12.1: a method one table offers and the other lacks cannot be called through the shared Protocols, so
+    beyond `fetch` and `fetch_sync` a table has only the methods listed as its own."""
+    assert public_methods(table) == {'fetch', 'fetch_sync', *METHODS_OF_ONE_TABLE.get(table, set())}
 
 
 @pytest.mark.parametrize('method', ['fetch', 'fetch_sync'])

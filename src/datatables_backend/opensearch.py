@@ -78,7 +78,7 @@ type TextKind = Literal['keyword', 'text', 'text+keyword']
 #: ``integer``'s range, and carry its bounds. ``double`` and ``scaled_float`` refuse no finite number, so they are
 #: checked by the floor alone, which every number column has: at most 255 characters (PRD-F14) and finite as a double
 #: (PRD-F25). A ``scaled_float`` still clamps a number whose scaled value passes a ``long``, because its scaling factor
-#: lives in the mapping, which is never read.
+#: lives in the mapping, which no request reads and ``_field_caps`` does not report.
 type NumberKind = Literal[
     'byte', 'short', 'integer', 'long', 'unsigned_long', 'float', 'half_float', 'double', 'scaled_float'
 ]
@@ -178,6 +178,17 @@ class _SyncClient(Protocol):
 class _AsyncClient(Protocol):
     def search(self, *, index: str, body: Mapping[str, object]) -> Awaitable[Mapping[str, object]]: ...
     def count(self, *, index: str, body: Mapping[str, object]) -> Awaitable[Mapping[str, object]]: ...
+
+
+#: What the start-up check asks of a client: `_field_caps` only, so a client for requests need not offer it. The
+#: fields go in ``params``, which opensearch-py's signature has; its ``fields`` keyword is read by a decorator, which a
+#: type checker does not see
+class _SyncMappingClient(Protocol):
+    def field_caps(self, *, index: str, params: Mapping[str, str]) -> Mapping[str, object]: ...
+
+
+class _AsyncMappingClient(Protocol):
+    def field_caps(self, *, index: str, params: Mapping[str, str]) -> Awaitable[Mapping[str, object]]: ...
 
 
 #: A query, a clause of one or a sort entry, as the request body carries it; its values are not looked into, so
@@ -359,6 +370,96 @@ class SearchTable:
             filtered = self._count(client.count(index=self.index, body=request.filtered_count))
         total = self._total(client, request, filtered)
         return self._response(params, answer, total, filtered)
+
+    # -- the start-up check -----------------------------------------------------------------------------------------
+
+    async def check_mapping(self, client: _AsyncMappingClient, /) -> bool:
+        """Check the declaration against the index mapping once, at start-up, with an async client (PRD-D8).
+
+        One ``_field_caps`` call reads the type of every field a filter, an order or the key reaches. A field whose
+        mapping does not fit its column (a string column on a ``keyword`` field declared as a plain ``Column``, a
+        number kind other than the field's, a date or a boolean field declared a string, a field mapped two ways
+        across the indices, one that is not mapped, or one that an order needs and cannot be sorted) raises one
+        ``SchemaError`` that lists every such column with the declaration that fits. A column that only shows its
+        field is not checked. Nothing else depends on the check: ``fetch`` answers from the declaration alone.
+
+        Returns:
+            True when the mapping fits. False when the server refuses the call because the user lacks the
+            privilege ``indices:data/read/field_caps`` (a 403; the ``read`` action group has it, ``search`` does
+            not): the check then logs one warning that names the index and the privilege, and the table answers as
+            before. Any other failure of the call, such as a missing index or a cluster out of reach, raises.
+        """
+        try:
+            answer = await client.field_caps(index=self.index, params={'fields': self._mapped_fields()})
+        except Exception as error:
+            if not _forbidden(error):
+                raise
+            return self._not_checked()
+        return self._fits(answer)
+
+    def check_mapping_sync(self, client: _SyncMappingClient, /) -> bool:
+        """``check_mapping`` with a sync client (``OpenSearch``)."""
+        try:
+            answer = client.field_caps(index=self.index, params={'fields': self._mapped_fields()})
+        except Exception as error:
+            if not _forbidden(error):
+                raise
+            return self._not_checked()
+        return self._fits(answer)
+
+    def _checked(self) -> list[Column]:
+        """The columns whose field a query reaches: by a filter, an order or the key. One for the document id is
+        held unsearchable and unorderable, so it is never among them."""
+        return [
+            column
+            for column in self.columns
+            if column.searchable or _describe(column).orderable or column in self.unique_key
+        ]
+
+    def _mapped_fields(self) -> str:
+        """The fields the check asks about, as ``_field_caps`` takes them: each checked column's field and the
+        keyword sub-field of a ``text+keyword`` one."""
+        fields = [
+            field
+            for column in self._checked()
+            for field in (column.source, _keyword(column) if _type_of(column) == 'string' else None)
+            if field is not None
+        ]
+        return ','.join(dict.fromkeys(fields))
+
+    def _not_checked(self) -> bool:
+        """Log that the check could not run. The server's reason is not logged: it holds the user's name."""
+        log.warning(
+            'datatables_mapping_not_checked: the user may not read the field types of "%s", so the declaration is '
+            'not checked against its mapping. Grant %s to check it.',
+            self.index,
+            _FIELD_CAPS_PRIVILEGE,
+            extra={'index': self.index, 'privilege': _FIELD_CAPS_PRIVILEGE},
+        )
+        return False
+
+    def _fits(self, answer: Mapping[str, object]) -> bool:
+        """Raise ``SchemaError`` listing every column whose field does not fit it; True when none."""
+        if not answer.get('indices'):
+            raise SchemaError(
+                f'No index matches "{self.index}", so its mapping cannot be checked. Name an index, an alias or a '
+                'pattern that matches one.'
+            )
+        fields = cast(_FieldCaps, answer.get('fields') or {})
+        found = [problem for column in self._checked() if (problem := self._mismatch(column, fields)) is not None]
+        if found:
+            listed = '\n'.join(f'- {problem}' for problem in found)
+            raise SchemaError(f'The mapping of "{self.index}" does not fit the declaration:\n{listed}')
+        return True
+
+    def _mismatch(self, column: Column, fields: _FieldCaps) -> str | None:
+        """What does not fit between ``column`` and the mapping of its field, or None: the type first, then the
+        keyword sub-field of a ``text+keyword`` column, then whether an order or the key can sort by it."""
+        return (
+            _type_mismatch(column, fields)
+            or _keyword_mismatch(column, fields)
+            or _sort_mismatch(column, fields, key=column in self.unique_key)
+        )
 
     # -- building ---------------------------------------------------------------------------------------------------
 
@@ -654,6 +755,101 @@ def _check_number_kinds(columns: Sequence[Column]) -> None:
                 f'IndexColumn("{column.name}", type="number", number=...) with the mapping type of its field, one of '
                 f'{", ".join(_NUMBER_KINDS)}; a number that field refuses is then answered with invalid_number.'
             )
+
+
+# -- the start-up check (PRD-D8, decision 013) ---
+
+#: The privilege ``_field_caps`` needs (MEASURED, decision 013): the ``read`` action group has it, ``search`` not
+_FIELD_CAPS_PRIVILEGE = 'indices:data/read/field_caps'
+_FORBIDDEN = 403
+#: A ``_field_caps`` answer's ``fields``: each field's entries by mapped type
+type _FieldCaps = Mapping[str, Mapping[str, Mapping[str, object]]]
+#: The mapping types each declaration reads; ``match_only_text`` is ``text`` without positions or scores
+_TEXT_TYPES = frozenset({'text', 'match_only_text'})
+_KEYWORD_TYPES = frozenset({'keyword', 'constant_keyword'})
+_DATE_TYPES = frozenset({'date', 'date_nanos'})
+#: The declaration that reads a field of each mapping type; a type that is not here no column type reads
+_FITTING: dict[str, str] = {
+    **dict.fromkeys(_KEYWORD_TYPES, 'IndexColumn(..., text="keyword")'),
+    **dict.fromkeys(
+        _TEXT_TYPES, 'IndexColumn(..., text="text"), or text="text+keyword" if the field has a keyword sub-field'
+    ),
+    **{kind: f'IndexColumn(..., type="number", number="{kind}")' for kind in _NUMBER_KINDS},
+    **dict.fromkeys(_DATE_TYPES, 'Column(..., type="date")'),
+    'boolean': 'Column(..., type="boolean")',
+}
+
+
+def _forbidden(error: Exception) -> bool:
+    """Whether the server refused the call for a privilege the user lacks: opensearch-py's
+    ``AuthorizationException`` carries 403, as does any client error that gives a ``status_code``."""
+    return getattr(error, 'status_code', None) == _FORBIDDEN
+
+
+def _types(fields: _FieldCaps, field: str) -> dict[str, Mapping[str, object]]:
+    """The types ``field`` is mapped as. ``unmapped`` marks the indices that lack it, whose documents just do not
+    match, so it is no type."""
+    return {kind: entry for kind, entry in fields.get(field, {}).items() if kind != 'unmapped'}
+
+
+def _expected(column: Column) -> frozenset[str]:
+    """The mapping types that fit ``column``'s declaration."""
+    kind = column.number if isinstance(column, IndexColumn) else None
+    return {
+        'string': _KEYWORD_TYPES if _kind(column) == 'keyword' else _TEXT_TYPES,
+        'number': frozenset({kind} if kind else _NUMBER_KINDS),
+        'date': _DATE_TYPES,
+        'boolean': frozenset({'boolean'}),
+    }[_type_of(column)]
+
+
+def _type_mismatch(column: Column, fields: _FieldCaps) -> str | None:
+    """Whether ``column``'s field is mapped once, as a type its declaration reads."""
+    where = f'The column "{column.name}" reads the field "{column.source}"'
+    types = _types(fields, column.source)
+    if not types:
+        return f"{where}, which is not mapped. Map the field, or correct the column's field=."
+    if len(types) > 1:
+        each = '; '.join(
+            f'{kind} in {", ".join(cast(list[str], entry.get("indices", [])))}' for kind, entry in types.items()
+        )
+        return f'{where}, which is mapped as {each}. No declaration fits each; map it one way in every index.'
+    [mapped] = types
+    if mapped in _expected(column):
+        return None
+    fix = _FITTING.get(mapped)
+    if fix is None:
+        return f'{where}, mapped as {mapped}, which no column type reads. Declare it searchable=False, orderable=False.'
+    return f'{where}, mapped as {mapped}, which its declaration does not read. Declare it {fix}.'
+
+
+def _keyword_mismatch(column: Column, fields: _FieldCaps) -> str | None:
+    """Whether a ``text+keyword`` column's keyword sub-field exists: without it an exact match, a wildcard and an
+    order would find nothing or fail."""
+    if _type_of(column) != 'string' or _kind(column) != 'text+keyword':
+        return None
+    sub = f'{column.source}.keyword'
+    if set(_types(fields, sub)) <= _KEYWORD_TYPES and _types(fields, sub):
+        return None
+    return (
+        f'The column "{column.name}" is read as text with a keyword sub-field, but "{column.source}" has no keyword '
+        f'sub-field "{sub}". Declare it IndexColumn(..., text="text"), or map the sub-field.'
+    )
+
+
+def _sort_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | None:
+    """Whether the field an order or the key sorts ``column`` by can be sorted: one without doc values answers
+    ``aggregatable: false``, and a sort on it fails the whole search."""
+    if not (key or _describe(column).orderable):
+        return None
+    field = (_keyword(column) if _type_of(column) == 'string' else None) or column.source
+    if all(entry.get('aggregatable') is not False for entry in _types(fields, field).values()):
+        return None
+    fix = 'Name another key' if key else 'Declare it orderable=False'
+    return (
+        f'The column "{column.name}" is sorted by "{field}", which cannot be sorted (it has no doc values). {fix}, '
+        'or map the field with doc values.'
+    )
 
 
 # -- query building ---

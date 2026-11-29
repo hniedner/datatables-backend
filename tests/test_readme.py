@@ -101,6 +101,10 @@ async def test_the_sql_example_answers_a_request_on_sqlite(tmp_path: Path):
     assert [row['email'] for row in answer['data']] == ['ann@example.org']
 
 
+#: The mapping the OpenSearch example's declaration describes
+MAPPED = {'id': 'integer', 'email': 'text', 'email.keyword': 'keyword', 'team': 'keyword'}
+
+
 async def test_the_opensearch_example_searches_its_index():
     searches: list[dict[str, Any]] = []
 
@@ -119,9 +123,16 @@ async def test_the_opensearch_example_searches_its_index():
 
         count = search
 
+        async def field_caps(self, *, index: str, params: dict[str, str]) -> dict[str, Any]:
+            asked.append(params['fields'])
+            return {'indices': [index], 'fields': {name: {kind: {'type': kind, 'aggregatable': kind != 'text'}}
+                                                   for name, kind in MAPPED.items()}}  # fmt: skip
+
+    asked: list[str] = []
     params = parse_request(REQUEST)
     await run('SearchTable(', params=params, AsyncOpenSearch=RecordingClient)
     assert searches[0]['index'] == 'users'
+    assert asked == ['id,email,email.keyword,team']  # the example's check ran, and its declaration fits MAPPED
 
 
 def bracketed(value: Any, key: str = '') -> dict[str, str]:

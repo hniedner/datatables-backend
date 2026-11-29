@@ -466,14 +466,15 @@ it goes away (PRD-D23).
   `integer` field, lets through a number the field refuses (`integer`, `long`, `unsigned_long`, `float`, `half_float`):
   the server refuses it with a 400, which reaches the application as the client's `RequestError`, not as
   `invalid_number`; a kind narrower than the field's (`integer` over a `long` field) refuses with `invalid_number` a
-  number the field holds. The library does not read the mapping, so it cannot know the kind is wrong. A `double` field
+  number the field holds. A request does not read the mapping, so it cannot know the kind is wrong; the start-up check
+  `check_mapping` finds it (PRD-D8). A `double` field
   took 255 digits, 1e308 and 2^64, and a `scaled_float` 255 digits and 1e300 (MEASURED 2026-11-25, CI run
   45639230811, decision 011); every other number the library sends is INFERRED to pass. Both kinds are checked only as every number
   column is: at most 255 characters (PRD-F14) and finite as a double (PRD-F25).
 - **Two answers are wrong without an error:** `-1` in a list (`multi_values`, ColumnControl's list) on an
   `unsigned_long` field declared another kind finds the document holding 2^64-1, which OpenSearch reads it as; and a
   number beyond a `scaled_float`'s range finds the document holding its largest value (pinned on a column declared
-  `scaled_float` by `tests/test_opensearch_live.py`), since its scaling factor is in the mapping, which is never read
+  `scaled_float` by `tests/test_opensearch_live.py`), since its scaling factor is in the mapping, which neither a request nor the check reads
   (#287). Declared `unsigned_long`, the first is refused; nothing fails.
 - **`byte` and `short`:** OpenSearch refuses them only beyond an `integer`'s range and answers 128 on a `byte`, so a
   declared `byte` or `short` carries the `integer` bounds. SQL bounds a `SmallInteger` by 16 bits (PRD-F25) and refuses
@@ -569,7 +570,8 @@ as `invalid_number`, where the server answers it with a 400.
 
 ### A boolean field is a boolean column only when it is declared boolean
 
-A column is a string column unless it is declared, because the library does not read the mapping (PRD-D8).
+A column is a string column unless it is declared, because a request does not read the mapping (PRD-D8); the start-up
+check `check_mapping` finds such a column.
 
 - **What you see:** a column over a `boolean` field, declared as a string or as `IndexColumn(..., text='keyword')`,
   matches nothing on `=` (a string column queries a `.keyword` subfield the field lacks) or, for a keyword column,
@@ -581,7 +583,8 @@ A column is a string column unless it is declared, because the library does not 
 
 ### A date or number field takes part in the global search unless it is declared
 
-A column is a string column unless it is declared, because the library does not read the mapping (PRD-D8), and the
+A column is a string column unless it is declared, because a request does not read the mapping (PRD-D8; the start-up
+check `check_mapping` finds such a column), and the
 global search puts a string column's text on its field.
 
 - **What you see:** a column over a `date` field, declared as a plain `Column('created')`, sends the search text to
