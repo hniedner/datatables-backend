@@ -14,6 +14,7 @@ import logging
 import re
 from typing import Annotated
 from typing import Any
+from typing import ClassVar
 from typing import Literal
 from typing import LiteralString
 from typing import Protocol
@@ -80,7 +81,7 @@ type Condition = Literal[
 _DIGITS = re.compile(r'-?[0-9]+')
 
 
-def _whole_number(value: Any) -> Any:
+def _whole_number(value: object) -> int:
     """A JSON integer, or the digits of one (ASCII, with an optional minus) as a form carries it: what DataTables
     writes for a number (``String(n)``, dataTables.mjs:884-890). Pydantic would also read ``true`` as 1, ``1.0`` and
     ``" 1"`` as 1, which would page or sort as nobody asked (PRD-P8)."""
@@ -95,7 +96,7 @@ def _whole_number(value: Any) -> Any:
 _Integer = Annotated[int, BeforeValidator(_whole_number)]
 
 
-def _true_or_false(value: Any) -> Any:
+def _true_or_false(value: object) -> bool:
     """A JSON boolean, or exactly the text a form carries for one: DataTables writes ``String(bool)``. Pydantic would
     also read ``yes``, ``on``, ``1`` and the like (PRD-P14)."""
     if isinstance(value, bool):
@@ -108,7 +109,7 @@ def _true_or_false(value: Any) -> Any:
 _Boolean = Annotated[bool, BeforeValidator(_true_or_false)]
 
 
-def _data(value: Any) -> Any:
+def _data(value: object) -> object:
     """A column's ``data``: text; an integer, which DataTables sends for a column that sets none, its index, as its
     decimal text (PRD-P20); an object (orthogonal data) or ``null``, which name no column, as empty text (PRD-P18,
     PRD-P21). A boolean, a fraction or a list is no ``data``."""
@@ -120,7 +121,7 @@ def _data(value: Any) -> Any:
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra='ignore')
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra='ignore')
 
 
 class Search(_Model):
@@ -133,16 +134,15 @@ class Search(_Model):
     multi_values: list[str] | None = None
     #: DataTables' fixed and grouped searches, which the library does not answer: refused unless empty, so a client
     #: that uses them is told so instead of getting fewer filters than it asked for
-    fixed: list[Any] = Field(default=[], max_length=0)
-    groups: list[Any] = Field(default=[], max_length=0)
-    groupsFixed: list[Any] = Field(default=[], max_length=0)
+    fixed: list[object] = Field(default=[], max_length=0)
+    groups: list[object] = Field(default=[], max_length=0)
+    groupsFixed: list[object] = Field(default=[], max_length=0)
 
 
-def _empty(value: Any) -> Any:
-    """An empty list or object, the idle form of a filter the library does not answer; anything else is refused."""
+def _empty(value: object) -> None:
+    """Refuses anything but an empty list or object, the idle form of a filter the library does not answer."""
     if not isinstance(value, (list, dict)) or value:
         raise ValueError('a filter the library does not answer')
-    return cast(Any, value)
 
 
 #: The logics ColumnControl's controls send (decision 007), and ``''`` for none. ``greater`` to ``lessOrEqual`` are the
@@ -209,18 +209,18 @@ class ColumnControlSearch(_Model):
         return self
 
 
-def _entries(value: Any) -> Any:
+def _entries(value: object) -> list[str]:
     """A ColumnControl list as the client sends it, an object keyed by index (``{"0": "a"}``), or as an array: the
     entries as text, in index order. The object is sorted by its keys and never built by index, so a key of nine digits
     costs no more than one digit; a gap is closed up. An entry is text or a whole number, which reads as its text, since
     the client does not coerce an option's value."""
     if isinstance(value, Mapping):
-        fields = cast(Mapping[Any, Any], value)
+        fields = cast(Mapping[object, object], value)  # `isinstance` leaves its keys and values unknown
         if not all(isinstance(key, str) and _index(key) for key in fields):
             raise _refusal('columncontrol_list')
-        entries = [fields[key] for key in sorted(fields, key=int)]
-    elif isinstance(value, list):
-        entries = cast(list[Any], value)
+        entries = [fields[key] for key in sorted(cast(Iterable[str], fields), key=int)]  # every key is text, checked
+    elif _is_list(value):
+        entries = value
     else:
         raise _refusal('columncontrol_list')
     if any(isinstance(entry, bool) or not isinstance(entry, (str, int)) for entry in entries):
@@ -261,7 +261,7 @@ class DTOrder(_Model):
     dir: Literal['asc', 'desc'] = 'asc'
 
 
-def _no_condition(value: Any) -> Any:
+def _no_condition(value: object) -> object:
     """The condition of a criterion the user has not finished, which the client sends as empty text, or as the word
     ``undefined`` in a form (DataTables 3 writes JavaScript's ``undefined`` so): no condition at all (PRD-F30)."""
     return None if value in ('', 'undefined') else value
@@ -286,9 +286,9 @@ class SearchGroup(_Model):
     criteria: list[SearchNode] = []
 
 
-def _node_kind(value: Any) -> str | None:
+def _node_kind(value: object) -> str | None:
     if isinstance(value, Mapping):
-        fields: Mapping[str, Any] = cast(Mapping[str, Any], value)
+        fields = cast(Mapping[object, object], value)  # `isinstance` leaves its keys and values unknown
     elif isinstance(value, (SearchGroup, SearchCriterion)):
         fields = vars(value)
     else:  # neither: pydantic reports it, and the request is malformed
@@ -302,7 +302,7 @@ type SearchNode = Annotated[
 ]
 
 
-def _no_selection(panes: dict[str, Any]) -> dict[str, Any]:
+def _no_selection(panes: dict[str, object]) -> dict[str, object]:
     for pane in panes.values():  # checked here, not by a typed dict, so a refusal never names a client's column
         _empty(pane)
     return panes
@@ -331,8 +331,8 @@ class DTParams(_Model):
     #: SearchPanes' selections, which the library does not answer: a pane holding a selection is refused. SearchPanes
     #: sends an empty object per pane on every request, ``searchPanes_options`` on every request and
     #: ``searchPanesLast`` with a selection; those are accepted or ignored.
-    searchPanes: Annotated[dict[str, Any], AfterValidator(_no_selection)] = {}
-    searchPanes_null: Annotated[dict[str, Any], AfterValidator(_no_selection)] = {}
+    searchPanes: Annotated[dict[str, object], AfterValidator(_no_selection)] = {}
+    searchPanes_null: Annotated[dict[str, object], AfterValidator(_no_selection)] = {}
 
     @model_validator(mode='wrap')
     @classmethod
@@ -352,8 +352,11 @@ class DTParams(_Model):
             )
         # An app's own context, of any type, reaches here when the app validates a request's data as DTParams, or as a
         # DTParams field of a model of its own, with a context
-        context = info.context
-        max_length: int = context.get(_MAX_LENGTH, MAX_PAGE_LENGTH) if isinstance(context, dict) else MAX_PAGE_LENGTH
+        context = cast(object, info.context)  # typed `Any | None`: whatever the validating code passed
+        max_length = MAX_PAGE_LENGTH
+        if isinstance(context, dict):
+            # only `parse_request` sets this key, with a checked `int`; `isinstance` leaves a dict's items unknown
+            max_length = cast(dict[str, int], context).get(_MAX_LENGTH, MAX_PAGE_LENGTH)
         if params.length > max_length:
             raise PydanticCustomError(
                 'page_too_long',
@@ -382,6 +385,8 @@ class DTResponse(_Model):
     draw: int
     recordsTotal: int = 0
     recordsFiltered: int = 0
+    #: `Any`, not `object`, like `to_dict`: an app's own rows (`list[dict[str, str]]`, say) must be accepted, and its
+    #: values read, without a cast
     data: list[dict[str, Any]] = []
     error: str | None = None
     error_code: ErrorCode | Literal['query_failed'] | None = None
@@ -423,9 +428,9 @@ class InvalidFilter(ValueError):
     def __init__(self, reason: str, *, code: ErrorCode, step: int, event: str, column: str | None = None) -> None:
         super().__init__(reason)
         self.code: ErrorCode = code
-        self.step = step
-        self.event = event
-        self.column = column
+        self.step: int = step
+        self.event: str = event
+        self.column: str | None = column
 
 
 class PartialResultError(RuntimeError):
@@ -446,7 +451,7 @@ _KEY = re.compile(r'[^.\[\]]+(?:\[[^.\[\]]*\]|\.[^.\[\]]+)*')
 _PART = re.compile(r'\[([^.\[\]]*)\]|\.([^.\[\]]+)')
 
 #: What a caller hands ``parse_request``: its keys and values are whatever the caller passes, not only text
-#: (SPEC-P6.3)
+#: (SPEC-P6.3). A multi-dict of form fields is a ``Mapping`` too.
 type _Request = Mapping[str, object] | Iterable[tuple[str, object]]
 #: The decoded request as it is built from flat keys: scalars, lists and dicts that hold the same
 type _Tree = dict[str, object]
@@ -476,9 +481,7 @@ def _is_tree(value: object) -> TypeGuard[_Tree]:
     return isinstance(value, dict)
 
 
-def parse_request(
-    data: Mapping[str, Any] | Iterable[tuple[str, Any]], *, max_length: int = MAX_PAGE_LENGTH
-) -> DTParams:
+def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTParams:
     """Read a DataTables request.
 
     ``data`` is either the decoded JSON object a table posts (``ajax.submitAs: 'json'``), or flat
@@ -509,18 +512,34 @@ def parse_request(
             filter the library does not answer is sent, or an ``order`` entry points outside the request's columns.
             The message names the request parameter where it can, and never quotes the request's keys or values.
             It carries the request's ``draw`` when that could be read, and is logged once, as a WARNING.
+        TypeError: ``max_length`` is not an ``int``, or is a ``bool``: the server's mistake, raised before the request
+            is read.
+        ValueError: ``max_length`` is below 1, which would refuse every page; the server's mistake too.
     """
-    if not isinstance(data, Mapping) and not hasattr(data, 'getlist') and isinstance(data, Iterable):
-        data = list(data)  # pairs may be an iterator, and a refusal reads them again for the draw
+    _check_max_length(max_length)
+    request: _Request = data
+    # A caller may pass anything, so `isinstance(data, Iterable)` is checked although the annotation says it holds
+    if not isinstance(data, Mapping) and not _is_multi(data) and isinstance(data, Iterable):
+        request = list(data)  # pairs may be an iterator, and a refusal reads them again for the draw
     try:
         try:
-            return _parse(data, max_length)
+            return _parse(request, max_length)
         except RecursionError:  # flat keys or a JSON body nested deeper than Python walks: no request has that
             raise _malformed() from None
     except MalformedRequest as exc:
-        exc.draw = _draw(data)
+        exc.draw = _draw(request)
         log.warning(exc.event, extra={'parameter': exc.parameter})
         raise
+
+
+def _check_max_length(max_length: object) -> None:
+    """Raises for a ``max_length`` that is no whole number of at least 1: a setting of the server, never answered as
+    the client's mistake."""
+    fix = f'max_length must be a whole number of at least 1, not {max_length!r}: pass the most rows a page may ask for.'
+    if isinstance(max_length, bool) or not isinstance(max_length, int):
+        raise TypeError(fix)
+    if max_length < 1:
+        raise ValueError(fix)
 
 
 def _malformed(parameter: str | None = None, fix: str | None = None) -> MalformedRequest:

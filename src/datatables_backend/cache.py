@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 import hashlib
 import inspect
 import threading
 import time
-from typing import Any
 from typing import Protocol
 
 
@@ -85,10 +85,10 @@ class TotalCache:
             raise ValueError(
                 f'max_entries must be at least 1, not {max_entries}: pass how many totals to keep, 10000 by default.'
             )
-        self.ttl = ttl
-        self.max_entries = max_entries
+        self.ttl: float = ttl
+        self.max_entries: int = max_entries
         self._entries: dict[str, tuple[int, float]] = {}
-        self._lock = threading.Lock()
+        self._lock: threading.Lock = threading.Lock()
 
     def get(self, key: str) -> int | None:
         with self._lock:
@@ -99,7 +99,7 @@ class TotalCache:
 
     def put(self, key: str, total: int) -> None:
         with self._lock:
-            self._entries.pop(key, None)  # a total stored again is the newest, which keeps the dict in age order
+            _ = self._entries.pop(key, None)  # a total stored again is the newest, which keeps the dict in age order
             self._entries[key] = (total, time.monotonic())
             if len(self._entries) > self.max_entries:  # one put adds one entry, so one drop is enough
                 del self._entries[next(iter(self._entries))]
@@ -130,7 +130,7 @@ def require_sync_store(store: TotalStore | AsyncTotalStore) -> None:
         raise TypeError(_ASYNC_STORE)
 
 
-def _sync_result(result: Any) -> Any:
+def _sync_result[T](result: T | Awaitable[T]) -> T:
     """What a sync store returned; an awaitable (a store written in any async way) is no answer."""
     if inspect.isawaitable(result):
         if inspect.iscoroutine(result):

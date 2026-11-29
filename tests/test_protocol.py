@@ -1098,6 +1098,21 @@ def test_a_length_over_the_limit_is_refused_with_the_limit():
 
 
 @pytest.mark.parametrize(
+    ('max_length', 'error'),
+    [(0, ValueError), (-1, ValueError), (True, TypeError), (1.5, TypeError), ('1000', TypeError), (None, TypeError)],
+)
+def test_a_max_length_that_is_no_whole_number_of_at_least_one_raises_as_the_servers_mistake(
+    max_length: Any, error: type[Exception], caplog: pytest.LogCaptureFixture
+):
+    """SPEC-P13.6: a bad setting is the server's to fix, so it is never answered as the client's refusal (0 would refuse
+    every page, `True` every page over one row) and never logged as one."""
+    with pytest.raises(error, match=r'^max_length must be a whole number of at least 1') as raised:
+        parse_request({'length': 10}, max_length=max_length)
+    assert not isinstance(raised.value, MalformedRequest)
+    assert not caplog.records
+
+
+@pytest.mark.parametrize(
     'context',
     [None, {'max_length': 50}, {'max_length': 5000}, 'an app context'],
     ids=['none', 'app-key-lower', 'app-key-higher', 'not-a-dict'],

@@ -5,6 +5,16 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Fixed
+
+- `parse_request` raises `ValueError` for a `max_length` below 1 and `TypeError` for one that is not an `int` (or is
+  a `bool`), saying `max_length` must be a whole number of at least 1, before it reads the request. Before, 0 or a
+  negative number refused every page, and `True` every page of more than one row, as the client's mistake
+  (`MalformedRequest`, logged as `datatables_length_refused`); a fraction was taken as the limit, and text or `None`
+  raised a `TypeError` from the comparison.
+- `RowHooks(row_data=...)` is typed to return any `Mapping[str, object]`, so a type checker no longer refuses a hook
+  that returns, say, a `Mapping[str, str]` or a `TypedDict`. Nothing changes at run time.
+
 ## [0.3.0] - 2026-11-28
 
 This release adds `SyncTable` and `AsyncTable`, so one function can serve a table of either backend, makes a table
