@@ -5,6 +5,22 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-28
+
+This release adds `SyncTable` and `AsyncTable`, so one function can serve a table of either backend, makes a table
+refuse at construction a declaration on a column that no search reaches, and holds a `DTParams` validated without
+`parse_request` to the same page-length ceiling and `order` indexes as one that `parse_request` read.
+
+**Upgrade impact:** this is a minor release and it breaks the Python API in three ways; read Changed and Fixed before
+upgrading. `fetch` and `fetch_sync` take the handle and `params` by position only, so a call that passes `params=`,
+`source=` or `client=` by keyword raises `TypeError`. A table with a `search_value`, `number=` or `text=` on a column
+that no search reaches raises `SchemaError` when it is built; build each table once, as at start-up, to find them. A
+`DTParams` validated by `DTParams.model_validate` or taken as a route's plain body now raises Pydantic's
+`ValidationError` for a page over 1000 rows or an `order` index outside its columns. A request read through
+`parse_request` or `DataTablesParams` answers as before.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Added
 
 - `SyncTable` and `AsyncTable` (importable from `datatables_backend`): Protocols that `SQLTable` and `SearchTable` both
@@ -38,6 +54,15 @@ and the versioning policy is in the README.
     the column searchable. A `text=` on the key, and on an unsearchable column with the default `orderable`, stays: it
     picks the field the column is sorted by. (On a column that is no string column, `text=` is refused too, since 0.2.0:
     see its Changed.)
+
+### Fixed
+
+- A `DTParams` validated without `parse_request`, by `DTParams.model_validate` or as a FastAPI route's plain body
+  (`params: DTParams`), is held to the default page-length ceiling of 1000 and to `order` indexes within its columns,
+  and raises Pydantic's `ValidationError` otherwise, with the message `parse_request` gives. Before, such a request with
+  `length` 5000 was answered with every row, an `order` index past its columns raised `IndexError` in `fetch`, and an
+  index of -1 sorted by the last column. A `DTParams` that `parse_request` read under a higher `max_length` keeps its
+  length when it is validated again. See "Page length" in docs/usage.md.
 
 ## [0.2.0] - 2026-11-28
 
@@ -362,7 +387,8 @@ The first release, a release candidate: install it with `pip install --pre datat
 
 What it does: see [0.1.0].
 
-[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.3.0
 [0.2.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.2.0
 [0.1.3]: https://github.com/hniedner/datatables-backend/releases/tag/v0.1.3
 [0.1.2]: https://github.com/hniedner/datatables-backend/releases/tag/v0.1.2
