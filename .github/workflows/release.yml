@@ -1,9 +1,11 @@
 name: Release
 
-# Pushing the tag v<version> publishes that version to PyPI by trusted publishing (OIDC: no token is stored), after a
-# draft GitHub release exists, and makes the release public once the upload succeeded. A manual run on main is a
-# rehearsal: everything but the three release jobs, and `check-tag` prints the CHANGELOG notes for the version in the
-# source. A manual run on a commit that is not in main fails in `check-tag`.
+# A run on the tag v<version> publishes that version to PyPI by trusted publishing (OIDC: no token is stored), after a
+# draft GitHub release exists, and makes the release public once the upload succeeded. The run starts when the tag is
+# pushed by hand, or by a dispatch on the tag from tag.yml, which creates the tag after the owner merges a release pull
+# request (a tag created with GITHUB_TOKEN starts no `push` run). A manual run on main is a rehearsal: everything but
+# the three release jobs, and `check-tag` prints the CHANGELOG notes for the version in the source. A manual run on a
+# commit that is not in main fails in `check-tag`.
 on:
   push:
     tags: ['v*']
@@ -86,7 +88,7 @@ jobs:
   draft-release:
     needs: ci
     if: >-
-      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true'
+      github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write # creates the draft release and attaches the files
@@ -124,7 +126,7 @@ jobs:
   publish:
     needs: [ci, draft-release]
     if: >-
-      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true'
+      github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true'
     runs-on: ubuntu-latest
     environment:
       name: pypi

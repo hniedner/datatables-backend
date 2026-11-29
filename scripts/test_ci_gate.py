@@ -49,3 +49,25 @@ def test_the_commits_job_checks_the_change_from_its_base_to_its_head() -> None:
         'BASE': '${{ github.event.pull_request.base.sha || github.event.before }}',
         'HEAD_SHA': '${{ github.event.pull_request.head.sha || github.sha }}',
     }
+
+
+def test_a_tag_run_releases_whatever_started_it() -> None:
+    """tag.yml starts the release by a dispatch on the tag: a condition on the `push` event would build and publish
+    nothing, and the run would look like a rehearsal."""
+    jobs = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())['jobs']
+    for name in ('draft-release', 'publish'):
+        assert "github.ref_type == 'tag'" in jobs[name]['if']
+        assert 'event_name' not in jobs[name]['if']
+
+
+def test_the_tagging_job_runs_only_after_a_passing_push_to_this_repository() -> None:
+    """A failed CI must not tag, nor a pull request (a fork's head branch may be called main), and the job's token
+    holds nothing beyond creating the tag, dispatching the release and reading who merged."""
+    job = yaml.safe_load((ROOT / '.github/workflows/tag.yml').read_text())['jobs']['tag']
+    for clause in (
+        "github.event.workflow_run.conclusion == 'success'",
+        "github.event.workflow_run.event == 'push'",
+        'github.event.workflow_run.head_repository.full_name == github.repository',
+    ):
+        assert clause in job['if']
+    assert job['permissions'] == {'contents': 'write', 'actions': 'write', 'pull-requests': 'read'}
