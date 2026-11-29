@@ -142,12 +142,13 @@ or an OpenSearch setting has an entry below.
 
 ### `ends` lets a value end in blanks after the text
 
-- **What you see:** `ends` `a` finds a stored `'a '` as well as `'a'`, and `!ends` `a` excludes both. `contains` and
+- **What you see:** on a VARCHAR column (NVARCHAR not measured), `ends` `a` finds a stored `'a '` as well as `'a'`,
+  and `!ends` `a` excludes both. `contains` and
   `ends` with a value that ends in a blank count the blank, as on every other database.
 - **Why:** SQL Server's LIKE lets the matched value end in blanks beyond the end of the pattern, which shows only in
-  a pattern that does not end in `%`: the one of `ends`. The library sends `LIKE '%a'` and does not work around it. Appending a mark to both sides
-  (`column + '~' LIKE '%a~'`) would make `ends` exact on a VARCHAR, but a `CHAR(n)` column, which SQL Server pads
-  with blanks, would then no longer end in its own text (INFERRED from the padding).
+  a pattern that does not end in `%`: the one of `ends`. The library sends `LIKE '%a'` and does not work around it.
+  Appending a mark to both sides (`column + '~' LIKE '%a~'`) would make `ends` exact on a VARCHAR, but a `CHAR(n)`
+  column, which SQL Server pads with blanks, would then no longer end in its own text (INFERRED from the padding).
 - **Example:** `ends` `a` over the values `'a '`, `' '` and `'a'` finds `'a '` and `'a'`; PostgreSQL, MySQL, MariaDB
   and SQLite find `'a'` only.
 - **How it is known:** MEASURED 2026-11-29 on CI's `sqlserver` leg (SQL Server 2022, run 46284003996), pinned by

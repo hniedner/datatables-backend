@@ -1015,8 +1015,8 @@ def engine_for(
     - `pad_space` (PRD section 5, `docs/databases.md`, `docs/decisions/004-numbers-and-the-empty-string-on-the-sql-
       servers.md`): SQL Server (MEASURED on 2022) and MariaDB's default collation (MEASURED on 12.3); not PostgreSQL,
       SQLite or MySQL's default collation (NO PAD).
-    - `like_ignores_trailing_blanks` (PRD section 5, `docs/databases.md`): SQL Server only (MEASURED on 2022), where
-      `ends` `a` also finds `a `.
+    - `like_ignores_trailing_blanks` (PRD section 5, `docs/databases.md`): SQL Server only (MEASURED on 2022, a
+      VARCHAR column), where `ends` `a` also finds `a `.
     - `order_key` (PRD-O6): the collation the leg measures on its backend, passed as ``order_key`` (on SQLite it must
       equal code-point order, its `BINARY`, the default when none is passed); without one, ordering by text is out of
       scope there.

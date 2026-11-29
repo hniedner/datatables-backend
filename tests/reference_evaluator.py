@@ -111,7 +111,8 @@ class Engine:
     #: an exact match, a list entry and the empty test ignore trailing spaces, so a stored `' '` equals `''`.
     pad_space: bool = False
     #: PRD section 5 (`docs/databases.md`): SQL Server's LIKE lets the stored value end in blanks beyond the end of the
-    #: pattern, so `ends` `a` also finds `a ` (MEASURED, CI run 46284003996); the other conditions end in `%`.
+    #: pattern, so `ends` `a` also finds `a ` (MEASURED on a VARCHAR column, CI run 46284003996); the other conditions
+    #: end in `%`.
     like_ignores_trailing_blanks: bool = False
     #: PRD-O6: text order is the database's collation, given as a sort key of a text value; equal keys tie, and the
     #: unique key then breaks the tie (PRD-O3). None: the order is not known, and ordering by text raises
