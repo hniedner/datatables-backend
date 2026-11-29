@@ -835,6 +835,15 @@ def _expected(column: Column) -> frozenset[str]:
     }[_type_of(column)]
 
 
+def _steps(flags: list[str], *, key: bool) -> str:
+    """The fix that takes a column out of what it cannot serve: declare each of ``flags`` False, and for the key, name
+    another key, which is the whole fix when no flag is left to declare."""
+    declare = f'Declare it {", ".join(f"{flag}=False" for flag in flags)}' if flags else ''
+    if not key:
+        return declare
+    return f'{declare} and name another key' if declare else 'Name another key'
+
+
 def _type_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | None:
     """Whether ``column``'s field is mapped once, as a type its declaration reads."""
     where = f'The column "{column.name}" reads the field "{column.source}"'
@@ -851,8 +860,9 @@ def _type_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | No
         return None
     fix = _FITTING.get(mapped)
     if fix is None:
-        only_show = 'Declare it searchable=False, orderable=False' + (', and name another key' if key else '')
-        return f'{where}, mapped as {mapped}, which no column type reads. {only_show}.'
+        reached = {'searchable': column.searchable, 'orderable': _describe(column).orderable}
+        flags = [flag for flag, set_ in reached.items() if set_]
+        return f'{where}, mapped as {mapped}, which no column type reads. {_steps(flags, key=key)}.'
     return f'{where}, mapped as {mapped}, which its declaration does not read. Declare it {fix}.'
 
 
@@ -878,7 +888,7 @@ def _sort_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | No
     field = (_keyword(column) if _type_of(column) == 'string' else None) or column.source
     if all(entry.get('aggregatable') is not False for entry in _types(fields, field).values()):
         return None
-    fix = 'Declare it orderable=False' + (' and name another key' if key else '')
+    fix = _steps(['orderable'] if _describe(column).orderable else [], key=key)
     return (
         f'The column "{column.name}" is sorted by "{field}", which cannot be sorted (it has no doc values). {fix}, '
         'or map the field with doc values.'
