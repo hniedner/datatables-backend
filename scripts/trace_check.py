@@ -99,7 +99,7 @@ class Statement:
     exempt: bool = False
 
 
-def requirements(name: str, text: str) -> tuple[list[tuple[str, str]], list[str]]:  # noqa: C901  # #223 (PR d2)
+def requirements(name: str, text: str) -> tuple[list[tuple[str, str]], list[str]]:
     """The requirements as (id, priority), and the findings on the PRD's sections."""
     rows: list[tuple[str, str]] = []
     findings: list[str] = []
@@ -109,77 +109,109 @@ def requirements(name: str, text: str) -> tuple[list[tuple[str, str]], list[str]
             findings.append(f'{name}:{number} is a requirement row, not a section')
         if not HEADING_LINE.match(line) or 'PRD-' not in line:
             continue
-        heading = HEADING.match(line)
-        if not heading:
-            findings.append(f'{name}:{number} is not a requirement heading of the expected shape')
-            continue
-        below = takewhile(lambda after: not HEADING_LINE.match(after), lines[number:])
-        if section := SECTION.fullmatch(''.join(f'{part}\n' for part in below if part)):
-            rows.append((heading[1], section[1]))
+        requirement = _requirement(lines, number)
+        if isinstance(requirement, str):
+            findings.append(f'{name}:{number} {requirement}')
         else:
-            findings.append(f'{name}:{number} is not a requirement section of the expected shape')
+            rows.append(requirement)
     return rows, findings
 
 
-def statements(files: list[tuple[str, str]]) -> tuple[list[Statement], list[str]]:  # noqa: C901  # #223 (PR d2)
+def _requirement(lines: list[str], number: int) -> tuple[str, str] | str:
+    """The (id, priority) of the requirement whose heading is line ``number``, or what is wrong with it."""
+    heading = HEADING.match(lines[number - 1])
+    if not heading:
+        return 'is not a requirement heading of the expected shape'
+    below = takewhile(lambda after: not HEADING_LINE.match(after), lines[number:])
+    if section := SECTION.fullmatch(''.join(f'{part}\n' for part in below if part)):
+        return heading[1], section[1]
+    return 'is not a requirement section of the expected shape'
+
+
+def statements(files: list[tuple[str, str]]) -> tuple[list[Statement], list[str]]:
     """The statements, and the findings on stray ids and unindented continuations."""
     found: list[Statement] = []
     findings: list[str] = []
     for name, text in files:
         current: Statement | None = None
         for number, line in enumerate(text.splitlines(), 1):
-            body = line
-            if match := STATEMENT.match(line):
-                letters, requirement, index, body = match.groups()
-                current = Statement(f'SPEC-{letters}{requirement}.{int(index)}', f'PRD-{letters}{requirement}')
-                current.exempt = bool(EXEMPT.match(body))
-                found.append(current)
-            elif current is None or not CONTINUATION.match(line):
-                if current is not None and not ENDS_STATEMENT.match(line):
-                    findings.append(f'{name}:{number} follows a statement without a blank line or indentation')
-                current = None
-            if 'SPEC-' in BACKTICKED.sub('', body):
-                if current is not None:
-                    findings.append(f'{name}:{number} names a SPEC id inside a statement outside backticks')
-                else:
-                    findings.append(f'{name}:{number} holds a SPEC id outside a statement of the expected shape')
-            if current is not None:
-                for token in LOOSE_CITATION.findall(body):
-                    if CITATION.fullmatch(token):
-                        current.cited.add(token)
-                    else:
-                        current.malformed.append(token)
+            current, body, loose = _statement_line(line, current, found)
+            if loose:
+                findings.append(f'{name}:{number} follows a statement without a blank line or indentation')
+            findings.extend(_stray_spec(f'{name}:{number}', body, current))
+            _cite(current, body)
     return found, findings
 
 
-def xfail_findings(name: str, text: str) -> list[str]:  # noqa: C901  # #223 (PR d2)
+def _statement_line(line: str, current: Statement | None, found: list[Statement]) -> tuple[Statement | None, str, bool]:
+    """The statement ``line`` belongs to, a new one (added to ``found``) when it starts one; the line's text after the
+    statement's id; and whether it is an unindented line right after a statement."""
+    if match := STATEMENT.match(line):
+        letters, requirement, index, body = match.groups()
+        statement = Statement(f'SPEC-{letters}{requirement}.{int(index)}', f'PRD-{letters}{requirement}')
+        statement.exempt = bool(EXEMPT.match(body))
+        found.append(statement)
+        return statement, body, False
+    if current is not None and CONTINUATION.match(line):
+        return current, line, False
+    return None, line, current is not None and not ENDS_STATEMENT.match(line)
+
+
+def _stray_spec(where: str, body: str, current: Statement | None) -> list[str]:
+    """The finding on a ``SPEC-`` outside backticks in a line's text, if there is one."""
+    if 'SPEC-' not in BACKTICKED.sub('', body):
+        return []
+    if current is not None:
+        return [f'{where} names a SPEC id inside a statement outside backticks']
+    return [f'{where} holds a SPEC id outside a statement of the expected shape']
+
+
+def _cite(current: Statement | None, body: str) -> None:
+    """Add the ``PRD-`` ids in a line of the current statement to its citations, or to its malformed ids."""
+    if current is None:
+        return
+    for token in LOOSE_CITATION.findall(body):
+        if CITATION.fullmatch(token):
+            current.cited.add(token)
+        else:
+            current.malformed.append(token)
+
+
+def xfail_findings(name: str, text: str) -> list[str]:
     """The xfail uses of a test file that are not a strict mark naming its exception and an issue."""
     tree = ast.parse(text)
     calls = {id(node.func): node for node in ast.walk(tree) if isinstance(node, ast.Call)}
-    findings: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Attribute | ast.Name) or getattr(node, 'attr', getattr(node, 'id', '')) != 'xfail':
-            continue
-        where = f'{name}:{node.lineno} xfail'
-        owner = node.value if isinstance(node, ast.Attribute) else None
-        owner_name = getattr(owner, 'attr', getattr(owner, 'id', None))
-        if (call := calls.get(id(node))) is None:
-            findings.append(f'{where} is not called; write xfail(reason=..., strict=True, raises=...)')
-        elif owner_name != 'mark':
-            findings.append(f'{where}() cannot be strict; use a strict mark')
-        else:
-            keywords = {keyword.arg: keyword.value for keyword in call.keywords}
-            strict, reason = keywords.get('strict'), keywords.get('reason')
-            if not (isinstance(strict, ast.Constant) and strict.value is True):
-                findings.append(f'{where} is not strict')
-            elif 'raises' not in keywords:
-                findings.append(f'{where} names no expected exception (raises=)')
-            elif not (isinstance(reason, ast.Constant) and ISSUE.search(str(reason.value))):
-                findings.append(f'{where} names no issue')
-    return findings
+    return [finding for node in ast.walk(tree) if (finding := _xfail_finding(name, node, calls))]
 
 
-def check(  # noqa: C901  # #223 (PR d2)
+def _xfail_finding(name: str, node: ast.AST, calls: dict[int, ast.Call]) -> str | None:
+    """The finding on ``node`` if it names ``xfail``: not called, not a mark, or a mark of the wrong shape."""
+    if not isinstance(node, ast.Attribute | ast.Name) or getattr(node, 'attr', getattr(node, 'id', '')) != 'xfail':
+        return None
+    where = f'{name}:{node.lineno} xfail'
+    owner = node.value if isinstance(node, ast.Attribute) else None
+    owner_name = getattr(owner, 'attr', getattr(owner, 'id', None))
+    if (call := calls.get(id(node))) is None:
+        return f'{where} is not called; write xfail(reason=..., strict=True, raises=...)'
+    if owner_name != 'mark':
+        return f'{where}() cannot be strict; use a strict mark'
+    return _mark_finding(call, where)
+
+
+def _mark_finding(call: ast.Call, where: str) -> str | None:
+    """The first of strict, raises and an issue in the reason that an xfail mark's call lacks."""
+    keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+    strict, reason = keywords.get('strict'), keywords.get('reason')
+    if not (isinstance(strict, ast.Constant) and strict.value is True):
+        return f'{where} is not strict'
+    if 'raises' not in keywords:
+        return f'{where} names no expected exception (raises=)'
+    if not (isinstance(reason, ast.Constant) and ISSUE.search(str(reason.value))):
+        return f'{where} names no issue'
+    return None
+
+
+def check(
     prd_name: str,
     prd_text: str,
     files: list[tuple[str, str]],
@@ -194,13 +226,36 @@ def check(  # noqa: C901  # #223 (PR d2)
         findings.append('the PRD holds no requirement')
     if not stated:
         findings.append('the specs hold no statement')
-    counts = Counter(requirement for requirement, _ in rows)
-    findings.extend(f'{rid} is defined {count} times in the PRD' for rid, count in counts.items() if count > 1)
-    priority = dict(rows)
-    covered = {statement.requirement for statement in stated}
-    findings.extend(
-        f'{rid} has no spec statement' for rid, level in priority.items() if level != 'later' and rid not in covered
+    findings.extend(_prd_findings(rows, stated))
+    findings.extend(_statement_findings(stated, dict(rows)))
+    findings.extend(_test_findings(stated, tests, enforce, {rid for rid, _ in rows}))
+    ids = Counter(statement.id for statement in stated)
+    findings.extend(f'{statement} is defined {count} times' for statement, count in ids.items() if count > 1)
+    levels = Counter(level for _, level in rows)
+    summary = (
+        f'trace check: {len(rows)} requirements ({levels["must"]} must, {levels["should"]} should, '
+        f'{levels["later"]} later), {len(stated)} statements, all traced'
     )
+    return findings, summary
+
+
+def _prd_findings(rows: list[tuple[str, str]], stated: list[Statement]) -> list[str]:
+    """A requirement id defined twice, and a must or should requirement with no statement."""
+    counts = Counter(requirement for requirement, _ in rows)
+    covered = {statement.requirement for statement in stated}
+    return [
+        *(f'{rid} is defined {count} times in the PRD' for rid, count in counts.items() if count > 1),
+        *(
+            f'{rid} has no spec statement'
+            for rid, level in dict(rows).items()
+            if level != 'later' and rid not in covered
+        ),
+    ]
+
+
+def _statement_findings(stated: list[Statement], priority: dict[str, str]) -> list[str]:
+    """Each statement's requirement or citation that the PRD does not hold, and its malformed citations."""
+    findings: list[str] = []
     for statement in stated:
         if statement.requirement not in priority:
             findings.append(f'{statement.id} states {statement.requirement}, which does not exist')
@@ -210,13 +265,20 @@ def check(  # noqa: C901  # #223 (PR d2)
             if missing not in priority
         )
         findings.extend(f'{statement.id} cites the malformed id {bad}' for bad in statement.malformed)
-    known_ids = {rid for rid, _ in rows}
+    return findings
+
+
+def _test_findings(
+    stated: list[Statement], tests: list[tuple[str, str]], enforce: list[str], known_ids: set[str]
+) -> list[str]:
+    """An enforce entry that names nothing, an enforced statement no test cites, a test citing a statement no spec
+    holds, and the xfail findings."""
     known_letters = {rid[4:].rstrip('0123456789') for rid in known_ids}
-    findings.extend(
+    findings = [
         f'enforce entry {entry} names no PRD id or letter'
         for entry in enforce
         if entry not in known_ids | known_letters
-    )
+    ]
     cited_by = {
         f'SPEC-{letters}{number}.{int(index)}': name
         for name, text in tests
@@ -233,23 +295,13 @@ def check(  # noqa: C901  # #223 (PR d2)
     )
     for name, text in tests:
         findings.extend(xfail_findings(name, text))
-    ids = Counter(statement.id for statement in stated)
-    findings.extend(f'{statement} is defined {count} times' for statement, count in ids.items() if count > 1)
-    levels = Counter(level for _, level in rows)
-    summary = (
-        f'trace check: {len(rows)} requirements ({levels["must"]} must, {levels["should"]} should, '
-        f'{levels["later"]} later), {len(stated)} statements, all traced'
-    )
-    return findings, summary
+    return findings
 
 
-def main() -> int:  # noqa: C901  # #223 (PR d2)
-    parser = argparse.ArgumentParser(description='Check that the specs trace to the PRD.')
-    parser.add_argument('--prd', type=Path, default=Path('docs/PRD.md'))
-    parser.add_argument('--specs', type=Path, default=Path('spec'))
-    parser.add_argument('--tests', type=Path, default=Path('tests'))
-    parser.add_argument('--enforce', nargs='*', default=list(ENFORCED))
-    args = parser.parse_args()
+def _read_inputs(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> tuple[str, list[tuple[str, str]], list[tuple[str, str]]]:
+    """The PRD's text, the spec files and the test files as (name, text); an unreadable input is a usage error."""
     try:
         prd_text = args.prd.read_text(encoding='utf-8')
         if not args.specs.is_dir():
@@ -267,6 +319,17 @@ def main() -> int:  # noqa: C901  # #223 (PR d2)
         ]
     except (OSError, UnicodeDecodeError) as error:
         parser.error(f'cannot read the input: {error}')
+    return prd_text, files, tests
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description='Check that the specs trace to the PRD.')
+    parser.add_argument('--prd', type=Path, default=Path('docs/PRD.md'))
+    parser.add_argument('--specs', type=Path, default=Path('spec'))
+    parser.add_argument('--tests', type=Path, default=Path('tests'))
+    parser.add_argument('--enforce', nargs='*', default=list(ENFORCED))
+    args = parser.parse_args()
+    prd_text, files, tests = _read_inputs(args, parser)
     findings, summary = check(args.prd.name, prd_text, files, tests, args.enforce)
     for finding in findings:
         print(finding, file=sys.stderr)
