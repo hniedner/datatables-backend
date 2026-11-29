@@ -5,6 +5,24 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
+This release makes a table refuse more declarations that cannot work when it is built, adds an optional start-up check
+of an OpenSearch declaration against its index mapping (`check_mapping`), lets a `scaled_float` column refuse a number
+OpenSearch would clamp, and corrects several SQL answers: a single-precision `real` on PostgreSQL, a fraction compared
+with an integer column, and a date filter on 9999-12-31.
+
+**Upgrade impact:** this is a minor release and it breaks the Python API; read Changed and Fixed before upgrading. These
+declarations now raise `SchemaError` when the table is built: on OpenSearch, a searchable number column without
+`number=` (write the field's mapping type); on SQL, a boolean column declared `number` or `date`, a number column
+declared `date`, and a source whose rows come from a `UNION` without `unique_key`; on either backend, a column whose
+name or `field` is blank, or whose `searchable`, `fold_case` or `orderable` is not a bool. Build each table once, as at
+start-up, to find them. `parse_request` raises `ValueError` or `TypeError` for a `max_length` that is not a whole number
+of at least 1. Some SQL searches answer differently where the old answer was wrong, and a date filter on 9999-12-31 is
+answered instead of refused (Changed and Fixed list each).
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Added
 
 - `IndexColumn(..., number='scaled_float', scaling_factor=...)`: with the field's scaling factor, a number whose
@@ -25,7 +43,8 @@ and the versioning policy is in the README.
   `IndexColumn('pages', type='number', number='integer')`, or the table raises `SchemaError` when it is built, naming
   the column and the kinds (PRD-D23). Write the field's mapping type. Before, a column without a kind sent a number
   its field refuses to the server, and the request failed with the client's `RequestError` instead of
-  `invalid_number`; `-1` in a list on an `unsigned_long` found the document holding 2^64-1. A column declared `searchable=False`, and one that reads the document id, need no kind.
+  `invalid_number`; `-1` in a list on an `unsigned_long` found the document holding 2^64-1. A column declared
+  `searchable=False`, and one that reads the document id, need no kind.
 - A date filter takes 9999-12-31, the last day there is: a condition that reaches it has no upper bound, so `=`
   9999-12-31 finds the rows that use it as an open-end marker, and `<=`, `between` up to it, a list entry and
   `contains` of `9999` are answered too (PRD-F24). Only `>` 9999-12-31 is still refused, with a reason that says so.
@@ -54,7 +73,6 @@ and the versioning policy is in the README.
   with the text as typed.
 - `unique_key=''` now raises saying it names no column, and a name that no declared column has is quoted as written.
   Before, `''` was reported as an unknown name with nothing to read.
-
 - On PostgreSQL a search finds a single-precision `real` as the table shows it: one of a million or more, written
   with an exponent in its own text (`1.234567e+06`), is searched as a double's text (`1234567`). Before, a search for
   `1234567` found nothing, and the documented remedy was a schema change.
