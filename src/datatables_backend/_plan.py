@@ -1098,8 +1098,17 @@ def _read_values(
     elif condition in ('contains', '!contains'):
         values = [_day_span(text, column) for text in texts]
     else:
-        values = parse_days(texts, column, listed=listed)
+        values = _condition_days(condition, texts, column, listed=listed)
     return values
+
+
+def _condition_days(condition: Condition, texts: Sequence[str], column: Column, *, listed: bool) -> tuple[date, ...]:
+    """The days of a condition other than ``contains``. ``>`` the last day there is asks for a later day, a mistake of
+    step 3 (PRD-F24), raised here, as the values are read, so that it comes before a mistake of step 4 (PRD-E3)."""
+    days = parse_days(texts, column, listed=listed)
+    if condition == '>' and date.max in days:
+        raise _last_day(column)
+    return days
 
 
 def _refuse_surplus(item: SearchCriterion, needed: int, column: Column) -> None:
@@ -1137,8 +1146,6 @@ def _date_range(column: Column, condition: Condition, values: Sequence[object]) 
         start, end = cast('tuple[date, date | None]', values[0])  # `_read_values` read each `contains` as a span
     else:
         first, last = cast('date', values[0]), cast('date', values[-1])  # and any other condition as a day
-        if condition == '>' and first == date.max:
-            raise _last_day(column)
         start = None if condition in ('<', '<=') else day_after(first) if condition == '>' else first
         end = None if condition in ('>', '>=') else first if condition == '<' else day_after(last)
     return Range(

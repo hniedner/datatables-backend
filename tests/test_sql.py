@@ -2439,9 +2439,11 @@ def test_a_condition_that_reaches_the_last_day_has_no_upper_bound(
 
 def test_a_day_after_the_last_day_is_refused(session: Session):
     """SPEC-F24.1, SPEC-E4.10: `>` 9999-12-31 asks for a day there is not, a mistake of the user's, as a number past
-    its column's range is."""
-    response = table.fetch_sync(request(*ALL, **criterion('born', '>', LAST)), session)
-    assert refused(response, 'invalid_date') == LAST_DAY
+    its column's range is. It is of step 3, so a second value, which `>` does not take (step 4), does not hide it
+    (PRD-E3): that catches the refusal made after the surplus is checked."""
+    for values in ([LAST], [LAST, '2024-01-01']):
+        response = table.fetch_sync(request(*ALL, **criterion('born', '>', *values)), session)
+        assert refused(response, 'invalid_date') == LAST_DAY
 
 
 def test_the_user_error_codes_are_the_eight_of_the_prd_and_no_other():
@@ -3559,7 +3561,7 @@ def test_a_filter_on_an_unsearchable_column_is_refused_without_its_value_being_r
 
 def test_within_step_3_the_last_day_comes_before_a_number_outside_its_integer_column(session: Session):
     """SPEC-E3.13: `age` is a SMALLINT, so 40000 is outside its own type, and `> 9999-12-31` asks for a day after
-    the last day every date column has; both are of step 3, and the maximum date is answered in either order. Catches
+    the last day every date column has; both are of step 3, and the day after the last day is answered in either order. Catches
     step 3 answered in read order alone, which answers `invalid_number` when the number is read first."""
     number = {'condition': '=', 'origData': 'age', 'value': ['40000']}
     day = {'condition': '>', 'origData': 'born', 'value': ['9999-12-31']}

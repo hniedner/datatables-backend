@@ -69,7 +69,7 @@ records of the logger `datatables_backend` (pytest's `caplog`); a record's **eve
   `9999-12-31` on `made`, in either order → `invalid_number`. (In `SPEC-E3.13` both mistakes are of step 3.)
 - **SPEC-E4.1** [all] For each user-error case, two requests that differ only in the offending value (`abc` vs
   `xyz`, `2024-13-01` vs `2025-14-02`) answer the same `error` text, and the text contains neither value. A limit
-  the server holds (an integer column's bounds, the result window, the year 9999 of the last day there is) is the
+  the server holds (an integer column's bounds, the result window, the last day there is, 9999-12-31) is the
   server's text and may appear, also when the user typed the same digits.
 - **SPEC-E4.2** [all] A refusal on an undeclared column `secret_field` answers a text that does not contain
   `secret_field`. (A declared name such as `price` is the server's own text and may appear.)

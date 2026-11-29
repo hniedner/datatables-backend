@@ -20,7 +20,7 @@ Two seams exist. Both depend only on the standard library and on other core modu
 
 | Seam | Functions | Size |
 |---|---|---|
-| the number and day parsers | `parse_number` to `_span_end` | about 190 lines, imported by the backends (`next_day` by both, `without_trailing_zeros` by SQL) |
+| the number and day parsers | `parse_number` to `_span_end` | about 190 lines, imported by the backends (`day_bounds` by both, `without_trailing_zeros` by SQL) |
 | the search-text grammar | `_words`, `_idle_text`, `_alternatives` and their helpers | about 120 lines, used only by the global search and the column-search path (its bounds checks included) |
 
 They are not split now:

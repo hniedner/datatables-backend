@@ -161,8 +161,8 @@ _MONTH = re.compile(r'([0-9]{4})-([0-9]{2})')
 
 def _number(text: str) -> int:
     """PRD-F25: ASCII digits with an optional sign, white space around ignored; a whole number outside the signed
-    64-bit range of a `BigInteger` is a mistake of the column's own type, in step 3 after the maximum date of PRD-F24
-    as a bound and a number with more digits after the point than PRD-F25 allows (PRD-E3). Every integer column (kind
+    64-bit range of a `BigInteger` is a mistake of the column's own type, in step 3 after a day after the last day
+    of PRD-F24 (`>` 9999-12-31) and a number with more digits after the point than PRD-F25 allows (PRD-E3). Every integer column (kind
     `number`) is read as a BigInteger: the generator sends a number that large only to one, so the narrower range of an
     Integer column is not modelled. A number that is not finite is one the column cannot read, a mistake of step 2
     (PRD-E3); any other number with a fraction or an exponent is out of scope on this type."""

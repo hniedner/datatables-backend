@@ -293,8 +293,9 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   first; `<=` it → the first two (every row with a day); `>=` it → the second; `between` `2024-01-01` and it → the
   first two; `!between` `2025-01-01` and it → the first and the third; `contains` `9999`, `9999-12` or `9999-12-31`
   → the second, `!contains` `9999` → the first and the third, `contains` `9999-11` → no row; a list of `9999-12-31` →
-  the second. [OS] Each sends a range with no upper bound, and `<=` it `exists`. `>` `9999-12-31` → error_code
-  `invalid_date`, not a database error.
+  the second. [OS] Each that reaches 9999-12-31 sends a range with no upper bound, and `<=` it sends `exists`; `<` it
+  and `contains` `9999-11` keep theirs. `>` `9999-12-31` → error_code `invalid_date`, not a database error, also
+  with a second value, which `>` does not take (step 3 before step 4).
 - **SPEC-F25.1** [all] SearchBuilder on `price`: `=` `abc` or `1e999` (written as a number, and not finite) →
   error_code `invalid_number`. So does a whole number of 5,000 digits: it is no failed request.
 - **SPEC-F25.2** [SQL] On `price` (a `BigInteger`), `=` `9223372036854775808` → error_code `invalid_number`;

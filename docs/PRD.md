@@ -793,9 +793,10 @@ trailing zeros is its own (section 5).
 #### PRD-F24
 
 9999-12-31 is the last day a date filter takes: a condition that reaches it has no upper bound, and a condition that
-asks for a later day is a user error. A condition reaches it with `=`, `!=`, `<=`, `between` up to it, a list entry and
-`contains` of `9999`, `9999-12` or the day; `<=` it has no bound at all and matches every row with a value. Only `>` it
-asks for a later day (`invalid_date`). A stored value after 9999-12-31 counts as that day (section 5).
+asks for a later day is a user error. A condition reaches it with `=`, `!=`, `<=`, `>=`, `between` or `!between` up to
+it, a list entry and `contains` or `!contains` of `9999`, `9999-12` or the day; `<=` it has no bound at all and matches
+every row with a value. Only `>` it asks for a later day (`invalid_date`). A stored value after 9999-12-31 counts as
+that day (section 5).
 
 - **Reason:** Python holds no later day, and the date is a common open-end marker, so a filter on it must answer.
 - **Priority:** must
@@ -1347,8 +1348,8 @@ length, then the words; last in step 1, after all of those, a request of more th
 request over the budget only through such a part is answered with that mistake, and with `request_too_large` once it is
 fixed; (2) a value whose format a date or number column cannot read is `invalid_date` or `invalid_number`, including
 several words, `!` or quotes on an OpenSearch date column (PRD-F34) or number column (PRD-F33); (3) a readable value
-outside the range is `invalid_date` for a day after the last day (PRD-F24) and `invalid_number` for a number its SQL column does
-not take (PRD-F25: outside an integer's range, signed or unsigned, or of more than 38 digits in all on SQL Server, on a
+outside the range is `invalid_date` for a day after the last day (PRD-F24) and `invalid_number` for a number its SQL
+column does not take (PRD-F25: outside an integer's range, signed or unsigned, or of more than 38 digits in all on SQL Server, on a
 `Numeric` column or with a fraction on an integer column (other than through a `TypeDecorator`, which gets a float), or
 of more than 16,383 digits after the decimal point on any backend); (4) every other filter error, a boolean value
 outside PRD-F43's set included, is `invalid_filter`; (5) only then, a page of PRD-C12 is `page_out_of_range`, since it

@@ -903,7 +903,7 @@ def _number_text_default(element: _number_text, compiler: SQLCompiler, **kw: obj
 # Coverage is not taken here, as on SQL Server below: this runs only on PostgreSQL, where
 # test_a_number_as_the_table_shows_it_finds_its_row runs it. A `real` of a million or more is written with an exponent
 # (1.234567e+06), so it is widened to a double, whose text writes it whole. A smaller one keeps its own text: a double
-# writes a `real` by its binary value (0.7 as 0.699999988079071). A double column is written as by the default
+# writes a `real` by its binary value (0.7 as 0.699999988079071). A double column's text is the same in both branches
 @compiles(_number_text, 'postgresql')
 def _number_text_postgresql(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
     number = element.clauses.clauses[0]

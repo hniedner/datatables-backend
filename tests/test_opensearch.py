@@ -3297,7 +3297,7 @@ def test_a_number_mistake_waits_for_an_earlier_step_of_the_plan_in_a_search_buil
 
 def test_within_step_3_the_last_day_comes_before_a_number_the_field_type_refuses():
     """SPEC-E3.13: 2147483648 is past an `integer` field (PRD-D23), and `> 9999-12-31` asks for a day after the last
-    day every date column has; both are of step 3, and the maximum date is answered in either order, with nothing
+    day every date column has; both are of step 3, and the day after the last day is answered in either order, with nothing
     sent. Catches step 3 answered in read order alone, which answers `invalid_number` when the number is read first."""
     searched = SearchTable(
         'docs', [Column('created', type='date'), IndexColumn('n', type='number', number='integer')], unique_key='n'
