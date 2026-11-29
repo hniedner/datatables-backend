@@ -34,6 +34,7 @@ from sqlalchemy import SmallInteger
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import and_
+from sqlalchemy import case
 from sqlalchemy import cast as sql_cast
 from sqlalchemy import false
 from sqlalchemy import func
@@ -120,6 +121,9 @@ type _Compared = int | float | Decimal | _Expr
 
 #: The digits SQL Server's decimal type holds at most. Its ODBC driver refuses to bind a longer number (measured)
 _MSSQL_DECIMAL_DIGITS = 38
+#: The size from which PostgreSQL writes a `real` with an exponent: 1234567 as 1.234567e+06 is measured, the size
+#: itself is INFERRED from its six digits of precision
+_EXPONENT_FROM = 1_000_000
 #: The bounds of a range, lower and upper: a range with both of them set has two conditions
 _BOTH_BOUNDS = 2
 #: The databases that order NULL as the lowest value themselves. MySQL and SQL Server take no NULLS FIRST or NULLS
@@ -894,11 +898,14 @@ def _number_text_default(element: _number_text, compiler: SQLCompiler, **kw: obj
 
 
 # Coverage is not taken here, as on SQL Server below: this runs only on PostgreSQL, where
-# test_a_number_as_the_table_shows_it_finds_its_row runs it. A double's text writes 1234567 whole, and a `real` widens
-# to a double exactly
+# test_a_number_as_the_table_shows_it_finds_its_row runs it. A `real` of a million or more is written with an exponent
+# (1.234567e+06), so it is widened to a double, whose text writes it whole. A smaller one keeps its own text: a double
+# writes a `real` by its binary value (0.7 as 0.699999988079071). A double column is written as by the default
 @compiles(_number_text, 'postgresql')
 def _number_text_postgresql(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
-    return compiler.process(sql_cast(sql_cast(element.clauses.clauses[0], DOUBLE_PRECISION), String), **kw)
+    number = element.clauses.clauses[0]
+    widened = sql_cast(sql_cast(number, DOUBLE_PRECISION), String)
+    return compiler.process(case((func.abs(number) < _EXPONENT_FROM, sql_cast(number, String)), else_=widened), **kw)
 
 
 # Not measured: coverage is taken on the SQLite leg (#261) and this runs only on SQL Server, where

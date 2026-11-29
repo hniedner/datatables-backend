@@ -303,8 +303,8 @@ or an OpenSearch setting has an entry below.
   precision, a single precision and a decimal column on every engine. The other spellings are each engine's own:
   `17.0` for a whole float on SQLite only, an exponent as `1.0e+20`, `1e+20`, `1e20` or `1E+20`, `0.0000001` for
   1e-7 on MySQL, and a decimal's trailing zeros (`12.50`), which SQLite drops. A search for `17.0` finds the float
-  17.0 on SQLite and a decimal 17.00 elsewhere. MySQL shows a single precision `FLOAT` with six digits (see its
-  entry). The rule is in [Types and matching](rules.md#types-and-matching).
+  17.0 on SQLite and a decimal 17.00 elsewhere. MySQL and MariaDB show a single precision `FLOAT` with six digits
+  (see its entry). The rule is in [Types and matching](rules.md#types-and-matching).
 - **Example:** a `Numeric(10, 2)` column holding 12.50: the search `12.50` finds it on PostgreSQL, MySQL and SQL
   Server and not on SQLite, which writes `12.5`; the search `12.5` finds it on all four.
 - **How it is known:** MEASURED 2026-11-23 on SQLite 3.53.1, PostgreSQL 18.7 and MySQL 8.4.13, and 2026-11-24 on
