@@ -147,7 +147,7 @@ or an OpenSearch setting has an entry below.
 - **What you see:** a number of more than 38 digits in all, before and after the decimal point (a fraction's trailing
   zeros not counted, nor a leading zero, the zero before the point of a number below one, for one; a zero between the
   point and the first digit counts), on a `Numeric` column, is answered with `invalid_number`, whatever precision the
-  column declares. An integer column never gets a fraction (PRD-F25), so it takes a longer one. No other database applies this bound.
+  column declares. An integer column never gets a fraction (PRD-F25), so a fraction of any length is answered there. No other database applies this bound.
 - **Example:** `=` with a whole number of 39 digits, or `1e39`, or `0.` and 39 ones, on a `Numeric` column:
   `invalid_number` on SQL Server, no rows on PostgreSQL, MySQL and SQLite.
 - **How it is known:** MEASURED 2026-11-22 (whole numbers) and 2026-11-24 (numbers with a point) on SQL Server 2022 with
