@@ -11,7 +11,7 @@ the ``.gitignore`` that ``uv build`` writes there) and:
 - each file's metadata states that version, and the ``Requires-Python``, ``License-Expression`` and set of
   ``Requires-Dist`` that the committed ``pyproject.toml`` declares, a requirement of an extra carrying
   ``extra == '<name>'`` as the build writes it (an extra's requirement with a marker of its own, which the build
-  writes as ``(<marker>) and extra == '<name>'``, would be a finding: none has one);
+  writes as ``(<marker>) and extra == '<name>'``, would be a finding: none has one, #237);
 - every sdist member lies under ``datatables_backend-<version>/`` and is ``PKG-INFO`` or a file git tracks, so a
   build in a working checkout cannot ship an untracked file;
 - no sdist member has ``local``, ``.claude`` or ``CLAUDE.local.md`` as any part of its path, at any depth (``local``

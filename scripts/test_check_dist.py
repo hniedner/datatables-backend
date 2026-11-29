@@ -201,11 +201,20 @@ def both(metadata: str) -> tuple[dict[str, bytes], dict[str, bytes]]:
     return {**GOOD_SDIST, f'{SDIST}/PKG-INFO': metadata.encode()}, {**GOOD_WHEEL, f'{INFO}/METADATA': metadata.encode()}
 
 
+def line(requirement: str) -> str:
+    return f'Requires-Dist: {requirement}\n'
+
+
+# A plain requirement, one with a marker and one of an extra, as pyproject.toml declares them today
+PLAIN = next(r for r in PROJECT['dependencies'] if ';' not in r)
+MARKED = next(r for r in PROJECT['dependencies'] if ';' in r)
+EXTRA = next(r for r in REQUIRES if 'extra ==' in r)
+
+
 def test_metadata_in_the_builds_own_spelling_passes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Hatchling writes a name in lower case, its own spacing and quotes, and `(marker) and extra == ...`."""
-    spelled = METADATA.replace("pydantic>=2.12; python_version >= '3.14'", 'Pydantic >= 2.12;python_version>="3.14"')
-    assert spelled != METADATA
-    build(tmp_path, *both(spelled))
+    """Hatchling writes a name in lower case, and spacing and quotes of its own."""
+    spelled = MARKED[0].upper() + MARKED[1:].replace(' ', '').replace("'", '"').replace(';', ' ; ')
+    build(tmp_path, *both(METADATA.replace(line(MARKED), line(spelled))))
     assert check_dist.main(['dist', str(tmp_path)]) == 0
     assert capsys.readouterr().err == ''
 
@@ -214,27 +223,21 @@ def test_metadata_in_the_builds_own_spelling_passes(tmp_path: Path, capsys: pyte
     ('change', 'finding'),
     [
         # a changed floor, marker or extra: the metadata requires one thing and lacks another
-        (
-            ('pydantic>=2.10\n', 'pydantic>=2.9\n'),
-            'its metadata requires pydantic>=2.9, which pyproject.toml does not declare\n'
-            '{what}: its metadata lacks pydantic>=2.10, which pyproject.toml declares',
+        *(
+            (
+                (line(declared), line(built)),
+                f'its metadata requires {built}, which pyproject.toml does not declare\n'
+                f'{{what}}: its metadata lacks {declared}, which pyproject.toml declares',
+            )
+            for declared, built in (
+                (PLAIN, f'{PLAIN}.1'),
+                (MARKED, f"{MARKED} and os_name == 'nt'"),
+                (EXTRA, EXTRA.partition(';')[0]),
+            )
         ),
+        ((line(PLAIN), ''), f'its metadata lacks {PLAIN}, which pyproject.toml declares'),
         (
-            ("python_version >= '3.14'", "python_version >= '3.13'"),
-            "its metadata requires pydantic>=2.12; python_version >= '3.13', which pyproject.toml does not declare\n"
-            "{what}: its metadata lacks pydantic>=2.12; python_version >= '3.14', which pyproject.toml declares",
-        ),
-        (
-            ("fastapi>=0.133; extra == 'fastapi'", 'fastapi>=0.133'),
-            'its metadata requires fastapi>=0.133, which pyproject.toml does not declare\n'
-            "{what}: its metadata lacks fastapi>=0.133; extra == 'fastapi', which pyproject.toml declares",
-        ),
-        (
-            ('Requires-Dist: pydantic>=2.10\n', ''),
-            'its metadata lacks pydantic>=2.10, which pyproject.toml declares',
-        ),
-        (
-            ('Requires-Dist: pydantic>=2.10\n', 'Requires-Dist: pydantic>=2.10\nRequires-Dist: Added.Package>=1\n'),
+            (line(PLAIN), line(PLAIN) + line('Added.Package>=1')),
             'its metadata requires Added.Package>=1, which pyproject.toml does not declare',
         ),
         (

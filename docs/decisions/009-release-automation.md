@@ -227,6 +227,10 @@ run <id> --hook-stage commit-msg --commit-msg-filename <file>` (RUN, `uvx --from
 **Update, 2026-11-28:** the owner removed the private-word hooks and their scan, so `commit-header` is the only
 commit-msg hook, and CI's pre-commit job skips no hook.
 
+**Update, 2026-11-29 (#261):** CI's `commits` job runs `scripts/check_commits.py`, which refuses `fixup!`, `squash!`,
+`amend!`, `Merge ` and `#` headers and runs the hook's own pygrep command (as `scripts/test_commit_header.py` does) on
+the rest, every header at once; it does not call `pre-commit run`, which stashes a checkout's unstaged files.
+
 **Costs:** every contributor writes shorter, typed headers; one hook and one CI job; the types are listed in the hook's
 regex and in `cliff.toml`, so a test that the lists agree belongs in #76 (SvelteDT's decision 001 asks the same, READ,
 sveltedt `docs/decisions/001-quality-tooling.md:273-283`).

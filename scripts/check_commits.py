@@ -2,10 +2,12 @@
 
 ``check_commits.py HEAD [BASE]`` checks each commit of ``BASE..HEAD`` in the repository of the working directory,
 merge commits aside. When BASE is empty or not a commit of the clone (a new branch or tag, the release workflow's call
-on a tag, a manual run), it checks ``HEAD~1..HEAD``, the commits the head's first parent lacks.
+on a tag, a manual run), it checks ``HEAD~1..HEAD``, the commits the head's first parent lacks. A range git cannot
+list (an unknown HEAD, a root commit with no ``HEAD~1``) fails the check.
 
-A header, the message's first line, is refused when it starts ``fixup!``, ``squash!``, ``amend!``, ``Merge `` or
-``#``, which the commit-msg hook ``commit-header`` lets through for work in progress. Any other header must pass that
+A header, the message's first line, is refused when it starts ``fixup!``, ``squash!``, ``amend!`` or ``Merge ``,
+which the commit-msg hook ``commit-header`` lets through for work in progress, or ``#``, a comment line the hook skips
+in a message with more lines (alone on a first line the hook refuses it too). Any other header must pass that
 hook: it is read by its id from this checkout's ``.pre-commit-config.yaml`` and run with the command pre-commit runs
 for a pygrep hook, on every header at once (``pre-commit run`` would stash the checkout's unstaged files while it
 ran). The hook sees only the first line, so a blank
@@ -82,7 +84,10 @@ def main(argv: list[str] | None = None) -> int:
         print('This event names no base commit in this clone (a new branch or tag, a release, a manual run):')
         print(f'checking {args.head}~1..{args.head}.')
         base = f'{args.head}~1'
-    shas = git('rev-list', '--no-merges', f'{base}..{args.head}').stdout.decode().split()
+    listed = git('rev-list', '--no-merges', f'{base}..{args.head}')
+    if listed.returncode != 0:  # an unknown head, or a root commit with no HEAD~1: nothing would be checked
+        sys.exit(f'git rev-list {base}..{args.head} failed:\n{listed.stderr.decode()}')
+    shas = listed.stdout.decode().split()
     found = findings({sha: git('log', '-1', '--format=%B', sha).stdout.split(b'\n', 1)[0] for sha in shas})
     for line in found:
         print(line, file=sys.stderr)

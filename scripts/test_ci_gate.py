@@ -28,12 +28,20 @@ def test_no_job_of_a_tag_run_restores_a_cache() -> None:
     """setup-uv's `auto` restores no cache in a tag push: `true` would restore one into a release's jobs, and `dist` and
     `dist-check` restore none even in a rehearsal, as the files a release publishes come from them."""
     jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
-    settings = {
-        name: step.get('with', {}).get('enable-cache', 'auto')
+    settings = [
+        (name, step.get('with', {}).get('enable-cache', 'auto'))
         for name, job in jobs.items()
         for step in job.get('steps', [])
         if step.get('uses', '').startswith('astral-sh/setup-uv@')
-    }
-    assert {name: value for name, value in settings.items() if value not in {'auto', False}} == {}
-    assert settings['dist'] is False
-    assert settings['dist-check'] is False
+    ]
+    assert [(name, value) for name, value in settings if value not in {'auto', False}] == []
+    assert ('dist', False) in settings
+    assert ('dist-check', False) in settings
+
+
+def test_the_commits_job_checks_the_change_from_its_base_to_its_head() -> None:
+    """Swapped arguments check the empty range head..base and pass; a shallow clone lacks the base."""
+    steps = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']['commits']['steps']
+    assert steps[0]['with']['fetch-depth'] == 0
+    runs = [step['run'] for step in steps if 'check_commits.py' in step.get('run', '')]
+    assert runs == ['uv run --frozen python scripts/check_commits.py "$HEAD_SHA" "$BASE"']

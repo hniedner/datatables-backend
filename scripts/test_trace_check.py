@@ -366,6 +366,26 @@ def test_an_xfail_outside_the_tests_directory_is_checked(tmp_path: Path) -> None
     assert result.stderr == f'{where}:1 xfail is not called; write xfail(reason=..., strict=True, raises=...)\n'
 
 
+def test_the_scripts_and_examples_are_scanned_by_default(tmp_path: Path) -> None:
+    """CI and the pre-commit hook pass no --xfail-dirs: an emptied default would scan nothing there."""
+    write_files(tmp_path / 'specs', {'F.md': COMPLETE})
+    write_files(tmp_path / 'tests', {})
+    (tmp_path / 'PRD.md').write_text(PRD, encoding='utf-8')
+    write_files(tmp_path / 'scripts', {'test_x.py': '@pytest.mark.xfail\ndef f(): ...\n'})
+    write_files(tmp_path / 'examples', {'test_y.py': 'pytest.xfail("#7")\n'})
+    paths = [
+        f'--{name}={tmp_path / where}' for name, where in (('prd', 'PRD.md'), ('specs', 'specs'), ('tests', 'tests'))
+    ]
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), *paths, '--enforce'], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 1
+    assert result.stderr == (
+        'scripts/test_x.py:1 xfail is not called; write xfail(reason=..., strict=True, raises=...)\n'
+        'examples/test_y.py:1 xfail() cannot be strict; use a strict mark\n'
+    )
+
+
 def test_directory_named_like_markdown_is_skipped(tmp_path: Path) -> None:
     result = run(tmp_path, {'F.md': COMPLETE, 'x.md/G.md': '- **SPEC-F9.1** Not read.\n'})
     assert result.returncode == 0, result.stderr

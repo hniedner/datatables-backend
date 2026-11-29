@@ -87,8 +87,36 @@ def test_a_hook_that_does_not_run_fails(repo: Path, monkeypatch: pytest.MonkeyPa
         'repos:\n- repo: local\n  hooks:\n  - {id: commit-header, language: pygrep, entry: "(", args: []}\n'
     )
     monkeypatch.setattr(check_commits, 'ROOT', repo)
+    commit(repo, b'feat: base')
     head = commit(repo, b'feat: x')
     with pytest.raises(
         SystemExit, match=r'(?s)^the commit-header hook did not run \(exit status 1\):\n.*unterminated subpattern'
     ):
+        check_commits.main([head, ''])
+
+
+@pytest.mark.parametrize('first', [False, True])
+def test_a_range_git_cannot_list_fails(first: bool, repo: Path) -> None:
+    """An unknown head, or a root commit whose HEAD~1 does not exist, must not read as no commit to check."""
+    head = commit(repo, b'Free prose') if first else 'f' * 40
+    with pytest.raises(SystemExit, match=f'^git rev-list {head}~1..{head} failed:'):
+        check_commits.main([head, ''])
+
+
+@pytest.mark.parametrize(
+    'hooks',
+    [
+        '[]',
+        '[{id: commit-header, language: system, entry: "true"}]',
+        2 * '[{id: commit-header, language: pygrep, entry: x}]',
+    ],
+)
+def test_a_hook_declared_otherwise_fails(hooks: str, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No hook, a hook of another language or two of them: what runs would not be the commit-msg hook."""
+    hooks = hooks.replace('][', ', ')
+    (repo / '.pre-commit-config.yaml').write_text(f'repos:\n- repo: local\n  hooks: {hooks}\n')
+    monkeypatch.setattr(check_commits, 'ROOT', repo)
+    commit(repo, b'feat: base')
+    head = commit(repo, b'feat: x')
+    with pytest.raises(SystemExit, match='must declare the pygrep hook commit-header once'):
         check_commits.main([head, ''])
