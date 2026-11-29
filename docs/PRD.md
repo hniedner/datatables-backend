@@ -35,8 +35,9 @@ What exists (READ, researched 2026-11-19):
   connection helper (its PRD-B20) speaks the DataTables 1.10-and-later protocol in the bracketed form, the dotted form
   or a JSON body. Its local data source (its PRD-B21) defines the search and order semantics a user sees when the
   same table runs in the browser; this library gives the same answers on the server except where section 5 says.
-- **Any DataTables 2.x client.** The library keeps serving DataTables' own request, with no SvelteDT-only parameter
-  required.
+- **Any DataTables client.** The library answers DataTables' own server-side request, the protocol of 1.10 and later;
+  it is tested against the current release of DataTables 3 and of DataTables 2. No SvelteDT-only parameter is
+  required. It tests the current major and the one before it, and a major leaves once SpryMedia stops releasing it.
 - **Developers of Python web apps** (FastAPI, Starlette, Flask, Django with SQLAlchemy) who show database or
   search-index data in a table.
 
