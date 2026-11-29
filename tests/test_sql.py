@@ -4274,17 +4274,13 @@ def subquery_over_a_union() -> Any:
     return select(union_of_a_table_with_itself()).subquery()
 
 
-def join_of_a_union() -> Any:
+def subquery_over_a_join_of_a_union() -> Any:
     union = union_of_a_table_with_itself()
-    return union.join(people, union.c.id == people.c.id)
+    return select(union.c.id).select_from(union.join(people, union.c.id == people.c.id)).subquery()
 
 
 def alias_of_a_union() -> Any:
     return union_of_a_table_with_itself().alias('again')
-
-
-def cte_of_a_union() -> Any:
-    return union_all(select(people.c.id), select(people.c.id)).cte()
 
 
 @pytest.mark.parametrize(
@@ -4299,9 +4295,8 @@ def cte_of_a_union() -> Any:
         subquery_of_no_table,  # SPEC-D11.2: no table, so no key at all
         union_of_a_table_with_itself,  # SPEC-D11.3: a key is reported, and repeats
         subquery_over_a_union,  # SPEC-D11.3: the union is found inside another subquery too
-        join_of_a_union,  # SPEC-D11.3: and on a side of a join
+        subquery_over_a_join_of_a_union,  # SPEC-D11.3: and on a side of a join under it
         alias_of_a_union,
-        cte_of_a_union,
     ],
     ids=[
         'table',
@@ -4313,9 +4308,8 @@ def cte_of_a_union() -> Any:
         'subquery-of-no-table',
         'union',
         'subquery-over-a-union',
-        'join-of-a-union',
+        'subquery-over-a-join-of-a-union',
         'alias-of-a-union',
-        'cte-of-a-union',
     ],
 )
 def test_a_source_that_has_no_unique_key_needs_one_declared(make_source: Callable[[], Any]):

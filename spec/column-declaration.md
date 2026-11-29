@@ -177,10 +177,11 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   with the text unchanged.
 - **SPEC-D23.15** [OS, SQL] A column declared with an empty name (or a name of `None`), or an empty `field`, raises
   `SchemaError` at construction, naming what was written and the fix; so does a name or `field` of only white space,
-  which built before on OpenSearch (on SQL it was refused only as a missing column). Before, on OpenSearch an empty name with no
-  `field` built a table that sent an empty field name (`null` for a name of `None`), and an empty `field` was silently
-  read as the name on both backends; on SQL an empty name with no `field` was refused only as a missing column, with no
-  fix, and a name of `None` with no `field` raised SQLAlchemy's `ArgumentError`.
+  which built before on OpenSearch, and on SQL when a `field` named the column (without one, or with a blank `field`,
+  SQL refused it only as a missing column). Before, on OpenSearch an empty
+  name with no `field` built a table that sent an empty field name (`null` for a name of `None`), and an empty `field`
+  was silently read as the name on both backends; on SQL an empty name with no `field` was refused only as a missing
+  column, with no fix, and a name of `None` with no `field` raised SQLAlchemy's `ArgumentError`.
 - **SPEC-D23.16** [OS, SQL] A `search_value` on a column declared `searchable=False` raises `SchemaError` at
   construction, naming the column and saying to remove the hook or declare the column searchable; on OpenSearch the
   same for a column that reads the document id (`_id`), whose message only says to remove the hook, since `searchable`
@@ -222,5 +223,6 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   tuple `unique_key`, whose tie-break sorts by `id`, not `id.keyword`.
 - **SPEC-D23.20** [OS, SQL] A `searchable` or `fold_case` that is not a bool, or an `orderable` that is neither a bool
   nor `None`, raises `SchemaError` at construction, naming the column, what was written and the accepted values; on
-  OpenSearch also on a column that reads the document id, whose flags are otherwise ignored. Before, the table built and read the value as it happened to: `searchable='no'` made the column searchable, and on
-  SQL `orderable=0` made it orderable.
+  OpenSearch also on a column that reads the document id. Before, the table built
+  and read the value as it happened to: `searchable='no'` made the column searchable, and on SQL `orderable=0` made it
+  orderable.

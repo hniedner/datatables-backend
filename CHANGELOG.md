@@ -21,10 +21,10 @@ and the versioning policy is in the README.
 
 - A column declared with a name or `field` of only white space, or with a `searchable` or `fold_case` that is not a
   bool or an `orderable` that is neither a bool nor `None`, now raises `SchemaError` when the table is built, naming
-  the column or what was written, and the fix. Before, a blank name or `field` built on OpenSearch and was sent as it
-  is (on SQL it was refused only as a missing column, with no fix), and a flag built and was read as it happened to
-  (`searchable='no'` made the column searchable, and on SQL `orderable=0` made it orderable). A table that used to
-  build and now fails to build is the declaration being wrong.
+  the column or what was written, and the fix. Before, a blank name or `field` built on OpenSearch, and on SQL a blank
+  name built when a `field` named the column (otherwise SQL refused it only as a missing column, with no fix), and a
+  flag built and was read as it happened to (`searchable='no'` made the column searchable, and on SQL `orderable=0`
+  made it orderable). A table that used to build and now fails to build is the declaration being wrong.
 - A `search_value` hook object that is false as a bool now runs. Before, it was skipped, and the column was compared
   with the text as typed.
 - `unique_key=''` now raises saying it names no column, and a name that no declared column has is quoted as written.
