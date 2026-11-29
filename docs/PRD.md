@@ -784,8 +784,8 @@ it included.
 On SQL, a number or a date column takes part in the global and column searches as text (categorical filters and
 `multi_values` lists on a number or date column excepted, PRD-F21, PRD-F33): a whole number as its digits, any other
 number as the database spells it, a date as `YYYY-MM-DD`; "7" finds 17. A search for a number as the table shows it
-finds its row on a double-precision or decimal column; how a database spells an exponent, a trailing `.0` or a
-decimal's trailing zeros is its own (section 5), and PostgreSQL's single-precision `real` is not covered.
+finds its row on a float or decimal column; how a database spells an exponent, a trailing `.0` or a decimal's
+trailing zeros is its own (section 5).
 
 - **Reason:** As in SvelteDT's search text, which holds every column as text.
 - **Priority:** must
@@ -1893,9 +1893,10 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** SQL and OpenSearch
   - **Requirement:** PRD-F22, PRD-F23, PRD-F34
 - A number's search text is spelled by the database: SQLite writes a whole float as `17.0`, exponents read `1.0e+20`,
-  `1e+20`, `1e20` or `1E+20`, MySQL writes 1e-7 as `0.0000001`, a decimal keeps its trailing zeros except on SQLite,
-  and PostgreSQL's `real` writes 1234567 as `1.234567e+06`, which a search for `1234567` misses.
-  - **Between:** SQLite, PostgreSQL, MySQL and SQL Server
+  `1e+20`, `1e20` or `1E+20`, MySQL writes 1e-7 as `0.0000001` and a single-precision `FLOAT` with six digits
+  (1234567 as `1234570`, which the table shows too; so does MariaDB), and a decimal keeps its trailing zeros
+  except on SQLite.
+  - **Between:** SQLite, PostgreSQL, MySQL, MariaDB and SQL Server
   - **Requirement:** PRD-F23
 - DataTables' client-side SearchBuilder reads an empty number as 0 (`+''`), so there NULL fails `!= 0` and `!between`
   over a range holding 0; the server lets NULL satisfy every negative condition.

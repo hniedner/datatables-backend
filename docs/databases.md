@@ -33,17 +33,6 @@ or an OpenSearch setting has an entry below.
   and `DESC NULLS LAST` (https://www.postgresql.org/docs/current/indexes-ordering.html, opened 2026-11-23).
 - **Requirement:** PRD-O2.
 
-### A `real` column writes 1234567 with an exponent in its search text
-
-- **What you see:** a single-precision column (`real`, SQLAlchemy's `Float(24)`) writes 1234567 as `1.234567e+06`
-  in its search text, so the table shows 1234567 and a search for `1234567` finds nothing. A double precision
-  column writes it as `1234567`. Declare the column double precision (`Float(53)`, `DOUBLE_PRECISION`).
-- **Example:** a `real` column holding 1234567: the column search `1234567` finds no row, and `1.234567` finds it.
-- **How it is known:** MEASURED 2026-11-23 on PostgreSQL 18.7
-  (`docs/decisions/006-number-search-text.md`). The library does not pin it: its test holds a double precision and
-  a decimal column only.
-- **Requirement:** PRD-F23.
-
 ## MySQL
 
 ### An exact match ignores trailing spaces under a PAD SPACE collation
@@ -75,6 +64,18 @@ or an OpenSearch setting has an entry below.
   is found by the 16th in a session at `+02:00` and by the 15th in a UTC one. CI's other MySQL tests run the session and
   Python in UTC, so `test_a_timezone_aware_column_compares_by_utc_day` shows only that the column works.
 - **Requirement:** PRD-F21.
+
+### A single precision `FLOAT` keeps six digits
+
+- **What you see:** a single precision column (`FLOAT`, SQLAlchemy's `Float(24)`) holding 1234567 is read back as
+  1234570, and its search text is `1234570`: the table shows 1234570, and a search for `1234567` finds nothing. A
+  double precision column keeps every digit. Declare the column double precision (`Float(53)`, `DOUBLE`) to see
+  them.
+- **Example:** a `FLOAT` column holding 1234567: the column search `1234570` finds the row, and `1234567` does not.
+- **How it is known:** MEASURED 2026-11-23 on MySQL 8.4.13 (`docs/decisions/006-number-search-text.md`), and the
+  same on MariaDB by CI's run of the test (2026-11-29); pinned by
+  `tests/test_sql.py` (`test_a_number_as_the_table_shows_it_finds_its_row`), which CI's MySQL and MariaDB jobs run.
+- **Requirement:** PRD-F23.
 
 ## MariaDB
 
@@ -299,16 +300,17 @@ or an OpenSearch setting has an entry below.
 ### A number's search text is the database's own spelling of it
 
 - **What you see:** the table shows a float in its shortest form, and a search for that finds the row on a double
-  precision and a decimal column on every engine. The other spellings are each engine's own: `17.0` for a whole
-  float on SQLite only, an exponent as `1.0e+20`, `1e+20`, `1e20` or `1E+20`, `0.0000001` for 1e-7 on MySQL, and a
-  decimal's trailing zeros (`12.50`), which SQLite drops. A search for `17.0` finds the float 17.0 on SQLite and a
-  decimal 17.00 elsewhere. A single precision `real` is not covered on PostgreSQL (see its entry). The rule is in
-  [Types and matching](rules.md#types-and-matching).
+  precision, a single precision and a decimal column on every engine. The other spellings are each engine's own:
+  `17.0` for a whole float on SQLite only, an exponent as `1.0e+20`, `1e+20`, `1e20` or `1E+20`, `0.0000001` for
+  1e-7 on MySQL, and a decimal's trailing zeros (`12.50`), which SQLite drops. A search for `17.0` finds the float
+  17.0 on SQLite and a decimal 17.00 elsewhere. MySQL shows a single precision `FLOAT` with six digits (see its
+  entry). The rule is in [Types and matching](rules.md#types-and-matching).
 - **Example:** a `Numeric(10, 2)` column holding 12.50: the search `12.50` finds it on PostgreSQL, MySQL and SQL
   Server and not on SQLite, which writes `12.5`; the search `12.5` finds it on all four.
 - **How it is known:** MEASURED 2026-11-23 on SQLite 3.53.1, PostgreSQL 18.7 and MySQL 8.4.13, and 2026-11-24 on
-  SQL Server 2022 (`docs/decisions/006-number-search-text.md`); the double and the decimal case are pinned by
-  `tests/test_sql.py` (`test_a_number_as_the_table_shows_it_finds_its_row`), which every SQL job of CI runs.
+  SQL Server 2022 (`docs/decisions/006-number-search-text.md`); the double, the single precision and the decimal case
+  are pinned by `tests/test_sql.py` (`test_a_number_as_the_table_shows_it_finds_its_row`), which every SQL job of CI
+  runs.
 - **Requirement:** PRD-F23.
 
 ### `= 1e-400` finds a row holding zero on MySQL and MariaDB

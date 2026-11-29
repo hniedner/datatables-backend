@@ -284,9 +284,10 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   search on a date-time column reads its day text, not its time: given a value `2026-07-15 23:59`, a column search for
   `07-15` finds it, and a column search or the global search for `23:59` does not find it.
 - **SPEC-F23.3** [SQL] Global search `2023` → rows 4 (the `made` and `at` text).
-- **SPEC-F23.4** [SQL] Given a double-precision column and a `Numeric(10, 2)` column, each holding 17, 12.5, 1234567
-  and -3.25: a column search `7` → the rows of 17 and 1234567; `12.5` → the row of 12.5; `1234567` → the row of
-  1234567; `-3.25` → the row of -3.25. A search for a number as the table shows it finds its row.
+- **SPEC-F23.4** [SQL] Given a double-precision column, a single-precision column and a `Numeric(10, 2)` column, each
+  holding 17, 12.5, 1234567 and -3.25: a column search `7` → the rows of 17 and 1234567; `12.5` → the row of 12.5;
+  `1234567` → the row of 1234567, except on the single-precision column on MySQL and MariaDB, which show it as
+  1234570 (no row); `-3.25` → the row of -3.25. A search for a number as the table shows it finds its row.
 - **SPEC-F24.1** [all] SearchBuilder on `made` with the maximum date as a bound → error_code `invalid_date`, not a
   database error, in each of: `=`, `!=`, `<`, `<=`, `>`, `>=` with `9999-12-31`; `between` and `!between` with
   `9999-12-31` as the first or the second bound; `contains` and `!contains` with `9999-12-31`, `9999-12` or `9999`.

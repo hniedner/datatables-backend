@@ -95,14 +95,14 @@ the cast loses digits.
   as the database spells it. A spelling is not made uniform: it has no use (the search `17` finds 17.0 everywhere,
   as a substring), and a uniform form needs a different expression on each engine.
 - What the library adds is the one promise that matters to a user, and only where a database breaks it: **a search for
-  a number as the table shows it finds its row**, on a double precision or a decimal column. SQL Server breaks it
-  for a float of more than six digits, so a column of a float type (`Float`, `REAL`, `DOUBLE`, also under a
-  `TypeDecorator`) is cast there by `FORMAT(x, 'R', 'en-US')`. Every other database, and every other column type,
-  keeps its own `CAST`.
-- PostgreSQL's single precision `real` is not covered: its text writes 1234567 with an exponent. The adopter declares
-  double precision, which `docs/databases.md` says. Fixing it would add a cast to `float8` on PostgreSQL; it can be
-  added later without a change of schema.
-- The test pins the double and the decimal column only (SPEC-F23.4): a test of single precision would freeze
-  PostgreSQL's miss.
+  a number as the table shows it finds its row**, on a float or a decimal column. SQL Server breaks it for a float of
+  more than six digits, so a column of a float type (`Float`, `REAL`, `DOUBLE`, also under a `TypeDecorator`) is cast
+  there by `FORMAT(x, 'R', 'en-US')`. PostgreSQL breaks it for a single precision `real`, whose text writes 1234567
+  with an exponent, so a float column is cast to `float8` there before its text (#262, 2026-11-29; it was first left
+  to the adopter's schema, against the design test). Every other database, and every other column type, keeps its
+  own `CAST`.
+- The test pins the double, the single precision and the decimal column (SPEC-F23.4). MySQL's single precision
+  `FLOAT` shows 1234570 for 1234567 in the table too, so its search for `1234567` finding nothing is pinned as
+  today's result.
 - Not done: a uniform text, and a `DECIMAL` cast. A request that searches a float column on SQL Server pays the
   four times on each statement that holds the search; a request without such a search does not use the expression.

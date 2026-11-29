@@ -20,6 +20,7 @@ from typing import Any
 from typing import assert_never
 from typing import cast
 
+from sqlalchemy import DOUBLE_PRECISION
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Date
@@ -879,8 +880,9 @@ def _day_text_mysql(element: _day_text, compiler: SQLCompiler, **kw: object) -> 
 
 class _number_text(FunctionElement[str]):  # noqa: N801
     """A float column as text, so a free-text search can match the number as the table shows it (PRD-F23). The
-    database's own cast, except on SQL Server, whose ``CAST`` keeps six digits (``1.23457e+006`` for 1234567) and
-    would lose the row to a search for the number shown. Not on a ``Numeric``, which every database writes whole."""
+    database's own cast, except on SQL Server, whose ``CAST`` keeps six digits (``1.23457e+006`` for 1234567), and on
+    PostgreSQL, whose ``real`` text writes 1234567 as ``1.234567e+06``: either would lose the row to a search for the
+    number shown. Not on a ``Numeric``, which every database writes whole."""
 
     type: TypeEngine[str] = String()
     inherit_cache: bool | None = True
@@ -889,6 +891,14 @@ class _number_text(FunctionElement[str]):  # noqa: N801
 @compiles(_number_text)
 def _number_text_default(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:
     return compiler.process(sql_cast(element.clauses.clauses[0], String), **kw)
+
+
+# Coverage is not taken here, as on SQL Server below: this runs only on PostgreSQL, where
+# test_a_number_as_the_table_shows_it_finds_its_row runs it. A double's text writes 1234567 whole, and a `real` widens
+# to a double exactly
+@compiles(_number_text, 'postgresql')
+def _number_text_postgresql(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
+    return compiler.process(sql_cast(sql_cast(element.clauses.clauses[0], DOUBLE_PRECISION), String), **kw)
 
 
 # Not measured: coverage is taken on the SQLite leg (#261) and this runs only on SQL Server, where
