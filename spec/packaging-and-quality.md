@@ -6,7 +6,8 @@ fetch; the tag names where each is checked (see `README.md`).
 - **SPEC-Q1.1** [CI install-isolation] The built wheel's normalized distribution name is `datatables-backend`, and
   `import datatables_backend` works in an environment holding only that wheel and its core dependencies.
 - **SPEC-Q2.1** [CI install-isolation] The wheel's metadata declares the extras `sqlalchemy`, `sqlalchemy-async`,
-  `opensearch`, `opensearch-async` and `fastapi`, and no other (the job asserts its matrix equals core plus the declared extras).
+  `opensearch`, `opensearch-async` and `fastapi`, and no other (the job asserts its matrix equals core plus the
+  declared extras).
 - **SPEC-Q3.1** [CI install-isolation] With only the core installed, importing `datatables_backend` and its core
   modules (`protocol`, `columns`, `_plan`, `rows`, `cache`, `tables`) succeeds; with one extra installed, its backend
   imports without the others.
