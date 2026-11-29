@@ -326,7 +326,10 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `invalid_number`: Python's own number reader takes these texts, and no column holds such a number (PRD-F25).
 - **SPEC-F25.10** [all] On `price`, an integer column, given a row whose `price` is 8: `>` `7.5` finds it, `<` `7.5`
   does not, `=` `8.0` finds it, `=` `7.5` finds nothing, `between` `7.5` and `8.5` finds it: a number with a fraction
-  is compared as that number, not cut to a whole one.
+  is compared as that number, not cut to a whole one. [SQL] With `i`, a plain `Integer` column, given rows 0 and 8,
+  on every database: `=` `8.0000000000000000001` → no row, `<` it → both, `>` `7.9999999999999999999` → 8, `<=` it
+  → 0, `>=` `8.0000000000000000001` → no row; `=` `1e-16383` → no row, `<` it → 0, `>` `-1e-16383` → both; `=` `8.`
+  followed by 38 ones → no row and `<` it → both, on SQL Server too.
 - **SPEC-F25.11** [SQL] With `n`, a `Numeric(20, 2)` column, given rows 12345678901234567.89, 12345678901234567.90 and
   12345678901234568.00: `=` `12345678901234567.89` → the first row only, and `<` `12345678901234567.90` → the first
   row and every row below it, through `fetch` and `fetch_sync`; `=` `0.305` → no row. On SQLite, which stores the
@@ -335,15 +338,14 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   trailing zeros not counted, nor a leading zero, the zero before the point of a number below one, for one; a zero
   between the point and the first digit counts: `0.` followed by 38 digits) is answered on every database. [SQL Server]
   A number of 39 or more digits (`0.` followed by 39) → error_code `invalid_number` for every condition, never the
-  driver's own error; so is a fraction of 39 or more digits in all (`8.` followed by 38 ones) on `i`, a plain `Integer`
-  column that compares it exactly.
+  driver's own error.
 - **SPEC-F25.13** [SQLite] With `n`, a `TypeDecorator` over `Numeric` that stores hundredths (1.5 as 150), given rows
   1.5 and 2: `=` `1.5` → the first row, `=` `2` and `=` `2.0` → the second, `=` `3.5` → none: the number goes through
   the column's own type.
 - **SPEC-F25.14** [all] `=` `1e-16384` → error_code `invalid_number` with
   `The filter on "i" needs a number with at most 16383 digits after the decimal point.`;
   `1e-16383` is answered, except on SQL Server, whose 38 digits refuse it on a `Numeric` column (behind a
-  `TypeDecorator` too) or on a plain integer column (`SPEC-F25.12`, `SPEC-F25.16`). A nonzero number with a negative
+  `TypeDecorator` too) (`SPEC-F25.12`, `SPEC-F25.16`). A nonzero number with a negative
   exponent beyond what a decimal holds (`1e-9999999999999999999`, also with `E`) gets the same reason;
   `1e9999999999999999999` and `0e-9999999999999999999` (zero has no fraction) get
   `The filter on "i" needs one number, written like 42 or -3.5.` A list entry or a `between` bound gets the limit's

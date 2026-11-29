@@ -159,18 +159,15 @@ or an OpenSearch setting has an entry below.
 
 - **What you see:** a number of more than 38 digits in all, before and after the decimal point (a fraction's trailing
   zeros not counted, nor a leading zero, the zero before the point of a number below one, for one; a zero between the
-  point and the first digit counts), on a `Numeric` column, or with a fraction on an integer column (not through a
-  `TypeDecorator`, whose number goes as the nearest float), is answered with `invalid_number`, whatever precision a
-  `Numeric` column declares. No other database applies this bound.
+  point and the first digit counts), on a `Numeric` column, is answered with `invalid_number`, whatever precision the
+  column declares. An integer column never gets a fraction (PRD-F25), so a fraction of any length is answered there. No other database applies this bound.
 - **Example:** `=` with a whole number of 39 digits, or `1e39`, or `0.` and 39 ones, on a `Numeric` column:
   `invalid_number` on SQL Server, no rows on PostgreSQL, MySQL and SQLite.
 - **How it is known:** MEASURED 2026-11-22 (whole numbers) and 2026-11-24 (numbers with a point) on SQL Server 2022 with
   Microsoft's ODBC Driver 18, which refuses to send a longer decimal with `HY104`
   (`docs/decisions/004-numbers-and-the-empty-string-on-the-sql-servers.md`, `docs/decisions/010-decimal-numbers.md`);
-  the boundary of 38 is pinned by `tests/test_sql.py`, which also pins the integer-column case against a compiling
-  source with no database and, for `1e-16383`, in CI's SQL Server job (MEASURED 2026-11-28 UTC;
-  `test_a_fraction_on_an_integer_column_is_compared_as_exactly_as_the_database_binds_it`); the driver's own refusal of
-  that case was not measured.
+  the boundary of 38 is pinned by `tests/test_sql.py`, and an integer column's answer to a fraction of 39 digits by
+  `test_a_fraction_on_an_integer_column_is_compared_exactly_on_every_database` in CI's SQL Server job.
 - **Requirement:** PRD-F25.
 
 ### A float's search text is written by `FORMAT`, which costs about four times a cast
@@ -234,21 +231,16 @@ or an OpenSearch setting has an entry below.
 ### A decimal is not compared exactly
 
 - **What you see:** a whole number outside the signed 64-bit range can match a neighbouring value on a `Numeric` column,
-  and a fraction can match a neighbouring value, or zero when it is too small for a float, on a `Numeric` or an integer
-  column. SQLite stores no exact decimal, and SQLAlchemy sends it a decimal as a floating-point number, a fraction for
-  an integer column too. PostgreSQL compares the number exactly, MySQL and MariaDB except a fraction of more than 30
+  and a fraction can match a neighbouring value, or zero when it is too small for a float. SQLite stores no exact
+  decimal, and SQLAlchemy sends it a decimal as a floating-point number. An integer column is compared exactly: it
+  never gets the fraction (PRD-F25). PostgreSQL compares the number exactly, MySQL and MariaDB except a fraction of more than 30
   digits after the point (below), and SQL Server up to 38 digits (it refuses a longer one).
 - **Example:** a `Numeric(30, 0)` column holding 18446744073709551616 (2^64): `=` 18446744073709551617 finds that row on
-  SQLite and no row on PostgreSQL, MySQL or SQL Server. On SQLite, `=` 1e-16383 on an integer column finds the row
+  SQLite and no row on PostgreSQL, MySQL or SQL Server. On SQLite, `=` 1e-16383 on a `Numeric` column finds the row
   holding 0.
 - **How it is known:** MEASURED 2026-11-22 on SQLite 3.53.1, PostgreSQL 18.7, MySQL 8.4.13 and SQL Server 2022
   (`docs/decisions/004-numbers-and-the-empty-string-on-the-sql-servers.md`), and for a fraction on a `Numeric` column
-  MEASURED 2026-11-24 on SQLite (`docs/decisions/010-decimal-numbers.md`); the integer-column fraction is MEASURED by
-  `test_a_fraction_on_an_integer_column_is_compared_as_exactly_as_the_database_binds_it`: CI, 2026-11-28 (UTC), on
-  SQLite (`=` 8.0000000000000000001 finds the row holding 8, and `=` 1e-16383 the row holding 0), and on PostgreSQL,
-  MySQL, MariaDB and SQL Server (`=` 8.0000000000000000001 finds no row on any of the four); `=` 1e-16383 finds no row
-  on PostgreSQL (MySQL, MariaDB and SQL Server: see their entries); not measured on versions other than the ones CI runs
-  (PostgreSQL 18, MySQL 8.4, MariaDB 12.3, SQL Server 2022). That `1e-16383` matches 0 on SQLite's `Numeric` column is
+  MEASURED 2026-11-24 on SQLite (`docs/decisions/010-decimal-numbers.md`). That `1e-16383` matches 0 on SQLite's `Numeric` column is
   MEASURED 2026-11-28 (UTC) by the example 'decimal one at the fraction limit' of `tests/test_reference_properties.py`
   (sent as `1.0e-16383`), which CI's `tests` jobs run; on MySQL's and MariaDB's it is INFERRED from their comparison of
   a fraction of more than 30 digits as a float (`= 1e-400` was MEASURED there, decision 010).
@@ -331,16 +323,13 @@ This is a limit of the databases, not of the library: the library sends the numb
 
 - **What you see:** a number with more digits after the decimal point than a MySQL or MariaDB `DECIMAL` holds (30) is
   compared as a floating-point number there (INFERRED), so a number such as `1e-400` equals zero and `=` finds a row
-  holding 0.00 on a `Numeric` column (and 0 on an integer column). PostgreSQL answers exactly (no row), and SQL Server
+  holding 0.00 on a `Numeric` column. PostgreSQL answers exactly (no row), and SQL Server
   refuses the number (more than 38 digits). On SQLite and on a `Float` column the number is a float, which is zero there
   too; on OpenSearch the library sends `0` for it (PRD-F25; the body is pinned by
   `test_a_number_whose_double_is_zero_sends_the_body_of_zero`, and the server's answer to it is INFERRED).
 - **Example:** a `Numeric(20, 2)` column holding 0.00: `= 1e-400` finds it on MySQL 8.4 and MariaDB 12.3.
 - **How it is known:** `= 1e-400` was MEASURED, on 2026-11-24 on MySQL 8.4.13 (PyMySQL and mysqlclient) and MariaDB
-  12.3.3 (`docs/decisions/010-decimal-numbers.md`); on an integer column `= 1e-16383` finds the row holding 0 on MySQL
-  8.4 and MariaDB 12.3, MEASURED 2026-11-28 (UTC) by
-  `test_a_fraction_on_an_integer_column_is_compared_as_exactly_as_the_database_binds_it` in CI's MySQL and MariaDB jobs;
-  the rule is INFERRED from MySQL's manual, which gives a `DECIMAL` at most 30 digits after the point
+  12.3.3 (`docs/decisions/010-decimal-numbers.md`); the rule is INFERRED from MySQL's manual, which gives a `DECIMAL` at most 30 digits after the point
   (<https://dev.mysql.com/doc/refman/8.4/en/numeric-type-syntax.html>, fetched 2026-11-24).
 - **Requirement:** PRD-F25.
 

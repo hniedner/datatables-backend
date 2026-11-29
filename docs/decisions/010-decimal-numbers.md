@@ -66,11 +66,13 @@ SPEC-F25.12 pin.
   number as it does any other (a `TypeDecorator` over an integer gets a fraction as a float typed `Float()`, not through
   the decorator). An integer column gets the whole number or, for a fraction, a `Decimal` typed `Numeric()` (a float of
   8.0000000000000000001 is 8.0, which an integer column holds, though SQLite binds the `Decimal` as a float all the
-  same: PRD section 5); a list leaves such a fraction out. A `Float` column and an expression without a type get a
+  same); a list leaves such a fraction out. Superseded by #262 (2026-11-29): a plain integer column gets no fraction at
+  all. A range bound with one becomes the whole number next to it inside the range, and `=` or a list entry with one
+  matches nothing, which is exact on every database. A `Float` column and an expression without a type get a
   float. OpenSearch gets a float in its request body (SPEC-A8.1); it parses a query's number as a double for its float
   types (not measured).
-- On SQL Server a number of more than 38 digits in all, before and after the point, on a `Numeric` column or with a
-  fraction on an integer column (not through a `TypeDecorator`), is refused as `invalid_number` for every condition,
+- On SQL Server a number of more than 38 digits in all, before and after the point, on a `Numeric` column (and, until
+  #262, with a fraction on an integer column), is refused as `invalid_number` for every condition,
   with the limit and the fix in the reason, never the driver's error. The advisor's ruling of 2026-11-24.
 - Not done: carrying the written text in the plan (more plumbing than a `Decimal` for the same information), and a
   `Decimal` only above 15 digits (two representations by digit count, and a column holding more digits than the query is

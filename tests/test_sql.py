@@ -2204,8 +2204,9 @@ def test_a_categorical_filter_on_a_number_column_matches_its_numbers(session: Se
 def test_a_list_leaves_out_a_number_with_a_fraction_on_an_integer_column(session: Session):
     """SPEC-F25.10: 31.4 is no whole number, and PostgreSQL's cast to an integer would round it to 31, so it is left
     out of the list as `=` leaves it to match nothing, and only 60 is found. It catches a fraction that reaches the
-    list; SQLite compares it as it is, so only the servers can fail it."""
-    search = {'multi_values': ['31.4', '60.0']}
+    list; SQLite compares it as it is, so only the servers can fail it. A fraction of 39 digits, which SQL Server's
+    driver takes as no decimal, is left out before it is read as one, so it does not refuse the list there."""
+    search = {'multi_values': ['31.4', '8.' + '1' * 38, '60.0']}
     assert ids(table.fetch_sync(request(*ALL, column_search={'age': search}), session)) == [5]
 
 
@@ -3137,33 +3138,6 @@ def integer_numbers() -> SQLTable:
     return SQLTable(numbers, [Column('id'), Column('i')])
 
 
-@pytest.mark.parametrize('dialect', [postgresql.dialect, mssql.dialect])
-def test_a_fraction_on_an_integer_column_is_compared_as_the_number_written(dialect: Callable[[], Dialect]):
-    """SPEC-F25.10: 8.0000000000000000001 is no whole number and a float of it is 8.0, which an integer column
-    holds, so it goes as a `Decimal` typed `Numeric()`, as on a `Numeric` column, and a list leaves it out as `=`
-    leaves it to match nothing. SQLite compares it as a float whatever the bind (PRD section 5), so only a compiled
-    statement shows it there."""
-    fraction = '8.0000000000000000001'
-    source: Any = Compiling(dialect())
-    integer_numbers().fetch_sync(request('id', 'i', **criterion('i', '<', fraction)), source)
-    assert {str(value) for value in source.decimals} == {fraction}
-    assert all(isinstance(kind, Numeric) and (kind.precision, kind.scale) == (None, None) for kind in source.types)
-    listed: Any = Compiling(dialect())
-    search = {'multi_values': [fraction, '8']}
-    integer_numbers().fetch_sync(request('id', 'i', column_search={'i': search}), listed)
-    assert listed.decimals == []
-
-
-def test_a_fraction_of_more_than_38_digits_on_an_integer_column_is_refused_on_sql_server():
-    """SPEC-F25.12, SPEC-F25.14: the count of SQL Server's digits holds on an integer column too, for a fraction it
-    compares, `1e-16383` included (16383 digits after the point). That value catches a count of significant digits only,
-    which skips the zeros at the start of a fraction."""
-    for value in ('8.' + '1' * 38, '1e-16383'):
-        source: Any = Compiling(mssql.dialect())
-        response = integer_numbers().fetch_sync(request('id', 'i', **criterion('i', '<', value)), source)
-        assert 'at most 38 digits in all' in refused(response, 'invalid_number')
-
-
 class Hundredths(TypeDecorator[Decimal]):
     """A number held in hundredths: the column stores 150 for 1.5."""
 
@@ -3208,26 +3182,44 @@ def test_a_fraction_on_a_converting_integer_type_is_compared_as_a_float(session:
     assert ids(table.fetch_sync(request('id', 'i', **criterion('i', '=', '7.5')), session)) == []
 
 
-def test_a_fraction_on_an_integer_column_is_compared_as_exactly_as_the_database_binds_it(session: Session):
-    """PRD section 5 (PRD-F25): `8.0000000000000000001` is no whole number, so `=` finds no row on any engine that binds
-    the `Decimal` as it is (on PostgreSQL, MySQL, MariaDB and SQL Server). SQLite is the stated exception: SQLAlchemy
-    binds the `Decimal` of a fraction as a float there, so it finds the row holding 8. `1e-16383`, which no float holds,
-    is bound as zero on SQLite and finds the row holding 0; PostgreSQL finds no row, MySQL and MariaDB find it too (the
-    reason is INFERRED: a fraction of more than 30 digits after the point is compared as a double there,
-    docs/databases.md), and SQL Server refuses it by its 38 digits. These are today's results, pinned so the stated
-    limits are not forgotten if they change."""
+@pytest.mark.parametrize(
+    ('condition', 'value', 'expected'),
+    [
+        ('=', '8.0000000000000000001', []),
+        ('<', '8.0000000000000000001', [1, 2, 3]),
+        ('>', '7.9999999999999999999', [3]),
+        ('<=', '7.9999999999999999999', [1, 2]),
+        ('>=', '8.0000000000000000001', []),
+        ('=', '1e-16383', []),
+        ('<', '1e-16383', [1, 2]),
+        ('>', '-1e-16383', [2, 3]),
+        ('=', '8.' + '1' * 38, []),
+        ('<', '8.' + '1' * 38, [1, 2, 3]),
+        ('<', '-0.5', [1]),
+    ],
+)
+def test_a_fraction_on_an_integer_column_is_compared_exactly_on_every_database(
+    session: Session, condition: str, value: str, expected: list[int]
+):
+    """SPEC-F25.10: no whole number equals a fraction, one lies below `x` when it is at most `x` rounded down and above it
+    when it is at least `x` rounded up, so an integer column is compared with the whole number next to the fraction,
+    never with a float or a decimal of it. The rows hold -1, 0 and 8. It catches a fraction bound as the nearest float,
+    which finds 8 for `= 8.0000000000000000001` on SQLite and misses it for `> 7.9999999999999999999`, zero for
+    `= 1e-16383` on SQLite, MySQL and MariaDB, and a fraction of 39 digits refused on SQL Server, whose driver takes no
+    longer decimal. `< -0.5` catches a bound cut toward zero (`<= 0`) instead of rounded down."""
     numbers = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('i', Integer))
     numbers.create(session.connection())
-    session.execute(numbers.insert(), [{'id': 1, 'i': 0}, {'id': 2, 'i': 8}])
+    session.execute(numbers.insert(), [{'id': 1, 'i': -1}, {'id': 2, 'i': 0}, {'id': 3, 'i': 8}])
     table = SQLTable(numbers, [Column('id'), Column('i')])
-    engine = session.get_bind().dialect.name
-    fraction = table.fetch_sync(request('id', 'i', **criterion('i', '=', '8.0000000000000000001')), session)
-    assert ids(fraction) == ([2] if engine == 'sqlite' else [])
-    tiny = table.fetch_sync(request('id', 'i', **criterion('i', '=', '1e-16383')), session)
-    if engine == 'mssql':
-        refused(tiny, 'invalid_number')
-    else:
-        assert ids(tiny) == ([1] if engine in ('sqlite', 'mysql', 'mariadb') else [])
+    assert ids(table.fetch_sync(request('id', 'i', **criterion('i', condition, value)), session)) == expected
+
+
+def test_a_fraction_rounded_past_an_integer_columns_range_is_refused():
+    """SPEC-F25.10: `> 2147483647.5` is `>= 2147483648`, outside an `Integer`'s range, so it is refused as `> 2147483648`
+    is. It catches a rounded bound that skips the range check and reaches the database."""
+    source: Any = Compiling(postgresql.dialect())
+    beyond = integer_numbers().fetch_sync(request('id', 'i', **criterion('i', '>', '2147483647.5')), source)
+    assert 'between -2147483648 and 2147483647' in refused(beyond, 'invalid_number')
 
 
 @pytest.mark.parametrize('dialect', [postgresql.psycopg.dialect, postgresql.asyncpg.dialect])
@@ -3247,9 +3239,8 @@ def test_a_fraction_on_a_converting_integer_type_is_not_cast_to_an_integer(diale
 @pytest.mark.parametrize('kind', [Counted, Float])
 @pytest.mark.parametrize('value', ['8.' + '1' * 38, '1e-16383'])
 def test_sql_servers_38_digits_do_not_bound_a_column_that_compares_a_float(kind: Any, value: str):
-    """SPEC-F25.12, SPEC-F25.14: only a number on a `Numeric` column and a fraction on an integer column are bounded
-    there, so a `TypeDecorator` over an integer and a `Float` column take a number of more than 38 digits as the nearest
-    float. It catches the check moved before the float is chosen, which refuses valid filters on these columns."""
+    """SPEC-F25.12, SPEC-F25.14: only a number on a `Numeric` column is bounded there, so a `TypeDecorator` over an
+    integer and a `Float` column take a number of more than 38 digits as the nearest float. It catches the check moved before the float is chosen, which refuses valid filters on these columns."""
     numbers = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', kind))
     source: Any = Compiling(mssql.dialect())
     response = SQLTable(numbers, [Column('id'), Column('n')]).fetch_sync(
