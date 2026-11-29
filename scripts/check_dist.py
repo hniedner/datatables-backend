@@ -12,9 +12,10 @@ the ``.gitignore`` that ``uv build`` writes there) and:
   ``pyproject.toml`` declares as a dependency or under an extra;
 - every sdist member lies under ``datatables_backend-<version>/`` and is ``PKG-INFO`` or a file git tracks, so a
   build in a working checkout cannot ship an untracked file;
-- no sdist member has ``local``, ``.claude`` or ``CLAUDE.local.md`` as any part of its path, at any depth (the three at
-  the top of the checkout are untracked today, so the rule above already covers them; they are named for a message
-  that says what went wrong);
+- no sdist member has ``local``, ``.claude`` or ``CLAUDE.local.md`` as any part of its path, at any depth (``local``
+  and ``CLAUDE.local.md`` are untracked, so the rule above covers them too and naming them gives a message that says
+  what went wrong; ``.claude/settings.json`` is tracked, so here only this rule catches it, and the sdist ``include``
+  list in ``pyproject.toml`` keeps it out of the build);
 - every sdist member but ``PKG-INFO`` is, byte for byte, the file the commit (``HEAD``) holds;
 - every wheel member lies under ``datatables_backend/`` or ``datatables_backend-<version>.dist-info/``;
 - the wheel's ``datatables_backend/`` holds exactly the files git tracks under ``src/datatables_backend/``, each as
@@ -97,7 +98,7 @@ def check_metadata(what: str, text: str, version: str) -> list[str]:
     ]
 
 
-def check_sdist(path: Path, version: str, tracked: set[str]) -> list[str]:  # noqa: C901  # #223 (PR d2)
+def check_sdist(path: Path, version: str, tracked: set[str]) -> list[str]:
     prefix = f'{NAME}-{version}/'
     with tarfile.open(path) as archive:
         findings = [f'sdist: {name.removeprefix(prefix)} {TWICE}' for name in repeated(archive.getnames())]
@@ -107,38 +108,33 @@ def check_sdist(path: Path, version: str, tracked: set[str]) -> list[str]:  # no
             content = member.read() if member else None  # None: not a regular file
             if inner == name:
                 findings.append(f'sdist: {name} is outside {prefix}')
-            elif set(PurePosixPath(inner).parts) & set(PRIVATE):
-                findings.append(f'sdist: {inner} is private and must stay out')
-            elif inner == 'PKG-INFO':
-                findings += check_metadata('sdist', (content or b'').decode(), version)
-            elif inner not in tracked:
-                findings.append(f'sdist: {inner} is not tracked by git')
-            elif content != committed(inner):
-                findings.append(f'sdist: {inner} is not the file as committed')
+            else:
+                findings += _sdist_member(inner, content, version, tracked)
         if prefix + 'PKG-INFO' not in archive.getnames():
             findings.append('sdist: no PKG-INFO')
     return findings
 
 
-def check_wheel(path: Path, version: str, tracked: set[str]) -> list[str]:  # noqa: C901  # #223 (PR d2)
+def _sdist_member(inner: str, content: bytes | None, version: str, tracked: set[str]) -> list[str]:
+    """The findings on one sdist member under the prefix, ``inner`` being its path below it."""
+    if set(PurePosixPath(inner).parts) & set(PRIVATE):
+        return [f'sdist: {inner} is private and must stay out']
+    if inner == 'PKG-INFO':
+        return check_metadata('sdist', (content or b'').decode(), version)
+    if inner not in tracked:
+        return [f'sdist: {inner} is not tracked by git']
+    if content != committed(inner):
+        return [f'sdist: {inner} is not the file as committed']
+    return []
+
+
+def check_wheel(path: Path, version: str, tracked: set[str]) -> list[str]:
     info = f'{NAME}-{version}.dist-info/'
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         findings = [f'wheel: {name} {TWICE}' for name in repeated(names)]
         for name in dict.fromkeys(names):
-            if name.startswith(f'{NAME}/'):
-                source = f'src/{name}'
-            elif name == f'{info}licenses/LICENSE':
-                source = 'LICENSE'
-            elif name.startswith(info):
-                if name.removeprefix(info) not in GENERATED:
-                    findings.append(f'wheel: {name} is not a file a wheel of this project holds')
-                continue
-            else:
-                findings.append(f'wheel: {name} is outside {NAME}/ and {info}')
-                continue
-            if archive.read(name) != committed(source):
-                findings.append(f'wheel: {name} is not {source} as committed')
+            findings += _wheel_member(archive, name, info)
         package = {p.removeprefix('src/') for p in tracked if p.startswith(f'src/{NAME}/')}
         findings += [f'wheel: {name} is missing' for name in sorted(package - set(names))]
         if info + 'METADATA' in names:
@@ -146,6 +142,20 @@ def check_wheel(path: Path, version: str, tracked: set[str]) -> list[str]:  # no
         else:
             findings.append('wheel: no METADATA')
     return findings
+
+
+def _wheel_member(archive: zipfile.ZipFile, name: str, info: str) -> list[str]:
+    """The finding on one wheel member: where it lies, and, for a file git holds, whether it is the committed one."""
+    if name.startswith(f'{NAME}/'):
+        source = f'src/{name}'
+    elif name == f'{info}licenses/LICENSE':
+        source = 'LICENSE'
+    elif name.startswith(info):
+        generated = name.removeprefix(info) in GENERATED
+        return [] if generated else [f'wheel: {name} is not a file a wheel of this project holds']
+    else:
+        return [f'wheel: {name} is outside {NAME}/ and {info}']
+    return [] if archive.read(name) == committed(source) else [f'wheel: {name} is not {source} as committed']
 
 
 def check_dist(directory: Path, version: str, tracked: set[str]) -> list[str]:
