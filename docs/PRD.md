@@ -1964,10 +1964,11 @@ decides. Each difference is stated here; every other answer is the same.
   default collation; not measured for a MySQL PAD SPACE collation.
   - **Between:** SQL Server, MariaDB, MySQL with a PAD SPACE collation; PostgreSQL, SQLite
   - **Requirement:** PRD-F20, PRD-F26
-- A route that takes `DTParams` as its plain body answers any refusal with FastAPI's own 422, which echoes the request
-  as `input`, search text included, and reads only a body sent as `application/json`: neither a form nor DataTables'
-  `submitAs: 'json'` request, which keeps the form Content-Type. `DataTablesParams` answers 422 with a message that
-  names a parameter, never a value, and the `draw` when it could be read (PRD-A10), and reads both (PRD-A9).
+- A route that takes `DTParams` as its plain body answers any refusal with FastAPI's own 422, which echoes what it
+  refuses as `input`, the whole request or one field of it, search text included, and reads only a body sent as
+  `application/json`: neither a form nor DataTables' `submitAs: 'json'` request, which keeps the form Content-Type.
+  `DataTablesParams` answers 422 with a message that names at most a parameter, never a value, and the `draw` when it
+  could be read (PRD-A10), and reads both (PRD-A9).
   - **Between:** A plain `DTParams` body and the dependency `DataTablesParams`
   - **Requirement:** PRD-E6, PRD-A9, PRD-A10
 
