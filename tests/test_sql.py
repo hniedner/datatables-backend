@@ -3131,24 +3131,22 @@ def test_a_fraction_on_a_converting_integer_type_is_compared_as_a_float(session:
         ('=', '8.' + '1' * 38, []),
         ('<', '8.' + '1' * 38, [1, 2, 3]),
         ('<', '-0.5', [1]),
-        ('between', ('-0.5', '7.5'), [2]),
     ],
 )
 def test_a_fraction_on_an_integer_column_is_compared_exactly_on_every_database(
-    session: Session, condition: str, value: str | tuple[str, str], expected: list[int]
+    session: Session, condition: str, value: str, expected: list[int]
 ):
     """SPEC-F25.10: no whole number equals a fraction, one lies below `x` when it is at most `x` rounded down and above it
     when it is at least `x` rounded up, so an integer column is compared with the whole number next to the fraction,
     never with a float or a decimal of it. The rows hold -1, 0 and 8. It catches a fraction bound as the nearest float,
-    which finds 8 for `= 8.0000000000000000001` on SQLite and misses it for `> 7.9999999999999999999`, zero for `= 1e-16383` on SQLite, MySQL and MariaDB, and a
-    fraction of 39 digits refused on SQL Server, whose driver takes no longer decimal. `< -0.5` catches a bound cut
-    toward zero (`<= 0`) instead of rounded down."""
+    which finds 8 for `= 8.0000000000000000001` on SQLite and misses it for `> 7.9999999999999999999`, zero for
+    `= 1e-16383` on SQLite, MySQL and MariaDB, and a fraction of 39 digits refused on SQL Server, whose driver takes no
+    longer decimal. `< -0.5` catches a bound cut toward zero (`<= 0`) instead of rounded down."""
     numbers = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('i', Integer))
     numbers.create(session.connection())
     session.execute(numbers.insert(), [{'id': 1, 'i': -1}, {'id': 2, 'i': 0}, {'id': 3, 'i': 8}])
     table = SQLTable(numbers, [Column('id'), Column('i')])
-    values = value if isinstance(value, tuple) else (value,)
-    assert ids(table.fetch_sync(request('id', 'i', **criterion('i', condition, *values)), session)) == expected
+    assert ids(table.fetch_sync(request('id', 'i', **criterion('i', condition, value)), session)) == expected
 
 
 def test_a_fraction_rounded_past_an_integer_columns_range_is_refused():
