@@ -7,6 +7,11 @@ and the versioning policy is in the README.
 
 ### Fixed
 
+- A number with a fraction on an integer column is compared exactly on every database: a range bound becomes the
+  whole number next to it inside the range (`< 7.5` is `<= 7`), and `=` or a list entry matches nothing. Before,
+  SQLite compared the fraction as a float (`= 8.0000000000000000001` found 8), MySQL and MariaDB found 0 for
+  `= 1e-16383`, and SQL Server refused a fraction of more than 38 digits. A rounded bound outside the column's range
+  is now `invalid_number`, as the same whole number is.
 - `parse_request` raises `ValueError` for a `max_length` below 1 and `TypeError` for one that is not an `int` (or is
   a `bool`), saying `max_length` must be a whole number of at least 1, before it reads the request. Before, 0 or a
   negative number refused every page, and `True` every page of more than one row, as the client's mistake
