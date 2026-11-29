@@ -214,7 +214,7 @@ def _decimal_reader(engine: 'Engine') -> Callable[[str], int | Decimal]:
 def _decimal_value(written: str) -> tuple[Decimal, int]:
     """A finite number as a `Decimal` with its fraction's trailing zeros dropped (no rounding), zero as `Decimal(0)`,
     and how many digits it has after the point (zero has none). An exponent a `Decimal` cannot hold is out of
-    scope."""
+    scope: the generator does not send one, and PRD-F25 refuses it."""
     try:
         sign, digits, exponent = Decimal(written).as_tuple()
     except InvalidOperation:
@@ -229,7 +229,8 @@ def _decimal_value(written: str) -> tuple[Decimal, int]:
 
 def _digit_limits(number: Decimal, fraction: int, engine: 'Engine') -> None:
     """PRD-F25, PRD-E3: more than 16,383 digits after the point is step 3; more than ``engine.decimal_digits`` digits
-    in all (the zero before the point of a number below one not counted) is the column's own mistake, step 3.5."""
+    in all (a fraction's trailing zeros and the zero before the point of a number below one not counted, as
+    `_decimal_value` counts ``fraction``) is the column's own mistake, step 3.5."""
     if fraction > _FRACTION_DIGITS:
         raise _Refused(3, 'invalid_number')
     if engine.decimal_digits is not None:
@@ -446,8 +447,8 @@ type _Token = tuple[str, bool]
 
 
 def _tokens(pattern: str) -> list[_Token] | None:
-    """PRD-F19: the pattern's characters, each with whether it was escaped; None for an escape of a character outside
-    the set, or a lone backslash at the end."""
+    """The pattern's characters, each with whether it was escaped; None for an escape of a character outside PRD-F19's
+    set (`_ESCAPED`), the only escapes PRD-F16 reads, or a lone backslash at the end."""
     tokens: list[_Token] = []
     index = 0
     while index < len(pattern):
@@ -467,8 +468,9 @@ def _bare(token: _Token, character: str) -> bool:
 
 
 def _unanchored(tokens: list[_Token]) -> tuple[list[_Token], bool] | None:
-    """PRD-F16's anchors: the tokens inside `^...$` or `^(...)$`, and whether alternatives may follow (not inside
-    `^...$` without the group); None for a `^` without its `$`, or a `$` without its `^`."""
+    """PRD-F16's anchors: the tokens inside `^...$` or `^(...)$`, or all of them when unanchored, and whether `|` may
+    separate alternatives (not inside `^...$` without the group); None for a `^` without its `$`, or a `$` without its
+    `^`."""
     if tokens and _bare(tokens[0], '^'):
         if len(tokens) < 2 or not _bare(tokens[-1], '$'):
             return None
@@ -531,8 +533,8 @@ def _reader(kind: Kind, condition: str, engine: Engine) -> Callable[[str], Any]:
 
 
 def _compared(kind: Kind, column: str, condition: str, values: Sequence[Any], engine: Engine) -> Predicate:
-    """A condition that fits the column, over read values. PRD-F37: NULL satisfies every negative condition and no
-    positive one."""
+    """A condition that fits the column, over read values. `null` and `!null` test emptiness (PRD-F26), which NULL is;
+    PRD-F37: NULL satisfies every other negative condition and no other positive one."""
     if condition in ('null', '!null'):
         return lambda row: _empty(kind, row[column], engine) == (condition == 'null')
     negated = condition.startswith('!')
@@ -549,9 +551,9 @@ def _compared(kind: Kind, column: str, condition: str, values: Sequence[Any], en
 
 
 def _test(kind: Kind, base: str, values: Sequence[Any], engine: Engine) -> Callable[[Any], bool]:
-    """A positive condition's test of a cell that is not NULL. PRD-F9: text folds; `=` is an exact match, which PAD
-    SPACE compares without trailing spaces (PRD section 5). PRD-F21: days compare as days, and PRD-F22's span is a
-    range of days."""
+    """A positive condition's test of a cell that is not NULL (`_compared` negates it for the negative one, so `!=` is
+    an exact match too). PRD-F9: text folds; `=` is an exact match, which PAD SPACE compares without trailing spaces
+    (PRD section 5). PRD-F21: days compare as days, and PRD-F22's span is a range of days."""
     if kind == 'string':
         value = _fold(values[0])
         exact = _exactly(values[0], engine)
@@ -818,9 +820,9 @@ def _columncontrol(
 
 
 def _control_search(logic: str, value: str, key: str | None, kind: Kind, reading: _Reading) -> Predicate | None:
-    """An active ColumnControl search (PRD-F45): refused on a column that cannot be searched (``key`` None, PRD-F41)
-    or with a logic that does not fit the type (PRD-F27); `contains` is the column search; any other logic is the
-    SearchBuilder condition `_LOGICS` names. None after a refusal."""
+    """An active ColumnControl search (PRD-F45): refused on a column that cannot be searched (``key`` None, PRD-F41);
+    `contains` is the column search; any other logic is the SearchBuilder condition `_LOGICS` names, refused when it
+    does not fit the type (PRD-F27). None when it is refused or adds nothing."""
     if key is None:
         reading.refuse()
         return None
