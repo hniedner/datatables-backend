@@ -24,6 +24,7 @@ import pytest
 
 from datatables_backend import Column
 from datatables_backend import DTResponse
+from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import NumberKind
@@ -945,6 +946,41 @@ def test_a_date_field_declared_as_a_string_fails_a_global_search_with_the_client
     )
     with pytest.raises(RequestError):
         undeclared.fetch_sync(request('id', 'title', 'created', search={'value': 'apple'}), client)
+
+
+def test_the_declaration_of_the_live_tables_fits_their_mapping(client: OpenSearch):
+    """SPEC-D8.4 on a real server: the answer of `_field_caps` is read as the recording client's is, a nested field, a
+    `.keyword` sub-field and the document id included, so a fitting declaration returns True."""
+    assert table.check_mapping_sync(client) is True
+    assert timed.check_mapping_sync(client) is True
+
+
+def test_a_plain_column_on_a_keyword_field_finds_nothing_and_the_check_names_the_fix(client: OpenSearch):
+    """PRD-D8 today's result (#264): a plain `Column` is read as `text+keyword`, so `=` on it terms on `id.keyword`,
+    which a `keyword` field has not: no row, no error (as the key, its sort fails every search instead). The start-up
+    check finds it, with the other mismatches of #264, in one `SchemaError`: a date and a boolean field declared as
+    strings and a number kind that is not the field's (SPEC-D8.5)."""
+    columns = [
+        IndexColumn('key', field='id', text='keyword'),
+        Column('id'),
+        Column('created'),
+        Column('active'),
+        IndexColumn('pages', type='number', number='long'),
+    ]
+    wrong = SearchTable(INDEX, columns, unique_key='key')
+    assert found(wrong.fetch_sync(request('id', **criterion('id', '=', 'a1')), client)) == []
+    with pytest.raises(SchemaError) as raised:
+        wrong.check_mapping_sync(client)
+    text = str(raised.value)
+    assert '"id"' in text and 'text="keyword"' in text
+    assert '"created"' in text and 'type="date"' in text
+    assert '"active"' in text and 'type="boolean"' in text
+    assert '"pages"' in text and 'number="integer"' in text
+
+
+async def test_the_async_check_reads_the_live_mapping(async_client: AsyncOpenSearch):
+    """SPEC-D8.4 on a real server, through `AsyncOpenSearch`."""
+    assert await table.check_mapping(async_client) is True
 
 
 # The tests below declare string columns on a boolean mapping. An OpenSearch column is string unless declared boolean

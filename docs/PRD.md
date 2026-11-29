@@ -346,9 +346,27 @@ The declared type decides how a criterion is built; the client's SearchBuilder `
 
 SQL infers the type from the column when none is declared (a SQLAlchemy `Boolean`, SQL Server `BIT` included, is
 boolean; a MySQL `TINYINT(1)` read by reflection is a number, so a boolean there is declared boolean); OpenSearch
-defaults to string, and a field with a boolean mapping is declared boolean, since the mapping is not read.
+defaults to string, and a field with a boolean mapping is declared boolean: a request is answered from the declaration
+alone, and the mapping is read only by the start-up check.
 
-- **Reason:** Most SQL columns carry their type; an index mapping is not read at request time. SQLAlchemy's `mssql.BIT`
+The start-up check is `SearchTable.check_mapping(client)` (`check_mapping_sync` for a sync client). It is optional and
+nothing else depends on it. One `_field_caps` call reads the type of every field that a filter, an order or the key
+reaches, and one `SchemaError` lists every column whose field does not fit, with the declaration that does:
+
+- a type the declaration does not read, such as a plain `Column` on a `keyword` field, a `date` or `boolean` field
+  declared a string, or a number kind that is not the field's;
+- a `text+keyword` column whose field has no `keyword` sub-field;
+- a field that is not mapped, or that is mapped as two types across the indices;
+- a field without doc values that an order or the key sorts by.
+
+A column that only shows its field is not checked, and an index pattern that matches no index raises. When the server
+refuses the call because the user lacks `indices:data/read/field_caps`, the check returns False and logs one warning
+that names the index and that privilege; it returns True when the mapping fits. Any other failure of the call raises.
+
+- **Reason:** Most SQL columns carry their type; an index mapping is not read at request time, and a user allowed to
+  search may not be allowed to read it (the `search` action group lacks `indices:data/read/field_caps`, MEASURED
+  2026-11-29, `docs/decisions/013-the-mapping-check.md`), so the check finds a mismatch at start-up when it can and
+  never stops a table from answering. SQLAlchemy's `mssql.BIT`
   is a subclass of `Boolean`, and `mysql.TINYINT` one of `Integer`, not of `Boolean` (MEASURED, SQLAlchemy 2.1.9); that
   reflection gives a `TINYINT(1)` column `TINYINT` is INFERRED.
 - **Priority:** must
@@ -500,8 +518,8 @@ float type; a `TypeDecorator` is judged by the type it stores. The message names
 `number`, or an expression that yields a date from it is declared `date`. Every other declaration constructs as
 before, an integer or a boolean column declared `string` and an integer column declared `boolean` included, and so
 does a column whose SQL type is none of these (an expression without a type, a `Uuid`, a `JSON`), except a `type`
-outside the four, which raises `SchemaError` when the table is built (PRD-D23). OpenSearch is not checked: the mapping
-is not read (PRD-D8).
+outside the four, which raises `SchemaError` when the table is built (PRD-D23). On OpenSearch a mismatch is found by the
+start-up check (PRD-D8).
 
 - **Reason:** Such a column is answered differently on each database or fails on the server (MEASURED 2026-11-24: `=` 5
   on text finds '5' on SQLite, '5', '05' and '5.0' on MySQL, and is an operator error on PostgreSQL; a boolean column
@@ -527,13 +545,13 @@ to infinity in their format (about 3.4e38 and 65520; a `half_float` field reads 
 follows the engine and SQL's 16-bit bound for a `SmallInteger` does not apply there. A `double` or `scaled_float` field
 refuses no finite number, so a column that declares either is checked by the floor alone.
 A `scaled_float` still clamps a number whose scaled value passes a `long`, because its scaling factor lives in the
-mapping, which is never read (PRD-D8). The floor every number column has is at most 255 characters (PRD-F14) and
+mapping, which no request reads and `_field_caps` does not report (PRD-D8, #287). The floor every number column has is at most 255 characters (PRD-F14) and
 finite as a double (PRD-F25). A searchable number column that declares no kind, a plain `Column` included, raises
 `SchemaError` when the table is built, naming the column, the kinds and the fix: write the field's mapping type. A
 column declared `searchable=False` or one that reads the document id needs none. `number=` on a column that is no number
 column raises `SchemaError` when the table is built, and so does a `number=`, `text=` or `type=` outside its accepted
 values, naming the column, what was written and the accepted values; so does a `number=` on a column declared
-`searchable=False` or on a column that reads the document id, which no filter reaches. The mapping is still never read (PRD-D8).
+`searchable=False` or on a column that reads the document id, which no filter reaches. A kind that is not the field's is found by the start-up check (PRD-D8).
 
 - **Reason:** A number the field refuses fails the whole request with the client's error, where PRD-E7 wants a user's
   mistake answered before the query; it also wrongly answers `-1` in a list on an `unsigned_long`, which OpenSearch reads
@@ -1647,7 +1665,8 @@ name, the same default and the same meaning on every table.
   it for what it is (`source`, `client`). A Protocol sees a table lose or retype a parameter, not one gain an option,
   so `tests/test_tables.py` compares the constructor options and lists the deliberate differences, of name and of
   meaning (today `max_result_window`, which only OpenSearch has, and `unique_key`, which has the same name and default
-  on both: SQL falls back to the primary key when it is None, and OpenSearch, which has none, refuses None, PRD-D11).
+  on both: SQL falls back to the primary key when it is None, and OpenSearch, which has none, refuses None, PRD-D11),
+  and the methods only one table has (today OpenSearch's start-up check of its mapping, PRD-D8).
   Owner's decision of 2026-11-28 (issue #245).
 - **Priority:** must
 
@@ -1946,7 +1965,8 @@ decides. Each difference is stated here; every other answer is the same.
   - **Requirement:** PRD-F11
 - On OpenSearch a number column whose declared kind does not match its field's mapping (PRD-D23), such as `double`
   over an `integer` field, sends a number outside the field's range to the server, which refuses it, so the request
-  fails as any server failure does, a limit of the library, not of OpenSearch: the mapping is never read (PRD-D8). With
+  fails as any server failure does, a limit of the library, not of OpenSearch: no request reads the mapping, and the
+  start-up check (PRD-D8), where the user may run it, finds the wrong kind first. With
   the right kind the request is answered with `invalid_number` (every kind but `double` and `scaled_float`, which
   refuse no finite number); every number the library sends is finite as a double (PRD-F25), so a `double` field takes
   every one. Two answers are wrong without an error: `-1` in a list on an `unsigned_long` declared another kind finds

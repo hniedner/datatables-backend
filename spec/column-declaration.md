@@ -36,6 +36,26 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   `=` `true` → rows 1.
 - **SPEC-D8.3** [OS] `price` (mapped `long`) declared without a type is a string: SearchBuilder `<` `8` on it →
   `invalid_filter` (inferring the type from the mapping would answer rows 1).
+- **SPEC-D8.4** [OS] `check_mapping_sync` makes one `field_caps` call on the table's index. It asks for the field of
+  every column that a filter, an order or the key reaches, and for the `.keyword` sub-field of a `text+keyword`
+  column, never for the document id or a column that only shows its field. A fitting answer returns True and logs
+  nothing. `check_mapping` answers the same through an async client: True, the `SchemaError` and False. opensearch-py's
+  `OpenSearch` and `AsyncOpenSearch` fit the check's client types (checked by basedpyright).
+- **SPEC-D8.5** [OS] Each of these raises `SchemaError`, whose message names the column, what its field is mapped as and
+  the declaration that fits: a plain `Column` on a `keyword` field (`text="keyword"`); a `text+keyword` column whose
+  field has no `.keyword` (`text="text"`); a `keyword` column on `text` and a `text` column on `keyword`; a number
+  kind other than the field's (`number="long"`); a number column on `keyword`; a date column on `text`; a boolean
+  column on `keyword`; a string column on a `date` (`type="date"`) or a `boolean` field (`type="boolean"`); an unmapped
+  field (`not mapped`); a field of a type no column type reads (`ip`); and a field mapped `integer` in one index and
+  `long` in another (naming each type and its indices). Several mismatches are listed in one error. A field
+  `unmapped` in some of the indices only fits. A field that is not aggregatable raises on the key (`name another key`,
+  also when the key is declared `orderable=False` and `searchable=False`) and on an orderable column (whose message
+  says `orderable=False`), not on a column declared `orderable=False` outside the key. An answer with no indices raises
+  `No index matches`.
+- **SPEC-D8.6** [OS] A 403 `AuthorizationException` (the user lacks `indices:data/read/field_caps`) returns False. It
+  logs one WARNING on `datatables_backend` that holds `datatables_mapping_not_checked`, the index and the privilege,
+  never the server's reason (which names the user). A 404 `NotFoundError`, a `ConnectionError` and a 401
+  `AuthenticationException` raise as they come.
 - **SPEC-D9.1** [all] A column search on `secret` with `Alpha` calls the hook once with `Alpha` and matches the stored
   `enc:Alpha` → rows 1; so does a hook object that is false as a bool, which was skipped before.
 - **SPEC-D10.1** [SQLite] A column declared as the expression `lower(colour)` is ordered by it: order asc → rows 3,

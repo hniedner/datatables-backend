@@ -103,8 +103,15 @@ users = SearchTable(
     ],
     unique_key='id',  # required: an index has no primary key to break ties with
 )
-response = await users.fetch(params, AsyncOpenSearch(hosts=['http://localhost:9200']))
+client = AsyncOpenSearch(hosts=['http://localhost:9200'])
+await users.check_mapping(client)  # optional, once at start-up: raises SchemaError for a column its field does not fit
+response = await users.fetch(params, client)
 ```
+
+`check_mapping` (`check_mapping_sync` for a sync client) reads the field types once and lists every column whose
+mapping does not fit, with the declaration that does ([usage][usage-check-mapping]). A user without the privilege
+`indices:data/read/field_caps` (the `search` action group lacks it, `read` has it) gets `False` and one warning, and
+the table works as before.
 
 An application that serves either backend writes one function over the tables' two Protocols, `SyncTable` and
 `AsyncTable`. The handle is positional-only, because each table names it for what it is:
@@ -311,13 +318,15 @@ The library does not change how a database compares values. Each rule below is s
 - On OpenSearch a searchable number column declares its field's kind,
   `IndexColumn('pages', type='number', number='integer')`, or the table raises `SchemaError`: a number outside the
   range its mapping holds is then answered with `invalid_number` (a `scaled_float` clamps), and fails the request when
-  the declared kind is wider than the field's, such as `double` over an `integer` field ([the entry][db-number-range]).
+  the declared kind is wider than the field's, such as `double` over an `integer` field, which `check_mapping` finds
+  ([the entry][db-number-range]).
 
 [prd]: https://github.com/hniedner/datatables-backend/blob/main/docs/PRD.md
 [changelog]: https://github.com/hniedner/datatables-backend/blob/main/CHANGELOG.md
 [db-number-range]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#a-number-outside-the-range-of-a-wrongly-declared-field-fails-the-request
 [decision-007]: https://github.com/hniedner/datatables-backend/blob/main/docs/decisions/007-columncontrol-wire-form.md#the-lists-options-under-server-side-processing-167
 [usage-columncontrol]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#columncontrol-list-options-from-the-data
+[usage-check-mapping]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#check-the-declaration-against-the-mapping
 [usage]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md
 [usage-scope]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-filter-per-user-pass-it-to-fetch
 [usage-length]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#page-length

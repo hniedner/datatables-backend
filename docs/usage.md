@@ -196,6 +196,32 @@ column) raises `SchemaError` when the table is built: nothing would read it.
 
 Source: the docstring of `IndexColumn`; SPEC-D23.12 and SPEC-D23.13.
 
+## Check the declaration against the mapping
+
+A request is answered from the declaration alone (PRD-D8): an OpenSearch table never reads the mapping while it answers.
+A column declared unlike its field can fail every request with the client's `RequestError`, or find nothing: a plain
+`Column` on a `keyword` field looks for a `.keyword` sub-field the field has not. Check the declaration once, at
+start-up:
+
+```python
+if not docs.check_mapping_sync(client):  # or: await docs.check_mapping(async_client)
+    ...  # the user may not read field types; the table works, unchecked
+```
+
+One `_field_caps` call reads the fields that a filter, an order or the key reaches. One `SchemaError` lists every
+column whose field does not fit, each with the declaration that does. A column whose field is mapped two ways across
+the indices of an alias or a pattern is listed, and so is one whose field is not mapped, or one that an order sorts by
+and that has no doc values. An index pattern that matches no index raises `SchemaError` too. The check returns `True`
+when everything fits.
+
+The check needs the privilege `indices:data/read/field_caps`. The `read` action group has it and the `search` group
+has not (MEASURED, decision 013). Without it the server answers 403, and the check returns `False` and logs one
+warning on the `datatables_backend` logger, `datatables_mapping_not_checked`, that names the index and the
+privilege. opensearch-py logs the 403 on its own logger too. Any other failure, such as a missing index or a cluster
+out of reach, raises. Nothing else depends on the check, so a table whose user may only search works as before.
+
+Source: the docstring of `SearchTable.check_mapping`; SPEC-D8.4 to SPEC-D8.6.
+
 ## The result window of OpenSearch
 
 OpenSearch reads at most `index.max_result_window` rows from the start of a search (10,000 by default). Give the table

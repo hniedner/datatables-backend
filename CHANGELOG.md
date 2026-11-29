@@ -5,6 +5,16 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Added
+
+- `SearchTable.check_mapping(client)` and `check_mapping_sync(client)`: an optional start-up check of the declaration
+  against the index mapping (PRD-D8). One `_field_caps` call reads the fields a filter, an order or the key reaches,
+  and one `SchemaError` lists every column whose field does not fit, with the declaration that does. Examples are a
+  plain `Column` on a `keyword` field (whose `.keyword` lookup found nothing), a date or boolean field declared a
+  string, a number kind that is not the field's, a field mapped two ways across indices, and an unmapped field.
+  Without the privilege `indices:data/read/field_caps` (the `search` action group lacks it) it returns `False` and
+  logs one warning; the table works as before. Requests still never read the mapping.
+
 ### Changed
 
 - **Breaking:** on OpenSearch a searchable number column declares its field's kind,
