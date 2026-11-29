@@ -54,6 +54,8 @@ The fourth request comes from a click on Colour and two Shift+clicks on Size.
    Size again: its arrow points down, the first rows read sizes 99, 95, 91 and the ids 3 and 103 follow each other.
    A third Shift+click on Size removes it, and both numbers go. Tab to Size's arrows and press Shift+Enter: it comes
    back as 2. A click on Label, without Shift, sorts by Label alone.
+6. Stop the server and click a header: the message under "Items" says the server did not answer. Start it again and
+   click a header: the message goes.
 
 ## Sorting by several columns
 
