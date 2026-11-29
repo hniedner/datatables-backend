@@ -101,7 +101,7 @@ jobs:
   # Every commit a pull request or a push to main brings, merge commits aside, has a conventional header (decision 009,
   # section 4), and none is work in progress: scripts/check_commits.py says what it refuses. The range is the pull
   # request's base..head, or the push's before..after; an event with no base commit in this clone checks the commits
-  # the head's first parent lacks, as the coverage step falls back to HEAD~1.
+  # the head's first parent lacks, as the `coverage` job falls back to HEAD~1.
   commits:
     runs-on: ubuntu-latest
     steps:
