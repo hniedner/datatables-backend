@@ -52,4 +52,4 @@ Fixing the six sites to `is not None` is a change in both backends for a diagnos
 - No single flight: two requests that both miss a total both count it and both store it. Unchanged from before.
 - No test of concurrent `put`: a race cannot be provoked deterministically. Every change to the dict is inside the one
   lock, which the review checks.
-- The get/put protocol for other stores stays out (#162, v1.0). `get` and `put` keep their signatures.
+- The get/put protocol for other stores was outside this decision; #162 built it later. `get` and `put` keep their signatures.

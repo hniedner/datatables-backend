@@ -2087,7 +2087,7 @@ published; the closed milestones `M1` to `M7` grouped earlier work. The first re
   refusal and none per allowed skip (PRD-E13), rows never HTML-escaped (PRD-R7), MySQL in the container tests
   (PRD-Q11) and CI (PRD-Q12).
 - Owner's decisions of 2026-11-19: a column with a search-value hook takes equality only (PRD-D12, PRD-D17, PRD-D18); a
-  `boolean` column type in milestone 2 (PRD-D3, PRD-D8, PRD-F43, PRD-F44); exact matches on string columns case-insensitive (PRD-F9).
+  `boolean` column type in that day's plan step v0.2 (PRD-D3, PRD-D8, PRD-F43, PRD-F44); exact matches on string columns case-insensitive (PRD-F9).
 - Boolean columns: draft 1 treated them as text, which raised a database error on PostgreSQL (and on SQL Server for
   non-numeric text), matched the false rows on MySQL for 'true', and matched nothing on OpenSearch (MEASURED,
   container probe run 44638017591); now a boolean type (PRD-F43, PRD-F44).
@@ -2163,6 +2163,6 @@ published; the closed milestones `M1` to `M7` grouped earlier work. The first re
 | R9 Pydantic-only core (from the project rules) | PRD-Q3 |
 | R9 Python, floors | PRD-Q4 to Q9 |
 | R9 typed, tests, licence | PRD-Q10, Q11, Q13 |
-| Milestones v0.1, v0.2 | Section 6, before 1.0 |
+| Milestones v0.1, v0.2 | Section 6, last paragraph |
 | Milestone "later" | PRD-L1, L2 |
 | Open questions (Elasticsearch adapter, write invalidation) | PRD-L1; section 8, question 5 |
