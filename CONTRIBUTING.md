@@ -64,15 +64,8 @@ A short paragraph on what changes for adopters.
 
 ## Hooks
 
-`uv run pre-commit install` installs the project's git hooks, and `uv run pre-commit run --all-files` runs them all.
-Four of them (`private-words`, `private-words-message`, `private-words-refs`, `private-words-history`) read a word list
-that only the maintainer has, and fail without it: the first two on every commit, the third on every checkout and
-switch, the fourth on every push. Skip exactly those four, as [CI](.github/workflows/ci.yml) does. Set it once in the
-shell you use for the clone, and it covers commit, checkout and push:
-
-```sh
-export SKIP=private-words,private-words-message,private-words-refs,private-words-history
-```
+`uv run pre-commit install` installs the project's git hooks, and `uv run pre-commit run --all-files` runs them all,
+as [CI](.github/workflows/ci.yml) does.
 
 ## Licence
 

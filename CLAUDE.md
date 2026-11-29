@@ -12,8 +12,8 @@ requirements and milestones. Notes about the application this was derived from l
 - `uv run basedpyright`
 - `uv run --frozen python scripts/trace_check.py` checks that the specs in `spec/` trace to the PRD; its
   docstring lists every check.
-- `uv run pre-commit install` once per clone (it installs the pre-commit, commit-msg, pre-push and post-checkout
-  hooks); `uv run pre-commit run --all-files` runs every hook by hand.
+- `uv run pre-commit install` once per clone (it installs the pre-commit and commit-msg hooks);
+  `uv run pre-commit run --all-files` runs every hook by hand.
 - `uv run pytest --cov=datatables_backend --cov=scripts --cov-branch --cov-report=xml && uv run diff-cover coverage.xml
   --compare-branch=origin/main --fail-under=95` checks the changed lines close to CI (CI's 3.14 leg compares with the
   PR base or the push's previous commit).
@@ -29,13 +29,6 @@ requirements and milestones. Notes about the application this was derived from l
   Server also needs Microsoft's ODBC Driver 18. The SQL tests own the tables `dtb_test_people`, `dtb_test_tags` and
   `dtb_test_stamps`, and the live OpenSearch tests own the indices `dtb-test-docs`, `dtb-test-docs-phrases`,
   `dtb-test-docs-lines` and `dtb-test-docs-oracle`: each run drops them first.
-
-The private-word hooks read a word list kept outside the repository, from the file `DTB_PRIVATE_WORDS` names. Without
-it they fail closed ("could not check"), so set it before committing; never read or print the list. CI skips them, and
-nothing scans what is authored on GitHub itself. A commit or checkout fails while a local ref name holds a word, and a
-push fails while any object in the repository does, reachable or not: drop a leftover with `git stash drop`, then
-`git reflog expire --expire-unreachable=now --all` and `git gc --prune=now`. `scripts/private_word_scan.py`'s
-docstring lists what the scans read and what they do not cover.
 
 The supported range is Python 3.12+ (tested on 3.12–3.15), Pydantic 2.10+ (2.12+ on 3.14 and 2.14+ on 3.15, the first
 with a wheel for each), SQLAlchemy 2.0.31+ (2.0.30 fails to import on 3.13), opensearch-py 2.6+, FastAPI 0.133+ and
