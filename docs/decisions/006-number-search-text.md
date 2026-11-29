@@ -23,8 +23,9 @@ for each of 20 words.
 The columns: a double precision float (`Float(53)`), a single precision one (`Float(24)`, which is `real` on
 PostgreSQL and SQL Server and `FLOAT` on MySQL), `Numeric(10, 2)` and an integer. The values: 12.5, 17.0, 0.1,
 1234567.0, 1e20, 1e-7, -3.25, 0.0, 123456789.12345679 and 1.5e300 for the floats (the first eight for single
-precision); 12.5, 17, 0.1, 1234567, -3.25, 0, 12.50 and 99999999.99 for the decimal. Not measured: MariaDB, other
-drivers, `DECIMAL` columns of other scales, and a `real` on SQLite and SQL Server beyond the values above.
+precision); 12.5, 17, 0.1, 1234567, -3.25, 0, 12.50 and 99999999.99 for the decimal. Not measured: MariaDB (its
+single precision `FLOAT` was run by CI on 2026-11-29, see the decision), other drivers, `DECIMAL` columns of other
+scales, and a `real` on SQLite and SQL Server beyond the values above.
 
 ## What a double column's cast text is
 
@@ -47,8 +48,9 @@ a search for `e+`, `0` or `1e` finds the rows by their exponent text.
 
 A single precision column: SQLite has one `REAL` type, so it is the double's. SQL Server has the same six digits
 (the stored value is the single one: 0.1 reads back as 0.10000000149011612). On PostgreSQL 1234567 is
-`1.234567e+06` (the other values as for a double), so a search for `1234567` finds nothing there. On MySQL the cast
-text of 1234567 is `1234570`, which is also what the driver returns: what the column holds is not known.
+`1.234567e+06` (the other values as for a double), so a search through this cast for `1234567` finds nothing
+there. On MySQL the cast text of 1234567 is `1234570`, which is also what the driver returns: what the column holds
+is not known.
 
 ## What a decimal and an integer column's cast text is
 
@@ -95,14 +97,15 @@ the cast loses digits.
   as the database spells it. A spelling is not made uniform: it has no use (the search `17` finds 17.0 everywhere,
   as a substring), and a uniform form needs a different expression on each engine.
 - What the library adds is the one promise that matters to a user, and only where a database breaks it: **a search for
-  a number as the table shows it finds its row**, on a double precision or a decimal column. SQL Server breaks it
-  for a float of more than six digits, so a column of a float type (`Float`, `REAL`, `DOUBLE`, also under a
-  `TypeDecorator`) is cast there by `FORMAT(x, 'R', 'en-US')`. Every other database, and every other column type,
-  keeps its own `CAST`.
-- PostgreSQL's single precision `real` is not covered: its text writes 1234567 with an exponent. The adopter declares
-  double precision, which `docs/databases.md` says. Fixing it would add a cast to `float8` on PostgreSQL; it can be
-  added later without a change of schema.
-- The test pins the double and the decimal column only (SPEC-F23.4): a test of single precision would freeze
-  PostgreSQL's miss.
+  a number as the table shows it finds its row**, on a float or a decimal column. SQL Server breaks it for a float of
+  more than six digits, so a column of a float type (`Float`, `REAL`, `DOUBLE`, also under a `TypeDecorator`) is cast
+  there by `FORMAT(x, 'R', 'en-US')`. PostgreSQL breaks it for a single precision `real` of a million or more, whose
+  text writes 1234567 with an exponent, so there a float of that size is cast to `float8` before its text (#262,
+  2026-11-29; it was first left to the adopter's schema, against the design test). A smaller one keeps its own text:
+  a `float8` writes a `real` by its binary value, 0.7 as `0.699999988079071`, which a search for `0.7` misses. Every
+  other database, and every other column type, keeps its own `CAST`.
+- The test pins the double, the single precision and the decimal column (SPEC-F23.4). MySQL's single precision
+  `FLOAT` shows 1234570 for 1234567 in the table too, so its search for `1234567` finding nothing is pinned as
+  today's result.
 - Not done: a uniform text, and a `DECIMAL` cast. A request that searches a float column on SQL Server pays the
   four times on each statement that holds the search; a request without such a search does not use the expression.
