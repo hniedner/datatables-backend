@@ -9,6 +9,7 @@ from collections.abc import Callable
 from collections.abc import Mapping
 import json
 import logging
+import math
 import re
 from typing import Any
 from typing import cast
@@ -3453,6 +3454,54 @@ def test_a_double_or_a_scaled_float_kind_checks_a_number_as_a_double_and_sends_i
     assert response.error is None
     sent = int(text) if text.isdigit() else float(text)  # a whole number goes as an int, any other as a float
     assert [client.searches[0]['query']] == [{'bool': {'must': [{'term': {'n': sent}}]}}]
+
+
+def scaled(factor: float, **body: Any) -> tuple[DTResponse, Client]:
+    client = Client()
+    column = IndexColumn('n', type='number', number='scaled_float', scaling_factor=factor)
+    table = SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
+    return table.fetch_sync(request('id', 'n', **body), client), client
+
+
+@pytest.mark.parametrize('factor', [100, 0.5])
+def test_a_declared_scaling_factor_refuses_a_number_the_field_would_clamp(factor: float):
+    """SPEC-D23.21: the field stores a number times its factor as a long and reads a query's number so too, clamping
+    one whose scaled value passes 2^63 to the largest value it holds (MEASURED, decision 011). So the scaled value
+    2^63 itself, which the largest stored value scales to, is sent, and the next double beyond it either way is
+    `invalid_number`, as are 1e300 and -1e300, with nothing sent. The two factors catch a factor applied the wrong
+    way round. A bound and a list reach the same check."""
+    edge = 2.0**63 / factor
+    for text in (repr(edge), repr(-edge)):
+        assert scaled(factor, **criterion('n', '=', text))[0].error is None
+    for text in (repr(math.nextafter(edge, math.inf)), repr(-math.nextafter(edge, math.inf)), '1e300', '-1e300'):
+        response, client = scaled(factor, **criterion('n', '=', text))
+        reason = refused(response, 'invalid_number')
+        assert f'scaling_factor {factor}' in reason
+        assert f'between {-edge} and {edge}' in reason
+        assert client.searches == []
+    for body in (criterion('n', '>=', '1e300'), {'column_search': {'n': {'multi_values': ['1e300']}}}):
+        refused(scaled(factor, **body)[0], 'invalid_number')
+
+
+@pytest.mark.parametrize(
+    ('column', 'message'),
+    [
+        (IndexColumn('n', type='number', number='double', scaling_factor=100), r'"n".*scaling_factor.*scaled_float'),
+        (IndexColumn('n', scaling_factor=100), r'"n".*scaling_factor.*scaled_float'),
+        *(
+            (IndexColumn('n', type='number', number='scaled_float', scaling_factor=cast(Any, factor)), r'"n".*positive')
+            for factor in (0, -1, math.nan, math.inf, 10**400, True, '100')
+        ),
+    ],
+)
+def test_a_scaling_factor_is_a_positive_number_on_a_scaled_float_column_or_a_schema_error(
+    column: IndexColumn, message: str
+):
+    """SPEC-D23.22: a factor on another kind would refuse by a rule the field does not have, and one that is no
+    positive finite number would refuse every number or none; each is the server's mistake, found when the table is
+    built."""
+    with pytest.raises(SchemaError, match=message):
+        SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
 
 
 def test_a_text_that_is_not_declared_is_the_default_text_and_keyword_field():

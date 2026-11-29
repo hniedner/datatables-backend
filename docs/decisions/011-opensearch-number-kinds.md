@@ -66,7 +66,8 @@ The owner decided on 2026-11-25 (one point revised on 2026-11-27, below), and PR
   `scaled_float` 255 digits and 1e300, so those columns need no check beyond that (INFERRED for the values not sent).
 - The two answers without an error are stated limits (PRD section 5, `docs/databases.md`): a declared `unsigned_long`
   refuses `-1` where an undeclared column does not, and a `scaled_float` clamps declared or not (INFERRED for a declared
-  one: it sends the same body).
+  one: it sends the same body). Since #287, one that also declares its `scaling_factor` refuses such a number (the
+  section at the end).
 - The live test `test_a_declared_kind_refuses_where_the_server_does_and_answers_where_it_answers` sends each edge pair
   of the table above through a declared and an undeclared column on both servers, so the exact edges the library
   carries (the `byte` and `short` edge at 2^31 and the `float` rounding edge) are checked against the server on every
@@ -78,3 +79,24 @@ It is `tools/measure_47.py` at commit 28f9d78, which pull request #199 keeps (cl
 field type a list of values at and past its edge, and for each value `{'term': {field: n}}`, `{'terms': {field: [n]}}`
 and `{'range': {field: {'gte': n}}}` or `lte`; a `TransportError` is printed with its status and the first 260
 characters of its reason, which cuts the reason of a value of 255 digits short.
+
+## Where a `scaled_float` clamps (2026-11-29, #287)
+
+MEASURED 2026-11-29 on OpenSearch 3.10.0 and 2.19.7 (CI's image digests, security off), as a one-off run on the local
+VM. Both servers answered alike. The index had two `scaled_float` fields: `h` with `scaling_factor` 100 and `q` with
+0.5. Three documents held each field's largest value ((2^63-1) / factor), its smallest (-2^63 / factor), and a small
+one. For each field the script sent the number whose scaled value is 2^63 as a double (`at`), the doubles just below
+and just above it, their negatives, and ±1e300, in a `term`, a `terms`, and a `range` with `gte` and with `lte`.
+
+- `at` finds the document holding the largest value in a `term` and a `terms` (that document stores exactly that
+  number, which scales to 2^63 and is held as the largest long), and `-at` finds the smallest. Both are right.
+- `above` and 1e300 also find the largest, and their negatives the smallest. The field clamps a scaled value beyond
+  ±2^63 to its extremes, which is a wrong match without an error. A `range` clamps alike.
+- `below` (scaled value 2^63 - 1024) finds nothing in a `term`, as a number no document holds.
+
+So the edge is a scaled value of ±2^63, inclusive, for both factors. The library computes the product as a double.
+Whether the server rounds the product as a double or exactly decides only a number within one unit in the last
+place of the edge, and the two factors measured do not tell them apart (INFERRED; #237). `IndexColumn(...,
+scaling_factor=...)` refuses a number beyond it with `invalid_number` (`_SCALED_EDGE` in `opensearch.py`). Without
+the factor the clamp stays a stated limit. `_field_caps` does not report `scaling_factor` (decision 013), so the
+start-up check cannot compare a declared factor with the mapping's.
