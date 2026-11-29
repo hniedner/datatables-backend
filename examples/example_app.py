@@ -19,7 +19,6 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Annotated
 from typing import Any
-from typing import Literal
 
 from fastapi import Depends
 from fastapi import FastAPI
@@ -91,15 +90,25 @@ SessionDep = Annotated[AsyncSession, Depends(session)]
 app = FastAPI(lifespan=lifespan)
 
 
+def static_page(name: str) -> str:
+    return Path(__file__).with_name(name).read_text(encoding='utf-8')
+
+
 @app.get('/', response_class=HTMLResponse)
 async def index() -> str:
-    return Path(__file__).with_name('index.html').read_text(encoding='utf-8')
+    return static_page('index.html')
 
 
-@app.get('/{major}/', response_class=HTMLResponse)
-async def page(major: Literal['dt3', 'dt2']) -> str:
-    # One static page per tested DataTables major; both post to the one route below
-    return Path(__file__).with_name(f'{major}.html').read_text(encoding='utf-8')
+# One page per tested DataTables major, each a fixed file (no file name is built from the request); both post to the
+# one route below
+@app.get('/dt3/', response_class=HTMLResponse)
+async def page_dt3() -> str:
+    return static_page('dt3.html')
+
+
+@app.get('/dt2/', response_class=HTMLResponse)
+async def page_dt2() -> str:
+    return static_page('dt2.html')
 
 
 @app.post('/items/table')
