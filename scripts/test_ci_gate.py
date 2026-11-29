@@ -63,9 +63,9 @@ def test_a_tag_run_releases_whatever_started_it() -> None:
 
 
 def test_the_tagging_job_runs_only_after_a_passing_push_to_this_repository() -> None:
-    """A failed CI must not tag, nor a pull request (a fork's head branch may be called main); the job checks out main's
-    commit with its history and tags, keeps no credential in the checkout, and its token holds nothing beyond creating
-    the tag, dispatching the release and reading who merged."""
+    """A failed CI must not tag, nor a pull request (a fork's head branch may be called main); the job checks out main
+    with its history and tags, keeps no credential in the checkout, and its token holds nothing beyond creating the
+    tag, dispatching the release and reading who merged."""
     workflow = yaml.safe_load((ROOT / '.github/workflows/tag.yml').read_text())
     assert workflow[True]['workflow_run'] == {'workflows': ['CI'], 'types': ['completed'], 'branches': ['main']}
     assert workflow['permissions'] == {}
@@ -75,11 +75,7 @@ def test_the_tagging_job_runs_only_after_a_passing_push_to_this_repository() -> 
         'github.event.workflow_run.head_repository.full_name == github.repository'
     )
     assert job['permissions'] == {'contents': 'write', 'actions': 'write', 'pull-requests': 'read'}
-    assert job['steps'][0]['with'] == {
-        'persist-credentials': False,
-        'ref': '${{ github.event.workflow_run.head_sha }}',
-        'fetch-depth': 0,
-    }
+    assert job['steps'][0]['with'] == {'persist-credentials': False, 'fetch-depth': 0}
     assert workflow['concurrency'] == {
         'group': 'tag-${{ github.event.workflow_run.head_sha }}',
         'cancel-in-progress': False,

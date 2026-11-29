@@ -8,8 +8,8 @@ name: Tag
 # merge whose CI fails is not tagged until a re-run of that CI passes; if the dispatch fails after the tag was created,
 # `gh workflow run release.yml --ref v<version>` starts the release.
 on:
-  # Runs main's copy of this file on main's commit, and only for a push (not a pull request, whose head branch may also
-  # be called main): no code from a pull request is checked out or run.
+  # Runs main's copy of this file on main's latest commit, and only for a push (not a pull request, whose head branch
+  # may also be called main): no code from a pull request is checked out or run.
   workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [CI]
     types: [completed]
@@ -38,11 +38,12 @@ jobs:
       actions: write # dispatches release.yml on it
       pull-requests: read # reads who merged the pull request
     steps:
+      # main's latest commit, not the run's: release_tag.py reads both versions with `git show <sha>:...`, so the
+      # history is enough, and the script that runs is main's own
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha }}
-          fetch-depth: 0 # the first parent and the tags
+          fetch-depth: 0 # the merge, its first parent and the tags
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
