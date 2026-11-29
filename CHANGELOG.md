@@ -11,17 +11,18 @@ and the versioning policy is in the README.
   9999-12-31 finds the rows that use it as an open-end marker, and `<=`, `between` up to it, a list entry and
   `contains` of `9999` are answered too (PRD-F24). Only `>` 9999-12-31 is still refused, with a reason that says so.
   Before, every condition with that day was refused with `invalid_date`.
-- A SQL source that holds a `UNION` (or another compound select) anywhere, a subquery over one included, needs
-  `unique_key`: without it the table raises `SchemaError` when it is built. SQLAlchemy reports the first branch's
-  primary key for a union, which another branch can repeat, so rows that shared key values could repeat or go missing
-  across pages. A table that used to build and now fails to build is the declaration being wrong.
+- A SQL source whose rows come from a `UNION` (or another compound select), such as a union's subquery, a subquery
+  over one or a join with one, needs `unique_key`: without it the table raises `SchemaError` when it is built.
+  SQLAlchemy reports the first branch's primary key for a union, which another branch can repeat, so rows that shared
+  key values could repeat or go missing across pages. A union in a `WHERE` only filters, and is judged as before. A
+  table that used to build and now fails to build is the declaration being wrong.
 
 ### Fixed
 
 - A column declared with a name or `field` of only white space, or with a `searchable` or `fold_case` that is not a
   bool or an `orderable` that is neither a bool nor `None`, now raises `SchemaError` when the table is built, naming
-  the column or what was written, and the fix. Before, such a table built: a blank name or `field` was sent as it is
-  (on SQL it was refused only as a missing column, with no fix), and a flag was read as it happened to
+  the column or what was written, and the fix. Before, a blank name or `field` built on OpenSearch and was sent as it
+  is (on SQL it was refused only as a missing column, with no fix), and a flag built and was read as it happened to
   (`searchable='no'` made the column searchable, and on SQL `orderable=0` made it orderable). A table that used to
   build and now fails to build is the declaration being wrong.
 - A `search_value` hook object that is false as a bool now runs. Before, it was skipped, and the column was compared

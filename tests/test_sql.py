@@ -4274,6 +4274,19 @@ def subquery_over_a_union() -> Any:
     return select(union_of_a_table_with_itself()).subquery()
 
 
+def join_of_a_union() -> Any:
+    union = union_of_a_table_with_itself()
+    return union.join(people, union.c.id == people.c.id)
+
+
+def alias_of_a_union() -> Any:
+    return union_of_a_table_with_itself().alias('again')
+
+
+def cte_of_a_union() -> Any:
+    return union_all(select(people.c.id), select(people.c.id)).cte()
+
+
 @pytest.mark.parametrize(
     'make_source',
     [
@@ -4286,6 +4299,9 @@ def subquery_over_a_union() -> Any:
         subquery_of_no_table,  # SPEC-D11.2: no table, so no key at all
         union_of_a_table_with_itself,  # SPEC-D11.3: a key is reported, and repeats
         subquery_over_a_union,  # SPEC-D11.3: the union is found inside another subquery too
+        join_of_a_union,  # SPEC-D11.3: and on a side of a join
+        alias_of_a_union,
+        cte_of_a_union,
     ],
     ids=[
         'table',
@@ -4297,6 +4313,9 @@ def subquery_over_a_union() -> Any:
         'subquery-of-no-table',
         'union',
         'subquery-over-a-union',
+        'join-of-a-union',
+        'alias-of-a-union',
+        'cte-of-a-union',
     ],
 )
 def test_a_source_that_has_no_unique_key_needs_one_declared(make_source: Callable[[], Any]):
@@ -4310,16 +4329,19 @@ def test_a_source_that_has_no_unique_key_needs_one_declared(make_source: Callabl
 
 
 def test_a_source_with_its_whole_primary_key_needs_no_declared_key():
-    """SPEC-D11.2: the check is not a blanket ban on subqueries or joins. A join on the key of both tables keeps one of
-    the two columns (SQLAlchemy reduces them as equal), and is unique all the same."""
+    """SPEC-D11.2, SPEC-D11.3: the check is not a blanket ban on subqueries, joins or unions. A join on the key of both
+    tables keeps one of the two columns (SQLAlchemy reduces them as equal), and is unique all the same; a union that
+    only filters, in a `WHERE`, shows each row once."""
     source = composite()
     SQLTable(source, [Column('a')])
     SQLTable(select(source.c.a, source.c.b).subquery(), [Column('a')])
     other = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True))
     SQLTable(people.join(other, people.c.id == other.c.id), [Column('id', field='dtb_test_people_id')])
+    filtered = select(people).where(people.c.id.in_(union_of_a_table_with_itself().select())).subquery()
+    SQLTable(filtered, [Column('id')])
 
 
-@pytest.mark.parametrize('key', ['nope', ('a', 'nope'), ()])
+@pytest.mark.parametrize('key', ['nope', ('a', 'nope')])  # `()`: the test below
 def test_a_unique_key_the_source_cannot_use_is_a_schema_error(key: str | tuple[str, ...]):
     """SPEC-D11.1: the key must name a declared column."""
     with pytest.raises(SchemaError, match='unique_key'):
@@ -4328,7 +4350,11 @@ def test_a_unique_key_the_source_cannot_use_is_a_schema_error(key: str | tuple[s
 
 @pytest.mark.parametrize(
     ('key', 'said'),
-    [('', "unique_key='' names no column"), (('a', ' '), "unique_key names ' ', which no declared column has")],
+    [
+        ('', "unique_key='' names no column"),
+        ((), 'unique_key=() names no column'),
+        (('a', ' '), "unique_key names ' ', which no declared column has"),
+    ],
 )
 def test_an_empty_or_blank_unique_key_says_what_was_written(key: str | tuple[str, ...], said: str):
     """SPEC-D11.2: `''` was reported as naming an unknown column of no name, and a blank name could not be read."""

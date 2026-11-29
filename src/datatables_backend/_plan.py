@@ -374,8 +374,9 @@ def check_type(column: Column) -> None:
 def check_name(column: Column) -> None:
     """Raise ``SchemaError`` for a ``name`` or ``field`` that is empty or only white space. On OpenSearch an empty name
     with no ``field`` built a table that sent an empty field name (``null`` for ``None``); on both backends an empty
-    ``field`` was silently read as the name, and on SQL an empty or blank name or field was refused only as a missing
-    column (``None`` raised SQLAlchemy's ``ArgumentError``). The message says which was written."""
+    ``field`` was silently read as the name, and on SQL an empty or blank name with no ``field``, or a blank ``field``,
+    was refused only as a missing column (``None`` raised SQLAlchemy's ``ArgumentError``). The message says which was
+    written."""
     if not column.name or column.name.isspace():
         raise SchemaError(
             f'A column is declared with name={column.name!r}, which is empty or only white space. Give it a '

@@ -3475,18 +3475,23 @@ def test_an_empty_name_or_field_is_a_schema_error_that_says_what_was_written_and
 
 
 @pytest.mark.parametrize(
-    ('flag', 'value', 'accepted'),
+    ('field', 'flag', 'value', 'accepted'),
     [
-        ('searchable', 'no', 'True or False'),
-        ('orderable', 'yes', 'True, False or None'),
-        ('fold_case', 0, 'True or False'),
+        ('s', 'searchable', 'no', 'True or False'),
+        ('s', 'orderable', 'yes', 'True, False or None'),
+        ('s', 'fold_case', 0, 'True or False'),
+        ('_id', 'searchable', 'no', 'True or False'),  # held unsearchable, which hid what was written
+        ('_id', 'orderable', 'no', 'True, False or None'),  # was told it cannot be orderable
     ],
 )
-def test_a_flag_that_is_not_a_bool_is_a_schema_error_that_names_what_was_written(flag: str, value: Any, accepted: str):
+def test_a_flag_that_is_not_a_bool_is_a_schema_error_that_names_what_was_written(
+    field: str, flag: str, value: Any, accepted: str
+):
     """SPEC-D23.20: a dataclass field checks nothing at run time. `searchable='no'` built a searchable column, and
     `fold_case=0` one that silently compared by exact case."""
+    column = IndexColumn('s', field=field, **{flag: value})
     with pytest.raises(SchemaError) as raised:
-        SearchTable('docs', [IndexColumn('id', text='keyword'), IndexColumn('s', **{flag: value})], unique_key='id')
+        SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
     assert f'"s" declares {flag}={value!r}, which is not a bool' in str(raised.value)
     assert accepted in str(raised.value)
 
