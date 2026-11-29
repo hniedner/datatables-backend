@@ -135,9 +135,10 @@ _BOMS = [
 
 class CouldNotCheckError(Exception):
     """The scan cannot check: no usable word list (none readable, not UTF-8, a format, control or separator character
-    (Unicode Cf but the joiners U+200C and U+200D, Cc, Zl, Zp), a replacement character U+FFFD or a note after a
-    word, or no word in it), a ``--message`` call that does not name exactly one file, or an object could not be read.
-    (A failing git or file system raises CalledProcessError or OSError, which ``main`` answers the same way.)"""
+    (Unicode Cf but the joiners U+200C and U+200D, Cc, Zl, Zp), a replacement character U+FFFD, a note after a word or
+    a word that folds to nothing, or no word in it), a ``--message`` call that does not name exactly one file, or an
+    object could not be read. (A failing git or file system raises CalledProcessError or OSError, which ``main``
+    answers the same way.)"""
 
 
 def load_words() -> Words:
@@ -174,7 +175,11 @@ def _word(number: int, line: str) -> str:
     opened as UTF-8 and saved again: the word would match only text that lost the same letters, never the word as
     typed. And it refuses whitespace followed by ``#`` (``word  # note``), a note the list does not support: it would
     load as one word that never matches. So a word cannot hold whitespace and then ``#``; a phrase with plain spaces
-    and a ``#`` inside a word are fine."""
+    and a ``#`` inside a word are fine.
+
+    A ``+`` in a word is a space, as ``squeeze`` reads it on both sides, so ``c++x`` matches ``c x`` too: looser, never
+    a miss. A word that folds to nothing (only ``+``, a joiner or a variation selector) is refused, since every text
+    holds it."""
     word = line.strip()
     if re.search(r'\s#', fold(word)):  # first: a note after a tab gets the note's fix, which keeps the note
         raise CouldNotCheckError(
@@ -189,7 +194,12 @@ def _word(number: int, line: str) -> str:
             f'word list line {number} holds a replacement character (a letter lost when the list was converted to '
             'UTF-8): retype the word'
         )
-    return squeeze(word)
+    if not (squeezed := squeeze(word)):
+        raise CouldNotCheckError(
+            f'word list line {number} holds no letter once folded (only `+` or characters that render as nothing, '
+            'which every text holds): retype the word or remove the line'
+        )
+    return squeezed
 
 
 def _read_list(path: Path) -> str:

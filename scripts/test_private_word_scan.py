@@ -591,6 +591,20 @@ def test_the_turkish_dotted_and_dotless_i_match_i(tmp_path: Path, listed: str, t
     assert 'private word #2' in result.stderr
 
 
+@pytest.mark.parametrize(
+    'listed',
+    ['+', '\N{ZERO WIDTH NON-JOINER}', '\N{VARIATION SELECTOR-16}'],
+    ids=['a plus', 'a joiner', 'a variation selector'],
+)
+def test_a_list_word_that_folds_to_nothing_cannot_check(tmp_path: Path, listed: str):
+    """Such a word is in every text, so it would block every commit and push with a finding that is no private word."""
+    word_list = write(tmp_path / 'list.txt', f'{SECOND}\n{listed}\n')
+    result = scan(str(write(tmp_path / 'notes.md', 'nothing here\n')), words=word_list)
+    assert result.returncode == 2, result.stderr
+    assert 'word list line 2 holds no letter once folded' in result.stderr
+    assert ': retype the word or remove the line' in result.stderr  # the fix
+
+
 def test_a_list_line_number_counts_newlines_as_an_editor_does(tmp_path: Path):
     """A form feed on an earlier line is no line break to an editor, so the message must not count it as one."""
     listed = write(tmp_path / 'list.txt', f'{SECOND}\x0c\n{WORD[:3]}\u200b{WORD[3:]}\n')
