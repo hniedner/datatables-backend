@@ -388,7 +388,9 @@ class SearchTable:
             True when the mapping fits. False when the server refuses the call because the user lacks the
             privilege ``indices:data/read/field_caps`` (a 403; the ``read`` action group has it, ``search`` does
             not): the check then logs one warning that names the index and the privilege, and the table answers as
-            before. Any other failure of the call, such as a missing index or a cluster out of reach, raises.
+            before. Any 403 counts, so an index outside the patterns the user may read (a misspelt name, say) is
+            reported the same way. Any other failure of the call, such as a missing index or a cluster out of reach,
+            raises.
         """
         try:
             answer = await client.field_caps(index=self.index, params={'fields': self._mapped_fields()})
@@ -431,8 +433,8 @@ class SearchTable:
     def _not_checked(self) -> bool:
         """Log that the check could not run. The server's reason is not logged: it holds the user's name."""
         log.warning(
-            'datatables_mapping_not_checked: the user may not read the field types of "%s", so the declaration is '
-            'not checked against its mapping. Grant %s to check it.',
+            'datatables_mapping_not_checked: the server refused (403) to read the field types of "%s", so the '
+            'declaration is not checked against its mapping. The user may lack %s, or may not reach that index.',
             self.index,
             _FIELD_CAPS_PRIVILEGE,
             extra={'index': self.index, 'privilege': _FIELD_CAPS_PRIVILEGE},
@@ -820,7 +822,7 @@ def _type_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | No
         return None
     fix = _FITTING.get(mapped)
     if fix is None:
-        only_show = 'Name another key' if key else 'Declare it searchable=False, orderable=False'
+        only_show = 'Declare it searchable=False, orderable=False' + (', and name another key' if key else '')
         return f'{where}, mapped as {mapped}, which no column type reads. {only_show}.'
     return f'{where}, mapped as {mapped}, which its declaration does not read. Declare it {fix}.'
 
@@ -847,7 +849,7 @@ def _sort_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | No
     field = (_keyword(column) if _type_of(column) == 'string' else None) or column.source
     if all(entry.get('aggregatable') is not False for entry in _types(fields, field).values()):
         return None
-    fix = 'Name another key' if key else 'Declare it orderable=False'
+    fix = 'Declare it orderable=False' + (' and name another key' if key else '')
     return (
         f'The column "{column.name}" is sorted by "{field}", which cannot be sorted (it has no doc values). {fix}, '
         'or map the field with doc values.'

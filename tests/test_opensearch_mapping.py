@@ -146,7 +146,11 @@ def test_the_async_check_answers_as_the_sync_one():
         pytest.param(
             {'pages': caps('ip')}, r'"pages".*ip.*searchable=False, orderable=False', id='a-type-no-column-reads'
         ),
-        pytest.param({'id': caps('ip')}, r'"id".*ip.*Name another key', id='a-type-no-column-reads-on-the-key'),
+        pytest.param(
+            {'id': caps('ip')},
+            r'"id".*ip.*searchable=False, orderable=False, and name another key',
+            id='a-type-no-column-reads-on-the-key',
+        ),
         pytest.param({'title.keyword': caps('long')}, r'"title".*no keyword sub-field', id='sub-field-of-another-type'),
     ],
 )
@@ -183,7 +187,8 @@ def test_the_key_must_be_sortable_also_when_it_is_declared_neither_orderable_nor
     table = SearchTable('docs', [key, IndexColumn('code', text='keyword', orderable=False)], unique_key='id')
     unsortable = caps('keyword', aggregatable=False)
     assert re.search(
-        r'"id".*cannot be sorted.*Name another key', mismatch({'id': unsortable, 'code': caps('keyword')}, table)
+        r'"id".*cannot be sorted.*orderable=False and name another key',
+        mismatch({'id': unsortable, 'code': caps('keyword')}, table),
     )
     assert checked({'id': caps('keyword'), 'code': unsortable}, table) is True
 
