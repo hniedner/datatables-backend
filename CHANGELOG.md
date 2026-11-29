@@ -13,7 +13,7 @@ and the versioning policy is in the README.
   (`MalformedRequest`, logged as `datatables_length_refused`); a fraction was taken as the limit, and text or `None`
   raised a `TypeError` from the comparison.
 - `RowHooks(row_data=...)` is typed to return any `Mapping[str, object]`, so a type checker no longer refuses a hook
-  that returns, say, a `dict[str, str]`. Nothing changes at run time.
+  that returns, say, a `Mapping[str, str]` or a `TypedDict`. Nothing changes at run time.
 
 ## [0.3.0] - 2026-11-28
 
