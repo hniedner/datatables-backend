@@ -148,7 +148,7 @@ def test_the_async_check_answers_as_the_sync_one():
         ),
         pytest.param(
             {'id': caps('ip')},
-            r'"id".*ip.*searchable=False, orderable=False, and name another key',
+            r'"id".*ip.*searchable=False, orderable=False and name another key',
             id='a-type-no-column-reads-on-the-key',
         ),
         pytest.param({'title.keyword': caps('long')}, r'"title".*no keyword sub-field', id='sub-field-of-another-type'),
@@ -182,15 +182,16 @@ def test_each_mapping_type_a_declaration_reads_fits_it(column: Column, mapped: d
 
 def test_the_key_must_be_sortable_also_when_it_is_declared_neither_orderable_nor_searchable():
     """SPEC-D8.5: every order ends with the key's sort, so its field is checked whatever its flags; a column
-    declared `orderable=False` outside the key is not."""
+    declared `orderable=False` outside the key is not. The advice names only the flags still to declare: none
+    here, so only to name another key."""
     key = IndexColumn('id', text='keyword', orderable=False, searchable=False)
     table = SearchTable('docs', [key, IndexColumn('code', text='keyword', orderable=False)], unique_key='id')
     unsortable = caps('keyword', aggregatable=False)
-    assert re.search(
-        r'"id".*cannot be sorted.*orderable=False and name another key',
-        mismatch({'id': unsortable, 'code': caps('keyword')}, table),
-    )
+    text = mismatch({'id': unsortable, 'code': caps('keyword')}, table)
+    assert re.search(r'"id".*cannot be sorted.*\. Name another key, or map the field with doc values', text)
+    assert 'orderable=False' not in text
     assert checked({'id': caps('keyword'), 'code': unsortable}, table) is True
+    assert 'Name another key.' in mismatch({'id': caps('ip'), 'code': caps('keyword')}, table)
 
 
 def test_a_type_conflict_across_indices_is_a_schema_error_that_names_each_type_and_index():
@@ -253,6 +254,8 @@ def test_a_refused_privilege_returns_false_and_logs_once_what_to_grant(caplog: p
     assert '"docs"' in record.getMessage()
     assert 'indices:data/read/field_caps' in record.getMessage()
     assert 'secret-user' not in record.getMessage()
+    assert 'refused (403)' in record.getMessage()
+    assert 'may not reach that index' in record.getMessage()
     assert record.exc_info is None
     assert 'secret-user' not in repr(vars(record))
 
