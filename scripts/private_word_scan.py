@@ -48,8 +48,8 @@ since no hook runs for either; and the remote names of the other refs in one pus
 the hook (their objects are still scanned). Also not covered: escaped forms of a word (JSON ``\\uXXXX``, URL encoding,
 HTML entities); words inside compressed containers (zip-based office files, PDF streams, ``.gz``); a gitlink path
 at commit time, since the commit-stage hooks filter submodules out (``.gitmodules`` itself is scanned; the pre-push
-history scan finds the path); the Turkish dotted and dotless I, which casefolding does not equate with ``i``; and
-anything authored on GitHub itself or pushed from a clone without the hooks, since no server-side scan exists.
+history scan finds the path); and anything authored on GitHub itself or pushed from a clone without the hooks, since
+no server-side scan exists.
 
 The commit message is cut and stripped only where git's own commit template shows git will, and only in English: git
 must run with an English ``LC_MESSAGES`` for its template lines to be recognised. Under another locale the scan reads
@@ -106,6 +106,10 @@ _IGNORABLE_RANGES = [
 _IGNORABLE = re.compile('[' + ''.join(f'{chr(first)}-{chr(last)}' for first, last in _IGNORABLE_RANGES) + ']')
 #: The joiners a Persian or Indic word needs (U+200C, U+200D), which a list word may therefore hold
 _JOINERS = {chr(0x200C), chr(0x200D)}
+#: The Turkish dotless small i (U+0131), and the combining dot above (U+0307) that the dotted capital I (U+0130)
+#: casefolds to after `i`
+_DOTLESS_I = chr(0x0131)
+_DOT_ABOVE = chr(0x0307)
 
 _BOMS = [
     (codecs.BOM_UTF32_LE, 'utf-32'),
@@ -226,13 +230,15 @@ def content_hits(data: bytes, words: Words) -> list[int]:
 
 def fold(text: str) -> str:
     """Text in the one form words are compared in: NFKD, casefolded, then NFKD again, since Unicode does not promise
-    that casefolding keeps NFKD, and without the characters that render as nothing (``_IGNORABLE``). Canonically or
-    compatibly equal spellings (a decomposed `ü`, fullwidth letters) and a word split by a soft hyphen or a zero-width
-    space then compare equal, and the form is decomposed so that a combining mark after a word cannot merge with its
-    last letter."""
+    that casefolding keeps NFKD, without the characters that render as nothing (``_IGNORABLE``), and with the Turkish
+    dotless small i (U+0131) read as `i` and the dot above that the dotted capital I (U+0130) leaves after `i` dropped.
+    Canonically or compatibly equal spellings (a decomposed `ü`, fullwidth letters), a word split by a soft hyphen or a
+    zero-width space and a Turkish spelling of `i` then compare equal, and the form is decomposed so that a combining
+    mark after a word cannot merge with its last letter."""
     # Defensive: on Python 3.12-3.15 (Unicode 15.0-17.0) casefolding NFKD text always gives NFKD, so dropping the outer
     # NFKD changes nothing today and that mutant is equivalent.
-    return _IGNORABLE.sub('', unicodedata.normalize('NFKD', unicodedata.normalize('NFKD', text).casefold()))
+    folded = _IGNORABLE.sub('', unicodedata.normalize('NFKD', unicodedata.normalize('NFKD', text).casefold()))
+    return folded.replace(_DOTLESS_I, 'i').replace('i' + _DOT_ABOVE, 'i')
 
 
 def squeeze(text: str) -> str:

@@ -572,6 +572,24 @@ def test_a_list_word_holding_a_joiner_or_a_variation_selector_matches_the_word_a
         assert 'private word #2' in result.stderr
 
 
+@pytest.mark.parametrize(
+    ('listed', 'typed'),
+    [
+        (WORD, WORD.upper().replace('I', '\N{LATIN CAPITAL LETTER I WITH DOT ABOVE}')),
+        (WORD, WORD.replace('i', '\N{LATIN SMALL LETTER DOTLESS I}')),
+        (WORD.replace('i', '\N{LATIN SMALL LETTER DOTLESS I}'), WORD),
+    ],
+    ids=['dotted capital in the text', 'dotless small in the text', 'dotless small in the list'],
+)
+def test_the_turkish_dotted_and_dotless_i_match_i(tmp_path: Path, listed: str, typed: str):
+    """A Turkish keyboard writes the dotted capital I (U+0130) and the dotless small i (U+0131) where others write `I`
+    and `i`, and casefolding keeps them apart."""
+    word_list = write(tmp_path / 'list.txt', f'{SECOND}\n{listed}\n')
+    result = scan(str(write(tmp_path / 'notes.md', f'see {typed}\n')), words=word_list)
+    assert result.returncode == 1, result.stderr
+    assert 'private word #2' in result.stderr
+
+
 def test_a_list_line_number_counts_newlines_as_an_editor_does(tmp_path: Path):
     """A form feed on an earlier line is no line break to an editor, so the message must not count it as one."""
     listed = write(tmp_path / 'list.txt', f'{SECOND}\x0c\n{WORD[:3]}\u200b{WORD[3:]}\n')
