@@ -473,9 +473,11 @@ it goes away (PRD-D23).
   column is: at most 255 characters (PRD-F14) and finite as a double (PRD-F25).
 - **Two answers are wrong without an error:** `-1` in a list (`multi_values`, ColumnControl's list) on an
   `unsigned_long` field declared another kind finds the document holding 2^64-1, which OpenSearch reads it as; and a
-  number beyond a `scaled_float`'s range finds the document holding its largest value (pinned on a column declared
-  `scaled_float` by `tests/test_opensearch_live.py`), since its scaling factor is in the mapping, which neither a request nor the check reads
-  (#287). Declared `unsigned_long`, the first is refused; nothing fails.
+  number whose scaled value passes ±2^63 finds the document holding a `scaled_float`'s largest (or smallest) value
+  (MEASURED 2026-11-29, decision 011). Declared `unsigned_long`, the first is refused. Declared
+  `IndexColumn(..., number='scaled_float', scaling_factor=100)` with the mapping's factor, the second is refused too;
+  without the factor it is not, since the factor is in the mapping, which neither a request nor the start-up check
+  reads. Nothing fails.
 - **`byte` and `short`:** OpenSearch refuses them only beyond an `integer`'s range and answers 128 on a `byte`, so a
   declared `byte` or `short` carries the `integer` bounds. SQL bounds a `SmallInteger` by 16 bits (PRD-F25) and refuses
   40000; OpenSearch answers 40000 on a `short`, and the library follows each engine.

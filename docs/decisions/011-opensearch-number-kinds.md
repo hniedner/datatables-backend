@@ -78,3 +78,22 @@ It is `tools/measure_47.py` at commit 28f9d78, which pull request #199 keeps (cl
 field type a list of values at and past its edge, and for each value `{'term': {field: n}}`, `{'terms': {field: [n]}}`
 and `{'range': {field: {'gte': n}}}` or `lte`; a `TransportError` is printed with its status and the first 260
 characters of its reason, which cuts the reason of a value of 255 digits short.
+
+## Where a `scaled_float` clamps (2026-11-29, #287)
+
+MEASURED 2026-11-29 on OpenSearch 3.10.0 and 2.19.7 (CI's image digests, security off), as a one-off run on the local
+VM. Both servers answered alike. The index had two `scaled_float` fields: `h` with `scaling_factor` 100 and `q` with
+0.5. Three documents held each field's largest value ((2^63-1) / factor), its smallest (-2^63 / factor), and a small
+one. For each field the script sent the number whose scaled value is 2^63 as a double (`at`), the doubles just below
+and just above it, their negatives, and ±1e300, in a `term`, a `terms`, and a `range` with `gte` and with `lte`.
+
+- `at` finds the document holding the largest value in a `term` and a `terms` (that document stores exactly that
+  number, which scales to 2^63 and is held as the largest long), and `-at` finds the smallest. Both are right.
+- `above` and 1e300 also find the largest, and their negatives the smallest. The field clamps a scaled value beyond
+  ±2^63 to its extremes, which is a wrong match without an error. A `range` clamps alike.
+- `below` (scaled value 2^63 - 1024) finds nothing in a `term`, as a number no document holds.
+
+So the edge is a scaled value of ±2^63 as a double product, inclusive, for both factors. `IndexColumn(...,
+scaling_factor=...)` refuses a number beyond it with `invalid_number` (`_SCALED_EDGE` in `opensearch.py`). Without
+the factor the clamp stays a stated limit. `_field_caps` does not report `scaling_factor` (decision 013), so the
+start-up check cannot compare a declared factor with the mapping's.

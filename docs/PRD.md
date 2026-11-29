@@ -544,8 +544,11 @@ to infinity in their format (about 3.4e38 and 65520; a `half_float` field reads 
 `byte` and `short` carry the `integer` bounds: OpenSearch answers 128 on a `byte` and 40000 on a `short`, so the library
 follows the engine and SQL's 16-bit bound for a `SmallInteger` does not apply there. A `double` or `scaled_float` field
 refuses no finite number, so a column that declares either is checked by the floor alone.
-A `scaled_float` still clamps a number whose scaled value passes a `long`, because its scaling factor lives in the
-mapping, which no request reads and `_field_caps` does not report (PRD-D8, #287). The floor every number column has is at most 255 characters (PRD-F14) and
+A `scaled_float` clamps a number whose scaled value passes ±2^63 to the field's extremes. A column that declares
+the field's factor, `IndexColumn(..., number='scaled_float', scaling_factor=...)`, refuses such a number with
+`invalid_number`. Without the factor the number is sent, since the factor lives in the mapping, which no request
+reads and `_field_caps` does not report (PRD-D8). A `scaling_factor` on another kind, or one that is no positive
+finite number, raises `SchemaError` when the table is built. The floor every number column has is at most 255 characters (PRD-F14) and
 finite as a double (PRD-F25). A searchable number column that declares no kind, a plain `Column` included, raises
 `SchemaError` when the table is built, naming the column, the kinds and the fix: write the field's mapping type. A
 column declared `searchable=False` or one that reads the document id needs none. `number=` on a column that is no number
@@ -1971,7 +1974,7 @@ decides. Each difference is stated here; every other answer is the same.
   refuse no finite number); every number the library sends is finite as a double (PRD-F25), so a `double` field takes
   every one. Two answers are wrong without an error: `-1` in a list on an `unsigned_long` declared another kind finds
   the document holding 2^64-1, and a number beyond a `scaled_float`'s range finds the document holding its largest
-  value, which declaring `scaled_float` does not prevent (#287). A kind narrower than the field's (`integer` over a
+  value, unless the column declares the field's `scaling_factor`. A kind narrower than the field's (`integer` over a
   `long` field) refuses with `invalid_number` a number the field holds. The measurements are in
   docs/decisions/003-opensearch-number-ranges-and-fullwidth-marks.md and
   docs/decisions/011-opensearch-number-kinds.md.

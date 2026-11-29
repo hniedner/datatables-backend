@@ -12,6 +12,7 @@ column, which PRD v2 settles (PRD-F37). A boolean column follows PRD v2 already,
 from collections.abc import AsyncIterator
 from collections.abc import Iterator
 from contextlib import contextmanager
+import math
 import os
 import time
 from typing import Any
@@ -879,13 +880,21 @@ def test_a_declared_unsigned_long_refuses_minus_one_in_a_list_where_the_server_a
     assert numbers_in('n_unsigned', 'unsigned_long').fetch_sync(params, client).error_code == 'invalid_number'
 
 
-def test_a_scaled_float_answers_a_number_beyond_its_range_as_its_largest(client: OpenSearch):
-    """PRD section 5, decision 011: no request fails on a `scaled_float`; 1e300 finds the document that holds the
-    largest value, which is a wrong match without an error (#287)."""
-    response = numbers_in('n_scaled', 'scaled_float').fetch_sync(
-        request('id', 'n', **criterion('n', '=', '1e300')), client
-    )
-    assert ids(response) == ['c3']
+def test_a_declared_scaling_factor_refuses_where_a_scaled_float_clamps(client: OpenSearch):
+    """SPEC-D23.21 on a real server: `n_scaled` (factor 100) clamps a number whose scaled value passes 2^63 to the
+    largest value it holds, c3's, so without the factor the next double past the edge and 1e300 find c3, a wrong match
+    without an error. With `scaling_factor=100` both are `invalid_number`, and the edge itself, c3's own value, still
+    finds c3."""
+    edge = 2.0**63 / 100
+    past = repr(math.nextafter(edge, math.inf))
+    unscaled = numbers_in('n_scaled', 'scaled_float')
+    column = IndexColumn('n', field='n_scaled', type='number', number='scaled_float', scaling_factor=100)
+    declared = SearchTable(INDEX, [IndexColumn('id', text='keyword'), column], unique_key='id')
+    for text in (past, '1e300'):
+        params = request('id', 'n', **criterion('n', '=', text))
+        assert ids(unscaled.fetch_sync(params, client)) == ['c3']
+        assert declared.fetch_sync(params, client).error_code == 'invalid_number'
+    assert ids(declared.fetch_sync(request('id', 'n', **criterion('n', '=', repr(edge))), client)) == ['c3']
 
 
 def test_a_255_digit_number_is_answered_by_a_double_and_refused_by_a_float_field(client: OpenSearch):
