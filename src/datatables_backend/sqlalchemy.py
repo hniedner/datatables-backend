@@ -913,17 +913,13 @@ def _utc_default(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
     return compiler.process(element.clauses, **kw)
 
 
-# Not measured: coverage is taken on the SQLite leg (#261) and this runs only on PostgreSQL, where
-# test_the_global_search_finds_a_timezone_aware_column_by_its_utc_day runs it
 @compiles(_utc, 'postgresql')
-def _utc_postgresql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
+def _utc_postgresql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
     return f"({compiler.process(element.clauses, **kw)} AT TIME ZONE 'UTC')"
 
 
-# Not measured: coverage is taken on the SQLite leg (#261) and this runs only on SQL Server, where
-# test_a_column_search_finds_a_value_stored_at_another_offset_by_its_utc_day runs it
 @compiles(_utc, 'mssql')
-def _utc_mssql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
+def _utc_mssql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
     return f"SWITCHOFFSET({compiler.process(element.clauses, **kw)}, '+00:00')"
 
 
@@ -975,21 +971,18 @@ def _number_text_default(element: _number_text, compiler: SQLCompiler, **kw: obj
     return compiler.process(sql_cast(element.clauses.clauses[0], String), **kw)
 
 
-# Coverage is not taken here, as on SQL Server below: this runs only on PostgreSQL, where
-# test_a_number_as_the_table_shows_it_finds_its_row runs it. A `real` of a million or more is written with an exponent
-# (1.234567e+06), so it is widened to a double, whose text writes it whole. A smaller one keeps its own text: a double
-# writes a `real` by its binary value (0.7 as 0.699999988079071). A double column's text is the same in both branches
+# A `real` of a million or more is written with an exponent (1.234567e+06), so it is widened to a double, whose text
+# writes it whole. A smaller one keeps its own text: a double writes a `real` by its binary value (0.7 as
+# 0.699999988079071). A double column's text is the same in both branches
 @compiles(_number_text, 'postgresql')
-def _number_text_postgresql(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
+def _number_text_postgresql(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:
     number = element.clauses.clauses[0]
     widened = sql_cast(sql_cast(number, DOUBLE_PRECISION), String)
     return compiler.process(case((func.abs(number) < _EXPONENT_FROM, sql_cast(number, String)), else_=widened), **kw)
 
 
-# Not measured: coverage is taken on the SQLite leg (#261) and this runs only on SQL Server, where
-# test_a_number_as_the_table_shows_it_finds_its_row runs it. FORMAT without a culture follows the session's language
-# (Microsoft's documentation, not run here); with 'de-DE' it writes a comma, and it refuses 'invariant' (measured,
-# docs/decisions/006)
+# FORMAT without a culture follows the session's language (Microsoft's documentation, not run here); with 'de-DE' it
+# writes a comma, and it refuses 'invariant' (measured, docs/decisions/006)
 @compiles(_number_text, 'mssql')
-def _number_text_mssql(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:  # pragma: no cover
+def _number_text_mssql(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:
     return f"FORMAT({compiler.process(element.clauses, **kw)}, 'R', 'en-US')"
