@@ -276,7 +276,7 @@ def test_the_counts_before_a_refusal_are_the_ones_the_search_reports(
     code, counts = expected
     narrow = SearchTable(INDEX, COLUMNS, unique_key='id', **narrowed)
     response = narrow.fetch_sync(request(*NAMES, **asked), client)
-    assert (response.error_code, response.data) == (code, [])
+    assert (response.errorCode, response.data) == (code, [])
     assert (response.recordsTotal, response.recordsFiltered) == counts
 
 
@@ -290,7 +290,7 @@ def test_a_page_within_a_scope_is_read_from_the_end_or_refused_by_the_counts_of_
     last = scoped.fetch_sync(request(*NAMES, start=3, length=1, order=order), client, scope=scope)
     assert (ids(last), (last.recordsTotal, last.recordsFiltered)) == (['e5'], (4, 4))
     refused = scoped.fetch_sync(request(*NAMES, start=1, length=2, order=order), client, scope=scope)
-    assert (refused.error_code, refused.data) == ('page_out_of_range', [])
+    assert (refused.errorCode, refused.data) == ('page_out_of_range', [])
     assert (refused.recordsTotal, refused.recordsFiltered) == (4, 4)
 
 
@@ -865,7 +865,7 @@ def test_a_declared_kind_refuses_where_the_server_does_and_answers_where_it_answ
     field = NUMBER_FIELDS[kind]
     assert numbers_in(field, kind).fetch_sync(request('id', 'n', **criterion('n', '=', last)), client).error is None
     params = request('id', 'n', **criterion('n', '=', first))
-    assert numbers_in(field, kind).fetch_sync(params, client).error_code == 'invalid_number'
+    assert numbers_in(field, kind).fetch_sync(params, client).errorCode == 'invalid_number'
     with pytest.raises(RequestError):
         numbers_in(field, 'double').fetch_sync(params, client)
 
@@ -877,7 +877,7 @@ def test_a_declared_unsigned_long_refuses_minus_one_in_a_list_where_the_server_a
     holds it, without an error, so a column declared `double` returns c3 for a list of -1. The right kind refuses it."""
     params = request('id', 'n', column_search={'n': {'multi_values': ['-1']}})
     assert ids(numbers_in('n_unsigned', 'double').fetch_sync(params, client)) == ['c3']
-    assert numbers_in('n_unsigned', 'unsigned_long').fetch_sync(params, client).error_code == 'invalid_number'
+    assert numbers_in('n_unsigned', 'unsigned_long').fetch_sync(params, client).errorCode == 'invalid_number'
 
 
 def test_a_declared_scaling_factor_refuses_where_a_scaled_float_clamps(client: OpenSearch):
@@ -893,7 +893,7 @@ def test_a_declared_scaling_factor_refuses_where_a_scaled_float_clamps(client: O
     for text in (past, '1e300'):
         params = request('id', 'n', **criterion('n', '=', text))
         assert ids(unscaled.fetch_sync(params, client)) == ['c3']
-        assert declared.fetch_sync(params, client).error_code == 'invalid_number'
+        assert declared.fetch_sync(params, client).errorCode == 'invalid_number'
     assert ids(declared.fetch_sync(request('id', 'n', **criterion('n', '=', repr(edge))), client)) == ['c3']
 
 
@@ -901,7 +901,7 @@ def test_a_255_digit_number_is_answered_by_a_double_and_refused_by_a_float_field
     """SPEC-D23.7 on a real server: the floor of every number column, a number of at most 255 characters, is finite as a
     double, which `double` takes; a `float` field refuses it, which is why `float` has a kind."""
     params = request('id', 'n', **criterion('n', '=', '9' * 255))
-    assert numbers_in('n_float', 'float').fetch_sync(params, client).error_code == 'invalid_number'
+    assert numbers_in('n_float', 'float').fetch_sync(params, client).errorCode == 'invalid_number'
     with pytest.raises(RequestError):
         numbers_in('n_float', 'double').fetch_sync(params, client)
 
@@ -1201,10 +1201,10 @@ def test_a_page_read_by_the_reversed_sort_is_the_page_the_ordinary_way_gives(
             got, expected = small.fetch_sync(asked, client), wide.fetch_sync(asked, client)
             where = f'start {start}, length {length}'
             if start + length <= 3 or 5 - start <= 3:
-                assert got.error_code is None, where
+                assert got.errorCode is None, where
                 assert ids(got) == ids(expected), where
             else:
-                assert got.error_code == 'page_out_of_range', where
+                assert got.errorCode == 'page_out_of_range', where
 
 
 def test_a_renamed_column_is_searched_by_its_stored_field_and_reaches_the_client_by_its_name(client: OpenSearch):

@@ -7,10 +7,25 @@ and the versioning policy is in the README.
 
 ### Added
 
+- `datatables_backend.fastapi.DATATABLES_OPENAPI_RESPONSES` and `DATATABLES_OPENAPI_REQUEST`: pass them to a route as
+  `responses=` and `openapi_extra=` and its OpenAPI document shows the answer, the 422 (an object under `detail`, not
+  FastAPI's default list), the 400 and the request: the JSON object typed, a form as text fields (#295).
+- `datatables_backend.USER_ERROR_CODES`: the user-error codes as a `frozenset`, to tell a user's mistake from a
+  `query_failed` at run time.
+- `docs/usage.md` shows an answer for a failure that is not the user's (`DTResponse.query_failed`) and how the library's
+  log reaches structlog. The README says how to run the example application.
 - The example application serves the same table through one route to a DataTables 3 page (3.1.6, ColumnControl
   2.1.3) and a DataTables 2 page (2.3.8 with jQuery 4.1.0, ColumnControl 1.2.1). Its test pins both pages' captured
   requests, which are the same. The README's "Tested with" names both majors: the current one and the one before it
   are tested, and DataTables 1.10 and later send the same protocol but are not tested (#296).
+
+### Changed
+
+- The answer's `error_code` is now `errorCode`, in the JSON (`to_dict()`, a FastAPI answer) and as the `DTResponse`
+  attribute and constructor argument, like DataTables' other camelCase keys (`recordsTotal`, `recordsFiltered`). The
+  codes are unchanged. A client that reads `error_code` reads `errorCode` instead; Python code that reads
+  `response.error_code` or passes `error_code=` uses `errorCode`. The log records keep their `error_code` attribute
+  (#298). **Breaking:** the next release is a minor one.
 
 ## [0.4.0] - 2026-11-29
 

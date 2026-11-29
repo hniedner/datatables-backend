@@ -54,7 +54,7 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-A10.1** [FastAPI] The base request with `draw` 5 and `length` `abc` → HTTP 422 in FastAPI's default shape,
   with `draw` inside `detail`: `{"detail": {"draw": 5, ...}}` (the owner's decision of 2026-11-20); the same request
   with `draw` `x` → HTTP 422 whose `detail` holds no `draw` key.
-- **SPEC-A11.1** [FastAPI] SearchBuilder `=` `abc` on `price` → HTTP 200 with `error`, `error_code`
+- **SPEC-A11.1** [FastAPI] SearchBuilder `=` `abc` on `price` → HTTP 200 with `error`, `errorCode`
   `invalid_number`, `draw`, `recordsTotal` 0, `recordsFiltered` 0 and `data` `[]`.
 - **SPEC-A11.2** [FastAPI] Through an app over an OpenSearch table whose client is never asked (each case is refused
   before a server is asked; `page_out_of_range` exists only there, PRD-C12), each of these answers HTTP 200 with its
@@ -64,7 +64,7 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   `max_result_window` 3, `start` 4, `length` 3 → `page_out_of_range`. The dependency takes no option that changes the
   status.
 - **SPEC-A11.3** [FastAPI] Through an app over an OpenSearch table of 61 text columns, a global search of 16 words
-  (976 conditions) → HTTP 200 with error_code `request_too_large` and the request's `draw`.
+  (976 conditions) → HTTP 200 with errorCode `request_too_large` and the request's `draw`.
 - **SPEC-A12.1** [all] Both tables have the public methods `fetch` and `fetch_sync`; the OpenSearch table also has
   its own start-up check, `check_mapping` and `check_mapping_sync` (PRD-D8), and neither has any other. Each of
   `fetch` and `fetch_sync` takes `params` and the handle by position only and `scope` by keyword only, with the
@@ -78,3 +78,16 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-A12.3** [review] Each table is assignable to `SyncTable` and `AsyncTable` with its own handle and scope types
   (`Session | Connection` and `ColumnElement[bool]`; `OpenSearch` and `Mapping[str, Any]`, and the async forms):
   basedpyright checks `tests/test_tables.py`.
+- **SPEC-A13.1** [FastAPI] On a route given both descriptions, a malformed request, with `draw` 5 and with `draw` `x`,
+  gets a 422 body that the documented 422 schema accepts (`detail` an object with `message`, and `draw` when it was
+  read), and that schema refuses FastAPI's default list of validation errors.
+- **SPEC-A13.2** [FastAPI] On that route, annotated `-> dict[str, Any]`, the document lists the statuses 200, 400 and
+  422; the 200 schema has exactly `draw`, `recordsTotal`, `recordsFiltered`, `data`, `error` and `errorCode`, and the
+  400 schema accepts the disconnect's body.
+- **SPEC-A13.3** [FastAPI] The documented request body has the media types `application/json`,
+  `application/x-www-form-urlencoded` and `multipart/form-data`; the JSON schema has the top-level properties of
+  `DTParams`, each form an object of text fields, and every `$ref` in the document resolves to a component.
+- **SPEC-A13.4** [FastAPI] The JSON schema is typed below its top level: a column's items have `data`, `name`,
+  `searchable`, `orderable` and `search`, and a SearchBuilder criterion `condition`, `origData` and `value`; a group
+  inside a group is an object with no properties; `draw` has a `maximum`, as `length` does; and no key of the document
+  is `ge`, `gt`, `le` or `lt`.

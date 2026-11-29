@@ -1,6 +1,6 @@
-"""A FastAPI dependency that reads a DataTables request.
+"""A FastAPI dependency that reads a DataTables request, and the OpenAPI description of its route.
 
-@app.post('/users/table')
+@app.post('/users/table', responses=DATATABLES_OPENAPI_RESPONSES, openapi_extra=DATATABLES_OPENAPI_REQUEST)
 async def users_table(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
     return (await users.fetch(params, session)).to_dict()
 """
@@ -11,6 +11,9 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 import json
 from typing import Annotated
+from typing import Any
+from typing import NotRequired
+from typing import TypedDict
 from typing import cast
 from urllib.parse import parse_qsl
 
@@ -20,10 +23,16 @@ from fastapi import Request
 from starlette.requests import ClientDisconnect  # Starlette is FastAPI's own dependency; FastAPI does not re-export it
 
 from .protocol import DTParams
+from .protocol import DTResponse
 from .protocol import MalformedRequest
 from .protocol import parse_request
 
-__all__ = ['DataTablesParams', 'parse_datatables_request']
+__all__ = [
+    'DATATABLES_OPENAPI_REQUEST',
+    'DATATABLES_OPENAPI_RESPONSES',
+    'DataTablesParams',
+    'parse_datatables_request',
+]
 
 _MALFORMED = 'The table request is malformed: send it as a JSON object or as a form.'
 _DISCONNECTED = 'The request body could not be read: the client disconnected; send the request again.'
@@ -52,7 +61,7 @@ async def parse_datatables_request(request: Request) -> DTParams:
     except MalformedRequest as exc:
         raise _unprocessable(exc) from None
     except (ValueError, RecursionError):  # not UTF-8, or too many fields; the parser's message would quote the body
-        raise HTTPException(status_code=422, detail={'message': _MALFORMED}) from None
+        raise HTTPException(status_code=422, detail=DataTablesMalformedRequestDetail(message=_MALFORMED)) from None
 
 
 async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, object]]:
@@ -68,7 +77,7 @@ async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, 
 def _unprocessable(exc: MalformedRequest) -> HTTPException:
     """The 422 for a request the library could not read: its message, which may name a parameter and never a value, and
     the request's own ``draw`` when it could be read."""
-    detail: dict[str, object] = {'message': str(exc)}
+    detail: DataTablesMalformedRequestDetail = {'message': str(exc)}
     if exc.draw is not None:
         detail['draw'] = exc.draw
     return HTTPException(status_code=422, detail=detail)
@@ -97,3 +106,83 @@ async def _form(request: Request, body: bytes) -> Sequence[tuple[str, object]]:
 
 #: The parsed DataTables request as a handler parameter (``params: DataTablesParams``)
 DataTablesParams = Annotated[DTParams, Depends(parse_datatables_request)]
+
+
+# The three bodies below are named for the OpenAPI document, whose components take the class name and which a client
+# generator turns into type names; they are not exported
+
+
+class DataTablesMalformedRequestDetail(TypedDict):
+    """What is wrong with the request: a message that may name a parameter and never a value, and the request's own
+    ``draw`` when it could be read."""
+
+    message: str
+    draw: NotRequired[int]
+
+
+class DataTablesMalformedRequest(TypedDict):
+    """The 422 body: FastAPI's ``detail``, holding an object rather than its default list of validation errors."""
+
+    detail: DataTablesMalformedRequestDetail
+
+
+class DataTablesDisconnected(TypedDict):
+    """The 400 body for a client that disconnected while its request was read."""
+
+    detail: str
+
+
+#: The answers of a route that reads ``DataTablesParams``, for ``@app.post(..., responses=...)``: the table's answer
+#: (``DTResponse``, a user's mistake included, PRD-A11), the 422 for a malformed request (PRD-A10) and the 400 for a
+#: client that disconnected (PRD-A9). Without it, the document shows only the route's own return type
+DATATABLES_OPENAPI_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        'model': DTResponse,
+        'description': "The table's answer; a mistake the user can fix sets error and errorCode",
+    },
+    400: {'model': DataTablesDisconnected, 'description': 'The client disconnected while the request was read'},
+    422: {
+        'model': DataTablesMalformedRequest,
+        'description': 'The request is not a DataTables request the library can read',
+    },
+}
+
+
+def _inlined(schema: object, definitions: Mapping[str, object], seen: tuple[str, ...] = ()) -> object:
+    """``schema`` with every ``$ref`` replaced by the definition it names, since a route's extra OpenAPI cannot add
+    components; a definition met again inside itself (a SearchBuilder group in a group) becomes an untyped object."""
+    if isinstance(schema, list):
+        return [_inlined(item, definitions, seen) for item in cast(list[object], schema)]
+    if not isinstance(schema, dict):
+        return schema
+    node = {key: value for key, value in cast(dict[str, object], schema).items() if key not in {'$ref', '$defs'}}
+    ref = cast(dict[str, object], schema).get('$ref')
+    if not isinstance(ref, str):
+        return {key: _inlined(value, definitions, seen) for key, value in node.items()}
+    name = ref.rsplit('/', 1)[-1]
+    if name in seen:
+        return {'type': 'object', 'description': f'A {name}, as above: it nests without limit', **node}
+    return {**cast(dict[str, object], _inlined(definitions[name], definitions, (*seen, name))), **node}
+
+
+def _request_body() -> dict[str, object]:
+    schema = DTParams.model_json_schema()
+    form = {'schema': {'type': 'object', 'additionalProperties': {'type': 'string'}}}
+    return {
+        'description': (
+            "A DataTables server-side request: a JSON object, or a form whose keys are DataTables' bracketed names "
+            '(columns[0][data], search[value]) with the meaning of the JSON fields. With no body, the same form is '
+            'read from the query string.'
+        ),
+        'content': {
+            'application/json': {'schema': _inlined(schema, schema.get('$defs', {}))},
+            'application/x-www-form-urlencoded': form,
+            'multipart/form-data': form,
+        },
+    }
+
+
+#: The request of a route that reads ``DataTablesParams`` with a body, for ``@app.post(..., openapi_extra=...)``: the
+#: JSON object typed field by field, and a form as text fields, since OpenAPI cannot type its bracketed keys. Leave it
+#: out of a GET route, which reads the query string
+DATATABLES_OPENAPI_REQUEST: dict[str, object] = {'requestBody': _request_body()}

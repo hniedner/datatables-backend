@@ -34,6 +34,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from datatables_backend import Column
+from datatables_backend.fastapi import DATATABLES_OPENAPI_REQUEST
+from datatables_backend.fastapi import DATATABLES_OPENAPI_RESPONSES
 from datatables_backend.fastapi import DataTablesParams
 from datatables_backend.sqlalchemy import SQLTable
 
@@ -111,7 +113,7 @@ async def page_dt2() -> str:
     return static_page('dt2.html')
 
 
-@app.post('/items/table')
+@app.post('/items/table', responses=DATATABLES_OPENAPI_RESPONSES, openapi_extra=DATATABLES_OPENAPI_REQUEST)
 async def items_table_route(params: DataTablesParams, opened: SessionDep) -> dict[str, Any]:
     # `to_dict()`, not the `DTResponse` model: a route annotated `-> DTResponse` also answers `error: null`
     return (await items.fetch(params, opened)).to_dict()

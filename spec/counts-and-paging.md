@@ -48,7 +48,7 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   `mode` of its original direction (`min` for `asc`, `max` for `desc`), which OpenSearch sorts a field of several
   values by, so that the flip reverses exactly the order it flips. An ordinary body carries no `mode`.
 - **SPEC-C11.1** [OS] Recording: a `page_out_of_range` answer runs only the count calls, before any page search.
-- **SPEC-C12.1** [OS] With `max_result_window` 3 and rows 1 to 10: `start` 4, `length` 3 → error_code
+- **SPEC-C12.1** [OS] With `max_result_window` 3 and rows 1 to 10: `start` 4, `length` 3 → errorCode
   `page_out_of_range`, `recordsTotal` 10, `recordsFiltered` 10, `data` `[]`.
 - **SPEC-C12.2** [OS] Recording: no call changes index settings (`put_settings` is never called).
 - **SPEC-C12.3** [OS] Recording: with `max_result_window` 3, a global search, a filtered count of 7 and a total of 40,
@@ -144,7 +144,7 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   expression: the global search `!ann` over 960 columns that read `email_address` → 4 rows (a row with no email passes a
   negation), within SQLite's depth of 1,000. [OS] The global search `x` over 960 columns that read `title` → answered,
   on both servers.
-- **SPEC-C17.2** [all] A request of 961 conditions is answered with error_code `request_too_large` and `data` `[]`, and
+- **SPEC-C17.2** [all] A request of 961 conditions is answered with errorCode `request_too_large` and `data` `[]`, and
   nothing is sent to the database or the cluster. [SQL] The global search `ann` over 961 columns; the global search
   `!ann` over 961 columns (a negation counts as its word does); and the request of `SPEC-C17.1`'s most binds with an
   empty entry added to the list of 255 days (an empty entry counts as a value). [OS] The global search `ann` over 961

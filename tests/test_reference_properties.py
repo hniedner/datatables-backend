@@ -1069,8 +1069,8 @@ DECIMAL_AS_TEXT = {
 
 def answer_of(response: DTResponse) -> Answer | Refusal:
     """A library response as the evaluator gives an answer: the error code, or the page's keys and both counts."""
-    if response.error_code:
-        return Refusal(response.error_code)
+    if response.errorCode:
+        return Refusal(response.errorCode)
     return Answer(tuple(row['id'] for row in response.data), response.recordsTotal, response.recordsFiltered)
 
 

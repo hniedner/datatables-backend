@@ -65,6 +65,7 @@ from sqlalchemy.sql.expression import ColumnElement
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
+from datatables_backend import USER_ERROR_CODES
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
@@ -117,7 +118,7 @@ def refused(response: DTResponse, code: str = 'invalid_filter') -> str:
     """The text of an answered user error. SPEC-E2.1: every refusal of these tests is checked against the eight codes,
     so a case that expects another code, `query_failed` among them, fails here."""
     assert code in ERROR_CODES
-    assert response.error_code == code
+    assert response.errorCode == code
     assert response.data == []
     assert response.error is not None
     return response.error
@@ -2095,7 +2096,7 @@ def test_a_number_or_date_mistake_is_reported_before_a_boolean_one(
     typed = SQLTable(people, [Column('id'), Column('age'), Column('born'), Column('active')])
     params = request('id', 'age', 'born', 'active', **criterion(column, condition, value))
     params.columns[3].search.value = 'yes'
-    assert typed.fetch_sync(params, session).to_dict()['error_code'] == code
+    assert typed.fetch_sync(params, session).to_dict()['errorCode'] == code
 
 
 @pytest.mark.parametrize(
@@ -2498,8 +2499,8 @@ def test_a_day_after_the_last_day_is_refused(session: Session):
 
 def test_the_user_error_codes_are_the_eight_of_the_prd_and_no_other():
     """SPEC-E2.2: the codes a frontend maps are stable; a ninth, or one renamed or dropped, is a change that is made
-    on purpose, together with the PRD and its documentation."""
-    assert set(get_args(ErrorCode.__value__)) == ERROR_CODES
+    on purpose, together with the PRD and its documentation. The runtime set and the type hold the same codes."""
+    assert USER_ERROR_CODES == ERROR_CODES == set(get_args(ErrorCode.__value__))
 
 
 def test_a_user_error_is_an_answer_with_the_draw_and_nothing_else(session: Session):
@@ -2512,7 +2513,7 @@ def test_a_user_error_is_an_answer_with_the_draw_and_nothing_else(session: Sessi
         'recordsFiltered': 0,
         'data': [],
         'error': response.error,
-        'error_code': 'invalid_number',
+        'errorCode': 'invalid_number',
     }
 
 
@@ -3761,7 +3762,7 @@ def test_a_user_error_is_logged_exactly_once_without_what_the_client_sent(
     params = request(*names, **body)
     with caplog.at_level(logging.DEBUG):
         first, second = table.fetch_sync(params, session), table.fetch_sync(params, session)
-    assert first.error_code is not None
+    assert first.errorCode is not None
     assert first == second
     assert logged(caplog) == [event, event]
     assert 'MARKER' not in str(first.error)
@@ -3930,7 +3931,7 @@ def test_a_request_one_condition_over_the_budget_is_refused_before_any_query(
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
     wide, params = shape()
     response = wide.fetch_sync(params, session)
-    assert response.error_code == 'request_too_large'
+    assert response.errorCode == 'request_too_large'
     assert response.data == []
     assert sent == []
 
@@ -3954,7 +3955,7 @@ def test_a_hooked_column_in_the_global_search_is_counted_in_the_budget(session: 
     """SPEC-C17.2, PRD-C17, PRD-D12: two words over 480 columns are exactly BUDGET, and the hooked column's equality
     is the one condition over it, answered `request_too_large`."""
     wide, params = hooked_wide_request(480, search='ann bob')
-    assert wide.fetch_sync(params, session).error_code == 'request_too_large'
+    assert wide.fetch_sync(params, session).errorCode == 'request_too_large'
 
 
 def test_the_budget_message_defines_a_condition_and_says_how_to_fix_it(session: Session):
@@ -4000,7 +4001,7 @@ def test_the_budget_is_the_last_mistake_of_step_1(
         column_search=column_search,
         searchBuilder=tree,
     )
-    assert wide.fetch_sync(params, session).error_code == code
+    assert wide.fetch_sync(params, session).errorCode == code
 
 
 class ParameterRecorder:
@@ -4951,8 +4952,8 @@ def _found(*, flags: dict[str, dict[str, Any]], session: Session, using: SQLTabl
 
 def _refusal(*, flags: dict[str, dict[str, Any]], session: Session, using: SQLTable = table, **body: Any) -> str:
     response = using.fetch_sync(request(*ALL, flags=flags, **body), session)
-    assert response.error_code is not None
-    return response.error_code
+    assert response.errorCode is not None
+    return response.errorCode
 
 
 def test_columncontrol_contains_gives_the_rows_of_a_column_search(session: Session):
@@ -5045,7 +5046,7 @@ def test_columncontrol_on_a_hooked_column_is_equality_or_refused(session: Sessio
     assert found(columncontrol('secret', 'empty')) == []
     assert found(columncontrol('secret', 'notEmpty')) == [1, 2, 3, 4, 5]
     refused = hooked.fetch_sync(request(*columns, flags=columncontrol('secret', 'starts', '1')), session)
-    assert refused.error_code == 'invalid_filter'
+    assert refused.errorCode == 'invalid_filter'
 
 
 def test_a_columncontrol_list_holds_at_most_256_values_and_512_in_all(session: Session):
@@ -5076,7 +5077,7 @@ def test_columncontrol_searches_count_toward_the_budget_of_conditions(session: S
     sent: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
     wide, params = _wide_control_request(60, extra_word=True)
-    assert wide.fetch_sync(params, session).error_code == 'request_too_large'
+    assert wide.fetch_sync(params, session).errorCode == 'request_too_large'
     assert sent == []
 
 
@@ -5092,7 +5093,7 @@ def test_columncontrol_filters_count_toward_the_64_column_searches(session: Sess
         }
     assert wide.fetch_sync(request(*names, flags=flags), session).error is None
     flags |= columncontrol(names[32], 'equal', 'x')
-    assert wide.fetch_sync(request(*names, flags=flags), session).error_code == 'invalid_filter'
+    assert wide.fetch_sync(request(*names, flags=flags), session).errorCode == 'invalid_filter'
 
 
 def test_the_idle_columncontrol_parts_of_a_wide_table_count_for_nothing(session: Session):
@@ -5132,9 +5133,9 @@ def test_a_columncontrol_search_on_a_column_the_server_does_not_offer_is_refused
         flags: dict[str, dict[str, Any]] = {'': {'data': None}}  # the column with no name renders only
         flags[name] = {**flags.get(name, {}), **part}
         response = closed.fetch_sync(request(*names, flags=flags), session)
-        assert response.error_code == 'invalid_filter', name
+        assert response.errorCode == 'invalid_filter', name
     listed = closed.fetch_sync(request(*names, flags=columncontrol_list('team', ['red'])), session)
-    assert listed.error_code == 'invalid_filter'
+    assert listed.errorCode == 'invalid_filter'
 
 
 @pytest.mark.parametrize(
@@ -5150,7 +5151,7 @@ def test_a_columncontrol_value_on_a_nameless_column_is_checked_before_the_refusa
     nameless = {'': {'data': None, **columncontrol('', 'equal', value)['']}}
     for flags in (nameless, {**nameless, **columncontrol('age', 'greater', 'abc')}):
         response = table.fetch_sync(request(*names, flags=flags), session)
-        assert response.error_code == code
+        assert response.errorCode == code
 
 
 def test_what_a_column_refuses_is_answered_in_the_order_plain_search_then_columncontrol_search(session: Session):

@@ -104,7 +104,7 @@ def query(client: Client) -> list[dict[str, Any]]:
 def refused(response: DTResponse, code: str = 'invalid_filter') -> str:
     """The text of an answered user error; SPEC-E2.1: a case that expects a code outside the eight fails here."""
     assert code in ERROR_CODES
-    assert response.error_code == code
+    assert response.errorCode == code
     assert response.error is not None
     return response.error
 
@@ -388,7 +388,7 @@ async def test_the_async_fetch_counts_before_the_refusal_too():
     refusal, so that both of its counts are run."""
     client = AsyncCounting(total=40, filtered=7)
     response = await bounded(3).fetch(request(*NAMES, start=2, length=3, search={'value': 'x'}), client)
-    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == ('page_out_of_range', 40, 7)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == ('page_out_of_range', 40, 7)
     assert client.searches == []
     assert len(client.counts) == 2
     assert EVERYTHING in client.counts
@@ -409,7 +409,7 @@ def test_a_start_past_the_end_is_an_empty_page_also_beyond_the_result_window(
     """SPEC-C3.3: PRD-C3 wins over PRD-C12, and no page is searched for."""
     client = Counting(total=total, filtered=filtered)
     response = bounded(2).fetch_sync(request(*NAMES, start=start, **filtering), client)
-    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == (None, total, filtered)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == (None, total, filtered)
     assert response.data == []
     assert client.searches == []
 
@@ -425,7 +425,7 @@ async def test_the_async_fetch_answers_a_start_past_the_end_as_an_empty_page_bey
     """SPEC-C3.3 through `fetch`: PRD-C3 wins over PRD-C12, and no page is searched for."""
     client = AsyncCounting(total=total, filtered=filtered)
     response = await bounded(2).fetch(request(*NAMES, start=start, **filtering), client)
-    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == (None, total, filtered)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == (None, total, filtered)
     assert response.data == []
     assert client.searches == []
 
@@ -434,7 +434,7 @@ def test_the_largest_start_is_an_empty_page_and_no_search_carries_it():
     """SPEC-C3.2 on this backend: a `from` of 2^53-1 is one a cluster refuses, so none is sent."""
     client = Counting(total=4, filtered=4)
     response = SearchTable('docs', COLUMNS, unique_key='id').fetch_sync(request(*NAMES, start=2**53 - 1), client)
-    assert (response.error_code, response.recordsTotal, response.recordsFiltered, response.data) == (None, 4, 4, [])
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered, response.data) == (None, 4, 4, [])
     assert client.searches == []
 
 
@@ -445,7 +445,7 @@ def test_a_filtered_refusal_counts_the_filtered_set_and_the_total_each_by_its_ow
     bounded(3).fetch_sync(request(*NAMES, length=3, search={'value': 'x'}), sent)  # what the same filter asks for
     client = Counting(total=40, filtered=7)
     response = bounded(3).fetch_sync(request(*NAMES, start=2, length=3, search={'value': 'x'}), client)
-    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == ('page_out_of_range', 40, 7)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == ('page_out_of_range', 40, 7)
     assert client.searches == []
     assert len(client.counts) == 2
     assert EVERYTHING in client.counts
@@ -459,7 +459,7 @@ def test_the_total_cache_serves_the_refusal_too():
     params = request(*NAMES, start=2, length=3, search={'value': 'x'})
     cached.fetch_sync(params, client)
     response = cached.fetch_sync(params, client)
-    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == ('page_out_of_range', 40, 7)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == ('page_out_of_range', 40, 7)
     assert len(client.counts) == 3
     assert client.counts.count(EVERYTHING) == 1
 
@@ -471,7 +471,7 @@ async def test_the_total_cache_serves_the_async_refusal_too():
     params = request(*NAMES, start=2, length=3, search={'value': 'x'})
     await cached.fetch(params, client)
     response = await cached.fetch(params, client)
-    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == ('page_out_of_range', 40, 7)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == ('page_out_of_range', 40, 7)
     assert len(client.counts) == 3
     assert client.counts.count(EVERYTHING) == 1
 
@@ -1251,7 +1251,7 @@ def test_a_reversed_page_asks_for_the_rows_from_the_end_and_is_shown_in_ascendin
     decided the page are the answer's."""
     client = Docs(10)
     response = bounded(3).fetch_sync(request(*NAMES, start=start, length=length), client)
-    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == (None, 10, 10)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == (None, 10, 10)
     assert len(client.searches) == 1
     assert (client.searches[0]['from'], client.searches[0]['size']) == (from_, size)
     assert client.searches[0]['sort'] == [{'id': {'order': 'desc', 'missing': '_last', 'mode': 'min'}}]
@@ -1290,7 +1290,7 @@ def test_a_reversed_page_answers_the_counts_that_decided_it_though_the_index_has
     carries the counts that decided the page."""
     client = Counting(total=10, filtered=10, hits=[doc(11), doc(10)])
     response = bounded(3).fetch_sync(request(*NAMES, start=8, length=3), client)
-    assert (response.error_code, row_ids(response)) == (None, ['10', '11'])
+    assert (response.errorCode, row_ids(response)) == (None, ['10', '11'])
     assert (response.recordsTotal, response.recordsFiltered) == (10, 10)
 
 
@@ -1309,7 +1309,7 @@ def test_a_reversed_page_of_a_filtered_set_is_reached_and_sized_by_the_filtered_
     table. Sized by the total, `from + size` would be 40 - 5 = 35, past the window of 3, and the page refused."""
     client = Counting(total=40, filtered=7)
     response = bounded(3).fetch_sync(request(*NAMES, start=5, length=3, search={'value': 'x'}), client)
-    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == (None, 40, 7)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == (None, 40, 7)
     assert (client.searches[0]['from'], client.searches[0]['size']) == (0, 2)
 
 
@@ -1317,7 +1317,7 @@ async def test_the_async_fetch_sizes_a_reversed_page_of_a_filtered_set_by_the_fi
     """SPEC-C10.5 with a search through `fetch`, which picks the count that sizes the page in a copy of its own."""
     client = AsyncCounting(total=40, filtered=7)
     response = await bounded(3).fetch(request(*NAMES, start=5, length=3, search={'value': 'x'}), client)
-    assert (response.error_code, response.recordsTotal, response.recordsFiltered) == (None, 40, 7)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == (None, 40, 7)
     assert (client.searches[0]['from'], client.searches[0]['size']) == (0, 2)
 
 
@@ -1795,7 +1795,7 @@ def test_a_request_one_condition_over_the_budget_is_refused_before_any_search():
     response = SearchTable('docs', columns, unique_key='t0').fetch_sync(
         request(*(c.name for c in columns), search={'value': 'ann'}), client
     )
-    assert response.error_code == 'request_too_large'
+    assert response.errorCode == 'request_too_large'
     assert (client.searches, client.counts) == ([], [])
 
 

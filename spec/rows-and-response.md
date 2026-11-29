@@ -12,9 +12,9 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
 - **SPEC-R4.1** [all] With a row-data hook returning `{"pk": id}`, row 1 carries `DT_RowData` `{"pk": 1}`; without
   the hook no row has `DT_RowData`.
 - **SPEC-R5.1** [core] `DTResponse.model_fields` holds exactly `draw`, `recordsTotal`, `recordsFiltered`, `data`,
-  `error` and `error_code`.
+  `error` and `errorCode`.
 - **SPEC-R5.2** [all] `to_dict()` of a successful answer gives exactly the keys `draw`, `recordsTotal`,
-  `recordsFiltered`, `data`; of an answered user error, those plus exactly `error` and `error_code`.
+  `recordsFiltered`, `data`; of an answered user error, those plus exactly `error` and `errorCode`.
 - **SPEC-R6.1** [all] `draw` 41 in the request → `draw` 41 in the answer, for rows and for a user error alike.
 - **SPEC-R7.1** [SQL] Given a fifth row whose `note` is `<b>x</b> & "y"`: its `note` comes back as that text
   unchanged (no HTML escaping); row 1's NULL `note` is `None`, its `made` equals

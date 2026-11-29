@@ -965,7 +965,7 @@ def test_an_answer_holds_only_what_datatables_reads():
         'recordsFiltered': 0,
         'data': [],
         'error': 'The table query failed.',
-        'error_code': 'query_failed',
+        'errorCode': 'query_failed',
     }
 
 
@@ -1167,4 +1167,4 @@ def test_of_two_malformed_parameters_the_earlier_check_is_named(body: dict[str, 
 
 def test_a_response_holds_exactly_the_fields_datatables_and_the_error_use():
     """SPEC-R5.1: a field added to the model would reach every client; a field dropped would break one."""
-    assert list(DTResponse.model_fields) == ['draw', 'recordsTotal', 'recordsFiltered', 'data', 'error', 'error_code']
+    assert list(DTResponse.model_fields) == ['draw', 'recordsTotal', 'recordsFiltered', 'data', 'error', 'errorCode']

@@ -199,7 +199,7 @@ class SQLTable:
         a scope taken from the request would let a client choose another user's rows. Column hooks do not apply to it.
         Requests with equal scopes may share a cached total; those with different ones never do (PRD-C15).
 
-        A mistake the user can fix is answered with its ``error_code`` (see ``DTResponse``) and logged once, before
+        A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
         any statement runs; any other failure raises.
         """
         try:

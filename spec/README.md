@@ -64,13 +64,13 @@ table), as long as it asserts the behaviour the statement states.
 
 ## Answers
 
-- `answered`: `fetch` returns a response with no `error_code`; its rows are checked only when the statement names
+- `answered`: `fetch` returns a response with no `errorCode`; its rows are checked only when the statement names
   them.
 - `parses`: `parse_request` returns without raising.
 - `rows 1, 3`: answered, and the page holds exactly those rows, in key order unless the statement orders.
 - `none`: answered with an empty page.
 - `skipped`: an order entry or a column the request names is answered as if it were absent.
-- `error_code X`, or just the code: returned, not raised, as a response with `error`, `error_code` X,
+- `errorCode X`, or just the code: returned, not raised, as a response with `error`, `errorCode` X,
   `recordsTotal` 0, `recordsFiltered` 0 and `data` `[]` (decided below). The one exception is `page_out_of_range`,
   which carries the real counts (PRD-C12).
 - An exception class (`MalformedRequest`, `SchemaError`, `PartialResultError`): raised, from `parse_request`, the

@@ -308,7 +308,7 @@ class SearchTable:
         Column hooks do not apply to it. ``None``, and an empty mapping, add nothing. Requests with equal scopes may
         share a cached total; those with different ones never do (PRD-C15).
 
-        A mistake the user can fix is answered with its ``error_code`` (see ``DTResponse``) and logged once; only a
+        A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once; only a
         page beyond the result window sends anything first, the counts of PRD-C11, and then a reversed search for a
         page near the end, none for the refusal or the empty page. Any other failure raises, a partial answer as
         ``PartialResultError``.

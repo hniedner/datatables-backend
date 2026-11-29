@@ -192,13 +192,16 @@ the same keyword).
 ## FastAPI
 
 ```python
-from datatables_backend.fastapi import DataTablesParams
+from datatables_backend.fastapi import DATATABLES_OPENAPI_REQUEST, DATATABLES_OPENAPI_RESPONSES, DataTablesParams
 
 
-@app.post('/users/table')
+@app.post('/users/table', responses=DATATABLES_OPENAPI_RESPONSES, openapi_extra=DATATABLES_OPENAPI_REQUEST)
 async def users_table_route(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
     return (await users.fetch(params, session)).to_dict()
 ```
+
+The two OpenAPI arguments are optional: they put the request, the answer and the 422 into the app's OpenAPI document,
+which shows neither otherwise ([what they describe][usage-openapi]).
 
 On the page, DataTables' default POST (a form) is read as it comes. The client sets neither `data` nor `contentType`:
 
@@ -214,11 +217,11 @@ const table = new DataTable('#users', {
 
 table.on('xhr', (e, settings, json) => {
   // json is null after an HTTP error (a 422 or 500): DataTables fires `xhr` with no JSON
-  document.querySelector('#users-error').textContent = json?.error ?? ''; // json.error_code is the stable code
+  document.querySelector('#users-error').textContent = json?.error ?? ''; // json.errorCode is the stable code
 });
 ```
 
-A user's mistake comes back as HTTP 200 with `error` and `error_code` in the answer. DataTables shows an `error` in a
+A user's mistake comes back as HTTP 200 with `error` and `errorCode` in the answer. DataTables shows an `error` in a
 browser `alert()` unless `DataTable.ext.errMode` says otherwise, and `errMode: 'none'` would also hide its own
 configuration warnings. The example logs them instead. `#users-error` is an element of yours.
 
@@ -250,10 +253,21 @@ A value is text or a whole number. A list with static `options` shows them and i
 `columnControl: {<column>: [{label, value}]}` to the answer itself ([the recipe][usage-columncontrol]), and an answer
 with `columnControl: {}` hides a list that has none.
 
-Options (`TotalCache` or a total store of your own, `RowHooks`, page limits, `scope=` on `fetch` for a per-user filter): [docs/usage.md][usage].
+Options (`TotalCache` or a total store of your own, `RowHooks`, page limits, `scope=` on `fetch` for a per-user filter)
+and patterns (an answer for a failure that is not the user's, the library's log in structlog): [docs/usage.md][usage].
 
 A runnable example, FastAPI on SQLite with one route and a page each for DataTables 3 and DataTables 2, is in
 [`examples/`](https://github.com/hniedner/datatables-backend/tree/main/examples); it is not part of the package.
+To run it, clone the repository and, from its root:
+
+```sh
+uv sync
+uv run --with uvicorn uvicorn example_app:app --app-dir examples
+```
+
+Then open <http://127.0.0.1:8000/> and follow a link to either page; the pages load DataTables from a CDN.
+[`examples/README.md`](https://github.com/hniedner/datatables-backend/blob/main/examples/README.md) lists its files
+and a hand check for each page.
 
 ## Scope, status and alternatives
 
@@ -336,6 +350,7 @@ The library does not change how a database compares values. Each rule below is s
 [usage-columncontrol]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#columncontrol-list-options-from-the-data
 [usage-check-mapping]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#check-the-declaration-against-the-mapping
 [usage]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md
+[usage-openapi]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#the-routes-openapi-document
 [usage-scope]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-filter-per-user-pass-it-to-fetch
 [usage-length]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#page-length
 [rules]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md

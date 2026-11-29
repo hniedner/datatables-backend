@@ -125,7 +125,7 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   `pear` on it → rows 2.
 - **SPEC-P15.2** [all] A request column is the declared column whose name equals its `name`, or its `data` when
   `name` is empty, compared exactly: another case (`Name`), a space after it (`name `), or the source field of a
-  renamed column name no declared column, so a column search with a value on each → error_code `invalid_filter`.
+  renamed column name no declared column, so a column search with a value on each → errorCode `invalid_filter`.
   With `name` `price` and `data` `id`, the column is `price`: an order asc on it → rows 4, 1, 3, 2.
 - **SPEC-P16.1** [all] `order[0][column]` 3 with `order[0][name]` `id`, on a request whose column 3 is `price`,
   orders by `price`: asc → rows 4, 1, 3, 2 (the index decides).
@@ -133,7 +133,7 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   `Search`, and SearchBuilder a tree of `SearchGroup` and `SearchCriterion`.
 - **SPEC-P18.1** [all] A column whose `data` is `{"_": "name", "sort": "name"}` and `name` `name` is the declared
   column `name` (a column search `pear` on it → rows 2); with an empty `name` it is nameless (PRD-P21), so a column
-  search `pear` on it → error_code `invalid_filter`.
+  search `pear` on it → errorCode `invalid_filter`.
 - **SPEC-P19.1** [core] An empty request, and a DataTables 1.9 request (`sEcho`, `sSearch`, `iDisplayStart`), →
   `MalformedRequest`.
 - **SPEC-P18.2** [core] A column whose `data` is `{"_": "x", "display": "y"}`, as JSON and as `columns[0][data][_]`,
@@ -146,4 +146,4 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
 - **SPEC-P21.2** [all] A column with `data` `function` and an empty `name` is nameless: an order on it is skipped
   (rows 1, 2, 3, 4); with `Column('function', field='id', type='number')` declared, it is that column: an order
   desc on it → rows 4, 3, 2, 1.
-- **SPEC-P21.3** [all] A column search with value `x` on a nameless column → error_code `invalid_filter`.
+- **SPEC-P21.3** [all] A column search with value `x` on a nameless column → errorCode `invalid_filter`.

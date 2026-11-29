@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
+from datatables_backend.fastapi import DATATABLES_OPENAPI_REQUEST
+from datatables_backend.fastapi import DATATABLES_OPENAPI_RESPONSES
 from datatables_backend.fastapi import DataTablesParams
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
@@ -260,7 +262,7 @@ def test_a_user_error_of_each_code_answers_http_200_with_its_code(extra: dict[st
     columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ('name', 'made', 'price')]
     response = client.post('/docs', json={'draw': 3, 'columns': columns, **extra})
     assert response.status_code == 200
-    assert (response.json()['draw'], response.json()['error_code']) == (3, code)
+    assert (response.json()['draw'], response.json()['errorCode']) == (3, code)
 
 
 wide = SearchTable('docs', [Column(f't{number}', field='title') for number in range(61)], unique_key='t0')
@@ -278,7 +280,7 @@ def test_a_request_over_the_budget_answers_http_200_with_its_code():
     body = {'draw': 4, 'columns': columns, 'search': {'value': ' '.join(f'w{number}' for number in range(16))}}
     response = client.post('/wide', json=body)
     assert response.status_code == 200
-    assert (response.json()['draw'], response.json()['error_code']) == (4, 'request_too_large')
+    assert (response.json()['draw'], response.json()['errorCode']) == (4, 'request_too_large')
 
 
 def test_a_user_error_over_sql_answers_http_200_with_the_whole_body(session: Session):
@@ -301,7 +303,7 @@ def test_a_user_error_over_sql_answers_http_200_with_the_whole_body(session: Ses
         'recordsFiltered': 0,
         'data': [],
         'error': body['error'],
-        'error_code': 'invalid_number',
+        'errorCode': 'invalid_number',
     }
 
 
@@ -356,3 +358,124 @@ async def test_a_client_that_disconnects_while_the_body_is_read_is_answered_400_
     assert json.loads(body) == {
         'detail': 'The request body could not be read: the client disconnected; send the request again.'
     }
+
+
+documented = FastAPI()
+
+
+@documented.post('/items/table', responses=DATATABLES_OPENAPI_RESPONSES, openapi_extra=DATATABLES_OPENAPI_REQUEST)
+def documented_table(params: DataTablesParams) -> dict[str, Any]:
+    """The README's route: the answer as `to_dict()` gives it, under a plain `dict` annotation."""
+    return DTResponse(draw=params.draw).to_dict()
+
+
+DOCUMENT = documented.openapi()
+OPERATION = DOCUMENT['paths']['/items/table']['post']
+
+
+def resolved(schema: dict[str, Any]) -> dict[str, Any]:
+    """`schema`, or the component its `$ref` names."""
+    while '$ref' in schema:
+        schema = DOCUMENT['components']['schemas'][schema['$ref'].removeprefix('#/components/schemas/')]
+    return schema
+
+
+def documented_body(status: str) -> dict[str, Any]:
+    return resolved(OPERATION['responses'][status]['content']['application/json']['schema'])
+
+
+def conforms(value: object, schema: dict[str, Any]) -> bool:
+    """Enough of JSON Schema for the error bodies: an object's required and allowed keys, recursively, and a type."""
+    schema = resolved(schema)
+    match schema.get('type'):
+        case 'object':
+            return (
+                isinstance(value, dict)
+                and set(schema.get('required', [])) <= set(value)
+                and set(value) <= set(schema['properties'])
+                and all(conforms(item, schema['properties'][key]) for key, item in value.items())
+            )
+        case 'string':
+            return isinstance(value, str)
+        case 'integer':
+            return isinstance(value, int)
+        case other:
+            raise AssertionError(f'not modelled here: {other}')
+
+
+@pytest.mark.parametrize(
+    'form', [{'draw': '5', 'length': 'x'}, {'draw': 'x', 'length': '10'}], ids=['with draw', 'draw unreadable']
+)
+def test_the_documented_422_is_the_object_a_malformed_request_gets(form: dict[str, str]):
+    """SPEC-A13.1: the document states the 422 the adapter sends, an object under `detail` with `message` and
+    `draw` when it could be read, not FastAPI's default list of validation errors."""
+    response = TestClient(documented).post('/items/table', data=form)
+    assert response.status_code == 422
+    assert conforms(response.json(), documented_body('422'))
+    assert not conforms({'detail': [{'loc': ['body'], 'msg': 'x', 'type': 'x'}]}, documented_body('422'))
+
+
+def test_the_documented_answer_is_the_response_with_its_error_code():
+    """SPEC-A13.2: under the README's `-> dict[str, Any]` route, the 200 is the answer's own schema, with `errorCode`
+    beside `error`, and the disconnect's 400 is documented too. The components, which a client generator turns into
+    type names, have the library's public names (owner 2026-11-29), never a private class's."""
+    assert set(OPERATION['responses']) == {'200', '400', '422'}
+    assert set(documented_body('200')['properties']) == {
+        'draw',
+        'recordsTotal',
+        'recordsFiltered',
+        'data',
+        'error',
+        'errorCode',
+    }
+    assert conforms({'detail': _DISCONNECTED_TEXT}, documented_body('400'))
+    assert set(DOCUMENT['components']['schemas']) == {
+        'DTResponse',
+        'ErrorCode',
+        'DataTablesDisconnected',
+        'DataTablesMalformedRequest',
+        'DataTablesMalformedRequestDetail',
+    }
+
+
+_DISCONNECTED_TEXT = 'The request body could not be read: the client disconnected; send the request again.'
+
+
+def references(node: object) -> list[str]:
+    if isinstance(node, dict):
+        return [ref for key, value in node.items() for ref in ([value] if key == '$ref' else references(value))]
+    return [ref for item in node for ref in references(item)] if isinstance(node, list) else []
+
+
+def test_the_documented_request_is_the_json_object_and_the_forms_the_adapter_reads():
+    """SPEC-A13.3: the JSON body is described by the request's own fields; a form, whose bracketed keys OpenAPI cannot
+    type, as text fields; and every reference in the document resolves, since a route's extra OpenAPI cannot add
+    components."""
+    content = OPERATION['requestBody']['content']
+    assert set(content) == {'application/json', 'application/x-www-form-urlencoded', 'multipart/form-data'}
+    assert set(content['application/json']['schema']['properties']) == set(DTParams.model_json_schema()['properties'])
+    for form in ('application/x-www-form-urlencoded', 'multipart/form-data'):
+        assert content[form]['schema'] == {'type': 'object', 'additionalProperties': {'type': 'string'}}
+    components = DOCUMENT['components']['schemas']
+    assert all(ref.removeprefix('#/components/schemas/') in components for ref in references(DOCUMENT))
+
+
+def keys(node: object) -> set[str]:
+    if isinstance(node, dict):
+        return set(node) | {key for value in node.values() for key in keys(value)}
+    return {key for item in node for key in keys(item)} if isinstance(node, list) else set()
+
+
+def test_the_documented_json_request_is_typed_inside_and_cuts_only_the_nested_group():
+    """SPEC-A13.4: the JSON schema is typed below its top level (a column's fields, a SearchBuilder criterion), a group
+    inside a group is the one untyped object, and no bound is written in a keyword JSON Schema does not know, so a
+    tool reads `draw`'s bounds as it reads `start`'s."""
+    schema = OPERATION['requestBody']['content']['application/json']['schema']
+    column = schema['properties']['columns']['items']['properties']
+    assert {'data', 'name', 'searchable', 'orderable', 'search'} <= set(column)
+    group = next(option for option in schema['properties']['searchBuilder']['anyOf'] if option.get('properties'))
+    nested_group, criterion = group['properties']['criteria']['items']['oneOf']
+    assert (nested_group['type'], 'properties' in nested_group) == ('object', False)
+    assert {'condition', 'origData', 'value'} <= set(criterion['properties'])
+    assert schema['properties']['draw']['maximum'] == schema['properties']['length']['maximum']
+    assert not keys(DOCUMENT) & {'ge', 'gt', 'le', 'lt'}

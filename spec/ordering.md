@@ -5,20 +5,20 @@ lists rows in the order they come back.
 
 - **SPEC-O1.1** [all] `order[0][column]` 8 on a request with 8 columns (indexes 0 to 7) → `MalformedRequest` naming
   `order`.
-- **SPEC-O1.2** [all] An order on `price`, request `orderable: true`, server-declared unorderable → error_code
+- **SPEC-O1.2** [all] An order on `price`, request `orderable: true`, server-declared unorderable → errorCode
   `invalid_filter`.
 - **SPEC-O1.3** [all] An order on `price` desc, request `orderable: false`, server-declared orderable → rows 2, 3, 1,
   4 (answered).
 - **SPEC-O1.4** [all] An order on `secret` (server-unorderable) with request `orderable: false` → skipped: rows 1, 2,
   3, 4, no error.
 - **SPEC-O1.5** [all] An order on an undeclared column `extra` with request `orderable: false` → skipped: rows 1, 2,
-  3, 4; with `orderable: true` → error_code `invalid_filter` (PRD-D6).
+  3, 4; with `orderable: true` → errorCode `invalid_filter` (PRD-D6).
 - **SPEC-O1.6** [all] An order on a nameless column (`data` null, empty `name`) → skipped: rows 1, 2, 3, 4, whatever
   its `orderable` (PRD-P21).
 - **SPEC-O1.7** [all] DataTables' first request (`order[0][column]` 0, `dir` asc) on a table whose column 0 is
   undeclared and request-unorderable → rows 1, 2, 3, 4, no error.
 - **SPEC-O1.8** [all] An order with two entries, one on `secret` (server-unorderable, request `orderable: true`) and
-  one on `price`, → error_code `invalid_filter`, whether the `secret` entry comes first or second.
+  one on `price`, → errorCode `invalid_filter`, whether the `secret` entry comes first or second.
 - **SPEC-O1.9** [core] `DTParams.model_validate` of a request with one column and `order[0][column]` 1, or -1,
   raises a `ValidationError` whose message says the index must be one of the request's columns.
 - **SPEC-O2.1** [all] Order `price` asc → rows 4, 1, 3, 2 (NULL first); desc → rows 2, 3, 1, 4 (NULL last).
@@ -45,7 +45,7 @@ lists rows in the order they come back.
   rows 1, 2, 3, 4.
 - **SPEC-O4.2** [all] An order whose every entry is skipped (`secret` desc, marked `orderable: false`) → rows 1, 2,
   3, 4 (following the skipped entry's direction would give 4, 3, 2, 1).
-- **SPEC-O5.1** [OS] A text-only `name`: order on it with request `orderable: true` → error_code `invalid_filter`
+- **SPEC-O5.1** [OS] A text-only `name`: order on it with request `orderable: true` → errorCode `invalid_filter`
   and no search sent; with `orderable: false` → skipped, rows 1, 2, 3, 4.
 - **SPEC-O5.2** [OS] Declaring a text-only string column orderable → `SchemaError` at construction.
 - **SPEC-O6.1** [SQLite] Order `name` asc under the default `BINARY` collation → rows 3, 1, 2, 4 (`Blue`, `Red`,

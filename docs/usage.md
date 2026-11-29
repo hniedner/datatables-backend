@@ -127,8 +127,10 @@ Three names serve code that sits beside a table, not inside `fetch`:
 
 - `datatables_backend.MAX_PAGE_LENGTH` is the default `max_length` of `parse_request` (1000), for a route of your own
   that bounds a page by the same number.
-- `datatables_backend.ErrorCode` is the type of `DTResponse.error_code` (the library's codes; `DTResponse.query_failed`
+- `datatables_backend.ErrorCode` is the type of `DTResponse.errorCode` (the library's codes; `DTResponse.query_failed`
   adds `'query_failed'`). A later release may add a code, so handling keeps a default branch.
+- `datatables_backend.USER_ERROR_CODES` holds the same codes as a `frozenset`, for code that tells a user's mistake
+  from a `query_failed` (or a code of its own) at run time.
 - `datatables_backend.opensearch.partial_answer(answer, *, index=...)` says whether a `search` or `count` answer you
   ran yourself is not known to cover every shard: it returns True for an unverifiable answer as well as a partial
   one, and logs at ERROR when it does. `fetch` already applies it to its own answers.
@@ -299,11 +301,88 @@ Source: `parse_datatables_request` in `datatables_backend/fastapi.py`; SPEC-A9.1
 ## What a FastAPI route returns
 
 Return `fetch(...).to_dict()`, as the README does. Annotating the route `-> DTResponse` makes FastAPI serialise the model
-as it is, so every answer also carries `error: null` and `error_code: null` (RUN 2026-11-24 with FastAPI's test
+as it is, so every answer also carries `error: null` and `errorCode: null` (RUN 2026-11-24 with FastAPI's test
 client: `to_dict()` answered `draw`, `recordsTotal`, `recordsFiltered` and `data`; the model route added the two null
 keys), where `to_dict()` leaves an unset one out. DataTables 3.1.5 reads only a truthy `error` (READ,
 `js/dataTables.js:5541-5543`: `var error = json.error || json.sError; if (error) { log(...) }`), so the nulls are
-harmless to it, and `error_code` appears nowhere in that file (READ).
+harmless to it, and `errorCode` appears nowhere in that file (READ).
+
+## The route's OpenAPI document
+
+`DataTablesParams` reads the raw request, so FastAPI sees no body and no 422 on its route, and the document shows
+neither. Pass the adapter's descriptions to the route:
+
+```python
+from datatables_backend.fastapi import DATATABLES_OPENAPI_REQUEST, DATATABLES_OPENAPI_RESPONSES
+
+
+@app.post('/users/table', responses=DATATABLES_OPENAPI_RESPONSES, openapi_extra=DATATABLES_OPENAPI_REQUEST)
+async def users_table_route(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
+    return (await users.fetch(params, session)).to_dict()
+```
+
+- `DATATABLES_OPENAPI_RESPONSES` documents the 200 as `DTResponse` (a user's mistake included, with `error` and
+  `errorCode`), the 422 for a malformed request as the object it is (`{"detail": {"message": ..., "draw": ...}}`, not
+  FastAPI's list of validation errors), and the 400 for a client that disconnected.
+- `DATATABLES_OPENAPI_REQUEST` documents the body: the JSON object field by field, and a form
+  (`application/x-www-form-urlencoded`, `multipart/form-data`) as text fields only. OpenAPI cannot type DataTables'
+  bracketed keys (`columns[0][search][value]`): its `deepObject` style leaves a nested object or a list undefined
+  (READ, OpenAPI 3.2.0, the style table), so a typed form schema would describe what no client sends. The JSON schema
+  holds no `$ref`, since a route's extra OpenAPI cannot add components: a SearchBuilder group inside a group is an
+  untyped object. Leave it out of a GET route, which reads the query string; OpenAPI 3.1, which FastAPI writes, has
+  no parameter for a whole query string.
+
+Source: `datatables_backend/fastapi.py`; SPEC-A13.1 to A13.3.
+
+## A failure that is not the user's
+
+`fetch` answers a user's mistake and raises everything else (a lost connection, a missing table, a bug). To answer
+those to the page too, rather than with a 500 that DataTables reports only as "Ajax error", catch them in the route,
+log them, and answer `DTResponse.query_failed`:
+
+```python
+log = logging.getLogger(__name__)
+
+
+@app.post('/users/table')
+async def users_table_route(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
+    try:
+        return (await users.fetch(params, session)).to_dict()
+    except Exception:  # not the user's mistake: the user sees a fixed text, the log keeps the cause
+        log.exception('users_table_failed')
+        return DTResponse.query_failed(params.draw).to_dict()
+```
+
+The answer is HTTP 200 with `errorCode` `query_failed` and the text "The table query failed.", which names nothing of
+the request; pass a text of yours as `message` (RUN 2026-11-29 with FastAPI's test client, on a table whose `fetch`
+raised). `USER_ERROR_CODES` tells the two apart where you read answers.
+
+## The library's log in structlog
+
+The library logs through the standard library's `logging`, under the logger `datatables_backend`: a user's mistake, a
+malformed request and a mapping check that could not run at WARNING, and an OpenSearch answer that is partial or cannot
+be verified at ERROR. Each record's message starts with a fixed event name (such as `datatables_number_unreadable`) and
+its fields are record attributes (such as `error_code`, `column`, `parameter`, `index`), never a value the client
+sent. The attribute keeps Python's `error_code`, where the answer's key is `errorCode`. An app
+on structlog renders them with its own processors through `ProcessorFormatter`, with `ExtraAdder` to keep the fields:
+
+```python
+import logging
+
+import structlog
+
+handler = logging.StreamHandler()
+handler.setFormatter(
+    structlog.stdlib.ProcessorFormatter(
+        foreign_pre_chain=[structlog.stdlib.add_log_level, structlog.stdlib.ExtraAdder()],
+        processors=[structlog.stdlib.ProcessorFormatter.remove_processors_meta, structlog.processors.JSONRenderer()],
+    )
+)
+logging.getLogger('datatables_backend').addHandler(handler)
+```
+
+A refused number then logs `{"event": "datatables_number_unreadable", "level": "warning", "error_code":
+"invalid_number", "column": "age"}` (RUN 2026-11-29 with structlog 26.1.0, on SQLite).
 
 ## ColumnControl list options from the data
 
@@ -372,7 +451,7 @@ What differs in behaviour, each stated in [rules.md](rules.md):
   notice says its default `length` of `-1` reads the whole table.
 - `LIKE` wildcards in a search value are escaped, and a client's regular expression is not run (the categorical
   forms in the section above are the exception: literal alternatives only).
-- A user's mistake comes back in the response, with an `error_code` and a text that says how to fix it. A failure of
+- A user's mistake comes back in the response, with an `errorCode` and a text that says how to fix it. A failure of
   the database raises in your application; its message is not sent to the client.
-- The response holds `draw`, `recordsTotal`, `recordsFiltered` and `data` (and `error` and `error_code` for a
+- The response holds `draw`, `recordsTotal`, `recordsFiltered` and `data` (and `error` and `errorCode` for a
   mistake). The old output also held `start` and `length`.

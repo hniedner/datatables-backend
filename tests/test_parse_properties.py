@@ -407,11 +407,11 @@ def test_a_request_that_is_read_is_answered_or_refused_with_a_stable_code(data: 
         with Session(_engine) as session:
             response = _table.fetch_sync(params, session)
     assert isinstance(response, DTResponse)
-    assert response.error_code is None or response.error_code in STABLE_CODES
-    assert (response.error is None) == (response.error_code is None)
+    assert response.errorCode is None or response.errorCode in STABLE_CODES
+    assert (response.error is None) == (response.errorCode is None)
     assert MARK not in (response.error or '')
     assert MARK.lower() not in (response.error or '').lower(), 'an answer quotes what the client sent, lower-cased'
-    assert len(records) == (response.error_code is not None), 'a user error is logged once, an answer is not'
+    assert len(records) == (response.errorCode is not None), 'a user error is logged once, an answer is not'
     holds_nothing_sent(records)
 
 
