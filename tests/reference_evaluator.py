@@ -229,8 +229,8 @@ def _decimal_value(written: str) -> tuple[Decimal, int]:
 
 def _digit_limits(number: Decimal, fraction: int, engine: 'Engine') -> None:
     """PRD-F25, PRD-E3: more than 16,383 digits after the point is step 3; more than ``engine.decimal_digits`` digits
-    in all (a fraction's trailing zeros and the zero before the point of a number below one not counted, as
-    `_decimal_value` counts ``fraction``) is the column's own mistake, step 3.5."""
+    in all (a fraction's trailing zeros not counted, as `_decimal_value` counts ``fraction``, nor the zero before the
+    point of a number below one) is the column's own mistake, step 3.5."""
     if fraction > _FRACTION_DIGITS:
         raise _Refused(3, 'invalid_number')
     if engine.decimal_digits is not None:
@@ -551,9 +551,9 @@ def _compared(kind: Kind, column: str, condition: str, values: Sequence[Any], en
 
 
 def _test(kind: Kind, base: str, values: Sequence[Any], engine: Engine) -> Callable[[Any], bool]:
-    """A positive condition's test of a cell that is not NULL (`_compared` negates it for the negative one, so `!=` is
-    an exact match too). PRD-F9: text folds; `=` is an exact match, which PAD SPACE compares without trailing spaces
-    (PRD section 5). PRD-F21: days compare as days, and PRD-F22's span is a range of days."""
+    """A positive condition's test of a cell that is not NULL (`_compared` negates it for the negative one, so `!=`
+    negates the same exact match). PRD-F9: text folds; `=` is an exact match, which PAD SPACE compares without
+    trailing spaces (PRD section 5). PRD-F21: days compare as days, and PRD-F22's span is a range of days."""
     if kind == 'string':
         value = _fold(values[0])
         exact = _exactly(values[0], engine)
