@@ -136,8 +136,7 @@ ignore = ["N815", "N818"]
 "scripts/test_check_release.py" = ["S607"]
 
 [tool.ruff.lint.mccabe]
-# A function over 5 is refused. Each `#223 (PR x)` in a noqa comment marks a function over a limit (C901, PLR0911 or
-# PLR0912) that issue #223's PR x fixes and then unmarks; no new marker is added.
+# A function over 5 is refused, as are the default limits of PLR0911 (returns) and PLR0912 (branches), which `PL` selects
 max-complexity = 5
 
 [tool.ruff.lint.isort]

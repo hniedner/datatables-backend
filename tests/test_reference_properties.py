@@ -167,6 +167,8 @@ import os
 from pathlib import Path
 from typing import Any
 from typing import Literal
+from typing import NamedTuple
+from typing import assert_never
 import unicodedata
 
 from hypothesis import event
@@ -429,7 +431,7 @@ def column_search(draw: st.DrawFn, name: str, refused: bool, active: bool = Fals
 
 
 @st.composite
-def columncontrol(draw: st.DrawFn, name: str, refused: bool, active: bool = False) -> dict[str, Any]:  # noqa: C901  # #223 (PR e2)
+def columncontrol(draw: st.DrawFn, name: str, refused: bool, active: bool = False) -> dict[str, Any]:
     """ColumnControl's part: mostly none; a search of a logic that fits the column, now and then one that does not, or
     a list. When it must be active, its `contains` half the time, beside the column's own search (PRD-F45)."""
     kind = KINDS.get(name, 'string')
@@ -439,15 +441,19 @@ def columncontrol(draw: st.DrawFn, name: str, refused: bool, active: bool = Fals
     if not contains and draw(chance(3)):
         return {'list': draw(values_of(name))}
     logic = 'contains' if contains else draw(rarely(st.sampled_from(LOGICS[kind]), st.sampled_from(ALL_LOGICS), 16))
+    return {'search': {'value': control_value(draw, name, kind, logic), 'logic': logic, 'type': 'text'}}
+
+
+def control_value(draw: st.DrawFn, name: str, kind: Kind, logic: str) -> str:
+    """The value a ColumnControl search of ``logic`` sends: none for `empty` and `notEmpty`, search text for
+    `contains`, a span for a date's `notContains`, else a value of the column."""
     if logic in ('empty', 'notEmpty'):
-        value = ''
-    elif logic == 'contains':
-        value = draw(step_one(SEARCHED[kind], 12, many_words=kind != 'boolean'))
-    elif logic == 'notContains' and kind == 'date':
-        value = draw(SPANS)
-    else:
-        value = draw(step_one(VALUES[name], 32, many_words=False))
-    return {'search': {'value': value, 'logic': logic, 'type': 'text'}}
+        return ''
+    if logic == 'contains':
+        return draw(step_one(SEARCHED[kind], 12, many_words=kind != 'boolean'))
+    if logic == 'notContains' and kind == 'date':
+        return draw(SPANS)
+    return draw(step_one(VALUES[name], 32, many_words=False))
 
 
 @st.composite
@@ -484,7 +490,7 @@ def nameless(column: dict[str, Any]) -> bool:
 
 
 @st.composite
-def request_columns(draw: st.DrawFn, server: dict[str, tuple[bool, bool]]) -> list[dict[str, Any]]:  # noqa: C901  # #223 (PR e2)
+def request_columns(draw: st.DrawFn, server: dict[str, tuple[bool, bool]]) -> list[dict[str, Any]]:
     """The request's columns, with their searches: declared ones, now and then one named twice, a nameless one and an
     undeclared one."""
     names: list[str | None] = list(draw(st.lists(st.sampled_from(NAMES), min_size=1, max_size=5, unique=True)))
@@ -509,13 +515,18 @@ def request_columns(draw: st.DrawFn, server: dict[str, tuple[bool, bool]]) -> li
             'columnControl': draw(columncontrol(name or 'extra', refused)),
         }
         columns.append(column)
+    both_filters(draw, columns, server)
+    return columns
+
+
+def both_filters(draw: st.DrawFn, columns: list[dict[str, Any]], server: dict[str, tuple[bool, bool]]) -> None:
+    """Now and then two filters on one searchable column: its search and ColumnControl's, both active."""
     searched = [index for index, column in enumerate(columns)
                 if isinstance(column['data'], str) and server.get(column['data'], (False, False))[0]]  # fmt: skip
-    if searched and draw(chance(4)):  # two filters on one column: its search and ColumnControl's
+    if searched and draw(chance(4)):
         index = draw(st.sampled_from(searched))
         columns[index]['search'] = draw(column_search(columns[index]['data'], refused=False, active=True))
         columns[index]['columnControl'] = draw(columncontrol(columns[index]['data'], refused=False, active=True))
-    return columns
 
 
 @st.composite
@@ -545,7 +556,7 @@ def orderable_indexes(columns: list[dict[str, Any]], server: dict[str, tuple[boo
 
 
 @st.composite
-def cases(draw: st.DrawFn) -> tuple[list[dict[str, Any]], tuple[Declared, ...], dict[str, Any]]:  # noqa: C901  # #223 (PR e2)
+def cases(draw: st.DrawFn) -> tuple[list[dict[str, Any]], tuple[Declared, ...], dict[str, Any]]:
     """Rows, a declaration and a request body."""
     rows = draw(table_rows())
     decl = draw(declarations())
@@ -569,16 +580,9 @@ def cases(draw: st.DrawFn) -> tuple[list[dict[str, Any]], tuple[Declared, ...], 
         applied = draw(st.sampled_from([index for index in applies if columns[index]['data'] != 'id'] or applies))
         order = [{'column': draw(st.sampled_from(skips)), 'dir': direction},
                  {'column': applied, 'dir': other}, *order[:1]]  # fmt: skip
-        tied = columns[applied]['data']
-        if tied != 'id' and len(rows) >= 2:
-            # A tie on the applied column that a short page cuts: only the key, in the applied entry's direction,
-            # orders the tied rows (PRD-O3, PRD-O8)
-            value = draw(CELLS[tied])
-            for row in rows:
-                row[tied] = value
+        if (tie := tied(draw, rows, columns[applied]['data'])) is not None:
             order = order[:2]
-            paging = {'start': draw(st.integers(0, len(rows) - 2)), 'length': draw(st.integers(1, 2))}
-            unfiltered = draw(st.booleans())  # half the time no filter thins the tie out
+            paging, unfiltered = tie
     body: dict[str, Any] = {
         'draw': 1,
         'start': draw(st.sampled_from([0, 0, 0, 1, 2, 3, 5, 8, 9, 20])),
@@ -588,6 +592,28 @@ def cases(draw: st.DrawFn) -> tuple[list[dict[str, Any]], tuple[Declared, ...], 
         'search': {'value': draw(step_one(rarely(st.just(''), text, 3), 20)), 'regex': draw(chance(24))},
     }
     body.update(paging)
+    extras(draw, body)
+    focused(draw, rows, server=server, body=body, unfiltered=unfiltered)
+    outranked(draw, rows, server=server, body=body)
+    compared(draw, rows, server=server, body=body)
+    return rows, decl, body
+
+
+def tied(draw: st.DrawFn, rows: list[dict[str, Any]], name: str) -> tuple[dict[str, int], bool] | None:
+    """A tie on the applied column ``name`` that a short page cuts: every row gets one value of it, so only the key,
+    in the applied entry's direction, orders them (PRD-O3, PRD-O8). The paging, and whether no filter thins the tie
+    out (half the time); None on the key, which cannot tie, or with fewer than two rows."""
+    if name == 'id' or len(rows) < 2:
+        return None
+    value = draw(CELLS[name])
+    for row in rows:
+        row[name] = value
+    paging = {'start': draw(st.integers(0, len(rows) - 2)), 'length': draw(st.integers(1, 2))}
+    return paging, draw(st.booleans())
+
+
+def extras(draw: st.DrawFn, body: dict[str, Any]) -> None:
+    """Now and then a list on the global search, a SearchBuilder tree, and the criteria `added_criteria` adds."""
     if draw(chance(32)):
         # PRD-F40: its entries are not read, so PRD-F14 and PRD-F15 do not apply to them
         body['search']['multi_values'] = draw(st.lists(step_one(VALUES['s'], 3, many_words=False), max_size=2))
@@ -595,10 +621,6 @@ def cases(draw: st.DrawFn) -> tuple[list[dict[str, Any]], tuple[Declared, ...], 
         body['searchBuilder'] = draw(tree)
     if added := draw(added_criteria()):
         body.setdefault('searchBuilder', {'logic': 'AND', 'criteria': []})['criteria'].extend(added)
-    focused(draw, rows, server=server, body=body, unfiltered=unfiltered)
-    outranked(draw, rows, server=server, body=body)
-    compared(draw, rows, server=server, body=body)
-    return rows, decl, body
 
 
 #: Text that a LIKE pattern would read as a wildcard or an escape, and words of it (PRD-F11, PRD-F19)
@@ -606,7 +628,26 @@ LIKE_CELLS = ['a\\b', '5%', 'x_y', '[a]', 'ab', 'a', '50', None]
 LIKE_WORDS = ['\\', '%', '_', '[', '[a]', 'a\\b', '5%', 'x_y']
 
 
-def compared(  # noqa: C901, PLR0912  # #223 (PR e2)
+type TextScenario = Literal['like', 'wildcard', 'date']
+type ValueScenario = Literal['pad', 'beyond', 'decimal']
+type Scenario = TextScenario | ValueScenario
+#: `compared`'s scenarios, None for none, in the order they are drawn from
+SCENARIOS: list[Scenario | None] = [None, None, None, None, None, 'like', 'like', 'decimal', 'wildcard', 'decimal',
+                                    'pad', 'pad', 'beyond', 'date', 'date']  # fmt: skip
+
+
+class Scene(NamedTuple):
+    """What a scenario of `compared` reads and sets: the rows, the request body, the server's flags, the position of
+    each named column in the request and the named columns the server declares searchable."""
+
+    rows: list[dict[str, Any]]
+    body: dict[str, Any]
+    server: dict[str, tuple[bool, bool]]
+    present: dict[str, int]
+    searchable: list[str]
+
+
+def compared(
     draw: st.DrawFn, rows: list[dict[str, Any]], *, server: dict[str, tuple[bool, bool]], body: dict[str, Any]
 ) -> None:
     """Now and then a request whose answer hangs on how a database compares or searches text, each from a few rows set
@@ -621,59 +662,127 @@ def compared(  # noqa: C901, PLR0912  # #223 (PR e2)
     columns = body['columns']
     present = {column['data']: index for index, column in enumerate(columns) if isinstance(column['data'], str)}
     searchable = [name for name in present if server.get(name, (False, False))[0]]
+    scenario = draw(st.sampled_from(SCENARIOS))
+    if scenario is not None:
+        staged(draw, Scene(rows, body, server, present, searchable), scenario)
 
-    def clear() -> None:
-        body['search'] = {'value': '', 'regex': False}
-        body.pop('searchBuilder', None)
-        for column in columns:
-            column['search'], column['columnControl'] = {'value': '', 'regex': False}, {}
 
-    texts = [name for name in ('s', 't') if name in searchable]
-    scenario = draw(st.sampled_from([None] * 5 + ['like', 'like', 'decimal', 'wildcard', 'decimal', 'pad', 'pad',
-                                                  'beyond', 'date', 'date']))  # fmt: skip
-    if scenario == 'like' and rows and 's' in searchable:  # PRD-F11, PRD-F19
-        for row, cell in zip(rows, draw(st.permutations(LIKE_CELLS)), strict=False):
-            row['s'] = cell
-        clear()
-        word = draw(st.sampled_from(LIKE_WORDS))
-        column = columns[present['s']]
-        if draw(st.booleans()):
-            column['searchable'] = True
-            body['search'] = {'value': word, 'regex': False}
-        else:
-            column['search'] = {'value': word, 'regex': False}
-    if scenario == 'wildcard' and rows and 'n' in searchable:  # PRD-F23: a wildcard over number text only
-        clear()
-        body['order'] = []
-        for column in columns:
-            column['searchable'] = column['data'] == 'n'
-        body['search'] = {'value': draw(st.sampled_from(['%', '_'])), 'regex': False}
-        draw(st.sampled_from(rows))['n'] = draw(st.sampled_from([7, 17, -3]))
-    if scenario == 'pad' and rows and texts:  # PRD section 5, PRD-F26
-        name = draw(st.sampled_from(texts))
-        for row in rows:
-            row[name] = draw(st.sampled_from([' ', '', 'a', 'a ', None]))
-        clear()
-        padded(draw, columns[present[name]], body)
-    if scenario == 'beyond' and 'n' in searchable:  # PRD-F25, PRD-D23: 2^63 alone
-        clear()
-        body['order'] = []  # an order entry may hold a mistake of its own
-        form = draw(st.sampled_from(['criterion', 'list', 'equal']))
-        if form == 'criterion':
-            joined(body, {'origData': 'n', 'data': 'n', 'condition': draw(st.sampled_from(['=', '<', '!='])),
-                          'value': [BIG]})  # fmt: skip
-        elif form == 'list':
-            columns[present['n']]['search'] = {'value': '', 'regex': False, 'multi_values': [BIG]}
-        else:
-            columns[present['n']]['columnControl'] = {'search': {'value': BIG, 'logic': 'equal', 'type': 'text'}}
-    if scenario == 'date' and rows and 'd' in searchable:  # PRD-F23: a date searched by its text
-        dated(draw, rows)
-        clear()
-        word = draw(st.sampled_from(['2024-03', '2024', '03-05', '2024-12', '-03-', '2023-01-01']))
-        columns[present['d']]['search'] = {'value': word, 'regex': False}
-    if scenario == 'decimal' and rows and server['m'][0]:  # PRD-F23, PRD-F25, PRD section 5
-        clear()
-        decimal(draw, rows, present=present, orderable=server['m'][1], body=body)
+def staged(draw: st.DrawFn, scene: Scene, scenario: Scenario) -> None:
+    """The scenario ``scenario`` of `compared`, each run only where it can be (its own first test)."""
+    match scenario:
+        case 'like' | 'wildcard' | 'date':
+            searched_text(draw, scene, scenario)
+        case 'pad' | 'beyond' | 'decimal':
+            compared_value(draw, scene, scenario)
+        case _:  # unreachable: the arms above name every scenario (assert_never checks it)
+            assert_never(scenario)
+
+
+def searched_text(draw: st.DrawFn, scene: Scene, scenario: TextScenario) -> None:
+    match scenario:
+        case 'like':
+            like_words(draw, scene)
+        case 'wildcard':
+            wildcard(draw, scene)
+        case 'date':
+            date_text(draw, scene)
+        case _:  # unreachable, as in staged
+            assert_never(scenario)
+
+
+def compared_value(draw: st.DrawFn, scene: Scene, scenario: ValueScenario) -> None:
+    match scenario:
+        case 'pad':
+            pad_space(draw, scene)
+        case 'beyond':
+            beyond(draw, scene)
+        case 'decimal':
+            if scene.rows and scene.server['m'][0]:  # PRD-F23, PRD-F25, PRD section 5
+                cleared(scene.body)
+                decimal(draw, scene.rows, present=scene.present, orderable=scene.server['m'][1], body=scene.body)
+        case _:  # unreachable, as in staged
+            assert_never(scenario)
+
+
+def cleared(body: dict[str, Any]) -> None:
+    """The request with no filter: no global search, no SearchBuilder tree, no column search and no ColumnControl."""
+    body['search'] = {'value': '', 'regex': False}
+    body.pop('searchBuilder', None)
+    for column in body['columns']:
+        column['search'], column['columnControl'] = {'value': '', 'regex': False}, {}
+
+
+def like_words(draw: st.DrawFn, scene: Scene) -> None:
+    """PRD-F11, PRD-F19: a word holding `\\`, `%`, `_` or `[`, over cells holding them, as the global or `s`'s
+    search."""
+    rows, body = scene.rows, scene.body
+    if not (rows and 's' in scene.searchable):
+        return
+    for row, cell in zip(rows, draw(st.permutations(LIKE_CELLS)), strict=False):
+        row['s'] = cell
+    cleared(body)
+    word = draw(st.sampled_from(LIKE_WORDS))
+    column = body['columns'][scene.present['s']]
+    if draw(st.booleans()):
+        column['searchable'] = True
+        body['search'] = {'value': word, 'regex': False}
+    else:
+        column['search'] = {'value': word, 'regex': False}
+
+
+def wildcard(draw: st.DrawFn, scene: Scene) -> None:
+    """PRD-F23: `%` or `_` alone as the global search over number text only, the order entries dropped."""
+    rows, body = scene.rows, scene.body
+    if not (rows and 'n' in scene.searchable):
+        return
+    cleared(body)
+    body['order'] = []
+    for column in body['columns']:
+        column['searchable'] = column['data'] == 'n'
+    body['search'] = {'value': draw(st.sampled_from(['%', '_'])), 'regex': False}
+    draw(st.sampled_from(rows))['n'] = draw(st.sampled_from([7, 17, -3]))
+
+
+def date_text(draw: st.DrawFn, scene: Scene) -> None:
+    """PRD-F23: a column search on `d` by a part of its `YYYY-MM-DD` text."""
+    if not (scene.rows and 'd' in scene.searchable):
+        return
+    dated(draw, scene.rows)
+    cleared(scene.body)
+    word = draw(st.sampled_from(['2024-03', '2024', '03-05', '2024-12', '-03-', '2023-01-01']))
+    scene.body['columns'][scene.present['d']]['search'] = {'value': word, 'regex': False}
+
+
+def pad_space(draw: st.DrawFn, scene: Scene) -> None:
+    """PRD section 5, PRD-F26: a test of `''`, `' '`, `'a'` and `'a '` on `s` or `t` that PAD SPACE answers
+    otherwise."""
+    texts = [name for name in ('s', 't') if name in scene.searchable]
+    if not (scene.rows and texts):
+        return
+    name = draw(st.sampled_from(texts))
+    for row in scene.rows:
+        row[name] = draw(st.sampled_from([' ', '', 'a', 'a ', None]))
+    cleared(scene.body)
+    padded(draw, scene.body['columns'][scene.present[name]], scene.body)
+
+
+def beyond(draw: st.DrawFn, scene: Scene) -> None:
+    """PRD-F25, PRD-D23: 2^63 on `n` as the request's only mistake, in a criterion, a list or ColumnControl's
+    `equal`; the order entries dropped, since one may hold a mistake of its own."""
+    body = scene.body
+    if 'n' not in scene.searchable:
+        return
+    cleared(body)
+    body['order'] = []
+    column = body['columns'][scene.present['n']]
+    form = draw(st.sampled_from(['criterion', 'list', 'equal']))
+    if form == 'criterion':
+        joined(body, {'origData': 'n', 'data': 'n', 'condition': draw(st.sampled_from(['=', '<', '!='])),
+                      'value': [BIG]})  # fmt: skip
+    elif form == 'list':
+        column['search'] = {'value': '', 'regex': False, 'multi_values': [BIG]}
+    else:
+        column['columnControl'] = {'search': {'value': BIG, 'logic': 'equal', 'type': 'text'}}
 
 
 def dated(draw: st.DrawFn, rows: list[dict[str, Any]]) -> None:
@@ -685,7 +794,7 @@ def dated(draw: st.DrawFn, rows: list[dict[str, Any]]) -> None:
     draw(st.sampled_from(rows))['d'] = date(2024, 12, 31)
 
 
-def decimal(  # noqa: C901  # #223 (PR e2)
+def decimal(
     draw: st.DrawFn, rows: list[dict[str, Any]], *, present: dict[str, int], orderable: bool, body: dict[str, Any]
 ) -> None:
     """Rows that may hold two of the three numbers a float cannot tell apart and 0.30, and a filter on `m` whose answer
@@ -708,8 +817,15 @@ def decimal(  # noqa: C901  # #223 (PR e2)
     # or which a rounding to the column's scale would find (`0.305`, SPEC-F25.11)
     common = rarely(st.sampled_from(DECIMAL_OPERANDS[:5]), st.sampled_from(DECIMAL_OPERANDS[5:]), 3)
     operand = rarely(common, st.sampled_from(DECIMAL_BOUNDS), 4)
+    decimal_filter(draw, body, columns[present['m']], operand)
+
+
+def decimal_filter(
+    draw: st.DrawFn, body: dict[str, Any], column: dict[str, Any], operand: st.SearchStrategy[str]
+) -> None:
+    """The filter on `m` of `decimal`: a criterion, a list or ColumnControl's comparison with ``operand``, or a column
+    or global search with a word of `DECIMAL_WORDS`."""
     form = draw(st.sampled_from(['criterion', 'column', 'global', 'criterion', 'list', 'column', 'control']))
-    column = columns[present['m']]
     if form == 'criterion':
         condition = draw(st.sampled_from(['=', '!=', '<', '<=', '>', '>=', 'between', '!between']))
         count = 2 if condition in ('between', '!between') else 1
@@ -747,7 +863,7 @@ def padded(draw: st.DrawFn, column: dict[str, Any], body: dict[str, Any]) -> Non
                       'value': [] if form in ('null', '!null') else [value]})  # fmt: skip
 
 
-def outranked(  # noqa: C901  # #223 (PR e2)
+def outranked(
     draw: st.DrawFn, rows: list[dict[str, Any]], *, server: dict[str, tuple[bool, bool]], body: dict[str, Any]
 ) -> None:
     """Now and then a request that tells more mutants apart, each only adding to the request's filters (a criterion
@@ -759,30 +875,8 @@ def outranked(  # noqa: C901  # #223 (PR e2)
     which a number bound as a double cannot tell apart (PRD-F25). About once in twenty: a list of more than 256, or more
     than 512, entries on the global search beside a number mistake of step 2, which answers: PRD-F40 reads no entry of
     that list, and PRD-F38's bounds on lists do not count them."""
-    columns = body['columns']
-    searched = sorted({column['data'] for column in columns if isinstance(column['data'], str) and column['searchable']
-                       and server.get(column['data'], (False, False))[0] and KINDS[column['data']] != 'boolean'})  # fmt: skip
-    if len(searched) >= 2 and rows and draw(chance(3)):
-        name, row = draw(st.sampled_from(searched)), draw(st.sampled_from(rows))
-        cell = '' if row[name] is None else str(row[name])  # a date's str is its ISO day
-        begin = draw(st.integers(0, max(0, len(cell) - 1)))
-        word = cell[begin : begin + draw(st.integers(1, 3))]
-        if word.strip() == word and word and ' ' not in word:
-            body.update(search={'value': word, 'regex': False}, start=0)
-            if draw(st.booleans()):  # half the time no column filter hides the row
-                for column in columns:
-                    column['search'], column['columnControl'] = {'value': '', 'regex': False}, {}
-    last_day = {'origData': 'd', 'data': 'd', 'condition': draw(st.sampled_from(['=', '<', '>='])), 'value': [LAST]}
-    if draw(chance(8)):
-        # mostly a number mistake of step 2 read after the last day: an earlier step answers though read later
-        other = {'origData': 'n', 'data': 'n', 'condition': '=',
-                 'value': [draw(rarely(st.sampled_from(['abc', '1_000', '7 7']), st.sampled_from(['a\x00', 'x' * 256]), 6))]}  # fmt: skip
-        joined(body, *([other, last_day] if draw(chance(4)) else [last_day, other]))
-    elif draw(chance(12)):
-        joined(body, last_day)
-        body['search'] = {'value': draw(st.sampled_from(['a', 'red', '7'])), 'regex': False}
-        for column in columns:
-            column['searchable'] = False
+    one_word_global(draw, rows, server, body)
+    last_day_beside(draw, body)
     if rows and draw(chance(16)):
         # 2^53 in a row, its neighbour in a criterion: a number bound as a double is the other one (PRD-F25)
         held, sent = draw(st.permutations([2**53, 2**53 + 1]))
@@ -795,6 +889,44 @@ def outranked(  # noqa: C901  # #223 (PR e2)
         joined(body, {'origData': 'n', 'data': 'n', 'condition': '=', 'value': ['abc']})
 
 
+def one_word_global(
+    draw: st.DrawFn, rows: list[dict[str, Any]], server: dict[str, tuple[bool, bool]], body: dict[str, Any]
+) -> None:
+    """M5b of `outranked`: about once in three, a one-word global search taken from one cell, over at least two
+    searchable columns, half the time with no column filter that hides the row."""
+    columns = body['columns']
+    searched = sorted({column['data'] for column in columns if isinstance(column['data'], str) and column['searchable']
+                       and server.get(column['data'], (False, False))[0] and KINDS[column['data']] != 'boolean'})  # fmt: skip
+    if not (len(searched) >= 2 and rows and draw(chance(3))):
+        return
+    name, row = draw(st.sampled_from(searched)), draw(st.sampled_from(rows))
+    cell = '' if row[name] is None else str(row[name])  # a date's str is its ISO day
+    begin = draw(st.integers(0, max(0, len(cell) - 1)))
+    word = cell[begin : begin + draw(st.integers(1, 3))]
+    if word.strip() == word and word and ' ' not in word:
+        body.update(search={'value': word, 'regex': False}, start=0)
+        if draw(st.booleans()):  # half the time no column filter hides the row
+            for column in columns:
+                column['search'], column['columnControl'] = {'value': '', 'regex': False}, {}
+
+
+def last_day_beside(draw: st.DrawFn, body: dict[str, Any]) -> None:
+    """M10 and M10b of `outranked`: the last day beside a mistake of step 1 or 2, in either order (about once in
+    eight), or beside a global search with no searchable column (about once in twelve). The last day's condition is
+    drawn first, every time."""
+    last_day = {'origData': 'd', 'data': 'd', 'condition': draw(st.sampled_from(['=', '<', '>='])), 'value': [LAST]}
+    if draw(chance(8)):
+        # mostly a number mistake of step 2 read after the last day: an earlier step answers though read later
+        other = {'origData': 'n', 'data': 'n', 'condition': '=',
+                 'value': [draw(rarely(st.sampled_from(['abc', '1_000', '7 7']), st.sampled_from(['a\x00', 'x' * 256]), 6))]}  # fmt: skip
+        joined(body, *([other, last_day] if draw(chance(4)) else [last_day, other]))
+    elif draw(chance(12)):
+        joined(body, last_day)
+        body['search'] = {'value': draw(st.sampled_from(['a', 'red', '7'])), 'regex': False}
+        for column in body['columns']:
+            column['searchable'] = False
+
+
 def joined(body: dict[str, Any], *criteria: dict[str, Any]) -> None:
     """``criteria`` added to the request's tree under an AND, the tree it held kept whole: beside the root's own
     criteria when the root is an AND group, else beside the root, one level deeper (far within PRD-F38's 8)."""
@@ -805,7 +937,7 @@ def joined(body: dict[str, Any], *criteria: dict[str, Any]) -> None:
         body['searchBuilder'] = {'logic': 'AND', 'criteria': [*([existing] if existing else []), *criteria]}
 
 
-def focused(  # noqa: C901  # #223 (PR e2)
+def focused(
     draw: st.DrawFn,
     rows: list[dict[str, Any]],
     *,
@@ -829,33 +961,45 @@ def focused(  # noqa: C901  # #223 (PR e2)
     ]
     reversed_range = draw(chance(8)) and bool(rows)
     if unfiltered or (bool(nulls_first or anded or reversed_range) and draw(st.booleans())):
-        body['search'] = {'value': '', 'regex': False}
-        body.pop('searchBuilder', None)
-        for column in columns:
-            column['search'], column['columnControl'] = {'value': '', 'regex': False}, {}
+        cleared(body)
     if nulls_first:
-        index = draw(st.sampled_from(nulls_first))
-        name = columns[index]['data']
-        for row in rows:
-            row[name] = None if draw(st.booleans()) else draw(VALUED[name])
-        body.update(
-            order=[{'column': index, 'dir': 'asc'}], start=draw(st.integers(0, 2)), length=draw(st.integers(1, 3))
-        )
+        nulls_ordered(draw, rows, body, nulls_first)
     if reversed_range:
-        name = draw(st.sampled_from(['n', 'd']))
-        pool = RANGED[name]
-        low, high = sorted(draw(st.lists(st.sampled_from(range(len(pool))), min_size=2, max_size=2, unique=True)))
-        draw(st.sampled_from(rows))[name] = pool[draw(st.integers(low, high))]
-        bounds = [str(pool[high]), str(pool[low])]  # a date's str is its ISO day
-        condition = draw(st.sampled_from(['between', '!between']))
-        joined(body, {'origData': name, 'data': name, 'condition': condition, 'value': bounds})
+        reversed_between(draw, rows, body)
     if anded:
-        index = draw(st.sampled_from(anded))
-        name = columns[index]['data']
-        columns[index]['search'] = {'value': '', 'regex': False, 'multi_values': draw(values_of(name))}
-        # now and then more than 16 words, which PRD-F14 refuses in this column search too (PRD-F45)
-        word = draw(rarely(st.sampled_from(CONTAINED[KINDS[name]]), st.just(' '.join(['a'] * 17)), 8))
-        columns[index]['columnControl'] = {'search': {'value': word, 'logic': 'contains', 'type': 'text'}}
+        list_and_contains(draw, columns, anded)
+
+
+def nulls_ordered(draw: st.DrawFn, rows: list[dict[str, Any]], body: dict[str, Any], indexes: list[int]) -> None:
+    """M4 of `focused`: one of ``indexes`` ordered ascending over rows holding NULLs and values, with a short page."""
+    columns = body['columns']
+    index = draw(st.sampled_from(indexes))
+    name = columns[index]['data']
+    for row in rows:
+        row[name] = None if draw(st.booleans()) else draw(VALUED[name])
+    body.update(order=[{'column': index, 'dir': 'asc'}], start=draw(st.integers(0, 2)), length=draw(st.integers(1, 3)))
+
+
+def reversed_between(draw: st.DrawFn, rows: list[dict[str, Any]], body: dict[str, Any]) -> None:
+    """M7 of `focused`: a `between` or `!between` on `n` or `d` written high to low, over a row inside it
+    (PRD-F27)."""
+    name = draw(st.sampled_from(['n', 'd']))
+    pool = RANGED[name]
+    low, high = sorted(draw(st.lists(st.sampled_from(range(len(pool))), min_size=2, max_size=2, unique=True)))
+    draw(st.sampled_from(rows))[name] = pool[draw(st.integers(low, high))]
+    bounds = [str(pool[high]), str(pool[low])]  # a date's str is its ISO day
+    condition = draw(st.sampled_from(['between', '!between']))
+    joined(body, {'origData': name, 'data': name, 'condition': condition, 'value': bounds})
+
+
+def list_and_contains(draw: st.DrawFn, columns: list[dict[str, Any]], indexes: list[int]) -> None:
+    """M6 of `focused`: a list and ColumnControl's `contains` on one of ``indexes``, ANDed (PRD-F45)."""
+    index = draw(st.sampled_from(indexes))
+    name = columns[index]['data']
+    columns[index]['search'] = {'value': '', 'regex': False, 'multi_values': draw(values_of(name))}
+    # now and then more than 16 words, which PRD-F14 refuses in this column search too (PRD-F45)
+    word = draw(rarely(st.sampled_from(CONTAINED[KINDS[name]]), st.just(' '.join(['a'] * 17)), 8))
+    columns[index]['columnControl'] = {'search': {'value': word, 'logic': 'contains', 'type': 'text'}}
 
 
 def engine_for(
@@ -1084,32 +1228,12 @@ def reversed_bounds(leaf: dict[str, Any]) -> bool:
         return False
 
 
-def paths(  # noqa: C901, PLR0912  # #223 (PR e2)
+def paths(
     rows: list[dict[str, Any]], decl: tuple[Declared, ...], body: dict[str, Any], engine: Engine = SQLITE
 ) -> list[str]:
     """The paths of an answered request that the generator is tuned to reach."""
-    filters: Counter[str] = Counter()
-    negated: set[str] = set()
-    for column in body['columns']:
-        name = column['data'] if isinstance(column['data'], str) else ''
-        search, control = column['search'], column['columnControl']
-        if search['value'].strip() or search.get('multi_values'):
-            filters[name] += 1
-            if not search['regex'] and any(word.startswith('!') and len(word) > 2 for word in search['value'].split()):
-                negated.add(name)
-        if control.get('list'):
-            filters[name] += 1
-        if 'search' in control and (control['search']['value'] or control['search']['logic'] in ('empty', 'notEmpty')):
-            filters[name] += 1
-            if control['search']['logic'] in NEGATIVE:
-                negated.add(name)
     leaves = [leaf for leaf in criteria_of(body.get('searchBuilder', {})) if leaf.get('condition') and leaf['origData']]
-    for leaf in leaves:
-        filters[leaf['origData']] += 1
-        if leaf['condition'] in NEGATIVE:
-            negated.add(leaf['origData'])
-    if any(word.startswith('!') and len(word) > 2 for word in body['search']['value'].split()):
-        negated.update(name for name in KINDS if name != 'b')
+    filters, negated = filter_counts(body, leaves), negated_names(body, leaves)
     reached = []
     if leaves:
         reached.append('path: a SearchBuilder tree')
@@ -1125,22 +1249,83 @@ def paths(  # noqa: C901, PLR0912  # #223 (PR e2)
     ordered = [body['columns'][entry['column']]['data'] for entry in body['order']]
     if any(name in filters for name in ordered if isinstance(name, str)):
         reached.append('path: an order on a filtered column')
-    server = {name: orderable for name, _, _, orderable in decl}
-    if len(body['order']) >= 2:
-        first, second = body['order'][:2]
-        column = body['columns'][first['column']]
-        key = column['data'] if isinstance(column['data'], str) else None
-        skipped = nameless(column) or (not column['orderable'] and not server.get(key or '', False))
-        then = body['columns'][second['column']]
-        applied = isinstance(then['data'], str) and server.get(then['data'], False)
-        if skipped and applied and second['dir'] != first['dir']:
-            reached.append('path: a skipped first order entry, then one applied in the other direction')
-            if tie_cut(rows, decl, body, then['data'], engine):
-                reached.append('path: ... and a tie on the applied column that the page cuts')
+    reached.extend(order_paths(rows, decl, body, engine))
     return list(dict.fromkeys([*reached, *no_word_paths(decl, body), *survivor_paths(rows, decl, body, engine)]))
 
 
-def survivor_paths(  # noqa: C901  # #223 (PR e2)
+def column_name(column: dict[str, Any]) -> str:
+    return column['data'] if isinstance(column['data'], str) else ''
+
+
+def control_search_active(control: dict[str, Any]) -> bool:
+    """Whether ColumnControl's search filters: it has a value, or its logic is `empty` or `notEmpty`."""
+    return 'search' in control and bool(
+        control['search']['value'] or control['search']['logic'] in ('empty', 'notEmpty')
+    )
+
+
+def filter_counts(body: dict[str, Any], leaves: list[dict[str, Any]]) -> Counter[str]:
+    """How many filters each column carries: its search or list, ColumnControl's list, ColumnControl's search and its
+    criteria. A column with none is not counted, so it is no key."""
+    filters: Counter[str] = Counter()
+    for column in body['columns']:
+        search, control = column['search'], column['columnControl']
+        count = (
+            bool(search['value'].strip() or search.get('multi_values'))
+            + bool(control.get('list'))
+            + control_search_active(control)
+        )
+        if count:
+            filters[column_name(column)] += count
+    filters.update(leaf['origData'] for leaf in leaves)
+    return filters
+
+
+def negated_names(body: dict[str, Any], leaves: list[dict[str, Any]]) -> set[str]:
+    """The columns a negation reaches: a negated word longer than one character in a smart column search,
+    ColumnControl's negative logic, a negative criterion, and every column but `b` for one in the global search."""
+    negated = {column_name(column) for column in body['columns'] if column_negates(column)}
+    negated |= {leaf['origData'] for leaf in leaves if leaf['condition'] in NEGATIVE}
+    if any(word.startswith('!') and len(word) > 2 for word in body['search']['value'].split()):
+        negated |= {name for name in KINDS if name != 'b'}
+    return negated
+
+
+def column_negates(column: dict[str, Any]) -> bool:
+    """Whether a column's active search holds a negated word longer than one character (not as a regex), or its
+    active ColumnControl search has a negative logic."""
+    search, control = column['search'], column['columnControl']
+    plain = (
+        bool(search['value'].strip() or search.get('multi_values'))
+        and not search['regex']
+        and any(word.startswith('!') and len(word) > 2 for word in search['value'].split())
+    )
+    return plain or (control_search_active(control) and control['search']['logic'] in NEGATIVE)
+
+
+def order_paths(
+    rows: list[dict[str, Any]], decl: tuple[Declared, ...], body: dict[str, Any], engine: Engine
+) -> list[str]:
+    """A skipped first order entry, then one applied in the other direction, and a tie on that column the page
+    cuts."""
+    server = {name: orderable for name, _, _, orderable in decl}
+    if len(body['order']) < 2:
+        return []
+    first, second = body['order'][:2]
+    column = body['columns'][first['column']]
+    key = column['data'] if isinstance(column['data'], str) else None
+    skipped = nameless(column) or (not column['orderable'] and not server.get(key or '', False))
+    then = body['columns'][second['column']]
+    applied = isinstance(then['data'], str) and server.get(then['data'], False)
+    if not (skipped and applied and second['dir'] != first['dir']):
+        return []
+    reached = ['path: a skipped first order entry, then one applied in the other direction']
+    if tie_cut(rows, decl, body, then['data'], engine):
+        reached.append('path: ... and a tie on the applied column that the page cuts')
+    return reached
+
+
+def survivor_paths(
     rows: list[dict[str, Any]], decl: tuple[Declared, ...], body: dict[str, Any], engine: Engine = SQLITE
 ) -> list[str]:
     """The paths that tell three mutants of the library apart, each read from the evaluator's answers to the request
@@ -1148,19 +1333,45 @@ def survivor_paths(  # noqa: C901  # #223 (PR e2)
     first would change the page (PRD-O2). M6: dropping either a column search or list, or ColumnControl's `contains`
     on the same column, would change the answer (PRD-F45: they are ANDed). M7: a range written high to low keeps or
     drops a row that the unswapped reading would not (PRD-F27)."""
-    reached: list[str] = []
     answer = evaluate(decl, rows, engine=engine, params=parse_request(body))
+    reached = [
+        *nulls_last_path(rows, decl, body, engine),
+        *anded_paths(rows, decl, body, answer, engine),
+        *reversed_paths(rows, decl, body, answer, engine),
+    ]
+    if isinstance(answer, Answer) and found_in_one_column(rows, decl, body, answer, engine):
+        reached.append('path M5b: a global word found in one searchable column of a row and not the others')
+    return reached
+
+
+def nulls_last_path(
+    rows: list[dict[str, Any]], decl: tuple[Declared, ...], body: dict[str, Any], engine: Engine
+) -> list[str]:
+    """M4: under an ascending first order, putting the NULLs last instead of first would change the page."""
     first = first_applied(decl, body)
-    if first is not None and first[1] == 'asc':
-        whole = evaluate(
-            decl, rows, engine=engine, params=parse_request({**body, 'start': 0, 'length': max(1, len(rows))})
-        )
-        if isinstance(whole, Answer):
-            empty = {row['id'] for row in rows if row[first[0]] is None}
-            last = [key for key in whole.ids if key not in empty] + [key for key in whole.ids if key in empty]
-            window = slice(body['start'], body['start'] + body['length'])
-            if whole.ids[window] != tuple(last[window]):
-                reached.append('path M4: under an ascending order, NULLs last would change the page')
+    if first is None or first[1] != 'asc':
+        return []
+    whole = evaluate(decl, rows, engine=engine, params=parse_request({**body, 'start': 0, 'length': max(1, len(rows))}))
+    if not isinstance(whole, Answer):
+        return []
+    empty = {row['id'] for row in rows if row[first[0]] is None}
+    last = [key for key in whole.ids if key not in empty] + [key for key in whole.ids if key in empty]
+    window = slice(body['start'], body['start'] + body['length'])
+    if whole.ids[window] == tuple(last[window]):
+        return []
+    return ['path M4: under an ascending order, NULLs last would change the page']
+
+
+def anded_paths(
+    rows: list[dict[str, Any]],
+    decl: tuple[Declared, ...],
+    body: dict[str, Any],
+    answer: Answer | Refusal,
+    engine: Engine,
+) -> list[str]:
+    """M6: on a column with both, dropping its search or list, or ColumnControl's `contains`, would change the
+    answer; once per such column."""
+    reached: list[str] = []
     for index, column in enumerate(body['columns']):
         search, control = column['search'], column['columnControl'].get('search', {})
         plain = search.get('multi_values') or (search['value'] and (search['regex'] or any(words(search['value']))))
@@ -1176,6 +1387,19 @@ def survivor_paths(  # noqa: C901  # #223 (PR e2)
                     'path M6: dropping a column search or list, or a ColumnControl contains beside it, '
                     'would change the answer'
                 )
+    return reached
+
+
+def reversed_paths(
+    rows: list[dict[str, Any]],
+    decl: tuple[Declared, ...],
+    body: dict[str, Any],
+    answer: Answer | Refusal,
+    engine: Engine,
+) -> list[str]:
+    """M7: a range written high to low keeps or drops a row that the unswapped reading would not; once per such
+    criterion."""
+    reached: list[str] = []
     for position, leaf in enumerate(criteria_of(body.get('searchBuilder', {}))):
         if leaf.get('condition') in ('between', '!between') and reversed_bounds(leaf):
             unswapped = deepcopy(body)
@@ -1191,8 +1415,6 @@ def survivor_paths(  # noqa: C901  # #223 (PR e2)
             )
             if evaluate(decl, rows, engine=engine, params=parse_request(unswapped)) != answer:
                 reached.append(f'path M7: a reversed {leaf["condition"]} changes the answer')
-    if isinstance(answer, Answer) and found_in_one_column(rows, decl, body, answer, engine):
-        reached.append('path M5b: a global word found in one searchable column of a row and not the others')
     return reached
 
 
@@ -1276,7 +1498,7 @@ def events(
     return reached + (paths(rows, decl, body, engine) if isinstance(answer, Answer) else [])
 
 
-def compared_paths(  # noqa: C901  # #223 (PR e2)
+def compared_paths(
     rows: list[dict[str, Any]],
     decl: tuple[Declared, ...],
     body: dict[str, Any],
@@ -1295,10 +1517,25 @@ def compared_paths(  # noqa: C901  # #223 (PR e2)
     if evaluate(decl, rows, engine=flipped, params=params) != answer:
         reached.append('path: PAD SPACE would change the answer')
     reached.extend(decimal_paths(rows, decl, params, answer, engine))
+    reached.extend(wildcard_paths(rows, decl, body, answer))
+    reached.extend(big_and_date_paths(rows, decl, body, answer, engine))
+    return reached
+
+
+def plain_searches(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """The columns whose own search is smart text with a value (not a regex)."""
+    return [column for column in body['columns'] if not column['search']['regex'] and column['search']['value']]
+
+
+def wildcard_paths(
+    rows: list[dict[str, Any]], decl: tuple[Declared, ...], body: dict[str, Any], answer: Answer | Refusal
+) -> list[str]:
+    """PRD-F11, PRD-F19: a word holding `\\`, `%`, `_` or `[` finds a row and leaves another out. PRD-F23: `%` or `_`
+    alone as the global search over number or date text only, with a value there that a wildcard would match."""
+    reached: list[str] = []
     kinds = {name: kind for name, kind, _, _ in decl}
     searchable = {name for name, _, flag, _ in decl if flag}
-    plain = [column for column in body['columns'] if not column['search']['regex'] and column['search']['value']]
-    texts = [body['search']['value'], *(column['search']['value'] for column in plain)]
+    texts = [body['search']['value'], *(column['search']['value'] for column in plain_searches(body))]
     if (
         isinstance(answer, Answer)
         and 0 < answer.records_filtered < answer.records_total
@@ -1312,6 +1549,19 @@ def compared_paths(  # noqa: C901  # #223 (PR e2)
             and all(kinds[name] in ('number', 'decimal', 'date') for name in globally)
             and any(row[name] is not None for row in rows for name in globally)):  # fmt: skip
         reached.append('path: % or _ alone as the global search over number or date text only')
+    return reached
+
+
+def big_and_date_paths(
+    rows: list[dict[str, Any]],
+    decl: tuple[Declared, ...],
+    body: dict[str, Any],
+    answer: Answer | Refusal,
+    engine: Engine,
+) -> list[str]:
+    """PRD-F25, PRD-D23: 2^63 is the only mistake, so the answer is that of the request with 7 in its place but for
+    it. PRD-F23: a column search on a date column finds a row and leaves out another that holds a day."""
+    reached: list[str] = []
     if answer == Refusal('invalid_number') and BIG in json.dumps(body):
         fixed = json.loads(json.dumps(body).replace(BIG, '7'))
         if isinstance(evaluate(decl, rows, engine=engine, params=parse_request(fixed)), Answer):
@@ -1320,7 +1570,7 @@ def compared_paths(  # noqa: C901  # #223 (PR e2)
     if (
         isinstance(answer, Answer)
         and 0 < answer.records_filtered < days
-        and any(column['data'] == 'd' and words(column['search']['value'])[0] for column in plain)
+        and any(column['data'] == 'd' and words(column['search']['value'])[0] for column in plain_searches(body))
     ):
         reached.append('path: a column search by date text finds a row and leaves out another')
     return reached
@@ -1355,32 +1605,46 @@ def first_applied(decl: tuple[Declared, ...], body: dict[str, Any]) -> tuple[str
     return None
 
 
-def shapes(body: dict[str, Any]) -> list[str]:  # noqa: C901  # #223 (PR e2)
+def shapes(body: dict[str, Any]) -> list[str]:
     """Values of step 1 that no condition reads, and ColumnControl text over the word cap, as sent (#205)."""
+    reached = listed_shapes(body['search'].get('multi_values') or [])
+    if any(not (leaf.get('condition') and leaf.get('origData')) and any(map(step_one_value, leaf['value']))
+           for leaf in criteria_of(body.get('searchBuilder', {}))):  # fmt: skip
+        reached.append('shape: an unfinished criterion holding a step-1 value')
+    reached.extend(column_shapes(body['columns']))
+    return list(dict.fromkeys(reached))
 
-    def bad(value: str) -> bool:
-        control = (character not in '\n\r' and unicodedata.category(character) == 'Cc' for character in value)
-        return len(value) > 255 or any(control)
 
+def step_one_value(value: str) -> bool:
+    """A value step 1 refuses: over 255 code points, or holding a control character other than LF and CR."""
+    control = (character not in '\n\r' and unicodedata.category(character) == 'Cc' for character in value)
+    return len(value) > 255 or any(control)
+
+
+def listed_shapes(listed: list[str]) -> list[str]:
+    """The shapes of a list on the global search: over 256 entries, an entry over 255 code points, a step-1 value."""
     reached: list[str] = []
-    listed = body['search'].get('multi_values') or []
     if len(listed) > 256:
         reached.append('shape: a list of more than 256 entries on the global search')
     if any(len(value) > 255 for value in listed):
         reached.append('shape: an entry of more than 255 code points on a list on the global search')
-    if any(bad(value) for value in listed):
+    if any(step_one_value(value) for value in listed):
         reached.append('shape: a list on the global search holding a step-1 value')
-    if any(not (leaf.get('condition') and leaf.get('origData')) and any(map(bad, leaf['value']))
-           for leaf in criteria_of(body.get('searchBuilder', {}))):  # fmt: skip
-        reached.append('shape: an unfinished criterion holding a step-1 value')
-    for column in body['columns']:
+    return reached
+
+
+def column_shapes(columns: list[dict[str, Any]]) -> list[str]:
+    """Each column's regex over 255 code points that is no categorical filter, and ColumnControl `contains` over 16
+    words."""
+    reached: list[str] = []
+    for column in columns:
         value = column['search']['value']
         if column['search']['regex'] and len(value) > 255 and categorical(value) is None:
             reached.append('shape: a regex over 255 code points that is no categorical filter')
         control = column['columnControl'].get('search', {})
         if control.get('logic') == 'contains' and len(control['value'].split()) > 16:
             reached.append('shape: a ColumnControl contains of more than 16 words')
-    return list(dict.fromkeys(reached))
+    return reached
 
 
 def no_word_paths(decl: tuple[Declared, ...], body: dict[str, Any]) -> list[str]:
