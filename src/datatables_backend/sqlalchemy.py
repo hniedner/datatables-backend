@@ -17,7 +17,6 @@ from decimal import Decimal
 import logging
 import math
 from typing import TYPE_CHECKING
-from typing import Any
 from typing import assert_never
 from typing import cast
 
@@ -64,15 +63,19 @@ from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
+from ._plan import AnyEquals
+from ._plan import AnyOneOf
 from ._plan import Bound
 from ._plan import Capabilities
 from ._plan import Contains
+from ._plan import Days
 from ._plan import Empty
 from ._plan import Equals
 from ._plan import Filter
 from ._plan import Group
 from ._plan import Mistakes
 from ._plan import Not
+from ._plan import NumberOneOf
 from ._plan import OneOf
 from ._plan import Part
 from ._plan import Plan
@@ -525,7 +528,7 @@ def _condition(node: Filter, column: _Expr, dialect: Dialect) -> ColumnElement[b
             return _text_condition(node, column)
         case Equals() | OneOf():
             return _values_condition(node, column, dialect)
-        case Range():
+        case Range() | Days():
             return _range_condition(node, column, dialect)
         case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
             assert_never(node)
@@ -554,7 +557,7 @@ def _text_condition(node: Contains | Part, column: _Expr) -> ColumnElement[bool]
             assert_never(node)
 
 
-def _values_condition(node: Equals | OneOf, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+def _values_condition(node: AnyEquals | AnyOneOf, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
     match node:
         case Equals():
             return _equals_condition(node, column, dialect)
@@ -565,7 +568,7 @@ def _values_condition(node: Equals | OneOf, column: _Expr, dialect: Dialect) -> 
 
 
 def _contains_condition(node: Contains, column: _Expr) -> ColumnElement[bool]:
-    pattern = f'%{_escape_like(str(node.value))}%'
+    pattern = f'%{_escape_like(node.value)}%'
     sql_type = _sql_type(column)
     if isinstance(sql_type, Date | DateTime):
         return _day_text(_utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
@@ -573,12 +576,12 @@ def _contains_condition(node: Contains, column: _Expr) -> ColumnElement[bool]:
 
 
 def _part_condition(node: Part, column: _Expr) -> ColumnElement[bool]:
-    escaped = _escape_like(str(node.value))
+    escaped = _escape_like(node.value)
     pattern = {'any': f'%{escaped}%', 'start': f'{escaped}%', 'end': f'%{escaped}'}[node.where]
     return _text(column).ilike(pattern, escape='\\')
 
 
-def _equals_condition(node: Equals, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+def _equals_condition(node: AnyEquals, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
     if node.type == 'number':
         if _left_out(column, node.value):
             return false()
@@ -590,26 +593,32 @@ def _equals_condition(node: Equals, column: _Expr, dialect: Dialect) -> ColumnEl
     return _lower(column) == func.lower(node.value) if fold else column == node.value
 
 
-def _list_condition(node: OneOf, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
-    values: list[Any] = list(node.values)
+def _list_condition(node: AnyOneOf, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+    values: Sequence[object]
     if node.type == 'number':
         values = [
             value if _left_out(column, value) else _number(column, value, node.column, dialect, listed=True)
-            for value in values
+            for value in node.values
         ]
     elif node.type == 'boolean':
-        values = [_boolean(column, value) for value in values]
+        values = [_boolean(column, value) for value in node.values]
+    else:
+        values = node.values
     return _one_of(node, column, values, dialect)
 
 
-def _range_condition(node: Range, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
-    if node.type == 'number':
-        several = node.lower is not None and node.upper is not None  # the two values of a `between`
-        lower, upper = _whole_bounds(node, column)
-        return _between(
-            column, lower, upper, lambda value: _number(column, value, node.column, dialect, listed=several)
-        )
-    return _days(column, node.lower, node.upper)
+def _range_condition(node: Range | Days, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+    match node:
+        case Range():
+            several = node.lower is not None and node.upper is not None  # the two values of a `between`
+            lower, upper = _whole_bounds(node, column)
+            return _between(
+                column, lower, upper, lambda value: _number(column, value, node.column, dialect, listed=several)
+            )
+        case Days():
+            return _days(column, node.start, node.end)
+        case _:  # pragma: no cover  # unreachable, as in _condition
+            assert_never(node)
 
 
 def _whole_bounds(node: Range, column: _Expr) -> tuple[Bound | None, Bound | None]:
@@ -765,16 +774,21 @@ def _empty(column: _Expr, declared: ColumnType, dialect: Dialect) -> ColumnEleme
 
 
 def _between(
-    column: _Expr, lower: Bound | None, upper: Bound | None, value: Callable[[Any], _Compared | date]
+    column: _Expr, lower: Bound | None, upper: Bound | None, value: Callable[[int | Decimal], _Compared]
 ) -> ColumnElement[bool]:
     """The column lies between the bounds, each included or not as it says; one of them may be open. ``value``
-    gives a bound's value as the column compares it. With both open (``<=`` the last day there is, PRD-F24) it is
-    every row with a value."""
+    gives a bound's value as the column compares it."""
     parts: list[ColumnElement[bool]] = []
     if lower is not None:
         parts.append(column >= value(lower.value) if lower.included else column > value(lower.value))
     if upper is not None:
         parts.append(column <= value(upper.value) if upper.included else column < value(upper.value))
+    return _all_of(column, parts)
+
+
+def _all_of(column: _Expr, parts: list[ColumnElement[bool]]) -> ColumnElement[bool]:
+    """Every one of a range's conditions on its ends; with both ends open (``<=`` the last day there is, PRD-F24)
+    every row with a value."""
     if not parts:
         return column.is_not(None)
     return and_(*parts) if len(parts) == _BOTH_BOUNDS else parts[0]
@@ -808,9 +822,10 @@ def _lower(column: _Expr) -> _Expr:
     return func.lower(_text(column))
 
 
-def _days(column: _Expr, lower: Bound | None, upper: Bound | None) -> ColumnElement[bool]:
-    """The column's day lies between two days, whether it holds dates or datetimes: a datetime is compared with the
-    midnight that begins the day, in UTC where the column carries a zone."""
+def _days(column: _Expr, start: date | None, end: date | None) -> ColumnElement[bool]:
+    """The column's day lies from ``start``, included, up to ``end``, not included, either of them open, whether it
+    holds dates or datetimes: a datetime is compared with the midnight that begins the day, in UTC where the column
+    carries a zone."""
     sql_type = _sql_type(column)
 
     def at(day: date) -> date | datetime:
@@ -819,10 +834,15 @@ def _days(column: _Expr, lower: Bound | None, upper: Bound | None) -> ColumnElem
         midnight = datetime(day.year, day.month, day.day)
         return midnight.replace(tzinfo=UTC) if _aware(sql_type) else midnight
 
-    return _between(column, lower, upper, at)
+    parts: list[ColumnElement[bool]] = []
+    if start is not None:
+        parts.append(column >= at(start))
+    if end is not None:
+        parts.append(column < at(end))
+    return _all_of(column, parts)
 
 
-def _one_of(node: OneOf, column: _Expr, values: list[Any], dialect: Dialect) -> ColumnElement[bool]:
+def _one_of(node: AnyOneOf, column: _Expr, values: Sequence[object], dialect: Dialect) -> ColumnElement[bool]:
     """A list of exact values (``values``: the node's, as the column compares them), and the rows without a value
     where the list holds an empty entry (PRD-F17, PRD-F20), which is never one of the values sent. On a date
     column the row's day is one of the list's days. A column whose SQL type is a ``Date`` holds a day and nothing
@@ -835,7 +855,7 @@ def _one_of(node: OneOf, column: _Expr, values: list[Any], dialect: Dialect) -> 
     return or_(*parts)
 
 
-def _value_parts(node: OneOf, column: _Expr, values: list[Any]) -> list[ColumnElement[bool]]:
+def _value_parts(node: AnyOneOf, column: _Expr, values: Sequence[object]) -> list[ColumnElement[bool]]:
     """The conditions of a list's values, none for a list of an empty entry alone."""
     if node.type == 'date' and not isinstance(_sql_type(column), Date):
         return [_days(column, *day_bounds(day)) for day in node.values]
@@ -846,7 +866,7 @@ def _value_parts(node: OneOf, column: _Expr, values: list[Any]) -> list[ColumnEl
     return []
 
 
-def _numbers_in(node: OneOf, column: _Expr, values: list[Any]) -> ColumnElement[bool]:
+def _numbers_in(node: NumberOneOf, column: _Expr, values: Sequence[object]) -> ColumnElement[bool]:
     # Each number is typed as `=` types it, by the column's own rules for a value of its Python type.
     # SQLAlchemy would type a whole list by its first entry: `1, 18446744073709551616` made both an INTEGER on
     # PostgreSQL, and SQLite binds no Decimal. A fraction on an integer column is left out (`_left_out`)
@@ -860,7 +880,7 @@ def _numbers_in(node: OneOf, column: _Expr, values: list[Any]) -> ColumnElement[
     return column.in_(typed) if held else false()
 
 
-def _values_in(node: OneOf, column: _Expr, values: list[Any]) -> ColumnElement[bool]:
+def _values_in(node: AnyOneOf, column: _Expr, values: Sequence[object]) -> ColumnElement[bool]:
     if node.type == 'string' and _folds(node.column, column):
         return _lower(column).in_([func.lower(value) for value in values])
     return column.in_(values)

@@ -12,18 +12,17 @@ from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
+from dataclasses import field
 from datetime import date
 from datetime import time
 from datetime import timedelta
 from decimal import Decimal
 from decimal import InvalidOperation
+from functools import partial
 import logging
 import math
 import re
-from typing import Any
 from typing import Literal
-from typing import Protocol
-from typing import Self
 from typing import assert_never
 from typing import cast
 from typing import get_args
@@ -243,62 +242,122 @@ class Capabilities:
 
 @dataclass(frozen=True)
 class Contains:
-    """A search for text in one column. ``value`` is the user's text after the column's ``search_value`` hook."""
+    """A search for a word of the user's text in one column. A hooked column is never searched for words (PRD-D17)."""
 
     column: Column
     type: ColumnType
-    value: Any
+    value: str
 
 
 @dataclass(frozen=True)
 class Equals:
-    """The column equals ``value``: text after the hook, a number (``int`` or ``Decimal``) or a ``bool``."""
+    """The column equals ``value``. A backend matches ``Equals()`` and reads ``type`` to tell the kinds apart, which
+    narrows ``value`` to the kind's type (``AnyEquals``)."""
 
     column: Column
-    type: ColumnType
-    value: Any
+
+
+@dataclass(frozen=True)
+class TextEquals(Equals):
+    """A string column equals ``value``: the user's text, or whatever the column's ``search_value`` hook made of it."""
+
+    value: object
+    type: Literal['string'] = field(default='string', init=False)
+
+
+@dataclass(frozen=True)
+class NumberEquals(Equals):
+    value: int | Decimal
+    type: Literal['number'] = field(default='number', init=False)
+
+
+@dataclass(frozen=True)
+class BooleanEquals(Equals):
+    value: bool
+    type: Literal['boolean'] = field(default='boolean', init=False)
+
+
+type AnyEquals = TextEquals | NumberEquals | BooleanEquals
 
 
 @dataclass(frozen=True)
 class OneOf:
-    """A multi-select: the column equals one of ``values``, parsed as for ``Equals``; on a date column they are
-    days, each matched as ``=`` matches a day. ``empty`` says the list also holds an empty entry, which matches a
-    row without a value (PRD-F17, PRD-F20) and is never among ``values``, which may then be none at all."""
+    """A multi-select: the column equals one of ``values``, read as for ``Equals``; on a date column they are days,
+    each matched as ``=`` matches a day. ``empty`` says the list also holds an empty entry, which matches a row
+    without a value (PRD-F17, PRD-F20) and is never among ``values``, which may then be none at all. As with
+    ``Equals``, ``type`` narrows ``values`` (``AnyOneOf``)."""
 
     column: Column
-    type: ColumnType
-    values: tuple[Any, ...]
+
+
+@dataclass(frozen=True)
+class TextOneOf(OneOf):
+    values: tuple[object, ...]
     empty: bool = False
+    type: Literal['string'] = field(default='string', init=False)
+
+
+@dataclass(frozen=True)
+class NumberOneOf(OneOf):
+    values: tuple[int | Decimal, ...]
+    empty: bool = False
+    type: Literal['number'] = field(default='number', init=False)
+
+
+@dataclass(frozen=True)
+class BooleanOneOf(OneOf):
+    values: tuple[bool, ...]
+    empty: bool = False
+    type: Literal['boolean'] = field(default='boolean', init=False)
+
+
+@dataclass(frozen=True)
+class DateOneOf(OneOf):
+    values: tuple[date, ...]
+    empty: bool = False
+    type: Literal['date'] = field(default='date', init=False)
+
+
+type AnyOneOf = TextOneOf | NumberOneOf | BooleanOneOf | DateOneOf
 
 
 @dataclass(frozen=True)
 class Part:
-    """A string column holds ``value``: anywhere, or at its ``start`` or its ``end``."""
+    """A string column holds ``value``, the user's text: anywhere, or at its ``start`` or its ``end``. A hooked column
+    takes no part to match (PRD-D18)."""
 
     column: Column
     type: ColumnType
-    value: Any
+    value: str
     where: Literal['any', 'start', 'end']
 
 
 @dataclass(frozen=True)
 class Bound:
-    """One end of a ``Range``: a number, or a day."""
+    """One end of a ``Range``."""
 
-    value: int | Decimal | date
+    value: int | Decimal
     included: bool
 
 
 @dataclass(frozen=True)
 class Range:
-    """The column lies between ``lower`` and ``upper``; either may be open. The bounds of a number are included or
-    not as the condition says. A condition on a date is always whole days: from a day, included, up to a day, not
-    included, so ``=`` is the day and the one after it."""
+    """A number column lies between ``lower`` and ``upper``, each included or not as the condition says; either may be
+    open."""
 
     column: Column
-    type: ColumnType
     lower: Bound | None
     upper: Bound | None
+
+
+@dataclass(frozen=True)
+class Days:
+    """A date column's day lies from ``start``, included, up to ``end``, not included; either may be open. A condition
+    on a date is always whole days, so ``=`` is the day and the one after it (PRD-F21)."""
+
+    column: Column
+    start: date | None
+    end: date | None
 
 
 @dataclass(frozen=True)
@@ -313,19 +372,15 @@ class Empty:
 class Not:
     """A negative condition: every row ``node`` does not match. Each backend compiles it in one place."""
 
-    node: Contains | Equals | Part | Range | Empty
+    node: Contains | AnyEquals | Part | Range | Days | Empty
 
     @property
     def column(self) -> Column:
         return self.node.column
 
-    @property
-    def type(self) -> ColumnType:
-        return self.node.type
-
 
 #: One condition on one column
-type Filter = Contains | Equals | OneOf | Part | Range | Empty | Not
+type Filter = Contains | AnyEquals | AnyOneOf | Part | Range | Days | Empty | Not
 
 
 @dataclass(frozen=True)
@@ -521,18 +576,15 @@ def plan(
     order = _orders(params, declared, describe, mistakes)
     global_search: Filter | Group | None = None
     with mistakes.part():
-        global_search = _global_search(params, declared, describe, _hooked)
-    column_searches = _column_searches(params, declared, describe, _hooked, mistakes)
+        global_search = _global_search(params, declared, describe)
+    column_searches = _column_searches(params, declared, describe, mistakes)
     search_builder = None
     if params.searchBuilder:
         with mistakes.part():
             _within_the_bounds(params.searchBuilder)  # before `_node` recurses into it
-            search_builder = _node(params.searchBuilder, declared, describe, _hooked, mistakes)
+            search_builder = _node(params.searchBuilder, declared, describe, mistakes)
     _too_many_conditions([global_search, *column_searches, search_builder], mistakes)
     return Plan(global_search, tuple(column_searches), search_builder, tuple(order))
-
-
-type _Hooked = Callable[[Column, str], object]
 
 
 def _hooked(column: Column, text: str) -> object:
@@ -569,7 +621,6 @@ def _column_searches(
     params: DTParams,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
-    hooked: _Hooked,
     mistakes: Mistakes,
 ) -> list[Filter | Group]:
     """The filters of the column searches and ColumnControl's entries, in the order PRD-E3 reads them; one with a
@@ -579,10 +630,10 @@ def _column_searches(
     for key, part in _column_parts(params, declared, mistakes):
         with mistakes.part():
             if isinstance(part, SearchCriterion):
-                built = _criterion(part, declared, describe, hooked)
+                built = _criterion(part, declared, describe)
             else:
                 listed = _within_the_lists(part, declared.get(key), listed)
-                built = _column_filter(part, key, declared, describe, hooked)
+                built = _column_filter(part, key, declared, describe)
             if built is not None:
                 column_searches.append(built)
     return column_searches
@@ -593,21 +644,19 @@ def _column_filter(
     key: str,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
-    hooked: _Hooked,
 ) -> Filter | Group | None:
     """The filter of one column search. It checks the control characters and the bounds first, since they come before
     every refusal of step 4 (PRD-E3), then the column."""
     _no_control_character([part.value, *(part.multi_values or [])], declared.get(key))
     _within_the_bounds_of(part, declared.get(key), describe)  # before step 4 can hide them
     column = _filterable(_lookup(declared, key, FILTER_NOT_OFFERED))
-    return _column_search(part, column, describe(column), hooked)
+    return _column_search(part, column, describe(column))
 
 
 def _node(
     item: SearchGroup | SearchCriterion,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
-    hooked: _Hooked,
     mistakes: Mistakes,
 ) -> Filter | Group | None:
     """The filter of a SearchBuilder group or criterion. A criterion with a mistake (kept in ``mistakes``) is left
@@ -615,9 +664,9 @@ def _node(
     checked."""
     if isinstance(item, SearchCriterion):
         with mistakes.part():
-            return _criterion(item, declared, describe, hooked)
+            return _criterion(item, declared, describe)
         return None
-    children = (_node(child, declared, describe, hooked, mistakes) for child in item.criteria)
+    children = (_node(child, declared, describe, mistakes) for child in item.criteria)
     built = [part for part in children if part is not None]
     if not built:
         return None  # an empty group adds nothing
@@ -652,7 +701,6 @@ def _global_search(
     params: DTParams,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
-    hooked: _Hooked,
 ) -> Filter | Group | None:
     """The global search: every word found in some searchable column, or the whole text equal to the value of a hooked
     column; none for text with no word. Raises the user's mistakes."""
@@ -668,7 +716,7 @@ def _global_search(
         _within_the_words(searched_words, None, in_column=False)
     if not _adds_something(params.search, searched_words, found):
         return None
-    return _alternatives_of(plain, found, searched_words, text, hooked)
+    return _alternatives_of(plain, found, searched_words, text)
 
 
 def _searchable_columns(
@@ -714,7 +762,6 @@ def _alternatives_of(
     found: Sequence[tuple[Column, ColumnType]],
     searched_words: Sequence[tuple[str, bool]],
     text: str,
-    hooked: _Hooked,
 ) -> Filter | Group | None:
     """The global search as a filter: the words of the text matched in the plain columns (``_word``), or, for a hooked
     column, the whole text equal to its value; None where there is neither."""
@@ -725,7 +772,7 @@ def _alternatives_of(
     # of a line break. Python's strip is Unicode White_Space for admitted text (as for a column search, below)
     if whole := text.strip():
         alternatives.extend(
-            Equals(column, kind, hooked(column, whole)) for column, kind in found if column.search_value is not None
+            TextEquals(column, _hooked(column, whole)) for column, _ in found if column.search_value is not None
         )
     # Text of White_Space beyond PRD-F7's five has a word for the other columns and none for the hooked ones
     return _all('OR', alternatives) if alternatives else None
@@ -1031,7 +1078,6 @@ def _criterion(
     item: SearchCriterion,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
-    hooked: _Hooked,
 ) -> Filter | None:
     """One criterion, the one mistake it reports, or None when it is unfinished and adds nothing (PRD-F30): it has no
     condition, no column, or fewer values than its condition takes, a blank one counting as missing.
@@ -1056,28 +1102,10 @@ def _criterion(
         raise mistake('datatables_name_not_declared', FILTER_NOT_OFFERED)
     able = describe(_filterable(column))
     _allowed(condition, column, able)
-    values = _read_values(able.type, condition, column, texts, hooked)
-    _refuse_surplus(item, needed, column)
-    if len(texts) < needed:  # after the values there are, so that an unreadable one is the mistake answered
+    positive = _positive(column, able.type, condition, texts, partial(_complete, item, needed, column, texts))
+    if positive is None:
         return None
-    if needed == _BETWEEN_VALUES and _descending(
-        values
-    ):  # a range in either order, as SearchBuilder's own filter takes it
-        values = [values[1], values[0]]
-    positive = _positive(column, able.type, condition, values)
     return Not(positive) if condition.startswith('!') else positive
-
-
-class _Comparable(Protocol):
-    def __lt__(self, other: Self, /) -> bool: ...
-
-
-def _descending(values: Sequence[object]) -> bool:
-    """Whether the two values of a ``between`` are in descending order. They are two numbers or two days, which compare
-    with ``<`` among themselves, which this Protocol says to the type checker. The cast is interim: it goes when the
-    plan's node values are typed (#224)."""
-    first, second = cast('Sequence[_Comparable]', values)
-    return second < first
 
 
 def _allowed(condition: Condition, column: Column, able: Capabilities) -> None:
@@ -1108,26 +1136,6 @@ def _allowed(condition: Condition, column: Column, able: Capabilities) -> None:
         )
 
 
-def _read_values(
-    kind: ColumnType, condition: Condition, column: Column, texts: Sequence[str], hooked: _Hooked
-) -> Sequence[object]:
-    """The values of a criterion as its column's type reads them, or the mistake of the first one that cannot be read.
-    A date's ``contains`` reads each as a span, any other condition as a day; the two of a ``between`` are a list."""
-    listed = condition in ('between', '!between')
-    values: Sequence[object]
-    if kind == 'string':
-        values = [hooked(column, text) for text in texts]
-    elif kind == 'number':
-        values = [parse_number(text, column, listed=listed) for text in texts]
-    elif kind == 'boolean':
-        values = [parse_boolean(text, column) for text in texts]
-    elif condition in ('contains', '!contains'):
-        values = [_day_span(text, column) for text in texts]
-    else:
-        values = _condition_days(condition, texts, column, listed=listed)
-    return values
-
-
 def _condition_days(condition: Condition, texts: Sequence[str], column: Column, *, listed: bool) -> tuple[date, ...]:
     """The days of a condition other than ``contains``. ``>`` the last day there is asks for a later day, a mistake of
     step 3 (PRD-F24), raised here, as the values are read, so that it comes before a mistake of step 4 (PRD-E3)."""
@@ -1137,8 +1145,11 @@ def _condition_days(condition: Condition, texts: Sequence[str], column: Column, 
     return days
 
 
-def _refuse_surplus(item: SearchCriterion, needed: int, column: Column) -> None:
-    """Raise the mistake of a criterion with more values than its condition takes (``needed``), which are never read."""
+def _complete(item: SearchCriterion, needed: int, column: Column, texts: Sequence[str]) -> bool:
+    """Whether the criterion holds every value its condition takes (``needed``), ``texts`` being those it holds; or the
+    mistake of one with more values than that, which are never read. Each kind calls it right after reading its
+    values, so that an unreadable value is the mistake answered, then a surplus, and a missing value leaves the
+    criterion out."""
     if needed and len(item.value) > needed:
         raise mistake(
             'datatables_value_surplus',
@@ -1146,6 +1157,7 @@ def _refuse_surplus(item: SearchCriterion, needed: int, column: Column) -> None:
             'it again.',
             column,
         )
+    return len(texts) >= needed
 
 
 type _PartCondition = Literal['contains', '!contains', 'starts', '!starts', 'ends', '!ends']
@@ -1153,52 +1165,59 @@ type _RangeCondition = Literal['between', '!between', '<', '<=', '>', '>=']
 
 
 def _positive(
-    column: Column, kind: ColumnType, condition: Condition, values: Sequence[object]
-) -> Equals | Part | Range | Empty:
-    """What a condition matches, or for a negative one what it does not. A date is matched by whole days (PRD-F21):
-    each condition is the days from one, included, up to another, not included."""
-    if kind == 'date' and condition not in ('null', '!null'):
-        return _date_range(column, condition, values)
-    return _plain(column, kind, condition, values)
-
-
-def _date_range(column: Column, condition: Condition, values: Sequence[object]) -> Range:
-    """The days a condition on a date column matches: ``contains`` its span, else the days from one, included, up to
-    another, not included. ``values`` holds the spans of ``contains``, else the days. The casts are interim: they go
-    when the plan's node values are typed (#224)."""
-    start: date | None
-    end: date | None
-    if condition in ('contains', '!contains'):
-        start, end = cast('tuple[date, date | None]', values[0])  # `_read_values` read each `contains` as a span
-    else:
-        first, last = cast('date', values[0]), cast('date', values[-1])  # and any other condition as a day
-        start = None if condition in ('<', '<=') else day_after(first) if condition == '>' else first
-        end = None if condition in ('>', '>=') else first if condition == '<' else day_after(last)
-    return Range(
-        column, 'date', None if start is None else Bound(start, True), None if end is None else Bound(end, False)
-    )
-
-
-def _plain(
-    column: Column, kind: ColumnType, condition: Condition, values: Sequence[object]
-) -> Equals | Part | Range | Empty:
-    """What a condition matches on a column that is no date, or a date's ``null``: one family of conditions at a time,
-    so that a condition the protocol gains is found here by the type checker."""
+    column: Column, kind: ColumnType, condition: Condition, texts: Sequence[str], complete: Callable[[], bool]
+) -> AnyEquals | Part | Range | Days | Empty | None:
+    """What a condition matches, or for a negative one what it does not; None when a value it takes is missing. Each
+    family of conditions reads ``texts`` as the column's type reads them, then asks ``complete`` (``_complete``)."""
     match condition:
-        case 'null' | '!null':
+        case 'null' | '!null':  # takes no value, so none is surplus or missing
             return Empty(column, kind)
         case '=' | '!=':
-            return Equals(column, kind, values[0])
+            return _equality(column, kind, texts, complete)
         case 'contains' | '!contains' | 'starts' | '!starts' | 'ends' | '!ends':
-            return _part(column, kind, condition, values[0])
+            return _part(column, kind, condition, texts, complete)
         case 'between' | '!between' | '<' | '<=' | '>' | '>=':
-            return _range(column, kind, condition, values)
+            return _range(column, kind, condition, texts, complete)
         case _:  # pragma: no cover  # unreachable: the four cases hold every condition, the type checker checks it
             assert_never(condition)
 
 
-def _part(column: Column, kind: ColumnType, condition: _PartCondition, value: object) -> Part:
-    """What a ``contains``, ``starts`` or ``ends`` condition matches: ``value`` anywhere, at the start or at the end."""
+def _equality(
+    column: Column, kind: ColumnType, texts: Sequence[str], complete: Callable[[], bool]
+) -> AnyEquals | Days | None:
+    """What ``=`` matches: the value as the column's type reads it, a string's through its hook (PRD-D14); on a date
+    column the whole day (PRD-F21)."""
+    match kind:
+        case 'string':
+            values = [_hooked(column, text) for text in texts]
+            return TextEquals(column, values[0]) if complete() else None
+        case 'number':
+            numbers = [parse_number(text, column) for text in texts]
+            return NumberEquals(column, numbers[0]) if complete() else None
+        case 'boolean':
+            booleans = [parse_boolean(text, column) for text in texts]
+            return BooleanEquals(column, booleans[0]) if complete() else None
+        case 'date':
+            days = parse_days(texts, column, listed=False)
+            return Days(column, *day_bounds(days[0])) if complete() else None
+        case _:  # pragma: no cover  # unreachable: the four cases hold every type
+            assert_never(kind)
+
+
+def _part(
+    column: Column, kind: ColumnType, condition: _PartCondition, texts: Sequence[str], complete: Callable[[], bool]
+) -> Part | Days | None:
+    """What a ``contains``, ``starts`` or ``ends`` condition matches: the user's text anywhere, at the start or at the
+    end; a hooked column takes none of them (PRD-D18). On a date column, which takes only ``contains``
+    (``_allowed``), the span a year, a month or a day names."""
+    if kind == 'date':
+        spans = [_day_span(text, column) for text in texts]
+        return Days(column, *spans[0]) if complete() else None
+    return _where(column, kind, condition, texts[0]) if complete() else None
+
+
+def _where(column: Column, kind: ColumnType, condition: _PartCondition, value: str) -> Part:
+    """Where a ``contains``, ``starts`` or ``ends`` condition finds ``value``: anywhere, at the start or at the end."""
     match condition:
         case 'contains' | '!contains':
             return Part(column, kind, value, 'any')
@@ -1210,19 +1229,37 @@ def _part(column: Column, kind: ColumnType, condition: _PartCondition, value: ob
             assert_never(condition)
 
 
-def _range(column: Column, kind: ColumnType, condition: _RangeCondition, values: Sequence[object]) -> Range:
-    """What a ``between``, ``<``, ``<=``, ``>`` or ``>=`` condition matches: its bounds, included or not as the
-    condition says. The values are numbers: a date goes to ``_date_range``, and any other kind refuses these conditions
-    (``_allowed``). The cast says so to the type checker and is interim: it goes when the plan's node values are typed
-    (#224)."""
-    numbers = cast('Sequence[int | Decimal]', values)
+def _range(
+    column: Column, kind: ColumnType, condition: _RangeCondition, texts: Sequence[str], complete: Callable[[], bool]
+) -> Range | Days | None:
+    """What a ``between``, ``<``, ``<=``, ``>`` or ``>=`` condition matches, on a number column or, in whole days, on a
+    date column; any other type refuses these conditions (``_allowed``). The two values of a ``between`` may come in
+    either order, as SearchBuilder's own filter takes them."""
+    listed = condition in ('between', '!between')
+    if kind == 'date':
+        days = sorted(_condition_days(condition, texts, column, listed=listed))
+        return _day_range(column, condition, days) if complete() else None
+    numbers = sorted(parse_number(text, column, listed=listed) for text in texts)
+    return _number_range(column, condition, numbers) if complete() else None
+
+
+def _day_range(column: Column, condition: _RangeCondition, days: Sequence[date]) -> Days:
+    """The days a range condition on a date column matches: from one, included, up to another, not included."""
+    first, last = days[0], days[-1]
+    start = None if condition in ('<', '<=') else day_after(first) if condition == '>' else first
+    end = None if condition in ('>', '>=') else first if condition == '<' else day_after(last)
+    return Days(column, start, end)
+
+
+def _number_range(column: Column, condition: _RangeCondition, numbers: Sequence[int | Decimal]) -> Range:
+    """The bounds of a range condition on a number column, included or not as the condition says."""
     match condition:
         case 'between' | '!between':
-            return Range(column, kind, Bound(numbers[0], True), Bound(numbers[1], True))
+            return Range(column, Bound(numbers[0], True), Bound(numbers[1], True))
         case '<' | '<=':
-            return Range(column, kind, None, Bound(numbers[0], condition == '<='))
+            return Range(column, None, Bound(numbers[0], condition == '<='))
         case '>' | '>=':
-            return Range(column, kind, Bound(numbers[0], condition == '>='), None)
+            return Range(column, Bound(numbers[0], condition == '>='), None)
         case _:  # pragma: no cover  # unreachable: the three cases hold every condition of the type
             assert_never(condition)
 
@@ -1377,11 +1414,10 @@ def _written_day(value: str) -> date | None:
         return None
 
 
-def day_bounds(day: date) -> tuple[Bound, Bound | None]:
-    """The bounds of the whole day ``day``, as ``=`` gives them: from it, included, up to the day after, not included,
-    and open after the last day there is (``day_after``)."""
-    after = day_after(day)
-    return Bound(day, True), None if after is None else Bound(after, False)
+def day_bounds(day: date) -> tuple[date, date | None]:
+    """The whole day ``day`` as ``Days`` takes it, as ``=`` gives it: from it, included, up to the day after, not
+    included, and open after the last day there is (``day_after``)."""
+    return day, day_after(day)
 
 
 def day_after(day: date) -> date | None:
@@ -1426,7 +1462,7 @@ def _span_end(start: date, *, by_month: bool) -> date | None:
     return day_after(date(start.year, _DECEMBER, 31))
 
 
-def _column_search(search: Search, column: Column, able: Capabilities, hooked: _Hooked) -> Filter | Group | None:
+def _column_search(search: Search, column: Column, able: Capabilities) -> Filter | Group | None:
     """One column's search: a list of exact values (``multi_values`` or a multi-select regex), or the words of its text
     that the column must hold, which is nothing when the text has none.
     On a boolean column a plain value is an exact value too, and so is one on a number or date column where the
@@ -1435,8 +1471,8 @@ def _column_search(search: Search, column: Column, able: Capabilities, hooked: _
     by equality, and for its list entries by equality (PRD-D15, PRD-D17)."""
     _refuse_text_and_list(search, column)
     if not (search.multi_values or search.regex):
-        return _plain_text_search(search, column, able, hooked)
-    return _one_of_node(_list_texts(search, column), column, able, hooked)
+        return _plain_text_search(search, column, able)
+    return _one_of_node(_list_texts(search, column), column, able)
 
 
 def _refuse_text_and_list(search: Search, column: Column) -> None:
@@ -1450,7 +1486,7 @@ def _refuse_text_and_list(search: Search, column: Column) -> None:
         )
 
 
-def _plain_text_search(search: Search, column: Column, able: Capabilities, hooked: _Hooked) -> Filter | Group | None:
+def _plain_text_search(search: Search, column: Column, able: Capabilities) -> Filter | Group | None:
     """A column search that holds text only: a hooked column's whole text, a single value where the column is
     searched for one, else the words of the text. ``_is_search`` leaves out text that adds nothing (PRD-F6) before
     this is called, so the text holds a word here, or, on a hooked column (PRD-D17), is not spaces only."""
@@ -1459,7 +1495,7 @@ def _plain_text_search(search: Search, column: Column, able: Capabilities, hooke
         # Python's strip is Unicode White_Space for admitted text: the characters it adds (U+001C to U+001F) are
         # control characters, which `_control_character` refuses
         whole = search.value.strip()
-        return Equals(column, kind, hooked(column, whole)) if whole else None
+        return TextEquals(column, _hooked(column, whole)) if whole else None
     single = _single_value(search.value, column, able)
     if single is not None:
         return single
@@ -1471,12 +1507,11 @@ def _single_value(text: str, column: Column, able: Capabilities) -> Filter | Non
     has no text of it to search in, names; None for a column searched for words."""
     kind = able.type
     if kind == 'boolean':
-        return OneOf(column, kind, (parse_boolean(text, column),))
+        return BooleanOneOf(column, (parse_boolean(text, column),))
     if able.value_search and kind == 'number':
-        return Equals(column, kind, parse_number(text, column))
+        return NumberEquals(column, parse_number(text, column))
     if able.value_search and kind == 'date':
-        start, end = _day_span(text, column)
-        return Range(column, kind, Bound(start, True), None if end is None else Bound(end, False))
+        return Days(column, *_day_span(text, column))
     return None
 
 
@@ -1495,7 +1530,7 @@ def _list_texts(search: Search, column: Column) -> Sequence[str]:
     return alternatives
 
 
-def _one_of_node(texts: Sequence[str], column: Column, able: Capabilities, hooked: _Hooked) -> OneOf:
+def _one_of_node(texts: Sequence[str], column: Column, able: Capabilities) -> AnyOneOf:
     """The list of exact values ``texts`` as a filter on ``column``."""
     kind = able.type
     # An entry that holds nothing is no value: it matches a row without one (PRD-F17, PRD-F20), and no hook is
@@ -1510,18 +1545,22 @@ def _one_of_node(texts: Sequence[str], column: Column, able: Capabilities, hooke
             'Type the text to search for instead.',
             column,
         )
-    return OneOf(column, kind, _listed_values(held, column, kind, hooked), empty)
+    return _listed_values(held, column, kind, empty)
 
 
-def _listed_values(held: Sequence[str], column: Column, kind: ColumnType, hooked: _Hooked) -> tuple[object, ...]:
-    """The entries of a list read as the values of a ``kind`` column."""
-    if kind == 'boolean':
-        return tuple(parse_boolean(text, column) for text in held)
-    if kind == 'date':
-        return parse_days(held, column, listed=True)
-    if kind == 'number':
-        return tuple(parse_number(text, column, listed=True) for text in held)
-    return tuple(hooked(column, text) for text in held)
+def _listed_values(held: Sequence[str], column: Column, kind: ColumnType, empty: bool) -> AnyOneOf:
+    """The entries of a list read as the values of a ``kind`` column, and ``empty`` as ``OneOf`` holds it."""
+    match kind:
+        case 'boolean':
+            return BooleanOneOf(column, tuple(parse_boolean(text, column) for text in held), empty)
+        case 'date':
+            return DateOneOf(column, parse_days(held, column, listed=True), empty)
+        case 'number':
+            return NumberOneOf(column, tuple(parse_number(text, column, listed=True) for text in held), empty)
+        case 'string':
+            return TextOneOf(column, tuple(_hooked(column, text) for text in held), empty)
+        case _:  # pragma: no cover  # unreachable: the four cases hold every type
+            assert_never(kind)
 
 
 def _alternatives(pattern: str) -> list[str] | None:

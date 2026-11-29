@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import KW_ONLY
 from dataclasses import dataclass
-from typing import Any
 from typing import Literal
 
 type ColumnType = Literal['string', 'number', 'date', 'boolean']
@@ -44,7 +43,7 @@ class Column:
     type: ColumnType | None = None
     searchable: bool = True
     orderable: bool | None = None
-    search_value: Callable[[str], Any] | None = None
+    search_value: Callable[[str], object] | None = None
     fold_case: bool = True
 
     @property

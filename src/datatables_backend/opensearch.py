@@ -28,8 +28,11 @@ from typing import assert_never
 from typing import cast
 from typing import get_args
 
+from ._plan import AnyEquals
+from ._plan import AnyOneOf
 from ._plan import Capabilities
 from ._plan import Contains
+from ._plan import Days
 from ._plan import Empty
 from ._plan import Equals
 from ._plan import Filter
@@ -1047,7 +1050,7 @@ def _filter_clause(node: Filter) -> _Query:
             return _text_clause(node)
         case Equals() | OneOf():
             return _values_clause(node)
-        case Range():
+        case Range() | Days():
             return _range_clause(node)
         case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
             assert_never(node)
@@ -1084,7 +1087,7 @@ def _text_clause(node: Contains | Part) -> _Query:
             assert_never(node)
 
 
-def _values_clause(node: Equals | OneOf) -> _Query:
+def _values_clause(node: AnyEquals | AnyOneOf) -> _Query:
     column = node.column
     match node:
         case Equals() if node.type != 'string':
@@ -1097,19 +1100,35 @@ def _values_clause(node: Equals | OneOf) -> _Query:
             assert_never(node)
 
 
-def _range_clause(node: Range) -> _Query:
-    """A range, or with both bounds open (``<=`` the last day there is, PRD-F24) every document with a value."""
+def _range_clause(node: Range | Days) -> _Query:
+    """A range of numbers, or of days in the one format every date field reads: ISO days."""
     column = node.column
-    if node.lower is None and node.upper is None:
-        return {'exists': {'field': column.source}}
     bounds: _Query = {}
-    if node.lower is not None:
-        bounds['gte' if node.lower.included else 'gt'] = _number(column, node.lower.value)
-    if node.upper is not None:
-        bounds['lte' if node.upper.included else 'lt'] = _number(column, node.upper.value)
-    if node.type == 'date':  # days, in the one format every date field reads
-        bounds = {**{key: str(day) for key, day in bounds.items()}, 'format': 'strict_date'}  # ISO days
+    match node:
+        case Range():
+            if node.lower is not None:
+                bounds['gte' if node.lower.included else 'gt'] = _number(column, node.lower.value)
+            if node.upper is not None:
+                bounds['lte' if node.upper.included else 'lt'] = _number(column, node.upper.value)
+        case Days():
+            return _days_clause(node)
+        case _:  # pragma: no cover  # unreachable, as in _filter_clause
+            assert_never(node)
     return {'range': {column.source: bounds}}
+
+
+def _days_clause(node: Days) -> _Query:
+    """The days from ``start``, included, up to ``end``, not included; with both open (``<=`` the last day there is,
+    PRD-F24) every document with a value."""
+    if node.start is None and node.end is None:
+        return {'exists': {'field': node.column.source}}
+    bounds: _Query = {}
+    if node.start is not None:
+        bounds['gte'] = str(node.start)
+    if node.end is not None:
+        bounds['lt'] = str(node.end)
+    bounds['format'] = 'strict_date'
+    return {'range': {node.column.source: bounds}}
 
 
 def _accepted(kind: str, sent: int | float, factor: float | None = None) -> bool:
@@ -1169,13 +1188,13 @@ def _json(value: object) -> object:
     return float(value) or 0  # a falsy float is 0.0 or -0.0
 
 
-def _one_of(node: OneOf) -> _Query:
+def _one_of(node: AnyOneOf) -> _Query:
     """A list of exact values, and the documents without the field where the list holds an empty entry (PRD-F17,
     PRD-F20), which is never one of the values sent."""
     column = node.column
     missing = [_compile(Empty(column, node.type))] if node.empty else []
     if node.type == 'date':  # each day as the range `=` gives it
-        days = [_compile(Range(column, 'date', *day_bounds(day))) for day in node.values]
+        days = [_compile(Days(column, *day_bounds(day))) for day in node.values]
         return _any([*days, *missing])
     # The plan lets no list of values through on analysed text (PRD-D19), only an all-empty one, which names no field
     field = _keyword(column) if node.type == 'string' else column.source
