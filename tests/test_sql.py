@@ -621,15 +621,17 @@ def test_a_search_on_a_date_time_column_reads_its_day_not_its_time(session: Sess
 @pytest.mark.parametrize('column', ['double', 'single', 'decimal'])
 @pytest.mark.parametrize(
     ('text', 'expected'),
-    [('7', [1, 3]), ('12.5', [2]), ('1234567', [3]), ('-3.25', [4])],
-    ids=['a-digit-of-two', 'a-fraction', 'seven-digits', 'a-negative-fraction'],
+    [('7', [1, 3, 5]), ('12.5', [2]), ('1234567', [3]), ('-3.25', [4]), ('0.7', [5])],
+    ids=['a-digit-of-two', 'a-fraction', 'seven-digits', 'a-negative-fraction', 'no-binary-fraction'],
 )
 def test_a_number_as_the_table_shows_it_finds_its_row(session: Session, column: str, text: str, expected: list[int]):
-    """SPEC-F23.4, PRD-F23: a double-precision column, a single-precision one and a decimal one hold 17, 12.5, 1234567
-    and -3.25. A database that cast a float to text with six digits (SQL Server's `CAST`: `1.23457e+006`) or with an
-    exponent (PostgreSQL's `real`: `1.234567e+06`) would lose the row of 1234567 to the search `1234567`. MySQL and
-    MariaDB keep six digits of a single-precision `FLOAT`, in its text and in what the driver returns (`1234570`,
-    docs/decisions/006), so the table shows no 1234567 there and the search finds nothing: today's result, pinned."""
+    """SPEC-F23.4, PRD-F23: a double-precision column, a single-precision one and a decimal one hold 17, 12.5, 1234567,
+    -3.25 and 0.7. A database that cast a float to text with six digits (SQL Server's `CAST`: `1.23457e+006`) or with
+    an exponent (PostgreSQL's `real`: `1.234567e+06`) would lose the row of 1234567 to the search `1234567`, and one
+    that wrote a `real` by its binary value (`0.699999988079071`, as a cast to double precision does) would lose 0.7.
+    MySQL and MariaDB keep six digits of a single-precision `FLOAT`, in its text and in what the driver returns
+    (`1234570`, docs/decisions/006), so the table shows no 1234567 there and the search finds nothing: today's result,
+    pinned."""
     numbers = Table(
         'dtb_test_tags',
         MetaData(),
@@ -643,7 +645,7 @@ def test_a_number_as_the_table_shows_it_finds_its_row(session: Session, column: 
         numbers.insert(),
         [
             {'id': id_, 'double': value, 'single': value, 'decimal': Decimal(str(value))}
-            for id_, value in enumerate((17, 12.5, 1234567, -3.25), start=1)
+            for id_, value in enumerate((17, 12.5, 1234567, -3.25, 0.7), start=1)
         ],
     )
     shown = SQLTable(numbers, [Column('id'), Column('double'), Column('single'), Column('decimal')])
