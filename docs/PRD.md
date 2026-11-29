@@ -198,10 +198,12 @@ the request's columns (PRD-O1) names `order`.
 #### PRD-P13
 
 `length` is between 1 and a configured maximum (default 1000); any other value, "All" (`-1`) included, raises
-`MalformedRequest`.
+`MalformedRequest`. A `DTParams` validated without `parse_request` is held by Pydantic's own validation to the default
+maximum; one that `parse_request` read keeps its length when it is validated again.
 
 - **Reason:** An unbounded page is the first way a table query goes wrong; SvelteDT pages at most 1000 rows (its
-  `docs/departures.md`, DEP-13).
+  `docs/departures.md`, DEP-13). A route that takes `DTParams` as its body is the most natural use of Pydantic, so it
+  gets the same ceiling, not none.
 - **Priority:** must
 
 #### PRD-P14
@@ -1044,12 +1046,13 @@ is neither an array nor an object keyed by whole-number indexes.
 #### PRD-O1
 
 An order on an index outside the request's columns raises `MalformedRequest` (PRD-P6): only an integration bug sends
-one. For a column in the request, the request's `orderable` and the server's declaration decide together: request
-orderable and server unorderable, the order is refused (PRD-E1); request unorderable and server orderable, the order is
-answered; both unorderable, the entry is skipped. An entry the request marks unorderable on an undeclared name is
-skipped, not refused, so an undeclared column that only renders cannot fail a first request; an entry the request marks
-orderable on an undeclared name is refused (PRD-D6), which surfaces a misconfigured table. An entry on a nameless column
-is skipped (PRD-P21). When every entry is skipped, PRD-O4 applies (ascending). The order list is refused whole when any
+one. A `DTParams` validated without `parse_request` refuses such an index with Pydantic's `ValidationError`. For a
+column in the request, the request's `orderable` and the server's declaration decide together: request orderable and
+server unorderable, the order is refused (PRD-E1); request unorderable and server orderable, the order is answered;
+both unorderable, the entry is skipped. An entry the request marks unorderable on an undeclared name is skipped, not
+refused, so an undeclared column that only renders cannot fail a first request; an entry the request marks orderable
+on an undeclared name is refused (PRD-D6), which surfaces a misconfigured table. An entry on a nameless column is
+skipped (PRD-P21). When every entry is skipped, PRD-O4 applies (ascending). The order list is refused whole when any
 entry is refused, wherever that entry stands among the others.
 
 - **Reason:** The server decides what can be sorted. DataTables sends its default order `[[0, 'asc']]` even when that
@@ -1770,8 +1773,9 @@ SearchPanes.
 
 ## 5. Stated differences
 
-The server cannot give every answer SvelteDT's local source or DataTables' client side gives, and the backends differ
-where a database decides. Each difference is stated here; every other answer is the same.
+The server cannot give every answer SvelteDT's local source or DataTables' client side gives, the backends differ
+where a database decides, and a route that takes the request without the FastAPI dependency differs where FastAPI
+decides. Each difference is stated here; every other answer is the same.
 
 - Text order is the database's collation, not an ICU collator's digit-group order with case, width and kana ties.
   - **Between:** Server and SvelteDT's local source (its PRD-B21)
@@ -1960,6 +1964,13 @@ where a database decides. Each difference is stated here; every other answer is 
   default collation; not measured for a MySQL PAD SPACE collation.
   - **Between:** SQL Server, MariaDB, MySQL with a PAD SPACE collation; PostgreSQL, SQLite
   - **Requirement:** PRD-F20, PRD-F26
+- A route that takes `DTParams` as its plain body answers any refusal with FastAPI's own 422, which echoes what it
+  refuses as `input`, the whole request or one field of it, search text included, and reads only a body sent as
+  `application/json`: neither a form nor DataTables' `submitAs: 'json'` request, which keeps the form Content-Type.
+  `DataTablesParams` answers 422 with a message that names at most a parameter, never a value, and the `draw` when it
+  could be read (PRD-A10), and reads both (PRD-A9).
+  - **Between:** A plain `DTParams` body and the dependency `DataTablesParams`
+  - **Requirement:** PRD-E6, PRD-A9, PRD-A10
 
 ## 6. Release criteria for 1.0
 
