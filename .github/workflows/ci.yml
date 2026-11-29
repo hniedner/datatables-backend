@@ -499,8 +499,9 @@ jobs:
       DTB_SQL_URL: postgresql+psycopg2://postgres:dtb-test-only@localhost:5432/dtb
       DTB_SQL_ASYNC_URL: postgresql+asyncpg://postgres:dtb-test-only@localhost:5432/dtb
       DTB_SQL_DIALECT: postgresql
-      # A session zone far from UTC, as on the psycopg leg (libpq reads PGTZ for psycopg2; whether asyncpg does is
-      # unchecked): a date criterion on a timestamptz column then fails unless its day bounds are UTC midnights.
+      # A session zone far from UTC, as on the psycopg leg (libpq reads PGTZ for psycopg2; asyncpg does not, so
+      # tests/conftest.py passes it to asyncpg as a setting): a date criterion on a timestamptz column then fails unless
+      # its day bounds are UTC midnights.
       PGTZ: Pacific/Kiritimati
       # Python's local zone far from UTC too, on the other side.
       TZ: America/Adak

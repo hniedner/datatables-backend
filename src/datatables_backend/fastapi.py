@@ -48,7 +48,7 @@ async def parse_datatables_request(request: Request) -> DTParams:
     DataTables' ``submitAs: 'json'`` keeps the form's; any other body is read as a form.
 
     A request the library cannot read answers 422 with ``{"detail": {"message": ..., "draw": ...}}``: the message
-    names a parameter, never a value, and ``draw`` is the request's own, left out when it could not be read.
+    names at most a parameter, never a value, and ``draw`` is the request's own, left out when it could not be read.
 
     A client that disconnects while the body is read answers 400 with a text that names no value, as FastAPI's own body
     parsing does, and nothing is logged: it is neither the integrator's mistake nor the user's, so it is no 422, and no
