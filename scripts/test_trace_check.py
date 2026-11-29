@@ -46,7 +46,16 @@ VALID = '\n\nText.\n\n- **Reason:** Why.\n- **Priority:** must\n\n'
 COMPLETE = '- **SPEC-F1.1** One.\n- **SPEC-F2.1** Two, see PRD-F1.\n'
 
 
-def run(  # noqa: C901  # #223 (PR d2)
+def write_files(directory: Path, files: dict[str, str]) -> None:
+    """Make ``directory`` and write each file into it, a name with a slash into its subdirectory."""
+    directory.mkdir()
+    for name, text in files.items():
+        path = directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+
+
+def run(
     tmp_path: Path,
     specs: dict[str, str] | None,
     prd: str | bytes | None = PRD,
@@ -54,10 +63,7 @@ def run(  # noqa: C901  # #223 (PR d2)
     enforce: tuple[str, ...] | None = (),
 ) -> subprocess.CompletedProcess[str]:
     tests_path = tmp_path / 'tests'
-    tests_path.mkdir()
-    for name, text in (tests or {}).items():
-        (tests_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tests_path / name).write_text(text, encoding='utf-8')
+    write_files(tests_path, tests or {})
     prd_path = tmp_path / 'PRD.md'
     if isinstance(prd, bytes):
         prd_path.write_bytes(prd)
@@ -65,11 +71,7 @@ def run(  # noqa: C901  # #223 (PR d2)
         prd_path.write_text(prd, encoding='utf-8')
     specs_path = tmp_path / 'specs'
     if specs is not None:
-        specs_path.mkdir()
-        for name, text in specs.items():
-            path = specs_path / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding='utf-8')
+        write_files(specs_path, specs)
     return subprocess.run(
         [
             sys.executable,
