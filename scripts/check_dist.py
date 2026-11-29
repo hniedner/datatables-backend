@@ -14,7 +14,8 @@ the ``.gitignore`` that ``uv build`` writes there) and:
   build in a working checkout cannot ship an untracked file;
 - no sdist member has ``local``, ``.claude`` or ``CLAUDE.local.md`` as any part of its path, at any depth (``local``
   and ``CLAUDE.local.md`` are untracked, so the rule above covers them too and naming them gives a message that says
-  what went wrong; ``.claude/settings.json`` is tracked, so in this check this rule is its only guard);
+  what went wrong; ``.claude/settings.json`` is tracked, so here only this rule catches it, and the sdist ``include``
+  list in ``pyproject.toml`` keeps it out of the build);
 - every sdist member but ``PKG-INFO`` is, byte for byte, the file the commit (``HEAD``) holds;
 - every wheel member lies under ``datatables_backend/`` or ``datatables_backend-<version>.dist-info/``;
 - the wheel's ``datatables_backend/`` holds exactly the files git tracks under ``src/datatables_backend/``, each as

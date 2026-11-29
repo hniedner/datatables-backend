@@ -273,8 +273,7 @@ def _test_findings(
     stated: list[Statement], tests: list[tuple[str, str]], enforce: list[str], known_ids: set[str]
 ) -> list[str]:
     """An enforce entry that names nothing, an enforced statement, unless exempt, that no test cites, a test citing a
-    statement no spec
-    holds, and the xfail findings."""
+    statement no spec holds, and the xfail findings."""
     known_letters = {rid[4:].rstrip('0123456789') for rid in known_ids}
     findings = [
         f'enforce entry {entry} names no PRD id or letter'
