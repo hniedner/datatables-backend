@@ -12,9 +12,9 @@ the ``.gitignore`` that ``uv build`` writes there) and:
   ``pyproject.toml`` declares as a dependency or under an extra;
 - every sdist member lies under ``datatables_backend-<version>/`` and is ``PKG-INFO`` or a file git tracks, so a
   build in a working checkout cannot ship an untracked file;
-- no sdist member has ``local``, ``.claude`` or ``CLAUDE.local.md`` as any part of its path, at any depth (the three at
-  the top of the checkout are untracked today, so the rule above already covers them; they are named for a message
-  that says what went wrong);
+- no sdist member has ``local``, ``.claude`` or ``CLAUDE.local.md`` as any part of its path, at any depth (``local``
+  and ``CLAUDE.local.md`` are untracked, so the rule above covers them too and naming them gives a message that says
+  what went wrong; ``.claude/settings.json`` is tracked, so in this check this rule is its only guard);
 - every sdist member but ``PKG-INFO`` is, byte for byte, the file the commit (``HEAD``) holds;
 - every wheel member lies under ``datatables_backend/`` or ``datatables_backend-<version>.dist-info/``;
 - the wheel's ``datatables_backend/`` holds exactly the files git tracks under ``src/datatables_backend/``, each as
@@ -115,7 +115,7 @@ def check_sdist(path: Path, version: str, tracked: set[str]) -> list[str]:
 
 
 def _sdist_member(inner: str, content: bytes | None, version: str, tracked: set[str]) -> list[str]:
-    """The finding on one sdist member under the prefix, ``inner`` being its path below it."""
+    """The findings on one sdist member under the prefix, ``inner`` being its path below it."""
     if set(PurePosixPath(inner).parts) & set(PRIVATE):
         return [f'sdist: {inner} is private and must stay out']
     if inner == 'PKG-INFO':

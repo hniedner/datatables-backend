@@ -80,7 +80,8 @@ def findings(version: str) -> list[str]:
 
 
 def cliff_findings(tag: str, release: str) -> list[str]:
-    """The finding when git-cliff's version for this commit is not ``v<release>``, the release part of the version."""
+    """The finding when git-cliff's answer for this commit is an existing tag (nothing releases) or is not
+    ``v<release>``, the release part of the version."""
     existing = set(git('tag', '--list').split())
     ignore: list[str] = []
     if tag in git('tag', '--points-at', 'HEAD').split():

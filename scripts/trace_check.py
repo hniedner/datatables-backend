@@ -145,7 +145,8 @@ def statements(files: list[tuple[str, str]]) -> tuple[list[Statement], list[str]
 
 def _statement_line(line: str, current: Statement | None, found: list[Statement]) -> tuple[Statement | None, str, bool]:
     """The statement ``line`` belongs to, a new one (added to ``found``) when it starts one; the line's text after the
-    statement's id; and whether it is an unindented line right after a statement."""
+    statement's id when it starts one, else the whole line; and whether it is an unindented line that would continue
+    the current statement."""
     if match := STATEMENT.match(line):
         letters, requirement, index, body = match.groups()
         statement = Statement(f'SPEC-{letters}{requirement}.{int(index)}', f'PRD-{letters}{requirement}')
@@ -240,7 +241,7 @@ def check(
 
 
 def _prd_findings(rows: list[tuple[str, str]], stated: list[Statement]) -> list[str]:
-    """A requirement id defined twice, and a must or should requirement with no statement."""
+    """A requirement id defined more than once, and a must or should requirement with no statement."""
     counts = Counter(requirement for requirement, _ in rows)
     covered = {statement.requirement for statement in stated}
     return [
@@ -271,7 +272,8 @@ def _statement_findings(stated: list[Statement], priority: dict[str, str]) -> li
 def _test_findings(
     stated: list[Statement], tests: list[tuple[str, str]], enforce: list[str], known_ids: set[str]
 ) -> list[str]:
-    """An enforce entry that names nothing, an enforced statement no test cites, a test citing a statement no spec
+    """An enforce entry that names nothing, an enforced statement, unless exempt, that no test cites, a test citing a
+    statement no spec
     holds, and the xfail findings."""
     known_letters = {rid[4:].rstrip('0123456789') for rid in known_ids}
     findings = [
