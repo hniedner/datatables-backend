@@ -20,6 +20,7 @@ from typing import LiteralString
 from typing import Protocol
 from typing import TypeGuard
 from typing import cast
+from typing import get_args
 
 from pydantic import AfterValidator
 from pydantic import BaseModel
@@ -57,6 +58,8 @@ type ErrorCode = Literal[
     'invalid_number',
     'page_out_of_range',
 ]
+#: The same codes as a set, for an app that tells a user's mistake from its own ``query_failed`` at run time
+USER_ERROR_CODES: frozenset[ErrorCode] = frozenset(get_args(ErrorCode.__value__))
 
 type Condition = Literal[
     '=',
@@ -367,7 +370,7 @@ class DTParams(_Model):
 
 
 class DTResponse(_Model):
-    """The answer DataTables expects. ``error_code`` says which kind of failure ``error`` reports.
+    """The answer DataTables expects. ``errorCode`` says which kind of failure ``error`` reports.
 
     The library answers a mistake the user can fix with one of eight codes: ``invalid_character`` (a control
     character, which the user cannot see, in a search or filter value), ``value_too_long`` (a value of more than
@@ -389,15 +392,15 @@ class DTResponse(_Model):
     #: values read, without a cast
     data: list[dict[str, Any]] = []
     error: str | None = None
-    error_code: ErrorCode | Literal['query_failed'] | None = None
+    errorCode: ErrorCode | Literal['query_failed'] | None = None
 
     @classmethod
     def query_failed(cls, draw: int, message: str = 'The table query failed.') -> DTResponse:
         """The conventional answer for a failure that is not the user's, for an app that catches one."""
-        return cls(draw=draw, error=message, error_code='query_failed')
+        return cls(draw=draw, error=message, errorCode='query_failed')
 
     def to_dict(self) -> dict[str, Any]:
-        """The JSON object DataTables reads; unset ``error`` and ``error_code`` are left out."""
+        """The JSON object DataTables reads; unset ``error`` and ``errorCode`` are left out."""
         return self.model_dump(exclude_none=True)
 
 
@@ -419,7 +422,7 @@ class MalformedRequest(ValueError):
 class InvalidFilter(ValueError):
     """The user's filter cannot be answered. The message is written for the user and never quotes what they typed.
 
-    ``code`` is the answer's ``error_code``, ``step`` its place in the order that decides which of a request's
+    ``code`` is the answer's ``errorCode``, ``step`` its place in the order that decides which of a request's
     mistakes is answered (lowest first), ``event`` the fixed name it is logged under, and ``column`` the declared
     name of the column it is about, if the log may name one. The library raises it for the mistakes it knows, each
     with its event; it is not for an app to raise, so none of the three has a default.

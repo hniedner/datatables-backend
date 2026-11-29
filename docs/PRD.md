@@ -1352,7 +1352,7 @@ empties it itself.
 
 #### PRD-E1
 
-A request the user can fix is answered, not raised: the response carries an `error` text and an `error_code`.
+A request the user can fix is answered, not raised: the response carries an `error` text and an `errorCode`.
 
 - **Reason:** The user changes the filter; the app needs no error handling for it.
 - **Priority:** must
@@ -1362,7 +1362,8 @@ A request the user can fix is answered, not raised: the response carries an `err
 The user-error codes are `invalid_filter`, `invalid_character`, `value_too_long`, `too_many_words`,
 `request_too_large`, `invalid_date`, `invalid_number` and `page_out_of_range`, documented and stable. The list is
 closed: a release answers only the codes its documentation lists, and a code is added only in a release that says so. A
-client treats a code it does not know as a refusal of the request and shows `error`.
+client treats a code it does not know as a refusal of the request and shows `error`. The codes are the type `ErrorCode`
+and, at run time, the set `USER_ERROR_CODES`.
 
 - **Reason:** A frontend maps codes to its own messages; SvelteDT can show the reason at the field. A control character
   has a code of its own because the user cannot see it, so a frontend needs to say more than "invalid filter" (owner's
@@ -1531,7 +1532,7 @@ An optional hook adds `DT_RowData` to a row.
 
 #### PRD-R5
 
-`DTResponse` has exactly `draw`, `recordsTotal`, `recordsFiltered` and `data`, plus `error` and `error_code` when set.
+`DTResponse` has exactly `draw`, `recordsTotal`, `recordsFiltered` and `data`, plus `error` and `errorCode` when set.
 
 - **Reason:** DataTables' response, extended only by the error code; an unused field invites drift.
 - **Priority:** must
@@ -1649,7 +1650,7 @@ integer (PRD-P10), and leaves it out when `draw` itself is the malformed part.
 
 The FastAPI dependency answers an answered user error (`invalid_filter`, `invalid_character`, `value_too_long`,
 `too_many_words`, `request_too_large`, `invalid_date`, `invalid_number`, `page_out_of_range`) with HTTP 200, carrying
-`error` and `error_code` beside `draw`, `recordsTotal`, `recordsFiltered` and an empty `data`. There is no option to
+`error` and `errorCode` beside `draw`, `recordsTotal`, `recordsFiltered` and an empty `data`. There is no option to
 change the status; an app that wants a 4xx maps the response in its own route. A malformed request stays 422 (PRD-A10).
 
 - **Reason:** DataTables reads the error only from a successful response (READ, DataTables 3.1.5 `dataTables.mjs`:
@@ -1674,6 +1675,20 @@ name, the same default and the same meaning on every table.
   and the methods only one table has (today OpenSearch's start-up check of its mapping, PRD-D8).
   Owner's decision of 2026-11-28 (issue #245).
 - **Priority:** must
+
+#### PRD-A13
+
+The FastAPI adapter offers `DATATABLES_OPENAPI_RESPONSES` and `DATATABLES_OPENAPI_REQUEST`, which a route passes to
+FastAPI so that its OpenAPI document states the answer, the 422 and 400 bodies, and the request as a JSON object and as
+a form. The JSON object is typed field by field; a form is described as text fields, and the document holds no
+reference that does not resolve.
+
+- **Reason:** The dependency reads the raw request, so FastAPI's document otherwise shows no request and no 422, and its
+  default 422 is a list where the adapter sends an object; a client generated from the document, or a snapshot of it,
+  gets a wrong contract (issue #295). OpenAPI leaves DataTables' nested form keys undefined, so a typed form schema
+  would be false ([decision 014](decisions/014-the-openapi-description-of-the-route.md)). Owner's decision of
+  2026-11-29.
+- **Priority:** should
 
 ### 4.9 Packaging and quality (Q)
 
@@ -2098,7 +2113,7 @@ published; the closed milestones `M1` to `M7` grouped earlier work. The first re
 1. Closed 2026-11-19 (owner's ruling): the OpenSearch paging limit stays for 1.0. The first and last pages always
    work, a middle page beyond `max_result_window` answers `page_out_of_range`, the library never changes cluster
    settings, and a `search_after` route waits until users hit the limit (PRD-C12).
-2. Closed 2026-11-19 (owner's ruling): an answered user error (PRD-E1) is HTTP 200 with `error` and `error_code`,
+2. Closed 2026-11-19 (owner's ruling): an answered user error (PRD-E1) is HTTP 200 with `error` and `errorCode`,
    alongside `draw`, `recordsTotal`, `recordsFiltered` and an empty `data`, as DataTables expects; there is no adapter
    option, a malformed request stays 422 with `draw` when it was readable (question 4), and an app that wants a 4xx
    maps it in its own route (PRD-A11).

@@ -83,7 +83,7 @@ engine.
 
 ## Errors
 
-- **The user's mistakes come back as a response, not an exception.** A mistake is answered with an `error_code` and an
+- **The user's mistakes come back as a response, not an exception.** A mistake is answered with an `errorCode` and an
   `error` text that says what is wrong and what to do about it. The text never quotes the input, and names a column only
   by its declared name. The codes are `invalid_character` for a control character such as a tab, which the user cannot
   see, `value_too_long` for a value of more than 255 characters (code points), `too_many_words` for search text of more
@@ -149,7 +149,7 @@ before it names the condition.
   ```
 
   A message names a parameter, never a value, so it is safe to show or log. This is the only 422 the dependency
-  answers: a user's mistake in a filter, a date or a number is HTTP 200 with `error` and `error_code` (see
+  answers: a user's mistake in a filter, a date or a number is HTTP 200 with `error` and `errorCode` (see
   [Errors](#errors), PRD-A11), and an app that wants a 4xx for it maps the response in its own route. An app that maps
   the 422 can match the status and `detail.draw`; the PRD fixes those, and does not fix the wording of `message`.
   Like any other wire format, the shape changes only in a minor release whose notes say so (the versioning policy in

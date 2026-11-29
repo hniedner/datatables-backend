@@ -10,7 +10,7 @@ differ (DataTables 2 has no CSS variables for its arrows).
 
 | File | What it is |
 |---|---|
-| `example_app.py` | The FastAPI application: 120 seeded rows in an in-memory SQLite database, `GET /` for the index, `GET /dt3/` and `GET /dt2/` for the pages, `POST /items/table` for both |
+| `example_app.py` | The FastAPI application: 120 seeded rows in an in-memory SQLite database, `GET /` for the index, `GET /dt3/` and `GET /dt2/` for the pages, `POST /items/table` for both, described in FastAPI's OpenAPI page at `GET /docs` |
 | `index.html` | A link to each page |
 | `dt2.html` | The DataTables 2 page: as `dt3.html`, with jQuery 4.1.0, DataTables 2.3.8 and ColumnControl 1.2.1 (ColumnControl 2 needs DataTables 3) |
 | `dt3.html` | The DataTables 3 page: DataTables 3.1.6 and ColumnControl 2.1.3 from jsDelivr, server-side processing, the global search, a column filter (the colour select) and a ColumnControl list on `status`, and multi-column ordering by Shift+click with each sorted column's place shown beside its arrow and spoken to a screen reader |

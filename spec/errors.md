@@ -5,9 +5,9 @@ records of the logger `datatables_backend` (pytest's `caplog`); a record's **eve
 (`record.msg`), a fixed snake_case text per case such as `datatables_request_malformed`.
 
 - **SPEC-E1.1** [all] SearchBuilder `=` `abc` on `price`, with `draw` 7 → `fetch` and `fetch_sync` return (do not
-  raise) a `DTResponse` with `draw` 7, `error_code` `invalid_number`, a non-empty `error`, `data` `[]`,
+  raise) a `DTResponse` with `draw` 7, `errorCode` `invalid_number`, a non-empty `error`, `data` `[]`,
   `recordsTotal` 0 and `recordsFiltered` 0.
-- **SPEC-E1.2** [all] SearchBuilder `<` `a` on `name` → `fetch` and `fetch_sync` return the answer with error_code
+- **SPEC-E1.2** [all] SearchBuilder `<` `a` on `name` → `fetch` and `fetch_sync` return the answer with errorCode
   `invalid_filter`; `InvalidFilter` does not propagate out of either.
 - **SPEC-E2.1** [all] Across every user-error case in the specs, `fetch` answers one of exactly `invalid_filter`,
   `invalid_character`, `value_too_long`, `too_many_words`, `request_too_large`, `invalid_date`, `invalid_number`,
@@ -164,7 +164,7 @@ it, as far as that is known when the mistake is found. A text is changed only to
   holds more than 960 conditions (each search word counts once per column searched, each selected value and each
   range once). Search for fewer words, search fewer columns, or select fewer values.`, which holds neither `ann` nor
   a column's name.
-- **SPEC-E5.1** [core] `DTResponse.query_failed(5)` gives `draw` 5, `error_code` `query_failed`, a non-empty `error`,
+- **SPEC-E5.1** [core] `DTResponse.query_failed(5)` gives `draw` 5, `errorCode` `query_failed`, a non-empty `error`,
   `recordsTotal` 0, `recordsFiltered` 0 and `data` `[]`.
 - **SPEC-E5.2** [all] When the connection or client raises during `fetch`, the call raises; it never returns
   `query_failed`.

@@ -13,6 +13,7 @@ from .cache import TotalStore
 from .columns import Column
 from .columns import ColumnType
 from .protocol import MAX_PAGE_LENGTH
+from .protocol import USER_ERROR_CODES
 from .protocol import DTColumn
 from .protocol import DTOrder
 from .protocol import DTParams
@@ -31,6 +32,7 @@ from .tables import SyncTable
 
 __all__ = [
     'MAX_PAGE_LENGTH',
+    'USER_ERROR_CODES',
     'AsyncTable',
     'AsyncTotalStore',
     'Column',

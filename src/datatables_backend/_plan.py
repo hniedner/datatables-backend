@@ -94,7 +94,7 @@ _HOLDS: Mapping[ColumnType, str] = {
     'boolean': 'true or false',
 }
 
-#: Every mistake a user can make, by the fixed name it is logged under: the ``error_code`` it is answered with, and
+#: Every mistake a user can make, by the fixed name it is logged under: the ``errorCode`` it is answered with, and
 #: its step in the order that decides which of a request's mistakes is answered (PRD-E3). The names are internal
 #: for now. ``parse_request`` logs a malformed request under two more: ``datatables_request_malformed`` and
 #: ``datatables_length_refused``.
@@ -177,7 +177,7 @@ class Mistakes:
 def refused(params: DTParams, found: InvalidFilter) -> DTResponse:
     """The answer to the user's mistake, logged once: never their text, and a column only by its declared name."""
     log.warning(found.event, extra={'error_code': found.code, 'column': found.column})
-    return DTResponse(draw=params.draw, error=str(found), error_code=found.code)
+    return DTResponse(draw=params.draw, error=str(found), errorCode=found.code)
 
 
 _STRING_CONDITIONS = frozenset(

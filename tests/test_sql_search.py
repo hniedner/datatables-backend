@@ -55,7 +55,7 @@ def ids(response: DTResponse) -> list[int]:
 
 
 def refused(response: DTResponse, code: str = 'invalid_filter') -> str:
-    assert response.error_code == code
+    assert response.errorCode == code
     assert response.error is not None
     return response.error
 

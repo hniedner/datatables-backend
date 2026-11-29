@@ -55,7 +55,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `multi_values` `["red"]` on `colour`, is answered as the request without that text (rows 1, 2, 3, 4; beside the
   list rows 1, 4, as the list alone), never refused (PRD-F41, PRD-F39); with `regex: true` three spaces in those
   places stay `invalid_filter` (`SPEC-F6.4`). Such text holding a control character, `!` + U+0001 or `!` + tab, is
-  error_code `invalid_character` on `name` and on `extra` (PRD-F15).
+  errorCode `invalid_character` on `name` and on `extra` (PRD-F15).
 - **SPEC-F7.1** [all] Global search `red` + LF + `apple`, and the same with CR, U+2028 or U+2029 in place of LF,
   → rows 1, as `red apple` does.
 - **SPEC-F7.2** [all] Given rows whose `note` is `a` + LF + `b` and `a b`: `multi_values` `["a\nb"]` on `note` →
@@ -164,25 +164,25 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F12.3** [all] Column search `red` on `colour` and SearchBuilder `=` `7` on `price` → rows 1 (the rows of the
   column search that the criterion keeps); the same column search beside a group OR of `price = 17` and `price` null
   → rows 4. The tree is a part of the request like the searches: it narrows them, it never widens them.
-- **SPEC-F13.1** [all] On a table whose every column is declared unsearchable, a global search `red` → error_code
+- **SPEC-F13.1** [all] On a table whose every column is declared unsearchable, a global search `red` → errorCode
   `invalid_filter`.
-- **SPEC-F13.2** [OS] On a table with only number, date and boolean columns, a global search `red` → error_code
+- **SPEC-F13.2** [OS] On a table with only number, date and boolean columns, a global search `red` → errorCode
   `invalid_filter`.
 - **SPEC-F13.3** [all] On a table whose every column is declared unsearchable, an empty global search → rows 1, 2,
   3, 4 (nothing is asked).
 - **SPEC-F13.4** [all] On a table whose every column is declared unsearchable, a global search that PRD-F6 reduces
   to no word, a lone `"`, is idle → rows 1, 2, 3, 4 (nothing is asked).
-- **SPEC-F14.1** [all] A global search of one word of 255 code points is answered; 256 → error_code
+- **SPEC-F14.1** [all] A global search of one word of 255 code points is answered; 256 → errorCode
   `value_too_long`. The same holds for a word of 255 supplementary-plane characters (each one code point) and 256 of
   them.
-- **SPEC-F14.2** [all] A global search of 16 words is answered; 17 → error_code `too_many_words`; the same for a
+- **SPEC-F14.2** [all] A global search of 16 words is answered; 17 → errorCode `too_many_words`; the same for a
   column search on `name`.
 - **SPEC-F14.3** [all] 16 words plus a quoted phrase of two words is 17 words → `too_many_words`; 15 words plus a
   quoted phrase of two words is 16 → answered (counting the phrase as two words would refuse it); 16 words plus `"`,
   `!""` and `!x` is 16 → answered.
 - **SPEC-F14.4** [all] Every value is bound at 255 code points: a column search, a `multi_values` entry, an
   alternative of a categorical filter, a value a SearchBuilder condition reads (`=`, `contains`, `starts`, `between`'s
-  second value, a number, a date, a boolean) → answered at 255, error_code `value_too_long` at 256; the same for a
+  second value, a number, a date, a boolean) → answered at 255, errorCode `value_too_long` at 256; the same for a
   number of 4,301 digits and for 5,000 zeros, which are no `invalid_number`. A surplus value of a condition and the
   value of `null` are not measured: `null` with a value of 300 code points is answered.
 - **SPEC-F14.5** [all] Step 1 is found before every refusal of step 4 in the same part of a request: 17 words with
@@ -190,17 +190,17 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   column search of 256 code points on a name the server does not declare, each answer the code of step 1, not
   `invalid_filter`. Within one filter, a control character in any value comes before the length of any value, which
   comes before the words: `multi_values` `["a" x 256, "b\x01"]` → `invalid_character`.
-- **SPEC-F14.6** [all] A column search on `name` with `regex: true` and `a.` followed by 256 `x` → error_code
+- **SPEC-F14.6** [all] A column search on `name` with `regex: true` and `a.` followed by 256 `x` → errorCode
   `invalid_filter`, not `value_too_long`: the unescaped `.` makes it no categorical filter, so PRD-F14 measures no
   alternative (after unescaping, not the raw pattern) and PRD-F18 refuses it as any other regex. A global search with
   `regex` true is still measured whole as the global value (`a.` + 256 `x` → `value_too_long`; `a. ` + 17 words →
   `too_many_words`, `SPEC-F14.5`), whereas the same text as a column regex is refused as a regex first
   (`invalid_filter`); a control character in a column regex is still found (`a.` + U+0001 → `invalid_character`), as
   PRD-F15 has no "not the raw pattern" clause.
-- **SPEC-F15.1** [all] U+0000 in the global search → error_code `invalid_character`; so do U+0009 (TAB), U+001B and
+- **SPEC-F15.1** [all] U+0000 in the global search → errorCode `invalid_character`; so do U+0009 (TAB), U+001B and
   U+007F.
 - **SPEC-F15.2** [all] U+0000 in a column search, in a SearchBuilder `=` value, in a categorical value and in a
-  `multi_values` entry → error_code `invalid_character`, before any query runs.
+  `multi_values` entry → errorCode `invalid_character`, before any query runs.
 - **SPEC-F15.3** [all] LF and CR in a global search are accepted (PRD-F7).
 
 ## Categorical filters and `multi_values`
@@ -221,9 +221,9 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F17.4** [all] With `regex: true` on `note`: `^$` and a bare `|` → rows 1, 2 on SQL and rows 1 on OS, as F17.3
   gives; `x_y|` and `^(x_y||zzz)$` → rows 1, 2, 3 on SQL and rows 1, 3 on OS, as F17.1 gives.
 - **SPEC-F18.1** [all] With `regex: true`, each of `^a|b$`, `a.b`, `a*`, `(a)`, `[ab]`, `a{2}`, `\d`, `\w`, `\n`,
-  `a+`, `a?` and `^(a|b)` → error_code `invalid_filter`.
+  `a+`, `a?` and `^(a|b)` → errorCode `invalid_filter`.
 - **SPEC-F18.2** [all] A global search with `search[regex]` true and a value holding at least one word, `red` or
-  `^(red)$`, → error_code `invalid_filter`: the categorical forms of PRD-F16 are column searches only, so any regex in
+  `^(red)$`, → errorCode `invalid_filter`: the categorical forms of PRD-F16 are column searches only, so any regex in
   the global search is "any other regex".
 - **SPEC-F18.3** [all] A global search with `search[regex]` true and an empty value, or one that PRD-F6 reduces to
   nothing (three spaces, a lone `"`), is idle: the base request with it → rows 1, 2, 3, 4, as without the flag
@@ -253,7 +253,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F21.5** [all] Categorical `^(2024-03-05)$` and `multi_values` `["2024-03-05"]` on `made` → rows 1; on `at`
   `["2024-03-06"]` → rows 2. [SQL] The same holds on an expression without a SQL type that is declared a date and
   holds a time.
-- **SPEC-F21.6** [all] `multi_values` `["2024-13-01"]` or `["05.03.2024"]` on `made` → error_code `invalid_date`.
+- **SPEC-F21.6** [all] `multi_values` `["2024-13-01"]` or `["05.03.2024"]` on `made` → errorCode `invalid_date`.
 - **SPEC-F21.7** [all] `multi_values` `[""]` on `made` → rows 3 (NULL on SQL, missing on OS). An entry of only white
   space is empty too: white space around a value is ignored first.
 - **SPEC-F21.8** [SQLite] Given a row whose `at` is written as the aware value `2024-03-06T01:00+02:00` (the instant
@@ -265,7 +265,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   F21.10, F22.5 and F25.3, are checked where the value is read, on SQL.)
 - **SPEC-F21.10** [all] SearchBuilder `=` on `made` with `2024-03-05xyz`, `2024-03-05T10:00Z`, `20240305`,
   `2024-03-05T10:00+02:00`, `2024-03-05 24:00`, `2024-03-05T10`, a time in digits outside ASCII or only white space
-  → error_code `invalid_date`; so does `contains` with the day in digits outside ASCII.
+  → errorCode `invalid_date`; so does `contains` with the day in digits outside ASCII.
 - **SPEC-F21.11** [all] SearchBuilder on `at` compares the UTC day for every range condition, as `=` does (F21.2):
   `>` `2024-03-05` finds row 2 and not row 1; `<` `2024-03-06` finds row 1 and not row 2; `>=` `2024-03-06` finds row 2
   and not row 1; `<=` `2024-03-05` finds row 1 and not row 2; `between` `2024-03-05` and `2024-03-05` finds row 1 and
@@ -275,13 +275,13 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   and `=` `2026-07-15` → none; back in a session at `+00:00`, `=` `2026-07-15` → that row and `=` `2026-07-16` → none.
 - **SPEC-F22.1** [all] SearchBuilder `contains` on `made`: `2024` → rows 1, 2; `2024-03` → rows 1; `2024-03-05` →
   rows 1; `!contains` `2024` → rows 3, 4.
-- **SPEC-F22.2** [all] SearchBuilder `contains` on `made` with `2024-3`, `24` or `2024-03-5` → error_code
+- **SPEC-F22.2** [all] SearchBuilder `contains` on `made` with `2024-3`, `24` or `2024-03-5` → errorCode
   `invalid_date`.
 - **SPEC-F22.3** [all] SearchBuilder `contains` `2024-03-06` on `at` → rows 2 (UTC span).
 - **SPEC-F22.4** [OS] Column search on `made` with `2024-12` → rows 2.
 - **SPEC-F22.5** [all] SearchBuilder `contains` on `made` reads `2024-03-05 10:00:00` as `=` reads it, the day
   `2024-03-05`, and a year with white space around it as the year; `2024` in digits outside ASCII, and
-  `2024-03-05xyz` → error_code `invalid_date`.
+  `2024-03-05xyz` → errorCode `invalid_date`.
 - **SPEC-F23.1** [SQL] Global search `17` → rows 2; column search `7` on `price` → rows 1, 2.
 - **SPEC-F23.2** [SQL] Column search `2024-12` on `made` → rows 2; `03-05` → rows 1 (date text is `YYYY-MM-DD`). A
   search on a date-time column reads its day text, not its time: given a value `2026-07-15 23:59`, a column search for
@@ -297,17 +297,17 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   first two; `!between` `2025-01-01` and it → the first and the third; `contains` `9999`, `9999-12` or `9999-12-31`
   → the second, `!contains` `9999` → the first and the third, `contains` `9999-11` → no row; a list of `9999-12-31` →
   the second. [OS] Each that reaches 9999-12-31 sends a range with no upper bound, and `<=` it sends `exists`; `<` it
-  and `contains` `9999-11` keep theirs. `>` `9999-12-31` → error_code `invalid_date`, not a database error, also
+  and `contains` `9999-11` keep theirs. `>` `9999-12-31` → errorCode `invalid_date`, not a database error, also
   with a second value, which `>` does not take (step 3 before step 4).
 - **SPEC-F25.1** [all] SearchBuilder on `price`: `=` `abc` or `1e999` (written as a number, and not finite) →
-  error_code `invalid_number`. So does a whole number of 5,000 digits: it is no failed request.
-- **SPEC-F25.2** [SQL] On `price` (a `BigInteger`), `=` `9223372036854775808` → error_code `invalid_number`;
+  errorCode `invalid_number`. So does a whole number of 5,000 digits: it is no failed request.
+- **SPEC-F25.2** [SQL] On `price` (a `BigInteger`), `=` `9223372036854775808` → errorCode `invalid_number`;
   `9223372036854775807` is answered. With `price` redeclared as a `SmallInteger`, `=` `32768` → `invalid_number`.
   Given a row whose `price` is -9223372036854775807: `=` `-9223372036854775807` → that row (a whole number is
   compared as the integer written, not as a float, which would hold -9223372036854775808).
 - **SPEC-F25.3** [all] SearchBuilder `=` on `price` reads `+7`, `7.`, `.7E+1` and `7` with white space around it as
   the number 7. With `1_000`, a second sign (`--7.5`), or `7` in a digit outside ASCII (the full-width `７`,
-  U+FF17) → error_code `invalid_number`.
+  U+FF17) → errorCode `invalid_number`.
 - **SPEC-F25.4** [SQL] A whole number outside the signed 64-bit range. With `price` redeclared as a `Float`, given
   a row whose `price` is 18446744073709551616 (2^64): `=` `18446744073709551616`, and that number as a
   `multi_values` entry, → that row; `=` `9223372036854775808` (2^63) → none; `=` with a whole number of 255
@@ -317,13 +317,13 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   18446744073709551616: `=` `18446744073709551616` → that row; `<` with a whole number of 31 digits → that row (the
   declared precision bounds nothing). `=` `18446744073709551617` [PostgreSQL, MySQL, SQL Server] → none; [SQLite]
   → that row (PRD section 5). `=` with a whole number of 39 digits, and `=` `1e39`, [SQLite, PostgreSQL, MySQL] →
-  none; [SQL Server] → error_code `invalid_number`.
-- **SPEC-F25.6** [SQL] With `price` redeclared as MySQL's unsigned `BIGINT`: `=` `-1` → error_code `invalid_number`.
+  none; [SQL Server] → errorCode `invalid_number`.
+- **SPEC-F25.6** [SQL] With `price` redeclared as MySQL's unsigned `BIGINT`: `=` `-1` → errorCode `invalid_number`.
   [MySQL] Given a row whose `price` is 18446744073709551615: `=` `18446744073709551615` → that row.
 - **SPEC-F25.7** [SQL] With `price` redeclared as a `Numeric(32, 2)`, given a row whose `price` is
   18446744073709551616: a `multi_values` list of `1` and `18446744073709551616` → that row, on SQLite too (which
   sends the nearest float).
-- **SPEC-F25.9** [all] SearchBuilder `=` on `price` with `nan`, `NaN`, `inf`, `-inf` or `Infinity` → error_code
+- **SPEC-F25.9** [all] SearchBuilder `=` on `price` with `nan`, `NaN`, `inf`, `-inf` or `Infinity` → errorCode
   `invalid_number`: Python's own number reader takes these texts, and no column holds such a number (PRD-F25).
 - **SPEC-F25.10** [all] On `price`, an integer column, given a row whose `price` is 8: `>` `7.5` finds it, `<` `7.5`
   does not, `=` `8.0` finds it, `=` `7.5` finds nothing, `between` `7.5` and `8.5` finds it: a number with a fraction
@@ -338,12 +338,12 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F25.12** [SQL] With the same `n`: a number of 38 digits in all (before and after the point, a fraction's
   trailing zeros not counted, nor a leading zero, the zero before the point of a number below one, for one; a zero
   between the point and the first digit counts: `0.` followed by 38 digits) is answered on every database. [SQL Server]
-  A number of 39 or more digits (`0.` followed by 39) → error_code `invalid_number` for every condition, never the
+  A number of 39 or more digits (`0.` followed by 39) → errorCode `invalid_number` for every condition, never the
   driver's own error.
 - **SPEC-F25.13** [SQLite] With `n`, a `TypeDecorator` over `Numeric` that stores hundredths (1.5 as 150), given rows
   1.5 and 2: `=` `1.5` → the first row, `=` `2` and `=` `2.0` → the second, `=` `3.5` → none: the number goes through
   the column's own type.
-- **SPEC-F25.14** [all] `=` `1e-16384` → error_code `invalid_number` with
+- **SPEC-F25.14** [all] `=` `1e-16384` → errorCode `invalid_number` with
   `The filter on "i" needs a number with at most 16383 digits after the decimal point.`;
   `1e-16383` is answered, except on SQL Server, whose 38 digits refuse it on a `Numeric` column (behind a
   `TypeDecorator` too) (`SPEC-F25.12`, `SPEC-F25.16`). A nonzero number with a negative
@@ -368,11 +368,11 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F25.16** [all] With a number column (`exact`, a `Numeric`, on SQL; on OpenSearch a number column, which gets a
   float, or `0` when its double is zero): the limit of 16383 digits after the point is of the value, not of how it is
   written: `=` `1e-16383`, `1.0e-16383`, `100e-16385` and `0e-16384` are answered (a fraction's trailing zeros are not
-  counted and zero has no fraction), and `1e-16384`, `1.0e-16384`, `-1.0e-16384` and `1.5e-16383` → error_code
+  counted and zero has no fraction), and `1e-16384`, `1.0e-16384`, `-1.0e-16384` and `1.5e-16383` → errorCode
   `invalid_number` (the last digit of `1.5e-16383` is past the limit though its first is not; the plain spellings
   `1e-16383` and `1e-16384` are those of `SPEC-F25.14`, here as the control for the others). The refusals hold whatever
   the column; on SQL they are checked on `i`, against compiling PostgreSQL and SQL Server sources (no database). [SQL
-  Server] Of the four answered above, the first three → error_code `invalid_number`, by its 38 digits (`SPEC-F25.12`);
+  Server] Of the four answered above, the first three → errorCode `invalid_number`, by its 38 digits (`SPEC-F25.12`);
   `0e-16384` is answered. [PostgreSQL] The number reaches the database with its sign and its digits, its fraction's
   trailing zeros left out: `-1.0e-16383` is bound as `-1E-16383` (checked against a compiling source of `n`, a
   `Numeric(20, 2)`), and a number of 31 significant digits is bound with all 31 (`Decimal.normalize` would round it to
@@ -396,11 +396,11 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 
 ## SearchBuilder
 
-- **SPEC-F27.1** [all] On `name` (string), `<`, `<=`, `>`, `>=`, `between` and `!between` → error_code
+- **SPEC-F27.1** [all] On `name` (string), `<`, `<=`, `>`, `>=`, `between` and `!between` → errorCode
   `invalid_filter`.
 - **SPEC-F27.2** [all] On `price` (number), `contains`, `!contains`, `starts`, `!starts`, `ends` and `!ends` →
-  error_code `invalid_filter`.
-- **SPEC-F27.3** [all] On `made` (date), `starts` and `ends` → error_code `invalid_filter`; `contains` `2024` →
+  errorCode `invalid_filter`.
+- **SPEC-F27.3** [all] On `made` (date), `starts` and `ends` → errorCode `invalid_filter`; `contains` `2024` →
   rows 1, 2 (PRD-F22).
 - **SPEC-F27.4** [all] The criterion's `type` is ignored: `<` `8` on `price` sent with `type: "string"` → rows 1
   (honouring the client's type would refuse `<` with `invalid_filter`).
@@ -409,7 +409,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   rows 2, 4 (PRD-F37).
 - **SPEC-F27.7** [all] SearchBuilder sends `value1` and `value2` beside `value`; they are ignored: `=` on `name` with
   `Red Apple` and them → rows 1.
-- **SPEC-F27.8** [all] On `made` (date), `!starts` and `!ends` → error_code `invalid_filter`, as `starts` and `ends`
+- **SPEC-F27.8** [all] On `made` (date), `!starts` and `!ends` → errorCode `invalid_filter`, as `starts` and `ends`
   are (F27.3).
 - **SPEC-F27.9** [all] The two values of `between` and `!between` are a range in either order: on `price`, `between`
   `17` and `8` → rows 2, 3, as `between` `8` and `17` (the numbers are compared, not their texts), and `!between` `17`
@@ -428,12 +428,12 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   of `SPEC-F30.1`.
 - **SPEC-F30.3** [all] `=` on `name` with no `value` key or with `[]`, and `between` on `price` with one value, add
   nothing, with the three results of `SPEC-F30.1`.
-- **SPEC-F30.4** [all] `between` on `price` with the one value `abc` → error_code `invalid_number`: a value that is
+- **SPEC-F30.4** [all] `between` on `price` with the one value `abc` → errorCode `invalid_number`: a value that is
   there but unreadable is refused, not left out.
 - **SPEC-F30.5** [all] A value that is the empty text counts as missing, as in SearchBuilder's client: `=` on `name`,
   `price` or `made` with `[""]`, and `between` on `price` with `["", "7"]` or `["7", ""]`, add nothing, with the
   three results of `SPEC-F30.1`. A value of one space is a value: `=` on `name` with `[" "]` → no row. A surplus is
-  refused first: `=` on `name` with `["", ""]` → error_code `invalid_filter`.
+  refused first: `=` on `name` with `["", ""]` → errorCode `invalid_filter`.
 - **SPEC-F30.6** [all] As a form sends it, the condition `undefined` is no condition: a new criterion
   (`condition`, `data` and `origData` the text `undefined`), one with a column and the condition `undefined`, and one
   with the condition `=` and no `value` key each add nothing, with the three results of `SPEC-F30.1`.
@@ -447,29 +447,29 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   rows and counts, on OS the same request bodies sent.
 - **SPEC-F32.1** [OS] Global search `17` → none; `2024` → none (the number and date columns are skipped).
 - **SPEC-F33.1** [OS] Column search on `price`: `7` → rows 1 (not 17).
-- **SPEC-F33.2** [OS] Column search on `price`: `7 8`, `!78`, `"7"` and `abc` → error_code `invalid_number`.
+- **SPEC-F33.2** [OS] Column search on `price`: `7 8`, `!78`, `"7"` and `abc` → errorCode `invalid_number`.
 - **SPEC-F33.3** [all] Categorical `^(7|8)$` and `multi_values` `["7", "8"]` on `price` → rows 1, 3.
-- **SPEC-F33.4** [all] `multi_values` `["x"]` on `price` → error_code `invalid_number`; `[""]` → rows 4.
+- **SPEC-F33.4** [all] `multi_values` `["x"]` on `price` → errorCode `invalid_number`; `[""]` → rows 4.
 - **SPEC-F33.5** [all] `multi_values` `[" ", "7"]` on `price` → rows 1, 4 (white space is an empty entry).
 - **SPEC-F34.1** [OS] Column search on `made`: `2024` → rows 1, 2; `2024-03-05` → rows 1; `2024-03-05 10:00:00`, a
   day with a time after it (PRD-F22) → rows 1.
-- **SPEC-F34.2** [OS] Column search on `made`: `2024 2023`, `!2024`, `"2024"` and `2024-13` → error_code
+- **SPEC-F34.2** [OS] Column search on `made`: `2024 2023`, `!2024`, `"2024"` and `2024-13` → errorCode
   `invalid_date`.
 - **SPEC-F34.3** [OS] PRD-F6 reads the whole text first, on `made` and on `price` alike: `!7`, a negation PRD-F35
   drops, holds no word and adds nothing (the request sends what it sends without that text); `!x 2024` and `"" 2024`
-  hold a word beside `!` or quotes, are read as one term and are error_code `invalid_date` on `made`, as `!x 7` and
+  hold a word beside `!` or quotes, are read as one term and are errorCode `invalid_date` on `made`, as `!x 7` and
   `"" 7` are `invalid_number` on `price` (PRD-F33), and nothing is sent.
 - **SPEC-F35.1** [all] Given rows 5 (`note` `a-b`) and 6 (`note` `a.b`), every other column of both but `id` NULL
   or missing: global search `!-` → rows 3, 6 on SQL (the date text of rows 1, 2, 4 holds `-`) and rows 1, 2, 3, 4, 6
   on OS (dates take no part, PRD-F32); `!.` → rows 1, 2, 3, 4, 5 on all.
 - **SPEC-F35.2** [all] Global search `!x` → rows 1, 2, 3, 4 (adds nothing).
-- **SPEC-F36.1** [all] `=` on `name` with two values, and `between` on `price` with three → error_code
+- **SPEC-F36.1** [all] `=` on `name` with two values, and `between` on `price` with three → errorCode
   `invalid_filter`.
 - **SPEC-F36.2** [all] `null` on `note` with the values `[]` → rows 1, 2 on SQL, rows 1 on OS; with `[""]` → the
   same; with `abc` and a value holding U+0000 → the same, no refusal (PRD-F15 does not apply).
 - **SPEC-F36.3** [all] `null` with a value that is not text → `MalformedRequest` (PRD-P6).
-- **SPEC-F36.4** [all] `=` on `name` with `Bob` and a second value holding U+0000 → error_code `invalid_filter` (the
-  surplus value is not read, so no `invalid_character`); `=` on `price` with `abc` and `1` → error_code
+- **SPEC-F36.4** [all] `=` on `name` with `Bob` and a second value holding U+0000 → errorCode `invalid_filter` (the
+  surplus value is not read, so no `invalid_character`); `=` on `price` with `abc` and `1` → errorCode
   `invalid_number` (the value the condition reads is checked first, PRD-E3).
 - **SPEC-F37.1** [all] On `note`: `!=` `x_y` → rows 1, 2, 4; `!contains` `pipe` → rows 1, 2, 3; `!starts` `5` →
   rows 1, 2, 3; `!ends` `y` → rows 1, 2, 4. Row 1 (NULL or missing) satisfies each.
@@ -477,48 +477,48 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F37.3** [all] On `made` (date): `!=` `2024-03-05`, and `!between` `2024-03-05` and `2024-03-05`, keep row 3,
   whose `made` is NULL or missing.
 - **SPEC-F38.1** [all] A SearchBuilder tree 8 groups deep, the root group counted as depth 1, is answered; 9 deep →
-  error_code `invalid_filter`. A root group holding 9 groups side by side, each with one criterion, is answered: they
+  errorCode `invalid_filter`. A root group holding 9 groups side by side, each with one criterion, is answered: they
   are 2 deep.
-- **SPEC-F38.2** [all] 64 criteria in all are answered; 65 → error_code `invalid_filter`, also when they are spread
+- **SPEC-F38.2** [all] 64 criteria in all are answered; 65 → errorCode `invalid_filter`, also when they are spread
   over two groups of 32 and 33 in the root.
-- **SPEC-F38.3** [all] A categorical filter or `multi_values` list of 256 values is answered; 257 → error_code
+- **SPEC-F38.3** [all] A categorical filter or `multi_values` list of 256 values is answered; 257 → errorCode
   `invalid_filter`. A categorical regex of 256 values is longer than 255 code points; that is intended, since its
   values are exact values, not search text (PRD-F7), and PRD-F38 allows 256 of them.
 - **SPEC-F38.4** [all] A tree 10,000 groups deep → `MalformedRequest`, with no `RecursionError`: the parser refuses
   a tree deeper than it can walk (PRD-P6).
 - **SPEC-F38.5** [all] Two lists of 256 values each, on `name` and `email` (SQL) or `title` and `author` (OS), are
-  answered; with a third list of one value on `team` (SQL) or `id` (OS) → error_code `invalid_filter`: all the lists
+  answered; with a third list of one value on `team` (SQL) or `id` (OS) → errorCode `invalid_filter`: all the lists
   of one request together hold at most 512 values.
 - **SPEC-F38.6** [all] The column `name` (SQL) or `title` (OS) named 64 times in the request, each with the search
   `Ann`, is answered, also with 100 more columns, half of them with no search and half with a search of two spaces;
-  named 65 times → error_code `invalid_filter`. A column search that holds a value counts; a column without one, or
+  named 65 times → errorCode `invalid_filter`. A column search that holds a value counts; a column without one, or
   with spaces only (PRD-F6), does not.
 - **SPEC-F38.7** [all] A global search `ann` on a request that names `name` (SQL) or `title` (OS) 1,000 times asks the
   database or the cluster exactly what it asks when the column is named once.
 - **SPEC-F38.8** [all] The column `name` named twice in the request, one entry `searchable` true and the other
   false, in either order, with the other columns marked not searchable: a global search `Apple` → rows 1, found in
-  `name` alone. With both entries false → error_code `invalid_filter` (PRD-F13).
-- **SPEC-F39.1** [all] A column search on `colour` with value `red` and `multi_values` `["blue"]` → error_code
+  `name` alone. With both entries false → errorCode `invalid_filter` (PRD-F13).
+- **SPEC-F39.1** [all] A column search on `colour` with value `red` and `multi_values` `["blue"]` → errorCode
   `invalid_filter` (a value with a word, see `SPEC-F6.6`).
-- **SPEC-F40.1** [all] A global search with `multi_values` `["red"]` → error_code `invalid_filter`; with `[]` → rows
+- **SPEC-F40.1** [all] A global search with `multi_values` `["red"]` → errorCode `invalid_filter`; with `[]` → rows
   1, 2, 3, 4.
 - **SPEC-F40.2** [all] A global search with `multi_values` holding one entry with the control character U+0001, or
-  one entry of 256 characters → error_code `invalid_filter`, not `invalid_character` or `value_too_long`: the form is
+  one entry of 256 characters → errorCode `invalid_filter`, not `invalid_character` or `value_too_long`: the form is
   refused without its entries being read (PRD-F40).
 - **SPEC-F40.3** [all] A global search with `multi_values` holding 600 entries (more than PRD-F38's 256 per list and
-  512 per request) beside SearchBuilder `=` `abc` on `price` → error_code `invalid_number`: the global list is neither
+  512 per request) beside SearchBuilder `=` `abc` on `price` → errorCode `invalid_number`: the global list is neither
   read nor counted, so the mistake of step 2 is answered; the same global list alone → `invalid_filter` (PRD-F40).
 
 ## Searchable, timezone text, booleans
 
 - **SPEC-F41.1** [all] A request column `extra` (searchable, undeclared) with global search `red` → rows 1, 2, 4.
 - **SPEC-F41.2** [all] With `name` declared unsearchable: global search `apple` → none; a column search `apple` on
-  `name` → error_code `invalid_filter`, whatever the request's `searchable`; a SearchBuilder criterion on `name` →
-  error_code `invalid_filter`.
+  `name` → errorCode `invalid_filter`, whatever the request's `searchable`; a SearchBuilder criterion on `name` →
+  errorCode `invalid_filter`.
 - **SPEC-F41.3** [all] With `name` marked `searchable: false` in the request: global search `apple` → none; column
   search `apple` on `name` → rows 1.
 - **SPEC-F41.4** [all] A column search with a value (a value with a word, see `SPEC-F6.6`), or a non-empty
-  `multi_values` list, on the undeclared `extra` → error_code `invalid_filter`; an empty one is answered (PRD-D6).
+  `multi_values` list, on the undeclared `extra` → errorCode `invalid_filter`; an empty one is answered (PRD-D6).
 - **SPEC-F42.1** [PostgreSQL] With the session `TimeZone` `America/Los_Angeles`: global search `2024-03-05` → rows 1
   (not row 2); column search `2024-03-06` on `at` → rows 2.
 - **SPEC-F42.2** [SQL Server] Given `at` as `DATETIMEOFFSET` with row 1 stored as `2024-03-06T04:30+05:00`: column
@@ -528,14 +528,14 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F43.2** [all] `!=` `true` on `active` → rows 2, 3 (NULL passes, PRD-F37); `null` → rows 3; `!null` → rows
   1, 2, 4.
 - **SPEC-F43.3** [all] On `active`: `=` with `yes`, `2` or `t`, and any of `<`, `between`, `contains`,
-  `starts` → error_code `invalid_filter`, never a database error.
+  `starts` → errorCode `invalid_filter`, never a database error.
 - **SPEC-F43.4** [all] Whitespace around a boolean value is ignored, as around a number or a date: `=` on `active`
-  with ` true ` → rows 1, 4; with ` 0 ` → rows 2; with three spaces → error_code `invalid_filter`.
+  with ` true ` → rows 1, 4; with ` 0 ` → rows 2; with three spaces → errorCode `invalid_filter`.
 - **SPEC-F44.1** [all] Global search `true` → none (the boolean column is skipped; no other column holds `true`).
-  On a table whose only searchable column is `active`, global search `x` → error_code `invalid_filter` (no usable
+  On a table whose only searchable column is `active`, global search `x` → errorCode `invalid_filter` (no usable
   column, PRD-F13). On SQLite, MySQL and SQL Server, where a boolean's text holds no `true`, only this second clause
   catches a boolean column the global search fails to skip.
-- **SPEC-F44.2** [all] Column search on `active`: `true` → rows 1, 4; `0` → rows 2; `yes` → error_code
+- **SPEC-F44.2** [all] Column search on `active`: `true` → rows 1, 4; `0` → rows 2; `yes` → errorCode
   `invalid_filter`.
 - **SPEC-F44.3** [all] Categorical `^(true|0)$` on `active` → rows 1, 2, 4; `multi_values` `["", "1"]` → rows 1, 3,
   4.

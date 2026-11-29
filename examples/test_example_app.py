@@ -181,7 +181,7 @@ def test_a_user_mistake_is_the_error_the_page_shows(client: TestClient):
     """Seventeen words in the search are the user's mistake: HTTP 200 with the text the page puts in `#items-error`
     and the code, and no rows (docs/rules.md)."""
     answer = post(client, page_request(4, search=' '.join('abcdefghijklmnopq')))
-    assert answer['error_code'] == 'too_many_words'
+    assert answer['errorCode'] == 'too_many_words'
     assert answer['error']
     assert answer['data'] == []
 
