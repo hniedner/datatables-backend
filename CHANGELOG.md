@@ -11,8 +11,23 @@ and the versioning policy is in the README.
   9999-12-31 finds the rows that use it as an open-end marker, and `<=`, `between` up to it, a list entry and
   `contains` of `9999` are answered too (PRD-F24). Only `>` 9999-12-31 is still refused, with a reason that says so.
   Before, every condition with that day was refused with `invalid_date`.
+- A SQL source that holds a `UNION` (or another compound select) anywhere, a subquery over one included, needs
+  `unique_key`: without it the table raises `SchemaError` when it is built. SQLAlchemy reports the first branch's
+  primary key for a union, which another branch can repeat, so rows that shared key values could repeat or go missing
+  across pages. A table that used to build and now fails to build is the declaration being wrong.
 
 ### Fixed
+
+- A column declared with a name or `field` of only white space, or with a `searchable` or `fold_case` that is not a
+  bool or an `orderable` that is neither a bool nor `None`, now raises `SchemaError` when the table is built, naming
+  the column or what was written, and the fix. Before, such a table built: a blank name or `field` was sent as it is
+  (on SQL it was refused only as a missing column, with no fix), and a flag was read as it happened to
+  (`searchable='no'` made the column searchable, and on SQL `orderable=0` made it orderable). A table that used to
+  build and now fails to build is the declaration being wrong.
+- A `search_value` hook object that is false as a bool now runs. Before, it was skipped, and the column was compared
+  with the text as typed.
+- `unique_key=''` now raises saying it names no column, and a name that no declared column has is quoted as written.
+  Before, `''` was reported as an unknown name with nothing to read.
 
 - On PostgreSQL a search finds a single-precision `real` as the table shows it: one of a million or more, written
   with an exponent in its own text (`1.234567e+06`), is searched as a double's text (`1234567`). Before, a search for

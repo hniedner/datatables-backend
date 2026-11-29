@@ -3458,7 +3458,9 @@ def test_a_search_value_that_cannot_be_called_is_a_schema_error_that_names_the_c
         pytest.param(lambda: Column(''), "name=''", 'Give it a non-empty name', id='name'),
         pytest.param(lambda: Column(cast(Any, None)), 'name=None', 'Give it a non-empty name', id='name-none'),
         pytest.param(lambda: Column('', field='src'), "name=''", 'Give it a non-empty name', id='name-with-field'),
-        pytest.param(lambda: Column('x', field=''), 'field=""', 'Drop field=', id='field'),
+        pytest.param(lambda: Column('x', field=''), "field=''", 'Drop field=', id='field'),
+        pytest.param(lambda: Column(' \t'), r"name=' \t'", 'Give it a non-empty name', id='blank-name'),
+        pytest.param(lambda: Column('x', field=' '), "field=' '", 'Drop field=', id='blank-field'),
     ],
 )
 def test_an_empty_name_or_field_is_a_schema_error_that_says_what_was_written_and_what_to_do(
@@ -3470,6 +3472,23 @@ def test_an_empty_name_or_field_is_a_schema_error_that_says_what_was_written_and
         SearchTable('docs', [IndexColumn('id', text='keyword'), column()], unique_key='id')
     assert written in str(raised.value)
     assert fix in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ('flag', 'value', 'accepted'),
+    [
+        ('searchable', 'no', 'True or False'),
+        ('orderable', 'yes', 'True, False or None'),
+        ('fold_case', 0, 'True or False'),
+    ],
+)
+def test_a_flag_that_is_not_a_bool_is_a_schema_error_that_names_what_was_written(flag: str, value: Any, accepted: str):
+    """SPEC-D23.20: a dataclass field checks nothing at run time. `searchable='no'` built a searchable column, and
+    `fold_case=0` one that silently compared by exact case."""
+    with pytest.raises(SchemaError) as raised:
+        SearchTable('docs', [IndexColumn('id', text='keyword'), IndexColumn('s', **{flag: value})], unique_key='id')
+    assert f'"s" declares {flag}={value!r}, which is not a bool' in str(raised.value)
+    assert accepted in str(raised.value)
 
 
 KEY = IndexColumn('id', text='keyword')
@@ -3599,7 +3618,7 @@ def test_a_kind_nothing_reads_is_not_told_to_declare_a_type_that_leads_to_its_ow
         ),
         pytest.param(
             IndexColumn('x', field='', type='number', number='double', searchable=False),
-            r'"x".*field="".*empty',
+            r'"x".*field=\'\'.*empty',
             id='empty-field',
         ),
     ],

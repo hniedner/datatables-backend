@@ -224,8 +224,9 @@ column that stores text is empty when it holds NULL or `''`.
 
 SQL takes the same `unique_key`, which replaces the primary key when declared. Without it, a source must have a primary
 key, and a subquery must select every primary-key column of each table it reads (in a join too, and in a `WHERE` or a
-scalar subquery); otherwise it raises `SchemaError`. A `UNION` is not checked: declare `unique_key` on a subquery over
-one.
+scalar subquery), and hold no `UNION` (or other compound select) anywhere; otherwise it raises `SchemaError`.
+SQLAlchemy reports the key of a union's first branch, which another branch can repeat, so declare `unique_key` on a
+source with one.
 
 **A text that stands for a missing value.** A load that writes `NULL` or `-` for what is missing leaves a stored text,
 which is not empty (see "A stored empty string" above): `null` does not find it, `!null` does, and the cell shows it. The

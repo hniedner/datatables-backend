@@ -57,8 +57,10 @@ from sqlalchemy.sql import operators
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.expression import CompoundSelect
 from sqlalchemy.sql.expression import FunctionElement
 from sqlalchemy.sql.util import find_tables
+from sqlalchemy.sql.visitors import iterate
 from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
@@ -148,7 +150,7 @@ class SQLTable:
         unique_key: The name of a declared column, or of several, whose values are unique for every row: the
             tie-breaker of every order, in place of the primary key. Without it, a source must have a primary key,
             and a subquery must select every primary-key column of each table it reads (in a join too, and in a
-            ``WHERE`` or a scalar subquery); otherwise the table raises ``SchemaError``. A ``UNION`` is not checked.
+            ``WHERE`` or a scalar subquery), and hold no ``UNION``; otherwise the table raises ``SchemaError``.
         base_filter: The rows the table shows at all; it applies to ``recordsTotal`` too. For a filter that differs
             per request, such as a user's rows, pass ``scope`` to ``fetch`` instead.
         rows: Hooks that shape each row and add ``DT_RowId`` / ``DT_RowData``.
@@ -413,7 +415,7 @@ def _tie_breakers_of(
         raise SchemaError(
             'The source has no primary key that is unique for every row it shows: it is a view, or a join or '
             'subquery with no primary key, or a subquery that does not select every primary-key column of each '
-            'table it reads. Declare one: '
+            'table it reads, or it holds a UNION. Declare one: '
             'SQLTable(..., unique_key="id") with the name of a declared column whose values are unique (a tuple '
             'of names for a key of several).'
         )
@@ -425,7 +427,10 @@ def _key_is_not_unique(source: FromClause) -> bool:
     or a table under it has none, or it does not hold every primary-key column of each table it reads. A join is
     checked side by side, since its reduced key drops a column equal to one it joins on. Every table a subquery
     reads counts, also in a ``WHERE`` or a scalar subquery, so such a subquery is refused though its own key may be
-    whole: declare ``unique_key`` there. A ``UNION`` is not checked."""
+    whole: declare ``unique_key`` there. A source that holds a ``UNION`` (or another compound select) anywhere is
+    refused too: SQLAlchemy reports the first branch's key for it, which another branch can repeat."""
+    if any(isinstance(element, CompoundSelect) for element in iterate(source)):
+        return True
     if isinstance(source, Join):
         return _key_is_not_unique(source.left) or _key_is_not_unique(source.right)
     primary_key = getattr(source, 'primary_key', None)

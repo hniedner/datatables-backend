@@ -46,6 +46,7 @@ from sqlalchemy import func
 from sqlalchemy import literal_column
 from sqlalchemy import select
 from sqlalchemy import text
+from sqlalchemy import union_all
 from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import postgresql
@@ -1983,14 +1984,44 @@ def test_a_search_value_that_cannot_be_called_is_a_schema_error_on_a_sql_table_t
         SQLTable(people, [Column('id'), Column('secret', search_value=hook)])
 
 
-@pytest.mark.parametrize(('name', 'written'), [('', "name=''"), (None, 'name=None')])
-def test_an_empty_name_is_a_schema_error_that_says_what_to_give_on_a_sql_table_too(name: Any, written: str):
+NO_NAME: Any = None
+
+
+@pytest.mark.parametrize(
+    ('column', 'written', 'fix'),
+    [
+        (lambda: Column(''), "name=''", 'Give it a non-empty name'),
+        (lambda: Column(NO_NAME), 'name=None', 'Give it a non-empty name'),
+        (lambda: Column(' '), "name=' '", 'Give it a non-empty name'),
+        (lambda: Column('name', field=' '), "field=' '", 'Drop field='),
+    ],
+    ids=['empty', 'none', 'blank', 'blank-field'],
+)
+def test_an_empty_name_is_a_schema_error_that_says_what_to_give_on_a_sql_table_too(
+    column: Callable[[], Column], written: str, fix: str
+):
     """SPEC-D23.15: checked before the missing-column check, which says only that the table has no column of that
     name, and before SQLAlchemy's `ArgumentError` for a name of `None`."""
     with pytest.raises(SchemaError) as raised:
-        SQLTable(people, [Column('id'), Column(name)])
+        SQLTable(people, [Column('id'), column()])
     assert written in str(raised.value)
-    assert 'Give it a non-empty name' in str(raised.value)
+    assert fix in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ('flag', 'value', 'accepted'),
+    [
+        ('searchable', 'no', 'True or False'),
+        ('orderable', 0, 'True, False or None'),
+        ('fold_case', None, 'True or False'),
+    ],
+)
+def test_a_flag_that_is_not_a_bool_is_a_schema_error_on_a_sql_table_too(flag: str, value: Any, accepted: str):
+    """SPEC-D23.20: the check is the core's, shared with OpenSearch. `'no'` would have made the column searchable."""
+    with pytest.raises(SchemaError) as raised:
+        SQLTable(people, [Column('id'), Column('name', **{flag: value})])
+    assert f'"name" declares {flag}={value!r}, which is not a bool' in str(raised.value)
+    assert accepted in str(raised.value)
 
 
 def test_a_search_value_on_an_unsearchable_column_is_a_schema_error_on_a_sql_table_too():
@@ -4234,6 +4265,15 @@ def subquery_of_no_table() -> Any:
     return select(literal_column('1').label('one')).subquery()
 
 
+def union_of_a_table_with_itself() -> Any:
+    """SQLAlchemy reports the first branch's key for the union, and every id now shows twice."""
+    return union_all(select(people.c.id), select(people.c.id)).subquery()
+
+
+def subquery_over_a_union() -> Any:
+    return select(union_of_a_table_with_itself()).subquery()
+
+
 @pytest.mark.parametrize(
     'make_source',
     [
@@ -4244,6 +4284,8 @@ def subquery_of_no_table() -> Any:
         join_of_part_of_a_composite_key,  # SPEC-D11.3, under a join too
         subquery_over_a_join_with_a_table_without_a_key,  # SPEC-D11.2: a key is reported, and repeats
         subquery_of_no_table,  # SPEC-D11.2: no table, so no key at all
+        union_of_a_table_with_itself,  # SPEC-D11.3: a key is reported, and repeats
+        subquery_over_a_union,  # SPEC-D11.3: the union is found inside another subquery too
     ],
     ids=[
         'table',
@@ -4253,11 +4295,13 @@ def subquery_of_no_table() -> Any:
         'join-of-part-of-a-composite-key',
         'subquery-over-a-join-with-a-table-without-a-key',
         'subquery-of-no-table',
+        'union',
+        'subquery-over-a-union',
     ],
 )
 def test_a_source_that_has_no_unique_key_needs_one_declared(make_source: Callable[[], Any]):
-    """SPEC-D11.2, SPEC-D11.3: SQLAlchemy reports no key, or a part of one, and the tie-breaker would not be unique.
-    The message names the fix."""
+    """SPEC-D11.2, SPEC-D11.3: SQLAlchemy reports no key, a part of one, or one that a union repeats, and the
+    tie-breaker would not be unique. The message names the fix."""
     source = make_source()
     first = next(iter(source.columns.keys()))  # a join keys its columns `<table>_<column>`
     with pytest.raises(SchemaError, match=r'unique_key='):
@@ -4280,6 +4324,17 @@ def test_a_unique_key_the_source_cannot_use_is_a_schema_error(key: str | tuple[s
     """SPEC-D11.1: the key must name a declared column."""
     with pytest.raises(SchemaError, match='unique_key'):
         keyed(composite(), [Column('a'), Column('c')], key)
+
+
+@pytest.mark.parametrize(
+    ('key', 'said'),
+    [('', "unique_key='' names no column"), (('a', ' '), "unique_key names ' ', which no declared column has")],
+)
+def test_an_empty_or_blank_unique_key_says_what_was_written(key: str | tuple[str, ...], said: str):
+    """SPEC-D11.2: `''` was reported as naming an unknown column of no name, and a blank name could not be read."""
+    with pytest.raises(SchemaError) as raised:
+        keyed(composite(), [Column('a'), Column('c')], key)
+    assert said in str(raised.value)
 
 
 def test_a_form_encoded_multi_values_list_is_read(session: Session):
@@ -4488,17 +4543,29 @@ def test_a_criterion_on_an_undeclared_name_is_refused_at_any_depth_beside_a_matc
     refused(table.fetch_sync(request(*ALL, searchBuilder=tree), session))
 
 
-def test_a_column_search_calls_the_hook_once_with_what_was_typed(session: Session, cased: SQLTable):
-    """SPEC-D9.1: `Alpha` reaches the hook once, and matches the stored `enc:Alpha`."""
-    seen: list[str] = []
+class Hook:
+    """A hook object that keeps what it was called with, and is true or false as a bool as it is told."""
 
-    def hook(text: str) -> str:
-        seen.append(text)
+    def __init__(self, true: bool) -> None:
+        self.true = true
+        self.seen: list[str] = []
+
+    def __call__(self, text: str) -> str:
+        self.seen.append(text)
         return f'enc:{text}'
 
+    def __bool__(self) -> bool:
+        return self.true
+
+
+@pytest.mark.parametrize('true', [True, False], ids=['hook', 'hook-false-as-a-bool'])
+def test_a_column_search_calls_the_hook_once_with_what_was_typed(session: Session, cased: SQLTable, true: bool):
+    """SPEC-D9.1: `Alpha` reaches the hook once, and matches the stored `enc:Alpha`. A hook object that is false as a
+    bool was skipped, and `Alpha` compared as typed."""
+    hook = Hook(true)
     hooked = SQLTable(cased.source, [Column('id'), Column('secret', search_value=hook)])
     assert ids(hooked.fetch_sync(request('id', 'secret', column_search={'secret': {'value': 'Alpha'}}), session)) == [1]
-    assert seen == ['Alpha']
+    assert hook.seen == ['Alpha']
 
 
 def test_a_column_over_an_expression_is_ordered_and_searched_by_it(session: Session, cased: SQLTable):

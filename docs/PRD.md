@@ -377,7 +377,8 @@ key; constructing it without one raises `SchemaError`. The key is `unique_key`, 
 of names for a composite key, and it replaces the primary key as the tie-breaker when declared. An OpenSearch key must
 be sortable (not analysed text only). On SQL, without `unique_key` a source must have a primary key, and a subquery
 must select every primary-key column of each table it reads (in a join too, and in a `WHERE` or a scalar subquery);
-otherwise constructing it raises `SchemaError`. A `UNION` is not checked. `_id` cannot be the key: OpenSearch deprecates
+otherwise constructing it raises `SchemaError`, as it does for a source that holds a `UNION` (or other compound select)
+anywhere, whose reported key another branch can repeat. `_id` cannot be the key: OpenSearch deprecates
 sorting on it; a declared `Column('_id')` shows the document id and is neither searchable nor orderable.
 
 - **Reason:** The tie-breaker of PRD-O3 must be unique; the first column of a join is not. A declared column is read
