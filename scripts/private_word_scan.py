@@ -274,6 +274,7 @@ def unescaped(text: str) -> list[str]:
     escape of a later kind inside one of an earlier kind (an entity URL-encoded, ``%26%23102%3B``). An escape is tried
     only when the text holds one, since each form is folded whole again. URL encoding's ``+`` for a space needs no form
     of its own: ``squeeze`` reads a ``+`` as a space."""
+    # Each single kind's form, though the chains often hold the same word: a form the scan made before is never dropped
     forms = [decoder(text) for pattern, decoder in _DECODERS if pattern.search(text)]
     for chained in _chained(text):
         if chained != text and chained not in forms:
@@ -281,18 +282,21 @@ def unescaped(text: str) -> list[str]:
     return forms
 
 
-def _chained(text: str) -> tuple[str, str]:
-    """The text with the escapes decoded one kind after another, in ``_DECODERS``' order, two ways. Each kind tried on
-    what the one before it left, which reads an entity a URL escape hides, with HTML read only as whole entities, so an
-    ``&`` (or a URL-encoded one) before letters such as ``not`` is not read as ``&not``, ``¬``. And only the kinds the
-    text itself shows, with ``html.unescape``'s reading, which also takes a name without its ``;`` (``caf&eacute``)."""
-    revealed = shown = text
-    for (pattern, decoder), (_, revealing) in zip(_DECODERS, _REVEALING, strict=True):
-        if pattern.search(revealed):
-            revealed = revealing(revealed)
+def _chained(text: str) -> tuple[str, str, str]:
+    """The text with the escapes decoded one kind after another, in ``_DECODERS``' order, three ways, since no one way
+    reads every word. Each kind tried on what the one before it left, which reads an entity a URL escape hides: with
+    ``html.unescape``'s reading, which also takes a name without its ``;`` (``%26uuml``, ``caf&eacute``), and with HTML
+    read only as whole entities, so an ``&`` (or a URL-encoded one) before letters such as ``not`` is not read as
+    ``&not``, ``¬``. And only the kinds the text itself shows, with ``html.unescape``'s reading."""
+    loose = strict = shown = text
+    for (pattern, decoder), (_, whole) in zip(_DECODERS, _REVEALING, strict=True):
+        if pattern.search(loose):
+            loose = decoder(loose)
+        if pattern.search(strict):
+            strict = whole(strict)
         if pattern.search(text):
             shown = decoder(shown)
-    return revealed, shown
+    return loose, strict, shown
 
 
 def _html_unescaped(text: str) -> str:
@@ -332,7 +336,7 @@ _DECODERS = [
     (_HTML_ENTITY, _html_unescaped),
     (_JSON_ESCAPE, _json_unescaped),
 ]
-#: The decoders of ``_chained``'s first way, in ``_DECODERS``' order: HTML read only as whole entities
+#: ``_DECODERS`` with HTML read only as whole entities, for ``_chained``'s strict way
 _REVEALING = [
     (_URL_ESCAPE, urllib.parse.unquote),
     (_HTML_ENTITY, _whole_entities_unescaped),
