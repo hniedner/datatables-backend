@@ -35,21 +35,25 @@ Usage:
 Every text the scan reads (a file's contents, path or link target, an object, a path in a tree, a ref name, a tag, a
 commit message file) is read from its bytes as UTF-8 (or by its byte order mark) and also in the encodings
 ``other_readings`` tries, so a Latin-1 or UTF-16 word is found in any of them; after a byte order mark, the bytes
-that follow it are read in all of them too, since a mark need not match the text behind it. Only the word list is
-read as UTF-8 alone. Objects are read as stored: ``git replace`` is ignored, since a push sends the originals.
+that follow it are read in all of them too, since a mark need not match the text behind it. Each reading is read once
+more with one level of URL encoding (as UTF-8), HTML entities and JSON ``\\uXXXX`` escapes decoded (``unescaped``).
+Only the word list is read as UTF-8 alone. Objects are read as stored: ``git replace`` is ignored, since a push sends
+the originals, and an object whose bytes are not the object its id names cannot be checked.
 
 A leftover object holding a word (a dropped commit, a reflog entry) therefore blocks every push until it is gone:
 ``git reflog expire --expire-unreachable=now --all`` and then ``git gc --prune=now`` drop the unreachable ones. A
 stash is held by ``refs/stash``, so drop it first (``git stash drop``).
 
-Not covered: ``git branch NAME`` or ``git tag`` followed directly by a push with no commit or checkout between, and a
-push naming a remote ref that no local ref holds (``git push origin HEAD:refs/heads/NAME``) that brings no new commit,
-since no hook runs for either; and the remote names of the other refs in one push, which pre-commit does not pass to
-the hook (their objects are still scanned). Also not covered: escaped forms of a word (JSON ``\\uXXXX``, URL encoding,
-HTML entities); words inside compressed containers (zip-based office files, PDF streams, ``.gz``); a gitlink path
-at commit time, since the commit-stage hooks filter submodules out (``.gitmodules`` itself is scanned; the pre-push
-history scan finds the path); and anything authored on GitHub itself or pushed from a clone without the hooks, since
-no server-side scan exists.
+Not covered (#237): ``git branch NAME`` or ``git tag`` followed directly by a push with no commit or checkout between,
+and a push naming a remote ref that no local ref holds (``git push origin HEAD:refs/heads/NAME``) that brings no new
+commit, since pre-commit runs no pre-push hook for a push without a new commit; and the remote names of the other refs
+in one push, which pre-commit does not pass to the hook (their objects are still scanned). Closing them needs a git
+hook of its own outside pre-commit. Also not covered: a word escaped twice (``%2566``), percent-encoded in an encoding
+other than UTF-8, or in another escape (a Python ``\\x``, quoted-printable, base64); words inside compressed
+containers (zip-based office files, PDF streams, ``.gz``); a gitlink path at commit time, since the commit-stage hooks
+filter submodules out (``.gitmodules`` itself is scanned; the pre-push history scan finds the path); and anything
+authored on GitHub itself or pushed from a clone without the hooks, since no server-side scan exists (the owner's
+decision of 2026-11-28; #268 scans what is posted through ``gh``).
 
 The commit message is cut and stripped only where git's own commit template shows git will, and only in English: git
 must run with an English ``LC_MESSAGES`` for its template lines to be recognised. Under another locale the scan reads
@@ -67,6 +71,7 @@ import codecs
 from collections.abc import Iterable
 from collections.abc import Iterator
 import hashlib
+import html
 import itertools
 import os
 from pathlib import Path
@@ -74,6 +79,7 @@ import re
 import subprocess
 import sys
 import unicodedata
+import urllib.parse
 
 VARIABLE = 'DTB_PRIVATE_WORDS'
 FOUND = 1
@@ -112,6 +118,11 @@ _JOINERS = {chr(0x200C), chr(0x200D)}
 #: casefolds to after `i`
 _DOTLESS_I = chr(0x0131)
 _DOT_ABOVE = chr(0x0307)
+#: The escapes ``unescaped`` decodes: a URL's percent-encoded byte, the start of an HTML entity, and a JSON string's
+#: escape of one UTF-16 code unit
+_URL_ESCAPE = re.compile(r'%[0-9a-fA-F]{2}')
+_HTML_ENTITY = re.compile(r'&#|&[a-zA-Z]')
+_JSON_ESCAPE = re.compile(r'\\u([0-9a-fA-F]{4})')
 
 _BOMS = [
     (codecs.BOM_UTF32_LE, 'utf-32'),
@@ -225,9 +236,28 @@ def other_readings(data: bytes) -> list[str]:
     return readings
 
 
+def unescaped(text: str) -> list[str]:
+    """The text with one level of each escape a published file commonly holds decoded: URL encoding (``%C3%BC``) read
+    as UTF-8, HTML entities (``&uuml;``, ``&#252;``) and JSON's ``\\u00fc`` (a surrogate pair joined). An escape is
+    tried only when the text holds one, since each form is folded whole again. URL encoding's ``+`` for a space needs
+    no form of its own: ``squeeze`` reads a ``+`` as a space."""
+    forms: list[str] = []
+    if _URL_ESCAPE.search(text):
+        forms.append(urllib.parse.unquote(text))
+    if _HTML_ENTITY.search(text):
+        forms.append(html.unescape(text))
+    if _JSON_ESCAPE.search(text):
+        joined = _JSON_ESCAPE.sub(lambda escape: chr(int(escape[1], 16)), text)
+        forms.append(joined.encode('utf-16', 'surrogatepass').decode('utf-16', 'surrogatepass'))
+    return forms
+
+
 def content_hits(data: bytes, words: Words) -> list[int]:
-    """The list lines of the words the bytes hold in any reading but ``decode``'s."""
-    return sorted({number for reading in other_readings(data) for number in hits(reading, words)})
+    """The list lines of the words the bytes hold in any reading but ``decode``'s, and in any reading, ``decode``'s
+    too, once its escapes are decoded (``unescaped``)."""
+    readings = other_readings(data)
+    escaped = [form for reading in (decode(data), *readings) for form in unescaped(reading)]
+    return sorted({number for reading in (*readings, *escaped) for number in hits(reading, words)})
 
 
 def fold(text: str) -> str:
@@ -239,14 +269,17 @@ def fold(text: str) -> str:
     mark after a word cannot merge with its last letter."""
     # Defensive: on Python 3.12-3.15 (Unicode 15.0-17.0) casefolding NFKD text always gives NFKD, so dropping the outer
     # NFKD changes nothing today and that mutant is equivalent.
-    folded = _IGNORABLE.sub('', unicodedata.normalize('NFKD', unicodedata.normalize('NFKD', text).casefold()))
-    return folded.replace(_DOTLESS_I, 'i').replace('i' + _DOT_ABOVE, 'i')
+    folded = unicodedata.normalize('NFKD', unicodedata.normalize('NFKD', text).casefold())
+    if folded.isascii():  # most text, which holds no character that renders as nothing and no Turkish i: a fast path
+        return folded
+    return _IGNORABLE.sub('', folded).replace(_DOTLESS_I, 'i').replace('i' + _DOT_ABOVE, 'i')
 
 
 def squeeze(text: str) -> str:
-    """The text folded, with every run of whitespace (spaces, tabs, line breaks) turned into one space and none at
-    the ends, so a private name written in two words matches however a document wraps or spaces it."""
-    return ' '.join(fold(text).split())
+    """The text folded, with every run of whitespace (spaces, tabs, line breaks) or ``+`` (a URL's space) turned into
+    one space and none at the ends, so a private name written in two words matches however a document wraps, spaces
+    or URL-encodes it."""
+    return ' '.join(fold(text).replace('+', ' ').split())
 
 
 def hits(text: str, words: Words) -> list[int]:
@@ -278,7 +311,7 @@ def _occurrences(text: str, word: str) -> Iterator[int]:
 
 
 def text_hits(data: bytes, words: Words) -> list[int]:
-    """The list lines of the words the bytes hold in any reading."""
+    """The list lines of the words the bytes hold in any reading, escaped or not."""
     return sorted({*hits(decode(data), words), *content_hits(data, words)})
 
 
@@ -321,12 +354,12 @@ def _file_findings(name: str, words: Words) -> list[str]:
 
 def _content_findings(shown: str, data: bytes, words: Words) -> list[str]:
     """What a file's bytes hold as ``decode`` reads them, by the line each match starts on, then in the other
-    encodings."""
+    encodings and escaped (``content_hits``)."""
     findings: list[str] = []
     for number, found in sorted(line_hits(decode(data), words).items()):
         findings.append(report(f'{shown}:{number}', sorted(found)))
     if found := content_hits(data, words):
-        findings.append(report(f'{shown} (contents in another encoding)', found))
+        findings.append(report(f'{shown} (contents in another encoding or escaped)', found))
     return findings
 
 

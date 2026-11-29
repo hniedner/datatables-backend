@@ -1029,6 +1029,42 @@ def non_ascii_words(tmp_path: Path) -> Path:
     return write(tmp_path / 'non-ascii.txt', f'{NON_ASCII}\n')
 
 
+_BACKSLASH = chr(0x5C)
+_ESCAPED = {  # (the list word, the text that holds it escaped)
+    'URL encoding': (WORD, f'{WORD[:5]}%66{WORD[6:]}'),
+    'URL-encoded UTF-8': (NON_ASCII, 'Gr%C3%BCnspecht'),
+    'JSON escape': (NON_ASCII, f'Gr{_BACKSLASH}u00fcnspecht'),
+    'HTML named entity': (NON_ASCII, 'Gr&uuml;nspecht'),
+    'HTML numeric entity': (WORD, f'{WORD[:5]}&#x66;{WORD[6:]}'),
+}
+
+
+@pytest.mark.parametrize('where', ['file', 'history'])
+@pytest.mark.parametrize('case', list(_ESCAPED))
+def test_an_escaped_word_is_found_and_never_printed(tmp_path: Path, repo: Path, case: str, where: str):
+    """A request saved URL-encoded (as `examples/page_requests.json` is), a JSON string or an HTML page holds a word
+    escaped, and publishes it all the same."""
+    listed, text = _ESCAPED[case]
+    word_list = write(tmp_path / 'list.txt', f'{listed}\n')
+    if where == 'file':
+        result = scan(str(write(tmp_path / 'notes.md', f'see {text}\n')), words=word_list)
+        assert '(contents in another encoding or escaped)' in result.stderr
+    else:
+        git(repo, 'hash-object', '-w', '--stdin', input=f'see {text}\n')
+        result = scan('--history', words=word_list, cwd=repo)
+    assert result.returncode == 1, result.stderr
+    assert not leaked(result.stdout + result.stderr, listed)
+
+
+def test_a_phrase_with_a_url_s_plus_for_a_space_is_found(tmp_path: Path):
+    """URL encoding writes a space as `+` (`?name=First+Last`), with no percent escape around it."""
+    word_list = write(tmp_path / 'list.txt', f'{WORD} {SECOND}\n')
+    planted = write(tmp_path / 'notes.md', f'see ?q={WORD}+{SECOND}\n')
+    result = scan(str(planted), words=word_list)
+    assert result.returncode == 1, result.stderr
+    assert f'{planted}:1: private word #1' in result.stderr
+
+
 def git_bytes(repo: Path, *args: str, input: bytes) -> str:  # noqa: A002
     """A git command fed raw bytes, for names and messages that are not UTF-8."""
     return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, input=input).stdout.decode()
