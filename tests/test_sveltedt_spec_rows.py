@@ -9,8 +9,10 @@ the helper sends, so a disagreement shows before the recordings do.
 
 The spec's map M is three columns, `{ data: 'name', name: 'n' }`, `{ data: 'code', name: 'c' }` and
 `{ data: 'status', name: 's' }`: the server matches a column by its `name` when it has one, so a table for this helper
-declares `n`, `c` and `s`. The other statements of that spec (CONN-03, 08, 13 to 16) are read by tests that
-already exist; the PR text lists them.
+declares `n`, `c` and `s`. The other statements of that spec need no row here: the server's side of CONN-03 (the
+request's `searchable` and `orderable` flags) is read by test_an_order_the_request_marks_unorderable_is_answered and
+test_a_column_the_request_marks_unsearchable_is_left_out_of_the_global_search_only, CONN-08's by the order tests of
+test_sql.py, and CONN-13 to 16 say when the helper sends a request and what it holds back, which only the client sees.
 """
 
 import json

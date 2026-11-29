@@ -5,8 +5,8 @@ the reason shows in the summary, unless DTB_REQUIRE_OPENSEARCH=1 (the CI job), w
 index holds five synthetic documents with one field of each mapping kind.
 
 The rows asserted are what the backend answers today. Left untested on purpose: the query syntax's OR (a `should` of
-words) in a column search, which PRD v2 drops, and a negated condition on a missing field of a string, number or date
-column, which PRD v2 settles (PRD-F37). A boolean column follows PRD v2 already, its `!=` on a missing field included.
+words) in a column search, which PRD v2 drops. A negated condition keeps a document whose field is missing (PRD-F37),
+on a string, number, date and boolean column alike.
 """
 
 from collections.abc import AsyncIterator
