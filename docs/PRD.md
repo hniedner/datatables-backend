@@ -1773,8 +1773,9 @@ SearchPanes.
 
 ## 5. Stated differences
 
-The server cannot give every answer SvelteDT's local source or DataTables' client side gives, and the backends differ
-where a database decides. Each difference is stated here; every other answer is the same.
+The server cannot give every answer SvelteDT's local source or DataTables' client side gives, the backends differ
+where a database decides, and a route that takes the request without the FastAPI dependency differs where FastAPI
+decides. Each difference is stated here; every other answer is the same.
 
 - Text order is the database's collation, not an ICU collator's digit-group order with case, width and kana ties.
   - **Between:** Server and SvelteDT's local source (its PRD-B21)
@@ -1963,11 +1964,12 @@ where a database decides. Each difference is stated here; every other answer is 
   default collation; not measured for a MySQL PAD SPACE collation.
   - **Between:** SQL Server, MariaDB, MySQL with a PAD SPACE collation; PostgreSQL, SQLite
   - **Requirement:** PRD-F20, PRD-F26
-- A route that takes `DTParams` as its plain body answers a refusal with FastAPI's own 422, which echoes the request as
-  `input`, search text included, and reads only JSON; `DataTablesParams` answers 422 with a fixed message and the
-  `draw` (PRD-A10), and reads a form too.
+- A route that takes `DTParams` as its plain body answers any refusal with FastAPI's own 422, which echoes the request
+  as `input`, search text included, and reads only a body sent as `application/json`: neither a form nor DataTables'
+  `submitAs: 'json'` request, which keeps the form Content-Type. `DataTablesParams` answers 422 with a message that
+  names a parameter, never a value, and the `draw` when it could be read (PRD-A10), and reads both (PRD-A9).
   - **Between:** A plain `DTParams` body and the dependency `DataTablesParams`
-  - **Requirement:** PRD-P13, PRD-A10
+  - **Requirement:** PRD-E6, PRD-A9, PRD-A10
 
 ## 6. Release criteria for 1.0
 

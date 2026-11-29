@@ -107,8 +107,9 @@ A request validated another way, by `DTParams.model_validate` on its data or as 
 (`params: DTParams`), is held to the default 1000 and to `order` indexes within its columns. It raises Pydantic's
 `ValidationError`, which a plain body answers with FastAPI's own 422. That error's `loc` is `["body"]`, since the check
 reads the whole request (its `loc` inside the model is empty), and its message is the one `parse_request` gives.
-FastAPI's 422 also echoes the request, search text included, as `input`, and reads only JSON, so `DataTablesParams`
-stays the way to take a request (a difference stated in section 5 of [the PRD](PRD.md)).
+FastAPI's 422 also echoes the request, search text included, as `input`, and a plain body reads only a request sent as
+`application/json`, which DataTables' `submitAs: 'json'` request is not, so `DataTablesParams` stays the way to take a
+request (a difference stated in section 5 of [the PRD](PRD.md)).
 
 A `DTParams` that `parse_request` read under a higher `max_length` keeps its length as a field of a model of yours and
 through `DTParams.model_validate`; its `model_dump()`, validated anew, is held to 1000 again, since the dump no longer
