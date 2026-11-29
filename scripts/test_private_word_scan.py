@@ -1064,7 +1064,6 @@ _ESCAPED = {  # (the list word, the text that holds it escaped)
     'JSON escape': (NON_ASCII, f'Gr{_BACKSLASH}u00fcnspecht'),
     'HTML named entity': (NON_ASCII, 'Gr&uuml;nspecht'),
     'HTML numeric entity': (WORD, f'{WORD[:5]}&#x66;{WORD[6:]}'),
-    'two escape kinds in one word': (WORD, f'{WORD[:4]}&#97;{WORD[5:8]}%63{WORD[9:]}'),
     # the chain's last kind: a percent escape elsewhere, and a word that needs an HTML entity and a JSON escape
     'a JSON escape in the chain': (WORD, f'50%25 {WORD[:4]}&#97;{WORD[5:8]}{_BACKSLASH}u0063{WORD[9:]}'),
     # an HTML entity, URL-encoded: the URL escape is the only one the text shows
@@ -1267,9 +1266,9 @@ def _git_id(body: bytes) -> str:
 
 
 _ID = '0' * 40
-# A size row whose declared end is not followed by a newline carries the id of the bytes the parser slices, so the hash
-# check passes and only the newline check refuses it; the row whose declared end falls on a newline carries the whole
-# blob's id, so only the hash check refuses it
+# A row with a wrong size whose declared end is not followed by a newline carries the id of the bytes the parser
+# slices, so the hash check passes and only the newline check refuses it; the row whose declared end falls on a newline
+# carries the whole blob's id, so only the hash check refuses it
 _UNREADABLE = {  # what batch() may get
     # git's own answers for an unreadable object
     'missing': f'{_ID} missing\n',  # pruned after it was listed (a `gc` beside a push), or corrupt

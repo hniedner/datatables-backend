@@ -52,7 +52,9 @@ the push brings no new commit; and the remote names of the other refs in one pus
 the hook (their objects are still scanned). Closing them needs a git hook of its own outside pre-commit. Also not
 covered: a word escaped twice in one kind (``%2566``), or in an escape of an earlier kind inside one of a later kind
 (a JSON ``\\u0025`` that spells a URL escape), percent-encoded in an encoding other than UTF-8, or in another escape
-(a Python ``\\x``, quoted-printable, base64); words inside compressed containers (zip-based office files, PDF
+(a Python ``\\x``, quoted-printable, base64); a word right after a URL-encoded ``&`` whose start spells an HTML
+entity name read without its ``;`` (``%26not...``), when its letters need the chain, since the HTML step then reads
+that entity; words inside compressed containers (zip-based office files, PDF
 streams, ``.gz``); a gitlink path at commit time, since the commit-stage hooks filter submodules out
 (``.gitmodules`` itself is scanned; the pre-push history scan finds the path); and anything authored on GitHub
 itself or pushed from a clone without the hooks, since no server-side scan exists (the owner's decision of
@@ -268,9 +270,9 @@ def unescaped(text: str) -> list[str]:
     """The text with one level of each escape a published file commonly holds decoded: URL encoding (``%C3%BC``) read
     as UTF-8, HTML entities (``&uuml;``, ``&#252;``) and JSON's ``\\u00fc`` (a surrogate pair joined), each on its
     own, and once more in that order, each kind on what the one before it left: so a word whose letters use two kinds
-    is found, and one escape inside another of a later kind (an entity URL-encoded, ``%26%23102%3B``). An escape is
-    tried only when the text holds one, since each form is folded whole again. URL encoding's ``+`` for a space needs
-    no form of its own: ``squeeze`` reads a ``+`` as a space."""
+    is found, and an escape of a later kind inside one of an earlier kind (an entity URL-encoded, ``%26%23102%3B``).
+    An escape is tried only when the text holds one, since each form is folded whole again. URL encoding's ``+`` for a
+    space needs no form of its own: ``squeeze`` reads a ``+`` as a space."""
     forms = [decoder(text) for pattern, decoder in _DECODERS if pattern.search(text)]
     chained = text
     for pattern, decoder in _DECODERS:
