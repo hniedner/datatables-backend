@@ -189,7 +189,7 @@ def _finite(written: str) -> None:
 _FRACTION_DIGITS = 16383
 
 
-def _decimal_reader(engine: 'Engine') -> Callable[[str], int | Decimal]:  # noqa: C901  # #223 (PR e1)
+def _decimal_reader(engine: 'Engine') -> Callable[[str], int | Decimal]:
     """PRD-F25 on a `decimal` column: the spelling of `_number`; a whole number written without a point or an exponent
     is an `int` of any size, any other number a `Decimal` that keeps every digit written, its fraction's trailing zeros
     dropped. Not finite: step 2. More than 16,383 digits after the point: a limit of every column, step 3 (PRD-E3).
@@ -199,29 +199,44 @@ def _decimal_reader(engine: 'Engine') -> Callable[[str], int | Decimal]:  # noqa
     `Decimal` holds is out of scope (the generator does not send one), unless the number is not zero and the exponent
     positive: that is not finite, step 2."""
 
-    def read(text: str) -> int | Decimal:  # noqa: C901  # #223 (PR e1)
+    def read(text: str) -> int | Decimal:
         written = text.strip()
         if not _NUMBER.fullmatch(written):
             raise _Refused(2, 'invalid_number')
         _finite(written)
-        try:
-            sign, digits, exponent = Decimal(written).as_tuple()
-        except InvalidOperation:
-            raise OutOfScope('a number a Decimal cannot read') from None
-        assert isinstance(exponent, int)
-        while exponent < 0 and len(digits) > 1 and digits[-1] == 0:  # a fraction's trailing zeros dropped, no rounding
-            digits, exponent = digits[:-1], exponent + 1
-        number = Decimal(0) if not any(digits) else Decimal((sign, digits, exponent))
-        fraction = max(0, -exponent) if any(digits) else 0
-        if fraction > _FRACTION_DIGITS:
-            raise _Refused(3, 'invalid_number')
-        if engine.decimal_digits is not None:
-            whole = abs(int(number))
-            if len(str(whole)) * (whole != 0) + fraction > engine.decimal_digits:
-                raise _Refused(3.5, 'invalid_number')
+        number, fraction = _decimal_value(written)
+        _digit_limits(number, fraction, engine)
         return int(written) if _WHOLE.fullmatch(written) else number
 
     return read
+
+
+def _decimal_value(written: str) -> tuple[Decimal, int]:
+    """A finite number as a `Decimal` with its fraction's trailing zeros dropped (no rounding), zero as `Decimal(0)`,
+    and how many digits it has after the point (zero has none). An exponent a `Decimal` cannot hold is out of
+    scope: the generator does not send one, and PRD-F25 refuses it."""
+    try:
+        sign, digits, exponent = Decimal(written).as_tuple()
+    except InvalidOperation:
+        raise OutOfScope('a number a Decimal cannot read') from None
+    assert isinstance(exponent, int)
+    while exponent < 0 and len(digits) > 1 and digits[-1] == 0:  # a fraction's trailing zeros dropped, no rounding
+        digits, exponent = digits[:-1], exponent + 1
+    number = Decimal(0) if not any(digits) else Decimal((sign, digits, exponent))
+    fraction = max(0, -exponent) if any(digits) else 0
+    return number, fraction
+
+
+def _digit_limits(number: Decimal, fraction: int, engine: 'Engine') -> None:
+    """PRD-F25, PRD-E3: more than 16,383 digits after the point is step 3; more than ``engine.decimal_digits`` digits
+    in all (a fraction's trailing zeros not counted, as `_decimal_value` counts ``fraction``, nor the zero before the
+    point of a number below one) is the column's own mistake, step 3.5."""
+    if fraction > _FRACTION_DIGITS:
+        raise _Refused(3, 'invalid_number')
+    if engine.decimal_digits is not None:
+        whole = abs(int(number))
+        if len(str(whole)) * (whole != 0) + fraction > engine.decimal_digits:
+            raise _Refused(3.5, 'invalid_number')
 
 
 def _day(text: str) -> date:
@@ -343,7 +358,7 @@ _CURLY_PAIR = re.compile('\u201c(.*)\u201d', re.DOTALL)
 _ESCAPED = frozenset('/.*+?|()[]{}\\$^-')
 
 
-def words(text: str) -> tuple[list[str], list[str]]:  # noqa: C901  # #223 (PR e1)
+def words(text: str) -> tuple[list[str], list[str]]:
     """The positive and the negated words of search text. PRD-F7: LF, CR, U+2028 and U+2029 are spaces. PRD-F3: a
     phrase starts where a word does and ends at its closing quote. PRD-F4: a matching pair of quotes is stripped, and
     any other straight quote of a positive word is removed; a negated word keeps it. PRD-F35: a negated word excludes
@@ -351,11 +366,7 @@ def words(text: str) -> tuple[list[str], list[str]]:  # noqa: C901  # #223 (PR e
     positive: list[str] = []
     negated: list[str] = []
     for token in _TOKEN.findall(text.translate(_LINE_BREAKS)):
-        negate = token.startswith('!')
-        word = token[1:] if negate else token
-        pair = _STRAIGHT_PAIR if word.startswith('"') else _CURLY_PAIR if word.startswith('\u201c') else None
-        if pair and (found := pair.fullmatch(word)):
-            word = found.group(1)
+        negate, word = _word(token)
         if negate:
             if sum(2 if character in _ESCAPED else 1 for character in word) > 1:
                 negated.append(word)
@@ -363,6 +374,16 @@ def words(text: str) -> tuple[list[str], list[str]]:  # noqa: C901  # #223 (PR e
         if word := word.replace('"', ''):
             positive.append(word)
     return positive, negated
+
+
+def _word(token: str) -> tuple[bool, str]:
+    """Whether a token is negated (PRD-F5's `!`), and its word with a matching pair of quotes stripped (PRD-F4)."""
+    negate = token.startswith('!')
+    word = token[1:] if negate else token
+    pair = _STRAIGHT_PAIR if word.startswith('"') else _CURLY_PAIR if word.startswith('“') else None
+    if pair and (found := pair.fullmatch(word)):
+        word = found.group(1)
+    return negate, word
 
 
 def _searched(kind: Kind, column: str, text: str, engine: Engine) -> Predicate | None:
@@ -409,11 +430,26 @@ def _typed(kind: Kind, column: str, text: str, reading: '_Reading') -> Predicate
 _META = frozenset('.*+?|()[]{}\\$^')
 
 
-def categorical(pattern: str) -> list[str] | None:  # noqa: C901, PLR0912  # #223 (PR e1)
+def categorical(pattern: str) -> list[str] | None:
     """The values of a categorical filter, unescaped, or None for any other regex (PRD-F18). PRD-F16: `abc`, `a|b`,
     `^a$` or `^(a|b)$`, a value holding no unescaped character of the metacharacter set; only escapes of PRD-F19's
     set are read. PRD-F17: an empty alternative stands for empty, and `^()$`, `^$` and `|` hold only that."""
-    tokens: list[tuple[str, bool]] = []
+    tokens = _tokens(pattern)
+    if tokens is None:
+        return None
+    unanchored = _unanchored(tokens)
+    if unanchored is None:
+        return None
+    return _alternatives(*unanchored)
+
+
+type _Token = tuple[str, bool]
+
+
+def _tokens(pattern: str) -> list[_Token] | None:
+    """The pattern's characters, each with whether it was escaped; None for an escape of a character outside PRD-F19's
+    set (`_ESCAPED`), the only escapes PRD-F16 reads, or a lone backslash at the end."""
+    tokens: list[_Token] = []
     index = 0
     while index < len(pattern):
         if pattern[index] == '\\':
@@ -424,21 +460,32 @@ def categorical(pattern: str) -> list[str] | None:  # noqa: C901, PLR0912  # #22
         else:
             tokens.append((pattern[index], False))
             index += 1
+    return tokens
 
-    def bare(token: tuple[str, bool], character: str) -> bool:
-        return token == (character, False)
 
-    alternatives_allowed = True
-    if tokens and bare(tokens[0], '^'):
-        if len(tokens) < 2 or not bare(tokens[-1], '$'):
+def _bare(token: _Token, character: str) -> bool:
+    return token == (character, False)
+
+
+def _unanchored(tokens: list[_Token]) -> tuple[list[_Token], bool] | None:
+    """PRD-F16's anchors: the tokens inside `^...$` or `^(...)$`, or all of them when unanchored, and whether `|` may
+    separate alternatives (not inside `^...$` without the group); None for a `^` without its `$`, or a `$` without its
+    `^`."""
+    if tokens and _bare(tokens[0], '^'):
+        if len(tokens) < 2 or not _bare(tokens[-1], '$'):
             return None
-        tokens = tokens[1:-1]
-        if len(tokens) >= 2 and bare(tokens[0], '(') and bare(tokens[-1], ')'):
-            tokens = tokens[1:-1]
-        else:
-            alternatives_allowed = False
-    elif tokens and bare(tokens[-1], '$'):
+        inside = tokens[1:-1]
+        if len(inside) >= 2 and _bare(inside[0], '(') and _bare(inside[-1], ')'):
+            return inside[1:-1], True
+        return inside, False
+    if tokens and _bare(tokens[-1], '$'):
         return None
+    return tokens, True
+
+
+def _alternatives(tokens: list[_Token], alternatives_allowed: bool) -> list[str] | None:
+    """PRD-F16, PRD-F17: the values between unescaped `|`s; None for a `|` where no alternative may be, or another
+    unescaped metacharacter."""
     alternatives: list[list[str]] = [[]]
     for character, escaped in tokens:
         if not escaped and character == '|':
@@ -485,14 +532,28 @@ def _reader(kind: Kind, condition: str, engine: Engine) -> Callable[[str], Any]:
     return str
 
 
-def _compared(kind: Kind, column: str, condition: str, values: Sequence[Any], engine: Engine) -> Predicate:  # noqa: C901  # #223 (PR e1)
-    """A condition that fits the column, over read values. PRD-F9: text folds; `=` and `!=` are exact matches, which
-    PAD SPACE compares without trailing spaces (PRD section 5). PRD-F21: days compare as days, and PRD-F22's span is a
-    range of days. PRD-F37: NULL satisfies every negative condition and no positive one."""
+def _compared(kind: Kind, column: str, condition: str, values: Sequence[Any], engine: Engine) -> Predicate:
+    """A condition that fits the column, over read values. `null` and `!null` test emptiness (PRD-F26), which NULL is;
+    PRD-F37: NULL satisfies every other negative condition and no other positive one."""
     if condition in ('null', '!null'):
         return lambda row: _empty(kind, row[column], engine) == (condition == 'null')
     negated = condition.startswith('!')
     base = condition[1:] if negated else condition  # `!=` is the negation of `=`
+    test = _test(kind, base, values, engine)
+
+    def matches(row: Row) -> bool:
+        cell = row[column]
+        if cell is None:
+            return negated
+        return test(_as_cell(kind, cell, engine)) != negated
+
+    return matches
+
+
+def _test(kind: Kind, base: str, values: Sequence[Any], engine: Engine) -> Callable[[Any], bool]:
+    """A positive condition's test of a cell that is not NULL (`_compared` negates it for the negative one, so `!=`
+    negates the same exact match). PRD-F9: text folds; `=` is an exact match, which PAD SPACE compares without
+    trailing spaces (PRD section 5). PRD-F21: days compare as days, and PRD-F22's span is a range of days."""
     if kind == 'string':
         value = _fold(values[0])
         exact = _exactly(values[0], engine)
@@ -502,27 +563,19 @@ def _compared(kind: Kind, column: str, condition: str, values: Sequence[Any], en
             'starts': lambda cell: cell.startswith(value),
             'ends': lambda cell: cell.endswith(value),
         }
-        test: Callable[[Any], bool] = lambda cell: tests[base](cell if base == '=' else _fold(cell))  # noqa: E731
-    elif base in ('between', 'contains'):
+        return lambda cell: tests[base](cell if base == '=' else _fold(cell))
+    if base in ('between', 'contains'):
         low, high = values[0] if base == 'contains' else values  # a span, or the two bounds
-        test = lambda cell: low <= cell <= high  # noqa: E731
-    else:
-        operand = values[0]
-        test = {
-            '=': lambda cell: cell == operand,
-            '<': lambda cell: cell < operand,
-            '<=': lambda cell: cell <= operand,
-            '>': lambda cell: cell > operand,
-            '>=': lambda cell: cell >= operand,
-        }[base]
-
-    def matches(row: Row) -> bool:
-        cell = row[column]
-        if cell is None:
-            return negated
-        return test(_as_cell(kind, cell, engine)) != negated
-
-    return matches
+        return lambda cell: low <= cell <= high
+    operand = values[0]
+    tests_by_operand: dict[str, Callable[[Any], bool]] = {
+        '=': lambda cell: cell == operand,
+        '<': lambda cell: cell < operand,
+        '<=': lambda cell: cell <= operand,
+        '>': lambda cell: cell > operand,
+        '>=': lambda cell: cell >= operand,
+    }
+    return tests_by_operand[base]
 
 
 # -- the walk over a request, in PRD-E3's read order ---
@@ -562,11 +615,30 @@ def _key(column: DTColumn, declared: Mapping[str, Declared]) -> str | None:
     return column.data
 
 
-def _exact(kind: Kind, column: str, values: Sequence[str], reading: _Reading) -> Predicate | None:  # noqa: C901  # #223 (PR e1)
-    """A categorical filter's values or a list (`multi_values`, ColumnControl's list) matched exactly. PRD-F9: text
-    folds. PRD-F20: an empty entry means empty, an entry of only white space is that value on a string column and
-    empty on any other. PRD-F21, PRD-F33, PRD-F44: a value on a date, number or boolean column is read as `=` reads it;
-    every entry is read, so each mistake is found. PAD SPACE compares text without trailing spaces (PRD section 5)."""
+def _exact(kind: Kind, column: str, values: Sequence[str], reading: _Reading) -> Predicate | None:
+    """A categorical filter's values or a list (`multi_values`, ColumnControl's list) matched exactly (`_wanted`)."""
+    engine = reading.engine
+    wanted, empty, failed = _wanted(kind, values, reading)
+    if failed:
+        return None
+
+    def matches(row: Row) -> bool:
+        cell = row[column]
+        if empty and _empty(kind, cell, engine):
+            return True
+        if cell is None:
+            return False
+        return (_exactly(cell, engine) if kind == 'string' else _as_cell(kind, cell, engine)) in wanted
+
+    return matches
+
+
+def _wanted(kind: Kind, values: Sequence[str], reading: _Reading) -> tuple[list[Any], bool, bool]:
+    """The values an exact match looks for, whether it also takes empty, and whether a value could not be read.
+    PRD-F9: text folds. PRD-F20: an empty entry means empty, an entry of only white space is that value on a string
+    column and empty on any other. PRD-F21, PRD-F33, PRD-F44: a value on a date, number or boolean column is read as
+    `=` reads it; every entry is read, so each mistake is found. PAD SPACE compares text without trailing spaces (PRD
+    section 5)."""
     engine = reading.engine
     wanted: list[Any] = []
     empty = False
@@ -580,18 +652,7 @@ def _exact(kind: Kind, column: str, values: Sequence[str], reading: _Reading) ->
             read = reading.read(_reader(kind, '=', engine), value)
             failed = failed or read is _NO_VALUE
             wanted.append(read if read is _NO_VALUE else _as_operand(kind, read, engine))
-    if failed:
-        return None
-
-    def matches(row: Row) -> bool:
-        cell = row[column]
-        if empty and _empty(kind, cell, engine):
-            return True
-        if cell is None:
-            return False
-        return (_exactly(cell, engine) if kind == 'string' else _as_cell(kind, cell, engine)) in wanted
-
-    return matches
+    return wanted, empty, failed
 
 
 def _boolean_searched(column: str, text: str, reading: _Reading) -> Predicate | None:
@@ -607,7 +668,7 @@ def _boolean_searched(column: str, text: str, reading: _Reading) -> Predicate | 
     return lambda row: row[column] == value
 
 
-def _global(params: DTParams, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:  # noqa: C901  # #223 (PR e1)
+def _global(params: DTParams, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:
     """PRD-F1: every word is found in some searchable column of the row, and no negated word in any (PRD-F5). PRD-F41:
     the columns are those the request names that both sides mark searchable and the server declares; PRD-F38: a column
     the request names twice is covered if any of its entries is searchable. PRD-F44 leaves out boolean columns, PRD-P21
@@ -621,34 +682,45 @@ def _global(params: DTParams, declared: Mapping[str, Declared], reading: _Readin
         reading.refuse()
         return None
     positive, negated = words(search.value)
-    flags: dict[str, list[bool]] = {}
-    for column in params.columns:
-        key = _key(column, declared)
-        skipped = ('boolean', 'number', 'decimal', 'date') if reading.engine.typed_search else ('boolean',)
-        if key is not None and key in declared and declared[key][2] and declared[key][1] not in skipped:
-            flags.setdefault(key, []).append(column.searchable)
-    columns = [key for key, marks in flags.items() if any(marks)]
+    columns = _global_columns(params, declared, reading.engine)
     if not positive and not negated:
         return None
     if search.regex:
         reading.refuse()
         return None
-    wanted, unwanted = [_fold(word) for word in positive], [_fold(word) for word in negated]
-
     if not columns:
         reading.refuse()
         return None
+    return _global_match(columns, declared, reading.engine, positive, negated)
+
+
+def _global_columns(params: DTParams, declared: Mapping[str, Declared], engine: Engine) -> list[str]:
+    """The columns the global search reads (PRD-F41, PRD-F38, PRD-F44, PRD-P21, PRD-F32), in the request's order."""
+    flags: dict[str, list[bool]] = {}
+    for column in params.columns:
+        key = _key(column, declared)
+        skipped = ('boolean', 'number', 'decimal', 'date') if engine.typed_search else ('boolean',)
+        if key is not None and key in declared and declared[key][2] and declared[key][1] not in skipped:
+            flags.setdefault(key, []).append(column.searchable)
+    return [key for key, marks in flags.items() if any(marks)]
+
+
+def _global_match(
+    columns: list[str], declared: Mapping[str, Declared], engine: Engine, positive: list[str], negated: list[str]
+) -> Predicate:
+    """PRD-F1: every word is found in some of the columns' texts, and no negated word in any (PRD-F5)."""
+    wanted, unwanted = [_fold(word) for word in positive], [_fold(word) for word in negated]
 
     def matches(row: Row) -> bool:
         texts = [_fold(text) for key in columns
-                 if (text := _text(declared[key][1], row[key], reading.engine)) is not None]  # fmt: skip
+                 if (text := _text(declared[key][1], row[key], engine)) is not None]  # fmt: skip
         found = all(any(word in text for text in texts) for word in wanted)
         return found and not any(word in text for word in unwanted for text in texts)
 
     return matches
 
 
-def _plain(search: Search, key: str | None, found: Declared | None, reading: _Reading) -> Predicate | None:  # noqa: C901, PLR0911  # #223 (PR e1)
+def _plain(search: Search, key: str | None, found: Declared | None, reading: _Reading) -> Predicate | None:
     """One column's search. PRD-F6: with `regex` false, text that reduces to no word (spaces only, a lone quote, a `!`
     word PRD-F35 drops) is idle, as an empty value is, wherever it is sent (a control character in it was refused
     first, PRD-F15). PRD-D6, PRD-F41, PRD-P21: one with a value or a non-empty list on a column the server does not
@@ -667,7 +739,12 @@ def _plain(search: Search, key: str | None, found: Declared | None, reading: _Re
     if holds_value and values:
         reading.refuse()
         return None
-    kind = found[1]
+    return _plain_filter(found[1], key, search, values, reading)
+
+
+def _plain_filter(kind: Kind, key: str, search: Search, values: list[str], reading: _Reading) -> Predicate | None:
+    """A column's search that holds a value or a list, on a column that can be searched: PRD-F20, the list; PRD-F16,
+    a categorical filter, any other regex refused (PRD-F18); else the column search (`_column_searched`)."""
     if values:
         return _exact(kind, key, values, reading)
     if search.regex:
@@ -719,7 +796,7 @@ def _condition(kind: Kind, column: str, condition: str, values: Sequence[str], r
     return _compared(kind, column, condition, read, reading.engine)
 
 
-def _columncontrol(  # noqa: C901  # #223 (PR e1)
+def _columncontrol(
     column: DTColumn, key: str | None, found: Declared | None, reading: _Reading
 ) -> list[Predicate | None]:
     """PRD-F45: ColumnControl's search, then its list, each a clause of its own beside the plain search (AND). A
@@ -731,19 +808,7 @@ def _columncontrol(  # noqa: C901  # #223 (PR e1)
     reading.next_part()
     search = column.columnControl.search
     if search.value or search.logic in ('empty', 'notEmpty'):
-        if key is None:
-            reading.refuse()
-            clauses.append(None)
-        elif search.logic == 'contains':
-            clauses.append(_column_searched(found_kind, key, search.value, reading))
-        else:
-            condition = _LOGICS[search.logic]
-            if condition not in _CONDITIONS[found_kind]:
-                reading.refuse()
-                clauses.append(None)
-            else:
-                values = [] if condition in ('null', '!null') else [search.value]
-                clauses.append(_condition(found_kind, key, condition, values, reading))
+        clauses.append(_control_search(search.logic, search.value, key, found_kind, reading))
     reading.next_part()
     entries = column.columnControl.list
     if entries:
@@ -754,7 +819,24 @@ def _columncontrol(  # noqa: C901  # #223 (PR e1)
     return clauses
 
 
-def _criterion(criterion: SearchCriterion, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:  # noqa: C901  # #223 (PR e1)
+def _control_search(logic: str, value: str, key: str | None, kind: Kind, reading: _Reading) -> Predicate | None:
+    """An active ColumnControl search (PRD-F45): refused on a column that cannot be searched (``key`` None, PRD-F41);
+    `contains` is the column search; any other logic is the SearchBuilder condition `_LOGICS` names, refused when it
+    does not fit the type (PRD-F27). None when it is refused or adds nothing."""
+    if key is None:
+        reading.refuse()
+        return None
+    if logic == 'contains':
+        return _column_searched(kind, key, value, reading)
+    condition = _LOGICS[logic]
+    if condition not in _CONDITIONS[kind]:
+        reading.refuse()
+        return None
+    values = [] if condition in ('null', '!null') else [value]
+    return _condition(kind, key, condition, values, reading)
+
+
+def _criterion(criterion: SearchCriterion, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:
     """One SearchBuilder criterion. PRD-F30: one with no condition, no column, or without the values its condition
     takes (an empty value counts as missing) adds nothing. PRD-D6, PRD-F41: one on a column the server does not
     declare searchable is refused, and PRD-F27: one whose condition does not fit the declared type, each without its
@@ -763,12 +845,10 @@ def _criterion(criterion: SearchCriterion, declared: Mapping[str, Declared], rea
     is refused even without its value; one without a condition adds nothing, since nothing can be checked (PRD-F30)."""
     reading.next_part()
     condition, name, values = criterion.condition, criterion.origData, criterion.value
-    if not name:
+    if not name or condition is None:
         return None
     found = declared.get(name)
     fits = found is not None and found[2] and condition in _CONDITIONS[found[1]]
-    if condition is None:
-        return None
     arity = _arity(condition)
     surplus = arity > 0 and len(values) > arity
     taken = values[:arity]
@@ -778,14 +858,20 @@ def _criterion(criterion: SearchCriterion, declared: Mapping[str, Declared], rea
         return None
     assert found is not None
     if surplus:
-        for value in taken:
-            if value:
-                reading.read(_reader(found[1], condition, reading.engine), value)
-        reading.refuse()
+        _read_surplus(found[1], condition, taken, reading)
         return None
     if missing:
         return None
     return _condition(found[1], name, condition, taken, reading)
+
+
+def _read_surplus(kind: Kind, condition: str, taken: list[str], reading: _Reading) -> None:
+    """PRD-F36: a criterion with more values than its condition takes is refused, after the values it takes are read,
+    so a mistake in one of them is found first (PRD-E3)."""
+    for value in taken:
+        if value:
+            reading.read(_reader(kind, condition, reading.engine), value)
+    reading.refuse()
 
 
 def _group(group: SearchGroup, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:
@@ -827,32 +913,33 @@ def _ordering(params: DTParams, declared: Mapping[str, Declared], reading: _Read
     return applied
 
 
-def _sorted(  # noqa: C901  # #223 (PR e1)
+def _sorted(
     rows: Sequence[Row], applied: list[tuple[str, bool]], declared: Mapping[str, Declared], unique: str, engine: Engine
 ) -> list[Row]:
     """PRD-O8: the first applied entry is primary. PRD-O2: NULL is the lowest value, false before true. PRD-O6: text in
-    the database's collation, the engine's sort key (code-point order on SQLite). A decimal orders as the engine
-    compares it (`Engine.numeric`): on SQLite and as doubles 12345678901234567.89, .90 and 12345678901234568.00 tie.
-    PRD-O3, PRD-O4: the unique key breaks ties, equal sort keys included, in the first applied entry's direction,
-    ascending when none is applied."""
-
-    def key(value: Any) -> Any:
-        if not isinstance(value, str):
-            return value
-        if engine.order_key is None:
-            raise OutOfScope('an order by text where the collation is not known')
-        return engine.order_key(value)
-
+    the database's collation (`_order_key`). A decimal orders as the engine compares it (`Engine.numeric`): on SQLite
+    and as doubles 12345678901234567.89, .90 and 12345678901234568.00 tie. PRD-O3, PRD-O4: the unique key breaks ties,
+    equal sort keys included, in the first applied entry's direction, ascending when none is applied."""
     first_descending = applied[0][1] if applied else False
     ordered = sorted(rows, key=lambda row: row[unique], reverse=first_descending)
     for name, descending in reversed(applied):
         kind: Kind = declared[name][1]
 
         def sort_key(row: Row, name: str = name, kind: Kind = kind) -> Any:
-            return (0, 0) if row[name] is None else (1, key(_as_cell(kind, row[name], engine)))
+            return (0, 0) if row[name] is None else (1, _order_key(_as_cell(kind, row[name], engine), engine))
 
         ordered.sort(key=sort_key, reverse=descending)
     return ordered
+
+
+def _order_key(value: Any, engine: Engine) -> Any:
+    """PRD-O6: a cell's sort key; text sorts by the engine's sort key (code-point order on SQLite), and an order by
+    text where the collation is not known is out of scope."""
+    if not isinstance(value, str):
+        return value
+    if engine.order_key is None:
+        raise OutOfScope('an order by text where the collation is not known')
+    return engine.order_key(value)
 
 
 # -- step 1 of PRD-E3: control characters, lengths, words ---
@@ -863,7 +950,7 @@ def _control(text: str) -> bool:
     return any(unicodedata.category(character) == 'Cc' and character not in '\n\r' for character in text)
 
 
-def _step_one_filters(  # noqa: C901  # #223 (PR e1)
+def _step_one_filters(
     params: DTParams, declared: Mapping[str, Declared], engine: Engine
 ) -> Iterator[tuple[list[str], list[str], list[str]]]:
     """The filters of the request in PRD-E3's read order, each as the values a control character is looked for in,
@@ -885,23 +972,31 @@ def _step_one_filters(  # noqa: C901  # #223 (PR e1)
         key = _key(column, declared)
         kind = declared[key][1] if key is not None and key in declared else 'string'
         one_value = ('boolean', 'number', 'decimal', 'date') if engine.typed_search else ('boolean',)
-        plain = column.search
-        values = plain.multi_values or []
-        measured = [plain.value, *values]
-        if plain.regex and plain.value:
-            measured = [*(categorical(plain.value) or []), *values]
-        texts = [] if plain.regex or kind in one_value else [plain.value]
-        yield [plain.value, *values], measured, texts
-        control = column.columnControl.search
-        active = control.logic not in ('empty', 'notEmpty') and control.value
-        searched = [control.value] if active else []
-        yield searched, searched, searched if control.logic == 'contains' and kind not in one_value else []
-        yield column.columnControl.list, column.columnControl.list, []
+        yield from _column_filters(column, kind, one_value)
     if params.searchBuilder is not None:
         for criterion in _criteria(params.searchBuilder):
             if criterion.condition is not None and criterion.origData:
                 taken = criterion.value[: _arity(criterion.condition)]
                 yield taken, taken, []
+
+
+def _column_filters(
+    column: DTColumn, kind: str, one_value: tuple[str, ...]
+) -> Iterator[tuple[list[str], list[str], list[str]]]:
+    """A column's three filters for step 1, as `_step_one_filters` says: its plain search, ColumnControl's search and
+    ColumnControl's list."""
+    plain = column.search
+    values = plain.multi_values or []
+    measured = [plain.value, *values]
+    if plain.regex and plain.value:
+        measured = [*(categorical(plain.value) or []), *values]
+    texts = [] if plain.regex or kind in one_value else [plain.value]
+    yield [plain.value, *values], measured, texts
+    control = column.columnControl.search
+    active = control.logic not in ('empty', 'notEmpty') and control.value
+    searched = [control.value] if active else []
+    yield searched, searched, searched if control.logic == 'contains' and kind not in one_value else []
+    yield column.columnControl.list, column.columnControl.list, []
 
 
 def _criteria(group: SearchGroup) -> Iterator[SearchCriterion]:
