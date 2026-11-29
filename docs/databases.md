@@ -470,7 +470,8 @@ it goes away (PRD-D23).
   `check_mapping` finds it (PRD-D8). A `double` field
   took 255 digits, 1e308 and 2^64, and a `scaled_float` 255 digits and 1e300 (MEASURED 2026-11-25, CI run
   45639230811, decision 011); every other number the library sends is INFERRED to pass. Both kinds are checked only as every number
-  column is: at most 255 characters (PRD-F14) and finite as a double (PRD-F25).
+  column is: at most 255 characters (PRD-F14) and finite as a double (PRD-F25), except a `scaled_float` column that
+  declares its `scaling_factor` (below).
 - **Two answers are wrong without an error:** `-1` in a list (`multi_values`, ColumnControl's list) on an
   `unsigned_long` field declared another kind finds the document holding 2^64-1, which OpenSearch reads it as; and a
   number whose scaled value passes ±2^63 finds the document holding a `scaled_float`'s largest (or smallest) value

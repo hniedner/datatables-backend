@@ -147,7 +147,7 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   expression's type: a `Boolean` cast to `Integer` declared `number` answers, and an `Integer` column given a `Date`
   type declared `date` constructs.
 - **SPEC-D23.1** [OS] A number column declared with each kind that refuses a number (all but `double` and
-  `scaled_float`), SearchBuilder `=`: a value OpenSearch answers is sent and answered, and one it refuses is answered
+  `scaled_float` without `scaling_factor`, which `SPEC-D23.21` covers), SearchBuilder `=`: a value OpenSearch answers is sent and answered, and one it refuses is answered
   with `invalid_number` and nothing sent. The pairs are the last value answered and the first refused (the last and
   first whole numbers for `half_float`), but for the `half_float` pair of `65519.99` and `65519.999`, which straddles
   its edge: `byte`, `short` and `integer` 2147483647 and 2147483648, -2147483648 and -2147483649; `long` 2^63-1 and

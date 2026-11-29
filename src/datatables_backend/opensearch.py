@@ -19,8 +19,8 @@ from dataclasses import replace
 from decimal import Decimal
 import json
 import logging
-import math
 import struct
+import sys
 from typing import Literal
 from typing import Protocol
 from typing import TypedDict
@@ -633,7 +633,7 @@ def _check_scaling_factor(column: Column) -> None:
             f'The column "{column.name}" declares scaling_factor={factor!r} but not number="scaled_float", whose '
             'mapping alone has a scaling factor. Drop scaling_factor=, or declare the column number="scaled_float".'
         )
-    if isinstance(factor, bool) or not isinstance(factor, int | float) or not (0 < factor < math.inf):
+    if isinstance(factor, bool) or not isinstance(factor, int | float) or not (0 < factor <= sys.float_info.max):
         raise SchemaError(
             f'The column "{column.name}" declares scaling_factor={factor!r}, which is not a positive finite number. '
             "Declare the scaling_factor of the field's mapping."
@@ -1109,7 +1109,8 @@ def _accepted(kind: str, sent: int | float, factor: float | None = None) -> bool
     raises ``OverflowError`` there. It is given a float: ``struct`` would raise ``struct.error`` for an int too large to
     convert. ``float(sent)``, outside the ``try``, would raise ``OverflowError`` for one too large for a double, which
     a number never is: a whole number has at most 255 digits (PRD-F14) and any other is the finite double
-    ``_json`` made of what ``parse_number`` allowed."""
+    ``_json`` made of what ``parse_number`` allowed. With ``factor``, a ``scaled_float``'s: whether the number times
+    it stays within ±2^63."""
     if kind in _FLOAT_FORMATS:
         # A whole number of 39 digits in [M - 2^74, M), M = 2^128 - 2^103, rounds to exactly M as a double and is
         # refused here, where the server might round it straight to a float it holds: a conservative refusal

@@ -3477,6 +3477,7 @@ def test_a_declared_scaling_factor_refuses_a_number_the_field_would_clamp(factor
         response, client = scaled(factor, **criterion('n', '=', text))
         reason = refused(response, 'invalid_number')
         assert f'scaling_factor {factor}' in reason
+        assert f'between {-edge} and {edge}' in reason
         assert client.searches == []
     for body in (criterion('n', '>=', '1e300'), {'column_search': {'n': {'multi_values': ['1e300']}}}):
         refused(scaled(factor, **body)[0], 'invalid_number')
@@ -3489,7 +3490,7 @@ def test_a_declared_scaling_factor_refuses_a_number_the_field_would_clamp(factor
         (IndexColumn('n', scaling_factor=100), r'"n".*scaling_factor.*scaled_float'),
         *(
             (IndexColumn('n', type='number', number='scaled_float', scaling_factor=cast(Any, factor)), r'"n".*positive')
-            for factor in (0, -1, math.nan, math.inf, True, '100')
+            for factor in (0, -1, math.nan, math.inf, 10**400, True, '100')
         ),
     ],
 )
