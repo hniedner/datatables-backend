@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+#: `Any`, not `object`: a hook reads a row's values as the source's own types (`Model(**row)`) without a cast
 type Row = dict[str, Any]
 
 
@@ -20,8 +22,8 @@ class RowHooks:
     """
 
     shape: Callable[[Row], Row] | None = None
-    row_id: Callable[[Row], Any] | None = None
-    row_data: Callable[[Row], dict[str, Any] | None] | None = None
+    row_id: Callable[[Row], object] | None = None
+    row_data: Callable[[Row], Mapping[str, object] | None] | None = None
 
     def apply(self, row: Row) -> Row:
         shaped = self.shape(row) if self.shape else row
