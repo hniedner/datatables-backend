@@ -66,8 +66,8 @@ A short paragraph on what changes for adopters.
 - Only the version being released is checked: the sections already published stay as they are.
 - Only the maintainer merges a release pull request. Once CI passes on `main` for the merge, the Tag workflow creates
   the tag `vX.Y.Z` on it and starts the release, which waits for the maintainer to approve the PyPI deployment. A
-  release pull request merged by anyone else is not tagged, and the workflow's log says why
-  ([decision 009](docs/decisions/009-release-automation.md), section 12).
+  release pull request merged by anyone else is not tagged, and the workflow's log says why. A merge whose CI fails is
+  tagged once a re-run of that CI passes ([decision 009](docs/decisions/009-release-automation.md), section 12).
 - Once a release is published, its files and tag are final (see
   [decision 009](docs/decisions/009-release-automation.md), section 10).
 
