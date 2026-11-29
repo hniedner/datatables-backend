@@ -187,6 +187,15 @@ def test_rows_are_read_from_the_source_by_field_including_dotted_paths():
     }  # fmt: skip
 
 
+@pytest.mark.parametrize('meta', [[{'author': 'Ann'}], 'Ann', None])
+def test_a_dotted_path_through_a_value_that_is_no_object_reads_nothing(meta: object):
+    """SPEC-R1.1: `author` reads `meta.author`; where `meta` is an array of objects, a text or null, the row's
+    `author` is None and the page is still answered."""
+    hit = {'_source': {'id': 'a', 'meta': meta}, '_score': 1.0}
+    (row,) = SearchTable('docs', COLUMNS, unique_key='id').fetch_sync(request(*NAMES), Client(hits=[hit])).data
+    assert row['author'] is None
+
+
 #: Answers that are not known to cover every shard (PRD-E9), as the keys they replace in a complete one
 NOT_COVERED = [
     {'_shards': {'total': 2, 'successful': 1, 'failed': 1}},
