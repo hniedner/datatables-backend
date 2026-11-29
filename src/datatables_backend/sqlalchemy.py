@@ -439,7 +439,8 @@ def _key_is_not_unique(source: FromClause) -> bool:
         return True
     if isinstance(source, Join):
         return _key_is_not_unique(source.left) or _key_is_not_unique(source.right)
-    primary_key = cast('Collection[_Expr] | None', getattr(source, 'primary_key', None))  # `getattr` is typed `Any`
+    # `getattr` is typed `Any | None`
+    primary_key = cast('Collection[_Expr] | None', getattr(source, 'primary_key', None))
     tables = find_tables(source)
     if not primary_key or any(not table.primary_key for table in tables):
         return True

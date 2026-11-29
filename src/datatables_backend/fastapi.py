@@ -11,7 +11,6 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 import json
 from typing import Annotated
-from typing import Any
 from typing import NotRequired
 from typing import TypedDict
 from typing import cast
@@ -134,9 +133,8 @@ class DataTablesDisconnected(TypedDict):
 
 #: The answers of a route that reads ``DataTablesParams``, for ``@app.post(..., responses=...)``: the table's answer
 #: (``DTResponse``, a user's mistake included, PRD-A11), the 422 for a malformed request (PRD-A10) and the 400 for a
-#: client that disconnected (PRD-A9). Without it, the document shows only the route's own return type. `Any`, as
-#: FastAPI's ``responses`` parameter is typed: a ``dict`` is invariant, so a ``dict[str, object]`` would be refused
-DATATABLES_OPENAPI_RESPONSES: dict[int | str, dict[str, Any]] = {  # pyright: ignore[reportExplicitAny]
+#: client that disconnected (PRD-A9). Without it, the document shows only the route's own return type
+DATATABLES_OPENAPI_RESPONSES: dict[int | str, dict[str, object]] = {
     200: {
         'model': DTResponse,
         'description': "The table's answer; a mistake the user can fix sets error and errorCode",
