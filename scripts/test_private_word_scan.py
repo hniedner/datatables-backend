@@ -537,6 +537,41 @@ def test_a_word_list_with_an_invisible_character_cannot_check(tmp_path: Path, in
     assert WORD[:3].casefold() not in (result.stdout + result.stderr).casefold()  # no piece of the word is printed
 
 
+_IGNORABLE = {  # Unicode's default-ignorable characters, which a text renders as nothing
+    'soft hyphen': '\N{SOFT HYPHEN}',
+    'zero-width space': '\N{ZERO WIDTH SPACE}',
+    'zero-width joiner': '\N{ZERO WIDTH JOINER}',
+    'right-to-left override': '\N{RIGHT-TO-LEFT OVERRIDE}',
+    'word joiner': '\N{WORD JOINER}',
+    'variation selector': '\N{VARIATION SELECTOR-16}',
+    'tag letter': '\N{TAG LATIN CAPITAL LETTER A}',
+}
+
+
+@pytest.mark.parametrize('ignorable', list(_IGNORABLE.values()), ids=list(_IGNORABLE))
+def test_a_word_split_by_a_character_that_renders_as_nothing_is_found(tmp_path: Path, words: Path, ignorable: str):
+    """A soft hyphen or a zero-width space inside a word shows the word as typed, so it must not hide it."""
+    planted = write(tmp_path / 'notes.md', f'see {WORD[:3]}{ignorable}{WORD[3:]}\n')
+    result = scan(str(planted), words=words)
+    assert result.returncode == 1, result.stdout
+    assert f'{planted}:1: private word #3' in result.stderr
+
+
+@pytest.mark.parametrize(
+    'joiner',
+    ['\N{ZERO WIDTH NON-JOINER}', '\N{ZERO WIDTH JOINER}', '\N{VARIATION SELECTOR-16}'],
+    ids=['zero-width non-joiner', 'zero-width joiner', 'variation selector'],
+)
+def test_a_list_word_holding_a_joiner_or_a_variation_selector_matches_the_word_as_typed(tmp_path: Path, joiner: str):
+    """Persian and Indic words need U+200C and U+200D, and an emoji or CJK word may hold a variation selector; a text
+    may hold the word with or without them."""
+    listed = write(tmp_path / 'list.txt', f'{SECOND}\n{WORD[:3]}{joiner}{WORD[3:]}\n')
+    for typed in (WORD, f'{WORD[:3]}{joiner}{WORD[3:]}'):
+        result = scan(str(write(tmp_path / 'notes.md', f'see {typed}\n')), words=listed)
+        assert result.returncode == 1, result.stderr
+        assert 'private word #2' in result.stderr
+
+
 def test_a_list_line_number_counts_newlines_as_an_editor_does(tmp_path: Path):
     """A form feed on an earlier line is no line break to an editor, so the message must not count it as one."""
     listed = write(tmp_path / 'list.txt', f'{SECOND}\x0c\n{WORD[:3]}\u200b{WORD[3:]}\n')

@@ -1,9 +1,10 @@
 """Refuse words that must never become public, in file paths, file contents, commit messages and git history.
 
 The word list lives outside the repository, in the file the environment variable ``DTB_PRIVATE_WORDS`` names: one
-word per line, matched as a substring after both sides are folded (NFKD, casefold, NFKD) and every run of whitespace,
-line breaks included, is one space, so case, canonically or compatibly equal spellings and the wrapping of a two-word
-name do not matter; blank lines and lines starting with ``#`` are skipped. The list is never committed, and a
+word per line, matched as a substring after both sides are folded (NFKD, casefold, NFKD, and the characters that
+render as nothing dropped) and every run of whitespace, line breaks included, is one space, so case, canonically or
+compatibly equal spellings, a soft hyphen or a zero-width space inside a word and the wrapping of a two-word name do
+not matter; blank lines and lines starting with ``#`` are skipped. The list is never committed, and a
 finding never prints the word: it names the word's line in the list (``#3``), and a path or ref name is printed with
 each ``/``-separated part that holds a word in any reading replaced by ``***``, or as ``***`` whole when a word spans
 parts; nothing of such a part is printed, so no word shows with a letter dropped.
@@ -81,6 +82,31 @@ _HEADER_FIELDS = 3  # the id, the kind and the size of an object in ``git cat-fi
 
 type Words = list[tuple[int, str]]  # (line in the list, squeezed word)
 
+#: Unicode's Default_Ignorable_Code_Point characters, as Unicode 18.0's DerivedCoreProperties.txt lists them, which a
+#: text renders as nothing: a soft hyphen, a zero-width space or a joiner inside a word shows the word as typed
+_IGNORABLE_RANGES = [
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+]
+_IGNORABLE = re.compile('[' + ''.join(f'{chr(first)}-{chr(last)}' for first, last in _IGNORABLE_RANGES) + ']')
+#: The joiners a Persian or Indic word needs (U+200C, U+200D), which a list word may therefore hold
+_JOINERS = {chr(0x200C), chr(0x200D)}
+
 _BOMS = [
     (codecs.BOM_UTF32_LE, 'utf-32'),
     (codecs.BOM_UTF32_BE, 'utf-32'),
@@ -92,9 +118,9 @@ _BOMS = [
 
 class CouldNotCheckError(Exception):
     """The scan cannot check: no usable word list (none readable, not UTF-8, a format, control or separator character
-    (Unicode Cf, Cc, Zl, Zp), a replacement character U+FFFD or a note after a word, or no word in it), a
-    ``--message`` call that does not name exactly one file, or an object could not be read. (A failing git or file
-    system raises CalledProcessError or OSError, which ``main`` answers the same way.)"""
+    (Unicode Cf but the joiners U+200C and U+200D, Cc, Zl, Zp), a replacement character U+FFFD or a note after a
+    word, or no word in it), a ``--message`` call that does not name exactly one file, or an object could not be read.
+    (A failing git or file system raises CalledProcessError or OSError, which ``main`` answers the same way.)"""
 
 
 def load_words() -> Words:
@@ -123,9 +149,9 @@ def _word(number: int, line: str) -> str:
     """The squeezed word of a list line. Raises CouldNotCheckError on an invisible character inside it (Unicode category
     Cf, such as a zero-width space pasted from a web page, Cc, such as the tab of ``word<TAB>note``, or the line and
     paragraph separators Zl and Zp): a word holding one misses the text typed without it, so the list is refused for
-    its owner to fix, not guessed at. The message names the line and never the word. A word that needs U+200C or
-    U+200D (Persian, Indic) is refused too, so it cannot be listed; the default-ignorable characters outside these
-    categories (variation selectors) are not checked.
+    its owner to fix, not guessed at. The message names the line and never the word. U+200C and U+200D, which a
+    Persian or Indic word needs, are kept; ``fold`` drops them and every other character that renders as nothing, so
+    such a word, or one holding a variation selector, matches the text with or without them.
 
     It also refuses U+FFFD, which a list in another encoding holds where each of its non-ASCII letters was once it is
     opened as UTF-8 and saved again: the word would match only text that lost the same letters, never the word as
@@ -137,7 +163,7 @@ def _word(number: int, line: str) -> str:
         raise CouldNotCheckError(
             f'word list line {number} holds a note after the word: put the note on its own line, starting with #'
         )
-    if any(unicodedata.category(character) in {'Cf', 'Cc', 'Zl', 'Zp'} for character in word):
+    if any(unicodedata.category(c) in {'Cf', 'Cc', 'Zl', 'Zp'} and c not in _JOINERS for c in word):
         raise CouldNotCheckError(
             f'word list line {number} holds an invisible character: retype the word alone on its line'
         )
@@ -200,12 +226,13 @@ def content_hits(data: bytes, words: Words) -> list[int]:
 
 def fold(text: str) -> str:
     """Text in the one form words are compared in: NFKD, casefolded, then NFKD again, since Unicode does not promise
-    that casefolding keeps NFKD. Canonically or compatibly equal spellings (a decomposed `ü`, fullwidth letters) then
-    compare equal, and the form is decomposed so that a combining mark after a word cannot merge with its last
-    letter."""
+    that casefolding keeps NFKD, and without the characters that render as nothing (``_IGNORABLE``). Canonically or
+    compatibly equal spellings (a decomposed `ü`, fullwidth letters) and a word split by a soft hyphen or a zero-width
+    space then compare equal, and the form is decomposed so that a combining mark after a word cannot merge with its
+    last letter."""
     # Defensive: on Python 3.12-3.15 (Unicode 15.0-17.0) casefolding NFKD text always gives NFKD, so dropping the outer
     # NFKD changes nothing today and that mutant is equivalent.
-    return unicodedata.normalize('NFKD', unicodedata.normalize('NFKD', text).casefold())
+    return _IGNORABLE.sub('', unicodedata.normalize('NFKD', unicodedata.normalize('NFKD', text).casefold()))
 
 
 def squeeze(text: str) -> str:
