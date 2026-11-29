@@ -61,7 +61,7 @@
           integrity="sha384-SaILH+cWLKYHHh5fdhwiev9uYj6RSYI3vSkbD8u3xTob7ApCRnM0ED4b0rnmAS/L"
           crossorigin="anonymous"></script>
   <script>
-    // No alert(): the page shows a failed or refused request (the `xhr` handler below), other warnings go to the console
+    // No alert(): every DataTables warning goes to the console; the page also shows a failed or refused request (`xhr`)
     DataTable.ext.errMode = (settings, techNote, message) => console.warn(message);
 
     const table = new DataTable('#items', {
