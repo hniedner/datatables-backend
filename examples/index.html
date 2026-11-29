@@ -83,9 +83,14 @@
       ],
     });
 
-    // A user's mistake comes back as HTTP 200 with `error`; an HTTP error comes with no JSON at all
-    table.on('xhr', (e, settings, json) => {
-      document.querySelector('#items-error').textContent = json?.error ?? '';
+    // A user's mistake comes back as HTTP 200 with `error`. On an HTTP error (422 for a malformed request, 500 for a
+    // server failure) DataTables passes no JSON, only the request, so the page shows its status; status 0 means no
+    // answer came (the server is down or unreachable)
+    table.on('xhr', (e, settings, json, xhr) => {
+      const failure = xhr.status
+        ? `the server answered HTTP ${xhr.status}. The response in the Network tab or the server's log says why.`
+        : 'the server did not answer. Check that it is running.';
+      document.querySelector('#items-error').textContent = json ? (json.error ?? '') : `The table could not load: ${failure}`;
     });
 
     // Multi-column order: DataTables adds a column on Shift+click or Shift+Enter, and removes it on the third press.
