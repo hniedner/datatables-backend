@@ -1134,11 +1134,13 @@ def _date_range(column: Column, condition: Condition, values: Sequence[object]) 
     start: date | None
     end: date | None
     if condition in ('contains', '!contains'):
-        start, end = cast('tuple[date, date]', values[0])  # `_read_values` read each `contains` as a span
+        start, end = cast('tuple[date, date | None]', values[0])  # `_read_values` read each `contains` as a span
     else:
         first, last = cast('date', values[0]), cast('date', values[-1])  # and any other condition as a day
-        start = None if condition in ('<', '<=') else next_day(first) if condition == '>' else first
-        end = None if condition in ('>', '>=') else first if condition == '<' else next_day(last)
+        if condition == '>' and first == date.max:
+            raise _last_day(column)
+        start = None if condition in ('<', '<=') else day_after(first) if condition == '>' else first
+        end = None if condition in ('>', '>=') else first if condition == '<' else day_after(last)
     return Range(
         column, 'date', None if start is None else Bound(start, True), None if end is None else Bound(end, False)
     )
@@ -1294,11 +1296,12 @@ def parse_boolean(text: str, column: Column) -> bool:
 
 
 def _last_day(column: Column) -> InvalidFilter:
-    """The year 9999 in the reason is the calendar's own limit, never read from what the user typed."""
+    """The mistake of ``>`` the last day there is (PRD-F24). The day in the reason is the calendar's own limit, never
+    read from what the user typed."""
     return mistake(
         'datatables_date_out_of_range',
-        f'The filter on "{column.name}" reaches the last day of the year 9999, which cannot be searched. '
-        'Use an earlier date.',
+        f'The filter on "{column.name}" asks for a day after 9999-12-31, the last day there is. '
+        'Use >= 9999-12-31 or an earlier date.',
         column,
     )
 
@@ -1308,9 +1311,7 @@ def parse_days(texts: Sequence[str], column: Column, *, listed: bool) -> tuple[d
     around it ignored. ``listed`` says they are several values (a list, or the two of a ``between``), where the
     reason must not ask for one date.
 
-    Every text's format is checked before any day's range, so the format is the mistake answered wherever it
-    stands (PRD-E3). The last day there is, 9999-12-31, is refused in every condition: it has no next day to bound
-    it by, and that is the user's filter, not a failed query."""
+    Every day that exists is read, the last one there is, 9999-12-31, too (PRD-F24, ``day_after``)."""
     days: list[date] = []
     for text in texts:
         day = _written_day(text.strip())
@@ -1324,8 +1325,6 @@ def parse_days(texts: Sequence[str], column: Column, *, listed: bool) -> tuple[d
                 'datatables_date_unreadable', f'{needed} that exists, written as YYYY-MM-DD, like 2024-03-05.', column
             )
         days.append(day)
-    if date.max in days:
-        raise _last_day(column)
     return tuple(days)
 
 
@@ -1345,15 +1344,23 @@ def _written_day(value: str) -> date | None:
         return None
 
 
-def next_day(day: date) -> date:
-    """The day after ``day``, which ``parse_days`` and ``_day_span`` made sure exists."""
-    return day + timedelta(days=1)
+def day_bounds(day: date) -> tuple[Bound, Bound | None]:
+    """The bounds of the whole day ``day``, as ``=`` gives them: from it, included, up to the day after, not included,
+    and open after the last day there is (``day_after``)."""
+    after = day_after(day)
+    return Bound(day, True), None if after is None else Bound(after, False)
 
 
-def _day_span(text: str, column: Column) -> tuple[date, date]:
+def day_after(day: date) -> date | None:
+    """The day after ``day``, where a range of days ends, not included; None after the last day there is, 9999-12-31,
+    where the range is left open (PRD-F24): Python holds no later day."""
+    return None if day == date.max else day + timedelta(days=1)
+
+
+def _day_span(text: str, column: Column) -> tuple[date, date | None]:
     """The days a date "contains" on ``column`` names, from the first up to, not including, the second: ``YYYY`` a
     year, ``YYYY-MM`` a month, both in ASCII digits, or a day as ``_written_day`` reads it, so `contains` and `=`
-    take the same day. A span that holds the last day there is, is refused as that day is."""
+    take the same day. A span that holds the last day there is has no end (``day_after``)."""
     value = text.strip()
     form = _YEAR_OR_MONTH.fullmatch(value)
     if (start := _span_start(value, form)) is None:
@@ -1364,10 +1371,8 @@ def _day_span(text: str, column: Column) -> tuple[date, date]:
             column,
         )
     if form is None:
-        if start == date.max:
-            raise _last_day(column)
-        return start, next_day(start)
-    return start, _span_end(start, by_month=bool(form['month']), column=column)
+        return start, day_after(start)
+    return start, _span_end(start, by_month=bool(form['month']))
 
 
 def _span_start(value: str, form: re.Match[str] | None) -> date | None:
@@ -1379,13 +1384,13 @@ def _span_start(value: str, form: re.Match[str] | None) -> date | None:
         return None
 
 
-def _span_end(start: date, *, by_month: bool, column: Column) -> date:
-    """The day after the year, or the month if ``by_month``, that starts on ``start``: the span's end, not included.
-    The span that holds the last day there is is refused."""
+def _span_end(start: date, *, by_month: bool) -> date | None:
+    """The day after the year, or the month if ``by_month``, that starts on ``start``: the span's end, not included,
+    or None for the span that holds the last day there is (``day_after``)."""
     last = start.month if by_month else _DECEMBER
-    if (start.year, last) == (date.max.year, _DECEMBER):
-        raise _last_day(column)
-    return date(start.year + 1, 1, 1) if last == _DECEMBER else date(start.year, last + 1, 1)
+    if last != _DECEMBER:
+        return date(start.year, last + 1, 1)
+    return day_after(date(start.year, _DECEMBER, 31))
 
 
 def _column_search(search: Search, column: Column, able: Capabilities, hooked: _Hooked) -> Filter | Group | None:
@@ -1438,7 +1443,7 @@ def _single_value(text: str, column: Column, able: Capabilities) -> Filter | Non
         return Equals(column, kind, parse_number(text, column))
     if able.value_search and kind == 'date':
         start, end = _day_span(text, column)
-        return Range(column, kind, Bound(start, True), Bound(end, False))
+        return Range(column, kind, Bound(start, True), None if end is None else Bound(end, False))
     return None
 
 

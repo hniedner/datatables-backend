@@ -30,7 +30,7 @@ records of the logger `datatables_backend` (pytest's `caplog`); a record's **eve
 - **SPEC-E3.5** [OS] Given rows 5 to 10 besides the fixture, with `max_result_window` 3, `start` 4, `length` 3 (a
   page PRD-C12 refuses) and SearchBuilder `=` `yes` on `active` → `invalid_filter`, not `page_out_of_range`.
 - **SPEC-E3.6** [OS] Column search `7 8` on `price` → `invalid_number`; `!2024` on `made` → `invalid_date` (step 2).
-- **SPEC-E3.7** [all] A request holding SearchBuilder `=` `9999-12-31` on `made` (step 3) and a column search `yes` on
+- **SPEC-E3.7** [all] A request holding SearchBuilder `>` `9999-12-31` on `made` (step 3) and a column search `yes` on
   `active` (step 4) → `invalid_date`.
 - **SPEC-E3.8** [all] One part of a request (an order entry, the global search, one column search, one criterion)
   reports one mistake, and a condition or form that does not fit the column is reported without its value being
@@ -53,19 +53,19 @@ records of the logger `datatables_backend` (pytest's `caplog`); a record's **eve
 - **SPEC-E3.12** [all] With `price` declared unsearchable: SearchBuilder `=` `abc` on `price`, and `multi_values`
   `["abc"]` on it → `invalid_filter`, not `invalid_number`: the refusal of the column is reported without its value
   being read (`SPEC-E3.8`).
-- **SPEC-E3.13** [all] Within step 3 the maximum date (PRD-F24) as a bound comes before a number the column's own
+- **SPEC-E3.13** [all] Within step 3 a day after the last day (PRD-F24) comes before a number the column's own
   type does not take: [SQL]
-  SearchBuilder `=` `9223372036854775808` on `price` (a `BigInteger`) read before `<` `9999-12-31` on `made` →
+  SearchBuilder `=` `9223372036854775808` on `price` (a `BigInteger`) read before `>` `9999-12-31` on `made` →
   `invalid_date`; with the two criteria in the reverse order → `invalid_date`. [OS] With `price` declared an
-  `integer` field (PRD-D23), `=` `2147483648` on it beside `<` `9999-12-31` on `made`, in either order →
+  `integer` field (PRD-D23), `=` `2147483648` on it beside `>` `9999-12-31` on `made`, in either order →
   `invalid_date`.
 - **SPEC-E3.14** [all] A SearchBuilder criterion without its value (`[]`) is refused when its column or its
   condition is: with `price` declared unsearchable, `=` with `[]` on it → `invalid_filter`; `<` with `[]` on `name`
   → `invalid_filter`, as `SPEC-E3.8` reports a condition that does not fit without reading a value. Without its
   condition (missing, empty text or `undefined`) nothing can be checked, so it adds nothing (PRD-F30): on `price`
   declared unsearchable, and on the undeclared `extra` → rows 1, 2, 3, 4.
-- **SPEC-E3.15** [all] A number that is not finite is a mistake of step 2, so it comes before the maximum date
-  (PRD-F24) as a bound, a mistake of step 3, whichever is read first: SearchBuilder `=` `1e999` on `price` and `<`
+- **SPEC-E3.15** [all] A number that is not finite is a mistake of step 2, so it comes before a day after the last
+  day (PRD-F24), a mistake of step 3, whichever is read first: SearchBuilder `=` `1e999` on `price` and `>`
   `9999-12-31` on `made`, in either order → `invalid_number`. (In `SPEC-E3.13` both mistakes are of step 3.)
 - **SPEC-E4.1** [all] For each user-error case, two requests that differ only in the offending value (`abc` vs
   `xyz`, `2024-13-01` vs `2025-14-02`) answer the same `error` text, and the text contains neither value. A limit
@@ -94,8 +94,8 @@ it, as far as that is known when the mistake is found. A text is changed only to
 - **SPEC-E4.9** [SQL] SearchBuilder `=` `9223372036854775808` on `price` → `invalid_number` with
   `The filter on "price" needs a number between -9223372036854775808 and 9223372036854775807.` The bounds are those
   of the column's own width: -32768 and 32767 on a 16-bit integer column, -2147483648 and 2147483647 on a 32-bit one.
-- **SPEC-E4.10** [all] SearchBuilder `<` `9999-12-31` on `made`, or `contains` `9999` → `invalid_date` with
-  `The filter on "made" reaches the last day of the year 9999, which cannot be searched. Use an earlier date.`
+- **SPEC-E4.10** [all] SearchBuilder `>` `9999-12-31` on `made` → `invalid_date` with
+  `The filter on "made" asks for a day after 9999-12-31, the last day there is. Use >= 9999-12-31 or an earlier date.`
 - **SPEC-E4.11** [all] An order entry on the undeclared `extra`, marked `orderable: true` →
   `The table was asked to sort by a column the server does not offer. Sort by another column.`
 - **SPEC-E4.12** [all] A column search `x` on the undeclared `extra` →

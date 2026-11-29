@@ -288,9 +288,13 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   holding 17, 12.5, 1234567 and -3.25: a column search `7` → the rows of 17 and 1234567; `12.5` → the row of 12.5;
   `1234567` → the row of 1234567, except on the single-precision column on MySQL and MariaDB, which show it as
   1234570 (no row); `-3.25` → the row of -3.25. A search for a number as the table shows it finds its row.
-- **SPEC-F24.1** [all] SearchBuilder on `made` with the maximum date as a bound → error_code `invalid_date`, not a
-  database error, in each of: `=`, `!=`, `<`, `<=`, `>`, `>=` with `9999-12-31`; `between` and `!between` with
-  `9999-12-31` as the first or the second bound; `contains` and `!contains` with `9999-12-31`, `9999-12` or `9999`.
+- **SPEC-F24.1** [all] Given a date column holding 2024-03-05, 9999-12-31 and nothing, as a `Date`, a `DateTime` and
+  a time-zone-aware one on SQL: `=` `9999-12-31` → the second row; `!=` it → the first and the third; `<` it → the
+  first; `<=` it → the first two (every row with a day); `>=` it → the second; `between` `2024-01-01` and it → the
+  first two; `!between` `2025-01-01` and it → the first and the third; `contains` `9999`, `9999-12` or `9999-12-31`
+  → the second, `!contains` `9999` → the first and the third, `contains` `9999-11` → no row; a list of `9999-12-31` →
+  the second. [OS] Each sends a range with no upper bound, and `<=` it `exists`. `>` `9999-12-31` → error_code
+  `invalid_date`, not a database error.
 - **SPEC-F25.1** [all] SearchBuilder on `price`: `=` `abc` or `1e999` (written as a number, and not finite) →
   error_code `invalid_number`. So does a whole number of 5,000 digits: it is no failed request.
 - **SPEC-F25.2** [SQL] On `price` (a `BigInteger`), `=` `9223372036854775808` → error_code `invalid_number`;

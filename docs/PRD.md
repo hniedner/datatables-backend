@@ -792,9 +792,12 @@ trailing zeros is its own (section 5).
 
 #### PRD-F24
 
-The maximum date (9999-12-31) as a bound is a user error, not a failed query.
+9999-12-31 is the last day a date filter takes: a condition that reaches it has no upper bound, and a condition that
+asks for a later day is a user error. A condition reaches it with `=`, `!=`, `<=`, `between` up to it, a list entry and
+`contains` of `9999`, `9999-12` or the day; `<=` it has no bound at all and matches every row with a value. Only `>` it
+asks for a later day (`invalid_date`). A stored value after 9999-12-31 counts as that day (section 5).
 
-- **Reason:** Its next day does not exist, and a user can change it.
+- **Reason:** Python holds no later day, and the date is a common open-end marker, so a filter on it must answer.
 - **Priority:** must
 
 #### PRD-F25
@@ -1344,7 +1347,7 @@ length, then the words; last in step 1, after all of those, a request of more th
 request over the budget only through such a part is answered with that mistake, and with `request_too_large` once it is
 fixed; (2) a value whose format a date or number column cannot read is `invalid_date` or `invalid_number`, including
 several words, `!` or quotes on an OpenSearch date column (PRD-F34) or number column (PRD-F33); (3) a readable value
-outside the range is `invalid_date` for the maximum date (PRD-F24) and `invalid_number` for a number its SQL column does
+outside the range is `invalid_date` for a day after the last day (PRD-F24) and `invalid_number` for a number its SQL column does
 not take (PRD-F25: outside an integer's range, signed or unsigned, or of more than 38 digits in all on SQL Server, on a
 `Numeric` column or with a fraction on an integer column (other than through a `TypeDecorator`, which gets a float), or
 of more than 16,383 digits after the decimal point on any backend); (4) every other filter error, a boolean value
@@ -1354,8 +1357,8 @@ needs a valid count.
 Within each of steps 2 to 4, the first mistake is the one found first in step 1's read order: the global search, then
 the column searches in the request's order (within one column the plain search, then the ColumnControl search, then
 the ColumnControl list), then the SearchBuilder tree's criteria in document order. Within step 3, a mistake against a
-limit of every column comes before a number the column's own type does not take: the maximum date of PRD-F24 as a
-bound or a number with more digits after the point than PRD-F25 allows, in read order, then a whole number outside an
+limit of every column comes before a number the column's own type does not take: a day after the last day of PRD-F24
+or a number with more digits after the point than PRD-F25 allows, in read order, then a whole number outside an
 SQL integer column's range or more than 38 digits on SQL Server (PRD-F25), or a number an OpenSearch field type refuses
 (PRD-D23), in read order.
 A refused order entry (PRD-O1, PRD-D6) is a mistake of step 4, so a mistake of step 1, 2 or 3 anywhere in the request
@@ -1948,6 +1951,12 @@ decides. Each difference is stated here; every other answer is the same.
   in the direction of the range (#226, docs/databases.md).
   - **Between:** OpenSearch fields by their format
   - **Requirement:** PRD-F25, PRD-D23
+- A stored date after 9999-12-31, which PostgreSQL's `date` and `timestamp` and an OpenSearch date field can hold
+  and Python cannot read, counts as 9999-12-31 in a filter that reaches it (PRD-F24): `=` 9999-12-31 finds it. SQL
+  Server's, MySQL's and MariaDB's date types stop at 9999-12-31. INFERRED from the engines' documented ranges, not
+  measured (docs/databases.md).
+  - **Between:** PostgreSQL and OpenSearch, and the other SQL databases
+  - **Requirement:** PRD-F24
 - On SQLite a number is not compared exactly with a `Numeric` column, nor a fraction with an integer column, beyond
   about 15 significant digits, or at all when the number is too small for a floating-point number (`1e-16383` matches 0:
   MEASURED 2026-11-28 UTC on an integer column and on SQLite's `Numeric` one; INFERRED on MySQL's and MariaDB's

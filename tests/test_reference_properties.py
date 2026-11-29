@@ -534,7 +534,7 @@ def added_criteria(draw: st.DrawFn) -> list[dict[str, Any]]:
     """Criteria added to the tree now and then: a value the column cannot read, so that steps 2 and 3 of PRD-E3 meet
     the others, and a range written high to low, which PRD-F27 reads in either order."""
     added: list[dict[str, Any]] = []
-    for name, unreadable, one_in in (('d', ['2024-13-01', '2024', '9999-12-31', '05.03.2024'], 12),
+    for name, unreadable, one_in in (('d', ['2024-13-01', '2024', '05.03.2024'], 12),
                                      ('n', ['abc', '7.5.1', BIG], 18)):  # fmt: skip
         if draw(chance(one_in)):
             condition = draw(st.sampled_from(['=', '<', '!=', '>=']))
@@ -912,9 +912,9 @@ def one_word_global(
 
 def last_day_beside(draw: st.DrawFn, body: dict[str, Any]) -> None:
     """M10 and M10b of `outranked`: the last day beside a mistake of step 1 or 2, in either order (about once in
-    eight), or beside a global search with no searchable column (about once in twelve). The last day's condition is
-    drawn first, every time."""
-    last_day = {'origData': 'd', 'data': 'd', 'condition': draw(st.sampled_from(['=', '<', '>='])), 'value': [LAST]}
+    eight), or beside a global search with no searchable column (about once in twelve). The last day is asked for
+    with `>`, the one condition that refuses it (PRD-F24)."""
+    last_day = {'origData': 'd', 'data': 'd', 'condition': '>', 'value': [LAST]}
     if draw(chance(8)):
         # mostly a number mistake of step 2 read after the last day: an earlier step answers though read later
         other = {'origData': 'n', 'data': 'n', 'condition': '=',
@@ -1759,30 +1759,30 @@ EXAMPLES: dict[str, tuple[list[dict[str, Any]], tuple[Declared, ...], dict[str, 
     'step3 big first': (
         three_rows(),
         DECLARED,
-        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('n', '=', [BIG]), ('d', '<', ['9999-12-31']))),
+        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('n', '=', [BIG]), ('d', '>', [LAST]))),
     ),
     'step3 last first': (
         three_rows(),
         DECLARED,
-        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('d', '<', ['9999-12-31']), ('n', '=', [BIG]))),
+        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('d', '>', [LAST]), ('n', '=', [BIG]))),
     ),
     # M10: a mistake of step 2 comes before the last day (step 3), in either order: `invalid_number` (PRD-E3)
     'm10 last first': (
         three_rows(),
         DECLARED,
-        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('d', '=', [LAST]), ('n', '=', ['abc']))),
+        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('d', '>', [LAST]), ('n', '=', ['abc']))),
     ),
     'm10 abc first': (
         three_rows(),
         DECLARED,
-        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('n', '=', ['abc']), ('d', '=', [LAST]))),
+        request_of({'data': 'n'}, {'data': 'd'}, searchBuilder=tree_of(('n', '=', ['abc']), ('d', '>', [LAST]))),
     ),
     # M10b: the last day (step 3) comes before a global search with no searchable column (step 4): `invalid_date`
     'm10b': (
         three_rows(),
         DECLARED,
         request_of(
-            {'data': 'd', 'searchable': False}, search={'value': 'a'}, searchBuilder=tree_of(('d', '=', [LAST]))
+            {'data': 'd', 'searchable': False}, search={'value': 'a'}, searchBuilder=tree_of(('d', '>', [LAST]))
         ),
     ),
     # M5b: `ab` is in row 3's `s` and in no `t`: a word may be found in any searched column (PRD-F1), so row 3

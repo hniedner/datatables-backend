@@ -136,7 +136,7 @@ class OutOfScope(AssertionError):
 
 class _Refused(Exception):
     """A mistake found while a value is read: its step in PRD-E3's order and its code. Step 3 is split as PRD-E3 says:
-    the maximum date of PRD-F24 as a bound, or a number with more digits after the point than PRD-F25 allows, is 3; a
+    `>` the maximum date of PRD-F24, or a number with more digits after the point than PRD-F25 allows, is 3; a
     number the column's own type does not take (an SQL integer column's range, PRD-F25) is 3.5, after every mistake of
     3 in the request. A number of more than 16,383 digits after the point reaches 3 on a `decimal` column; more than 38
     digits in all on SQL Server reaches 3.5 there."""
@@ -254,8 +254,9 @@ def _day(text: str) -> date:
         raise _Refused(2, 'invalid_date') from None
 
 
-def _bound(text: str) -> date:
-    """A day used as a bound or an operand: the last day there is cannot be one (PRD-F24, step 3 of PRD-E3)."""
+def _after(text: str) -> date:
+    """The day of `>`: no day comes after the last day there is, so asking for one is a mistake (PRD-F24, step 3 of
+    PRD-E3). Every other condition takes the last day."""
     day = _day(text)
     if day == date.max:
         raise _Refused(3, 'invalid_date')
@@ -263,8 +264,8 @@ def _bound(text: str) -> date:
 
 
 def _span(text: str) -> tuple[date, date]:
-    """PRD-F22: a year, a year-month or a day, and the span of days it names; a span that reaches the last day there
-    is is refused as PRD-F24 says."""
+    """PRD-F22: a year, a year-month or a day, and the span of days it names, the last day there is included
+    (PRD-F24)."""
     written = text.strip()
     try:
         if _YEAR.fullmatch(written):
@@ -277,8 +278,6 @@ def _span(text: str) -> tuple[date, date]:
             first = last = _day(written)
     except (ValueError, OverflowError):
         raise _Refused(2, 'invalid_date') from None
-    if last == date.max:
-        raise _Refused(3, 'invalid_date')
     return first, last
 
 
@@ -526,7 +525,7 @@ def _reader(kind: Kind, condition: str, engine: Engine) -> Callable[[str], Any]:
     if kind == 'decimal':
         return _decimal_reader(engine)
     if kind == 'date':
-        return _span if condition in ('contains', '!contains') else _bound
+        return _span if condition in ('contains', '!contains') else _after if condition == '>' else _day
     if kind == 'boolean':
         return _boolean
     return str

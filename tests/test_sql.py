@@ -2035,16 +2035,16 @@ def test_searchbuilder_on_a_hooked_column_refuses_a_part_of_the_value(session: S
 
 
 @pytest.mark.parametrize(
-    ('column', 'value', 'code'),
-    [('age', 'abc', 'invalid_number'), ('born', '9999-12-31', 'invalid_date')],
+    ('column', 'condition', 'value', 'code'),
+    [('age', '=', 'abc', 'invalid_number'), ('born', '>', '9999-12-31', 'invalid_date')],
 )
 def test_a_number_or_date_mistake_is_reported_before_a_boolean_one(
-    session: Session, column: str, value: str, code: str
+    session: Session, column: str, condition: str, value: str, code: str
 ):
     """SPEC-E3.3 (a format, step 2) and SPEC-E3.7 (a range, step 3) come before a boolean value outside the set
     (step 4), whichever the request names first."""
     typed = SQLTable(people, [Column('id'), Column('age'), Column('born'), Column('active')])
-    params = request('id', 'age', 'born', 'active', **criterion(column, '=', value))
+    params = request('id', 'age', 'born', 'active', **criterion(column, condition, value))
     params.columns[3].search.value = 'yes'
     assert typed.fetch_sync(params, session).to_dict()['error_code'] == code
 
@@ -2346,8 +2346,6 @@ FULL_WIDTH = {ord('0') + digit: 0xFF10 + digit for digit in range(10)}  # the di
         ('born', '=', ['1980-07-15T' + '10:00'.translate(FULL_WIDTH)], 'invalid_date'),  # the time in other digits
         ('born', 'contains', ['1980'.translate(FULL_WIDTH)], 'invalid_date'),  # SPEC-F22.5: a year in other digits
         ('born', 'contains', ['1980-07-15xyz'], 'invalid_date'),  # and a day as `=` reads it, to its end
-        ('born', 'contains', ['9999-12'], 'invalid_date'),  # SPEC-F24.1: a month that holds the last day
-        ('born', 'contains', ['9999-12-31'], 'invalid_date'),  # and the day, whose next day would overflow
         ('born', 'contains', ['2024-00'], 'invalid_date'),  # no month 00: it is not read as January
         ('born', 'contains', ['2024-03-00'], 'invalid_date'),  # nor a day 00 as the first
         ('born', 'contains', ['0000'], 'invalid_date'),  # nor the year 0000 as the year 1
@@ -2382,9 +2380,68 @@ def test_a_whole_number_is_compared_as_the_integer_it_writes(session: Session):
     assert ids(wide.fetch_sync(pointed, session)) == [1]
 
 
-def test_the_last_month_before_the_last_day_is_answered(session: Session):
-    """The other side of SPEC-F24.1's spans: only one that holds 9999-12-31 is refused."""
-    assert ids(table.fetch_sync(request(*ALL, **criterion('born', 'contains', '9999-11')), session)) == []
+LAST = '9999-12-31'
+
+
+@pytest.mark.parametrize('column', ['day', 'naive', 'aware'])
+@pytest.mark.parametrize(
+    ('search', 'expected'),
+    [
+        (criterion('at', '=', LAST), [2]),
+        (criterion('at', '!=', LAST), [1, 3]),
+        (criterion('at', '<', LAST), [1]),
+        (criterion('at', '<=', LAST), [1, 2]),
+        (criterion('at', '>=', LAST), [2]),
+        (criterion('at', 'between', '2024-01-01', LAST), [1, 2]),
+        (criterion('at', '!between', '2025-01-01', LAST), [1, 3]),
+        (criterion('at', 'contains', '9999'), [2]),
+        (criterion('at', 'contains', '9999-12'), [2]),
+        (criterion('at', 'contains', LAST), [2]),
+        (criterion('at', '!contains', '9999'), [1, 3]),
+        (criterion('at', 'contains', '9999-11'), []),
+        ({'column_search': {'at': {'multi_values': [LAST]}}}, [2]),
+        ({'column_search': {'at': {'multi_values': ['2024-03-05', LAST]}}}, [1, 2]),
+    ],
+)
+def test_a_condition_that_reaches_the_last_day_has_no_upper_bound(
+    session: Session, column: str, search: dict[str, Any], expected: list[int]
+):
+    """SPEC-F24.1: 9999-12-31 is the last day there is, so a condition that reaches it is answered with no upper bound,
+    on a `Date`, a `DateTime` and a time-zone-aware one alike. Row 2 holds the open-end marker 9999-12-31 (at midnight,
+    so no session's zone reads it past the year 9999), row 1 a day in 2024 and row 3 nothing. `<=` alone has no bound at
+    all and finds every row with a day. It catches the last day refused, a next day computed past it (OverflowError),
+    and an open range that also finds the row without a day."""
+    stamps = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('day', Date),
+        SQLColumn('naive', DateTime),
+        SQLColumn('aware', DateTime(timezone=True)),
+    )
+    stamps.create(session.connection())
+    session.execute(
+        stamps.insert(),
+        [
+            {
+                'id': 1,
+                'day': date(2024, 3, 5),
+                'naive': datetime(2024, 3, 5, 12),
+                'aware': datetime(2024, 3, 5, 12, tzinfo=UTC),
+            },
+            {'id': 2, 'day': date.max, 'naive': datetime(9999, 12, 31), 'aware': datetime(9999, 12, 31, tzinfo=UTC)},
+            {'id': 3, 'day': None, 'naive': None, 'aware': None},
+        ],
+    )
+    shown = SQLTable(stamps, [Column('id'), Column('at', field=column)])
+    assert ids(shown.fetch_sync(request('id', 'at', **search), session)) == expected
+
+
+def test_a_day_after_the_last_day_is_refused(session: Session):
+    """SPEC-F24.1, SPEC-E4.10: `>` 9999-12-31 asks for a day there is not, a mistake of the user's, as a number past
+    its column's range is."""
+    response = table.fetch_sync(request(*ALL, **criterion('born', '>', LAST)), session)
+    assert refused(response, 'invalid_date') == LAST_DAY
 
 
 def test_the_user_error_codes_are_the_eight_of_the_prd_and_no_other():
@@ -2437,7 +2494,9 @@ SPAN = (
     'The filter on "born" needs a year, a month or a day that exists, written as YYYY, YYYY-MM or YYYY-MM-DD, like '
     '2024-03.'
 )
-LAST_DAY = 'The filter on "born" reaches the last day of the year 9999, which cannot be searched. Use an earlier date.'
+LAST_DAY = (
+    'The filter on "born" asks for a day after 9999-12-31, the last day there is. Use >= 9999-12-31 or an earlier date.'
+)
 
 
 @pytest.mark.parametrize(
@@ -2585,9 +2644,8 @@ def test_the_lowest_and_the_highest_number_of_an_integer_column_are_answered(ses
             'invalid_number',
             'Each value in the filter on "age" must be a number between -32768 and 32767.',
         ),
-        # SPEC-E4.10, SPEC-F24.1: the last day itself, and a year that holds it
-        (WORDED, criterion('born', '<', '9999-12-31'), 'invalid_date', LAST_DAY),
-        (WORDED, criterion('born', 'contains', '9999'), 'invalid_date', LAST_DAY),
+        # SPEC-E4.10, SPEC-F24.1: a day after the last day there is
+        (WORDED, criterion('born', '>', '9999-12-31'), 'invalid_date', LAST_DAY),
         # SPEC-E4.11, SPEC-E4.12, SPEC-E4.2: a name the server did not declare is never given
         (
             UNDECLARED,
@@ -3340,8 +3398,8 @@ def test_an_unsigned_integer_column_is_bounded_from_zero_up(session: Session):
         # SPEC-E3.4: step 3 before step 4, though the condition is refused by the plan and the number's range only
         # later, against the SQL column (`age` is a SMALLINT)
         (('name', '<', 'a'), ('age', '=', '40000')),
-        # step 2 before step 3: a number of the wrong format before the last day there is
-        (('born', '=', '9999-12-31'), ('age', '=', 'abc')),
+        # step 2 before step 3: a number of the wrong format before a day after the last day there is
+        (('born', '>', '9999-12-31'), ('age', '=', 'abc')),
     ],
     ids=['range-before-condition', 'format-before-range'],
 )
@@ -3500,11 +3558,11 @@ def test_a_filter_on_an_unsearchable_column_is_refused_without_its_value_being_r
 
 
 def test_within_step_3_the_last_day_comes_before_a_number_outside_its_integer_column(session: Session):
-    """SPEC-E3.13: `age` is a SMALLINT, so 40000 is outside its own type, and `< 9999-12-31` uses the maximum date
-    every date column has as a bound; both are of step 3, and the maximum date is answered in either order. Catches
+    """SPEC-E3.13: `age` is a SMALLINT, so 40000 is outside its own type, and `> 9999-12-31` asks for a day after
+    the last day every date column has; both are of step 3, and the maximum date is answered in either order. Catches
     step 3 answered in read order alone, which answers `invalid_number` when the number is read first."""
     number = {'condition': '=', 'origData': 'age', 'value': ['40000']}
-    day = {'condition': '<', 'origData': 'born', 'value': ['9999-12-31']}
+    day = {'condition': '>', 'origData': 'born', 'value': ['9999-12-31']}
     refused(table.fetch_sync(request(*ALL, searchBuilder={'criteria': [number]}), session), 'invalid_number')
     for criteria in ([number, day], [day, number]):
         refused(table.fetch_sync(request(*ALL, searchBuilder={'criteria': criteria}), session), 'invalid_date')

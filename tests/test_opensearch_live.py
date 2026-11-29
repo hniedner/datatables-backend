@@ -690,6 +690,27 @@ def test_a_day_on_a_date_time_field_is_its_utc_day(client: OpenSearch):
     assert found(timed.fetch_sync(params, client)) == ['e5']
 
 
+@pytest.mark.parametrize(
+    ('condition', 'values', 'expected'),
+    [
+        ('=', ['9999-12-31'], ['f6']),
+        ('contains', ['9999'], ['f6']),
+        ('<=', ['9999-12-31'], ['d4', 'e5', 'f6']),
+        ('between', ['2026-08-03', '9999-12-31'], ['d4', 'f6']),
+        ('!=', ['9999-12-31'], ['a1', 'b2', 'c3', 'd4', 'e5']),
+    ],
+)
+def test_a_condition_that_reaches_the_last_day_has_no_upper_bound_on_opensearch(
+    client: OpenSearch, condition: str, values: list[str], expected: list[str]
+):
+    """SPEC-F24.1 on the server: f6 holds the open-end marker 9999-12-31, so `=` and a year span find it with no upper
+    bound, and `<=` it, sent as `exists`, finds every document with a `seen`. It catches a range OpenSearch reads
+    otherwise than the library meant: an open end that misses the last day, or an `exists` that finds a1 to c3."""
+    with added_document(client, seen='9999-12-31T00:00:00Z'):
+        params = request('id', 'seen', **criterion('seen', condition, *values))
+        assert found(timed.fetch_sync(params, client)) == expected
+
+
 # -- exact matches in any case (PRD-F9) ---
 
 
