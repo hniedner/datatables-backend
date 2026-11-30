@@ -2511,6 +2511,7 @@ def test_a_criterion_a_form_sends_before_it_is_finished_adds_nothing(session: Se
         pytest.param({'condition': '=', 'origData': 'name', 'value': []}, id='equals with no value'),
         pytest.param({'condition': '=', 'origData': 'name', 'value': ['']}, id='equals with an empty value'),
         pytest.param({'condition': 'between', 'origData': 'age', 'value': ['5']}, id='between with one value'),
+        pytest.param({'condition': 'without', 'origData': 'name', 'value': []}, id='without with no value'),
     ],
 )
 def test_an_unfinished_criterion_of_the_array_type_still_adds_nothing(

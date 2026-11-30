@@ -365,8 +365,8 @@ def values_taken(condition: str) -> int:
 
 def _finished(fields: Mapping[object, object]) -> bool:
     """Whether a criterion as the client sent it is finished (PRD-F30): a condition, a column, and a non-empty value
-    for each value its condition takes. A field of the wrong type counts as missing; the field's own check reports
-    it."""
+    for each value its condition takes. A ``condition`` that is not text, or a ``value`` that is not a list, counts as
+    missing, and the field's own check reports it."""
     condition = _no_condition(fields.get('condition'))
     values = fields.get('value', [])
     if not isinstance(condition, str) or not fields.get('origData') or not _is_list(values):
@@ -375,19 +375,20 @@ def _finished(fields: Mapping[object, object]) -> bool:
     return sum(1 for value in values[:needed] if value) >= needed
 
 
-def _finished_array(value: object) -> bool:
-    """Whether ``value``, a criterion as the client sent it, is finished and of SearchBuilder's ``array`` type."""
+def _array_criterion(value: object) -> Mapping[object, object] | None:
+    """``value``, a criterion as the client sent it, if it is of SearchBuilder's ``array`` type, else None."""
     if not isinstance(value, Mapping):
-        return False
+        return None
     fields = cast('Mapping[object, object]', value)  # `isinstance` leaves its keys and values unknown
-    return fields.get('type') == 'array' and _finished(fields)
+    return fields if fields.get('type') == 'array' else None
 
 
 class SearchCriterion(_Model):
     """A SearchBuilder condition. ``origData`` names the column; ``type`` is the client's guess and is not trusted,
     except that a finished criterion of SearchBuilder's ``array`` type is refused (PRD-P5, PRD-D7), whatever its
-    condition, ``without`` included. A new criterion has no condition and no column yet, and the client sends it so;
-    it is unfinished (PRD-F30), and so is one with no value for a condition that takes one."""
+    condition, ``without`` included, and an unfinished one has no condition. A new criterion has no condition and no
+    column yet, and the client sends it so; it is unfinished (PRD-F30), and so is one with no value for a condition
+    that takes one."""
 
     condition: Annotated[Condition | None, BeforeValidator(_no_condition)] = None
     origData: str = ''
@@ -398,9 +399,14 @@ class SearchCriterion(_Model):
     @model_validator(mode='before')
     @classmethod
     def _not_an_array(cls, value: object) -> object:
-        if _finished_array(value):
+        """Refuses a finished criterion of the ``array`` type, and reads an unfinished one as having no condition, so
+        that it adds nothing (PRD-F30) whatever its condition is, ``without`` included."""
+        fields = _array_criterion(value)
+        if fields is None:
+            return value
+        if _finished(fields):
             raise _refusal('searchbuilder_array')
-        return value
+        return {**fields, 'condition': None}
 
 
 class SearchGroup(_Model):

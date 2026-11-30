@@ -1100,7 +1100,16 @@ def _array_tree(criterion: dict[str, Any], place: str) -> dict[str, Any]:
 @pytest.mark.parametrize('place', ['top level', 'nested group'])
 @pytest.mark.parametrize(
     ('condition', 'value'),
-    [('=', ['red']), ('!=', ['red']), ('contains', ['red']), ('without', ['red']), ('null', []), ('!null', [])],
+    [
+        ('=', ['red']),
+        ('!=', ['red']),
+        ('contains', ['red']),
+        ('without', ['red']),
+        ('null', []),
+        ('!null', []),
+        ('between', ['a', 'b']),
+        ('!between', ['a', 'b']),
+    ],
 )
 def test_a_finished_searchbuilder_criterion_of_the_array_type_is_refused_with_the_fix(
     condition: str, value: list[str], place: str, encoding: str
