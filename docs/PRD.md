@@ -31,13 +31,15 @@ What exists (READ, researched 2026-11-19):
 
 ## 2. Users
 
-- **SvelteDT, the reference frontend** ([hniedner/sveltedt](https://github.com/hniedner/sveltedt), public). Its
-  connection helper (its PRD-B20) speaks the DataTables 1.10-and-later protocol in the bracketed form, the dotted form
-  or a JSON body. Its local data source (its PRD-B21) defines the search and order semantics a user sees when the
-  same table runs in the browser; this library gives the same answers on the server except where section 5 says.
 - **Any DataTables client.** The library answers DataTables' own server-side request, the protocol of 1.10 and later;
-  it is tested against the current release of DataTables 3 and of DataTables 2. No SvelteDT-only parameter is
-  required. It tests the current major and the one before it, and a major leaves once SpryMedia stops releasing it.
+  it is tested against the current release of DataTables 3 and of DataTables 2. DataTables is the requirement source:
+  its client side defines the search and order semantics a user sees when the same table runs in the browser, and this
+  library gives the same answers on the server except where section 5 says. It tests the current major and the one
+  before it, and a major leaves once SpryMedia stops releasing it.
+- **SvelteDT** ([hniedner/sveltedt](https://github.com/hniedner/sveltedt), public), a frontend that mirrors DataTables.
+  Its connection helper (its PRD-B20) speaks the same protocol in the bracketed form, the dotted form or a JSON body,
+  and needs no parameter of its own. SvelteDT may add to DataTables' contract where that helps, never breaking it, and
+  the library supports both frontends; where the two conflict, DataTables decides.
 - **Developers of Python web apps** (FastAPI, Starlette, Flask, Django with SQLAlchemy) who show database or
   search-index data in a table.
 
@@ -48,7 +50,7 @@ What exists (READ, researched 2026-11-19):
 1. One request model and one column declaration for every source; each source is a small backend: SQL through
    SQLAlchemy 2 (async and sync), OpenSearch (async and sync clients), and later Elasticsearch behind the same
    contract.
-2. A search, filter and order mean the same on every backend, and the same as SvelteDT's local data source, except
+2. A search, filter and order mean the same on every backend, and the same as DataTables' client-side search, except
    where the database decides (section 5).
 3. Every user mistake is found before the page is queried and answered with a stable code and a fixed text that never
    quotes the input.
@@ -168,8 +170,8 @@ and text with a space, a plus sign, an exponent or non-ASCII digits are not.
 
 A negative `start` or `draw` raises `MalformedRequest`; a `draw` of 0 is accepted.
 
-- **Reason:** No page lies before the first, and no client counts its draws below zero (SvelteDT starts at 1, READ in
-  its specs; DataTables INFERRED).
+- **Reason:** No page lies before the first, and no client counts its draws below zero: DataTables starts its counter
+  at 0 and sends 1 first (READ, 3.1.6 dataTables.mjs:12214, :5607; 2.3.8 :12216, :4279).
 - **Priority:** must
 
 #### PRD-P10
@@ -177,8 +179,8 @@ A negative `start` or `draw` raises `MalformedRequest`; a `draw` of 0 is accepte
 The numeric values are bounded: `start` is accepted up to 2^53-1, and `draw` and `order[i][column]` up to 2^31-1; a
 larger value raises `MalformedRequest`. The indexes in flat keys are bounded by PRD-P7.
 
-- **Reason:** SvelteDT pages up to 2^53-1, the largest integer JavaScript holds exactly (its PRD-B9); the other numbers
-  never need more.
+- **Reason:** DataTables sends `start` as a JavaScript number (READ, 3.1.6 dataTables.mjs:5658), exact up to 2^53-1;
+  the other numbers never need more.
 - **Priority:** must
 
 #### PRD-P11
@@ -203,8 +205,8 @@ the request's columns (PRD-O1) names `order`.
 maximum; one that `parse_request` read keeps its length when it is validated again. A configured maximum that is no
 whole number of at least 1 raises `TypeError` or `ValueError` before the request is read.
 
-- **Reason:** An unbounded page is the first way a table query goes wrong; SvelteDT pages at most 1000 rows (its
-  `docs/departures.md`, DEP-13). A route that takes `DTParams` as its body is the most natural use of Pydantic, so it
+- **Reason:** An unbounded page is the first way a table query goes wrong; DataTables' default length menu tops at
+  100 (READ, 3.1.6 dataTables.mjs:12421), so 1000 leaves room for a larger choice. A route that takes `DTParams` as its body is the most natural use of Pydantic, so it
   gets the same ceiling, not none. A bad maximum is the server's mistake: answered as the client's, 0 would refuse
   every page.
 - **Priority:** must
@@ -230,7 +232,8 @@ A column's `name` falls back to its `data`.
 
 `order[i][column]` indexes the request's own `columns`; an `order[i][name]` beside it is accepted and the index decides.
 
-- **Reason:** DataTables 2.x and SvelteDT send both (its PRD-B20); one rule avoids two answers to one request.
+- **Reason:** DataTables 2 and 3 send both (READ, 3.1.6 dataTables.mjs:5651-5656, 2.3.8 :4326-4331); one rule avoids
+  two answers to one request.
 - **Priority:** must
 
 #### PRD-P17
@@ -572,15 +575,16 @@ The global search is a smart search in which the row is the unit: every word mus
 searchable columns, and different words may match different columns. Example: "red 7" finds a row whose colour is red
 and whose price is 7.
 
-- **Reason:** DataTables' smart search and SvelteDT's local data source behave so (its PRD-B21); a whole-text match in
-  one column misses rows a user expects.
+- **Reason:** DataTables' smart search behaves so (READ, 3.1.6 dataTables.mjs:5884, :1038-1049); a whole-text match in one
+  column misses rows a user expects.
 - **Priority:** must
 
 #### PRD-F2
 
 A column search is a smart search within that one column: every word must match in it.
 
-- **Reason:** One syntax for both search boxes, as in SvelteDT.
+- **Reason:** DataTables' column search is the same smart search on that column's text (READ, 3.1.6
+  dataTables.mjs:11061-11077, `smart: true` at :5102; 2.3.8 :9652-9680).
 - **Priority:** must
 
 #### PRD-F3
@@ -633,7 +637,10 @@ A tab stays a control character (PRD-F15). With `regex: true` a column search of
 In search text (the global and column searches), LF, CR, U+2028 and U+2029 count as spaces; exact values (categorical,
 `multi_values`, SearchBuilder) are never rewritten.
 
-- **Reason:** SvelteDT's local source does so (its PRD-B21, difference 4); an exact value must stay the value sent.
+- **Reason:** DataTables turns LF, CR and U+2028 into spaces in the text it searches (READ, 3.1.6 dataTables.mjs:6983;
+  any left are removed at :6023), so a search holding one cannot match there; reading it as a space is the nearest answer. U+2029, the
+  paragraph separator, is their sibling: pasted text that holds it means a word break. Only search text is read so, so
+  this can make a search match and never rewrites an exact value (decision 015).
 - **Priority:** must
 
 #### PRD-F8
@@ -720,7 +727,9 @@ pattern, and each value a SearchBuilder condition reads (PRD-F36), a number or a
 reads, a surplus value or that of `null`, is not measured. The 16-word cap applies to text that is split into words, not
 to a list, a SearchBuilder value, or a value read as one number, date or boolean.
 
-- **Reason:** Each word adds a condition per searchable column; SvelteDT's field allows 255 characters.
+- **Reason:** Each word adds a condition per searchable column. DataTables sets no bound on its search box (READ, 3.1.6
+  dataTables.mjs:12071-12073), so the server sets one; 255 code points keeps the case-folding `regexp` of PRD-F9
+  under OpenSearch's default `index.max_regex_length` (section 5, decision 001).
 - **Priority:** must
 
 #### PRD-F15
@@ -729,8 +738,8 @@ A value holding a Unicode control character (category Cc) other than LF and CR i
 before any query runs: the global search, a column search, a SearchBuilder value its condition reads (PRD-F36), a
 categorical value and a `multi_values` entry alike.
 
-- **Reason:** A NUL truncated a LIKE pattern on SQLite and matched wrong rows (MEASURED); SvelteDT refuses control
-  characters at the field.
+- **Reason:** A NUL truncated a LIKE pattern on SQLite and matched wrong rows (MEASURED); DataTables' client searches
+  it (section 5).
 - **Priority:** must
 
 #### PRD-F16
@@ -820,7 +829,8 @@ number as the database spells it, a date as `YYYY-MM-DD`; "7" finds 17. A search
 finds its row on a float or decimal column; how a database spells an exponent, a trailing `.0` or a decimal's
 trailing zeros is its own (section 5).
 
-- **Reason:** As in SvelteDT's search text, which holds every column as text.
+- **Reason:** As in DataTables' client, which searches every searchable cell as its text (READ, 3.1.6
+  dataTables.mjs:5999-6007).
 - **Priority:** must
 
 #### PRD-F24
@@ -1107,8 +1117,9 @@ NULL is the lowest value: first ascending, last descending, on every backend. On
 true, so ascending is NULL, false, true.
 
 - **Reason:** One answer on every database (their defaults differ: PostgreSQL puts NULL last ascending, and OpenSearch
-  a missing value last in either direction, INFERRED from its documentation), as SvelteDT's local source sorts empty
-  values first. Each backend's native order puts false before true (MEASURED: the tests assert it on SQLite,
+  a missing value last in either direction, INFERRED from its documentation), as DataTables' client sorts an empty value
+  first (READ, 3.1.6 dataTables.mjs: an empty string as `''` at :7121-7131, an empty number and an unparsable date as
+  `-Infinity` at :6993-6995 and :7229-7232). Each backend's native order puts false before true (MEASURED: the tests assert it on SQLite,
   PostgreSQL 18, MySQL 8.4, SQL Server 2022 and OpenSearch 3.10 and 2.19). On PostgreSQL a column that can hold NULL is
   ordered with `NULLS FIRST` or `NULLS LAST`, which an index in the default order does not serve (INFERRED from
   PostgreSQL's documentation), so an app that sorts a large table by such a column declares its index `NULLS FIRST`; a
@@ -1244,8 +1255,8 @@ staying the lowest, and asks for `from = max(0, F - start - length)` and `size =
 `recordsFiltered`, so that `from + size = F - start`; each flipped entry names the sort `mode` of its original
 direction, and the hits are shown in the reverse of the order they come in.
 
-- **Reason:** "Last page" on a large index is an ordinary press in SvelteDT's pager; the reverse sort reaches it within
-  the window.
+- **Reason:** "Last page" on a large index is an ordinary press in DataTables' default pager (READ, 3.1.6
+  dataTables.mjs:11757-11763, :11785-11797); the reverse sort reaches it within the window.
 - **Priority:** must
 
 #### PRD-C11
@@ -1262,8 +1273,8 @@ query, so it is exact whatever a search's total says (PRD-C9).
 Any other OpenSearch page beyond `max_result_window` is refused with `page_out_of_range`, and the answer carries the
 real `recordsTotal` and `recordsFiltered`. The library never changes cluster settings such as `max_result_window`.
 
-- **Reason:** OpenSearch would reject it; the counts let a client offer a way back (SvelteDT's helper may or may not use
-  them). Owner's decision of 2026-11-19 for 1.0: the first and last pages always work (PRD-C10, PRD-C11), and a
+- **Reason:** OpenSearch would reject it; the counts let a client offer a way back (DataTables logs the `error`, READ
+  3.1.6 dataTables.mjs:5517-5519, and still shows the counts, INFERRED from :5609-5611 and :5712-5713). Owner's decision of 2026-11-19 for 1.0: the first and last pages always work (PRD-C10, PRD-C11), and a
   sequential `search_after` route waits until users hit the limit.
 - **Priority:** must
 
@@ -1828,12 +1839,15 @@ SearchPanes.
 
 ## 5. Stated differences
 
-The server cannot give every answer SvelteDT's local source or DataTables' client side gives, the backends differ
+The server cannot give every answer DataTables' client side gives (nor SvelteDT's local source, where it departs from
+DataTables), the backends differ
 where a database decides, and a route that takes the request without the FastAPI dependency differs where FastAPI
 decides. Each difference is stated here; every other answer is the same.
 
-- Text order is the database's collation, not an ICU collator's digit-group order with case, width and kana ties.
-  - **Between:** Server and SvelteDT's local source (its PRD-B21)
+- Text order is the database's collation. DataTables' client sorts a string lowercased, and a column holding any text
+  outside ASCII with the browser's `localeCompare` (`numeric: true`, `ignorePunctuation: true`; READ, 3.1.6 dataTables.mjs:7095-7107,
+  :7121-7158); SvelteDT's local source uses an ICU collator's digit-group order with case, width and kana ties.
+  - **Between:** Server, and DataTables' client and SvelteDT's local source
   - **Requirement:** PRD-O6
 - An order entry on a nameless column, on one both sides mark unorderable, or on an undeclared name the request marks
   unorderable, is skipped; DataTables' client sorts by it (its rendered output, READ `dataTables.mjs` :7994; it ignores
@@ -1872,9 +1886,10 @@ decides. Each difference is stated here; every other answer is the same.
 - Accent folding is the database's; DataTables' client folds accents by default, as does SvelteDT's local source.
   - **Between:** Server, and DataTables' client and SvelteDT's local source
   - **Requirement:** PRD-F10
-- Dotted and dotless i match only where the database's collation makes them match; SvelteDT treats them alike in every
-  locale (its PRD-B21, difference 3).
-  - **Between:** Server and SvelteDT's local source
+- Dotted and dotless i match only where the database's collation makes them match. DataTables' client treats `ı` and
+  `i` as different letters but folds a dotted capital `İ` to `i` (MEASURED in a node model of its search, decision
+  015); SvelteDT treats them alike in every locale.
+  - **Between:** Server, and DataTables' client and SvelteDT's local source
   - **Requirement:** PRD-F10
 - On SQLite, case folds for ASCII letters only.
   - **Between:** SQLite and PostgreSQL, MySQL, SQL Server
@@ -1917,20 +1932,28 @@ decides. Each difference is stated here; every other answer is the same.
   type is not folded: it compares as that type compares.
   - **Between:** Plain string columns and other SQL columns
   - **Requirement:** PRD-F9
-- A categorical filter matches whole values, case-insensitively on a string column (PRD-F9); DataTables' client reads
-  the same value as an unanchored regex, a substring, also case-insensitive by default (READ, DataTables 3.1.5
-  `dataTables.mjs`: `filterCreateSearch` defaults `caseInsensitive: true` at :5902 and sets the `i` flag at :5965). The
-  server sides with SvelteDT, whose categorical filter is exact (its PRD-B7).
+- A categorical filter matches whole values, case-insensitively on a string column (PRD-F9). DataTables' client, with
+  `smart: false` as a select filter's `column().search(v, true, false)` sends it, reads the anchored forms `^a$` and
+  `^(a|b)$` as whole values too, but the unanchored forms `abc` and `a|b` as a substring, also case-insensitive by
+  default (READ, DataTables 3.1.6 `dataTables.mjs`: `filterCreateSearch` defaults `caseInsensitive: true` at :5907 and
+  sets the `i` flag at :5971); under the default `smart: true` it splits a value holding a space into words
+  (:5929, :5962-5968), so it matches neither way. The server reads no regex (PRD-F18), so the
+  alternation is a list of offered values, matched whole: a substring would let `red` find `reddish` (PRD-F16), and an
+  IN list uses an index where a substring cannot. A substring search on one column is a plain column search, and several
+  are a SearchBuilder OR group of `contains` (decision 015).
   - **Between:** Server and DataTables' client
   - **Requirement:** PRD-F16, PRD-F17
 - On OpenSearch a stored `""` is not missing, so not empty; on SQL it is empty.
   - **Between:** SQL and OpenSearch
   - **Requirement:** PRD-F26
-- A hooked column matches whole values by equality; SvelteDT's local source matches substrings.
-  - **Between:** Server and SvelteDT's local source
+- A hooked column matches whole values by equality; DataTables' client and SvelteDT's local source match substrings.
+  - **Between:** Server, and DataTables' client and SvelteDT's local source
   - **Requirement:** PRD-D12, PRD-D17
-- LF, CR, U+2028 and U+2029 count as spaces in search text; DataTables' client splits words on spaces only. The server
-  follows SvelteDT (its PRD-B21, difference 4).
+- LF, CR, U+2028 and U+2029 count as spaces in search text. DataTables' client splits search text on U+0020 only and
+  turns LF, CR and U+2028 in the text it searches into spaces, so there a search holding LF, CR or U+2028 finds nothing.
+  It keeps U+2029, which the smart search's `.` does not match, so a search holding it finds nothing and a row holding
+  it is never found by a smart search (READ, 3.1.6 dataTables.mjs:5929, :6983, :6023, :5962-5971; the LF case MEASURED
+  in a node model, decision 015).
   - **Between:** Server and DataTables' client
   - **Requirement:** PRD-F7
 - On SQL, number and date columns take part in the global and column searches as text (categorical filters and
@@ -1966,15 +1989,20 @@ decides. Each difference is stated here; every other answer is the same.
   of only empty entries, and refuses the other conditions and lists; SQL answers every condition.
   - **Between:** SQL and OpenSearch
   - **Requirement:** PRD-D19
-- Search text of more than 16 words is refused with `too_many_words`; SvelteDT's local source answers it.
-  - **Between:** Server and SvelteDT's local source
+- Search text of more than 16 words is refused with `too_many_words`; DataTables' client and SvelteDT's local source
+  answer it.
+  - **Between:** Server, and DataTables' client and SvelteDT's local source
   - **Requirement:** PRD-F14
-- A value over 255 code points is refused with `value_too_long` on every backend.
-  - **Between:** Every backend
+- A value over 255 code points is refused with `value_too_long` on every backend; DataTables' client answers it.
+  - **Between:** Server and DataTables' client
   - **Requirement:** PRD-F14
+- A value holding a control character other than LF and CR is refused with `invalid_character`; DataTables' client
+  searches it (READ, 3.1.6 dataTables.mjs:12113-12127, :5904-5971).
+  - **Between:** Server and DataTables' client
+  - **Requirement:** PRD-F15
 - A request of more than 960 conditions (a word counts once per column searched, a list value and a range once each) is
-  refused with `request_too_large` on every backend; SvelteDT's local source answers it.
-  - **Between:** Server and SvelteDT's local source
+  refused with `request_too_large` on every backend; DataTables' client and SvelteDT's local source answer it.
+  - **Between:** Server, and DataTables' client and SvelteDT's local source
   - **Requirement:** PRD-C17
 - On a text-only OpenSearch string column a word is an analysed match (`red` does not find `reddish`). On any analysed
   column (text-only or text+keyword) a word the analyser splits also matches as a phrase of its tokens: `foo-bar` finds
@@ -2052,10 +2080,10 @@ decides. Each difference is stated here; every other answer is the same.
    isolation.
 3. The PostgreSQL, SQL Server, MySQL and OpenSearch container tests pass, including the proof that the reverse-sort
    paging of PRD-C10 returns the same rows as the ordinary way.
-4. SvelteDT's recorded request fixtures (its PRD-W11), once they exist, parse with `parse_request` to the request each
-   fixture states, and their answers map in SvelteDT's contract tests.
+4. The requests captured from each tested DataTables major parse with `parse_request` and are answered.
 5. Every question in section 8 is answered and in the specs.
 6. The package is published with the release workflow.
+7. No release has broken the public API in the four weeks before 1.0.0.
 
 Each milestone is named after the release it ships (`v0.4.0`, …, `v1.0.0`) and closes when that release is
 published; the closed milestones `M1` to `M7` grouped earlier work. The first release is published as version 0.1.0.
