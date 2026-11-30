@@ -15,7 +15,9 @@ class Column:
     """A column the client may see, search, filter and sort on.
 
     Args:
-        name: The name the client uses (``columns[i].name``, else ``columns[i].data``, and SearchBuilder ``origData``).
+        name: The name the client uses: ``columns[i].name``, or ``columns[i].data`` when the name is no declared
+            column's (PRD-P15). A SearchBuilder ``origData`` names it when the first request column of that
+            ``data`` is this column, or, with no request column of that ``data``, when it is this name (PRD-D6).
         field: The source's name for it (a SQL column or an index field), when it differs from ``name``.
         type: How its filters are built: ``'string'``, ``'number'``, ``'date'`` or ``'boolean'``. The client's
             SearchBuilder type is never used. ``None`` lets the backend decide: SQL reads the column's SQL type (a

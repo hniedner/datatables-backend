@@ -604,9 +604,33 @@ def plan(
     if params.searchBuilder:
         with mistakes.part():
             _within_the_bounds(params.searchBuilder)  # before `_node` recurses into it
-            search_builder = _node(params.searchBuilder, declared, describe, mistakes)
+            search_builder = _node(params.searchBuilder, _by_origin(params, declared), describe, mistakes)
     _too_many_conditions([global_search, *column_searches, search_builder], mistakes)
     return Plan(global_search, tuple(column_searches), search_builder, tuple(order))
+
+
+def _resolved(requested: DTColumn, declared: Mapping[str, Column]) -> str:
+    """The name of the declared column a request column is: the one its ``name`` names, else the one its ``data``
+    names (PRD-P15). With neither declared, its own key, which no declared column has."""
+    for name in (requested.name, requested.data):
+        if name in declared:
+            return name
+    return requested.key
+
+
+def _by_origin(params: DTParams, declared: Mapping[str, Column]) -> Mapping[str, Column]:
+    """The declared columns by the names a SearchBuilder ``origData`` may use (PRD-D6): the ``data`` of a request
+    column names the declared column the first request column with that ``data`` is (PRD-P15), and any other name
+    the declared column of that name. A ``data`` whose column resolves to none is itself undeclared, so it stays
+    unknown."""
+    found = dict(declared)
+    seen: set[str] = set()
+    for requested in params.columns:
+        if requested.data and requested.data not in seen:
+            seen.add(requested.data)
+            if (column := declared.get(_resolved(requested, declared))) is not None:
+                found[requested.data] = column
+    return found
 
 
 def _hooked(column: Column, text: str) -> object:
@@ -750,7 +774,7 @@ def _searchable_columns(
     for requested in params.columns:
         # A column the server did not declare takes no part, like one that only renders: refusing it would
         # fail every search of a table that shows such a column
-        column = declared.get(requested.key) if requested.searchable else None
+        column = declared.get(_resolved(requested, declared)) if requested.searchable else None
         # Nor does a column the backend cannot search for text: a boolean on every backend ("true" as search
         # text is nothing a user reads in the cell), a number or a date on OpenSearch
         if (
@@ -928,8 +952,9 @@ def _column_parts(
     read."""
     held: list[tuple[str, Search | SearchCriterion]] = []
     for requested in params.columns:
-        if _is_search(requested.search, declared.get(requested.key)):
-            held.append((requested.key, requested.search))
+        key = _resolved(requested, declared)
+        if _is_search(requested.search, declared.get(key)):
+            held.append((key, requested.search))
         held.extend(_control_entries(requested, declared))
     if len(held) <= MAX_COLUMN_SEARCHES:
         return held
@@ -942,16 +967,17 @@ def _control_entries(requested: DTColumn, declared: Mapping[str, Column]) -> lis
     """The filters a column's ColumnControl holds, in the order PRD-E3 reads them: its search, then its list."""
     held: list[tuple[str, Search | SearchCriterion]] = []
     control = requested.columnControl
+    key = _resolved(requested, declared)
     if control.search.logic in ('', 'contains'):
         contains = Search(value=control.search.value)
-        if _is_search(contains, declared.get(requested.key)):
-            held.append((requested.key, contains))
+        if _is_search(contains, declared.get(key)):
+            held.append((key, contains))
     elif control.search.value or control.search.logic in ('empty', 'notEmpty'):
         condition = _COLUMNCONTROL_CONDITIONS[control.search.logic]
-        named = requested.key or _NO_COLUMN
-        held.append((requested.key, SearchCriterion(condition=condition, origData=named, value=[control.search.value])))
+        named = key or _NO_COLUMN
+        held.append((key, SearchCriterion(condition=condition, origData=named, value=[control.search.value])))
     if control.list:
-        held.append((requested.key, Search(multi_values=control.list)))
+        held.append((key, Search(multi_values=control.list)))
     return held
 
 
@@ -1050,7 +1076,7 @@ def _order_entry(
     Skipped: an entry on a column that only renders (no name, or ``function``, how DataTables sends a function
     ``data``, unless the server declares that name), and one the request marks unorderable on a name the server did
     not declare or declares unorderable."""
-    column = declared.get(requested.key)
+    column = declared.get(_resolved(requested, declared))
     if column is None:
         nameless = not requested.name and requested.data in (None, '', 'function')
         if nameless or not requested.orderable:

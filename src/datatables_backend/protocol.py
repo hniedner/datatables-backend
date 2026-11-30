@@ -263,7 +263,8 @@ class ColumnControl(_Model):
 
 
 class DTColumn(_Model):
-    """One column as the request describes it. ``name`` is what the server matches on; it falls back to ``data``."""
+    """One column as the request describes it. The server matches its ``name`` when that names a declared column, else
+    its ``data`` (PRD-P15)."""
 
     data: Annotated[str, BeforeValidator(_data)] = ''
     name: str = ''
@@ -274,7 +275,8 @@ class DTColumn(_Model):
 
     @property
     def key(self) -> str:
-        """The name the server matches against its declared columns."""
+        """The request's own name for the column: ``name``, else ``data``. The plan resolves the column against the
+        declared columns (PRD-P15), so this is not always the declared column's name."""
         return self.name or self.data or ''
 
 

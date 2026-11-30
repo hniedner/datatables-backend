@@ -23,6 +23,18 @@ and the versioning policy is in the README.
   Not a break: a refusal becomes an answer. A date comparison whose `mask` leaves out `YYYY`, `MM` or `DD` is still
   refused, since its client compares months or years; remove the mask, or give it all three.
 
+### Changed
+
+- A request column is the declared column its `name` names, or else the one its `data` names. Before, a `name` that
+  was set always decided, so a page whose `name` named no declared column had its sort and filters on that column
+  refused even when its `data` was declared. Such a page is now answered, and its global search now looks in that
+  column too, so more rows can match. A misspelt `name` beside a declared `data` is no longer refused: the column
+  sorts and filters by `data`.
+- A SearchBuilder criterion, whose `origData` is always the column's `data`, now acts on the column that `data`'s
+  first request column resolves to. On a page whose column has a declared `name` that differs from its declared
+  `data`, the criterion moves from the `data` column to the `name` column, so sort, column search, ColumnControl and
+  SearchBuilder act on one column. With no request column of that `data`, `origData` is read as a name, as before.
+
 ## [0.6.0] - 2026-11-29
 
 This release makes `DTResponse` refuse an argument it does not have, so a misspelt `error_code=` fails where it is
