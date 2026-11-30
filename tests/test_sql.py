@@ -2500,6 +2500,36 @@ def test_a_criterion_a_form_sends_before_it_is_finished_adds_nothing(session: Se
         assert ids(table.fetch_sync(flat_request([FLAT_BLUE, fresh], logic), session)) == [2, 5], logic
 
 
+@pytest.mark.parametrize('encoding', ['json', 'form'])
+@pytest.mark.parametrize(
+    'unfinished',
+    [
+        pytest.param({'origData': 'name', 'value': ['Ann']}, id='no condition'),
+        pytest.param({'condition': '', 'origData': 'name', 'value': ['Ann']}, id='empty condition'),
+        pytest.param({'condition': 'undefined', 'origData': 'name', 'value': ['Ann']}, id='undefined condition'),
+        pytest.param({'condition': '=', 'value': ['Ann']}, id='no column'),
+        pytest.param({'condition': '=', 'origData': 'name', 'value': []}, id='equals with no value'),
+        pytest.param({'condition': '=', 'origData': 'name', 'value': ['']}, id='equals with an empty value'),
+        pytest.param({'condition': 'between', 'origData': 'age', 'value': ['5']}, id='between with one value'),
+    ],
+)
+def test_an_unfinished_criterion_of_the_array_type_still_adds_nothing(
+    session: Session, unfinished: dict[str, Any], encoding: str
+):
+    """SPEC-P5.11 (PRD-F30), the boundary of SPEC-P5.10: the array type is refused only once the criterion is
+    finished, so the draws before it are answered with every row. `name` stands for the spec's `colour` and `age` for
+    its `price`."""
+    criterion_ = {**unfinished, 'type': 'array'}
+    if encoding == 'json':
+        params = request(*ALL, searchBuilder={'logic': 'AND', 'criteria': [criterion_]})
+    else:
+        flat = {key: value for key, value in criterion_.items() if key != 'value'}
+        for value in criterion_.get('value', []):  # at most one here
+            flat['value[]'] = value
+        params = flat_request([flat], 'AND')
+    assert ids(table.fetch_sync(params, session)) == [1, 2, 3, 4, 5]
+
+
 def test_the_extra_values_a_client_sends_beside_value_are_ignored(session: Session):
     """SPEC-F27.7: SearchBuilder sends value1 and value2 beside value; a criterion that carries them is still answered."""
     tree = {'criteria': [{'condition': '=', 'origData': 'name', 'value': ['Bob'], 'value1': 'x', 'value2': 'y'}]}

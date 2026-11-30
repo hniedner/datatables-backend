@@ -1085,6 +1085,43 @@ def test_a_searchbuilder_group_logic_refusal_keeps_its_own_message():
     assert str(refused.value) == 'Invalid searchBuilder parameter.'
 
 
+ARRAY_REFUSAL = (
+    "Invalid searchBuilder parameter: a SearchBuilder condition is on a column of SearchBuilder's array type, which the "
+    "server does not answer. Set the column's searchBuilderType to string, or remove the condition."
+)
+
+
+def _array_tree(criterion: dict[str, Any], place: str) -> dict[str, Any]:
+    nested = {'logic': 'OR', 'criteria': [criterion]}
+    return {'logic': 'AND', 'criteria': [criterion] if place == 'top level' else [nested]}
+
+
+@pytest.mark.parametrize('encoding', ['json', 'form'])
+@pytest.mark.parametrize('place', ['top level', 'nested group'])
+@pytest.mark.parametrize(
+    ('condition', 'value'),
+    [('=', ['red']), ('!=', ['red']), ('contains', ['red']), ('without', ['red']), ('null', []), ('!null', [])],
+)
+def test_a_finished_searchbuilder_criterion_of_the_array_type_is_refused_with_the_fix(
+    condition: str, value: list[str], place: str, encoding: str
+):
+    """SPEC-P5.10: the server answers none of SearchBuilder's array conditions. The text is fixed, so it holds neither
+    the `red` nor the `colour` the client sent."""
+    criterion = {'condition': condition, 'origData': 'colour', 'data': 'colour', 'type': 'array', 'value': value}
+    body = {'columns': [{'data': 'colour'}], 'searchBuilder': _array_tree(criterion, place)}
+    with pytest.raises(MalformedRequest, match='searchBuilder') as refused:
+        parse_request(body if encoding == 'json' else as_pairs(body))
+    assert str(refused.value) == ARRAY_REFUSAL
+
+
+def test_a_without_condition_on_a_string_column_is_refused_but_not_as_an_array():
+    """SPEC-P5.10, SPEC-P6.4: `without` stays refused for any type; the array text is for the array type."""
+    criterion = {'condition': 'without', 'origData': 'colour', 'type': 'string', 'value': ['red']}
+    with pytest.raises(MalformedRequest, match='searchBuilder') as refused:
+        parse_request({'columns': [{'data': 'colour'}], 'searchBuilder': _array_tree(criterion, 'top level')})
+    assert str(refused.value) != ARRAY_REFUSAL
+
+
 def test_an_answer_holds_only_what_datatables_reads():
     """SPEC-R5.2, SPEC-E5.1: the keys a caller sends on, for an ordinary answer and for the failure an app reports
     itself."""

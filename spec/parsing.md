@@ -55,6 +55,16 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   `1.5`, empty, `-1`, `01`, ten digits), and a list that is neither an array nor an object, raise `MalformedRequest`
   with the message `Invalid columns parameter: a ColumnControl list is neither an array nor an object keyed by
   whole-number indexes. Send an array, or an object keyed 0, 1, 2 and so on.`
+- **SPEC-P5.10** [core] A finished SearchBuilder criterion with `type` `array` on `origData` `colour` (`=` `red`,
+  `!=` `red`, `contains` `red`, `without` `red`, `null` and `!null` with no value), at the top level and in a nested
+  group, as JSON and as a form, raises `MalformedRequest` naming `searchBuilder` with the message `Invalid
+  searchBuilder parameter: a SearchBuilder condition is on a column of SearchBuilder's array type, which the server
+  does not answer. Set the column's searchBuilderType to string, or remove the condition.`, which holds nothing the
+  client sent. `without` `red` with `type` `string` raises `MalformedRequest` naming `searchBuilder` without that
+  message (PRD-P6).
+- **SPEC-P5.11** [all] An unfinished criterion with `type` `array` on `colour`, as JSON and as a form: no condition,
+  the condition `''` or `undefined`, no `origData`, `=` with no value or with the value `''`, and `between` on `price`
+  with one value → every row, as without it (PRD-F30).
 - **SPEC-P6.1** [core] A decoded JSON list of objects or of numbers (`[{"draw": 1}]`, `[1]`) → `MalformedRequest`
   (a list of key-value pairs is valid, PRD-P1); `columns` as text → `MalformedRequest`;
   `columns[0][searchable]` as an object → `MalformedRequest`; `columns[0][data]` JSON `null` parses (PRD-P21).
