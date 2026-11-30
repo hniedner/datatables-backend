@@ -178,6 +178,7 @@ from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Date
+from sqlalchemy import Enum
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
 from sqlalchemy import Numeric
@@ -2004,3 +2005,127 @@ def test_the_library_answers_as_the_reference_evaluator(
     synced, fetched = library(leg, decl, rows, params)
     assert synced == expected, '`fetch_sync` and the reference evaluator answer differently'
     assert fetched == expected, '`fetch` and the reference evaluator answer differently'
+
+
+# -- SearchPanes: every option finds its count (SPEC-R8.5) ---
+
+#: The values of the string column of the option-list property: `''`, a blank and NULL (the empty option, PRD-F26),
+#: values that differ only by case or by a trailing space (one value, or two, as the database compares them), and
+#: markup, whose label is escaped while its value must find it
+PANE_STRINGS = ['', ' ', 'a', 'a ', 'A', 'red', 'Red', 'RED', 'reddish', '<b>&', 'x_y', '5" pipe']
+#: An `Enum`, declared out of code-point order (PostgreSQL orders a native enum by its declaration)
+PANE_LEVEL = Enum('mid', 'high', 'low', name='dtb_test_pane_level')
+#: The SQL tests' own table (tests/conftest.py, TEST_TABLES), dropped and created by the module fixture `pane_leg`
+pane_rows_table = Table(
+    'dtb_test_panes',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('s', String(20)),
+    SQLColumn('e', PANE_LEVEL),
+    SQLColumn('n', Integer),
+    SQLColumn('b', Boolean),
+)
+PANE_TABLE = SQLTable(
+    pane_rows_table,
+    [Column('id'), *(Column(name, options=True) for name in ('s', 'e', 'n', 'b'))],
+)
+#: The examples of the option-list property under the `ci` profile: each sends a request per option
+PANE_EXAMPLES = 100
+
+
+@st.composite
+def pane_rows(draw: st.DrawFn) -> list[dict[str, Any]]:
+    count = draw(st.integers(min_value=0, max_value=8))
+    cells = {
+        's': st.none() | st.sampled_from(PANE_STRINGS),
+        'e': st.none() | st.sampled_from(['mid', 'high', 'low']),
+        'n': st.none() | st.sampled_from([-7, 0, 7, 17, 70]),
+        'b': st.none() | st.booleans(),
+    }
+    return [{'id': key, **{name: draw(cell) for name, cell in cells.items()}} for key in range(1, count + 1)]
+
+
+def pane_request(**body: Any) -> DTParams:
+    columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ('id', 's', 'e', 'n', 'b')]
+    return parse_request({'draw': 1, 'start': 0, 'length': 10, 'columns': columns, **body})
+
+
+@dataclass(frozen=True)
+class PaneLeg:
+    sync: SQLEngine
+    async_: AsyncEngine
+    runner: asyncio.Runner
+
+
+@pytest.fixture(scope='module')
+def pane_leg(tmp_path_factory: pytest.TempPathFactory) -> Iterator[PaneLeg]:
+    """The database of DTB_SQL_URL and DTB_SQL_ASYNC_URL, else an SQLite file both drivers open, with
+    `dtb_test_panes` dropped first and at the end (and on PostgreSQL its enum type)."""
+    path: Path = tmp_path_factory.mktemp('panes') / 'panes.db'
+    urls = SQL_URLS if SQL_URLS[0] else (f'sqlite:///{path}', f'sqlite+aiosqlite:///{path}')
+    sync = create_engine(urls[0])
+    try:
+        with sync.begin() as connection:
+            pane_rows_table.drop(connection, checkfirst=True)
+            PANE_LEVEL.drop(connection, checkfirst=True)
+            pane_rows_table.create(connection)
+        runner = asyncio.Runner()
+        async_ = async_engine(urls[1])
+        try:
+            yield PaneLeg(sync, async_, runner)
+        finally:
+            runner.run(async_.dispose())
+            runner.close()
+            with sync.begin() as connection:
+                pane_rows_table.drop(connection, checkfirst=True)
+                PANE_LEVEL.drop(connection, checkfirst=True)
+    finally:
+        sync.dispose()
+
+
+def options_find_their_totals(
+    answer: DTResponse, rows: int, names: tuple[str, ...], select: Callable[[str, str | None], DTResponse]
+) -> None:
+    """SPEC-R8.5's check, shared with tests/test_reference_opensearch.py: every column of ``names`` has a list when
+    there are rows, the totals of each add up to the ``rows``, and ``select`` (a request selecting a column's value)
+    answers each entry's `total`."""
+    assert answer.error is None, answer.error
+    lists = answer.searchPanes.options if answer.searchPanes is not None else {}
+    if rows:
+        assert set(lists) == set(names), 'a column of these rows has no list'
+    for name, entries in lists.items():
+        assert sum(entry.total for entry in entries) == answer.recordsTotal == rows, name
+        for entry in entries:
+            assert entry.count == entry.total
+            found = select(name, entry.value)
+            assert found.error is None, (name, entry, found.error)
+            assert found.recordsFiltered == entry.total, (name, entry)
+
+
+@server_examples(PANE_EXAMPLES)
+@given(pane_rows())
+def test_every_listed_option_finds_exactly_its_total(pane_leg: PaneLeg, rows: list[dict[str, Any]]):
+    """SPEC-R8.5: for every entry of every list, selecting its `value` (None for the empty entry) answers
+    `recordsFiltered` equal to its `total`, and on these single-valued columns the totals add up to `recordsTotal`.
+    Catches a list and a selection that compare differently: case folded in one only, trailing blanks under PAD
+    SPACE, `''` or a blank counted as a value in the list and as empty in the selection (or the reverse), a number or
+    a boolean listed in a spelling its selection does not read, an escaped label sent back as the value. `fetch`
+    answers the same lists as `fetch_sync`."""
+    with pane_leg.sync.begin() as connection:
+        connection.execute(pane_rows_table.delete())
+        if rows:
+            connection.execute(pane_rows_table.insert(), rows)
+    with Session(pane_leg.sync) as session:
+        answer = PANE_TABLE.fetch_sync(pane_request(searchPanes_options={'viewCount': True}), session)
+        options_find_their_totals(
+            answer,
+            len(rows),
+            ('s', 'e', 'n', 'b'),
+            lambda name, value: PANE_TABLE.fetch_sync(pane_request(searchPanes={name: [value]}), session),
+        )
+
+    async def fetched() -> DTResponse:
+        async with AsyncSession(pane_leg.async_) as session:
+            return await PANE_TABLE.fetch(pane_request(searchPanes_options={'viewCount': True}), session)
+
+    assert pane_leg.runner.run(fetched()).searchPanes == answer.searchPanes

@@ -273,6 +273,7 @@ class SearchTable:
         rows: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_result_window: int = _MAX_RESULT_WINDOW,
+        max_options: int = 1000,
     ) -> None:
         self.index: str = index
         self.columns: tuple[Column, ...] = tuple(_held(column) for column in columns)
@@ -280,6 +281,7 @@ class SearchTable:
         self.rows: RowHooks = rows or RowHooks()
         self.total_cache: TotalStore | AsyncTotalStore | None = total_cache
         self.max_result_window: int = max_result_window
+        self.max_options: int = max_options
         check_declaration(self.columns, _describe)
         if unique_key is None:
             raise SchemaError(

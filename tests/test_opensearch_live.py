@@ -1846,3 +1846,167 @@ def test_a_stored_empty_text_is_not_a_missing_field(client: OpenSearch, column: 
         assert (missing, present) == (['c3'], ['a1', 'b2', 'd4', 'e5', 'f6'])
     else:
         assert (missing, present) == ([], ['a1', 'b2', 'c3', 'd4', 'e5', 'f6'])
+
+
+# -- SearchPanes: selections (PRD-F47) and option lists (PRD-R8) on the cluster ---
+
+#: An index of its own, so that no count above changes: the spec's `items` rows (spec/README.md) as documents `1` to
+#: `4`, and three more that only the tables naming them read: `5` and `6` hold the colours `0` and `false`
+#: (SPEC-F47.7), `7` markup (SPEC-R8.3)
+PANES_INDEX = 'dtb-test-docs-panes'  # owned by this module too: deleted and recreated on every run
+PANES_MAPPING = {
+    'properties': {
+        'id': {'type': 'keyword'},
+        'name': KEYWORD_TEXT,
+        'colour': KEYWORD_TEXT,
+        'price': {'type': 'long'},
+        'made': {'type': 'date', 'format': 'strict_date'},
+        'at': {'type': 'date'},
+        'active': {'type': 'boolean'},
+        'note': KEYWORD_TEXT,
+    }
+}
+PANES_DOCUMENTS: list[dict[str, Any]] = [
+    {'id': '1', 'name': 'Red Apple', 'colour': 'red', 'price': 7, 'made': '2024-03-05', 'at': '2024-03-05T23:30:00Z',
+     'active': True},
+    {'id': '2', 'name': 'reddish pear', 'colour': 'reddish', 'price': 17, 'made': '2024-12-31',
+     'at': '2024-03-06T00:30:00Z', 'active': False, 'note': ''},
+    {'id': '3', 'name': 'Blue 50% plum', 'colour': 'blue', 'price': 8, 'note': 'x_y'},
+    {'id': '4', 'name': 'ÄPFEL', 'colour': 'RED', 'made': '2023-01-01', 'at': '2023-01-01T12:00:00Z', 'active': True,
+     'note': '5" pipe'},
+    {'id': '5', 'colour': '0'},
+    {'id': '6', 'colour': 'false'},
+    {'id': '7', 'colour': '<b>&\'"'},
+]  # fmt: skip
+PANES_NAMES = ('id', 'name', 'colour', 'price', 'made', 'at', 'active', 'note')
+PANES_OPTIONS: dict[str, Any] = {'searchPanes_options': {'cascade': False, 'viewCount': True, 'viewTotal': False}}
+
+
+def panes_table(*extra: str, base_filter: dict[str, Any] | None = None) -> SearchTable:
+    """The `items` table over documents 1 to 4 and ``extra``, `options` declared on `colour`, `price`, `active` and
+    `note`."""
+    kept: dict[str, Any] = {'terms': {'id': ['1', '2', '3', '4', *extra]}}
+    return SearchTable(
+        PANES_INDEX,
+        [
+            IndexColumn('id', text='keyword'),
+            IndexColumn('name'),
+            IndexColumn('colour', options=True),
+            IndexColumn('price', type='number', number='long', options=True),
+            Column('made', type='date'),
+            Column('at', type='date'),
+            Column('active', type='boolean', options=True),
+            IndexColumn('note', options=True),
+        ],
+        unique_key='id',
+        base_filter={'bool': {'must': [kept, base_filter]}} if base_filter else kept,
+    )
+
+
+@pytest.fixture(scope='module')
+def panes_client() -> Iterator[OpenSearch]:
+    client = OpenSearch(hosts=[URL])
+    if client.indices.exists(index=PANES_INDEX):  # left by an interrupted run
+        client.indices.delete(index=PANES_INDEX)
+    client.indices.create(index=PANES_INDEX, body={'mappings': PANES_MAPPING, 'settings': SETTINGS})
+    for document in PANES_DOCUMENTS:
+        client.index(index=PANES_INDEX, id=document['id'], body=document)
+    client.indices.refresh(index=PANES_INDEX)
+    yield client
+    client.indices.delete(index=PANES_INDEX)
+    client.close()
+
+
+def panes_found(client: OpenSearch, panes: dict[str, Any], table: SearchTable | None = None, **body: Any) -> list[str]:
+    return found((table or panes_table()).fetch_sync(request(*PANES_NAMES, searchPanes=panes, **body), client))
+
+
+def option_lists(response: DTResponse) -> dict[str, list[dict[str, Any]]]:
+    assert response.error is None, response.error
+    assert response.searchPanes is not None, 'the answer carries no option lists'
+    return {name: [entry.model_dump() for entry in entries] for name, entries in response.searchPanes.options.items()}
+
+
+def listed_option(value: str, total: int = 1, label: str | None = None) -> dict[str, Any]:
+    return {'label': value if label is None else label, 'value': value, 'total': total, 'count': total}
+
+
+@pytest.mark.parametrize(
+    ('panes', 'body', 'expected'),
+    [
+        ({'colour': ['red']}, {}, ['1']),  # SPEC-F47.1: the keyword field tells case apart
+        ({'colour': ['RED']}, {}, ['4']),
+        (
+            {},
+            {'column_search': {'colour': {'multi_values': ['red']}}},
+            ['1', '4'],
+        ),  # SPEC-F47.1: the multi-select folds
+        ({'colour': ['red', 'blue']}, {}, ['1', '3']),  # SPEC-F47.2
+        ({'colour': ['red'], 'active': ['true']}, {}, ['1']),
+        ({'colour': ['red']}, {'search': {'value': 'pear'}}, []),
+        ({'tint': ['blue']}, {'flags': {'colour': {'data': 'tint', 'name': 'colour'}}}, ['3']),  # SPEC-F47.3
+        ({'price': ['7']}, {}, ['1']),  # SPEC-F47.4
+        ({'price': ['7.0']}, {}, ['1']),
+        ({'active': ['true']}, {}, ['1', '4']),
+        ({'active': ['1']}, {}, ['1', '4']),
+        ({'active': [True]}, {}, ['1', '4']),
+        ({'made': ['2024-03-05']}, {}, ['1']),
+        ({'at': ['2024-03-05']}, {}, ['1']),
+        ({'note': ['']}, {}, ['1', '2']),  # SPEC-F47.5: missing, or `''`
+        ({'note': [None]}, {}, ['1', '2']),
+        ({'price': ['']}, {}, ['4']),
+        ({'note': ['', 'x_y']}, {}, ['1', '2', '3']),
+        ({'colour': {'0': 'blue'}, 'note': {}}, {'searchPanes_null': {'colour': {'0': False}}}, ['3']),  # SPEC-F47.7
+    ],
+)
+def test_a_pane_selection_finds_its_rows_on_the_cluster(
+    panes_client: OpenSearch, panes: dict[str, Any], body: dict[str, Any], expected: list[str]
+):
+    """SPEC-F47.1 to SPEC-F47.5, SPEC-F47.7 on the cluster: the rows of the bodies the recording tests pin."""
+    assert panes_found(panes_client, panes, **body) == expected
+
+
+@pytest.mark.parametrize(('value', 'expected'), [(0, ['5']), (False, ['6'])])
+def test_a_json_number_or_boolean_on_a_string_column_is_its_json_text_on_the_cluster(
+    panes_client: OpenSearch, value: Any, expected: list[str]
+):
+    """SPEC-F47.7: `0` and `false` are colours here, not the empty option."""
+    assert panes_found(panes_client, {'colour': [value]}, panes_table('5', '6')) == expected
+
+
+def test_option_lists_on_the_cluster(panes_client: OpenSearch):
+    """SPEC-R8.1, SPEC-R8.2 on the cluster: the aggregations' answer read as the recording tests assume."""
+    lists = option_lists(panes_table().fetch_sync(request(*PANES_NAMES, **PANES_OPTIONS), panes_client))
+    empty = {'label': '', 'value': None}
+    assert lists == {
+        'colour': [listed_option('RED'), listed_option('blue'), listed_option('red'), listed_option('reddish')],
+        'price': [listed_option('7'), listed_option('8'), listed_option('17'), {**empty, 'total': 1, 'count': 1}],
+        'active': [listed_option('false'), listed_option('true', 2), {**empty, 'total': 1, 'count': 1}],
+        'note': [
+            listed_option('5" pipe', label='5&quot; pipe'),
+            listed_option('x_y'),
+            {**empty, 'total': 2, 'count': 2},
+        ],
+    }
+
+
+def test_a_listed_markup_value_is_escaped_and_selects_its_row_on_the_cluster(panes_client: OpenSearch):
+    """SPEC-R8.3 on the cluster: document 7 is the spec's fifth row."""
+    marked = panes_table('7')
+    lists = option_lists(marked.fetch_sync(request(*PANES_NAMES, **PANES_OPTIONS), panes_client))
+    assert listed_option('<b>&\'"', label='&lt;b&gt;&amp;&#x27;&quot;') in lists['colour']
+    assert panes_found(panes_client, {'colour': ['<b>&\'"']}, marked) == ['7']
+
+
+@pytest.mark.parametrize('limited_by', ['base-filter', 'scope'])
+@pytest.mark.parametrize('search', ['', 'apple'])
+def test_option_lists_read_the_base_filter_and_the_scope_on_the_cluster(
+    panes_client: OpenSearch, limited_by: str, search: str
+):
+    """SPEC-R8.4 on the cluster."""
+    above = {'range': {'price': {'gt': 7}}}
+    table = panes_table(base_filter=above) if limited_by == 'base-filter' else panes_table()
+    scope = above if limited_by == 'scope' else None
+    params = request(*PANES_NAMES, search={'value': search}, **PANES_OPTIONS)
+    lists = option_lists(table.fetch_sync(params, panes_client, scope=scope))
+    assert lists['colour'] == [listed_option('blue'), listed_option('reddish')]

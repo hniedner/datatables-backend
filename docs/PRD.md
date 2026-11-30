@@ -67,7 +67,8 @@ What exists (READ, researched 2026-11-19):
   which it does not create, and would not be portable across SQLite, PostgreSQL, SQL Server, MySQL and OpenSearch.
 - Creating database extensions or collations (e.g. `unaccent`, ICU collations). An app that wants them declares a
   column as an expression (PRD-D10).
-- SearchPanes selections. They are refused, not answered (PRD-P5); SearchPanes is a candidate for later (PRD-L2).
+- SearchPanes' cascade and view-total modes (`cascadePanes`, `viewTotal`). A request that asks for one is refused
+  (PRD-P5) until their counts are specified; the default mode is answered (PRD-F47, PRD-R8).
   ColumnControl's filters are answered (PRD-F45), and so are DataTables' fixed and grouped searches (PRD-F46).
 - SearchBuilder's array conditions (on columns of array values). Only string, number, date and boolean conditions are
   answered (PRD-F27); a finished array criterion is refused (PRD-P5). An array column has no portable form: SQLite,
@@ -83,7 +84,7 @@ filtering and search, `PRD-O` ordering, `PRD-C` counts and paging, `PRD-E` error
 `PRD-A` API, `PRD-Q` packaging and quality, `PRD-L` later. Each id holds one behaviour.
 
 A **request parameter** is one of `draw`, `start`, `length`, `columns`, `order`, `search`, `searchBuilder`,
-`searchPanes` and `searchPanes_null`. A flat key's **first segment** is its text before the first `.`, `[` or `]`.
+`searchPanes`, `searchPanes_null` and `searchPanes_options`. A flat key's **first segment** is its text before the first `.`, `[` or `]`.
 
 ### 4.1 Parsing (P)
 
@@ -108,11 +109,11 @@ Flat keys are read in bracket notation (`columns[0][search][value]`), dotted not
 #### PRD-P3
 
 A top-level key that is not a request parameter is ignored, in every form: in a JSON body, and as a flat key whose first
-segment is not a request parameter (DataTables' cache-buster `_`, SearchPanes' `searchPanes_options` and
-`searchPanesLast`, an app's own `ajax.data` keys).
+segment is not a request parameter (DataTables' cache-buster `_`, SearchPanes' `searchPanesLast`, an app's own
+`ajax.data` keys).
 
 - **Reason:** DataTables appends `_` to every request under its default `cache: false` (READ, its 3.1.5 `queryParams`);
-  SearchPanes sends its options on every request (READ, SearchPanes 3.0.1); apps add their own keys.
+  SearchPanes sends `searchPanesLast` with a selection (RUN, decision 020); apps add their own keys.
 - **Priority:** must
 
 #### PRD-P4
@@ -124,14 +125,16 @@ An unknown field under a request parameter is ignored, except as PRD-P5 says.
 
 #### PRD-P5
 
-A filter the library does not answer raises `MalformedRequest` (PRD-E6) unless it is empty or idle: a non-empty pane
-in `searchPanes` or `searchPanes_null` (SearchPanes sends an empty pane on every request); a `columns[i][columnControl]`
+A filter the library does not answer raises `MalformedRequest` (PRD-E6) unless it is empty or idle: a
+`searchPanes_options` that asks for `cascade` or `viewTotal` (PRD-F47); a `columns[i][columnControl]`
 shape PRD-F45 does not answer; a fixed or grouped search PRD-F46 does not answer; a SearchBuilder criterion of
 SearchBuilder's `array` type (PRD-D7), which is idle only while unfinished (PRD-F30).
 
 - **Reason:** DataTables omits empty arrays (READ, its 3.1.5 serializer), and ColumnControl sends an idle search on
   every request, counting it active only with a value or the `empty` and `notEmpty` logics (READ, ColumnControl
-  2.1.3); dropping an active filter would answer fewer filters than asked, with no sign. The refusal of an array
+  2.1.3); dropping an active filter would answer fewer filters than asked, with no sign. SearchPanes' cascade and
+  view-total modes read a second count per option, under the whole request, which is not yet specified; SearchPanes
+  sends the three options on every request (RUN, decision 020). The refusal of an array
   criterion names SearchBuilder's array type and the fix: give the column the `searchBuilderType` of the type the
   server declares for it, or remove the condition.
 - **Priority:** must
@@ -382,7 +385,8 @@ reaches, and one `SchemaError` lists every column whose field does not fit, with
 - a field that is not mapped, or that is mapped as two types across the indices;
 - a field that is not indexed and that a filter of a string column reaches, or a field that is neither indexed nor has
   doc values and that a filter of any other column reaches;
-- a field without doc values, or a `wildcard` field, that an order or the key sorts by.
+- a field without doc values, or a `wildcard` field, that an order or the key sorts by, or that a column's option list
+  reads (PRD-R8).
 
 A column that only shows its field is not checked, and an index pattern that matches no index raises. When the server
 refuses the call because the user lacks `indices:data/read/field_caps`, the check returns False and logs one warning
@@ -394,7 +398,8 @@ that names the index and that privilege; it returns True when the mapping fits. 
   never stops a table from answering. A `wildcard` field answers every search of a keyword column, but OpenSearch
   3.10.0 sorts it descending in ascending order; a field that is not indexed answers a number, date or boolean filter
   from its doc values, but a string column's substring search finds nothing on it (MEASURED 2026-11-30 on 3.10.0 and
-  2.19.7, decision 013). SQLAlchemy's `mssql.BIT`
+  2.19.7, decision 013). A `terms` aggregation on a `wildcard` field returns wrong buckets (READ, OpenSearch issue
+  22992, open on 2026-11-30), so an option list read from one would be wrong. SQLAlchemy's `mssql.BIT`
   is a subclass of `Boolean`, and `mysql.TINYINT` one of `Integer`, not of `Boolean` (MEASURED, SQLAlchemy 2.1.9); that
   reflection gives a `TINYINT(1)` column `TINYINT` is INFERRED.
 - **Priority:** must
@@ -529,7 +534,7 @@ on a text-only column raises `SchemaError` at construction.
 A string column can be declared with `fold_case=False`. Its exact matches (`=`, `!=`, categorical filters,
 `multi_values`) are then compared as sent: a plain comparison in SQL and a plain `term`/`terms` query on OpenSearch, so
 the result follows the column's collation or the field's mapping. The default is `fold_case=True` (PRD-F9). Searches are
-not affected.
+not affected. A SearchPanes selection is compared as sent whatever `fold_case` says (PRD-F47).
 
 - **Reason:** A folded comparison cannot use a plain index on the column; the library must not make a consumer change
   their database schema to keep an exact filter fast. Owner's decision of 2026-11-21.
@@ -680,7 +685,7 @@ analysed text and SearchBuilder "contains" included.
 
 #### PRD-F9
 
-Matching is case-insensitive on every backend, for searches (global, column, `contains`, `starts`, `ends` and their
+Matching is case-insensitive on every backend, a SearchPanes selection excepted (PRD-F47), for searches (global, column, `contains`, `starts`, `ends` and their
 negations) and exact matches on string columns (`=`, `!=`, categorical, `multi_values`) alike (boolean values follow
 PRD-F43; numbers and dates have no case), also under a case-sensitive collation; SQLite folds ASCII letters only; for a
 substring and an exact match OpenSearch folds ASCII letters only on 3.0 and 2.19 and letters outside ASCII too from 3.1
@@ -1026,7 +1031,8 @@ A SearchBuilder tree nests at most 8 groups deep and holds at most 64 criteria i
 request holds at most 64 column searches with a value; beyond any bound the request is refused with `invalid_filter`,
 except a tree deeper than the parser reads, which is malformed (PRD-P6), and a list of more than 64 fixed or grouped
 searches, which is malformed (PRD-F46). An active ColumnControl search, a non-empty ColumnControl list and a column's
-fixed search with a word each count as one of the 64 column searches. The global search covers each declared column once, however
+fixed search with a word each count as one of the 64 column searches, and a SearchPanes pane holding a value counts
+as a list and as one of them (PRD-F47). The global search covers each declared column once, however
 often the request names it. All the conditions of a request together are bounded by PRD-C17.
 The global search covers a column named twice in the request if any of its entries is searchable.
 
@@ -1150,6 +1156,34 @@ where DataTables never sends one.
   is. A function cannot run on the server and arrives as the text `function`, so it is refused rather than searched
   for that word. A fixed search is set in the browser, so it is no scope (`docs/usage.md`). The owner's decision of
   2026-11-29 (#318, #319).
+- **Priority:** should
+
+#### PRD-F47
+
+A SearchPanes selection finds the rows whose column holds one of the selected values, compared as the database compares
+the column's own values; panes are joined with AND.
+
+A pane of `searchPanes` is keyed by a request column's `data` and names a declared column as a SearchBuilder `origData`
+does (PRD-D6); a pane on a column the server did not declare, or declares unsearchable, is refused with
+`invalid_filter`, as a column search on it is (PRD-F41). Its values, an array or an object keyed by index, are text in a
+form body and JSON values in a JSON body; an empty pane is idle. The values of one pane are joined with OR, and the
+selection with AND to the other filters. A value is read by the column's declared type: on a string column as sent
+(a JSON number or boolean as its JSON text) and through the column's search-value hook if it has one (PRD-D9); on a
+number column as a list value is (PRD-F25); on a boolean column as PRD-F43 says (a JSON `true` or `false` too); on a
+date column as a day (PRD-F21), so a column that holds a time matches by its day. No case folding is added
+(PRD-D21). `''` and `null` select the empty option: on SQL the rows PRD-F26 calls empty; on OpenSearch a missing field
+or, on a string column, the value `''`. Each value is bounded as any value the client sends (PRD-F14, PRD-F15), and a
+pane's values count as a list (PRD-F38) and as conditions (PRD-C17). `searchPanes_null` and `searchPanesLast` are not
+read. `searchPanes_options` is: `cascade` or `viewTotal` set raises `MalformedRequest` (PRD-P5); `viewCount` is not
+read; a value of the three that is neither `true` nor `false`, as text or a JSON boolean, is malformed (PRD-P6).
+
+- **Reason:** SearchPanes sends a pane's selected values keyed by the column's `data`, and the empty option and the text
+  `''` alike in a form body; its `searchPanes_null` flag is also true for a JSON `0` or `false`, so the value decides,
+  never the flag (RUN on DataTables 3.1.6 and 2.3.8, decision 020). Plain equality keeps every count of an option list
+  (PRD-R8) equal to the rows its value finds: with folding, `Red (3)` and `red (2)` would each find 5. The hook applies
+  because every value a client sends for a hooked column goes through it (PRD-D9), and the library lists no hooked
+  column itself. On OpenSearch a missing field and `''` are one option, since a form body cannot tell them apart. The
+  owner's decisions of 2026-11-30 (#320, #339).
 - **Priority:** should
 
 ### 4.4 Ordering (O)
@@ -1621,9 +1655,13 @@ An optional hook adds `DT_RowData` to a row.
 
 #### PRD-R5
 
-`DTResponse` has exactly `draw`, `recordsTotal`, `recordsFiltered` and `data`, plus `error` and `errorCode` when set.
+`DTResponse` has exactly `draw`, `recordsTotal`, `recordsFiltered` and `data`, plus `error` and `errorCode` when set,
+and the option lists the request asks for.
 
-- **Reason:** DataTables' response, extended only by the error code; an unused field invites drift.
+The option lists are under `searchPanes` (PRD-R8), which is left out when there are none.
+
+- **Reason:** DataTables' response, extended by the error code and by the lists its extensions read; an unused field
+  invites drift.
 - **Priority:** must
 
 #### PRD-R6
@@ -1636,11 +1674,41 @@ An optional hook adds `DT_RowData` to a row.
 #### PRD-R7
 
 Row values are returned as the backend reads them, keyed as PRD-R1 says and changed only by the row hooks (PRD-R2 to
-PRD-R4); the library never HTML-escapes a value. Escaping is the frontend's or the app's job.
+PRD-R4); the library never HTML-escapes a value. Escaping is the frontend's or the app's job. An option list's label
+is no row value: PRD-R8 escapes it.
 
 - **Reason:** DataTables renders `data` as HTML unless told otherwise, so a value is safe only where it is rendered;
   escaping on the server would double-escape for a client that escapes, and the library renders no HTML (a non-goal).
 - **Priority:** must
+
+#### PRD-R8
+
+For a column declared with `options`, the answer to a request that asks for them lists each distinct value with the
+number of rows that hold it, under the table's base filter and the request's scope; a list is sent whole or not at all.
+
+A request asks for them when it holds `searchPanes_options`, which SearchPanes sends on every request. The lists are
+`searchPanes.options`, keyed by the `data` of each request column whose declared column (PRD-P15) has `options=True`.
+An entry is `{label, value, total, count}`: `value` is the value's text (a number in plain notation without trailing
+zeros, a boolean `true` or `false`); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`); `total` is the rows
+that hold the value under the base filter and the scope, and `count` equals `total`. The rows PRD-F47's empty option
+finds are one entry `{label: '', value: null}`, listed when there are any. Entries are in ascending order of the value
+(numbers as numbers, text by code point), the empty entry last. Selecting an entry finds exactly its `total` rows,
+unless PRD-F14 or PRD-F15 refuses its value. A column with more entries than the table's `max_options` (default 1000)
+gets no list, and the library logs the WARNING `datatables_too_many_options` naming the column and `max_options`; a
+list is never cut. A refused answer, `page_out_of_range` included, carries no lists, and the lists are read after the
+page. `options=True` is accepted on SQL for a column whose SQL type is a string type, an `Enum`, an integer type, a
+`Numeric` that is no float, or a `Boolean`, declared as that kind, and on OpenSearch for a string column with a keyword
+field, a whole-number field (`long`, `integer`, `short`, `byte`) and a boolean; on any other column, an unsearchable
+one, one with a search-value hook, and OpenSearch's `_id`, it raises `SchemaError` at construction. A list the app
+builds and adds itself is the app's, and the library does not escape it.
+
+- **Reason:** SearchPanes shows the lists the answer carries and nothing else under server-side processing, keyed by
+  the column's `data`, and writes a label into the page as HTML (RUN on DataTables 3.1.6 and 2.3.8, decision 020); a
+  list read from the data must not carry stored text into the page as markup, while `value` stays the stored text so a
+  selection finds it. A cut list would offer some values and hide others with no sign. Floats, dates and other types
+  are refused until equality and grouping are shown to agree on them (a PostgreSQL `real` does not equal the double of
+  its shortest text). The owner's decisions of 2026-11-30 (#320, #340).
+- **Priority:** should
 
 ### 4.8 API (A)
 
@@ -1907,14 +1975,6 @@ An Elasticsearch backend behind the same contract.
 - **Reason:** Same users as OpenSearch; the 8.x/9.x clients changed the `body=` API, so it needs a thin client adapter.
 - **Priority:** later
 
-#### PRD-L2
-
-SearchPanes.
-
-- **Reason:** A DataTables extension with its own request parts; planned for a milestone after 1.0, when a frontend
-  needs it.
-- **Priority:** later
-
 ## 5. Stated differences
 
 The server cannot give every answer DataTables' client side gives (nor SvelteDT's local source, where it departs from
@@ -1965,6 +2025,11 @@ decides. Each difference is stated here; every other answer is the same.
   (any logic but `empty` and `notEmpty`).
   - **Between:** Server and ColumnControl's client
   - **Requirement:** PRD-F45
+- A SearchPanes selection, and the option lists, compare values as the database does: under a case-insensitive
+  collation (MySQL's default) `Red` and `red` are one entry and one selection. SearchPanes' client matches a
+  cell's filter value exactly, case included (READ, SearchPanes 3.0.1 `_search`, :1569-1577).
+  - **Between:** Server and SearchPanes' client
+  - **Requirement:** PRD-F47, PRD-R8
 - Accent folding is the database's; DataTables' client folds accents by default, as does SvelteDT's local source.
   - **Between:** Server, and DataTables' client and SvelteDT's local source
   - **Requirement:** PRD-F10
@@ -2308,5 +2373,5 @@ published; the closed milestones `M1` to `M7` grouped earlier work. The first re
 | R9 Python, floors | PRD-Q4 to Q9 |
 | R9 typed, tests, licence | PRD-Q10, Q11, Q13 |
 | Milestones v0.1, v0.2 | Section 6, last paragraph |
-| Milestone "later" | PRD-L1, L2 |
+| Milestone "later" | PRD-L1 (PRD-L2, SearchPanes, became PRD-F47 and PRD-R8) |
 | Open questions (Elasticsearch adapter, write invalidation) | PRD-L1; section 8, question 5 |

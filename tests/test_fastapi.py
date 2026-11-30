@@ -427,11 +427,14 @@ def test_the_documented_answer_is_the_response_with_its_error_code():
         'data',
         'error',
         'errorCode',
+        'searchPanes',
     }
     assert conforms({'detail': _DISCONNECTED_TEXT}, documented_body('400'))
     assert set(DOCUMENT['components']['schemas']) == {
         'DTResponse',
         'ErrorCode',
+        'PaneLists',
+        'PaneOption',
         'DataTablesDisconnected',
         'DataTablesMalformedRequest',
         'DataTablesMalformedRequestDetail',

@@ -4101,3 +4101,339 @@ def test_a_hook_on_an_unsearchable_column_that_cannot_hold_one_is_told_that_firs
     first (a column of analysed text only has its own test)."""
     with pytest.raises(SchemaError, match=message):
         SearchTable('docs', [KEY, column], unique_key='id')
+
+
+# -- SearchPanes: selections (PRD-F47) and option lists (PRD-R8) ---
+
+#: The spec's `items` columns on the index `docs`; the rows are the live tests' (tests/test_opensearch_live.py)
+PANE_NAMES = ('id', 'name', 'colour', 'price', 'made', 'at', 'active', 'note')
+PANE_COLUMNS: list[Column] = [
+    IndexColumn('id', text='keyword'),
+    IndexColumn('name'),
+    IndexColumn('colour', options=True),
+    IndexColumn('price', type='number', number='long', options=True),
+    Column('made', type='date'),
+    Column('at', type='date'),
+    Column('active', type='boolean', options=True),
+    IndexColumn('note', options=True),
+]
+panes_table = SearchTable('docs', PANE_COLUMNS, unique_key='id', base_filter={'term': {'published': True}})
+#: What SearchPanes sends on every request (decision 020): the request asks for the option lists
+PANE_OPTIONS: dict[str, Any] = {'searchPanes_options': {'cascade': False, 'viewCount': True, 'viewTotal': False}}
+PANE_SCOPE = {'term': {'tenant': 'a'}}
+
+
+def bucket(key: Any, count: int = 1) -> dict[str, Any]:
+    """A `terms` bucket as OpenSearch answers it: a boolean's key is 1 or 0 with `key_as_string`."""
+    if isinstance(key, bool):
+        return {'key': int(key), 'key_as_string': str(key).lower(), 'doc_count': count}
+    return {'key': key, 'doc_count': count}
+
+
+#: The buckets of the `items` rows, in an order that is not the lists' (OpenSearch orders by count): `note` holds `''`
+#: in row 2, which the empty entry counts with row 1's missing field
+ITEM_BUCKETS: dict[str, list[dict[str, Any]]] = {
+    'colour.keyword': [bucket('red'), bucket('blue'), bucket('RED'), bucket('reddish')],
+    'price': [bucket(7), bucket(17), bucket(8)],
+    'active': [bucket(True, 2), bucket(False)],
+    'note.keyword': [bucket(''), bucket('x_y'), bucket('5" pipe')],
+}
+#: The documents of each column's empty entry: a missing field, or `''` on a string column
+ITEM_EMPTY = {'colour': 0, 'price': 1, 'active': 1, 'note': 2}
+
+
+class PanesClient(Client):
+    """`Client`, and a search that asks for aggregations is answered from ``buckets`` (by a `terms` aggregation's
+    field) and ``empty`` (by the column whose field another aggregation names), under ``list_shards``; the
+    aggregations' names are the library's own and are not pinned."""
+
+    def __init__(
+        self,
+        buckets: dict[str, list[dict[str, Any]]] | None = None,
+        empty: dict[str, int] | None = None,
+        *,
+        other: dict[str, int] | None = None,
+        error_bound: int = 0,
+        list_shards: Any = SHARDS,
+        **options: Any,
+    ):
+        super().__init__(**options)
+        self.buckets = ITEM_BUCKETS if buckets is None else buckets
+        self.empty = ITEM_EMPTY if empty is None else empty
+        self.other = other or {}
+        self.error_bound = error_bound
+        self.list_shards = list_shards
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        aggregations = body.get('aggs', body.get('aggregations'))
+        if not aggregations:
+            return super().search(index=index, body=body)
+        self.searches.append(body)
+        answered: dict[str, Any] = {}
+        for name, aggregation in aggregations.items():
+            if 'terms' in aggregation:
+                field = aggregation['terms']['field']
+                answered[name] = {
+                    'doc_count_error_upper_bound': self.error_bound,
+                    'sum_other_doc_count': self.other.get(field, 0),
+                    'buckets': self.buckets[field],
+                }
+            else:
+                text = json.dumps(aggregation)
+                [column] = [column for column in self.empty if f'"{column}' in text]
+                answered[name] = {'doc_count': self.empty[column]}
+        total = {'value': 4, 'relation': 'eq'}
+        return {
+            'timed_out': False,
+            '_shards': self.list_shards,
+            'hits': {'total': total, 'max_score': None, 'hits': []},
+            'aggregations': answered,
+        }
+
+
+class AsyncPanesClient(PanesClient):
+    async def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return PanesClient.search(self, index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return PanesClient.count(self, index=index, body=body)
+
+
+def pane_lists(response: DTResponse) -> dict[str, list[dict[str, Any]]]:
+    """The option lists of an answer, each entry as a dict."""
+    assert response.error is None, response.error
+    assert response.searchPanes is not None, 'the answer carries no option lists'
+    return {name: [entry.model_dump() for entry in entries] for name, entries in response.searchPanes.options.items()}
+
+
+def pane_option(value: str, total: int = 1, label: str | None = None) -> dict[str, Any]:
+    return {'label': value if label is None else label, 'value': value, 'total': total, 'count': total}
+
+
+def empty_pane_option(total: int) -> dict[str, Any]:
+    return {'label': '', 'value': None, 'total': total, 'count': total}
+
+
+def list_searches(client: Client) -> list[Mapping[str, Any]]:
+    return [body for body in client.searches if body.get('aggs', body.get('aggregations'))]
+
+
+def terms_of(body: Mapping[str, Any]) -> set[tuple[str, int]]:
+    """The field and the size of each `terms` aggregation of a list search."""
+    aggregations = body.get('aggs', body.get('aggregations', {}))
+    return {(spec['terms']['field'], spec['terms']['size']) for spec in aggregations.values() if 'terms' in spec}
+
+
+def pane_clauses(panes: dict[str, Any] | None = None, **body: Any) -> list[dict[str, Any]]:
+    """The clauses a request with the selection ``panes`` adds to the base filter."""
+    client = Client()
+    response = panes_table.fetch_sync(request(*PANE_NAMES, searchPanes=panes or {}, **body), client)
+    assert response.error is None, response.error
+    return query(client)
+
+
+def test_option_lists_are_one_aggregation_search_after_the_page_under_the_base_filter_and_the_scope():
+    """SPEC-R8.10, SPEC-R8.8, SPEC-R8.4: one `size` 0 search after the page, whose query is the unfiltered page's
+    (the base filter and the scope, not the request's search), with a `terms` aggregation of `max_options` + 1 per
+    listed column on its keyword field and one more for its empty entry. A size of `max_options` could not tell a
+    full list from a cut one; the request's search in the query would change the lists as the user types."""
+    unfiltered = Client()
+    panes_table.fetch_sync(request(*PANE_NAMES), unfiltered, scope=PANE_SCOPE)
+    client = PanesClient()
+    response = panes_table.fetch_sync(
+        request(*PANE_NAMES, search={'value': 'apple'}, **PANE_OPTIONS), client, scope=PANE_SCOPE
+    )
+    assert pane_lists(response)
+    [lists] = list_searches(client)
+    assert client.searches[-1] is lists
+    assert len(client.searches) == 2
+    assert lists['size'] == 0
+    assert lists['query'] == unfiltered.searches[0]['query']
+    assert terms_of(lists) == {('colour.keyword', 1001), ('price', 1001), ('active', 1001), ('note.keyword', 1001)}
+    assert len(lists.get('aggs', lists.get('aggregations', {}))) == 8
+
+
+def test_option_lists_are_built_from_the_buckets_in_order_of_the_value_with_the_empty_entry_last():
+    """SPEC-R8.1, SPEC-R8.2: OpenSearch orders buckets by count; the lists are in code-point order of text, numeric
+    order of numbers, `false` before `true`, and the empty entry (a missing field, or `''` on a string column: the
+    `''` bucket is not an entry of its own) last with `value` None. A number's `value` is its plain text."""
+    lists = pane_lists(panes_table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), PanesClient()))
+    assert lists == {
+        'colour': [pane_option('RED'), pane_option('blue'), pane_option('red'), pane_option('reddish')],
+        'price': [pane_option('7'), pane_option('8'), pane_option('17'), empty_pane_option(1)],
+        'active': [pane_option('false'), pane_option('true', 2), empty_pane_option(1)],
+        'note': [pane_option('5" pipe', label='5&quot; pipe'), pane_option('x_y'), empty_pane_option(2)],
+    }
+
+
+async def test_the_async_fetch_reads_the_option_lists_too():
+    """SPEC-R8.1 through `fetch`, which sends its searches by its own lines."""
+    response = await panes_table.fetch(request(*PANE_NAMES, **PANE_OPTIONS), AsyncPanesClient())
+    assert pane_lists(response)['colour'][0] == pane_option('RED')
+
+
+def test_a_label_is_html_escaped_on_opensearch_too():
+    """SPEC-R8.3: SearchPanes writes the label into the page as HTML (decision 020)."""
+    buckets = {**ITEM_BUCKETS, 'colour.keyword': [bucket('<b>&\'"')]}
+    lists = pane_lists(panes_table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), PanesClient(buckets)))
+    assert lists['colour'] == [pane_option('<b>&\'"', label='&lt;b&gt;&amp;&#x27;&quot;')]
+
+
+@pytest.mark.parametrize(
+    'answer', [{'other': {'colour.keyword': 1}}, {'buckets': {**ITEM_BUCKETS}}], ids=['other-documents', 'buckets']
+)
+def test_a_column_over_max_options_on_opensearch_gets_no_list_and_one_warning(
+    answer: dict[str, Any], caplog: pytest.LogCaptureFixture
+):
+    """SPEC-R8.10, SPEC-R8.7: with `max_options` 3 a `terms` aggregation asks for 4 buckets; 4 buckets, or documents
+    in no bucket (`sum_other_doc_count`), mean more values than the bound, and the list is never cut. `active` (2
+    buckets and its empty entry) is listed."""
+    capped = SearchTable('docs', PANE_COLUMNS, unique_key='id', max_options=3)
+    if 'buckets' not in answer:
+        answer = {**answer, 'buckets': {**ITEM_BUCKETS, 'colour.keyword': ITEM_BUCKETS['colour.keyword'][:3]}}
+    client = PanesClient(**answer)
+    with caplog.at_level(logging.DEBUG, logger='datatables_backend'):
+        lists = pane_lists(capped.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), client))
+    assert 'colour' not in lists
+    assert 'active' in lists
+    [record] = [record for record in caplog.records if record.msg == 'datatables_too_many_options']
+    assert (record.levelname, getattr(record, 'column', None), getattr(record, 'max_options', None)) == (
+        'WARNING',
+        'colour',
+        3,
+    )
+
+
+@pytest.mark.parametrize(
+    'answer',
+    [
+        {'error_bound': 1},
+        {'list_shards': {'total': 2, 'successful': 1, 'failed': 1}},
+        {'list_shards': None},
+    ],
+    ids=['error-bound', 'failed-shard', 'unreadable-shards'],
+)
+def test_option_lists_not_known_to_be_whole_raise(answer: dict[str, Any]):
+    """SPEC-R8.10, PRD-E9: a count that may be wrong, or that misses a shard, would offer an option whose count is not
+    the rows it finds, with no sign."""
+    with pytest.raises(PartialResultError):
+        panes_table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), PanesClient(**answer))
+
+
+def test_a_refused_request_on_opensearch_sends_no_list_search():
+    """SPEC-R8.8: a mistake sends nothing, and a page beyond the window runs its count and no list search; neither
+    answer carries lists."""
+    client = PanesClient()
+    mistake = panes_table.fetch_sync(request(*PANE_NAMES, searchPanes={'nope': ['x']}, **PANE_OPTIONS), client)
+    refused(mistake)
+    assert (mistake.searchPanes, client.searches, client.counts) == (None, [], [])
+    narrow = SearchTable('docs', PANE_COLUMNS, unique_key='id', max_result_window=3)
+    beyond = narrow.fetch_sync(request(*PANE_NAMES, start=4, length=3, **PANE_OPTIONS), client)
+    refused(beyond, 'page_out_of_range')
+    assert (beyond.searchPanes, list_searches(client)) == (None, [])
+    assert client.counts
+
+
+@pytest.mark.parametrize(
+    'column',
+    [
+        IndexColumn('body', text='text', options=True),
+        Column('_id', options=True),
+        IndexColumn('weight', type='number', number='double', options=True),
+        Column('secret', search_value=lambda text: f'enc:{text}', options=True),
+        Column('made', type='date', options=True),
+        IndexColumn('code', text='keyword', searchable=False, options=True),
+    ],
+    ids=['text', 'id', 'double', 'hooked', 'date', 'unsearchable'],
+)
+def test_options_on_a_column_opensearch_cannot_list_fails_when_the_table_is_built(column: Column):
+    """SPEC-R8.9: analysed text has no whole value to aggregate, `_id` none to aggregate on, a double's buckets and its
+    equality are not shown to agree, a hooked column lists stored text, a date is not accepted (PRD-R8) and an
+    unsearchable column's option could not be selected."""
+    with pytest.raises(SchemaError, match=f'"{column.name}"'):
+        SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
+
+
+def test_options_on_a_keyword_whole_number_or_boolean_column_builds():
+    """SPEC-R8.9: the kinds PRD-R8 accepts."""
+    accepted = [
+        IndexColumn('code', text='keyword', options=True),
+        IndexColumn('title', options=True),
+        IndexColumn('count', type='number', number='long', options=True),
+        Column('flag', type='boolean', options=True),
+    ]
+    table = SearchTable('docs', [IndexColumn('id', text='keyword'), *accepted], unique_key='id')
+    assert sum(column.options for column in table.columns) == 4
+
+
+@pytest.mark.parametrize(
+    ('max_options', 'error'), [(0, ValueError), ('5', TypeError), (True, TypeError)], ids=['zero', 'text', 'bool']
+)
+def test_max_options_that_is_no_positive_whole_number_fails_when_the_search_table_is_built(
+    max_options: Any, error: type
+):
+    """SPEC-R8.7: found at start-up, not on a user's request."""
+    with pytest.raises(error):
+        SearchTable('docs', PANE_COLUMNS, unique_key='id', max_options=max_options)
+
+
+@pytest.mark.parametrize(
+    ('panes', 'code'),
+    [
+        ({'nope': ['x']}, 'invalid_filter'),
+        ({'price': ['abc']}, 'invalid_number'),
+        ({'active': ['yes']}, 'invalid_filter'),
+        ({'colour': [f'v{n}' for n in range(257)]}, 'invalid_filter'),
+        ({'colour': [f'v{n}' for n in range(256)], 'note': [f'v{n}' for n in range(257)]}, 'invalid_filter'),
+        ({'colour': ['a' * 256]}, 'value_too_long'),
+        ({'colour': ['a\tb']}, 'invalid_character'),
+    ],
+    ids=['undeclared', 'number', 'boolean', '257-values', '256-and-257', '256-code-points', 'tab'],
+)
+def test_a_pane_mistake_on_opensearch_is_answered_before_anything_is_sent(panes: dict[str, Any], code: str):
+    """SPEC-F47.3, SPEC-F47.4, SPEC-F47.8: the same mistakes as on SQL (tests/test_sql.py), found before the query."""
+    client = Client()
+    refused(panes_table.fetch_sync(request(*PANE_NAMES, searchPanes=panes), client), code)
+    assert (client.searches, client.counts) == ([], [])
+
+
+def test_a_pane_on_an_unsearchable_column_on_opensearch_is_refused():
+    """SPEC-F47.3: as a column search on it is (PRD-F41)."""
+    closed = SearchTable(
+        'docs', [IndexColumn('id', text='keyword'), IndexColumn('colour', searchable=False)], unique_key='id'
+    )
+    refused(closed.fetch_sync(request('id', 'colour', searchPanes={'colour': ['blue']}), Client()))
+
+
+def test_a_pane_selection_on_opensearch_is_a_plain_comparison_on_the_keyword_field():
+    """SPEC-F47.1: the selection reaches the query (a dropped one answers every row) on the keyword field, which
+    compares case as stored, with no `case_insensitive` flag (PRD-D21); the live tests check its rows."""
+    clauses = json.dumps(pane_clauses({'colour': ['red']}))
+    assert '"colour.keyword"' in clauses
+    assert '"red"' in clauses
+    assert 'case_insensitive' not in clauses
+
+
+@pytest.mark.parametrize(
+    ('panes', 'same_as'),
+    [
+        ({'price': ['7.0']}, {'price': ['7']}),
+        ({'active': ['1']}, {'active': ['true']}),
+        ({'active': [True]}, {'active': ['true']}),
+        ({'note': [None]}, {'note': ['']}),
+        ({'colour': {'0': 'blue'}, 'note': {}}, {'colour': ['blue']}),
+    ],
+    ids=['number', 'boolean-digit', 'boolean-json', 'empty-null', 'idle-pane'],
+)
+def test_pane_values_that_mean_the_same_send_the_same_body(panes: dict[str, Any], same_as: dict[str, Any]):
+    """SPEC-F47.4, SPEC-F47.5, SPEC-F47.7: a value is read by the column's type (`7.0` is the number 7, `1` and a
+    JSON `true` the boolean true), `null` and `''` are the one empty option, and an empty pane is idle; the rows of
+    the bodies are checked live."""
+    assert pane_clauses(panes) == pane_clauses(same_as)
+    assert pane_clauses(same_as) != []
+
+
+def test_a_pane_names_the_request_column_by_its_data_on_opensearch():
+    """SPEC-F47.3: the pane `tint` is the request column whose `data` is `tint` and whose `name` is `colour`."""
+    tint = {'colour': {'data': 'tint', 'name': 'colour'}}
+    assert pane_clauses({'tint': ['blue']}, flags=tint) == pane_clauses({'colour': ['blue']})

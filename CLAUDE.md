@@ -27,9 +27,10 @@ requirements and milestones. Notes about the application this was derived from l
   database (CI uses `America/Adak`) and on PostgreSQL `PGTZ` too (CI uses `Pacific/Kiritimati`), or the timezone test
   fails; or
   `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py` with `DTB_OPENSEARCH_URL`. SQL
-  Server also needs Microsoft's ODBC Driver 18. The SQL tests own the tables `dtb_test_people`, `dtb_test_tags` and
-  `dtb_test_stamps`, and the live OpenSearch tests own the indices `dtb-test-docs`, `dtb-test-docs-phrases`,
-  `dtb-test-docs-lines` and `dtb-test-docs-oracle`: each run drops them first.
+  Server also needs Microsoft's ODBC Driver 18. The SQL tests own the tables `dtb_test_people`, `dtb_test_tags`,
+  `dtb_test_stamps` and `dtb_test_panes` (with its PostgreSQL enum type `dtb_test_pane_level`), and the live
+  OpenSearch tests own the indices `dtb-test-docs`, `dtb-test-docs-phrases`, `dtb-test-docs-lines`,
+  `dtb-test-docs-panes` and `dtb-test-docs-oracle`: each run drops them first.
 
 The supported range is Python 3.12+ (tested on 3.12–3.15), Pydantic 2.10+ (2.12+ on 3.14 and 2.14+ on 3.15, the first
 with a wheel for each), SQLAlchemy 2.0.31+ (2.0.30 fails to import on 3.13), opensearch-py 2.6+, FastAPI 0.133+ and

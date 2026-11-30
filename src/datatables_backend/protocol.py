@@ -539,6 +539,23 @@ def _within_the_columns(params: DTParams) -> None:
         )
 
 
+class PaneOption(_Model):
+    """One entry of an option list (PRD-R8): a distinct value of the column and the rows that hold it. ``value`` is
+    the value's text, ``None`` for the empty entry; ``label`` is that text HTML-escaped, as SearchPanes inserts it into
+    the page as HTML."""
+
+    label: str
+    value: str | None
+    total: int
+    count: int
+
+
+class PaneLists(_Model):
+    """The option lists of an answer, keyed by the ``data`` of each request column that has one (PRD-R8)."""
+
+    options: dict[str, list[PaneOption]] = {}
+
+
 class DTResponse(_Model):
     """The answer DataTables expects. ``errorCode`` says which kind of failure ``error`` reports.
 
@@ -567,6 +584,8 @@ class DTResponse(_Model):
     data: list[dict[str, Any]] = []  # pyright: ignore[reportExplicitAny]  # an app's own rows, as above
     error: str | None = None
     errorCode: ErrorCode | Literal['query_failed'] | None = None
+    #: The option lists the request asks for (PRD-R8); left out of ``to_dict`` when there are none
+    searchPanes: PaneLists | None = None
 
     @classmethod
     def query_failed(cls, draw: int, message: str = 'The table query failed.') -> DTResponse:

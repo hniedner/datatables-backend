@@ -664,3 +664,28 @@ The request columns are the base request's, so a group's index `1` is `name`, `2
   fixed group before a column search.
 - **SPEC-F46.12** [OS] A `search[fixed]` term sends the body of the global search with the same text, ANDed with the
   global search's; a group over `name` and `colour` sends the body of a global search over only those two columns.
+- **SPEC-F47.1** [all] `searchPanes[colour][0]=red` → rows 1, and `RED` → rows 4, where the column's comparison
+  tells case apart (SQLite, PostgreSQL, OpenSearch's keyword field); where the database's collation does not (MySQL's
+  default, SQL Server's case-insensitive default) both → rows 1, 4. The multi-select `red` on the same column, which
+  folds case (PRD-F9), → rows 1, 4 on every backend.
+- **SPEC-F47.2** [all] One pane with two values (`searchPanes[colour][0]=red`, `[1]=blue`) → rows 1, 3, where case is
+  told apart; two panes (`colour` `red`, `active` `true`) → rows 1; a pane `colour` `red` with the global search
+  `pear` → none.
+- **SPEC-F47.3** [all] A pane names the request column by its `data`: with request column 2 sent as `data` `tint` and
+  `name` `colour`, `searchPanes[tint][0]=blue` → rows 3. A pane `nope` (no declared column) → `invalid_filter`; with
+  `colour` declared unsearchable, a pane `colour` → `invalid_filter`.
+- **SPEC-F47.4** [all] Read by the declared type: `price` `7` and `7.0` → rows 1, `abc` → `invalid_number`; `active`
+  `true`, `1` and the JSON `true` → rows 1, 4, `yes` → `invalid_filter`; `made` `2024-03-05` → rows 1; `at`
+  `2024-03-05` → rows 1 (its UTC day, PRD-F21).
+- **SPEC-F47.5** [all] The empty option: `searchPanes[note][0]=` (form) and JSON `{"note": [null]}` and `{"note":
+  [""]}` → rows 1, 2 (NULL or missing, and `''`); `price` with `''` → rows 4; `note` with `''` and `x_y` → rows 1, 2, 3.
+- **SPEC-F47.6** [SQL] A pane on the hooked `secret` with `Alpha` → rows 1 (the hook makes `enc:Alpha`); with
+  `enc:Alpha` → none.
+- **SPEC-F47.7** [all] A JSON body: `{"searchPanes": {"colour": {"0": "blue"}, "note": {}}, "searchPanes_null":
+  {"colour": {"0": false}, "note": {}}}` → rows 3 (the empty `note` pane is idle). Given a fifth row whose `colour` is
+  `0` and a sixth whose `colour` is `false`, `{"colour": [0]}` → rows 5 and `{"colour": [false]}` → rows 6.
+- **SPEC-F47.8** [all] A pane of 257 values → `invalid_filter`, and two panes of 256 and 257 values → `invalid_filter`;
+  a value of 256 code points → `value_too_long`; a value holding a tab → `invalid_character`.
+- **SPEC-F47.9** [core] `searchPanes_options[viewCount]=maybe`, and a JSON `{"searchPanes_options": {"cascade": 1}}`,
+  → `MalformedRequest`; `searchPanes_null` and `searchPanesLast` are not read: a request with
+  `searchPanes_null[colour][0]=true` and no selection answers as the base request.

@@ -190,6 +190,7 @@ class SQLTable:
         base_filter: ColumnElement[bool] | None = None,
         rows: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
+        max_options: int = 1000,
     ) -> None:
         self.source = source
         self.columns = tuple(columns)
@@ -197,6 +198,7 @@ class SQLTable:
         self.base_filter = base_filter
         self.rows = rows or RowHooks()
         self.total_cache = total_cache
+        self.max_options: int = max_options
         missing = [column.source for column in self.columns if column.source not in source.columns]
         if missing:
             raise SchemaError(f'{source} has no column {", ".join(missing)}')
