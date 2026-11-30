@@ -9,7 +9,8 @@ and the versioning policy is in the README.
 
 This release makes `DTResponse` refuse an argument it does not have, so a misspelt `error_code=` fails where it is
 written instead of sending an answer without its code. It also documents slow queries: where each database and
-OpenSearch sets a timeout, what `fetch` raises when one fires, and that a client that leaves does not stop its query.
+OpenSearch sets a timeout, what `fetch` raises when one fires, and that a client that leaves does not stop its query,
+and it states how an OpenSearch `float` field matches a number too small for its format.
 
 **Upgrade impact:** this is a minor release and it breaks the Python API: `DTResponse(...)`, or a dict validated as a
 `DTResponse`, with a key it does not have, such as `error_code` or `records_total`, raises `ValidationError` where the
@@ -25,6 +26,10 @@ route declared to return a dict, as docs/usage.md's ColumnControl route does. Th
 - `docs/usage.md` has a section on slow queries and timeouts, and `docs/databases.md` lists each engine's timeout
   setting and what it raises: the library sets no timeout, and with FastAPI on uvicorn a route keeps running after its
   client disconnects, so a timeout on the database or the OpenSearch client is what bounds a slow query.
+- `docs/databases.md` and the README state that an OpenSearch `float` or `half_float` field compares the value it
+  stores: a tiny positive number such as `1e-50` on `float` is stored as 0, so `=` with it also finds rows holding
+  zero, and a row whose source shows it is found by `= 0`. This is kept, since a fix would only trade that wrong
+  answer for another; a field mapped as `double` keeps such numbers apart.
 
 ### Changed
 
