@@ -620,17 +620,18 @@ The request columns are the base request's, so a group's index `1` is `name`, `2
   combine with the global search with AND: the group over `name` and `colour` with `red` and the global search `pear`
   → rows 2.
 - **SPEC-F46.5** [SQL] A group over `name` and `secret` with `Alpha` → rows 1 (the hooked column matches the whole
-  term, `SPEC-D12.1`); a fixed term of spaces only, `!` or `""` adds nothing: the answer equals the one without it.
+  term, `SPEC-D12.1`); a term of spaces only, `!` or `""`, in any of the four places, adds nothing: the answer equals
+  the one without it.
 - **SPEC-F46.6** [SQL] A term with a tab, in `search[fixed]`, in a group and in `search[groupsFixed]`, →
   `invalid_character` with the message `A fixed or grouped search set by the page holds an invisible control
-  character, such as a tab. Remove it from that search.`, and so does one in `columns[2][search][fixed]`. A term of
-  256 code points → `value_too_long`, and one of 17 words → `too_many_words`, in each of the four places. No message
-  holds the term.
+  character, such as a tab. Remove it from that search.`, and so does one in `columns[2][search][fixed]`, with the
+  same message. A term of 256 code points → `value_too_long`, and one of 17 words → `too_many_words`, in each of the
+  four places. No message holds the term.
 - **SPEC-F46.7** [SQL] On a table of 60 searchable string columns, beside the global search of 16 words (960
   conditions, `SPEC-C17.1`): a `search[fixed]` term of one word, or a group over two of the columns with one word, →
   `request_too_large`; beside the global search of 15 words both are answered (960 and 902). A
   `columns[i][search][fixed]` term counts as one of the 64 column searches: 64 column searches with a value and one
-  column fixed term → `invalid_filter`.
+  column fixed term on a 65th column → `invalid_filter`.
 - **SPEC-F46.8** [SQL] With `note` declared unsearchable: a group over `name` and `note` → `invalid_filter`, and so is
   a `columns[7][search][fixed]` term; a request column `extra` (undeclared) in a group → `invalid_filter`. With `name`
   marked `searchable: false` in the request and declared searchable, a group over `name` and `colour` with `apple` →
@@ -643,14 +644,16 @@ The request columns are the base request's, so a group's index `1` is `name`, `2
   naming `search` (`columns` for a column's), with the message `Invalid search parameter: a fixed or grouped search
   holds a function, which the server cannot run. Give it a text term.` (`Invalid columns parameter: ...` for a
   column's); a JSON term `5`, `null` or `["a"]` raises `MalformedRequest` with `Invalid search parameter: term must be
-  text.`; a group index `9` on the base request (9 columns), `-1` and `x` raise `MalformedRequest` with `Invalid search
-  parameter: a grouped search's columns must be indexes of the request's columns.`; 65 entries in one list raise
+  text.` (`Invalid columns parameter: term must be text.` for a column's); a group index `9` on the base request (9
+  columns), `-1` and `x` raise `MalformedRequest` with `Invalid search parameter: a grouped search's columns must be
+  indexes of the request's columns.`; 65 entries in one list raise
   `MalformedRequest` with `Invalid search parameter: a list of fixed or grouped searches holds more than 64. Set at
   most 64.` (`Invalid columns parameter: ...` for a column's), where 64 parse. No message holds the term.
 - **SPEC-F46.11** [SQL] Step 1 is read in PRD-E3's order: a tab in the global search and in a `search[fixed]` term →
   the global search's message; a tab in a group and 256 code points in a column search → `invalid_character`, the
   group's; a tab in a `columns[2][search][fixed]` term and 256 code points in the ColumnControl search of the same
   column → `invalid_character`; 256 code points in the plain column search on `colour` and a tab in its fixed term →
-  `value_too_long`.
+  `value_too_long`. In the same way a `search[fixed]` term is read before a group, a group before a fixed group, and a
+  fixed group before a column search.
 - **SPEC-F46.12** [OS] A `search[fixed]` term sends the body of the global search with the same text, ANDed with the
   global search's; a group over `name` and `colour` sends the body of a global search over only those two columns.

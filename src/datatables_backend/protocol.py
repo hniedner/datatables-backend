@@ -141,6 +141,46 @@ class _Model(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra='ignore')
 
 
+#: The most entries one list of fixed or grouped searches holds (PRD-F46)
+MAX_FIXED_SEARCHES = 64
+
+
+def _term(value: str) -> str:
+    """A fixed or grouped search's term: text, but not ``function``, which DataTables sends for a function the server
+    cannot run (PRD-F46)."""
+    if value == 'function':
+        raise PydanticCustomError('search_function', 'refused')
+    return value
+
+
+def _column_index(value: object) -> int:
+    """A grouped search's column: a request column's index, as a JSON integer or its digits in a form. That it is
+    within the request's columns is checked by ``DTParams``."""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    if isinstance(value, str) and _index(value):
+        return int(value)
+    raise PydanticCustomError('search_group_column', 'refused')
+
+
+_Term = Annotated[str, AfterValidator(_term)]
+
+
+class FixedSearch(_Model):
+    """A fixed search (``search.fixed()``, ``column().search.fixed()``): its term, one more smart search (PRD-F46).
+    Its ``name`` is not read."""
+
+    term: _Term
+
+
+class GroupedSearch(_Model):
+    """A grouped search (``columns([a, b]).search()`` and its fixed form): a smart search over the request columns at
+    these indexes (PRD-F46). The name of a fixed one is not read."""
+
+    columns: list[Annotated[int, BeforeValidator(_column_index)]]
+    term: _Term
+
+
 class Search(_Model):
     """A search value: the table's global search or one column's."""
 
@@ -149,11 +189,16 @@ class Search(_Model):
     #: Not part of the DataTables protocol: a column's multi-select may send its values as a list here; the global
     #: search refuses one
     multi_values: list[str] | None = None
-    #: DataTables' fixed and grouped searches, which the library does not answer: refused unless empty, so a client
-    #: that uses them is told so instead of getting fewer filters than it asked for
-    fixed: list[object] = Field(default=[], max_length=0)
-    groups: list[object] = Field(default=[], max_length=0)
-    groupsFixed: list[object] = Field(default=[], max_length=0)
+    #: DataTables' fixed searches, each one more search ANDed with this one (PRD-F46)
+    fixed: list[FixedSearch] = Field(default=[], max_length=MAX_FIXED_SEARCHES)
+    #: DataTables 3's grouped searches, read on the global search only, where DataTables sends them
+    groups: list[GroupedSearch] = Field(default=[], max_length=MAX_FIXED_SEARCHES)
+    groupsFixed: list[GroupedSearch] = Field(default=[], max_length=MAX_FIXED_SEARCHES)
+
+    @property
+    def grouped(self) -> list[GroupedSearch]:
+        """The grouped searches, then the fixed ones, in the order PRD-E3 reads them."""
+        return [*self.groups, *self.groupsFixed]
 
 
 def _empty(value: object) -> None:
@@ -169,10 +214,11 @@ _COLUMNCONTROL_LOGICS = frozenset([
     'greater', 'greaterOrEqual', 'less', 'lessOrEqual',
 ])  # fmt: skip
 
-#: What a refusal of ColumnControl's part says, by the error that raised it. Keyed by the kind of error, not by the
-#: field it is under: ``logic`` is also SearchBuilder's group field, and ``search`` holds two of these (PRD-F45,
-#: PRD-E4).
-_COLUMNCONTROL_REFUSALS = {
+#: What a refusal of ColumnControl's part (PRD-F45) or of a fixed or grouped search (PRD-F46) says, by the error that
+#: raised it. Keyed by the kind of error, not by the field it is under: ``logic`` is also SearchBuilder's group field,
+#: and ``search`` holds two of these (PRD-E4). ``too_long`` is Pydantic's own: the lists of fixed and grouped searches
+#: are the protocol's only fields with a ``max_length``.
+_REFUSALS = {
     'columncontrol_logic': (
         'a ColumnControl search sent a logic the server does not answer. Offer only contains, notContains, equal, '
         'notEqual, starts, ends, empty and notEmpty (a number control also greater, greaterOrEqual, less and '
@@ -192,6 +238,11 @@ _COLUMNCONTROL_REFUSALS = {
     'columncontrol_list': (
         'a ColumnControl list is neither an array nor an object keyed by whole-number indexes. Send an array, or an '
         'object keyed 0, 1, 2 and so on.'
+    ),
+    'search_function': 'a fixed or grouped search holds a function, which the server cannot run. Give it a text term.',
+    'search_group_column': "a grouped search's columns must be indexes of the request's columns.",
+    'too_long': (
+        f'a list of fixed or grouped searches holds more than {MAX_FIXED_SEARCHES}. Set at most {MAX_FIXED_SEARCHES}.'
     ),
 }
 
@@ -370,19 +421,16 @@ class DTParams(_Model):
     @model_validator(mode='wrap')
     @classmethod
     def _bounded(cls, value: object, handler: ModelWrapValidatorHandler[DTParams], info: ValidationInfo) -> DTParams:
-        """Refuses an order index outside the request's columns, then a ``length`` over the limit: the one
-        ``parse_request`` passes in the validation context, else ``MAX_PAGE_LENGTH``. Both are checked once every field
+        """Refuses an order index, then a grouped search's column, outside the request's columns, then a ``length``
+        over the limit: the one ``parse_request`` passes in the validation context, else ``MAX_PAGE_LENGTH``. All are
+        checked once every field
         is valid, so a field's own refusal comes first, whoever validates the request. A ``DTParams`` instance is
         returned as it is, unchecked: one that was validated was checked then, against the limit it was read with; one
         made by ``model_construct``, ``model_copy(update=...)`` or assigning a field stays unchecked."""
         if isinstance(value, DTParams):
             return handler(value)
         params = handler(value)
-        if any(not 0 <= item.column < len(params.columns) for item in params.order):
-            # only an integration bug orders by a column the request does not hold
-            raise PydanticCustomError(
-                'order_column', "Invalid order parameter: column must be the index of one of the request's columns."
-            )
+        _within_the_columns(params)
         # An app's own context, of any type, reaches here when the app validates a request's data as DTParams, or as a
         # DTParams field of a model of its own, with a context
         context = cast('object', info.context)  # typed `Any | None`: whatever the validating code passed
@@ -404,6 +452,20 @@ class DTParams(_Model):
         """The most rows this request may be answered with: the ``max_length`` ``parse_request`` read it with, else
         ``MAX_PAGE_LENGTH``. ``fetch`` holds a request for all rows (``length`` -1) to it."""
         return self._max_length
+
+
+def _within_the_columns(params: DTParams) -> None:
+    """Refuses an order index, then a grouped search's column index, outside the request's columns: only an
+    integration bug names a column the request does not hold."""
+    if any(not 0 <= item.column < len(params.columns) for item in params.order):
+        raise PydanticCustomError(
+            'order_column', "Invalid order parameter: column must be the index of one of the request's columns."
+        )
+    if any(index >= len(params.columns) for group in params.search.grouped for index in group.columns):
+        raise PydanticCustomError(
+            'group_column',
+            "Invalid search parameter: a grouped search's columns must be indexes of the request's columns.",
+        )
 
 
 class DTResponse(_Model):
@@ -541,9 +603,13 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
     index is ``0`` or at most 9 ASCII digits without a leading zero, and ``[]`` appends a value, never a field.
 
     Filters the library does not answer are refused unless empty or idle, so a client is told instead of getting fewer
-    filters than it asked for: DataTables' fixed and grouped searches (``search[fixed]``, ``search[groups]``,
-    ``search[groupsFixed]``, ``columns[i][search][fixed]``), SearchPanes' selections (a pane in ``searchPanes`` or
-    ``searchPanes_null`` that is not empty; SearchPanes sends an empty one per pane).
+    filters than it asked for: SearchPanes' selections (a pane in ``searchPanes`` or ``searchPanes_null`` that is not
+    empty; SearchPanes sends an empty one per pane).
+
+    DataTables' fixed and grouped searches are read (PRD-F46): ``search[fixed]`` and ``columns[i][search][fixed]`` as
+    terms, ``search[groups]`` and ``search[groupsFixed]`` as terms over request column indexes. A term ``function``
+    (how DataTables sends a function), a group index outside the request's columns, and more than 64 entries in one
+    list raise ``MalformedRequest``.
 
     ColumnControl's per-column part is read (PRD-F45): ``columns[i][columnControl][search]`` as a value and a logic, and
     ``columns[i][columnControl][list]`` as text entries, as JSON or as a form; its idle search and empty list add
@@ -609,14 +675,15 @@ _FIELDS = {
     'orderable': 'orderable must be true or false.',
     'regex': 'regex must be true or false.',
     'data': 'data must be text, a whole number, an object or null.',
+    'term': 'term must be text.',
 }
 
 
 def _what_to_send(error: ErrorDetails) -> str | None:
     """What a request parameter or one of its fields must be, for the first error of a validation, or None where
     nothing is said beyond the parameter. The field is named only if it is one of the protocol's (``_FIELDS``)."""
-    if error['type'] in _COLUMNCONTROL_REFUSALS:
-        return _COLUMNCONTROL_REFUSALS[error['type']]
+    if error['type'] in _REFUSALS:
+        return _REFUSALS[error['type']]
     where = tuple(error['loc'])
     if len(where) == 1 and where[0] in _RANGES:
         if error['type'] in ('greater_than_equal', 'less_than_equal', 'page_length'):
@@ -649,6 +716,7 @@ def _encodable(body: _Tree) -> None:
 #: The parameter and the log event of each refusal of `DTParams._bounded`, by its error type
 _BOUNDS = {
     'order_column': ('order', 'datatables_request_malformed'),
+    'group_column': ('search', 'datatables_request_malformed'),
     'page_too_long': ('length', 'datatables_length_refused'),
 }
 
