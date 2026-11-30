@@ -1020,8 +1020,9 @@ def _column_parts(
     params: DTParams, declared: Mapping[str, Column], mistakes: Mistakes
 ) -> list[tuple[str, Search | SearchCriterion]]:
     """The filters the request's columns hold, each with the request's name for its column, in the order PRD-E3 reads
-    them: for each column its search, then its ColumnControl search, then its ColumnControl list. A ColumnControl
-    ``contains`` is a column search and its list the ``multi_values`` of one; every other logic is the SearchBuilder
+    them: for each column its search, then its fixed searches (PRD-F46), then its ColumnControl search, then its
+    ColumnControl list. A ColumnControl ``contains`` is a column search and its list the ``multi_values`` of one; every
+    other logic is the SearchBuilder
     criterion it names, with the control's text as its value. ``null`` and ``!null`` ignore what they carry (PRD-F36),
     so the text left in the input of ``empty`` and ``notEmpty`` is neither read nor measured. An idle one holds
     nothing. None if there are more than PRD-F38 allows: the request is refused as a whole, and nothing of it is

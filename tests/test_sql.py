@@ -5635,6 +5635,10 @@ def test_a_column_fixed_term_counts_as_one_of_the_64_column_searches(session: Se
     )
     over = wide.fetch_sync(request(*names, column_search={**dict(list(values.items())[:64]), **fixed}), session)
     assert refused(over)
+    # An idle fixed term holds nothing, so it is no 65th column search (SPEC-F46.5)
+    idle = {names[64]: {'fixed': _fixed('   ')}}
+    answered = wide.fetch_sync(request(*names, column_search={**dict(list(values.items())[:64]), **idle}), session)
+    assert answered.error is None
 
 
 @pytest.mark.parametrize('kind', ['groups', 'groupsFixed'])

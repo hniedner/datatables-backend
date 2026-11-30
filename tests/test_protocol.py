@@ -672,11 +672,11 @@ def test_a_term_that_is_not_text_is_refused(place: str, term: Any):
 
 
 @pytest.mark.parametrize('encoding', ['json', 'form'])
-@pytest.mark.parametrize('index', [9, -1, 'x'], ids=['past-the-last', 'negative', 'text'])
+@pytest.mark.parametrize('index', [9, -1, 'x', True], ids=['past-the-last', 'negative', 'text', 'boolean'])
 @pytest.mark.parametrize('place', ['groups', 'groupsFixed'])
 def test_a_group_over_a_column_the_request_does_not_have_is_refused(place: str, index: Any, encoding: str):
-    """SPEC-F46.10: the request holds nine columns, so index 9 is outside it, as are `-1` and a text; the last one
-    (8) is read (SPEC-F46.1)."""
+    """SPEC-F46.10: the request holds nine columns, so index 9 is outside it, as are `-1`, a text and a JSON boolean
+    (never 1); the last one (8) is read (SPEC-F46.1)."""
     columns = (1, index)
     encoded = (
         _search_set(place, 'red', columns=columns)
@@ -689,6 +689,20 @@ def test_a_group_over_a_column_the_request_does_not_have_is_refused(place: str, 
     assert str(refused.value) == (
         "Invalid search parameter: a grouped search's columns must be indexes of the request's columns."
     )
+
+
+@pytest.mark.parametrize('place', ['groups', 'groupsFixed'])
+def test_a_grouped_search_under_a_column_is_refused(place: str):
+    """SPEC-F46.10: DataTables sends grouped searches under `search` only (decision 018); one under a column would be
+    a filter nobody reads, so it is refused rather than dropped."""
+    entry = {'columns': [1], 'term': 'red', **({'name': 'g'} if place == 'groupsFixed' else {})}
+    with pytest.raises(MalformedRequest) as refused:
+        parse_request(_items(colour={place: [entry]}))
+    assert refused.value.parameter == 'columns'
+    assert str(refused.value) == (
+        'Invalid columns parameter: a column search holds a grouped search, which belongs under search. Send it there.'
+    )
+    parse_request(_items(colour={place: []}))
 
 
 @pytest.mark.parametrize('place', SEARCH_PLACES)

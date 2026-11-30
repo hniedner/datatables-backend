@@ -1010,8 +1010,9 @@ backend.
 A SearchBuilder tree nests at most 8 groups deep and holds at most 64 criteria in all; a categorical filter or
 `multi_values` list or ColumnControl list holds at most 256 values, and all lists of one request together at most 512; a
 request holds at most 64 column searches with a value; beyond any bound the request is refused with `invalid_filter`,
-except a tree deeper than the parser reads, which is malformed (PRD-P6). An active ColumnControl search or a non-empty
-ColumnControl list counts as one of the 64 column searches. The global search covers each declared column once, however
+except a tree deeper than the parser reads, which is malformed (PRD-P6), and a list of more than 64 fixed or grouped
+searches, which is malformed (PRD-F46). An active ColumnControl search, a non-empty ColumnControl list and a column's
+fixed search with a word each count as one of the 64 column searches. The global search covers each declared column once, however
 often the request names it. All the conditions of a request together are bounded by PRD-C17.
 The global search covers a column named twice in the request if any of its entries is searchable.
 
@@ -1124,9 +1125,10 @@ is, over only the request columns its `columns` lists, each once. Every rule of 
 (PRD-F3 to PRD-F8, PRD-F14, PRD-F15), and its words count in the budget (PRD-C17). A group listing a column the server
 did not declare, or declares unsearchable, is refused with `invalid_filter`, as a column search on it is (PRD-F41); a
 column the request marks unsearchable is searched, since the server decides. A group none of whose columns can be
-searched for text is refused with `invalid_filter`, as such a global search is. A search's `name` is not read. Three
-shapes raise `MalformedRequest` (PRD-E6): a term that is not text or is the text `function`, a group's column index
-outside the request's columns, and more than 64 entries in one of these lists.
+searched for text is refused with `invalid_filter`, as such a global search is. A search's `name` is not read. Four
+shapes raise `MalformedRequest` (PRD-E6): a term that is not text or is the text `function`, a group's column that is
+not the index of a request column, more than 64 entries in one of these lists, and a grouped search under a column,
+where DataTables never sends one.
 
 - **Reason:** DataTables' client narrows the rows by each fixed and each multi-column search in turn, each over its
   own columns (READ, 3.1.6 dataTables.mjs:5809-5817, :5867-5880). Both majors send a term as text and none of its
@@ -1384,7 +1386,8 @@ every supported database's limits.
 One word on one column, one list value and one range each count one condition, and a request of more than 960 is
 refused with `request_too_large` before anything is queried (PRD-E3). The global search counts a word once for each
 column it covers, so alone it allows 16 words over 60 columns, 8 over 120, 4 over 240, 2 over 480 and 1 over 960;
-every column search word, list value, range and criterion takes one from that. A `base_filter`, a scope and an
+every column search word, fixed or grouped search word (PRD-F46), list value, range and criterion takes one from
+that. A `base_filter`, a scope and an
 expression column add conditions of their own, which the budget does not count.
 
 - **Reason:** A request a client can send must never fail on a database's limit: SQL Server's parameters or SQLite's

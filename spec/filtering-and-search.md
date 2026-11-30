@@ -648,7 +648,10 @@ The request columns are the base request's, so a group's index `1` is `name`, `2
   columns), `-1` and `x` raise `MalformedRequest` with `Invalid search parameter: a grouped search's columns must be
   indexes of the request's columns.`; 65 entries in one list raise
   `MalformedRequest` with `Invalid search parameter: a list of fixed or grouped searches holds more than 64. Set at
-  most 64.` (`Invalid columns parameter: ...` for a column's), where 64 parse. No message holds the term.
+  most 64.` (`Invalid columns parameter: ...` for a column's), where 64 parse; a non-empty `groups` or `groupsFixed`
+  under `columns[2][search]` raises `MalformedRequest` with `Invalid columns parameter: a column search holds a grouped
+  search, which belongs under search. Send it there.`, where an empty one parses. A JSON `true` as a group's column is
+  refused as `x` is. No message holds the term.
 - **SPEC-F46.11** [SQL] Step 1 is read in PRD-E3's order: a tab in the global search and in a `search[fixed]` term →
   the global search's message; a tab in a group and 256 code points in a column search → `invalid_character`, the
   group's; a tab in a `columns[2][search][fixed]` term and 256 code points in the ColumnControl search of the same

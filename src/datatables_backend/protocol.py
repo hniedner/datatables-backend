@@ -191,7 +191,7 @@ class Search(_Model):
     multi_values: list[str] | None = None
     #: DataTables' fixed searches, each one more search ANDed with this one (PRD-F46)
     fixed: list[FixedSearch] = Field(default=[], max_length=MAX_FIXED_SEARCHES)
-    #: DataTables 3's grouped searches, read on the global search only, where DataTables sends them
+    #: DataTables 3's grouped searches, on the global search only, where DataTables sends them: a column's are refused
     groups: list[GroupedSearch] = Field(default=[], max_length=MAX_FIXED_SEARCHES)
     groupsFixed: list[GroupedSearch] = Field(default=[], max_length=MAX_FIXED_SEARCHES)
 
@@ -241,6 +241,7 @@ _REFUSALS = {
     ),
     'search_function': 'a fixed or grouped search holds a function, which the server cannot run. Give it a text term.',
     'search_group_column': "a grouped search's columns must be indexes of the request's columns.",
+    'column_groups': 'a column search holds a grouped search, which belongs under search. Send it there.',
     'too_long': (
         f'a list of fixed or grouped searches holds more than {MAX_FIXED_SEARCHES}. Set at most {MAX_FIXED_SEARCHES}.'
     ),
@@ -313,6 +314,14 @@ class ColumnControl(_Model):
     list: _Entries = []
 
 
+def _ungrouped(search: Search) -> Search:
+    """A column's search, which holds no grouped search: DataTables sends those under ``search`` only, so one here
+    would be a filter nobody reads (PRD-F46)."""
+    if search.groups or search.groupsFixed:
+        raise PydanticCustomError('column_groups', 'refused')
+    return search
+
+
 class DTColumn(_Model):
     """One column as the request describes it. The server matches its ``name`` when that names a declared column, else
     its ``data`` (PRD-P15)."""
@@ -321,7 +330,7 @@ class DTColumn(_Model):
     name: str = ''
     searchable: _Boolean = True
     orderable: _Boolean = True
-    search: Search = Search()
+    search: Annotated[Search, AfterValidator(_ungrouped)] = Search()
     columnControl: ColumnControl = ColumnControl()
 
     @property
@@ -608,8 +617,8 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
 
     DataTables' fixed and grouped searches are read (PRD-F46): ``search[fixed]`` and ``columns[i][search][fixed]`` as
     terms, ``search[groups]`` and ``search[groupsFixed]`` as terms over request column indexes. A term ``function``
-    (how DataTables sends a function), a group index outside the request's columns, and more than 64 entries in one
-    list raise ``MalformedRequest``.
+    (how DataTables sends a function), a group's column that is not the index of a request column, more than 64
+    entries in one list, and a grouped search under a column raise ``MalformedRequest``.
 
     ColumnControl's per-column part is read (PRD-F45): ``columns[i][columnControl][search]`` as a value and a logic, and
     ``columns[i][columnControl][list]`` as text entries, as JSON or as a form; its idle search and empty list add

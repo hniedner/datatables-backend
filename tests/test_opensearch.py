@@ -3128,6 +3128,9 @@ def test_a_fixed_search_is_the_global_search_of_its_text_and_a_group_one_over_it
     for kind in ('groups', 'groupsFixed'):
         entry = {'columns': [1, 2], 'term': 'apple', **({'name': 'g'} if kind == 'groupsFixed' else {})}
         assert clauses_of(search={'value': '', kind: [entry]}) == two_columns
+    # A column listed twice is searched once: else its clauses, and its count in the budget (SPEC-F46.7), double
+    twice = clauses_of(search={'value': '', 'groups': [{'columns': [1, 2, 1], 'term': 'apple'}]})
+    assert twice == two_columns
 
 
 def test_a_fixed_search_of_a_column_is_that_columns_search():
