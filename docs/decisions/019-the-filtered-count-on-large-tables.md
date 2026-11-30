@@ -4,21 +4,20 @@ This is the record of issue #240: how long `recordsFiltered`'s count takes again
 table grows. `recordsTotal` can come from `total_cache`; the filtered count runs on every request. Nothing here is a
 requirement. Every number is MEASURED on 2026-11-30 unless it says otherwise.
 
-The finding: on SQL, a search the box sends over a large table is as slow as its filtered count. That count reads every
-row the search matches, so it grows with the table (about 0.4 s per million rows here on PostgreSQL, MySQL and
-SQLite), while the page of a search that matches many rows takes about 1 ms at every size. On OpenSearch the exact
-count costs a few milliseconds at 10 million documents, and it does not dominate. Two decisions follow from it and go
-to the owner (the last section): whether to bound the count, and whether SQL stops counting twice when nothing filters.
+The finding: on SQL, a search the box sends over a large table is as slow as its filtered count. That count grows with
+the table (about 0.4 s per million rows here on PostgreSQL, MySQL and SQLite), while the page of a search that matches
+many rows takes about 1 ms at every size. On OpenSearch the exact count costs a few milliseconds at 10 million
+documents, and it does not dominate. The owner decided on 2026-11-30 (the last section): no bound now, an issue in the
+backlog instead; and SQL stops counting twice when nothing filters.
 
 ## How it was run
 
-- **Where.** SQLite 3.53.1 on the workstation's bare metal (Apple M4 Max, 16 cores, 128 GB). PostgreSQL 18, MySQL 8.4
-  and OpenSearch 3.10.0 in containers on a Linux VM with 4 vCPUs and 8 GiB of memory (Fedora 44, kernel 7.2, Podman
-  machine on libkrun, the same host), one server at a time and nothing else running. The images are CI's, by digest.
+- **Where.** SQLite 3.53.1 on an arm64 workstation's bare metal. PostgreSQL 18, MySQL 8.4 and OpenSearch 3.10.0 in
+  containers on an arm64 Linux VM with 4 vCPUs and 8 GiB of memory, one server at a time and nothing else running. The images are CI's, by digest.
   The issue asked for a VM sized like an ordinary database server; 4 vCPUs and 8 GiB is a small one.
 - **Server settings, as an adopter sizes them for this memory.** PostgreSQL: `shared_buffers=2GB`,
   `effective_cache_size=6GB`, `work_mem=32MB`. MySQL: `innodb_buffer_pool_size=4G`. OpenSearch: a 4 GB heap, one shard,
-  no replica, the index not force-merged. The defaults (128 MB buffers, a 512 MB heap) would starve a 10 million row
+  no replica, the index not force-merged. INFERRED: the defaults (128 MB buffers, a 512 MB heap) would starve a 10 million row
   table on a server of this size.
 - **Clients.** SQLAlchemy 2.1.9 with psycopg 3.3.9 and PyMySQL 1.2.4, opensearch-py 3.2.0, Python 3.14.7, the library
   at `0bc497b`.
@@ -53,6 +52,7 @@ them. It did: for the broad search the page stays at about 1 ms while the count 
 the table (PostgreSQL warm: 570 at 1 million, 4,000 at 10 million). 100 million was run on PostgreSQL, the most used
 engine, and on SQLite, where it is cheap; MySQL and OpenSearch were not, since the two smaller sizes already showed
 the same growth on MySQL and no dominance on OpenSearch.
+
 ## The result, warm
 
 The filtered count against the page on SQL (all numbers are in the tables at the end):
@@ -74,49 +74,48 @@ What it shows:
    takes the same time at every size; the count reads every row and grows linearly, about 0.35 to 0.45 s per million
    rows on each engine. At 1 million rows the box answers in about half a second, at 10 million in about 4 s, at 100
    million in about 45 s.
-2. **A search that matches few rows is slow whatever the count does.** Its page also reads the whole table. On
-   PostgreSQL the page is the slower of the two, about three times the count. INFERRED, no plan was read: the page walks
-   the key's index, hoping to stop early, and so visits every row in index order, while the count scans the table. A bound on the count does not
-   help this search. INFERRED: an index that serves a substring search (such as PostgreSQL's `pg_trgm`) would.
+2. **A search that matches few rows is slow whatever the count does.** Up to 10 million rows its page takes as long
+   as the count on MySQL and SQLite, and on PostgreSQL about three times as long. INFERRED, no plan was read: the page
+   walks the key's index, hoping to stop early, and so visits every row in index order, while the count scans the
+   table. A bound on the count does not help this search. INFERRED: an index that serves a substring search (such as
+   PostgreSQL's `pg_trgm`) would. On SQLite at 100 million, where the term matches 20 rows, the page took 4.9 s, as at
+   10 million, against 49 s for the count; the cause was not examined.
 3. **Without a search, the count is small next to the order.** Unfiltered in key order, the page takes under 1 ms and
-   each count 60 to 80 ms at 10 million on PostgreSQL and MySQL. Ordered by an unindexed column, the page sorts the
-   whole table and takes longer than both counts together (293 ms against 70 ms at 10 million on PostgreSQL).
-4. **SQL counts twice when nothing filters.** The total and the filtered count both read the whole table (the two count
-   columns of the unfiltered rows in the tables at the end are the same). `total_cache` saves the first; nothing saves
-   the second. OpenSearch counts once (PRD-C8).
+   each count 60 to 80 ms at 10 million on PostgreSQL and MySQL. Ordered by an unindexed column, the page takes longer
+   than both counts together (293 ms against 152 ms at 10 million on PostgreSQL); INFERRED, it sorts the whole table.
+4. **SQL counts twice when nothing filters.** The total and the filtered count take about the same time warm (the two
+   count columns of the unfiltered rows in the tables at the end); INFERRED, both read the whole table. `total_cache`
+   saves the first; nothing saves the second. OpenSearch counts once (PRD-C8).
 5. **On OpenSearch the exact count is cheap.** Warm, at 10 million documents, the search with its exact count takes 17
    ms for the broad search against 9 ms without it, and 9 ms against 7 ms for the rare one; the `_count` for
    `recordsTotal` takes 2 ms. Cold, the whole request takes under 300 ms (the search without the count is sent second
    and so runs warm, which makes the cold difference larger than the count's own cost).
 6. **Cold adds the disk once.** On MySQL cold, the first statement (the total count) pays for reading the table: 2.4 s
-   at 10 million, against 63 ms warm. The statements after it then run near their warm times.
+   at 10 million, against 63 ms warm. The statements after it then run at up to a few times their warm times.
 
-## For the owner
+## Decisions
 
-**1. A bound on the filtered count (#240's second step).** The count dominates the broad search on every SQL engine
-measured, from about a million rows on. A bound would count at most a cap of matches (`SELECT count(*) FROM (SELECT 1
-... LIMIT cap + 1)`), so the broad search would take milliseconds at any size. Against it:
+**1. A bound on the filtered count (#240's second step): not now; #333 in the backlog.** The count dominates the broad
+search on every SQL engine measured, from about a million rows on. A bound would count at most a cap of matches
+(`SELECT count(*) FROM (SELECT 1 ... LIMIT cap + 1)`), so the broad search would take milliseconds at any size. Against
+it:
 
-- `recordsFiltered` would mean "at least" past the cap. DataTables has no such count: its info line says "of 10,001
-  entries" and its pager offers a last page computed from that number, which is wrong. The last page of PRD-C10 and the
-  all-rows refusal of PRD-C12 read the same count.
+- `recordsFiltered` would mean "at least" past the cap. DataTables has no such count. INFERRED: its info line would say
+  "of 10,001 entries" and its pager would offer a last page computed from that number, which is wrong. The last page of
+  PRD-C10 and the all-rows refusal of PRD-C12 read the same count.
 - It helps only the broad search. The rare search stays slow (point 2).
-- It adds a public option and changes a count's meaning, for adopters with tables of millions of rows and a search
-  over all columns, none of whom has asked.
+- It adds a public option and changes a count's meaning.
 
-Recommendation: no bound now. State the cost in `docs/usage.md` ("Slow queries and timeouts": the search box over a
-large SQL table reads every matched row, about 0.4 s per million here; a statement timeout bounds it, and OpenSearch
-answers it in milliseconds; INFERRED, fewer searchable columns or an index for substring search shorten it). Build a bound when an adopter
-reports slow filtered requests on SQL, as #240 already says. Its design then starts from DataTables' pager, which has
-to show "more than N" for the bound to be honest.
+The owner's rule (2026-11-30): build it now only if building it later costs more. A bound is an opt-in table option,
+default off, so it is additive and non-breaking, and it costs the same later. It waits in #333 until an adopter reports
+slow filtered requests on SQL; its design then starts from how the page shows "more than N".
 
-**2. One count when nothing filters, on SQL too.** PRD-C8's first sentence is OpenSearch's alone. On SQL, when the
-request filters nothing beyond the base filter and the scope, the filtered count is the total, so one count (or the
-cached total) can serve both. It saves a full count on every unfiltered request, which is every page load, paging click
-and sort that has no search (about 70 ms at 10 million, 700 ms at 100 million on PostgreSQL), and all of it when the
-total is cached. With a cache the two numbers are then stale together, never a filtered count above the total.
-Recommendation: yes, as a small change of its own: PRD-C8 without "On OpenSearch,", and the SQL backend reusing the
-total.
+**2. One count when nothing filters, on SQL too: yes** (owner, 2026-11-30). PRD-C8's first sentence is OpenSearch's
+alone. On SQL, when the request filters nothing beyond the base filter and the scope, the filtered count is the total,
+so one count (or the cached total) can serve both. It saves a full count on every unfiltered request, which is every
+page load, paging click and sort that has no search (about 70 ms at 10 million, 700 ms at 100 million on PostgreSQL),
+and all of it when the total is cached. With a cache the two numbers are then stale together, never a filtered count
+above the total. PRD-C8's first sentence drops "On OpenSearch,"; the change is its own pull request.
 
 ## The result tables
 
