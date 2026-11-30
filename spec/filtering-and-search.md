@@ -685,7 +685,8 @@ The request columns are the base request's, so a group's index `1` is `name`, `2
   {"colour": {"0": false}, "note": {}}}` → rows 3 (the empty `note` pane is idle). Given a fifth row whose `colour` is
   `0` and a sixth whose `colour` is `false`, `{"colour": [0]}` → rows 5 and `{"colour": [false]}` → rows 6.
 - **SPEC-F47.8** [all] A pane of 257 values → `invalid_filter`; two panes of 256 values are answered, and with one
-  more list value elsewhere (513 in all) → `invalid_filter`;
+  more list value elsewhere (513 in all) → `invalid_filter`; 63 column searches with a value and a pane are answered,
+  64 and a pane → `invalid_filter`; a pane value that makes the request's 961st condition → `request_too_large`;
   a value of 256 code points → `value_too_long`; a value holding a tab → `invalid_character`.
 - **SPEC-F47.9** [core] `searchPanes_options[viewCount]=maybe`, and a JSON `{"searchPanes_options": {"cascade": 1}}`,
   → `MalformedRequest`; `searchPanes_null` and `searchPanesLast` are not read: a request with

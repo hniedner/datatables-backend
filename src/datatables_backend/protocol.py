@@ -510,7 +510,7 @@ class PaneModes(_Model):
 
 
 def _not_read(_: object) -> None:
-    """A request parameter that is read for its shape and dropped: SearchPanes' ``searchPanes_null`` flag, which is
+    """A request parameter accepted whatever it holds and dropped: SearchPanes' ``searchPanes_null`` flag, which is
     also true for a JSON ``0`` or ``false``, so the value decides (PRD-F47)."""
 
 
@@ -541,7 +541,7 @@ class DTParams(_Model):
     searchBuilder: SearchGroup | None = None
     #: SearchPanes' selections by pane key, the ``data`` of a request column (PRD-F47); an empty pane selects nothing
     searchPanes: Annotated[dict[str, list[str | None]], BeforeValidator(_panes)] = {}
-    #: Read for its shape only and dropped: the value of a selection decides, never this flag
+    #: Not read: the value of a selection decides, never this flag
     searchPanes_null: Annotated[None, BeforeValidator(_not_read)] = None
     #: Present on every SearchPanes request; it asks for the option lists (PRD-R8)
     searchPanes_options: PaneModes | None = None
@@ -758,7 +758,7 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
     appends a value, never a field.
 
     SearchPanes' selections are read (PRD-F47): ``searchPanes[<data>]`` as values, an array or an object keyed by index,
-    of text, numbers, booleans or ``null``; ``searchPanes_null`` is read for its shape and dropped, and
+    of text, numbers, booleans or ``null``; ``searchPanes_null`` is not read, and
     ``searchPanes_options`` asks for the option lists (PRD-R8). A ``searchPanes_options`` that asks for ``cascade`` or
     ``viewTotal`` is refused, since the library does not answer those modes yet, and so is an option that is neither
     ``true`` nor ``false``.

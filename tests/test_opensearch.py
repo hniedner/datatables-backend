@@ -7,6 +7,7 @@ intended is tested against a real cluster in tests/test_opensearch_live.py.
 import asyncio
 from collections.abc import Callable
 from collections.abc import Mapping
+import copy
 from dataclasses import replace
 import json
 import logging
@@ -4321,6 +4322,58 @@ def test_option_lists_not_known_to_be_whole_raise(answer: dict[str, Any]):
     the rows it finds, with no sign."""
     with pytest.raises(PartialResultError):
         panes_table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), PanesClient(**answer))
+
+
+def test_a_list_over_the_bound_is_left_out_even_when_its_counts_are_inexact(caplog: pytest.LogCaptureFixture):
+    """SPEC-R8.10, SPEC-R8.7: a column with more values than one shard returns has an inexact count on a multi-shard
+    index; it gets no list, so its counts are never shown, and the table answers instead of failing the page."""
+    only_colour = [replace(column, options=column.name == 'colour') for column in PANE_COLUMNS]
+    capped = SearchTable('docs', only_colour, unique_key='id', max_options=3)
+    client = PanesClient(other={'colour.keyword': 9}, error_bound=4)
+    with caplog.at_level(logging.WARNING, logger='datatables_backend'):
+        response = capped.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), client)
+    assert (response.error, response.searchPanes) == (None, None)
+    assert [record.msg for record in caplog.records] == ['datatables_too_many_options']
+
+
+@pytest.mark.parametrize('missing', ['sum_other_doc_count', 'doc_count_error_upper_bound', 'doc_count'])
+def test_a_list_answer_missing_a_count_raises(missing: str):
+    """SPEC-R8.10: a count missing from the answer (a proxy, another engine) must not read as 0, which would show a cut
+    or inexact list as whole, or an option with no rows."""
+
+    class Dropping(PanesClient):
+        def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+            answer = copy.deepcopy(super().search(index=index, body=body))  # its buckets are the shared fixture's
+            for aggregation in answer.get('aggregations', {}).values():
+                aggregation.pop(missing, None)
+                for entry in aggregation.get('buckets', []):
+                    entry.pop(missing, None)
+            return answer
+
+    with pytest.raises(KeyError):
+        panes_table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), Dropping())
+
+
+def test_the_empty_option_of_a_string_column_is_a_missing_field_or_the_empty_string():
+    """SPEC-F47.5, SPEC-R8.10: a form body sends the empty option and `''` alike (decision 020), so both the selection
+    and the list's empty entry find a missing field or `''` on the keyword field; one without the `''` term would
+    count and find fewer rows than the other."""
+    client = PanesClient()
+    panes_table.fetch_sync(request(*PANE_NAMES, searchPanes={'note': ['']}, **PANE_OPTIONS), client)
+    blank = {'term': {'note.keyword': ''}}
+    page, lists = client.searches
+    assert blank in json_items(page['query'])
+    aggregations = lists.get('aggs', lists.get('aggregations', {}))
+    assert any(blank in json_items(spec) and 'exists' in json.dumps(spec) for spec in aggregations.values())
+
+
+def json_items(node: Any) -> list[Any]:
+    """Every dict and list nested in ``node``, ``node`` included."""
+    found = [node]
+    children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else []
+    for child in children:
+        found.extend(json_items(child))
+    return found
 
 
 def test_a_refused_request_on_opensearch_sends_no_list_search():

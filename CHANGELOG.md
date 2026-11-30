@@ -21,7 +21,7 @@ and the versioning policy is in the README.
 ### Changed
 
 - `searchPanes_options` is read: `cascadePanes` or `viewTotal` set is refused with 422 (`MalformedRequest`) naming
-  the option, where it was ignored. `searchPanes_null` is no longer checked for a selection; it is not read.
+  `searchPanes_options`, where it was ignored. `searchPanes_null` is no longer checked for a selection; it is not read.
 - `DTResponse.to_dict()` keeps a `None` inside `searchPanes` (the empty entry's `value`), leaving out only unset
   `error`, `errorCode` and `searchPanes`. A route that returns the `DTResponse` model itself now sends
   `"searchPanes": null` beside the unset `error` and `errorCode` it already sent.

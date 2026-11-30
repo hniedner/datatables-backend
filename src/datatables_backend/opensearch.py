@@ -238,10 +238,15 @@ class _ListBody(TypedDict):
     aggs: dict[str, _Query]
 
 
-class _Bucket(TypedDict, total=False):
+class _Bucket(TypedDict):
     key: object
-    key_as_string: str
     doc_count: int
+
+
+class _BooleanBucket(_Bucket):
+    """A boolean field's bucket, whose ``key`` is 1 or 0."""
+
+    key_as_string: str
 
 
 class _Terms(TypedDict):
@@ -688,27 +693,33 @@ class SearchTable:
         return response
 
     def _lists(self, answer: Mapping[str, object], request: _Request) -> PaneLists | None:
-        """The option lists of the list search's ``answer``. A list is whole only when no bucket was left out
-        (``sum_other_doc_count`` 0) and each count is exact (``doc_count_error_upper_bound`` 0); a column with one
-        bucket more than ``max_options``, or one left out, gets no list. Raises ``PartialResultError`` for an answer
-        not known to cover every shard, and for a count that may be wrong."""
+        """The option lists of the list search's ``answer``. Raises ``PartialResultError`` for an answer not known to
+        cover every shard; an aggregation or a count missing from it raises ``KeyError``, never reads as none."""
         if partial_answer(answer, index=self.index):
             raise PartialResultError(f'The option lists of {self.index} did not cover every shard.')
-        aggregations = cast('Mapping[str, Mapping[str, object]]', answer.get('aggregations') or {})
+        aggregations = cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
         counted: dict[str, tuple[Column, Counted]] = {}
         for index, (key, column) in enumerate(request.lists):
             terms = cast('_Terms', aggregations[f'values{index}'])
-            if terms.get('doc_count_error_upper_bound', 0) != 0:
-                raise PartialResultError(f'The option counts of {self.index} may be wrong: a shard did not count all.')
-            values = [
-                (_bucket_value(column, bucket), int(bucket.get('doc_count', 0)))
-                for bucket in terms['buckets']
-                if bucket.get('key') != ''  # `''` is counted with the empty documents
-            ]
-            empty = int(cast('int', aggregations[f'empty{index}'].get('doc_count', 0)))
-            over = terms.get('sum_other_doc_count', 0) > 0 or len(values) > self.max_options
-            counted[key] = (column, Counted(values, empty, over=over))
+            empty = int(cast('int', aggregations[f'empty{index}']['doc_count']))
+            counted[key] = (column, self._counted(column, terms, empty))
         return option_lists(counted, self.max_options)
+
+    def _counted(self, column: Column, terms: _Terms, empty: int) -> Counted:
+        """One column's values from its ``terms`` aggregation. The list is over the bound when a value was left out
+        (``sum_other_doc_count`` above 0) or one bucket more than ``max_options`` came back; it then gets no list, so
+        its counts are not read. A list within the bound must be exact: a ``doc_count_error_upper_bound`` above 0
+        raises ``PartialResultError``."""
+        values = [
+            (_bucket_value(column, bucket), int(bucket['doc_count']))
+            for bucket in terms['buckets']
+            if bucket['key'] != ''  # `''` is counted with the empty documents
+        ]
+        if terms['sum_other_doc_count'] > 0 or len(values) > self.max_options:
+            return Counted(values, empty, over=True)
+        if terms['doc_count_error_upper_bound'] != 0:
+            raise PartialResultError(f'The option counts of {self.index} may be wrong: a shard did not count all.')
+        return Counted(values, empty)
 
     def _response(
         self, params: DTParams, answer: Mapping[str, object], total: int, filtered: int, *, reverse: bool = False
@@ -1093,8 +1104,8 @@ def _bucket_value(column: Column, bucket: _Bucket) -> object:
     """A ``terms`` bucket's value as the column's type holds it: a boolean's key is 1 or 0, its text ``true`` or
     ``false``."""
     if _type_of(column) == 'boolean':
-        return bucket.get('key_as_string') == 'true'
-    return bucket.get('key')
+        return cast('_BooleanBucket', bucket)['key_as_string'] == 'true'
+    return bucket['key']
 
 
 # -- query building ---

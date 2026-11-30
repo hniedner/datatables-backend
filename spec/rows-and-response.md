@@ -57,6 +57,8 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
   a `double` number field. It is accepted on a SQL `String`, `Enum`, `Integer`, `Numeric` and `Boolean` column and on
   an OpenSearch `keyword`, `long` and boolean column.
 - **SPEC-R8.10** [OS] Recording: the lists are one search of `size` 0 under the base filter and the scope, with for
-  each listed column a `terms` aggregation of `size` `max_options` + 1 on its keyword field and one for the empty entry
-  (a missing field or `''`); a bucket count over the cap, or `sum_other_doc_count` above 0, leaves the column out; a
-  `doc_count_error_upper_bound` above 0, a failed shard or an unreadable `_shards` raises `PartialResultError`.
+  each listed column a `terms` aggregation of `size` `max_options` + 1 on its field (a string column's keyword field)
+  and one for the empty entry (a missing field, or `''` on a string column); a bucket count over the cap, or `sum_other_doc_count` above 0, leaves the column out; a
+  `doc_count_error_upper_bound` above 0 on a list within the cap, a failed shard or an unreadable `_shards` raises
+  `PartialResultError`, and a count missing from the answer raises; a column over the cap gets no list whatever its
+  error bound.

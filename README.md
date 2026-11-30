@@ -262,7 +262,8 @@ SearchPanes is answered in its default mode: a selection finds the rows that hol
 declared `Column('status', options=True)` sends its pane the list of its values with their counts, read under the
 table's base filter and the request's scope, whole or not at all (`max_options`, default 1000). The label of each entry
 is HTML-escaped, since SearchPanes writes it into the page as HTML. `cascadePanes` and `viewTotal` are refused for now.
-The page needs `searchPanes: { show: true }` on those columns ([the recipe][usage-searchpanes]).
+Set `searchPanes: { show: true }` on those columns so that SearchPanes never hides their panes
+([the recipe][usage-searchpanes]).
 
 Options (`TotalCache` or a total store of your own, `RowHooks`, page limits, `scope=` on `fetch` for a per-user filter)
 and patterns (an answer for a failure that is not the user's, the library's log in structlog): [docs/usage.md][usage].

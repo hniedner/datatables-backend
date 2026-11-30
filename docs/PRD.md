@@ -1700,15 +1700,16 @@ list is never cut. A refused answer, `page_out_of_range` included, carries no li
 page. `options=True` is accepted on SQL for a column whose SQL type is a string type, an `Enum`, an integer type, a
 `Numeric` that is no float, or a `Boolean`, declared as that kind, and on OpenSearch for a string column with a keyword
 field, a whole-number field (`long`, `integer`, `short`, `byte`) and a boolean; on any other column, an unsearchable
-one, one with a search-value hook, and OpenSearch's `_id`, it raises `SchemaError` at construction. A list the app
-builds and adds itself is the app's, and the library does not escape it.
+one, one with a search-value hook, and OpenSearch's `_id`, it raises `SchemaError` at construction. On OpenSearch a value
+the keyword field holds no term for (one longer than its `ignore_above`) is in no list. A list the app builds and adds
+itself is the app's, and the library does not escape it.
 
 - **Reason:** SearchPanes shows the lists the answer carries and nothing else under server-side processing, keyed by
   the column's `data`, and writes a label into the page as HTML (RUN on DataTables 3.1.6 and 2.3.8, decision 020); a
   list read from the data must not carry stored text into the page as markup, while `value` stays the stored text so a
   selection finds it. A cut list would offer some values and hide others with no sign. Floats, dates and other types
-  are refused until equality and grouping are shown to agree on them (a PostgreSQL `real` does not equal the double of
-  its shortest text). The owner's decisions of 2026-11-30 (#320, #340).
+  are refused until equality and grouping are shown to agree on them (a PostgreSQL `real` need not equal the number
+  its shortest text names: INFERRED from docs/databases.md, "A `real` of a million or more"). The owner's decisions of 2026-11-30 (#320, #340).
 - **Priority:** should
 
 ### 4.8 API (A)

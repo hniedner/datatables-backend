@@ -124,7 +124,7 @@ Since then (2026-11-30): the wrong descending order is filed upstream as opensea
 from the sort change of #18568, 3.3.0 on). Check its state at each release. When a release fixes it, SPEC-D8.9's live
 pin of the wrong order turns red on the new server image: then drop or narrow the report of an order or the key on a
 `wildcard` field. Narrow it as well if an adopter on 2.x reports the false finding for a field with doc values. The
-report stays as it is until one of the two happens (owner, 2026-11-30, through the advisor): reading the server's
+report stays as it is until one of the two happens (owner, 2026-11-30, following the advisor): reading the server's
 version would cost a call, a privilege and a table of versions that goes stale.
 
 ## Option lists on wildcard fields and fields without doc values (#340, 2026-11-30)

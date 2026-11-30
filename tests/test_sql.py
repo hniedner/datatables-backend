@@ -3969,6 +3969,28 @@ def test_a_request_searches_at_most_64_columns(session: Session, searched: int, 
         refused(response)
 
 
+@pytest.mark.parametrize(('searched', 'answered'), [(63, True), (64, False)], ids=['63-and-a-pane', '64-and-a-pane'])
+def test_a_searchpanes_pane_is_one_of_the_64_column_searches(session: Session, searched: int, *, answered: bool):
+    """SPEC-F47.8, PRD-F38: a pane holding a value counts as a column search, so a client cannot add 64 panes, each
+    a list of 256 values, beside 64 column searches."""
+    names = ('name',) * searched
+    params = request(*names, column_search={'name': {'value': 'Ann'}}, searchPanes={'name': ['Ann']})
+    response = table.fetch_sync(params, session)
+    if answered:
+        assert ids(response) == [1]
+    else:
+        refused(response)
+
+
+@pytest.mark.parametrize(('plain', 'answered'), [(958, True), (959, False)], ids=['960', '961'])
+def test_a_searchpanes_value_is_a_condition_of_the_budget(session: Session, plain: int, *, answered: bool):
+    """SPEC-F47.8, PRD-C17: one word over ``plain`` columns and the hooked `secret` is ``plain`` + 1 conditions, and a
+    pane value one more: 960 are answered, 961 refused before any query, as SQL Server's parameter limit needs."""
+    wide, params = hooked_wide_request(plain, search='ann', searchPanes={'e0': ['a']})
+    response = wide.fetch_sync(params, session)
+    assert response.errorCode == (None if answered else 'request_too_large')
+
+
 def test_the_global_search_covers_a_column_once_however_often_the_request_names_it(session: Session):
     """SPEC-F38.7: the column `name` named 1,000 times asks the database the same as when it is named once."""
     statements: list[str] = []

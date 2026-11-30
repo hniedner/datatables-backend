@@ -315,7 +315,7 @@ class SQLTable:
         """The two statements of a column's option list under ``limits``, the base filter and the scope: the count of
         the rows PRD-F26 calls empty, which is what the empty option selects (PRD-F47), and the other rows grouped by
         value, one more group than ``max_options`` at most. Counting the empty rows by the same condition the
-        selection uses keeps the two equal also where a collation pads ``''`` to ``' '``."""
+        selection uses keeps the two equal also where a PAD SPACE collation finds ``' '`` equal to ``''``."""
         expr = self._sql(column)
         empty = _empty(expr, self._type_of(column), dialect)
         counted = select(func.count()).select_from(self.source).where(*limits, empty)

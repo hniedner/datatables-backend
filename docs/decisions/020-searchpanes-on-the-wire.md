@@ -120,7 +120,7 @@ true` and shows only the options whose `count` is above 0, the pill showing `cou
 
 ## The label, decided (2026-11-30)
 
-The owner's call above went to the advisor under the owner's rule of 2026-11-30, and both agreed: the library
+Decided 2026-11-30, with the advisor: the library
 HTML-escapes the label of a list it produces (`html.escape` with `quote=True`) and leaves `value` as stored, so a
 selection sends and matches the stored text (PRD-R8). The rule covers the SearchPanes label only; ColumnControl's and
 SearchBuilder's lists (#343) are run first, since a client that writes a label as text would show `&amp;`. A list the

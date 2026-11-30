@@ -474,7 +474,9 @@ new DataTable('#tickets', {
   cache them or send them on the first draw only is #341.
 - **Which columns.** On SQL a column whose type is a string type or an `Enum`, an integer, a `Numeric` that is no float,
   or a `Boolean`, declared as that kind; on OpenSearch a string column with a keyword field, a `long`, `integer`,
-  `short` or `byte` field, and a boolean. A float, a date, a column with a `search_value` hook or one declared
+  `short` or `byte` field, and a boolean. On OpenSearch a value longer than the keyword field's `ignore_above` (256
+  under dynamic mapping) is in no list, as the field holds no term for it; it could not be selected anyway, being over
+  255 characters. A float, a date, a column with a `search_value` hook or one declared
   `searchable=False` raises `SchemaError` when the table is built. `check_mapping` reports a listed column on a
   `wildcard` field, whose counts OpenSearch gets wrong, or on a field without doc values.
 - **The selection.** A selected value finds the rows that hold it as the database compares it, with no case folding,
@@ -483,8 +485,8 @@ new DataTable('#tickets', {
   one you list yourself, and goes through the column's `search_value` hook, so a list of your own sends the plain value.
 - **The label is HTML.** SearchPanes writes an entry's `label` into the page as HTML, so the library HTML-escapes it
   and keeps `value` as stored: a value `a<b` shows as `a<b`, and selecting it sends `a<b`. A client that renders the
-  label as text shows `value` instead, and its own empty message for `null`. A list you add yourself is yours to
-  escape.
+  label as text would show `a&lt;b`; have it show `value`, and its own empty message for `null`. A list you add
+  yourself is yours to escape.
 - **Not answered yet.** `cascadePanes` and `viewTotal` are refused with 422 until #342. DataTables 2 sends no JSON
   body of its own, and an `ajax.data` that returns a string breaks SearchPanes, as it breaks ColumnControl; send the
   default form, or use DataTables 3's `submitAs: 'json'`.
