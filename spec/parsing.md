@@ -59,9 +59,9 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   `!=` `red`, `contains` `red`, `without` `red`, `between` and `!between` `a` `b`, `null` and `!null` with no value),
   at the top level and in a nested group, as JSON and as a form, raises `MalformedRequest` naming `searchBuilder` with
   the message `Invalid searchBuilder parameter: a SearchBuilder condition is on a column of SearchBuilder's array type,
-  which the server does not answer. Set the column's searchBuilderType to string, or remove the condition.`, which
-  holds nothing the client sent. `without` `red` with `type` `string` raises `MalformedRequest` naming `searchBuilder` without that
-  message (PRD-P6).
+  which the server does not answer. Set the column's searchBuilderType to the type the server declares for it, such
+  as string, or remove the condition.`, which holds nothing the client sent. `without` `red` with `type` `string`
+  raises `MalformedRequest` naming `searchBuilder` without that message (PRD-P6).
 - **SPEC-P5.11** [all] An unfinished criterion with `type` `array` on `colour`, as JSON and as a form: no condition,
   the condition `''` or `undefined`, no `origData`, `=` or `without` with no value, `=` with the value `''`, and
   `between` on `price` with one value → every row, as without it (PRD-F30).

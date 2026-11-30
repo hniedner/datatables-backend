@@ -132,8 +132,8 @@ SearchBuilder's `array` type (PRD-D7), which is idle only while unfinished (PRD-
 - **Reason:** DataTables omits empty arrays (READ, its 3.1.5 serializer), and ColumnControl sends an idle search on
   every request, counting it active only with a value or the `empty` and `notEmpty` logics (READ, ColumnControl
   2.1.3); dropping an active filter would answer fewer filters than asked, with no sign. The refusal of an array
-  criterion names SearchBuilder's array type and the fix: give the column the `searchBuilderType` `string`, or remove
-  the condition.
+  criterion names SearchBuilder's array type and the fix: give the column the `searchBuilderType` of the type the
+  server declares for it, or remove the condition.
 - **Priority:** must
 
 #### PRD-P6

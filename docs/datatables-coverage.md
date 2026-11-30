@@ -48,7 +48,7 @@ The sources are DataTables 3.1.6 and 2.3.8, SearchBuilder 2.1.1 and 1.8.4, Searc
 | --- | --- | --- |
 | SearchBuilder: the `searchBuilder` tree (`logic`, `criteria`, `condition`, `data`, `origData`, `type`, `value`) | Answered by the column's declared type; the client's `type` never changes it, and its `array` type is refused | PRD-F27, PRD-F28, PRD-F30, PRD-F36 to PRD-F38, PRD-D7 |
 | SearchBuilder: string, number and date conditions (moment and luxon included) | Answered; a date also takes `contains`, which SearchBuilder does not send | PRD-F21, PRD-F22, PRD-F27 |
-| SearchBuilder: array conditions | Refused once finished, with the fix: give the column the `searchBuilderType` `string`; an unfinished one adds nothing | PRD-P5, PRD-D7, PRD-F30, section 3 |
+| SearchBuilder: array conditions | Refused once finished, with the fix: give the column the `searchBuilderType` of its declared type; an unfinished one adds nothing | PRD-P5, PRD-D7, PRD-F30, section 3 |
 | SearchBuilder: `searchBuilder.options` in the answer, the `=` select lists | Added by the app (docs/usage.md, "SearchBuilder options from the data"); without them `=` and `!=` take typed text, which is answered | PRD-R5, decision 017 |
 | SearchPanes: `searchPanes[col][i]`, `searchPanes_null` | Refused when a pane holds a selection (*open*, #320) | PRD-P5, PRD-L2 |
 | SearchPanes: `searchPanes_options`, `searchPanesLast` | Ignored | PRD-P3 |

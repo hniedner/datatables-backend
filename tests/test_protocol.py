@@ -1087,7 +1087,8 @@ def test_a_searchbuilder_group_logic_refusal_keeps_its_own_message():
 
 ARRAY_REFUSAL = (
     "Invalid searchBuilder parameter: a SearchBuilder condition is on a column of SearchBuilder's array type, which the "
-    "server does not answer. Set the column's searchBuilderType to string, or remove the condition."
+    "server does not answer. Set the column's searchBuilderType to the type the server declares for it, such as "
+    'string, or remove the condition.'
 )
 
 

@@ -241,7 +241,8 @@ _REFUSALS = {
     ),
     'searchbuilder_array': (
         "a SearchBuilder condition is on a column of SearchBuilder's array type, which the server does not answer. Set "
-        "the column's searchBuilderType to string, or remove the condition."
+        "the column's searchBuilderType to the type the server declares for it, such as string, or remove the "
+        'condition.'
     ),
     'search_function': 'a fixed or grouped search holds a function, which the server cannot run. Give it a text term.',
     'search_group_column': "a grouped search's columns must be indexes of the request's columns.",
