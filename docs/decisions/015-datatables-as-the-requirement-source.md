@@ -5,9 +5,9 @@ This is the record of the audit that checked every PRD statement citing SvelteDT
 
 ## What was decided, and by whom
 
-- jQuery DataTables is the requirement source. The library stays as true to DataTables as is sensible; where SvelteDT
-  and DataTables differ, the library follows DataTables (owner, 2026-11-29). SvelteDT's own goal is to mirror
-  DataTables, so the two rarely pull apart.
+- jQuery DataTables is the requirement source, for this library and for SvelteDT. The library stays as true to
+  DataTables as is sensible. SvelteDT may improve on it with additions that do not break it, and the library supports
+  both frontends; where the two conflict, the library follows DataTables (owner, 2026-11-29).
 - 1.0 does not wait on SvelteDT. Its recorded request fixtures become an added test once they exist (#48).
 - Every requirement whose only reason was SvelteDT now gives a reason of its own or DataTables' (this audit).
 - `length=-1`, which DataTables sends whenever paging is off and for an "All" entry in `lengthMenu`, is answered with

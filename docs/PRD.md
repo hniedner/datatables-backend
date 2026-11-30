@@ -38,7 +38,8 @@ What exists (READ, researched 2026-11-19):
   before it, and a major leaves once SpryMedia stops releasing it.
 - **SvelteDT** ([hniedner/sveltedt](https://github.com/hniedner/sveltedt), public), a frontend that mirrors DataTables.
   Its connection helper (its PRD-B20) speaks the same protocol in the bracketed form, the dotted form or a JSON body,
-  and needs no parameter of its own; where it departs from DataTables, the library follows DataTables.
+  and needs no parameter of its own. SvelteDT may add to DataTables' contract where that helps, never breaking it, and
+  the library supports both frontends; where the two conflict, DataTables decides.
 - **Developers of Python web apps** (FastAPI, Starlette, Flask, Django with SQLAlchemy) who show database or
   search-index data in a table.
 
