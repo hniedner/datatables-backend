@@ -215,8 +215,8 @@ class ColumnControlSearch(_Model):
     empty value with a logic other than ``empty`` and ``notEmpty``, which adds nothing, as ColumnControl itself counts
     it. An active one with no logic is refused, and so is a date comparison (a value, and a logic other than ``empty``
     and ``notEmpty``, which read no date) whose ``mask`` leaves out ``YYYY``, ``MM`` or ``DD``: the client then compares
-    months or years, the server whole days. ``type`` is read only to read
-    the date control's ``mask``; any other field the client sends is ignored."""
+    months, years or days of any year, the server whole days. ``type`` is read only to read the date control's
+    ``mask``; any other field the client sends is ignored."""
 
     value: str = ''
     logic: Annotated[str, AfterValidator(_closed_logic)] = ''
