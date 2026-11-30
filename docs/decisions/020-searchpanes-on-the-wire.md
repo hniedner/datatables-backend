@@ -4,12 +4,13 @@ This is the record of issue #338, step (a) of #320: run SearchPanes before its s
 (#340) are built, since #320's design was written from SearchPanes' source alone. Nothing here is a requirement. Every
 line marked [RUN] was run on 2026-11-30; [READ] is from the source at the lines cited.
 
-The finding: the design holds, with four changes for #339 and #340 and one question for the owner.
+The finding: the design holds, with four findings for #339 to #341, one of them a question for the owner.
 
 - In the default mode SearchPanes shows the lists of the first answer only; later answers' lists are stored but not
   shown until the page rebuilds its panes. So a list per draw is not needed for the panes to work (#341).
 - An empty option and a value `''` send the same thing in a form body, and the `searchPanes_null` flag is also true for
-  a value `0` or `false`. So NULL and `''` are one option, and the server reads the value, never the flag.
+  a JSON number `0` or boolean `false` (the text `'0'` and `'false'` give false). So NULL and `''` are one option, and
+  the server reads the value, never the flag.
 - A label is inserted into the page as HTML. A list read from the data carries the data's text into the page as
   markup unless something escapes it (the owner's call, at the end).
 - With SearchPanes' default `threshold` a pane is hidden when its column has many distinct values for the table's
@@ -27,8 +28,8 @@ The finding: the design holds, with four changes for #339 and #340 and one quest
   on every column (except case I), answers each request from a fake `XMLHttpRequest` with three rows and the case's
   `searchPanes.options`, then clicks pane rows with real `mousedown`, `mouseup` and `click` events (Ctrl held for a
   second value), waits 600 ms after each, and prints the `searchPanes` parameters of the last request and every pane's
-  rows. A run is void if jsdom reports an error the tables below do not show; `errors` stayed empty in every case on
-  both majors.
+  rows. A run is void if jsdom reports an error the tables below do not show; `errors` stayed empty in every case that
+  finished (on DataTables 2, M and M2 do not run: see the JSON body below).
 - Line numbers are `js/dataTables.searchPanes.js` of 3.0.1.
 
 ## What the panes read from the answer
@@ -38,7 +39,7 @@ The same on both majors [RUN]:
 | Case | Answer's `searchPanes.options` | What the panes show |
 | --- | --- | --- |
 | A | no `searchPanes` key | every pane "No data available in table" |
-| B | `{status: [...], owner: [...]}` on every answer | each pane its list, the pill showing `total` |
+| B | `{status: [...], owner: [...]}` on every answer | each pane its list and a count per option |
 | C | lists on the first answer only | the first lists, kept through later draws; selections work |
 | C2 | the first answer `open 2`, `closed 1`; later ones `open 5`, `reopened 1` | the first list and counts, unchanged |
 | D | a list for `status` only | Status its list; Owner "No data available in table" |
@@ -52,8 +53,11 @@ The same on both majors [RUN]:
   panes [RUN]. A stored later answer is what `rebuildPane()` builds from (:414, :2413) [READ, not run].
 - A label is written into the pane's cell as HTML (:900-910); a label `''` is shown as the empty message, by default
   `<em>Empty</em>` (:266, :1701) [READ]. H shows the markup reaching the page [RUN].
-- A pane is hidden unless `show: true` when its distinct values divided by `recordsTotal` exceed `threshold`, 0.6 by
-  default, or it holds one value (:713-720, :1715) [READ]; I [RUN].
+- In the default mode the count shown is `total`: the pane reads only `total` (:711) and shows `{total}` (:1699)
+  [READ]; in B `count` equals `total`, so the run cannot tell them apart.
+- A pane with no `show` and no `threshold` of its own is hidden when its distinct values divided by `recordsTotal`
+  exceed `threshold`, 0.6 by default (:1720); unless `show: true`, a pane with one value is hidden too (:718-724)
+  [READ]; I [RUN].
 
 ## What a selection sends
 
@@ -75,7 +79,7 @@ a request with a selection also carries `searchPanesLast`, the `data` of the pan
 | F | a column `data: 'status'`, `name: 'state'` | `[status][0]=open` | `false` |
 
 - The handler that runs is the one `_startup` installs (:2942-3010), which sets the flag to `!value` [READ]; E2 shows it
-  is also true for `0` and `false` [RUN]. So the flag does not mean "empty"; the value does.
+  is also true for a JSON `0` and `false` [RUN]. So the flag does not mean "empty"; the value does.
 - In a form body the empty option and a value `''` cannot be told apart [RUN, E].
 - A pane without a selection sends nothing in a form body.
 
@@ -105,8 +109,9 @@ true` and shows only the options whose `count` is above 0, the pill showing `cou
   no entry shows "No data available in table": over the cap the pane is empty, and the WARNING is how the adopter
   learns why. `docs/usage.md` names `searchPanes.show` (or a `threshold`) for a pane the page must show.
 - #341: since the default mode shows only the first answer's lists, the measurement decides between a list per draw,
-  a cache, or lists only on the first draw (DataTables numbers its first request `draw` 1; a later `rebuildPane()` then
-  shows those first lists). Not decided here.
+  a cache, or lists only on the first draw. That revises #341's "no first-draw signal": DataTables numbers its first
+  request `draw` 1 [RUN on DataTables 2, in M's error text; not recorded on DataTables 3], and a later `rebuildPane()`
+  would then show those first lists (:2413, :2517) [READ]. Not decided here.
 - The label, for the owner: SearchPanes inserts it as HTML, and the library writes it from the data. PRD-R7 leaves
   escaping row values to the page, where `columns.render` (for example DataTables' `text` renderer) is the page's
   means; the pane's label has no such hook. Recommendation: the library HTML-escapes the label (`&`, `<`, `>`, `"`,
