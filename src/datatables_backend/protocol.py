@@ -214,10 +214,10 @@ _COLUMNCONTROL_LOGICS = frozenset([
     'greater', 'greaterOrEqual', 'less', 'lessOrEqual',
 ])  # fmt: skip
 
-#: What a refusal of ColumnControl's part (PRD-F45) or of a fixed or grouped search (PRD-F46) says, by the error that
-#: raised it. Keyed by the kind of error, not by the field it is under: ``logic`` is also SearchBuilder's group field,
-#: and ``search`` holds two of these (PRD-E4). ``too_long`` is Pydantic's own: the lists of fixed and grouped searches
-#: are the protocol's only fields with a ``max_length``.
+#: What a refusal of ColumnControl's part (PRD-F45), of a fixed or grouped search (PRD-F46) or of a SearchBuilder
+#: array criterion (PRD-P5) says, by the error that raised it. Keyed by the kind of error, not by the field it is
+#: under: ``logic`` is also SearchBuilder's group field, and ``search`` holds two of these (PRD-E4). ``too_long`` is
+#: Pydantic's own: the lists of fixed and grouped searches are the protocol's only fields with a ``max_length``.
 _REFUSALS = {
     'columncontrol_logic': (
         'a ColumnControl search sent a logic the server does not answer. Offer only contains, notContains, equal, '
@@ -238,6 +238,10 @@ _REFUSALS = {
     'columncontrol_list': (
         'a ColumnControl list is neither an array nor an object keyed by whole-number indexes. Send an array, or an '
         'object keyed 0, 1, 2 and so on.'
+    ),
+    'searchbuilder_array': (
+        "a SearchBuilder condition is on a column of SearchBuilder's array type, which the server does not answer. Set "
+        "the column's searchBuilderType to string, or remove the condition."
     ),
     'search_function': 'a fixed or grouped search holds a function, which the server cannot run. Give it a text term.',
     'search_group_column': "a grouped search's columns must be indexes of the request's columns.",
@@ -353,16 +357,50 @@ def _no_condition(value: object) -> object:
     return None if value in ('', 'undefined') else value
 
 
+def values_taken(condition: str) -> int:
+    """How many values a SearchBuilder condition takes: none for ``null`` and ``!null``, two for ``between`` and
+    ``!between``, else one."""
+    return 0 if condition in ('null', '!null') else 2 if condition in ('between', '!between') else 1
+
+
+def _finished(fields: Mapping[object, object]) -> bool:
+    """Whether a criterion as the client sent it is finished (PRD-F30): a condition, a column, and a non-empty value
+    for each value its condition takes. A field of the wrong type counts as missing; the field's own check reports
+    it."""
+    condition = _no_condition(fields.get('condition'))
+    values = fields.get('value', [])
+    if not isinstance(condition, str) or not fields.get('origData') or not _is_list(values):
+        return False
+    needed = values_taken(condition)
+    return sum(1 for value in values[:needed] if value) >= needed
+
+
+def _finished_array(value: object) -> bool:
+    """Whether ``value``, a criterion as the client sent it, is finished and of SearchBuilder's ``array`` type."""
+    if not isinstance(value, Mapping):
+        return False
+    fields = cast('Mapping[object, object]', value)  # `isinstance` leaves its keys and values unknown
+    return fields.get('type') == 'array' and _finished(fields)
+
+
 class SearchCriterion(_Model):
-    """A SearchBuilder condition. ``origData`` names the column; ``type`` is the client's guess and is not trusted.
-    A new criterion has no condition and no column yet, and the client sends it so; it is unfinished (PRD-F30), and
-    so is one with no value for a condition that takes one."""
+    """A SearchBuilder condition. ``origData`` names the column; ``type`` is the client's guess and is not trusted,
+    except that a finished criterion of SearchBuilder's ``array`` type is refused (PRD-P5, PRD-D7), whatever its
+    condition, ``without`` included. A new criterion has no condition and no column yet, and the client sends it so;
+    it is unfinished (PRD-F30), and so is one with no value for a condition that takes one."""
 
     condition: Annotated[Condition | None, BeforeValidator(_no_condition)] = None
     origData: str = ''
     data: str = ''
     type: str = ''
     value: list[str] = []
+
+    @model_validator(mode='before')
+    @classmethod
+    def _not_an_array(cls, value: object) -> object:
+        if _finished_array(value):
+            raise _refusal('searchbuilder_array')
+        return value
 
 
 class SearchGroup(_Model):

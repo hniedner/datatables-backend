@@ -43,6 +43,7 @@ from .protocol import SchemaError
 from .protocol import Search
 from .protocol import SearchCriterion
 from .protocol import SearchGroup
+from .protocol import values_taken
 
 log = logging.getLogger('datatables_backend')
 
@@ -228,8 +229,6 @@ _CONDITIONS: Mapping[ColumnType, frozenset[str]] = {
     'boolean': _EQUALITY_AND_EMPTY,
 }
 _BOOLEANS: Mapping[str, bool] = {'true': True, '1': True, 'false': False, '0': False}
-#: The values `between` and `!between` take: the two ends of a range
-_BETWEEN_VALUES = 2
 #: The quotes that enclose a phrase, opening and closing: a word shorter than this holds no pair
 _QUOTE_MARKS = 2
 _DECEMBER = 12
@@ -1216,7 +1215,7 @@ def _criterion(
     condition = item.condition
     if condition is None or not item.origData:
         return None
-    needed = 0 if condition in ('null', '!null') else _BETWEEN_VALUES if condition in ('between', '!between') else 1
+    needed = values_taken(condition)
     # A blank value is the empty text, which SearchBuilder's own client does not apply either (PRD-F30); one space is
     # a value. Kept out here, it counts as missing below
     texts = [text for text in item.value[:needed] if text]
