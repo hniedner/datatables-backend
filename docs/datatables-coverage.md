@@ -53,10 +53,9 @@ The sources are DataTables 3.1.6 and 2.3.8, SearchBuilder 2.1.1 and 1.8.4, Searc
 | SearchPanes: `searchPanes[col][i]`, `searchPanes_null` | Refused when a pane holds a selection (*open*, #320) | PRD-P5, PRD-L2 |
 | SearchPanes: `searchPanes_options`, `searchPanesLast` | Ignored | PRD-P3 |
 | SearchPanes: `searchPanes.options` in the answer | Not produced, so the panes are empty under server-side processing (*open*, #320) | PRD-L2 |
-| ColumnControl: text and number searches | Answered | PRD-F45 |
+| ColumnControl: text, number and date searches | Answered; a date by whole day, and a `mask` without the year, month or day refused | PRD-F45, PRD-F21 |
 | ColumnControl: the list (`searchList`) | Answered as a list of values | PRD-F45, PRD-F38 |
 | ColumnControl: the list's options in the answer | Added by the app (docs/usage.md, "ColumnControl list options from the data") | PRD-R5, decision 007 |
-| ColumnControl: the date control | Refused when active (*open*, #323) | PRD-F45 |
 | Scroller | Answered: it pages with `start` and `length` | PRD-C3, PRD-C10 |
 | StateSave | Answered: a restored state arrives as ordinary parameters | - |
 | ColReorder | Answered: columns are matched by name | PRD-D1 |

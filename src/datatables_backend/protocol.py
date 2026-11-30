@@ -181,9 +181,9 @@ _COLUMNCONTROL_REFUSALS = {
     'columncontrol_no_logic': (
         "a ColumnControl search sent a value without a logic. Send the control's logic with its value."
     ),
-    'columncontrol_date': (
-        "ColumnControl's date search is not answered. Remove the date control from this column, or give the column a "
-        'text search control.'
+    'columncontrol_mask': (
+        'a ColumnControl date search sent a mask that leaves out the year, month or day, but the server compares whole '
+        "days. Remove the control's mask, or give it YYYY, MM and DD."
     ),
     'columncontrol_entry': (
         'a ColumnControl list holds a value that is neither text nor a whole number. Give each option a text or '
@@ -194,6 +194,10 @@ _COLUMNCONTROL_REFUSALS = {
         'object keyed 0, 1, 2 and so on.'
     ),
 }
+
+
+#: The parts of the date control's ``mask`` a comparison of whole days needs; the client tests each as a substring.
+_DAY_MASK = ('YYYY', 'MM', 'DD')
 
 
 def _refusal(kind: LiteralString) -> PydanticCustomError:
@@ -209,20 +213,23 @@ def _closed_logic(logic: str) -> str:
 class ColumnControlSearch(_Model):
     """ColumnControl's column search: a value and a logic from a closed set. It sends an idle one on every request, an
     empty value with a logic other than ``empty`` and ``notEmpty``, which adds nothing, as ColumnControl itself counts
-    it. An active one with no logic, or with the date control's ``type``, is refused. ``type`` is read only to refuse
-    the date control; ``mask`` and any other field the client sends is ignored."""
+    it. An active one with no logic is refused, and so is a date comparison (a value, and a logic other than ``empty``
+    and ``notEmpty``, which read no date) whose ``mask`` leaves out ``YYYY``, ``MM`` or ``DD``: the client then compares
+    months, years or days of any year, the server whole days. ``type`` is read only to read the date control's
+    ``mask``; any other field the client sends is ignored."""
 
     value: str = ''
     logic: Annotated[str, AfterValidator(_closed_logic)] = ''
     type: str = ''
+    mask: str = ''
 
     @model_validator(mode='after')
     def _answerable(self) -> ColumnControlSearch:
-        active = bool(self.value) or self.logic in ('empty', 'notEmpty')
         if self.value and not self.logic:
             raise _refusal('columncontrol_no_logic')
-        if active and self.type == 'date':
-            raise _refusal('columncontrol_date')
+        compares = bool(self.value) and self.logic not in ('empty', 'notEmpty')
+        if compares and self.type == 'date' and self.mask and not all(part in self.mask for part in _DAY_MASK):
+            raise _refusal('columncontrol_mask')
         return self
 
 
@@ -538,8 +545,9 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
 
     ColumnControl's per-column part is read (PRD-F45): ``columns[i][columnControl][search]`` as a value and a logic, and
     ``columns[i][columnControl][list]`` as text entries, as JSON or as a form; its idle search and empty list add
-    nothing. A logic outside the closed set, a value with no logic, an active search of the date control, and a list
-    entry that is neither text nor a whole number are refused, each with a message that says what to change.
+    nothing. A logic outside the closed set, a value with no logic, a date comparison whose mask leaves out the
+    year, month or day, and a list entry that is neither text nor a whole number are refused, each with a message that
+    says what to change.
 
     Raises:
         MalformedRequest: the request holds no DataTables parameter (an empty one, or DataTables 1.9's form), or

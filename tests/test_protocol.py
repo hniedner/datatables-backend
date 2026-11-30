@@ -772,6 +772,7 @@ ACTIVE_COLUMNCONTROL = {
     'empty': {'search': {**_CLIENT_SEARCH, 'logic': 'empty'}},
     'notEmpty': {'search': {**_CLIENT_SEARCH, 'logic': 'notEmpty'}},
     'greater': {'search': {'value': '5', 'logic': 'greater', 'type': 'num'}},
+    'date': {'search': {'value': '2024-03-05', 'logic': 'greater', 'type': 'date', 'mask': 'YYYY-MM-DD'}},
     'list': {'list': {'0': 'a', '1': 'b'}},
 }
 
@@ -829,10 +830,6 @@ _LOGIC_REFUSAL = (
     'Invalid columns parameter: a ColumnControl search sent a logic the server does not answer. Offer only contains, '
     'notContains, equal, notEqual, starts, ends, empty and notEmpty (a number control also greater, greaterOrEqual, '
     'less and lessOrEqual), or remove the control from the table.'
-)
-_DATE_REFUSAL = (
-    "Invalid columns parameter: ColumnControl's date search is not answered. Remove the date control from this column, "
-    'or give the column a text search control.'
 )
 _LIST_REFUSAL = (
     'Invalid columns parameter: a ColumnControl list holds a value that is neither text nor a whole number. Give each '
@@ -928,23 +925,33 @@ def test_a_columncontrol_list_entry_that_is_a_whole_number_reads_as_its_text():
         assert parse_request(encoded).columns[2].columnControl.list == ['1']
 
 
-@pytest.mark.parametrize(
-    'search',
-    [
-        {'value': '2024-03-05', 'logic': 'greater', 'type': 'date', 'mask': ''},
-        {'value': '', 'logic': 'empty', 'type': 'date', 'mask': ''},
-        {'value': 'ann', 'logic': 'notEmpty', 'type': 'date', 'mask': ''},
-    ],
-    ids=['value', 'empty', 'notEmpty'],
-)
-def test_an_active_columncontrol_date_search_is_refused_naming_the_date_control(search: dict[str, Any]):
-    """SPEC-P5.7: the date control is not answered (its value can carry a zone, and the client compares instants where
-    the library compares days); the idle date shape still parses (SPEC-P5.3)."""
-    body = _with_columncontrol({'search': search})
+@pytest.mark.parametrize('mask', ['YYYY-MM', 'YYYY', 'MM-DD', 'YYYY-DD', 'yyyy-mm-dd', 'SENTINEL-MASK-YYYY-MM'])
+@pytest.mark.parametrize('logic', ['equal', 'notEqual', 'greater', 'less', 'greaterOrEqual'])
+def test_a_columncontrol_date_comparison_with_a_mask_coarser_than_a_day_is_refused_naming_the_mask(
+    mask: str, logic: str
+):
+    """SPEC-P5.7: the library answers the date control by whole day (PRD-F21), so a comparison under a mask without
+    each of `YYYY`, `MM` and `DD` (case-sensitive, as the client checks it) asks for what it does not answer: a month,
+    a year, a day of any year. The refusal names ColumnControl and the mask and quotes neither the mask nor the value
+    sent (PRD-E4; the marked `SENTINEL` ones show it, since a fix may well name `YYYY`, `MM` and `DD` itself). The same
+    mask on the idle search the client sends on every request, and on `empty` and `notEmpty`, which read no date,
+    still parses. Catches a coarse mask answered as a day (a filter that silently means something else), a part of
+    the mask left unchecked (`YYYY-DD` lacks only `MM`), a refusal that quotes what was sent, and one that also refuses
+    the idle search, which would refuse every request of such a table, or the two that ignore the mask."""
+    body = _with_columncontrol({'search': {'value': 'SENTINEL-VALUE', 'logic': logic, 'type': 'date', 'mask': mask}})
     for encoded in (body, as_pairs(body)):
         with pytest.raises(MalformedRequest) as refused:
             parse_request(encoded)
-        assert str(refused.value) == _DATE_REFUSAL
+        message = str(refused.value)
+        assert message.startswith('Invalid columns parameter: ')
+        assert 'ColumnControl' in message
+        assert 'mask' in message
+        assert 'SENTINEL' not in message  # the marked mask and value; a real mask's `YYYY` may name the fix
+        assert refused.value.parameter == 'columns'
+    for kept_logic, value in (('equal', ''), ('empty', ''), ('notEmpty', 'ann')):
+        kept = _with_columncontrol({'search': {'value': value, 'logic': kept_logic, 'type': 'date', 'mask': mask}})
+        for encoded in (kept, as_pairs(kept)):
+            assert parse_request(encoded).columns[2].columnControl.search.logic == kept_logic
 
 
 def test_a_searchbuilder_group_logic_refusal_keeps_its_own_message():
