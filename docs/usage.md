@@ -372,11 +372,12 @@ table, set a limit where the query runs. Each engine's setting is listed in
   only part of the hits. `fetch` raises `PartialResultError` for it and logs `opensearch_answer_partial` (PRD-E9,
   PRD-E14), so a partial page is never shown as complete.
 
-A client that leaves does not stop the query. With FastAPI on uvicorn, a route keeps running after its client
-disconnects, whether it is `async def` or `def`. Its answer is then sent to nobody (MEASURED 2026-11-29: a route that
-took `DataTablesParams` and waited 2 seconds, with the client gone after 0.3 seconds, ran to its end on Starlette
-1.10.0 with FastAPI 0.165.0 and on Starlette 0.40.0 with FastAPI 0.133.0, both on uvicorn 0.55.0). A timeout on the
-database is what bounds the work.
+The library does not stop a query when its client leaves; whether anything does is up to the application's stack.
+With FastAPI on uvicorn, a route keeps running after its client disconnects, whether it is `async def` or `def`. Its
+answer is then sent to nobody (MEASURED 2026-11-29: an `async def` and a `def` route, each taking `DataTablesParams`
+and waiting 2 seconds, with the client gone after 0.3 seconds, each ran to its end on Starlette 1.10.0 with FastAPI
+0.165.0 and on Starlette 0.40.0 with FastAPI 0.133.0, both on uvicorn 0.55.0). A timeout on the database is what
+bounds the work.
 
 The library has no background jobs, polling or webhooks. A DataTables request is interactive, and the page drops an
 answer whose `draw` is stale. Jobs need storage, workers and authorisation. Those belong to the application, as

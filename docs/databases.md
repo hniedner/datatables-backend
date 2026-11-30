@@ -884,7 +884,7 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
 
   | Engine | Setting | Unit | When it fires |
   |---|---|---|---|
-  | PostgreSQL | `statement_timeout` (`SET`, `ALTER ROLE ... SET`, or the connection's `options`) | ms | `QueryCanceled` (SQLSTATE 57014), an `OperationalError` |
+  | PostgreSQL | `statement_timeout` (`SET`, `ALTER ROLE ... SET`, or the connection's `options`) | ms | SQLSTATE 57014: psycopg raises `QueryCanceled`, an `OperationalError`; asyncpg's `QueryCanceledError` reaches SQLAlchemy as its base `Error` |
   | MySQL | `max_execution_time` (session or global), or the `MAX_EXECUTION_TIME(N)` hint | ms | the statement is stopped with an error; it applies to `SELECT` only, which is all the library sends |
   | MariaDB | `max_statement_time` (session or global) | s | the statement is stopped with an error |
   | SQL Server | pyodbc's `Connection.timeout`, set on each new connection (SQLAlchemy's `connect` event) | s | `OperationalError` with SQLSTATE HYT00 or HYT01 |
@@ -895,7 +895,8 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
 - **Example:** on SQLite with 400,000 rows, a progress handler that stops a query after 10 ms made `fetch_sync` of a
   global search raise SQLAlchemy's `OperationalError` wrapping `sqlite3.OperationalError: interrupted`, after 0.01 s.
 - **How it is known:** the SQLite row is MEASURED 2026-11-29 (SQLAlchemy 2.1.9, Python 3.14, a scratch run of
-  `fetch_sync`). That psycopg's `QueryCanceled` is an `OperationalError` is READ in psycopg 3.3.9. That `fetch` raises
+  `fetch_sync`). That psycopg's `QueryCanceled` is an `OperationalError` is READ in psycopg 3.3.9, and asyncpg's
+  mapping in SQLAlchemy 2.1.9 (`dialects/postgresql/asyncpg.py`, `_asyncpg_error_translate`). That `fetch` raises
   `PartialResultError` for `timed_out: true` is READ in `src/datatables_backend/opensearch.py` (`partial_answer`) and
   pinned by `tests/test_opensearch.py` (SPEC-E9.4). That opensearch-py's `timeout` defaults to 10 seconds and raises
   `ConnectionTimeout` is READ in opensearch-py 3.2.0 (`connection/base.py`, `exceptions.py`). The rest is documented,
