@@ -4336,22 +4336,39 @@ def test_a_list_over_the_bound_is_left_out_even_when_its_counts_are_inexact(capl
     assert [record.msg for record in caplog.records] == ['datatables_too_many_options']
 
 
-@pytest.mark.parametrize('missing', ['sum_other_doc_count', 'doc_count_error_upper_bound', 'doc_count'])
-def test_a_list_answer_missing_a_count_raises(missing: str):
+@pytest.mark.parametrize(
+    ('missing', 'where'),
+    [
+        ('sum_other_doc_count', 'terms'),
+        ('doc_count_error_upper_bound', 'terms'),
+        ('doc_count', 'buckets'),
+        ('doc_count', 'empty'),
+    ],
+    ids=['sum-other', 'error-bound', 'bucket-count', 'empty-count'],
+)
+def test_a_list_answer_missing_a_count_raises(missing: str, where: str):
     """SPEC-R8.10: a count missing from the answer (a proxy, another engine) must not read as 0, which would show a cut
-    or inexact list as whole, or an option with no rows."""
+    or inexact list as whole, an option with no rows, or no empty entry. Each count is dropped alone, so each read is
+    shown to raise."""
 
     class Dropping(PanesClient):
         def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
             answer = copy.deepcopy(super().search(index=index, body=body))  # its buckets are the shared fixture's
-            for aggregation in answer.get('aggregations', {}).values():
-                aggregation.pop(missing, None)
-                for entry in aggregation.get('buckets', []):
-                    entry.pop(missing, None)
+            for holder in count_holders(answer.get('aggregations', {}), where):
+                holder.pop(missing)
             return answer
 
     with pytest.raises(KeyError):
         panes_table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), Dropping())
+
+
+def count_holders(aggregations: dict[str, Any], where: str) -> list[dict[str, Any]]:
+    """The parts of a list search's aggregations that hold counts: the `terms` aggregations, their buckets, or the
+    empty entries' filter aggregations (the ones without buckets)."""
+    terms = [aggregation for aggregation in aggregations.values() if 'buckets' in aggregation]
+    empty = [aggregation for aggregation in aggregations.values() if 'buckets' not in aggregation]
+    buckets = [entry for aggregation in terms for entry in aggregation['buckets']]
+    return {'terms': terms, 'buckets': buckets, 'empty': empty}[where]
 
 
 def test_the_empty_option_of_a_string_column_is_a_missing_field_or_the_empty_string():
