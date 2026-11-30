@@ -53,6 +53,8 @@ from ._plan import declared_key
 from ._plan import mistake
 from ._plan import plan
 from ._plan import refused
+from ._plan import refused_with_counts
+from ._plan import too_many_rows
 from .cache import AsyncTotalStore
 from .cache import TotalStore
 from .cache import key_digest
@@ -63,6 +65,7 @@ from .cache import write_total
 from .cache import write_total_async
 from .columns import Column
 from .columns import ColumnType
+from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import InvalidFilter
@@ -223,8 +226,10 @@ class _CountBody(TypedDict):
 class _Request:
     search: _SearchBody
     count: _CountBody | None  # None: nothing filters, so the filtered count is the total
-    beyond: InvalidFilter | None = None  # set: the page is past the result window, so the counts run first (PRD-C11)
-    flipped: list[_Query] = field(default_factory=list)  # the sort of a reversed page (PRD-C10), if beyond
+    #: The counts run first (PRD-C11): the page is past the result window, or all rows (`length` -1) are asked for,
+    #: which the filtered count sizes
+    counted: bool = False
+    flipped: list[_Query] = field(default_factory=list)  # the sort of a reversed page (PRD-C10), if counted
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
     #: async requests of one table run half way together. Empty when the table has no cache.
     key: str = ''
@@ -313,29 +318,33 @@ class SearchTable:
         share a cached total; those with different ones never do (PRD-C15).
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once; only a
-        page beyond the result window sends anything first, the counts of PRD-C11, and then a reversed search for a
-        page near the end, none for the refusal or the empty page. Any other failure raises, a partial answer as
-        ``PartialResultError``.
+        page beyond the result window and a request for all rows (``length`` -1) send anything first, the counts of
+        PRD-C11, and then the search the filtered count sizes, a reversed one for a page near the end, none for a
+        refusal or the empty page. All rows are answered when they are at most the smaller of the ``max_length`` the
+        request was read with and ``max_result_window``, and otherwise refused with ``page_out_of_range`` and the
+        counts. Any other failure raises, a partial
+        answer as ``PartialResultError``.
         """
         try:
             request = self._request(params, scope)
         except InvalidFilter as found:
             return refused(params, found)
-        if request.beyond is not None:
-            return await self._fetch_beyond(params, request, client)
+        if request.counted:
+            return await self._fetch_counted(params, request, client)
         return await self._fetch_within(params, request, client)
 
-    async def _fetch_beyond(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
-        """A page beyond the result window: the filtered count runs first, and the total's when ``_total`` needs one
-        (PRD-C11). Then comes the reversed search of a page near the end or, when there is none, the empty page or the
-        refusal with those counts (``_past_the_window``)."""
+    async def _fetch_counted(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
+        """A page the counts decide: the filtered count runs first, and the total's when ``_total`` needs one
+        (PRD-C11). Then comes the search they size (``_counted_page``) or, when there is none, its answer."""
         filtered = self._count(await client.count(index=self.index, body=request.filtered_count))
         total = await self._total_async(client, request, filtered)
-        if (page := self._reversed_page(params, request, filtered)) is None:
-            return self._past_the_window(params, cast('InvalidFilter', request.beyond), total, filtered)
-        answer = await client.search(index=self.index, body=page)
+        page = self._counted_page(params, request, total, filtered)
+        if isinstance(page, DTResponse):
+            return page
+        body, reverse = page
+        answer = await client.search(index=self.index, body=body)
         _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
-        return self._response(params, answer, total, filtered, reverse=True)
+        return self._response(params, answer, total, filtered, reverse=reverse)
 
     async def _fetch_within(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
         """A page within the window: the search first; then a count of its query when the search's total is only a
@@ -361,19 +370,21 @@ class SearchTable:
             request = self._request(params, scope)
         except InvalidFilter as found:
             return refused(params, found)
-        if request.beyond is not None:
-            return self._fetch_beyond_sync(params, request, client)
+        if request.counted:
+            return self._fetch_counted_sync(params, request, client)
         return self._fetch_within_sync(params, request, client)
 
-    def _fetch_beyond_sync(self, params: DTParams, request: _Request, client: _SyncClient) -> DTResponse:
-        """``_fetch_beyond`` on a sync client."""
+    def _fetch_counted_sync(self, params: DTParams, request: _Request, client: _SyncClient) -> DTResponse:
+        """``_fetch_counted`` on a sync client."""
         filtered = self._count(client.count(index=self.index, body=request.filtered_count))
         total = self._total(client, request, filtered)
-        if (page := self._reversed_page(params, request, filtered)) is None:
-            return self._past_the_window(params, cast('InvalidFilter', request.beyond), total, filtered)
-        answer = client.search(index=self.index, body=page)
+        page = self._counted_page(params, request, total, filtered)
+        if isinstance(page, DTResponse):
+            return page
+        body, reverse = page
+        answer = client.search(index=self.index, body=body)
         _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
-        return self._response(params, answer, total, filtered, reverse=True)
+        return self._response(params, answer, total, filtered, reverse=reverse)
 
     def _fetch_within_sync(self, params: DTParams, request: _Request, client: _SyncClient) -> DTResponse:
         """``_fetch_within`` on a sync client."""
@@ -484,8 +495,9 @@ class SearchTable:
 
         Raises:
             InvalidFilter: the one of the user's mistakes that decides the answer, from the plan or from the clauses
-                built here. It is raised in one place, once every clause is built. A page beyond the result window is
-                no raise: it is the last step of PRD-E3, and the request holds it for the counts to run first.
+                built here. It is raised in one place, once every clause is built. A page beyond the result window and
+                too many rows for all rows are no raise: they are the last step of PRD-E3, decided once the counts have
+                run first.
         """
         mistakes = Mistakes()
         request = plan(params, self.columns, _describe, mistakes)
@@ -501,30 +513,25 @@ class SearchTable:
             with mistakes.part():  # a number the field refuses (step 3) waits for the plan's own, earlier mistakes
                 must.append(_compile(request.search_builder))
         mistakes.raise_first()
-        beyond = None
-        if params.start + params.length > self.max_result_window:  # the last step of PRD-E3, so any other mistake won
-            beyond = mistake(
-                'datatables_page_out_of_range',
-                f'This table can be paged through its first {self.max_result_window:,} rows only. Go back to an '
-                'earlier page, or narrow the search so fewer rows match.',
-            )
+        # The last step of PRD-E3, so any other mistake won
+        counted = params.length == ALL_ROWS or params.start + params.length > self.max_result_window
         search: _SearchBody = {
             'query': {'bool': {'must': must}} if must else {'match_all': {}},
             'from': params.start,
-            'size': params.length,
+            'size': params.length,  # all rows: `_counted_page` sets it from the filtered count
             'track_total_hits': True,
             # The id is in the hit, not in `_source`; the key is a column of another field, so the list is never empty
             '_source': [column.source for column in self.columns if column.source != _DOCUMENT_ID],
             'sort': _sort(request, self.unique_key),
         }
         count: _CountBody = {'query': {'bool': {'must': limits}} if limits else {'match_all': {}}}
-        flipped = _sort(request, self.unique_key, flip=True) if beyond else []
+        flipped = _sort(request, self.unique_key, flip=True) if counted else []
         key = (
             key_digest(f'{self.index} {json.dumps(limits, sort_keys=True, default=str)}')
             if self.total_cache is not None
             else ''
         )
-        return _Request(search, count if request.filtered else None, beyond, flipped, key)
+        return _Request(search, count if request.filtered else None, counted, flipped, key)
 
     # -- running ----------------------------------------------------------------------------------------------------
 
@@ -568,22 +575,42 @@ class SearchTable:
             raise PartialResultError(f'The count of {self.index} did not cover every shard.')
         return int(cast('_CountAnswer', answer)['count'])
 
-    def _reversed_page(self, params: DTParams, request: _Request, filtered: int) -> _SearchBody | None:
-        """The search of a page beyond the result window that the reverse sort reaches (PRD-C10): the rows
-        ``start`` to ``end - 1``, ``end`` being ``min(start + length, filtered)``, are the first ones of the flipped
-        sort from position ``filtered - end``, and ``from`` plus ``size`` is ``filtered - start``, within the window.
-        None when ``start`` is at or past the end (an empty page, PRD-C3) or the page is in the middle (PRD-C12)."""
-        if params.start >= filtered or filtered - params.start > self.max_result_window:
-            return None
-        end = min(params.start + params.length, filtered)
-        return {**request.search, 'from': filtered - end, 'size': end - params.start, 'sort': request.flipped}
+    def _counted_page(
+        self, params: DTParams, request: _Request, total: int, filtered: int
+    ) -> DTResponse | tuple[_SearchBody, bool]:
+        """The search of a page the counts decide, and whether it is reversed; or, with no search, its answer: the
+        empty page when ``start`` is at or past the end (PRD-C3 wins), else a refusal carrying the real counts, of all
+        rows over their maximum or of a page in the middle beyond the window (PRD-C12).
 
-    def _past_the_window(self, params: DTParams, beyond: InvalidFilter, total: int, filtered: int) -> DTResponse:
-        """The answer for a page beyond the result window, once the counts are in: an empty page when ``start`` is at
-        or past the end (PRD-C3 wins), else the refusal carrying the real counts (PRD-C12)."""
+        All rows are the ``filtered - start`` rows from ``start``, held to the smaller of the request's maximum and the
+        window: as many as the window holds are always reached, the ordinary way or reversed, so all rows are never
+        refused with the window's text, which sends the user to an earlier page they do not have. A page within the
+        window is searched the ordinary way. One beyond it that the reverse sort reaches (PRD-C10): the rows ``start``
+        to ``end - 1``, ``end`` being ``min(start + length, filtered)``, are the first ones of the flipped sort from
+        position ``filtered - end``, and ``from`` plus ``size`` is ``filtered - start``, within the window."""
         if params.start >= filtered:
             return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=[])
-        return refused(params, beyond).model_copy(update={'recordsTotal': total, 'recordsFiltered': filtered})
+        maximum = min(params.max_length, self.max_result_window)
+        if (refusal := too_many_rows(params, total, filtered, maximum)) is not None:
+            return refusal
+        length = filtered - params.start if params.length == ALL_ROWS else params.length
+        if params.start + length <= self.max_result_window:  # only all rows: any other page is counted beyond it
+            return {**request.search, 'size': length}, False
+        if filtered - params.start <= self.max_result_window:
+            end = min(params.start + length, filtered)
+            body: _SearchBody = {
+                **request.search,
+                'from': filtered - end,
+                'size': end - params.start,
+                'sort': request.flipped,
+            }
+            return body, True
+        beyond = mistake(
+            'datatables_page_out_of_range',
+            f'This table can be paged through its first {self.max_result_window:,} rows only. Go back to an earlier '
+            'page, or narrow the search so fewer rows match.',
+        )
+        return refused_with_counts(params, beyond, total, filtered)
 
     def _response(
         self, params: DTParams, answer: Mapping[str, object], total: int, filtered: int, *, reverse: bool = False

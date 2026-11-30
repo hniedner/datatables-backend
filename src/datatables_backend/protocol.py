@@ -29,6 +29,7 @@ from pydantic import BeforeValidator
 from pydantic import ConfigDict
 from pydantic import Discriminator
 from pydantic import Field
+from pydantic import PrivateAttr
 from pydantic import Tag
 from pydantic import TypeAdapter
 from pydantic import ValidationError
@@ -42,8 +43,11 @@ if TYPE_CHECKING:
 
 log = logging.getLogger('datatables_backend')
 
-#: The default largest page a request may ask for. DataTables' "All" sends -1 and is refused.
+#: The default largest page a request may ask for, and the most rows a request for all of them (``length`` -1) is
+#: answered with.
 MAX_PAGE_LENGTH = 1000
+#: The ``length`` DataTables sends for every row: whenever paging is off, and for an "All" entry of ``lengthMenu``
+ALL_ROWS = -1
 #: The largest ``draw`` and ``length``: DataTables' own counters are 32-bit. (An order index is bounded by the
 #: request's own columns.)
 MAX_PAGING_NUMBER = 2**31 - 1
@@ -100,6 +104,13 @@ def _whole_number(value: object) -> int:
 
 #: A paging number or an order index: an integer, and never a JSON boolean, a fraction or a loosely written number
 _Integer = Annotated[int, BeforeValidator(_whole_number)]
+
+
+def _page_length(value: int) -> int:
+    """A ``length`` from 1, or -1 for all rows: the field's bounds let 0 through, which is neither (PRD-P13)."""
+    if value == 0:
+        raise PydanticCustomError('page_length', 'not a page length')
+    return value
 
 
 def _true_or_false(value: object) -> bool:
@@ -321,15 +332,20 @@ _MAX_LENGTH = 'datatables_backend.max_length'
 
 class DTParams(_Model):
     """A parsed DataTables request. Validated, by ``parse_request`` or any other way, its ``order`` indexes are within
-    its ``columns`` and its ``length`` is at most ``MAX_PAGE_LENGTH``, or the ``max_length`` ``parse_request`` was
-    given. ``model_construct``, ``model_copy(update=...)`` and assigning a field do not validate, and such an instance
-    stays unchecked when it is validated again or is a field of another model."""
+    its ``columns`` and its ``length`` is -1 (all rows) or from 1 to ``MAX_PAGE_LENGTH``, or to the ``max_length``
+    ``parse_request`` was given, which ``fetch`` holds all rows to as well. ``model_construct``,
+    ``model_copy(update=...)`` and assigning a field do not validate, and such an instance stays unchecked when it is
+    validated again or is a field of another model.
+
+    Two requests are equal only when they were also read with the same maximum: one read with ``max_length=50`` is
+    not equal to the same request read with the default, since all rows are answered differently."""
 
     #: Bounds on the field, not in an alias: after `_Integer`'s validator, an alias's bounds reach the JSON schema as
-    #: `ge` and `le`, which JSON Schema does not know
+    #: `ge` and `le`, which JSON Schema does not know. The schema of `length` reads from -1 (all rows): it does not
+    #: say that 0 is refused, which only an `anyOf` could
     draw: _Integer = Field(default=0, ge=0, le=MAX_PAGING_NUMBER)
     start: _Integer = Field(default=0, ge=0, le=MAX_START)
-    length: _Integer = Field(default=10, ge=1, le=MAX_PAGING_NUMBER)
+    length: Annotated[_Integer, AfterValidator(_page_length)] = Field(default=10, ge=ALL_ROWS, le=MAX_PAGING_NUMBER)
     columns: list[DTColumn] = []
     order: list[DTOrder] = []
     search: Search = Search()
@@ -339,6 +355,8 @@ class DTParams(_Model):
     #: ``searchPanesLast`` with a selection; those are accepted or ignored.
     searchPanes: Annotated[dict[str, object], AfterValidator(_no_selection)] = {}
     searchPanes_null: Annotated[dict[str, object], AfterValidator(_no_selection)] = {}
+    #: The largest ``length`` the request was read with, which ``fetch`` holds a request for all rows to (PRD-P13)
+    _max_length: int = PrivateAttr(default=MAX_PAGE_LENGTH)
 
     @model_validator(mode='wrap')
     @classmethod
@@ -369,7 +387,14 @@ class DTParams(_Model):
                 'Invalid length parameter: at most {max_length} rows per request.',
                 {'max_length': max_length},
             )
+        params._max_length = max_length
         return params
+
+    @property
+    def max_length(self) -> int:
+        """The most rows this request may be answered with: the ``max_length`` ``parse_request`` read it with, else
+        ``MAX_PAGE_LENGTH``. ``fetch`` holds a request for all rows (``length`` -1) to it."""
+        return self._max_length
 
 
 class DTResponse(_Model):
@@ -584,9 +609,10 @@ def _what_to_send(error: ErrorDetails) -> str | None:
         return _COLUMNCONTROL_REFUSALS[error['type']]
     where = tuple(error['loc'])
     if len(where) == 1 and where[0] in _RANGES:
-        if error['type'] in ('greater_than_equal', 'less_than_equal'):
+        if error['type'] in ('greater_than_equal', 'less_than_equal', 'page_length'):
             low, high = _RANGES[where[0]]
-            return f'send a whole number from {low} to {high}.'
+            every = '-1 for all rows, or ' if where[0] == 'length' else ''
+            return f'send {every}a whole number from {low} to {high}.'
         return 'send a whole number, as DataTables does.'
     return _FIELDS.get(where[-1]) if where and isinstance(where[-1], str) else None
 

@@ -1207,6 +1207,29 @@ def test_a_page_read_by_the_reversed_sort_is_the_page_the_ordinary_way_gives(
                 assert got.errorCode == 'page_out_of_range', where
 
 
+@pytest.mark.parametrize(
+    ('window', 'start', 'expected'),
+    [
+        (None, 0, (None, ['a1', 'b2', 'c3', 'd4', 'e5'])),
+        (3, 2, (None, ['c3', 'd4', 'e5'])),  # 3 rows from `start`, past the window: the reversed sort reads them
+        (3, 0, ('page_out_of_range', [])),  # 5 rows from `start`, more than the window reaches
+    ],
+    ids=['every-row', 'reversed', 'refused'],
+)
+def test_all_rows_are_answered_by_the_cluster_or_refused_with_its_counts(
+    client: OpenSearch, window: int | None, start: int, expected: tuple[str | None, list[str]]
+):
+    """SPEC-C12.9, measured: a request for all rows (`length` -1) runs the count first, then a search of `size`
+    `filtered - start`, ordinary or reversed. The recording client cannot show that the cluster takes that size or
+    the reversed body for it, nor that the count it refuses by is the one the search reports."""
+    options: dict[str, Any] = {} if window is None else {'max_result_window': window}
+    all_rows = SearchTable(INDEX, COLUMNS, unique_key='id', **options)
+    asked = request(*NAMES, start=start, length=-1, order=[{'column': 0, 'dir': 'asc'}])
+    response = all_rows.fetch_sync(asked, client)
+    assert (response.errorCode, [row['id'] for row in response.data]) == expected
+    assert (response.recordsTotal, response.recordsFiltered) == (5, 5)
+
+
 def test_a_renamed_column_is_searched_by_its_stored_field_and_reaches_the_client_by_its_name(client: OpenSearch):
     """SPEC-D2.1: `author` reads `meta.author`: a column search on it finds Bob's document, and the row has `author`,
     never `meta` nor the dotted field."""

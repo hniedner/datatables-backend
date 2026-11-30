@@ -143,11 +143,13 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]). The rules below are
   name: then the order is skipped. The global search leaves such a column out.
 - A bad filter, date, number or page is answered with a stable error code (`invalid_filter`, `invalid_date`,
   `invalid_number`, `page_out_of_range`; [all eight][rules-errors]), not with a failed query. The FastAPI adapter sends
-  it as HTTP 200. It is found before the page is queried: on OpenSearch a page beyond the result window runs the
-  counts first, one or two.
+  it as HTTP 200. It is found before the page is queried: on OpenSearch a page beyond the result window, and on
+  every backend a request for all rows, runs the counts first, one or two.
 - The page length has a ceiling of 1000 rows by default (`MAX_PAGE_LENGTH`). A request for more is refused:
   `parse_request` raises `MalformedRequest`, and the FastAPI dependency `DataTablesParams` answers 422. `parse_request`
-  takes another limit as `max_length`, and the dependency keeps the default ([page length][usage-length]).
+  takes another limit as `max_length`, and the dependency keeps the default ([page length][usage-length]). All rows
+  (`length` -1, which DataTables sends with paging off and for an "All" menu entry) are answered when at most that
+  many match, and otherwise refused with `page_out_of_range`, never cut short: turn paging on, or raise `max_length`.
 - The library sets no timeout, and with FastAPI on uvicorn a client that leaves does not stop its query. Bound a slow
   query with a timeout on the database or the OpenSearch client ([slow queries and timeouts][usage-timeouts]).
 - The library's own error messages and log lines never contain a search value or a name the client sent; a name is

@@ -30,6 +30,7 @@ import unicodedata
 
 from .columns import Column
 from .columns import ColumnType
+from .protocol import ALL_ROWS
 from .protocol import Condition
 from .protocol import DTColumn
 from .protocol import DTOrder
@@ -121,6 +122,7 @@ MISTAKES: Mapping[str, tuple[ErrorCode, int]] = {
     'datatables_value_surplus': ('invalid_filter', 4),  # more values than the condition takes
     'datatables_boolean_unreadable': ('invalid_filter', 4),
     'datatables_page_out_of_range': ('page_out_of_range', 5),
+    'datatables_all_rows_refused': ('page_out_of_range', 5),  # more rows match than `length` -1 is answered with
 }
 
 
@@ -177,6 +179,26 @@ def refused(params: DTParams, found: InvalidFilter) -> DTResponse:
     """The answer to the user's mistake, logged once: never their text, and a column only by its declared name."""
     log.warning(found.event, extra={'error_code': found.code, 'column': found.column})
     return DTResponse(draw=params.draw, error=str(found), errorCode=found.code)
+
+
+def refused_with_counts(params: DTParams, found: InvalidFilter, total: int, filtered: int) -> DTResponse:
+    """``refused``, carrying the real counts: a page the counts decided, which a client can still offer a way back
+    from (PRD-C12)."""
+    return refused(params, found).model_copy(update={'recordsTotal': total, 'recordsFiltered': filtered})
+
+
+def too_many_rows(params: DTParams, total: int, filtered: int, maximum: int) -> DTResponse | None:
+    """The refusal of a request for all rows (``length`` -1) when more than ``maximum`` match from ``start``, with
+    the counts (PRD-C12); None for one whose rows fit, one past the end (PRD-C3) and any other length. All rows are
+    never cut short: with paging off, the rows past a cut could not be reached. The text offers no page length, which
+    a table with paging off does not have."""
+    if params.length != ALL_ROWS or filtered - params.start <= maximum:
+        return None
+    found = mistake(
+        'datatables_all_rows_refused',
+        f'This table shows all its rows only when at most {maximum:,} match. Narrow the search so fewer rows match.',
+    )
+    return refused_with_counts(params, found, total, filtered)
 
 
 _STRING_CONDITIONS = frozenset(

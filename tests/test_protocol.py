@@ -100,7 +100,6 @@ def test_a_searchbuilder_tree_keeps_groups_and_criteria_apart():
 @pytest.mark.parametrize(
     ('body', 'message'),
     [
-        ({'length': -1}, 'length'),  # DataTables' "All"
         ({'start': -5}, 'start'),
         ({'start': -1}, 'start'),  # SPEC-P9.1
         ({'start': 2**53}, 'start'),  # SPEC-P10.1: one above the largest start
@@ -278,7 +277,9 @@ def test_a_searchbuilder_criterion_with_value1_and_value2_is_read_as_without_the
         ({'start': 1.5}, 'Invalid start parameter: send a whole number, as DataTables does.'),
         ({'start': -5}, 'Invalid start parameter: send a whole number from 0 to 9007199254740991.'),
         ({'length': '10.0'}, 'Invalid length parameter: send a whole number, as DataTables does.'),
-        ({'length': -1}, 'Invalid length parameter: send a whole number from 1 to 2147483647.'),
+        # SPEC-P13.7: neither a page length nor all rows (-1)
+        ({'length': 0}, 'Invalid length parameter: send -1 for all rows, or a whole number from 1 to 2147483647.'),
+        ({'length': -2}, 'Invalid length parameter: send -1 for all rows, or a whole number from 1 to 2147483647.'),
         (
             {'columns': [{'data': 'a'}, {'data': 'b'}], 'order': [{'column': 'x', 'dir': 'asc'}]},
             'Invalid order parameter: column must be a whole number.',
@@ -1079,9 +1080,38 @@ def test_a_length_from_one_to_the_limit_is_read(length: int):
     assert parse_request({'length': length}).length == length
 
 
-@pytest.mark.parametrize('length', [0, -1, 1001])
+@pytest.mark.parametrize('request_', [{'length': -1}, [('length', '-1')]], ids=['json', 'form'])
+def test_all_rows_is_read_from_json_and_from_a_form(request_: Any):
+    """SPEC-P13.7: DataTables sends -1 whenever paging is off and for an "All" menu entry; refused, such a table got
+    no answer at all."""
+    assert parse_request(request_).length == -1
+
+
+@pytest.mark.parametrize(
+    'sent',
+    [{'draw': 1, 'max_length': 5000}, [('draw', '1'), ('max_length', '5000')]],
+    ids=['json', 'form'],
+)
+def test_a_request_cannot_raise_its_own_ceiling(sent: Any):
+    """SPEC-P13.10: `max_length` is the server's setting, so a client's key of that name is ignored, never read as the
+    limit; a model field of that name would let a request for all rows ask for every row of the table."""
+    as_pairs = isinstance(sent, list)
+    assert parse_request(sent, max_length=10).max_length == 10
+    longer = [*sent, ('length', '11')] if as_pairs else {**sent, 'length': 11}
+    with pytest.raises(MalformedRequest):
+        parse_request(longer, max_length=10)
+
+
+def test_two_requests_are_equal_only_when_read_with_the_same_maximum():
+    """SPEC-P13.11: the same request read under another `max_length` answers all rows differently, so it is not
+    equal; an app that compares or deduplicates requests sees the difference."""
+    assert parse_request({'length': 10}, max_length=50) != parse_request({'length': 10})
+    assert parse_request({'length': 10}, max_length=50) == parse_request({'length': 10}, max_length=50)
+
+
+@pytest.mark.parametrize('length', [0, -2, 1001])
 def test_a_length_outside_one_to_the_default_limit_is_refused(length: int):
-    """SPEC-P13.1: without a `max_length`, the limit is 1000."""
+    """SPEC-P13.1: without a `max_length`, the limit is 1000; 0 and -2 are no page length and no "All"."""
     with pytest.raises(MalformedRequest) as refused:
         parse_request({'length': length})
     assert refused.value.parameter == 'length'

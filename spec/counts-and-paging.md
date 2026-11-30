@@ -48,6 +48,10 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   `mode` of its original direction (`min` for `asc`, `max` for `desc`), which OpenSearch sorts a field of several
   values by, so that the flip reverses exactly the order it flips. An ordinary body carries no `mode`.
 - **SPEC-C11.1** [OS] Recording: a `page_out_of_range` answer runs only the count calls, before any page search.
+- **SPEC-C11.2** [all] Recording, `length` -1 (all rows): the filtered count runs before the page. SQL: a refusal
+  runs only the two `count(*)` statements. OS: one count of the table's query (the total is its reuse, PRD-C8), then
+  one search whose `from` is `start` and whose `size` is the count minus `start`; a refusal sends that count and no
+  search.
 - **SPEC-C12.1** [OS] With `max_result_window` 3 and rows 1 to 10: `start` 4, `length` 3 → errorCode
   `page_out_of_range`, `recordsTotal` 10, `recordsFiltered` 10, `data` `[]`.
 - **SPEC-C12.2** [OS] Recording: no call changes index settings (`put_settings` is never called).
@@ -59,6 +63,26 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
 - **SPEC-C12.5** [OS container] With the scope `exists pages` (4 documents) and `max_result_window` 2, ordered by `id`:
   `start` 3 and `length` 1, the reversed last page, → row `e5` and counts 4 and 4; `start` 1 and `length` 2 →
   `page_out_of_range`, `recordsTotal` 4 (not 5, the index's count) and `recordsFiltered` 4.
+- **SPEC-C12.6** [SQL] `length` -1 (all rows) over the 5 rows, read with `max_length` M: with M 1000 and `order`
+  `age` desc → rows 5, 2, 4, 1, 3 (every row, in that order); with M 5 → rows 1 to 5; with M 3 and `start` 2 → rows
+  3, 4, 5 (the rows from `start` fit, though more rows match than M); with M 3 and `start` 7 → none, with both
+  counts. Recording: the page statement asks for at most M rows, never `LIMIT -1` (which SQLite reads as no limit).
+- **SPEC-C12.7** [all] `length` -1 over 5 rows, read with `max_length` 4 → `page_out_of_range`, `recordsTotal` 5,
+  `recordsFiltered` 5, `data` `[]`, never the first 4 rows; the message is
+  `This table shows all its rows only when at most 4 match. Narrow the search so fewer rows match.`
+  The maximum is held to the filtered count, not the total: SQL, a global search `example` (3 of the 5 rows) with
+  M 3 → rows 1, 4, 5 and with M 2 → `page_out_of_range`, counts 5 and 3; OpenSearch, 7 of 40 rows matching with M 7
+  → answered and with M 6 → `page_out_of_range`, counts 40 and 7.
+- **SPEC-C12.8** [OS] Recording only, with scripted answers, `max_result_window` 3, rows 1 to 10 and `length` -1
+  read with the default maximum 1000: the maximum for all rows is the smaller one, 3. `start` 8 → one reversed search
+  (PRD-C10) of `from` 0 and `size` 2, rows 9, 10; `start` 7 → `from` 0 and `size` 3, rows 8, 9, 10; `start` 0 →
+  `page_out_of_range` with the message of `SPEC-C12.7` naming 3 (never the window's message of `SPEC-E4.24`, which
+  sends the user to an earlier page), counts 10 and 10, and no search. With the window 10 over 5 rows, `start` 5 or 9
+  → none, and no search (PRD-C3).
+- **SPEC-C12.9** [OS container] `length` -1 over the five documents, ordered by `id`: with the default window →
+  `a1` to `e5`, counts 5 and 5; with a table window of 3 and `start` 2 → `c3`, `d4`, `e5`, read by the reversed sort;
+  with that window and `start` 0 → `page_out_of_range`, counts 5 and 5, `data` `[]`. The cluster answers the count
+  and both searches the library sends for them.
 - **SPEC-C13.1** [OS] Recording only, with scripted answers: with `max_result_window` 3, `start` 8 and `length` 3,
   the count answers 10 and the reversed page search answers the hits 11, 10 (an index that grew after the count) →
   rows 10, 11, no error, and no `create_pit` call.

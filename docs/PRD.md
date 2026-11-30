@@ -200,15 +200,21 @@ the request's columns (PRD-O1) names `order`.
 
 #### PRD-P13
 
-`length` is between 1 and a configured maximum (default 1000); any other value, "All" (`-1`) included, raises
-`MalformedRequest`. A `DTParams` validated without `parse_request` is held by Pydantic's own validation to the default
-maximum; one that `parse_request` read keeps its length when it is validated again. A configured maximum that is no
-whole number of at least 1 raises `TypeError` or `ValueError` before the request is read.
+`length` is between 1 and a configured maximum (default 1000), or `-1` for all rows; any other value raises
+`MalformedRequest`. All rows are answered with every row from `start` when `recordsFiltered` minus `start` is at most
+the maximum the request was read with, and otherwise refused with `page_out_of_range` and the real counts (PRD-C12);
+they are never cut short. A `DTParams` validated without `parse_request` is held by Pydantic's own validation to the
+default maximum, for a page and for all rows alike, and so is the `model_dump()` of one read with another maximum,
+validated anew; one that `parse_request` read keeps its length and its maximum when it is validated again. A key of
+the request never sets the maximum. A configured maximum that is no whole number of at least 1 raises `TypeError` or
+`ValueError` before the request is read.
 
 - **Reason:** An unbounded page is the first way a table query goes wrong; DataTables' default length menu tops at
-  100 (READ, 3.1.6 dataTables.mjs:12421), so 1000 leaves room for a larger choice. A route that takes `DTParams` as its body is the most natural use of Pydantic, so it
-  gets the same ceiling, not none. A bad maximum is the server's mistake: answered as the client's, 0 would refuse
-  every page.
+  100 (READ, 3.1.6 dataTables.mjs:12421), so 1000 leaves room for a larger choice. DataTables sends `-1` whenever
+  paging is off and for an "All" menu entry (READ, 3.1.6 dataTables.mjs:5659), so refusing it left such a table with
+  no answer; with paging off, rows past a cut could not be reached, so too many rows are refused, not cut. A route
+  that takes `DTParams` as its body is the most natural use of Pydantic, so it gets the same ceiling, not none. A bad
+  maximum is the server's mistake: answered as the client's, 0 would refuse every page.
 - **Priority:** must
 
 #### PRD-P14
@@ -1265,16 +1271,23 @@ direction, and the hits are shown in the reverse of the order they come in.
 #### PRD-C11
 
 To decide PRD-C10, the filtered count, plus the total count when PRD-C8 does not reuse it, may run before the page
-query; these are the only queries that may run before a refusal. The filtered count is a `_count` of the search's own
-query, so it is exact whatever a search's total says (PRD-C9).
+query; these are the only queries that may run before a refusal. On every backend they also run first for a request
+for all rows (`length` `-1`, PRD-P13), which the filtered count decides and, on OpenSearch, sizes. The filtered count
+is a `_count` of the search's own query, so it is exact whatever a search's total says (PRD-C9).
 
-- **Reason:** Telling a near-end page from a middle one needs the total.
+- **Reason:** Telling a near-end page from a middle one needs the total, and all rows are answered only when the
+  count says they fit; an OpenSearch search takes no size of "all".
 - **Priority:** must
 
 #### PRD-C12
 
 Any other OpenSearch page beyond `max_result_window` is refused with `page_out_of_range`, and the answer carries the
 real `recordsTotal` and `recordsFiltered`. The library never changes cluster settings such as `max_result_window`.
+On every backend, a request for all rows of which more match from `start` than its maximum (PRD-P13) is refused the
+same way, with a text of its own. On OpenSearch that maximum is the smaller of the request's and `max_result_window`:
+all rows that fit it are a page of `recordsFiltered - start` rows, which PRD-C10 always reaches, the ordinary way or
+reversed, so all rows are never refused with the window's text, which sends the user to an earlier page that a table
+with paging off does not have.
 
 - **Reason:** OpenSearch would reject it; the counts let a client offer a way back (DataTables logs the `error`, READ
   3.1.6 dataTables.mjs:5517-5519, and still shows the counts, INFERRED from :5609-5611 and :5712-5713). Owner's decision of 2026-11-19 for 1.0: the first and last pages always work (PRD-C10, PRD-C11), and a
@@ -1413,6 +1426,8 @@ SQL integer column's range or more than 38 digits on SQL Server (PRD-F25), or a 
 A refused order entry (PRD-O1, PRD-D6) is a mistake of step 4, so a mistake of step 1, 2 or 3 anywhere in the request
 is answered before it.
 A number that is not finite, such as `1e400`, is a value its column cannot read: a mistake of step 2.
+Step 5 covers both refusals of PRD-C12: an OpenSearch page beyond the window, and all rows (`length` `-1`) when more
+match than their maximum (PRD-P13).
 
 - **Reason:** One code per kind of mistake, decidable when a request holds several.
 - **Priority:** must
@@ -1446,7 +1461,8 @@ when it parsed as a valid integer, and none otherwise (PRD-A10).
 #### PRD-E7
 
 Every user mistake is found while parsing, planning or building the query, before the page is queried (the count of
-PRD-C11 may run first).
+PRD-C11 may run first). That count runs first on every backend for a request for all rows (`length` `-1`), whose
+refusal it decides (PRD-C12).
 
 - **Reason:** A filter error is never a half-run query.
 - **Priority:** must

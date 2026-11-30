@@ -101,7 +101,7 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
 - **SPEC-P12.3** [core] Of two refusals in one request, `parse_request` names the earlier check's parameter: a
   field's own refusal (`columns[0][searchable]` `yes`) before an `order` index outside the columns and before `length`
   5000; that `order` index before `length` 5000.
-- **SPEC-P13.1** [core] `length` 1 and 1000 parse; 0, -1 and 1001 → `MalformedRequest`; with the maximum set to 50,
+- **SPEC-P13.1** [core] `length` 1 and 1000 parse; 0, -2 and 1001 → `MalformedRequest`; with the maximum set to 50,
   51 → `MalformedRequest`, whose message is `Invalid length parameter: at most 50 rows per request.`
 - **SPEC-P13.2** [core] `DTParams.model_validate` reads `length` 1000 and refuses 1001 with a `ValidationError` whose
   message is `Invalid length parameter: at most 1000 rows per request.`, with no context and with a context of the
@@ -117,6 +117,20 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
 - **SPEC-P13.6** [core] `parse_request` with `max_length` 0 or -1 → `ValueError`, and with `True`, 1.5, `"1000"` or
   `None` → `TypeError`, each saying `max_length must be a whole number of at least 1`, none a `MalformedRequest`, and
   nothing is logged.
+- **SPEC-P13.7** [core] `length` -1 (all rows) parses, as the JSON number and as the form's text `-1`; 0 and -2 →
+  `MalformedRequest` whose message is
+  `Invalid length parameter: send -1 for all rows, or a whole number from 1 to 2147483647.`
+- **SPEC-P13.8** [OS] Recording: a `DTParams` validated without `parse_request`, with `length` -1, is held to the
+  default maximum: a filtered count of 1000 → one search of `size` 1000; of 1001 → `page_out_of_range` and no search,
+  its message naming the maximum as `at most 1,000 match`, with the thousands separator.
+- **SPEC-P13.9** [SQL] `length` -1 that `parse_request` read with `max_length` 4, over 5 rows, passed as the instance
+  through `DTParams.model_validate` and through a field of an app's model (both return it as it is) →
+  `page_out_of_range` naming 4: the maximum it was read with stays, where the default 1000 would answer the rows.
+- **SPEC-P13.10** [core] A request that sends a `max_length` of its own (5000), as JSON and as a form, read by
+  `parse_request` with the maximum 10 → its `max_length` is 10, and `length` 11 → `MalformedRequest`: a client
+  cannot raise its own ceiling.
+- **SPEC-P13.11** [core] The same request read with `max_length` 50 and with the default → not equal; read twice with
+  50 → equal.
 - **SPEC-P14.1** [core] `columns[0][searchable]`, `columns[0][orderable]`, `columns[0][search][regex]` and
   `search[regex]` as the JSON booleans, and as the text `true` and `false` (form and JSON), read as `True` and
   `False`; as `"yes"`, `"True"`, `"TRUE"`, `"on"`, `"1"`, the empty text, the JSON integers 0, 1 and 2, or `null`, →

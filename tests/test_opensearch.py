@@ -1330,6 +1330,113 @@ async def test_the_async_fetch_sizes_a_reversed_page_of_a_filtered_set_by_the_fi
     assert (client.searches[0]['from'], client.searches[0]['size']) == (0, 2)
 
 
+def every_row(max_length: int = 1000, **body: Any) -> DTParams:
+    """A request for all rows (`length` -1), read under ``max_length``."""
+    columns = [{'data': name, 'searchable': True, 'orderable': True} for name in NAMES]
+    return parse_request({'draw': 1, 'start': 0, 'length': -1, 'columns': columns, **body}, max_length=max_length)
+
+
+@pytest.mark.parametrize(
+    ('max_length', 'start', 'from_', 'size'),
+    [(1000, 0, 0, 5), (5, 0, 0, 5), (3, 2, 2, 3)],
+    ids=['fits', 'exactly-the-maximum', 'from-start'],
+)
+def test_all_rows_are_one_search_sized_by_the_count_that_ran_before_it(
+    max_length: int, start: int, from_: int, size: int
+):
+    """SPEC-C11.2: the filtered count runs first and sizes the search (`size` -1 is no body a cluster
+    takes); the rows are every one from `start`, and the counts are the count's."""
+    client = Docs(5)
+    response = bounded(10).fetch_sync(every_row(max_length, start=start), client)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == (None, 5, 5)
+    assert row_ids(response) == [str(number) for number in range(start + 1, 6)]
+    assert [(body['from'], body['size']) for body in client.searches] == [(from_, size)]
+    assert client.counts == [EVERYTHING]
+
+
+@pytest.mark.parametrize('start', [5, 9], ids=['at-the-end', 'past-the-end'])
+def test_all_rows_from_past_the_end_are_an_empty_page_and_no_search(start: int):
+    """SPEC-C12.8 with PRD-C3: a size of 0 needs no search."""
+    client = Docs(5)
+    response = bounded(10).fetch_sync(every_row(start=start), client)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered, response.data) == (None, 5, 5, [])
+    assert client.searches == []
+
+
+def test_all_rows_over_the_maximum_are_refused_after_the_count_and_no_search():
+    """SPEC-C12.7, SPEC-C11.2, SPEC-E7.2: one row over the maximum the request was read with is refused, with the real
+    counts and the maximum in the text; only the count ran."""
+    client = Docs(5)
+    response = bounded(10).fetch_sync(every_row(4), client)
+    assert refused(response, 'page_out_of_range') == (
+        'This table shows all its rows only when at most 4 match. Narrow the search so fewer rows match.'
+    )
+    assert (response.recordsTotal, response.recordsFiltered, response.data) == (5, 5, [])
+    assert (client.searches, client.counts) == ([], [EVERYTHING])
+
+
+def test_all_rows_of_a_filtered_set_are_held_to_the_maximum_by_the_filtered_count():
+    """SPEC-C12.7 with a search: 7 of 40 rows match, so a maximum of 7 answers them and one of 6 refuses them; held
+    to the total, both would be refused."""
+    client = Counting(total=40, filtered=7)
+    assert bounded(10).fetch_sync(every_row(7, search={'value': 'x'}), client).errorCode is None
+    response = bounded(10).fetch_sync(every_row(6, search={'value': 'x'}), client)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == ('page_out_of_range', 40, 7)
+
+
+@pytest.mark.parametrize(('filtered', 'size'), [(1000, 1000), (1001, None)])
+def test_a_dtparams_validated_without_parse_request_answers_all_rows_up_to_the_default_maximum(
+    filtered: int, size: int | None
+):
+    """SPEC-P13.8: the maximum `fetch` holds -1 to is the one the request was read with, 1000 for one that
+    `parse_request` did not read."""
+    params = DTParams.model_validate({'length': -1, 'columns': [{'data': name} for name in NAMES]})
+    client = Counting(total=filtered, filtered=filtered)
+    response = table.fetch_sync(params, client)
+    assert [body['size'] for body in client.searches] == ([size] if size else [])
+    if size is None:  # the maximum in the text as the user reads it, with its thousands separator
+        assert 'at most 1,000 match' in refused(response, 'page_out_of_range')
+    else:
+        assert response.errorCode is None
+
+
+@pytest.mark.parametrize(
+    ('start', 'expected'),
+    [(8, ['9', '10']), (7, ['8', '9', '10']), (0, 'page_out_of_range')],
+    ids=['reversed-near-the-end', 'reversed-exactly-the-window', 'refused-over-the-window'],
+)
+def test_all_rows_beyond_the_result_window_follow_the_reversed_page_or_its_refusal(start: int, expected: Any):
+    """SPEC-C12.8: all rows past the window are read by the reversed sort when they end within it of the last row
+    (PRD-C10). Otherwise they are refused as all rows, held to the window where it is below the maximum (1000 here):
+    the window's text, which sends the user to an earlier page, means nothing with paging off."""
+    client = Docs(10)
+    response = bounded(3).fetch_sync(every_row(start=start), client)
+    if expected == 'page_out_of_range':
+        assert refused(response, expected) == (
+            'This table shows all its rows only when at most 3 match. Narrow the search so fewer rows match.'
+        )
+        assert (response.recordsTotal, response.recordsFiltered, client.searches) == (10, 10, [])
+    else:
+        assert row_ids(response) == expected
+        assert [(body['from'], body['size']) for body in client.searches] == [(0, len(expected))]
+        assert client.searches[0]['sort'] == [{'id': {'order': 'desc', 'missing': '_last', 'mode': 'min'}}]
+
+
+async def test_the_async_fetch_answers_all_rows_and_refuses_them_like_the_sync_one():
+    """SPEC-C11.2, SPEC-C12.7, SPEC-C12.8 through `fetch`, which runs its calls by its own lines."""
+    for params, window in [(every_row(5), 10), (every_row(4), 10), (every_row(start=8), 3), (every_row(start=5), 10)]:
+        sync, concurrent = Docs(10 if window == 3 else 5), AsyncDocs(10 if window == 3 else 5)
+        assert await bounded(window).fetch(params, concurrent) == bounded(window).fetch_sync(params, sync)
+        assert (concurrent.searches, concurrent.counts) == (sync.searches, sync.counts)
+
+
+def test_a_filter_mistake_comes_before_a_refusal_of_all_rows():
+    """SPEC-E3.16: a mistake of the plan (step 2) is answered before anything is counted for all rows (step 5)."""
+    client = Docs(5)
+    refused(table.fetch_sync(every_row(1, **criterion('pages', '=', 'abc')), client), 'invalid_number')
+    assert (client.searches, client.counts) == ([], [])
+
+
 PARTIAL = {'total': 2, 'successful': 1, 'failed': 1}
 
 

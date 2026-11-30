@@ -87,6 +87,7 @@ from ._plan import declared_key
 from ._plan import mistake
 from ._plan import plan
 from ._plan import refused
+from ._plan import too_many_rows
 from ._plan import without_trailing_zeros
 from .cache import AsyncTotalStore
 from .cache import TotalStore
@@ -98,6 +99,7 @@ from .cache import write_total
 from .cache import write_total_async
 from .columns import Column  # noqa: TC001  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
 from .opensearch import IndexColumn  # loads no OpenSearch client library
+from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import InvalidFilter
@@ -206,7 +208,9 @@ class SQLTable:
         Requests with equal scopes may share a cached total; those with different ones never do (PRD-C15).
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
-        any statement runs; any other failure raises.
+        any statement runs; any other failure raises. A request for all rows (``length`` -1) is answered with every
+        row from ``start`` when they are at most the ``max_length`` it was read with, and otherwise refused with
+        ``page_out_of_range`` and the counts, which alone run before it (PRD-C11).
         """
         try:
             statements = self._statements(params, _dialect(source), scope)
@@ -214,6 +218,8 @@ class SQLTable:
             return refused(params, found)
         total = await self._total(source, statements)
         filtered = (await source.execute(statements.filtered)).scalar_one()
+        if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
+            return refusal
         result = await source.execute(statements.page)
         return self._response(params, total, filtered, result.mappings().all())
 
@@ -233,6 +239,8 @@ class SQLTable:
             return refused(params, found)
         total = self._total_sync(source, statements)
         filtered = source.execute(statements.filtered).scalar_one()
+        if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
+            return refusal
         rows = source.execute(statements.page).mappings().all()
         return self._response(params, total, filtered, rows)
 
@@ -258,7 +266,9 @@ class SQLTable:
         filtered_rows = filtered_rows.where(*self._conditions(request, dialect, mistakes))
         mistakes.raise_first()
         filtered = select(func.count()).select_from(filtered_rows.subquery())
-        page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(params.length)
+        # All rows are asked for at most the maximum: the filtered count, run first, refuses any more (PRD-P13)
+        length = params.max_length if params.length == ALL_ROWS else params.length
+        page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(length)
         return _Statements(total, filtered, page)
 
     def _sql(self, column: Column) -> _Expr:
