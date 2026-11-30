@@ -595,8 +595,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   → `invalid_filter`, as `SPEC-F27.1`.
 - **SPEC-F45.17** [all] With `type` `date` and the mask `''`, `YYYY-MM-DD` or `YYYY-MM-DD hh:mm`, `equal`, `notEqual`,
   `greater`, `less`, `empty` and `notEmpty` give the rows the same logic gives with `type` `text`: on `born`, each
-  comparing with `1994-03-01`, `equal` → row 1; `notEqual` → 2, 3, 4, 5 (row 3, with no date, passes, PRD-F37); `greater` →
-  4; `less` → 2, 5; `empty` → 3; `notEmpty` → 1, 2, 4, 5; a time after the day (`1994-03-01 10:30`) is ignored. A
-  value PRD-F21 cannot read as a day, `1994-03-01T10:30:00Z` (a zone) or `Jan 5 2024`, → `invalid_date` with each of
-  the four comparing logics. On OS each sends the body of `=`, `!=`, `>`, `<`, `null` and `!null` on `created`, and a
-  value with a zone → `invalid_date` with nothing sent.
+  comparing with `1994-03-01`, `equal` → row 1; `notEqual` → 2, 3, 4, 5 (row 3, with no date, passes, PRD-F37);
+  `greater` → 4; `less` → 2, 5; `empty` → 3; `notEmpty` → 1, 2, 4, 5; a time after the day (`1994-03-01 10:30`) is
+  ignored. A value PRD-F21 cannot read as a day, `1994-03-01T10:30:00Z` (a zone) or `Jan 5 2024`, → `invalid_date` with
+  each of the four comparing logics. On OS each sends the body of `=`, `!=`, `>`, `<`, `null` and `!null` on `created`,
+  and a value with a zone → `invalid_date` with nothing sent.

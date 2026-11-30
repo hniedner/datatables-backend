@@ -1083,24 +1083,26 @@ the equivalent column search or SearchBuilder condition, on every backend.
 A search is a value and a logic from a closed set: `contains`, `notContains`, `equal`, `notEqual`, `starts`, `ends`,
 `empty` and `notEmpty`, and for a number control `greater`, `greaterOrEqual`, `less` and `lessOrEqual` (read as `>`,
 `>=`, `<` and `<=`; the date control sends `greater` and `less`). `contains` is the column search of PRD-F2, as
-ColumnControl's own `contains` is; `notContains` is SearchBuilder's `!contains`. The column's declared type decides how a value is read, not the `type` the client
-sends: on a date column `equal`, `notEqual`, `greater` and `less` compare whole days as PRD-F21 does, and a value
-PRD-F21 cannot read as a day, one with a zone or offset among them, is `invalid_date`. The date control's `mask` is
-read: a date comparison is answered when its mask is empty or holds `YYYY`, `MM` and `DD`. Any other field the
-client sends is ignored. A list is an object keyed by index, or a list, of text or whole numbers, each read as its text,
-and answers as `multi_values` does (PRD-F38 bounds it). A search whose value is empty and whose logic is neither `empty`
-nor `notEmpty` is idle, and so is an empty list: they add nothing. Five shapes raise `MalformedRequest` (PRD-P5,
-PRD-E6) with a message that names ColumnControl and what to change, and holds none of what the client sent (PRD-E4,
-PRD-E10): a logic outside the set; a value with no logic; a date comparison with any other mask; a list entry that
-is neither text nor a whole number; and a list that is neither an array nor an object keyed by whole-number indexes.
+ColumnControl's own `contains` is; `notContains` is SearchBuilder's `!contains`. The column's declared type decides how
+a value is read, not the `type` the client sends: on a date column `equal`, `notEqual`, `greater` and `less` compare
+whole days as PRD-F21 does, and a value PRD-F21 cannot read as a day, one with a zone or offset among them, is
+`invalid_date`. `type` is read only to find the date control (`date`), whose `mask` is read: a date comparison (a value
+with any logic but `empty` and `notEmpty`) is answered when its mask is empty or holds `YYYY`, `MM` and `DD`. Any other
+field the client sends is ignored. A list is an object keyed by index, or a list, of text or whole numbers, each read as
+its text, and answers as `multi_values` does (PRD-F38 bounds it). A search whose value is empty and whose logic is
+neither `empty` nor `notEmpty` is idle, and so is an empty list: they add nothing. Five shapes raise `MalformedRequest`
+(PRD-P5, PRD-E6) with a message that names ColumnControl and what to change, and holds none of what the client sent
+(PRD-E4, PRD-E10): a logic outside the set; a value with no logic; a date comparison with any other mask; a list entry
+that is neither text nor a whole number; and a list that is neither an array nor an object keyed by whole-number
+indexes.
 
 - **Reason:** The owner's decisions of 2026-11-23 and 2026-11-24 (#106): a table that offers ColumnControl's filters
   gets them answered, where PRD-P5 alone refused every active one with a 422 that named neither ColumnControl nor the
   fix. The client's `contains` is the smart search a column search is, so the two agree. The owner's decisions of
-  2026-11-29 (#323): the default date control is a text input that sends what the user typed, so a value it cannot
-  read is the user's mistake, a zone included; a mask without the day makes the client compare months or years, which
-  a comparison of days would answer differently, and the integrator sets it. The wire form is recorded in
-  `docs/decisions/007-columncontrol-wire-form.md`.
+  2026-11-29 (#323): the default date control is a text input that sends what the user typed, so a value it cannot read
+  is the user's mistake, a zone included; a mask without the year, month or day makes the client compare months, years
+  or days of any year, which a comparison of days would answer differently, and the integrator sets it. The wire form is
+  recorded in `docs/decisions/007-columncontrol-wire-form.md`.
 - **Priority:** should
 
 ### 4.4 Ordering (O)
@@ -1904,9 +1906,9 @@ decides. Each difference is stated here; every other answer is the same.
 - ColumnControl's date control is answered by whole day (PRD-F21), where its client compares instants: a time typed
   after the day counts on the client and is ignored here. With moment or luxon and a display format other than
   `YYYY-MM-DD`, the client sends an instant with a zone, which is `invalid_date` here (READ ColumnControl 2.1.3, its
-  `toISO`); the default control sends the text the user typed, `/` turned into `-` (RUN, decision 007). A `mask`
-  without `YYYY`, `MM` or `DD`, with which the client compares months or years, is refused on `equal`, `notEqual`,
-  `greater` and `less`.
+  `toISO`); the default control sends the text the user typed, `/` turned into `-` (RUN, decision 007). A `mask` without
+  `YYYY`, `MM` or `DD`, with which the client compares months, years or days of any year, is refused on a comparison
+  (any logic but `empty` and `notEmpty`).
   - **Between:** Server and ColumnControl's client
   - **Requirement:** PRD-F45
 - Accent folding is the database's; DataTables' client folds accents by default, as does SvelteDT's local source.

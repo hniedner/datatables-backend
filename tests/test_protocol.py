@@ -926,7 +926,7 @@ def test_a_columncontrol_list_entry_that_is_a_whole_number_reads_as_its_text():
 
 
 @pytest.mark.parametrize('mask', ['YYYY-MM', 'YYYY', 'MM-DD', 'YYYY-DD', 'yyyy-mm-dd', 'SENTINEL-MASK-YYYY-MM'])
-@pytest.mark.parametrize('logic', ['equal', 'notEqual', 'greater', 'less'])
+@pytest.mark.parametrize('logic', ['equal', 'notEqual', 'greater', 'less', 'greaterOrEqual'])
 def test_a_columncontrol_date_comparison_with_a_mask_coarser_than_a_day_is_refused_naming_the_mask(
     mask: str, logic: str
 ):
