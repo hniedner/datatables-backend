@@ -45,6 +45,22 @@ or an OpenSearch setting has an entry below.
   `tests/test_sql.py` (`test_a_condition_that_reaches_the_last_day_has_no_upper_bound`) pins; not run with such a row.
 - **Requirement:** PRD-F24.
 
+### A `real` of a million or more is searched by its binary value
+
+- **What you see:** PostgreSQL writes a `real` of a million or more with an exponent (`1.234567e+06`), so the library
+  searches it by the text of the same number as a `double precision`, which is its exact binary value. Where that has
+  more digits than the shortest form, a search for the shortest form can miss: psycopg reads the `real` from its text,
+  so the table shows the shortest form, while asyncpg reads the binary value and shows what the search matches.
+  Declare the column `double precision` to search it as it is shown.
+- **Example:** a `real` holding 123456789, stored as 123456792: psycopg shows 123456790, and the search `123456790`
+  does not find the row; `123456792` does.
+- **How it is known:** INFERRED, not run: the binary value is IEEE 754 single precision's nearest to 123456789; the
+  shortest form is what PostgreSQL 12 and later write for a `real`
+  (https://www.postgresql.org/docs/current/datatype-numeric.html); the widening to `double precision` is the
+  library's (`_number_text_postgresql` in `src/datatables_backend/sqlalchemy.py`,
+  `docs/decisions/006-number-search-text.md`).
+- **Requirement:** PRD-F23.
+
 ## MySQL
 
 ### An exact match ignores trailing spaces under a PAD SPACE collation
@@ -348,6 +364,22 @@ This is a limit of the databases, not of the library: the library sends the numb
   (<https://dev.mysql.com/doc/refman/8.4/en/numeric-type-syntax.html>, fetched 2026-11-24).
 - **Requirement:** PRD-F25.
 
+### An interval is searched by each engine's own text of it
+
+- **What you see:** an interval column (SQLAlchemy's `Interval`, PostgreSQL's `INTERVAL`) is a string (PRD-D8), and a
+  search matches the text the database casts it to. PostgreSQL stores an interval and writes it as `1 day 02:00:00`;
+  the other databases have no interval type, so SQLAlchemy stores the date-time that far after 1970-01-01, and its
+  text is matched: `1970` finds every row there. On PostgreSQL, an exact match (`=`) with a text that is not an
+  interval is sent to the database, which may refuse it, as with a `Uuid`. Declare the column `searchable=False` if a
+  search on it would mislead, or declare an expression that yields a number from it, such as its seconds, as `number`.
+- **Example:** an `Interval` column holding 1 day 2 hours is matched as `1970-01-02 02:00:00.000000` on SQLite, so
+  the global search `1970` finds it, and as `1 day 02:00:00` on PostgreSQL, where it does not.
+- **How it is known:** RUN 2026-11-30 on SQLite 3.53.1 (`1970` finds every row); that every database answers a global
+  search and `contains` without failing is pinned by `tests/test_sql.py`
+  (`test_an_interval_column_declared_a_string_or_a_boolean_or_undeclared_answers_as_a_string`), which every SQL job of
+  CI runs. The texts on PostgreSQL, MySQL and SQL Server, and the refusal of `=`, are INFERRED.
+- **Requirement:** PRD-D8, PRD-D22.
+
 ### A fraction on a `TypeDecorator` over an integer is compared as a float
 
 This is a limit of the library: such a type converts what it is given, and a number with a fraction has no whole
@@ -356,7 +388,9 @@ number to give it.
 - **What you see:** a number with a fraction (`> 7.5`) on a column whose SQLAlchemy type is a `TypeDecorator` over an
   integer is compared as a float, without the decorator's conversion. Bound as the decorator's type, psycopg 3 and
   asyncpg would cast it to the impl's `INTEGER`, which rounds it (`> 7.5` would miss 8).
-- **Example:** a decorator over `Integer` holding 8: `> 7.5` finds it, `= 7.5` finds nothing.
+- **Example:** a decorator over `Integer` holding 8: `> 7.5` finds it, `= 7.5` finds nothing. A number too small for a
+  float is compared as 0 there (PRD-F25's nearest float): on a row holding 0, `< 1e-400` finds nothing, though 0 is
+  smaller, and `< 1e-300` finds it (RUN 2026-11-30 on SQLite 3.53.1).
 - **How it is known:** MEASURED 2026-11-24 as a compile (SQLAlchemy 2.1.9, psycopg 3.3.9 and asyncpg 0.32.0, the
   versions locked at the time): psycopg 3 renders `col > %(p)s::INTEGER` and asyncpg `col > $1::INTEGER` for the
   decorator's own bind, and no cast for a float bound as `Float`; the rounding of PostgreSQL's cast is INFERRED, and

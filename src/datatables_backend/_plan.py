@@ -120,6 +120,7 @@ MISTAKES: Mapping[str, tuple[ErrorCode, int]] = {
     'datatables_too_many_words': ('too_many_words', 1),
     'datatables_request_too_large': ('request_too_large', 1),  # last of step 1: it is checked after all the others
     'datatables_number_unreadable': ('invalid_number', 2),
+    'datatables_number_too_large': ('invalid_number', 2),  # too large for a float: no column reads it (PRD-E3)
     'datatables_date_unreadable': ('invalid_date', 2),
     'datatables_number_out_of_range': ('invalid_number', 3),
     'datatables_date_out_of_range': ('invalid_date', 3),
@@ -459,11 +460,21 @@ def check_type(column: Column) -> None:
 
 
 def check_name(column: Column) -> None:
-    """Raise ``SchemaError`` for a ``name`` or ``field`` that is empty or only white space. On OpenSearch an empty name
-    with no ``field`` built a table that sent an empty field name (``null`` for ``None``); on both backends an empty
-    ``field`` was silently read as the name, and on SQL an empty or blank name with no ``field``, or a blank ``field``,
-    was refused only as a missing column (``None`` raised SQLAlchemy's ``ArgumentError``). The message says which was
-    written."""
+    """Raise ``SchemaError`` for a ``name`` or ``field`` that is not a string, or is empty or only white space. On
+    OpenSearch an empty name with no ``field`` built a table that sent an empty field name (``null`` for ``None``); on
+    both backends an empty ``field`` was silently read as the name, and on SQL an empty or blank name with no ``field``,
+    or a blank ``field``, was refused only as a missing column (``None`` raised SQLAlchemy's ``ArgumentError``). A name
+    or ``field`` that is not a string raised ``AttributeError``: a dataclass field checks nothing at run time. The
+    message says which was written."""
+    name = cast('object', column.name)  # declared str, but nothing checks it at run time
+    field = cast('object', column.field)
+    if name is not None and not isinstance(name, str):
+        raise SchemaError(f'A column is declared with name={name!r}, which is not a string. Give it a string.')
+    if field is not None and not isinstance(field, str):
+        raise SchemaError(
+            f'The column "{name}" declares field={field!r}, which is not a string. Drop field=, or give the '
+            "source's name as a string."
+        )
     if not column.name or column.name.isspace():
         raise SchemaError(
             f'A column is declared with name={column.name!r}, which is empty or only white space. Give it a '
@@ -1402,7 +1413,8 @@ def parse_number(text: str, column: Column, *, listed: bool = False) -> int | De
     counted and zero has no fraction, so ``1.0e-16383`` and ``0e-16384`` are accepted here, with their zeros dropped (a
     number within the limit is returned as written: no backend can tell, see docs/decisions/010-decimal-numbers.md). An
     exponent beyond what a ``Decimal`` holds is refused, zero included: with the limit's reason when the number is not
-    zero and its exponent is negative, and as no number a filter can use otherwise."""
+    zero and its exponent is negative, as too large when it is not zero and its exponent is positive, and as no number
+    a filter can use when it is zero."""
     stripped = text.strip()
     if not _NUMBER.fullmatch(stripped):
         raise number_unreadable(column, listed=listed)
@@ -1413,7 +1425,7 @@ def parse_number(text: str, column: Column, *, listed: bool = False) -> int | De
     except InvalidOperation:  # an exponent beyond what a Decimal holds
         raise _beyond_a_decimal(stripped, column, listed=listed) from None
     if not math.isfinite(float(number)):
-        raise number_unreadable(column, listed=listed)
+        raise _too_large(column, listed=listed)
     return _within_the_fraction_limit(number, column, listed=listed)
 
 
@@ -1443,12 +1455,25 @@ def _too_many_fraction_digits(column: Column, *, listed: bool) -> InvalidFilter:
 
 def _beyond_a_decimal(text: str, column: Column, *, listed: bool) -> InvalidFilter:
     """The mistake of ``text``, a number whose exponent no ``Decimal`` holds: a nonzero one with a negative exponent has
-    more than 16,383 digits after the point; any other (a positive exponent, or a zero, which has no fraction to count,
-    so the limit's reason would be untrue) is no number a filter can use."""
+    more than 16,383 digits after the point, and one with a positive exponent is too large; a zero, which has no
+    fraction to count and is not large, is no number a filter can use."""
     mantissa, _, exponent = text.lower().partition('e')
-    if exponent.startswith('-') and mantissa.strip('+-.0'):
+    if not mantissa.strip('+-.0'):  # zero, which is neither too large nor has a fraction to count
+        return number_unreadable(column, listed=listed)
+    if exponent.startswith('-'):
         return _too_many_fraction_digits(column, listed=listed)
-    return number_unreadable(column, listed=listed)
+    return _too_large(column, listed=listed)
+
+
+def _too_large(column: Column, *, listed: bool) -> InvalidFilter:
+    """The mistake of a number too large for a float, ``1e400`` or ``-1e400``, in a filter on ``column``. The bound
+    in the reason is rounded down, so it is true of every number refused."""
+    needed = (
+        f'Each value in the filter on "{column.name}" must be a number'
+        if listed
+        else f'The filter on "{column.name}" needs a number'
+    )
+    return mistake('datatables_number_too_large', f'{needed} between -1.7e308 and 1.7e308.', column)
 
 
 def without_trailing_zeros(value: Decimal) -> Decimal:
@@ -1467,8 +1492,8 @@ def without_trailing_zeros(value: Decimal) -> Decimal:
 
 
 def number_unreadable(column: Column, *, listed: bool) -> InvalidFilter:
-    """The mistake of a value in a filter on ``column`` that is no number, no finite one, or one whose exponent no
-    ``Decimal`` holds, other than a nonzero one with a negative exponent (``_beyond_a_decimal`` tells which)."""
+    """The mistake of a value in a filter on ``column`` that is no number, or a zero whose exponent no ``Decimal``
+    holds (``_beyond_a_decimal`` tells which)."""
     needed = (
         f'Each value in the filter on "{column.name}" must be a number'
         if listed

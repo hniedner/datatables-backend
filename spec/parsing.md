@@ -78,6 +78,10 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
 - **SPEC-P6.6** [core] A SearchBuilder group whose `logic` is neither `AND` nor `OR` (for example `XOR`) →
   `MalformedRequest` with the message `Invalid searchBuilder parameter.`: ColumnControl's `logic` is a field of its own,
   so its refusal texts leave this one unchanged.
+- **SPEC-P6.7** [core] A SearchBuilder node, at the top or among a group's `criteria`, that holds a group's key
+  (`criteria` or `logic`) and a criterion's (`condition`, `data`, `origData`, `type` or `value`) → `MalformedRequest`,
+  whose message names the two kinds of keys and says to send one; before, it was read as a group and its condition
+  dropped. A group of only `criteria` and `logic`, and a criterion of only its own keys, parse as before.
 - **SPEC-P7.1** [core] On a request whose only column is `columns[0]`, a flat key at the next free index in a bad
   form, where a lenient parser would read it as column 1, → `MalformedRequest`: `columns[01][data]` and
   `columns[١][data]` (U+0661, an Arabic-Indic one). So do `columns[1234567890][data]` (10 digits),

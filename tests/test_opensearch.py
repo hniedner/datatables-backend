@@ -3810,13 +3810,17 @@ def test_a_search_value_that_cannot_be_called_is_a_schema_error_that_names_the_c
         pytest.param(lambda: Column('x', field=''), "field=''", 'Drop field=', id='field'),
         pytest.param(lambda: Column(' \t'), r"name=' \t'", 'Give it a non-empty name', id='blank-name'),
         pytest.param(lambda: Column('x', field=' '), "field=' '", 'Drop field=', id='blank-field'),
+        pytest.param(lambda: IndexColumn(cast('Any', 5)), 'name=5', 'string', id='number-name'),
+        pytest.param(lambda: IndexColumn('x', field=cast('Any', 5)), 'field=5', 'string', id='number-field'),
+        pytest.param(lambda: IndexColumn(cast('Any', b'x')), "name=b'x'", 'string', id='bytes-name'),
     ],
 )
 def test_an_empty_name_or_field_is_a_schema_error_that_says_what_was_written_and_what_to_do(
     column: Callable[[], Column], written: str, fix: str
 ):
     """SPEC-D23.15: an empty name (with no `field`) built a table that sent an empty field name, or a `null` one for
-    `None`; an empty `field` was read as the name."""
+    `None`; an empty `field` was read as the name. A name or `field` that is no string raised `AttributeError` from the
+    check of white space, and bytes, which have that method, built a table; each is told to give a string."""
     with pytest.raises(SchemaError) as raised:
         SearchTable('docs', [IndexColumn('id', text='keyword'), column()], unique_key='id')
     assert written in str(raised.value)
