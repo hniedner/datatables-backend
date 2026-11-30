@@ -100,7 +100,6 @@ def test_a_searchbuilder_tree_keeps_groups_and_criteria_apart():
 @pytest.mark.parametrize(
     ('body', 'message'),
     [
-        ({'length': -2}, 'length'),  # below DataTables' "All" (-1)
         ({'start': -5}, 'start'),
         ({'start': -1}, 'start'),  # SPEC-P9.1
         ({'start': 2**53}, 'start'),  # SPEC-P10.1: one above the largest start
@@ -1101,6 +1100,13 @@ def test_a_request_cannot_raise_its_own_ceiling(sent: Any):
     longer = [*sent, ('length', '11')] if as_pairs else {**sent, 'length': 11}
     with pytest.raises(MalformedRequest):
         parse_request(longer, max_length=10)
+
+
+def test_two_requests_are_equal_only_when_read_with_the_same_maximum():
+    """SPEC-P13.11: the same request read under another `max_length` answers all rows differently, so it is not
+    equal; an app that compares or deduplicates requests sees the difference."""
+    assert parse_request({'length': 10}, max_length=50) != parse_request({'length': 10})
+    assert parse_request({'length': 10}, max_length=50) == parse_request({'length': 10}, max_length=50)
 
 
 @pytest.mark.parametrize('length', [0, -2, 1001])

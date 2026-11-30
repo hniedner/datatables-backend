@@ -68,7 +68,8 @@ records of the logger `datatables_backend` (pytest's `caplog`); a record's **eve
   day (PRD-F24), a mistake of step 3, whichever is read first: SearchBuilder `=` `1e999` on `price` and `>`
   `9999-12-31` on `made`, in either order → `invalid_number`. (In `SPEC-E3.13` both mistakes are of step 3.)
 - **SPEC-E3.16** [all] Recording: `length` -1 read with `max_length` 1 (all rows that `SPEC-C12.7` refuses) and
-  SearchBuilder `=` `abc` on `price` → `invalid_number`, and nothing runs: no count, no page.
+  SearchBuilder `=` `abc` on a number column (`age` on SQL, `pages` on OpenSearch) → `invalid_number`, and nothing
+  runs: no count, no page.
 - **SPEC-E4.1** [all] For each user-error case, two requests that differ only in the offending value (`abc` vs
   `xyz`, `2024-13-01` vs `2025-14-02`) answer the same `error` text, and the text contains neither value. A limit
   the server holds (an integer column's bounds, the result window, the last day there is, 9999-12-31) is the

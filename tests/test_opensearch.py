@@ -1394,13 +1394,16 @@ def test_a_dtparams_validated_without_parse_request_answers_all_rows_up_to_the_d
     client = Counting(total=filtered, filtered=filtered)
     response = table.fetch_sync(params, client)
     assert [body['size'] for body in client.searches] == ([size] if size else [])
-    assert response.errorCode == (None if size else 'page_out_of_range')
+    if size is None:  # the maximum in the text as the user reads it, with its thousands separator
+        assert 'at most 1,000 match' in refused(response, 'page_out_of_range')
+    else:
+        assert response.errorCode is None
 
 
 @pytest.mark.parametrize(
     ('start', 'expected'),
-    [(8, ['9', '10']), (0, 'page_out_of_range')],
-    ids=['reversed-near-the-end', 'refused-over-the-window'],
+    [(8, ['9', '10']), (7, ['8', '9', '10']), (0, 'page_out_of_range')],
+    ids=['reversed-near-the-end', 'reversed-exactly-the-window', 'refused-over-the-window'],
 )
 def test_all_rows_beyond_the_result_window_follow_the_reversed_page_or_its_refusal(start: int, expected: Any):
     """SPEC-C12.8: all rows past the window are read by the reversed sort when they end within it of the last row
@@ -1415,7 +1418,7 @@ def test_all_rows_beyond_the_result_window_follow_the_reversed_page_or_its_refus
         assert (response.recordsTotal, response.recordsFiltered, client.searches) == (10, 10, [])
     else:
         assert row_ids(response) == expected
-        assert [(body['from'], body['size']) for body in client.searches] == [(0, 2)]
+        assert [(body['from'], body['size']) for body in client.searches] == [(0, len(expected))]
         assert client.searches[0]['sort'] == [{'id': {'order': 'desc', 'missing': '_last', 'mode': 'min'}}]
 
 

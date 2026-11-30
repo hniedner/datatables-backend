@@ -194,9 +194,10 @@ def test_all_rows_are_answered_when_they_fit_under_the_maximum(
 
 
 def test_all_rows_survive_the_validations_an_app_may_put_the_request_through(session: Session):
-    """SPEC-P13.9: a request read with `max_length` 4, validated again as `DTParams` or as a field of an app's model,
-    keeps that maximum: its 5 rows are refused against 4. Held to the default 1000 instead, they would be answered
-    (a maximum of 5 could not tell the two apart on 5 rows)."""
+    """SPEC-P13.9: a request read with `max_length` 4 passes as it is through `DTParams.model_validate` and through a
+    field of an app's model, the two ways an app validates an instance again, and keeps that maximum: its 5 rows are
+    refused against 4. Held to the default 1000 instead, they would be answered (a maximum of 5 could not tell the
+    two apart on 5 rows)."""
 
     class Outer(BaseModel):
         p: DTParams
