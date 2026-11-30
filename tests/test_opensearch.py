@@ -7,6 +7,7 @@ intended is tested against a real cluster in tests/test_opensearch_live.py.
 import asyncio
 from collections.abc import Callable
 from collections.abc import Mapping
+from dataclasses import replace
 import json
 import logging
 import math
@@ -4288,7 +4289,9 @@ def test_a_column_over_max_options_on_opensearch_gets_no_list_and_one_warning(
     """SPEC-R8.10, SPEC-R8.7: with `max_options` 3 a `terms` aggregation asks for 4 buckets; 4 buckets, or documents
     in no bucket (`sum_other_doc_count`), mean more values than the bound, and the list is never cut. `active` (2
     buckets and its empty entry) is listed."""
-    capped = SearchTable('docs', PANE_COLUMNS, unique_key='id', max_options=3)
+    # `colour` and `active` listed, as in the SQL test: `price` (3 values and an empty entry) would be over 3 too
+    columns = [replace(column, options=column.name in {'colour', 'active'}) for column in PANE_COLUMNS]
+    capped = SearchTable('docs', columns, unique_key='id', max_options=3)
     if 'buckets' not in answer:
         answer = {**answer, 'buckets': {**ITEM_BUCKETS, 'colour.keyword': ITEM_BUCKETS['colour.keyword'][:3]}}
     client = PanesClient(**answer)

@@ -1658,7 +1658,8 @@ An optional hook adds `DT_RowData` to a row.
 `DTResponse` has exactly `draw`, `recordsTotal`, `recordsFiltered` and `data`, plus `error` and `errorCode` when set,
 and the option lists the request asks for.
 
-The option lists are under `searchPanes` (PRD-R8), which is left out when there are none.
+The option lists are under `searchPanes` (PRD-R8); `to_dict()` leaves it out when there are none, as it leaves out an
+unset `error` and `errorCode`.
 
 - **Reason:** DataTables' response, extended by the error code and by the lists its extensions read; an unused field
   invites drift.

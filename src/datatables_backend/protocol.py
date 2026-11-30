@@ -201,12 +201,6 @@ class Search(_Model):
         return [*self.groups, *self.groupsFixed]
 
 
-def _empty(value: object) -> None:
-    """Refuses anything but an empty list or object, the idle form of a filter the library does not answer."""
-    if not isinstance(value, (list, dict)) or value:
-        raise ValueError('a filter the library does not answer')
-
-
 #: The logics ColumnControl's controls send (decision 007), and ``''`` for none. ``greater`` to ``lessOrEqual`` are the
 #: number control's.
 _COLUMNCONTROL_LOGICS = frozenset([
@@ -247,6 +241,10 @@ _REFUSALS = {
     'searchbuilder_mixed_node': (
         "a SearchBuilder node holds both a group's keys (criteria, logic) and a criterion's (condition, data, "
         'origData, type, value). Send a group or a criterion, not both.'
+    ),
+    'searchpanes_mode': (
+        'SearchPanes asked for cascadePanes or viewTotal, which the server does not answer yet. Remove that option '
+        "from the table's searchPanes settings."
     ),
     'search_function': 'a fixed or grouped search holds a function, which the server cannot run. Give it a text term.',
     'search_group_column': "a grouped search's columns must be indexes of the request's columns.",
@@ -450,10 +448,70 @@ type SearchNode = Annotated[
 ]
 
 
-def _no_selection(panes: dict[str, object]) -> dict[str, object]:
-    for pane in panes.values():  # checked here, not by a typed dict, so a refusal never names a client's column
-        _empty(pane)
-    return panes
+def _pane_values(pane: object) -> list[str | None]:
+    """A SearchPanes pane as the client sends it, an array or an object keyed by index (``{"0": "a"}``, its JSON form):
+    the selected values in index order, each as text, ``None`` for JSON ``null`` (the empty option). A JSON number or
+    boolean reads as its JSON text, as the column's declared type then reads it (PRD-F47)."""
+    if isinstance(pane, Mapping):
+        fields = cast('Mapping[object, object]', pane)  # `isinstance` leaves its keys and values unknown
+        if not all(isinstance(key, str) and _index(key) for key in fields):
+            raise ValueError('a pane that is neither an array nor an object keyed by index')
+        entries = [fields[key] for key in sorted(cast('Iterable[str]', fields), key=int)]  # every key is text, checked
+    elif _is_list(pane):
+        entries = pane
+    else:
+        raise ValueError('a pane that is neither an array nor an object keyed by index')
+    return [_pane_text(entry) for entry in entries]
+
+
+def _pane_text(entry: object) -> str | None:
+    if entry is None or isinstance(entry, str):
+        return entry
+    if isinstance(entry, (bool, int, float)):
+        return json.dumps(entry)  # its JSON text: `true`, `0`, `1.5`
+    raise ValueError('a pane value that is neither text, a number, a boolean nor null')
+
+
+def _panes(value: object) -> dict[str, list[str | None]]:
+    """SearchPanes' selections by pane key, checked here, not by a typed dict, so that a refusal never names a client's
+    column."""
+    if not isinstance(value, Mapping):
+        raise ValueError('searchPanes is no object')
+    fields = cast('Mapping[object, object]', value)  # `isinstance` leaves its keys and values unknown
+    return {str(key): _pane_values(pane) for key, pane in fields.items()}
+
+
+def _flag(value: object) -> bool:
+    """A SearchPanes option: ``true`` or ``false``, as text (a form body) or a JSON boolean."""
+    if isinstance(value, bool):
+        return value
+    if value in ('true', 'false'):
+        return value == 'true'
+    raise ValueError('an option that is neither true nor false')
+
+
+_Flag = Annotated[bool, BeforeValidator(_flag)]
+
+
+class PaneModes(_Model):
+    """``searchPanes_options``, which SearchPanes sends on every request: a request that holds it asks for the option
+    lists (PRD-R8). ``cascade`` and ``viewTotal`` ask for counts under the whole request, which are not answered yet,
+    so either one set is refused (PRD-P5); ``viewCount`` changes nothing the server sends."""
+
+    cascade: _Flag = False
+    viewCount: _Flag = True
+    viewTotal: _Flag = False
+
+    @model_validator(mode='after')
+    def _default_mode(self) -> PaneModes:
+        if self.cascade or self.viewTotal:
+            raise _refusal('searchpanes_mode')
+        return self
+
+
+def _not_read(_: object) -> None:
+    """A request parameter that is read for its shape and dropped: SearchPanes' ``searchPanes_null`` flag, which is
+    also true for a JSON ``0`` or ``false``, so the value decides (PRD-F47)."""
 
 
 #: The validation-context key of ``parse_request``'s ``max_length``, namespaced so that an app's own context does not
@@ -481,11 +539,12 @@ class DTParams(_Model):
     order: list[DTOrder] = []
     search: Search = Search()
     searchBuilder: SearchGroup | None = None
-    #: SearchPanes' selections, which the library does not answer: a pane holding a selection is refused. SearchPanes
-    #: sends an empty object per pane on every request, ``searchPanes_options`` on every request and
-    #: ``searchPanesLast`` with a selection; those are accepted or ignored.
-    searchPanes: Annotated[dict[str, object], AfterValidator(_no_selection)] = {}
-    searchPanes_null: Annotated[dict[str, object], AfterValidator(_no_selection)] = {}
+    #: SearchPanes' selections by pane key, the ``data`` of a request column (PRD-F47); an empty pane selects nothing
+    searchPanes: Annotated[dict[str, list[str | None]], BeforeValidator(_panes)] = {}
+    #: Read for its shape only and dropped: the value of a selection decides, never this flag
+    searchPanes_null: Annotated[None, BeforeValidator(_not_read)] = None
+    #: Present on every SearchPanes request; it asks for the option lists (PRD-R8)
+    searchPanes_options: PaneModes | None = None
     #: The largest ``length`` the request was read with, which ``fetch`` holds a request for all rows to (PRD-P13)
     _max_length: int = PrivateAttr(default=MAX_PAGE_LENGTH)
 
@@ -593,8 +652,13 @@ class DTResponse(_Model):
         return cls(draw=draw, error=message, errorCode='query_failed')
 
     def to_dict(self) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny]  # its rows are `data`'s, read as `Any`
-        """The JSON object DataTables reads; unset ``error`` and ``errorCode`` are left out."""
-        return self.model_dump(exclude_none=True)
+        """The JSON object DataTables reads; unset ``error``, ``errorCode`` and ``searchPanes`` are left out. A value
+        ``None`` inside them stays: the empty entry of an option list has the ``value`` ``null``."""
+        return self.model_dump(exclude={name for name in _UNSET_LEFT_OUT if getattr(self, name) is None})
+
+
+#: The fields of an answer ``to_dict`` leaves out when they are unset
+_UNSET_LEFT_OUT = ('error', 'errorCode', 'searchPanes')
 
 
 class MalformedRequest(ValueError):
@@ -687,14 +751,17 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
     (``columns[0].search.value``, as spring-data-jpa-datatables reads them, or ``columns.0.search.value``), or mixed.
     A flat key is the request's own when its name before the first ``.``, ``[`` or ``]`` is a request parameter
     (``draw``, ``start``, ``length``, ``columns``, ``order``, ``search``, ``searchBuilder``, ``searchPanes``,
-    ``searchPanes_null``). Any other key, such as DataTables' cache-buster ``_``, SearchPanes' ``searchPanes_options``
-    or an app's own ``ajax.data`` keys, is ignored, so an app key must not begin with one of those names followed by
-    ``.`` or ``[``. A request key must be ``[part]`` and ``.part`` segments, a bracket segment holding no ``.``; an
-    index is ``0`` or at most 9 ASCII digits without a leading zero, and ``[]`` appends a value, never a field.
+    ``searchPanes_null``, ``searchPanes_options``). Any other key, such as DataTables' cache-buster ``_``,
+    SearchPanes' ``searchPanesLast`` or an app's own ``ajax.data`` keys, is ignored, so an app key must not begin
+    with one of those names followed by ``.`` or ``[``. A request key must be ``[part]`` and ``.part`` segments, a
+    bracket segment holding no ``.``; an index is ``0`` or at most 9 ASCII digits without a leading zero, and ``[]``
+    appends a value, never a field.
 
-    Filters the library does not answer are refused unless empty or idle, so a client is told instead of getting fewer
-    filters than it asked for: SearchPanes' selections (a pane in ``searchPanes`` or ``searchPanes_null`` that is not
-    empty; SearchPanes sends an empty one per pane).
+    SearchPanes' selections are read (PRD-F47): ``searchPanes[<data>]`` as values, an array or an object keyed by index,
+    of text, numbers, booleans or ``null``; ``searchPanes_null`` is read for its shape and dropped, and
+    ``searchPanes_options`` asks for the option lists (PRD-R8). A ``searchPanes_options`` that asks for ``cascade`` or
+    ``viewTotal`` is refused, since the library does not answer those modes yet, and so is an option that is neither
+    ``true`` nor ``false``.
 
     DataTables' fixed and grouped searches are read (PRD-F46): ``search[fixed]`` and ``columns[i][search][fixed]`` as
     terms, ``search[groups]`` and ``search[groupsFixed]`` as terms over request column indexes. A term ``function``

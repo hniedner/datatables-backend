@@ -6045,7 +6045,7 @@ def test_a_pane_names_the_request_column_by_its_data_and_only_a_declared_searcha
     tint = {'colour': {'data': 'tint', 'name': 'colour'}}
     assert item_ids(items.fetch_sync(item_request(flags=tint, searchPanes={'tint': ['blue']}), session)) == [3]
     refused(items.fetch_sync(item_request(searchPanes={'nope': ['blue']}), session))
-    closed = item_table(unsearchable=('colour',))
+    closed = item_table(options=(), unsearchable=('colour',))  # an option list on it is refused (SPEC-R8.9)
     refused(closed.fetch_sync(item_request(searchPanes={'colour': ['blue']}), session))
 
 
