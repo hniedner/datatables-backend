@@ -44,7 +44,8 @@ at most `max_entries` x 263 bytes. No answer differs, so a request through `fetc
 Proving a sweep needs a size accessor. `__len__` is the obvious one and is a trap: the backends test the cache with
 `if self.total_cache` (sqlalchemy.py, opensearch.py), so a `__len__` makes an empty cache falsy and it is never filled.
 Fixing the six sites to `is not None` is a change in both backends for a diagnostic. The owner approved no sweep on
-2026-11-24. The cost of adding one later is `__len__`, those six edits and a test through `len`.
+2026-11-24. Since #162 the backends test `is not None`, so the cost of adding one later is `__len__` and a test
+through `len`.
 
 ## Not done
 

@@ -507,8 +507,8 @@ _MISFITS: tuple[tuple[type | tuple[type, ...], ColumnType, frozenset[ColumnType]
         (Interval, INTERVAL),
         'string',
         frozenset({'number', 'date'}),
-        ' (or leave the type unset), declare it searchable=False, or declare an expression that yields a number from '
-        'it, such as its seconds, as number',
+        ' (or leave the type unset), with searchable=False if a search on its text would mislead, or declare an '
+        'expression that yields a number from it, such as its seconds, as number',
     ),
     (String, 'string', frozenset({'number', 'date', 'boolean'}), _CAST),
     ((Date, DateTime), 'date', frozenset({'number'}), _CAST),

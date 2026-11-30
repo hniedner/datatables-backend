@@ -64,7 +64,8 @@ and the versioning policy is in the README.
   database has no interval type, so a date filter compared it with days near 1970 there and failed on PostgreSQL.
   Declared `number` or `date`, it now raises `SchemaError` naming `INTERVAL` and the fixes; before, `number` was
   refused with advice to declare it `date`, and `date` was accepted. A table that declares one `date` no longer builds:
-  leave the type unset, declare it `searchable=False`, or declare an expression of its seconds as `number`.
+  leave the type unset (with `searchable=False` if a search on its text would mislead), or declare an expression of
+  its seconds as `number`.
 - A SearchBuilder node that holds both a group's keys (`criteria`, `logic`) and a criterion's raises
   `MalformedRequest` (422). Before, it was read as a group and its condition silently added nothing. SearchBuilder
   never sends one; a hand-built request can.

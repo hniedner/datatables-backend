@@ -545,8 +545,8 @@ an interval column one of SQLAlchemy's `Interval` or PostgreSQL's `INTERVAL`, an
 of an integer, a numeric or a float type; any other `TypeDecorator` is judged by the type it stores. The message names
 the fix: a boolean column is declared `boolean` (which takes 1 and 0 too), or cast to an integer and declared
 `number`; a number column is declared `number`, or an expression that yields a date from it is declared `date`; an
-interval column is left undeclared or declared `string`, declared `searchable=False`, or read through an expression
-that yields a number from it (such as its seconds), declared `number`. Every other declaration constructs as
+interval column is left undeclared or declared `string` (and `searchable=False` if a search on its text would
+mislead), or read through an expression that yields a number from it (such as its seconds), declared `number`. Every other declaration constructs as
 before, an integer or a boolean column declared `string` and an integer column declared `boolean` included, and so
 does a column whose SQL type is none of these (an expression without a type, a `Uuid`, a `JSON`), except a `type`
 outside the four, which raises `SchemaError` when the table is built (PRD-D23). On OpenSearch a mismatch is found by the
