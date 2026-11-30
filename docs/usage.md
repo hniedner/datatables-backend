@@ -223,8 +223,10 @@ if not docs.check_mapping_sync(client):  # or: await docs.check_mapping(async_cl
 
 One `_field_caps` call reads the fields that a filter, an order or the key reaches. One `SchemaError` lists every
 column whose field does not fit, each with the declaration that does. A column whose field is mapped two ways across
-the indices of an alias or a pattern is listed, and so is one whose field is not mapped, or one that an order sorts by
-and that has no doc values. An index pattern that matches no index raises `SchemaError` too. The check returns `True`
+the indices of an alias or a pattern is listed, and so is one whose field is not mapped, one that an order sorts by
+and that has no doc values or is a `wildcard` field, and a searchable one whose field is not indexed (for a number,
+date or boolean column, only one without doc values either). A `wildcard` field fits a `text='keyword'` column
+([databases.md](databases.md#a-wildcard-field-sorts-wrongly-and-a-string-field-that-is-not-indexed-finds-no-substring)). An index pattern that matches no index raises `SchemaError` too. The check returns `True`
 when everything fits.
 
 The check needs the privilege `indices:data/read/field_caps`. The `read` action group has it and the `search` group
@@ -233,7 +235,7 @@ warning on the `datatables_backend` logger, `datatables_mapping_not_checked`, th
 privilege. opensearch-py logs the 403 on its own logger too. Any other failure, such as a missing index or a cluster
 out of reach, raises. Nothing else depends on the check, so a table whose user may only search works as before.
 
-Source: the docstring of `SearchTable.check_mapping`; SPEC-D8.4 to SPEC-D8.6.
+Source: the docstring of `SearchTable.check_mapping`; SPEC-D8.4 to SPEC-D8.9.
 
 ## The result window of OpenSearch
 

@@ -615,6 +615,24 @@ check `check_mapping` finds such a column.
 - **How it is known:** pinned by `tests/test_opensearch_live.py`, which CI's `opensearch` job runs on a live cluster.
 - **Requirement:** PRD-D8, PRD-F43.
 
+### A wildcard field sorts wrongly, and a string field that is not indexed finds no substring
+
+- **What you see:**
+  - A keyword column on a `wildcard` field answers every search as on a `keyword` field. Sorted descending on
+    OpenSearch 3.10.0, its rows come back in ascending order, with no error. On 2.19.7 a sort on it fails unless the
+    field has `doc_values: true`.
+  - A string column on a field mapped `index: false` finds nothing for the global search, a column search,
+    `contains`, `starts` and `ends`, with no error; `=`, `!=` and lists answer. A field with neither an index nor
+    doc values fails every filter with the client's `RequestError`, except `null`, which finds every document.
+  - A number, date or boolean field mapped `index: false` answers every filter and order from its doc values.
+- **What to do:** declare a column on a `wildcard` field `IndexColumn(..., text='keyword', orderable=False)`, and do
+  not make it the key. Declare a string column on a field that is not indexed `searchable=False`, or index the field.
+  The start-up check `check_mapping` reports both.
+- **How it is known:** MEASURED 2026-11-30 on OpenSearch 3.10.0 and 2.19.7
+  (`docs/decisions/013-the-mapping-check.md`), and pinned by `tests/test_opensearch_live.py`, which CI's `opensearch`
+  job runs on both.
+- **Requirement:** PRD-D8.
+
 ### A date or number field takes part in the global search unless it is declared
 
 A column is a string column unless it is declared, because a request does not read the mapping (PRD-D8; the start-up

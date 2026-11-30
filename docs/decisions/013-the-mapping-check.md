@@ -34,7 +34,7 @@ about. The document id is never asked about. For each checked column:
 
 | Declaration | Fits | Otherwise the message says |
 |---|---|---|
-| string, `text='keyword'` | `keyword`, `constant_keyword` | the type and the declaration that reads it |
+| string, `text='keyword'` | `keyword`, `constant_keyword`, `wildcard` | the type and the declaration that reads it |
 | string, `text='text'` | `text`, `match_only_text` | the same |
 | string, `text+keyword` (also a plain `Column`) | `text` or `match_only_text`, and a `keyword` sub-field `.keyword` | without the sub-field: declare `text="text"`, or map the sub-field |
 | number, `number=K` | the type `K` | the field's own kind |
@@ -43,7 +43,9 @@ about. The document id is never asked about. For each checked column:
 
 A field that is not mapped in any index is an error. A field mapped as two types across the indices of an alias or
 a pattern is an error that names each type and its indices. A field mapped in some indices and absent from others fits:
-a document without it just does not match. A field an order or the key sorts by must be aggregatable (doc values).
+a document without it just does not match. A field an order or the key sorts by must be aggregatable (doc values) and not `wildcard`. A field a filter of
+a string column reads must be searchable (indexed); one a filter of a number, date or boolean column reads must be
+searchable or aggregatable (#314, below).
 A pattern that matches no index is an error. A type no column type reads (`ip`, `geo_point`, ...) is reported with
 the fix of declaring the column `searchable=False, orderable=False`.
 
@@ -86,3 +88,34 @@ runs it.
 The client protocol takes the fields in `params`: opensearch-py's `field_caps` declares `body`, `index`, `params` and
 `headers`, and reads `fields=` through a decorator that a type checker does not see. Passing `params={'fields': ...}`
 fits both.
+
+## Wildcard fields and fields that are not indexed (#314, 2026-11-30)
+
+Two verdicts were unverified: a `wildcard` field was reported as a type no column reads, and a field mapped
+`index: false` was not looked at. Both were measured on 2026-11-30 on the local VM, OpenSearch 3.10.0 and 2.19.7
+(CI's image digests, security plugin off), on a scratch index of four documents ('Apple pie', 'Banana bread',
+'apple crumble' and one without the fields). Each search a column can send went through `parse_request` and
+`fetch_sync`, beside the same search on an indexed `keyword` and `integer` field; raw sorts and `_field_caps` were
+read too. `tests/test_opensearch_live.py` pins the results (SPEC-D8.9).
+
+- **`wildcard` searches.** A `text='keyword'` column on a `wildcard` field, with or without doc values, answers the
+  global search, a column search, a multi-select, a list, `=` in another case, `!=`, `contains`, `starts`, `ends`,
+  `null` and `!null` with the rows of the `keyword` field, on both servers. So `wildcard` fits a keyword column.
+- **`wildcard` sorts.** On 3.10.0, `_field_caps` answers `aggregatable: true` for a `wildcard` field with or without
+  doc values, an ascending sort is right, and a descending sort comes back with the values in ascending order (raw
+  query and the library alike). On 2.19.7 a `wildcard` field without doc values answers `aggregatable: false` and a
+  sort fails (`fielddata is unsupported on fields of type [wildcard]`); with `doc_values: true` it sorts right both
+  ways. OpenSearch 3.3.0 fixed a failing sort on a `wildcard` field (opensearch-project/OpenSearch#18568); the wrong
+  descending order was found in no upstream issue. The check reports an order or the key on a `wildcard` field on
+  every version, because a page read from the end sorts descending even for an ascending order. It cannot tell the
+  version without another call and privilege, so a 2.19 field with doc values is reported too; the current release
+  comes first.
+- **`index: false`.** `_field_caps` answers `searchable: false`. On a number, date or boolean field with doc values
+  (their default), every filter and order answers as on the indexed field, on both servers, so it fits; how much
+  slower a large index answers from doc values was not measured. On a `keyword` field with doc values, `=`, `!=`, a
+  list, a multi-select, `null` and an order answer right, but the global search, a column search, `contains`,
+  `starts` and `ends` find nothing, with no error. On a `keyword` field without doc values each filter fails with
+  `Cannot search on field [...] since it is both not indexed, and does not have doc_values enabled`, except `null`,
+  which finds every document; an `integer` field without either fails the same way. A `text` field fails a search
+  (`Cannot search on field [...] since it is not indexed`). So a searchable string column needs every field its search
+  reads indexed, and any other searchable column needs its field indexed or with doc values.

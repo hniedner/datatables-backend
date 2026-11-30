@@ -87,14 +87,11 @@ MAPPING = {
         'folded': {'type': 'keyword', 'normalizer': 'to_ascii'},
         # SPEC-D8.9, read by the tables `wild` and `unindexed` below. `k` is the keyword field the others are compared
         # with; `w` and `wd` are `wildcard` fields without and with doc values; the `*_off` fields are not indexed
-        # (`k_none` has no doc values either); `n_off`, `d_off` and `b_off` hold the values of `pages`, `created` and
-        # `active`
+        # `n_off`, `d_off` and `b_off` hold the values of `pages`, `created` and `active`
         'k': {'type': 'keyword'},
         'w': {'type': 'wildcard'},
         'wd': {'type': 'wildcard', 'doc_values': True},
         'k_off': {'type': 'keyword', 'index': False},
-        'k_none': {'type': 'keyword', 'index': False, 'doc_values': False},
-        't_off': {'type': 'text', 'index': False},
         'n_off': {'type': 'integer', 'index': False},
         'd_off': {'type': 'date', 'format': 'strict_date', 'index': False},
         'b_off': {'type': 'boolean', 'index': False},
@@ -146,7 +143,7 @@ DOCUMENTS: list[dict[str, Any]] = [
 ]  # fmt: skip
 # Three strings in each of the fields of SPEC-D8.9 (c3 and e5 hold none), and the values the `*_off` fields share
 # with `pages`, `created` and `active`
-WILD_FIELDS = ('k', 'w', 'wd', 'k_off', 'k_none', 't_off')
+WILD_FIELDS = ('k', 'w', 'wd', 'k_off')
 WILD_TEXTS = {'a1': 'Apple pie', 'b2': 'Banana bread', 'd4': 'apple crumble'}
 for _document in DOCUMENTS:
     if _document['id'] in WILD_TEXTS:

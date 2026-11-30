@@ -34,6 +34,11 @@ and the versioning policy is in the README.
   first request column resolves to. On a page whose column has a declared `name` that differs from its declared
   `data`, the criterion moves from the `data` column to the `name` column, so sort, column search, ColumnControl and
   SearchBuilder act on one column. With no request column of that `data`, `origData` is read as a name, as before.
+- `check_mapping` accepts a `wildcard` field for a `text='keyword'` column, which it used to report as a type no
+  column reads. It now reports an orderable column or the key on a `wildcard` field (OpenSearch 3.10.0 sorts one
+  descending in ascending order), a searchable string column whose field is not indexed (its substring searches
+  find nothing), and a searchable number, date or boolean column whose field has neither an index nor doc values.
+  A start-up that passed the check before can now raise `SchemaError` for such a column.
 
 ## [0.6.0] - 2026-11-29
 

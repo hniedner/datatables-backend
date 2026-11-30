@@ -403,7 +403,8 @@ class SearchTable:
         One ``_field_caps`` call reads the type of every field a filter, an order or the key reaches. A field whose
         mapping does not fit its column (a string column on a ``keyword`` field declared as a plain ``Column``, a
         number kind other than the field's, a date or a boolean field declared a string, a field mapped two ways
-        across the indices, one that is not mapped, or one that an order needs and cannot be sorted) raises one
+        across the indices, one that is not mapped, one that a filter needs and is not indexed, or one that an order
+        needs and cannot sort, a ``wildcard`` field included) raises one
         ``SchemaError`` that lists every such column with the declaration that fits. A column that only shows its
         field is not checked. An index pattern that matches no index raises ``SchemaError`` too. Nothing else depends
         on the check: ``fetch`` answers from the declaration alone.
@@ -481,10 +482,12 @@ class SearchTable:
 
     def _mismatch(self, column: Column, fields: _FieldCaps) -> str | None:
         """What does not fit between ``column`` and the mapping of its field, or None: the type first, then the
-        keyword sub-field of a ``text+keyword`` column, then whether an order or the key can sort by it."""
+        keyword sub-field of a ``text+keyword`` column, then whether a filter can search it, then whether an order or
+        the key can sort by it."""
         return (
             _type_mismatch(column, fields, key=column in self.unique_key)
             or _keyword_mismatch(column, fields)
+            or _index_mismatch(column, fields)
             or _sort_mismatch(column, fields, key=column in self.unique_key)
         )
 
@@ -829,7 +832,8 @@ _FORBIDDEN = 403
 type _FieldCaps = Mapping[str, Mapping[str, Mapping[str, object]]]
 #: The mapping types each declaration reads; ``match_only_text`` is ``text`` without positions or scores
 _TEXT_TYPES = frozenset({'text', 'match_only_text'})
-_KEYWORD_TYPES = frozenset({'keyword', 'constant_keyword'})
+#: ``wildcard`` answers every search of a keyword column, though not its descending sort (MEASURED, decision 013)
+_KEYWORD_TYPES = frozenset({'keyword', 'constant_keyword', 'wildcard'})
 _DATE_TYPES = frozenset({'date', 'date_nanos'})
 #: The declaration that reads a field of each mapping type; a type that is not here no column type reads
 _FITTING: dict[str, str] = {
@@ -912,15 +916,42 @@ def _keyword_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     )
 
 
+def _searched(entry: Mapping[str, object], *, string: bool) -> bool:
+    """Whether a filter answers on a field of this ``_field_caps`` entry. One mapped ``index: false`` answers
+    ``searchable: false``; a number, date or boolean filter is then answered from doc values (``aggregatable``), and
+    a string column's substring search finds nothing (MEASURED, decision 013)."""
+    return entry.get('searchable') is not False or (not string and entry.get('aggregatable') is not False)
+
+
+def _index_mismatch(column: Column, fields: _FieldCaps) -> str | None:
+    """Whether every field a filter of ``column`` reads can be searched; a column no filter reaches reads none."""
+    if not column.searchable:
+        return None
+    string = _type_of(column) == 'string'
+    read = [column.source, *([sub] if string and (sub := _keyword(column)) else [])]
+    for name in dict.fromkeys(read):
+        if not all(_searched(entry, string=string) for entry in _types(fields, name).values()):
+            return (
+                f'The column "{column.name}" searches the field "{name}", which is not indexed, so a filter on it '
+                'fails or finds nothing. Declare it searchable=False, or map the field with index: true.'
+            )
+    return None
+
+
 def _sort_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | None:
     """Whether the field an order or the key sorts ``column`` by can be sorted: one without doc values answers
-    ``aggregatable: false``, and a sort on it fails the whole search."""
+    ``aggregatable: false``, and a sort on it fails the whole search; a ``wildcard`` field sorts descending in
+    ascending order on OpenSearch 3 (MEASURED on 3.10.0, decision 013), and a page read from the end sorts descending
+    even for an ascending order."""
     if not (key or _describe(column).orderable):
         return None
     field = (_keyword(column) if _type_of(column) == 'string' else None) or column.source
-    if all(entry.get('aggregatable') is not False for entry in _types(fields, field).values()):
-        return None
+    types = _types(fields, field)
     fix = _steps(['orderable'] if _describe(column).orderable else [], key=key)
+    if 'wildcard' in types:
+        return f'The column "{column.name}" is sorted by "{field}", a wildcard field, which sorts wrongly. {fix}.'
+    if all(entry.get('aggregatable') is not False for entry in types.values()):
+        return None
     return (
         f'The column "{column.name}" is sorted by "{field}", which cannot be sorted (it has no doc values). {fix}, '
         'or map the field with doc values.'
