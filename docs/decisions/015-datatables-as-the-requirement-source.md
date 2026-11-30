@@ -38,7 +38,7 @@ INFERRED says from what.
 | PRD statement | Only | What DataTables does | Change |
 | --- | --- | --- | --- |
 | Section 2: SvelteDT's local source "defines the search and order semantics" | yes | SvelteDT's PRD-B21 itself says order and search follow DataTables; the semantics are DataTables' client side | Owner's to word: DataTables' client defines them |
-| Section 2: no SvelteDT-only parameter is required | - | The request is built in `ajaxParameters` (READ :5623-5685; 2.3.8 :4294-4345) | None |
+| Section 2: no SvelteDT-only parameter is required | - | The request is built in `ajaxParameters` (READ :5623-5685; 2.3.8 :4294-4349) | None |
 | Goal 2: "the same as SvelteDT's local data source" | yes | Client-side smart search (READ :5896-5976) | Owner's to word: "the same as DataTables' client-side search" |
 | PRD-P2: the helper sends the bracketed, dotted or JSON form | no | Bracketed by default (READ, the captures) | None |
 | PRD-P9: SvelteDT starts `draw` at 1; DataTables INFERRED | partly | `drawCount: 0` (READ :12214), incremented before each request (:5607); 2.3.8 `iDraw: 0` (:12216), `++` (:4279); the dt3 capture's first `draw` is 1 | Reason cites DataTables, READ |
