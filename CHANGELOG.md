@@ -5,6 +5,14 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Changed
+
+- `DTResponse` refuses an argument it does not have: `DTResponse(draw=1, error_code='query_failed')` or
+  `records_total=9` raises `ValidationError` naming it. Before, it was dropped, and the answer went out without its
+  code or with a total of 0. The refusal is raised where the answer is built, which is often an application's error
+  handler, so a misspelt argument there is now a server error instead of an answer without a code. The fix is the
+  field's own name: `errorCode`, `recordsTotal`, `recordsFiltered`. **Breaking:** the next release is a minor one.
+
 ## [0.5.0] - 2026-11-29
 
 This release renames the answer's `error_code` to `errorCode`, like DataTables' other camelCase keys, and describes the

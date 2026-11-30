@@ -15,6 +15,8 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
   `error` and `errorCode`.
 - **SPEC-R5.2** [all] `to_dict()` of a successful answer gives exactly the keys `draw`, `recordsTotal`,
   `recordsFiltered`, `data`; of an answered user error, those plus exactly `error` and `errorCode`.
+- **SPEC-R5.3** [core] An answer built with an argument it does not have (`error_code='query_failed'`,
+  `records_total=9`) raises `ValidationError` naming that argument, where the answer is built.
 - **SPEC-R6.1** [all] `draw` 41 in the request → `draw` 41 in the answer, for rows and for a user error alike.
 - **SPEC-R7.1** [SQL] Given a fifth row whose `note` is `<b>x</b> & "y"`: its `note` comes back as that text
   unchanged (no HTML escaping); row 1's NULL `note` is `None`, its `made` equals

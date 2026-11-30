@@ -388,6 +388,10 @@ class DTResponse(_Model):
     shows ``error``.
     """
 
+    #: The app builds the answer, so a name it does not have is the app's mistake (`error_code=`, the name before 0.5.0,
+    #: or `records_total=`), refused, unlike a request's unknown key (PRD-R5)
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra='forbid')
+
     draw: int
     recordsTotal: int = 0
     recordsFiltered: int = 0

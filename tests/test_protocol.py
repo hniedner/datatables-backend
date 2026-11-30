@@ -955,9 +955,9 @@ def test_a_searchbuilder_group_logic_refusal_keeps_its_own_message():
 
 
 def test_an_answer_holds_only_what_datatables_reads():
-    """SPEC-R5.2, SPEC-E5.1: the keys a caller sends on, for an ordinary answer (whatever else it was built with) and
-    for the failure an app reports itself."""
-    answer = DTResponse.model_validate({'draw': 5, 'recordsTotal': 9, 'recordsFiltered': 2, 'metadata': {'took': 3}})
+    """SPEC-R5.2, SPEC-E5.1: the keys a caller sends on, for an ordinary answer and for the failure an app reports
+    itself."""
+    answer = DTResponse.model_validate({'draw': 5, 'recordsTotal': 9, 'recordsFiltered': 2})
     assert answer.to_dict() == {'draw': 5, 'recordsTotal': 9, 'recordsFiltered': 2, 'data': []}
     assert DTResponse.query_failed(5).to_dict() == {
         'draw': 5,
@@ -1168,3 +1168,12 @@ def test_of_two_malformed_parameters_the_earlier_check_is_named(body: dict[str, 
 def test_a_response_holds_exactly_the_fields_datatables_and_the_error_use():
     """SPEC-R5.1: a field added to the model would reach every client; a field dropped would break one."""
     assert list(DTResponse.model_fields) == ['draw', 'recordsTotal', 'recordsFiltered', 'data', 'error', 'errorCode']
+
+
+@pytest.mark.parametrize('name', ['error_code', 'records_total', 'metadata'])
+def test_an_answer_refuses_an_argument_it_does_not_have(name: str) -> None:
+    """SPEC-R5.3: a name the answer does not have (the code's name before 0.5.0, a snake_case habit) would otherwise be
+    dropped, and the answer would go out without its code or with a total of 0. The constructor validates as
+    `model_validate` does."""
+    with pytest.raises(ValidationError, match=f'(?s){name}.*Extra inputs are not permitted'):
+        DTResponse.model_validate({'draw': 1, 'error': 'x', name: 'query_failed'})
