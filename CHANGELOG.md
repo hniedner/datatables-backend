@@ -54,6 +54,11 @@ and the versioning policy is in the README.
   none. Before, it counted twice, and the filtered count ran even when the total was cached. With a cache,
   `recordsFiltered` of such a request is now as old as the total (up to `ttl` seconds). A request for all rows
   (`length` -1) still counts each time, and its count refreshes the cache.
+- A number too large for a float (`1e400`, `-1e999`) is still `invalid_number`, now with the message
+  `The filter on "<column>" needs a number between -1.7e308 and 1.7e308.` and the log event
+  `datatables_number_too_large`. Before, it was told to write a number "like 42 or -3.5", which it already was.
+- A column `name` or `field` that is not a string (`Column(5)`) raises `SchemaError` naming what was written. Before,
+  it raised `AttributeError`.
 
 ## [0.6.0] - 2026-11-29
 
