@@ -574,7 +574,7 @@ The global search is a smart search in which the row is the unit: every word mus
 searchable columns, and different words may match different columns. Example: "red 7" finds a row whose colour is red
 and whose price is 7.
 
-- **Reason:** DataTables' smart search behaves so (READ, 3.1.6 dataTables.mjs:5884, :6028); a whole-text match in one
+- **Reason:** DataTables' smart search behaves so (READ, 3.1.6 dataTables.mjs:5884, :1038-1049); a whole-text match in one
   column misses rows a user expects.
 - **Priority:** must
 
@@ -636,8 +636,8 @@ A tab stays a control character (PRD-F15). With `regex: true` a column search of
 In search text (the global and column searches), LF, CR, U+2028 and U+2029 count as spaces; exact values (categorical,
 `multi_values`, SearchBuilder) are never rewritten.
 
-- **Reason:** DataTables turns LF, CR and U+2028 into spaces in the text it searches (READ, 3.1.6 dataTables.mjs:6983,
-  :6022), so a search holding one cannot match there; reading it as a space is the nearest answer. U+2029, the
+- **Reason:** DataTables turns LF, CR and U+2028 into spaces in the text it searches (READ, 3.1.6 dataTables.mjs:6983;
+  any left are removed at :6023), so a search holding one cannot match there; reading it as a space is the nearest answer. U+2029, the
   paragraph separator, is their sibling: pasted text that holds it means a word break. Only search text is read so, so
   this can make a search match and never rewrites an exact value (decision 015).
 - **Priority:** must
@@ -1843,8 +1843,8 @@ DataTables), the backends differ
 where a database decides, and a route that takes the request without the FastAPI dependency differs where FastAPI
 decides. Each difference is stated here; every other answer is the same.
 
-- Text order is the database's collation. DataTables' client sorts a string lowercased, and text outside ASCII with
-  the browser's `localeCompare` (`numeric: true`, `ignorePunctuation: true`; READ, 3.1.6 dataTables.mjs:7095-7107,
+- Text order is the database's collation. DataTables' client sorts a string lowercased, and a column holding any text
+  outside ASCII with the browser's `localeCompare` (`numeric: true`, `ignorePunctuation: true`; READ, 3.1.6 dataTables.mjs:7095-7107,
   :7121-7158); SvelteDT's local source uses an ICU collator's digit-group order with case, width and kana ties.
   - **Between:** Server, and DataTables' client and SvelteDT's local source
   - **Requirement:** PRD-O6
@@ -1931,10 +1931,12 @@ decides. Each difference is stated here; every other answer is the same.
   type is not folded: it compares as that type compares.
   - **Between:** Plain string columns and other SQL columns
   - **Requirement:** PRD-F9
-- A categorical filter matches whole values, case-insensitively on a string column (PRD-F9). DataTables' client reads
-  the anchored forms `^a$` and `^(a|b)$` as whole values too, but the unanchored forms `abc` and `a|b` as a substring,
-  also case-insensitive by default (READ, DataTables 3.1.6 `dataTables.mjs`: `filterCreateSearch` defaults
-  `caseInsensitive: true` at :5907 and sets the `i` flag at :5971). The server reads no regex (PRD-F18), so the
+- A categorical filter matches whole values, case-insensitively on a string column (PRD-F9). DataTables' client, with
+  `smart: false` as a select filter's `column().search(v, true, false)` sends it, reads the anchored forms `^a$` and
+  `^(a|b)$` as whole values too, but the unanchored forms `abc` and `a|b` as a substring, also case-insensitive by
+  default (READ, DataTables 3.1.6 `dataTables.mjs`: `filterCreateSearch` defaults `caseInsensitive: true` at :5907 and
+  sets the `i` flag at :5971); under the default `smart: true` it splits a value holding a space into words
+  (:5929, :5962-5968), so it matches neither way. The server reads no regex (PRD-F18), so the
   alternation is a list of offered values, matched whole: a substring would let `red` find `reddish` (PRD-F16), and an
   IN list uses an index where a substring cannot. A substring search on one column is a plain column search, and several
   are a SearchBuilder OR group of `contains` (decision 015).
@@ -1947,9 +1949,10 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** Server, and DataTables' client and SvelteDT's local source
   - **Requirement:** PRD-D12, PRD-D17
 - LF, CR, U+2028 and U+2029 count as spaces in search text. DataTables' client splits search text on U+0020 only and
-  turns LF, CR and U+2028 in the text it searches into spaces, so there a search holding LF, CR or U+2028 finds nothing,
-  and U+2029 is ordinary text (READ, 3.1.6 dataTables.mjs:5929, :6983, :6022; MEASURED in a node
-  model, decision 015).
+  turns LF, CR and U+2028 in the text it searches into spaces, so there a search holding LF, CR or U+2028 finds nothing.
+  It keeps U+2029, which the smart search's `.` does not match, so a search holding it finds nothing and a row holding
+  it is never found by a smart search (READ, 3.1.6 dataTables.mjs:5929, :6983, :6023, :5962-5971; the LF case MEASURED
+  in a node model, decision 015).
   - **Between:** Server and DataTables' client
   - **Requirement:** PRD-F7
 - On SQL, number and date columns take part in the global and column searches as text (categorical filters and
