@@ -170,6 +170,12 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   `string`, a `Date` and a `DateTime` column declared `string` or `boolean`; and the two fixes, judged by the
   expression's type: a `Boolean` cast to `Integer` declared `number` answers, and an `Integer` column given a `Date`
   type declared `date` constructs.
+- **SPEC-D22.3** [SQL] Given a table holding an `Interval` column `span` with rows 1 day 2 hours and 5 minutes: `span`
+  declared `number` or `date` raises `SchemaError` at construction, naming the column and `INTERVAL` (never `DATETIME`)
+  and the fixes (leave the type unset or declare `string`, `searchable=False`, or an expression that yields a number
+  declared `number`); a PostgreSQL `INTERVAL` column declared `date` raises the same. Declared `string` or `boolean`,
+  or undeclared, it constructs; undeclared, it is a string (PRD-D8): SearchBuilder `null` → no row, `<` →
+  `invalid_filter`, a global search and a SearchBuilder `contains` answer without failing, on every database.
 - **SPEC-D23.1** [OS] A number column declared with each kind that refuses a number (all but `double` and
   `scaled_float` without `scaling_factor`, which `SPEC-D23.21` covers), SearchBuilder `=`: a value OpenSearch answers is sent and answered, and one it refuses is answered
   with `invalid_number` and nothing sent. The pairs are the last value answered and the first refused (the last and

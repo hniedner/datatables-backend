@@ -32,6 +32,7 @@ from sqlalchemy import DateTime
 from sqlalchemy import Enum
 from sqlalchemy import Float
 from sqlalchemy import Integer
+from sqlalchemy import Interval
 from sqlalchemy import MetaData
 from sqlalchemy import Numeric
 from sqlalchemy import PrimaryKeyConstraint
@@ -1053,6 +1054,54 @@ def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(
         [Column('id'), Column('untyped', type='number')],
     )
     assert ids(untyped.fetch_sync(request('id', 'untyped', **criterion('untyped', '=', '5')), session)) == [1]
+
+
+@pytest.mark.parametrize('sql_type', [Interval(), postgresql.INTERVAL()], ids=['Interval', 'postgresql.INTERVAL'])
+@pytest.mark.parametrize('declared', ['number', 'date'])
+def test_an_interval_column_declared_a_number_or_a_date_fails_at_construction_with_its_fixes(
+    sql_type: TypeEngine[Any], declared: Any
+):
+    """SPEC-D22.3: an interval is a span of time, no point in it, and SQLAlchemy's `Interval` stores it as the
+    date-time that far after 1970 where the database has no interval type, so neither declaration compares it as the
+    user means. The message names what the integrator wrote (`INTERVAL`), not the storage SQLAlchemy picked
+    (`DATETIME`), and the fixes."""
+    source = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('span', sql_type))
+    with pytest.raises(SchemaError) as raised:
+        SQLTable(source, [Column('id'), Column('span', type=declared)])
+    message = str(raised.value)
+    assert '"span"' in message
+    assert 'INTERVAL' in message
+    assert 'DATETIME' not in message
+    assert 'searchable=False' in message
+
+
+def test_an_interval_column_declared_a_string_or_a_boolean_or_undeclared_answers_as_a_string(session: Session):
+    """SPEC-D22.3, PRD-D8: undeclared, an interval is a string, not the date SQLAlchemy's `Interval` stores, so a
+    range condition is the user's mistake and a text search runs. The text each engine gives an interval differs, so
+    the searches are checked to answer, not for the rows they find."""
+    tags = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('span', Interval, nullable=True),
+    )
+    tags.create(session.connection())
+    session.execute(
+        tags.insert(), [{'id': 1, 'span': timedelta(days=1, hours=2)}, {'id': 2, 'span': timedelta(minutes=5)}]
+    )
+    SQLTable(
+        tags,
+        [
+            Column('id'),
+            Column('as_string', field='span', type='string'),
+            Column('as_boolean', field='span', type='boolean'),
+        ],
+    )
+    spans = SQLTable(tags, [Column('id'), Column('span')])
+    assert ids(spans.fetch_sync(request('id', 'span', **criterion('span', 'null')), session)) == []
+    refused(spans.fetch_sync(request('id', 'span', **criterion('span', '<', '1')), session))
+    ids(spans.fetch_sync(request('id', 'span', search={'value': '1', 'regex': False}), session))
+    ids(spans.fetch_sync(request('id', 'span', **criterion('span', 'contains', '1')), session))
 
 
 @pytest.fixture

@@ -84,7 +84,8 @@ def test_a_searchbuilder_tree_keeps_groups_and_criteria_apart():
             'searchBuilder': {
                 'logic': 'AND',
                 'criteria': [
-                    {'condition': '=', 'origData': 'name', 'type': 'string', 'value': ['a']},
+                    # SPEC-P6.7: a criterion with each of its own keys, and a group with both of its own
+                    {'condition': '=', 'data': 'name', 'origData': 'name', 'type': 'string', 'value': ['a']},
                     {'logic': 'OR', 'criteria': [{'condition': 'null', 'origData': 'email'}]},
                 ],
             }
@@ -1075,6 +1076,36 @@ def test_a_columncontrol_date_comparison_with_a_mask_coarser_than_a_day_is_refus
         kept = _with_columncontrol({'search': {'value': value, 'logic': kept_logic, 'type': 'date', 'mask': mask}})
         for encoded in (kept, as_pairs(kept)):
             assert parse_request(encoded).columns[2].columnControl.search.logic == kept_logic
+
+
+GROUP_KEYS = {'criteria': [{'condition': 'null', 'origData': 'leak_column'}], 'logic': 'OR'}
+CRITERION_KEYS = {
+    'condition': '=',
+    'data': 'leak_column',
+    'origData': 'leak_column',
+    'type': 'leak_type',
+    'value': ['leak_value'],
+}
+
+
+@pytest.mark.parametrize('place', ['top level', 'nested group'])
+@pytest.mark.parametrize('criterion_key', CRITERION_KEYS)
+@pytest.mark.parametrize('group_key', GROUP_KEYS)
+def test_a_searchbuilder_node_that_is_both_a_group_and_a_criterion_is_malformed(
+    group_key: str, criterion_key: str, place: str
+):
+    """SPEC-P6.7: a node holding a group's key and a criterion's is read as one of them, and the other's keys,
+    a condition among them, are silently dropped, so the user is answered for a filter they did not ask. The text names
+    the two kinds of keys and holds nothing the client sent. A plain group and a plain criterion still parse: see
+    `test_a_searchbuilder_tree_keeps_groups_and_criteria_apart`."""
+    node = {group_key: GROUP_KEYS[group_key], criterion_key: CRITERION_KEYS[criterion_key]}
+    tree = node if place == 'top level' else {'logic': 'AND', 'criteria': [node]}
+    with pytest.raises(MalformedRequest) as refused:
+        parse_request({'columns': [{'data': 'leak_column'}], 'searchBuilder': tree})
+    message = str(refused.value)
+    assert 'group' in message
+    assert 'criterion' in message
+    assert 'leak' not in message
 
 
 def test_a_searchbuilder_group_logic_refusal_keeps_its_own_message():

@@ -143,7 +143,8 @@ one, of the wrong type (a `null` `data` excepted, PRD-P21), a flat key that is n
 keys, keys that collide or leave a gap in an index, an `order` index outside the request's columns (PRD-O1), a
 SearchBuilder condition outside the 16 the protocol model knows, such as its array condition `without` on a criterion
 whose `type` is not `array` (PRD-P5 refuses one that is; a missing or empty condition, or the text `undefined`, is
-none: the criterion is unfinished, PRD-F30)) raises `MalformedRequest`.
+none: the criterion is unfinished, PRD-F30), a SearchBuilder node that holds both a group's keys and a criterion's)
+raises `MalformedRequest`.
 
 - **Reason:** A structural error is an integration bug, not something the user can change.
 - **Priority:** must
@@ -366,7 +367,8 @@ criterion whose `type` is `array` is refused (PRD-P5), as SearchBuilder then mea
 #### PRD-D8
 
 SQL infers the type from the column when none is declared (a SQLAlchemy `Boolean`, SQL Server `BIT` included, is
-boolean; a MySQL `TINYINT(1)` read by reflection is a number, so a boolean there is declared boolean); OpenSearch
+boolean; a MySQL `TINYINT(1)` read by reflection is a number, so a boolean there is declared boolean; an interval is a
+string, though SQLAlchemy's `Interval` stores a date-time where the database has no interval type); OpenSearch
 defaults to string, and a field with a boolean mapping is declared boolean: a request is answered from the declaration
 alone, and the mapping is read only by the start-up check.
 
@@ -537,11 +539,14 @@ not affected.
 
 On SQL, a declared type that does not fit the column's SQL type raises `SchemaError` naming the column when the table is
 constructed: a string column declared `number`, `date` or `boolean`; a date or date-time column declared `number`; a
-boolean column declared `number` or `date`; and a number column declared `date`. A string column is one of a string
-type or an `Enum`; a date column one of a date or date-time type; a number column one of an integer, a numeric or a
-float type; a `TypeDecorator` is judged by the type it stores. The message names the fix: a boolean column is declared
-`boolean` (which takes 1 and 0 too), or cast to an integer and declared `number`; a number column is declared
-`number`, or an expression that yields a date from it is declared `date`. Every other declaration constructs as
+boolean column declared `number` or `date`; an interval column declared `number` or `date`; and a number column
+declared `date`. A string column is one of a string type or an `Enum`; a date column one of a date or date-time type;
+an interval column one of SQLAlchemy's `Interval` or PostgreSQL's `INTERVAL`, and no date column; a number column one
+of an integer, a numeric or a float type; any other `TypeDecorator` is judged by the type it stores. The message names
+the fix: a boolean column is declared `boolean` (which takes 1 and 0 too), or cast to an integer and declared
+`number`; a number column is declared `number`, or an expression that yields a date from it is declared `date`; an
+interval column is left undeclared or declared `string`, declared `searchable=False`, or read through an expression
+that yields a number from it (such as its seconds), declared `number`. Every other declaration constructs as
 before, an integer or a boolean column declared `string` and an integer column declared `boolean` included, and so
 does a column whose SQL type is none of these (an expression without a type, a `Uuid`, a `JSON`), except a `type`
 outside the four, which raises `SchemaError` when the table is built (PRD-D23). On OpenSearch a mismatch is found by the
