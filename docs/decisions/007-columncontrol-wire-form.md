@@ -112,7 +112,7 @@ control's eight logics, and the number control's four), a list is the index-keye
 numbers read as text. Since #323 the date control is answered: `type` is read only to read the date control's `mask`,
 and any other field is ignored. An idle search (an empty value with any logic but `empty` and `notEmpty`, or with none)
 and an empty list add nothing. Five shapes are refused, each with a message of its own that says what to change: a
-logic outside the set, a value with no logic, an active date search whose `mask` lacks `YYYY`, `MM` or `DD`, a list
+logic outside the set, a value with no logic, a date comparison (a value with `equal`, `notEqual`, `greater` or `less`) whose `mask` lacks `YYYY`, `MM` or `DD`, a list
 entry that is neither text nor a whole number, and a list that is neither an array nor an object keyed by whole-number
 indexes. The object's keys are sorted, never used as positions, so
 a key of nine digits costs nothing. What the answered shapes do to a query is in #164.

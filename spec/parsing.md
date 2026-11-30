@@ -39,11 +39,12 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
 - **SPEC-P5.6** [core] A list entry `true`, `null`, `1.5` or `{}` raises `MalformedRequest` with the message `Invalid
   columns parameter: a ColumnControl list holds a value that is neither text nor a whole number. Give each option a text
   or whole-number value.`; the entry `1`, as a JSON number and as form text, reads as the text `1`.
-- **SPEC-P5.7** [core] An active ColumnControl search with `type` `date` (a value, `empty` or `notEmpty`) whose
-  `mask` leaves out `YYYY`, `MM` or `DD` (`YYYY-MM`, `YYYY`, `MM-DD`, and `yyyy-mm-dd`, since the parts are
-  case-sensitive), as JSON and as a form, raises `MalformedRequest` naming `columns`, with a message that begins
+- **SPEC-P5.7** [core] A ColumnControl search with `type` `date`, a value and the logic `equal`, `notEqual`,
+  `greater` or `less`, whose `mask` leaves out `YYYY`, `MM` or `DD` (`YYYY-MM`, `YYYY`, `MM-DD`, `YYYY-DD`, and
+  `yyyy-mm-dd`, since the parts are case-sensitive), as JSON and as a form, raises `MalformedRequest` naming `columns`, with a message that begins
   `Invalid columns parameter: `, names ColumnControl and `mask`, and holds neither the mask nor the value the client
-  sent; the same mask on an idle date search parses (`SPEC-P5.3`), and an active one with the mask `''` or
+  sent; the same mask on an idle date search (`SPEC-P5.3`), and on `empty` and `notEmpty`, which read no date,
+  parses, and an active one with the mask `''` or
   `YYYY-MM-DD` parses (`SPEC-P5.4`).
 - **SPEC-P5.8** [core] A ColumnControl search with a value and no logic (an empty logic, or none sent) is refused, as
   JSON and as a form, where one with an empty value is idle (`SPEC-P5.3`): `MalformedRequest` with the message `Invalid

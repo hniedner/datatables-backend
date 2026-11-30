@@ -925,21 +925,20 @@ def test_a_columncontrol_list_entry_that_is_a_whole_number_reads_as_its_text():
         assert parse_request(encoded).columns[2].columnControl.list == ['1']
 
 
-@pytest.mark.parametrize('mask', ['YYYY-MM', 'YYYY', 'MM-DD', 'yyyy-mm-dd', 'SENTINEL-MASK-YYYY-MM'])
-@pytest.mark.parametrize(
-    ('logic', 'value'), [('greater', 'SENTINEL-VALUE'), ('empty', ''), ('notEmpty', 'SENTINEL-VALUE')]
-)
-def test_an_active_columncontrol_date_search_with_a_mask_coarser_than_a_day_is_refused_naming_the_mask(
-    mask: str, logic: str, value: str
+@pytest.mark.parametrize('mask', ['YYYY-MM', 'YYYY', 'MM-DD', 'YYYY-DD', 'yyyy-mm-dd', 'SENTINEL-MASK-YYYY-MM'])
+@pytest.mark.parametrize('logic', ['equal', 'notEqual', 'greater', 'less'])
+def test_a_columncontrol_date_comparison_with_a_mask_coarser_than_a_day_is_refused_naming_the_mask(
+    mask: str, logic: str
 ):
-    """SPEC-P5.7: the library answers the date control by whole day (PRD-F21), so a mask without each of `YYYY`, `MM`
-    and `DD` (case-sensitive, as the client checks it) asks for what it does not answer: a month, a year, a day of any
-    year. The refusal names ColumnControl and the mask and quotes neither the mask nor the value sent (PRD-E4; the
-    marked `SENTINEL` ones show it, since a fix may well name `YYYY`, `MM` and `DD` itself). The
-    same mask on the idle search the client sends on every request still parses. Catches a coarse mask answered as a
-    day (a filter that silently means something else), a refusal that quotes what was sent, and one that also refuses
-    the idle search, which would refuse every request of such a table."""
-    body = _with_columncontrol({'search': {'value': value, 'logic': logic, 'type': 'date', 'mask': mask}})
+    """SPEC-P5.7: the library answers the date control by whole day (PRD-F21), so a comparison under a mask without
+    each of `YYYY`, `MM` and `DD` (case-sensitive, as the client checks it) asks for what it does not answer: a month,
+    a year, a day of any year. The refusal names ColumnControl and the mask and quotes neither the mask nor the value
+    sent (PRD-E4; the marked `SENTINEL` ones show it, since a fix may well name `YYYY`, `MM` and `DD` itself). The same
+    mask on the idle search the client sends on every request, and on `empty` and `notEmpty`, which read no date,
+    still parses. Catches a coarse mask answered as a day (a filter that silently means something else), a part of
+    the mask left unchecked (`YYYY-DD` lacks only `MM`), a refusal that quotes what was sent, and one that also refuses
+    the idle search, which would refuse every request of such a table, or the two that ignore the mask."""
+    body = _with_columncontrol({'search': {'value': 'SENTINEL-VALUE', 'logic': logic, 'type': 'date', 'mask': mask}})
     for encoded in (body, as_pairs(body)):
         with pytest.raises(MalformedRequest) as refused:
             parse_request(encoded)
@@ -949,9 +948,10 @@ def test_an_active_columncontrol_date_search_with_a_mask_coarser_than_a_day_is_r
         assert 'mask' in message
         assert 'SENTINEL' not in message  # the marked mask and value; a real mask's `YYYY` may name the fix
         assert refused.value.parameter == 'columns'
-    idle = _with_columncontrol({'search': {'value': '', 'logic': 'equal', 'type': 'date', 'mask': mask}})
-    for encoded in (idle, as_pairs(idle)):
-        assert parse_request(encoded).columns[2].columnControl.search.value == ''
+    for kept_logic, value in (('equal', ''), ('empty', ''), ('notEmpty', 'ann')):
+        kept = _with_columncontrol({'search': {'value': value, 'logic': kept_logic, 'type': 'date', 'mask': mask}})
+        for encoded in (kept, as_pairs(kept)):
+            assert parse_request(encoded).columns[2].columnControl.search.logic == kept_logic
 
 
 def test_a_searchbuilder_group_logic_refusal_keeps_its_own_message():

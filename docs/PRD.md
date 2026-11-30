@@ -1086,12 +1086,12 @@ A search is a value and a logic from a closed set: `contains`, `notContains`, `e
 ColumnControl's own `contains` is; `notContains` is SearchBuilder's `!contains`. The column's declared type decides how a value is read, not the `type` the client
 sends: on a date column `equal`, `notEqual`, `greater` and `less` compare whole days as PRD-F21 does, and a value
 PRD-F21 cannot read as a day, one with a zone or offset among them, is `invalid_date`. The date control's `mask` is
-read: an active date search is answered when its mask is empty or holds `YYYY`, `MM` and `DD`. Any other field the
+read: a date comparison is answered when its mask is empty or holds `YYYY`, `MM` and `DD`. Any other field the
 client sends is ignored. A list is an object keyed by index, or a list, of text or whole numbers, each read as its text,
 and answers as `multi_values` does (PRD-F38 bounds it). A search whose value is empty and whose logic is neither `empty`
 nor `notEmpty` is idle, and so is an empty list: they add nothing. Five shapes raise `MalformedRequest` (PRD-P5,
 PRD-E6) with a message that names ColumnControl and what to change, and holds none of what the client sent (PRD-E4,
-PRD-E10): a logic outside the set; a value with no logic; an active date search with any other mask; a list entry that
+PRD-E10): a logic outside the set; a value with no logic; a date comparison with any other mask; a list entry that
 is neither text nor a whole number; and a list that is neither an array nor an object keyed by whole-number indexes.
 
 - **Reason:** The owner's decisions of 2026-11-23 and 2026-11-24 (#106): a table that offers ColumnControl's filters
@@ -1905,7 +1905,8 @@ decides. Each difference is stated here; every other answer is the same.
   after the day counts on the client and is ignored here. With moment or luxon and a display format other than
   `YYYY-MM-DD`, the client sends an instant with a zone, which is `invalid_date` here (READ ColumnControl 2.1.3, its
   `toISO`); the default control sends the text the user typed, `/` turned into `-` (RUN, decision 007). A `mask`
-  without `YYYY`, `MM` or `DD`, with which the client compares months or years, is refused.
+  without `YYYY`, `MM` or `DD`, with which the client compares months or years, is refused on `equal`, `notEqual`,
+  `greater` and `less`.
   - **Between:** Server and ColumnControl's client
   - **Requirement:** PRD-F45
 - Accent folding is the database's; DataTables' client folds accents by default, as does SvelteDT's local source.

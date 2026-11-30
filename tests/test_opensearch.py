@@ -3203,6 +3203,16 @@ def test_columncontrol_date_control_sends_what_the_equivalent_condition_sends(
     assert _clauses(flags=columncontrol('created', logic, value, type='date', mask=mask)) == expected
 
 
+def test_columncontrol_date_control_value_that_is_no_day_is_invalid_date_with_nothing_sent():
+    """SPEC-F45.17: a value with a zone, which the default control's free-text input lets a user type, is
+    `invalid_date` here too, and the cluster is sent nothing. Catches the zone dropped (the day searched) or the value
+    raised as a malformed request on OpenSearch."""
+    client = Client()
+    flags = columncontrol('created', 'equal', '2026-07-15T10:30:00Z', type='date', mask='')
+    refused(table.fetch_sync(request(*NAMES, flags=flags), client), 'invalid_date')
+    assert (client.searches, client.counts) == ([], [])
+
+
 def test_a_columncontrol_list_sends_what_the_same_multi_values_send():
     """SPEC-F45.5: the list is the exact values of `multi_values` (PRD-F20), on text, on numbers and on days, and the
     empty entry means empty."""

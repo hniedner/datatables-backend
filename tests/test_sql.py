@@ -5327,7 +5327,7 @@ def test_columncontrol_date_control_answers_as_its_text_form_on_whole_days(
 
 
 @pytest.mark.parametrize('value', ['1994-03-01T10:30:00Z', 'Jan 5 2024'])
-@pytest.mark.parametrize('logic', ['equal', 'greater'])
+@pytest.mark.parametrize('logic', ['equal', 'notEqual', 'greater', 'less'])
 def test_columncontrol_date_control_value_that_is_no_day_is_invalid_date(session: Session, logic: str, value: str):
     """SPEC-F45.17: a value PRD-F21 cannot read as a day, one with a zone (the default control is a free-text input)
     or free text, is the user's mistake, answered `invalid_date` and not raised. Catches it answered by a reading of
