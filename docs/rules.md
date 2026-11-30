@@ -30,13 +30,13 @@ engine.
 
 - **The declared type decides how a filter is built.** A column is a `string`, a `number`, a `date` or a `boolean`;
   SQL reads the type from the column unless it is declared (a MySQL `TINYINT(1)` read by reflection is a number, so
-  declare it `boolean`; an interval, SQLAlchemy's `Interval` included, is a string). The client's SearchBuilder `type` is ignored. A boolean column takes `true` or `false` in
-  any case, or `1` or `0`, is matched exactly, and takes no part in the global search. On SQL, a declared type that
-  does not fit the column's SQL type raises `SchemaError` when the table is built: a string column (or a
-  `TypeDecorator` that stores one) declared `number`, `date` or `boolean`; a date or date-time column declared
-  `number`; a boolean column declared `number` or `date`; an interval column declared `number` or `date`; and a
-  number column declared `date`. Any other declaration
-  is accepted, an integer or a boolean column declared `string` and an integer column declared `boolean` (a MySQL
+  declare it `boolean`; an interval, SQLAlchemy's `Interval` included, is a string). The client's SearchBuilder
+  `type` is ignored. A boolean column takes `true` or `false` in any case, or `1` or `0`, is matched exactly, and
+  takes no part in the global search. On SQL, a declared type that does not fit the column's SQL type raises
+  `SchemaError` when the table is built: a string column (or a `TypeDecorator` that stores one) declared `number`,
+  `date` or `boolean`; a date or date-time column declared `number`; a boolean column declared `number` or `date`; an
+  interval column declared `number` or `date`; and a number column declared `date`. Any other declaration is
+  accepted, an integer or a boolean column declared `string` and an integer column declared `boolean` (a MySQL
   `TINYINT(1)`) included. To compare such a column as another type, declare an expression of that type: a boolean
   cast to an integer as a `number`, or an expression that reads a date stored as a number as a `date`
   ([Options and patterns](usage.md#a-column-compared-as-another-type)).

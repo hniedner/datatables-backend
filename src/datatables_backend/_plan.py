@@ -1413,7 +1413,8 @@ def parse_number(text: str, column: Column, *, listed: bool = False) -> int | De
     counted and zero has no fraction, so ``1.0e-16383`` and ``0e-16384`` are accepted here, with their zeros dropped (a
     number within the limit is returned as written: no backend can tell, see docs/decisions/010-decimal-numbers.md). An
     exponent beyond what a ``Decimal`` holds is refused, zero included: with the limit's reason when the number is not
-    zero and its exponent is negative, and as no number a filter can use otherwise."""
+    zero and its exponent is negative, as too large when it is not zero and its exponent is positive, and as no number
+    a filter can use when it is zero."""
     stripped = text.strip()
     if not _NUMBER.fullmatch(stripped):
         raise number_unreadable(column, listed=listed)

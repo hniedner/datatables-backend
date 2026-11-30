@@ -1105,6 +1105,7 @@ def test_a_searchbuilder_node_that_is_both_a_group_and_a_criterion_is_malformed(
     message = str(refused.value)
     assert 'group' in message
     assert 'criterion' in message
+    assert 'Send a group or a criterion' in message  # the fix, not only the condition
     assert 'leak' not in message
 
 

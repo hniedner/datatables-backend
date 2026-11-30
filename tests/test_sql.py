@@ -1073,6 +1073,8 @@ def test_an_interval_column_declared_a_number_or_a_date_fails_at_construction_wi
     assert 'INTERVAL' in message
     assert 'DATETIME' not in message
     assert 'searchable=False' in message
+    assert 'leave the type unset' in message
+    assert 'yields a number' in message
 
 
 def test_an_interval_column_declared_a_string_or_a_boolean_or_undeclared_answers_as_a_string(session: Session):
