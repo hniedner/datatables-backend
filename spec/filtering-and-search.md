@@ -300,7 +300,10 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   and `contains` `9999-11` keep theirs. `>` `9999-12-31` → errorCode `invalid_date`, not a database error, also
   with a second value, which `>` does not take (step 3 before step 4).
 - **SPEC-F25.1** [all] SearchBuilder on `price`: `=` `abc` or `1e999` (written as a number, and not finite) →
-  errorCode `invalid_number`. So does a whole number of 5,000 digits: it is no failed request.
+  errorCode `invalid_number`. So does a whole number of 5,000 digits: it is no failed request. `1e999` and `-1e999`
+  get `The filter on "price" needs a number between -1.7e308 and 1.7e308.`, and in a `between`
+  `Each value in the filter on "price" must be a number between -1.7e308 and 1.7e308.`; `abc` keeps
+  `The filter on "price" needs one number, written like 42 or -3.5.`
 - **SPEC-F25.2** [SQL] On `price` (a `BigInteger`), `=` `9223372036854775808` → errorCode `invalid_number`;
   `9223372036854775807` is answered. With `price` redeclared as a `SmallInteger`, `=` `32768` → `invalid_number`.
   Given a row whose `price` is -9223372036854775807: `=` `-9223372036854775807` → that row (a whole number is
@@ -348,8 +351,9 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `1e-16383` is answered, except on SQL Server, whose 38 digits refuse it on a `Numeric` column (behind a
   `TypeDecorator` too) (`SPEC-F25.12`, `SPEC-F25.16`). A nonzero number with a negative
   exponent beyond what a decimal holds (`1e-9999999999999999999`, also with `E`) gets the same reason;
-  `1e9999999999999999999` and `0e-9999999999999999999` (zero has no fraction) get
-  `The filter on "i" needs one number, written like 42 or -3.5.` A list entry or a `between` bound gets the limit's
+  `1e9999999999999999999` gets the reason of `1e400` (`SPEC-F25.1`),
+  `The filter on "i" needs a number between -1.7e308 and 1.7e308.`; `0e-9999999999999999999` (zero has no fraction)
+  gets `The filter on "i" needs one number, written like 42 or -3.5.` A list entry or a `between` bound gets the limit's
   reason worded for a value among several:
   `Each value in the filter on "i" must be a number with at most 16383 digits after the decimal point.`
 - **SPEC-F25.15** [OS] With `n`, a number column declared a `long`: SearchBuilder `=` with `-0.00` sends the body of `0`

@@ -230,7 +230,9 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   SQL refused it only as a missing column). Before, on OpenSearch an empty
   name with no `field` built a table that sent an empty field name (`null` for a name of `None`), and an empty `field`
   was silently read as the name on both backends; on SQL an empty name with no `field` was refused only as a missing
-  column, with no fix, and a name of `None` with no `field` raised SQLAlchemy's `ArgumentError`.
+  column, with no fix, and a name of `None` with no `field` raised SQLAlchemy's `ArgumentError`. A name or a `field`
+  that is not a string (`Column(5)`, `field=5`) raises `SchemaError` too, naming what was written and saying to give a
+  string; before, it raised `AttributeError`.
 - **SPEC-D23.16** [OS, SQL] A `search_value` on a column declared `searchable=False` raises `SchemaError` at
   construction, naming the column and saying to remove the hook or declare the column searchable; on OpenSearch the
   same for a column that reads the document id (`_id`), whose message only says to remove the hook, since `searchable`

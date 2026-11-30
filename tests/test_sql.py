@@ -2156,6 +2156,7 @@ def test_a_search_value_that_cannot_be_called_is_a_schema_error_on_a_sql_table_t
 
 
 NO_NAME: Any = None
+NOT_TEXT: Any = 5
 
 
 @pytest.mark.parametrize(
@@ -2165,14 +2166,17 @@ NO_NAME: Any = None
         (lambda: Column(NO_NAME), 'name=None', 'Give it a non-empty name'),
         (lambda: Column(' '), "name=' '", 'Give it a non-empty name'),
         (lambda: Column('name', field=' '), "field=' '", 'Drop field='),
+        (lambda: Column(NOT_TEXT), 'name=5', 'string'),
+        (lambda: Column('name', field=NOT_TEXT), 'field=5', 'string'),
     ],
-    ids=['empty', 'none', 'blank', 'blank-field'],
+    ids=['empty', 'none', 'blank', 'blank-field', 'number', 'number-field'],
 )
 def test_an_empty_name_is_a_schema_error_that_says_what_to_give_on_a_sql_table_too(
     column: Callable[[], Column], written: str, fix: str
 ):
     """SPEC-D23.15: checked before the missing-column check, which says only that the table has no column of that
-    name, and before SQLAlchemy's `ArgumentError` for a name of `None`."""
+    name, and before SQLAlchemy's `ArgumentError` for a name of `None`. A name or `field` that is no string raised
+    `AttributeError` from the check of white space; it is told to give a string."""
     with pytest.raises(SchemaError) as raised:
         SQLTable(people, [Column('id'), column()])
     assert written in str(raised.value)
@@ -3509,33 +3513,36 @@ def test_a_number_of_more_than_16383_digits_after_the_point_is_refused():
 
 
 @pytest.mark.parametrize(
-    ('value', 'past_the_limit'),
+    ('value', 'reason'),
     [
-        ('1e-9999999999999999999', True),
-        ('1E-9999999999999999999', True),  # SPEC-F25.14: also with `E`
-        ('-1.5e-9999999999999999999', True),
-        ('0.5e-9999999999999999999', True),  # nonzero though it starts with a zero
-        ('1e9999999999999999999', False),  # no Decimal holds it; told the reason of `1e400`
-        ('0e-9999999999999999999', False),  # zero has no fraction to count, whatever its spelling with such an exponent
-        ('-0.0e-9999999999999999999', False),
-        ('+0e-9999999999999999999', False),
+        ('1e-9999999999999999999', 'fraction'),
+        ('1E-9999999999999999999', 'fraction'),  # SPEC-F25.14: also with `E`
+        ('-1.5e-9999999999999999999', 'fraction'),
+        ('0.5e-9999999999999999999', 'fraction'),  # nonzero though it starts with a zero
+        ('1e9999999999999999999', 'range'),  # no Decimal holds it; told the reason of `1e400` (SPEC-F25.1)
+        ('-1E+9999999999999999999', 'range'),  # and so is a negative one, spelled with `E` and `+`
+        ('0e-9999999999999999999', 'unreadable'),  # zero has no fraction to count, whatever its spelling
+        ('-0.0e-9999999999999999999', 'unreadable'),
+        ('+0e-9999999999999999999', 'unreadable'),
     ],
 )
-def test_an_exponent_no_decimal_holds_is_refused_with_the_reason_that_is_true(value: str, past_the_limit: bool):
+def test_an_exponent_no_decimal_holds_is_refused_with_the_reason_that_is_true(value: str, reason: str):
     """SPEC-F25.14: a nonzero number whose negative exponent is beyond what a `Decimal` holds is one of more than 16383
     digits after the point, so the refusal says that, as it does for `1e-16384`; one with a positive exponent is too
-    large, as `1e400`, and zero has no fraction, so both get 'needs one number', the reason for a number no filter can
-    use. A bound of a `between` gets the wording for a value among several. It catches the first kind told 'needs one
-    number', which says nothing of the limit it is past, a zero told it is past the limit, a spelling with `E` missed,
-    and the wording of one value for a `between` bound."""
+    large, so it gets the reason of `1e400`, the range a float holds (SPEC-F25.1); zero has no fraction, so it gets
+    'needs one number', the reason for a number no filter can use. A bound of a `between` gets the wording for a value
+    among several. It catches the first kind told 'needs one number', which says nothing of the limit it is past, a
+    too large one told it is not written as a number, a zero told it is past a limit, a spelling with `E` missed, and
+    the wording of one value for a `between` bound."""
     reasons = {
-        True: (
+        'fraction': (
             'needs a number with at most 16383 digits after the decimal point.',
             'must be a number with at most 16383 digits after the decimal point.',
         ),
-        False: ('needs one number, written like 42 or -3.5.', 'must be a number, written like 42 or -3.5.'),
+        'range': ('needs a number between -1.7e308 and 1.7e308.', 'must be a number between -1.7e308 and 1.7e308.'),
+        'unreadable': ('needs one number, written like 42 or -3.5.', 'must be a number, written like 42 or -3.5.'),
     }
-    single, among = reasons[past_the_limit]
+    single, among = reasons[reason]
     source: Any = Compiling(postgresql.dialect())
     found = integer_numbers().fetch_sync(request('id', 'i', **criterion('i', '=', value)), source)
     assert refused(found, 'invalid_number') == f'The filter on "i" {single}'
@@ -3587,9 +3594,21 @@ def test_a_number_at_the_16383_digit_limit_reaches_postgresql_with_its_sign_and_
 @pytest.mark.parametrize('column', ['ratio', 'exact', 'untyped'])
 def test_a_number_no_float_holds_is_refused_on_every_number_column(session: Session, column: str):
     """SPEC-F25.1: `1e400` is written as a number, and no column holds infinity, which a float of it would be. The
-    decimal that keeps its digits must not let it through to a column compared as a float."""
-    response = wide(session).fetch_sync(request(*WIDE, **criterion(column, '<', '1e400')), session)
-    refused(response, 'invalid_number')
+    decimal that keeps its digits must not let it through to a column compared as a float. The refusal names the range
+    a number must be in, since the number is written correctly: one value is told it needs such a number, a list entry
+    and a `between` bound are told each value must be one. It catches 'needs one number, written like 42' for a number
+    written just so, a negative one (`-1e999`) told another reason, and the wording of one value for a value among
+    several."""
+    numbers = wide(session)
+    single = f'The filter on "{column}" needs a number between -1.7e308 and 1.7e308.'
+    among = f'Each value in the filter on "{column}" must be a number between -1.7e308 and 1.7e308.'
+    for value in ('1e400', '-1e999'):
+        response = numbers.fetch_sync(request(*WIDE, **criterion(column, '<', value)), session)
+        assert refused(response, 'invalid_number') == single
+    listed = request(*WIDE, column_search={column: {'multi_values': ['7', '-1e400']}})
+    ranged = request(*WIDE, **criterion(column, 'between', '7', '1e999'))
+    for params in (listed, ranged):
+        assert refused(numbers.fetch_sync(params, session), 'invalid_number') == among
 
 
 def test_the_longest_whole_number_a_request_may_hold_is_compared_as_a_float(session: Session):
