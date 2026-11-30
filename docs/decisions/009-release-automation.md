@@ -451,12 +451,15 @@ Signed-Releases check counts an immutable release. Earlier releases are not immu
 
 ## 11. When a release is made (owner, 2026-11-29, following the advisor)
 
-The owner starts every release (section 9, item 1), and he starts one in three cases only:
+The owner starts every release (section 9, item 1), and he starts one in four cases only:
 
 - **a milestone closes:** its work goes out as one release;
 - **an urgent fix is merged** (a fix that cannot wait for the milestone, such as a security fix): its release follows
   within a day;
-- **an adopter is blocked** on a change that is merged but not released.
+- **an adopter is blocked** on a change that is merged but not released;
+- **the buildable work is done** and the open milestone waits on something outside the project (owner, 2026-11-29,
+  following the advisor): what is merged goes out as one release. Without this case, a milestone that waits on another
+  project would hold merged work back for as long as that project takes.
 
 Otherwise there is no release: merged changes wait under `## [Unreleased]` in CHANGELOG.md. Reason: adopters get fewer,
 coherent releases, as in section 9, and each release costs the owner a release PR, a tag and a PyPI approval. The

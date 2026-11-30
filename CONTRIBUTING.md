@@ -32,9 +32,9 @@ that the work is not wasted.
 ## Releases
 
 A release is made when a milestone closes, within a day of merging an urgent fix (one that cannot wait for the
-milestone, such as a security fix), or when an adopter is blocked on a change that is merged but not released.
-Otherwise merged changes wait under `## [Unreleased]` ([decision 009](docs/decisions/009-release-automation.md),
-section 11).
+milestone, such as a security fix), when an adopter is blocked on a change that is merged but not released, or when the
+work that can be built is done and the open milestone waits on something outside the project. Otherwise merged
+changes wait under `## [Unreleased]` ([decision 009](docs/decisions/009-release-automation.md), section 11).
 
 The maintainer starts a release through a release pull request, which writes the version's section of
 [CHANGELOG.md](CHANGELOG.md) under `## [X.Y.Z] - YYYY-MM-DD`. That section is the release's notes, word for word, so it
