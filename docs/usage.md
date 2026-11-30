@@ -437,11 +437,47 @@ async def tickets_table(params: DataTablesParams, session: SessionDep) -> dict[s
     return {**answer, 'columnControl': {'status': options}}  # 'status' is a declared column's name
 ```
 
+Read options from the data under the table's `base_filter` and the request's `scope`, as the rows are read: read
+without them, the list offers values from rows the user may not see.
+
 Use `{'label': ..., 'value': ...}` with text or whole-number values (PRD-F45 reads a list's values as text). The list
 is hidden by an answer that has a `columnControl` key with no entry for its column, and a list with static `options`
 ignores the answer's. What the client does with each answer was run in decision 007 (the section on the list's
 options); the route shapes were run through the FastAPI test client: the `to_dict()` route above answered the key, the
 route that returned the `DTResponse` model did not.
+
+## SearchBuilder options from the data
+
+Under server-side processing, SearchBuilder's `=` and `!=` on a string or number column show a text box, and the
+library answers the value typed there. An app that wants a select of values instead adds `searchBuilder: {options:
+{<column>: [{label, value}]}}` to the dumped answer, keyed by each column's `data` (an entry keyed by `name` is not
+read). The library does not send it; add it to `to_dict()`, as for ColumnControl above.
+
+```python
+@app.post('/tickets/table')
+async def tickets_table(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
+    answer = (await tickets.fetch(params, session)).to_dict()
+    options = {
+        'status': [{'label': 'Open', 'value': 'open'}, {'label': 'Closed', 'value': 'closed'}],  # or read from the data
+        'owner': [],  # a string column with no list still gets an entry
+    }
+    return {**answer, 'searchBuilder': {'options': options}}  # keyed by each column's `data`
+```
+
+- Give a list to every column the builder offers except a date column, an empty one included, or send no
+  `searchBuilder.options` at all. SearchBuilder picks the select or the text box once, for the first column a
+  criterion picks, and keeps that choice for every other column of the same kind (string, number, formatted number
+  such as a currency, array): a criterion moved from a column with a list to one without shows a disabled, empty
+  select and throws a `TypeError`, and one moved the other way keeps the text box. On a column whose list is empty,
+  `=` and `!=` offer nothing to pick.
+- The select shows the labels and sends the picked value as text, which the library reads by the column's declared
+  type.
+- Read options from the data under the table's `base_filter` and the request's `scope`, as for ColumnControl above.
+
+The text box, the select, the empty list and the moved criterion were run in jsdom on string and number columns with
+DataTables 3.1.6 (SearchBuilder 2.1.1) and 2.3.8 (SearchBuilder 1.8.4), and the library answered a typed and a
+picked value on each of the two; the other kinds are read from SearchBuilder's source: [decision
+017](decisions/017-searchbuilder-options.md).
 
 ## For client authors: several values in one column
 
