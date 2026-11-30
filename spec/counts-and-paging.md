@@ -65,15 +65,18 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   `page_out_of_range`, `recordsTotal` 4 (not 5, the index's count) and `recordsFiltered` 4.
 - **SPEC-C12.6** [SQL] `length` -1 (all rows), read with `max_length` M: with M 1000 and `order` `price` desc → rows
   2, 3, 1, 4 (every row, in that order); with M 4 → rows 1, 2, 3, 4; with M 2 and `start` 2 → rows 3, 4 (the rows
-  from `start` fit, though more rows match than M); with M 2 and `start` 7 → none, with both counts.
+  from `start` fit, though more rows match than M); with M 2 and `start` 7 → none, with both counts. Recording: the
+  page statement asks for at most M rows, never `LIMIT -1` (which SQLite reads as no limit).
 - **SPEC-C12.7** [all] `length` -1, read with `max_length` 3 → `page_out_of_range`, `recordsTotal` 4,
-  `recordsFiltered` 4, `data` `[]`, never the first 3 rows; the message is `This table shows all its rows only when
-  at most 3 match. Narrow the search so fewer rows match, or choose a page length.` With a global search `red` (3
-  rows) and `max_length` 2 → `page_out_of_range`, `recordsTotal` 4 and `recordsFiltered` 3.
-- **SPEC-C12.8** [OS] Recording only, with scripted answers, `max_result_window` 3, rows 1 to 10 and `length` -1:
-  `start` 8 → one reversed search (PRD-C10) of `from` 0 and `size` 2, rows 9, 10; `start` 0 → `page_out_of_range`
-  with the window's message of `SPEC-E4.24`, counts 10 and 10, and no search; `start` 5 of 5 rows → none, and no
-  search.
+  `recordsFiltered` 4, `data` `[]`, never the first 3 rows; the message is
+  `This table shows all its rows only when at most 3 match. Narrow the search so fewer rows match.`
+  With a global search `red` (3 rows) and `max_length` 2 → `page_out_of_range`, `recordsTotal` 4 and
+  `recordsFiltered` 3.
+- **SPEC-C12.8** [OS] Recording only, with scripted answers, `max_result_window` 3, rows 1 to 10 and `length` -1
+  read with the default maximum 1000: the maximum for all rows is the smaller one, 3. `start` 8 → one reversed search
+  (PRD-C10) of `from` 0 and `size` 2, rows 9, 10; `start` 0 → `page_out_of_range` with the message of `SPEC-C12.7`
+  naming 3 (never the window's message of `SPEC-E4.24`, which sends the user to an earlier page), counts 10 and 10,
+  and no search; `start` 5 of 5 rows → none, and no search.
 - **SPEC-C13.1** [OS] Recording only, with scripted answers: with `max_result_window` 3, `start` 8 and `length` 3,
   the count answers 10 and the reversed page search answers the hits 11, 10 (an index that grew after the count) →
   rows 10, 11, no error, and no `create_pit` call.

@@ -11,8 +11,12 @@ and the versioning policy is in the README.
   `lengthMenu`, is answered with every row from `start` when at most `max_length` (default 1000) match, and refused
   with `page_out_of_range` and the real counts otherwise; it is never cut short. Before, `parse_request` refused it
   with `MalformedRequest` (422), so such a table got no answer. The counts run before the page for it, on SQL as on
-  OpenSearch. A table refused this way turns paging on or raises `max_length`. Not a break: a refusal becomes an
-  answer. `length` 0 and values below -1 are still refused, now with a message that names -1.
+  OpenSearch; on OpenSearch the most rows answered is the smaller of `max_length` and `max_result_window`. A table
+  refused this way turns paging on or raises `max_length`. Not a break: a refusal becomes an answer. `length` 0 and
+  values below -1 are still refused, now with a message that names -1.
+- A `DTParams` carries the `max_length` it was read with, so two requests are equal only when they were read with the
+  same maximum: `parse_request(data, max_length=50) == parse_request(data)` is now False, since the two answer all
+  rows differently.
 
 ## [0.6.0] - 2026-11-29
 

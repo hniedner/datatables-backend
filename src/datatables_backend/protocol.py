@@ -335,7 +335,10 @@ class DTParams(_Model):
     its ``columns`` and its ``length`` is -1 (all rows) or from 1 to ``MAX_PAGE_LENGTH``, or to the ``max_length``
     ``parse_request`` was given, which ``fetch`` holds all rows to as well. ``model_construct``,
     ``model_copy(update=...)`` and assigning a field do not validate, and such an instance stays unchecked when it is
-    validated again or is a field of another model."""
+    validated again or is a field of another model.
+
+    Two requests are equal only when they were also read with the same maximum: one read with ``max_length=50`` is
+    not equal to the same request read with the default, since all rows are answered differently."""
 
     #: Bounds on the field, not in an alias: after `_Integer`'s validator, an alias's bounds reach the JSON schema as
     #: `ge` and `le`, which JSON Schema does not know. The schema of `length` reads from -1 (all rows): it does not

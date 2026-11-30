@@ -101,12 +101,13 @@ params = parse_request(request_json, max_length=200)
 
 All rows (`length` -1) are what DataTables asks for whenever paging is off (`paging: false`) and for an "All" entry of
 `lengthMenu`. `fetch` answers them with every row from `start` when at most `max_length` match, and otherwise with
-`page_out_of_range` and the real counts, whose `error` tells the user to narrow the search or choose a page length. The
-rows are never cut short: with paging off, the user could not reach the rows past a cut. The counts run before the page
-for such a request, on SQL as on OpenSearch, so a refusal runs no page query. If your table is refused this way, turn
-paging on, or raise `max_length` to the most rows a page of yours may show. On OpenSearch all rows are a page like any
-other, so past `max_result_window` the reversed page or the refusal of [the result window](#the-result-window-of-opensearch)
-applies (with the default 1000 and window 10,000, only all rows from a `start` past 9,000 reach it).
+`page_out_of_range` and the real counts, whose `error` tells the user to narrow the search. The rows are never cut
+short: with paging off, the user could not reach the rows past a cut. The counts run before the page for such a
+request, on SQL as on OpenSearch, so a refusal runs no page query. If your table is refused this way, turn paging on,
+or raise `max_length` to the most rows a page of yours may show. On OpenSearch the most rows answered this way is the
+smaller of `max_length` and the table's `max_result_window`, since that many rows are always reached, the ordinary
+way or by the reversed page of [the result window](#the-result-window-of-opensearch); raising `max_length` above the
+window gains nothing there.
 
 The FastAPI dependency calls `parse_request` with the default and has no setting for it. To refuse pages over a lower
 number, check `params.length` in the handler. To allow more than 1000, write a dependency of your own that reads the

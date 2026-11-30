@@ -219,7 +219,7 @@ class SQLTable:
             return refused(params, found)
         total = await self._total(source, statements)
         filtered = (await source.execute(statements.filtered)).scalar_one()
-        if (refusal := too_many_rows(params, total, filtered)) is not None:
+        if (refusal := too_many_rows(params, total, filtered, page_maximum(params))) is not None:
             return refusal
         result = await source.execute(statements.page)
         return self._response(params, total, filtered, result.mappings().all())
@@ -240,7 +240,7 @@ class SQLTable:
             return refused(params, found)
         total = self._total_sync(source, statements)
         filtered = source.execute(statements.filtered).scalar_one()
-        if (refusal := too_many_rows(params, total, filtered)) is not None:
+        if (refusal := too_many_rows(params, total, filtered, page_maximum(params))) is not None:
             return refusal
         rows = source.execute(statements.page).mappings().all()
         return self._response(params, total, filtered, rows)

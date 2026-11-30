@@ -1283,8 +1283,10 @@ is a `_count` of the search's own query, so it is exact whatever a search's tota
 Any other OpenSearch page beyond `max_result_window` is refused with `page_out_of_range`, and the answer carries the
 real `recordsTotal` and `recordsFiltered`. The library never changes cluster settings such as `max_result_window`.
 On every backend, a request for all rows of which more match from `start` than its maximum (PRD-P13) is refused the
-same way; on OpenSearch, all rows that fit are a page of `recordsFiltered - start` rows, so PRD-C10 and this
-requirement apply to them as to any page.
+same way, with a text of its own. On OpenSearch that maximum is the smaller of the request's and `max_result_window`:
+all rows that fit it are a page of `recordsFiltered - start` rows, which PRD-C10 always reaches, the ordinary way or
+reversed, so all rows are never refused with the window's text, which sends the user to an earlier page that a table
+with paging off does not have.
 
 - **Reason:** OpenSearch would reject it; the counts let a client offer a way back (DataTables logs the `error`, READ
   3.1.6 dataTables.mjs:5517-5519, and still shows the counts, INFERRED from :5609-5611 and :5712-5713). Owner's decision of 2026-11-19 for 1.0: the first and last pages always work (PRD-C10, PRD-C11), and a
@@ -1411,8 +1413,7 @@ outside the range is `invalid_date` for a day after the last day (PRD-F24) and `
 column does not take (PRD-F25: outside an integer's range, signed or unsigned, or of more than 38 digits in all on SQL
 Server on a `Numeric` column, or of more than 16,383 digits after the decimal point on any backend); (4) every other
 filter error, a boolean value outside PRD-F43's set included, is `invalid_filter`; (5) only then, a page of PRD-C12 is
-`page_out_of_range`, since it needs a valid count: an OpenSearch page beyond the window, or all rows (`length` `-1`)
-when more match than the maximum (PRD-P13).
+`page_out_of_range`, since it needs a valid count.
 
 Within each of steps 2 to 4, the first mistake is the one found first in step 1's read order: the global search, then
 the column searches in the request's order (within one column the plain search, then the ColumnControl search, then
@@ -1424,6 +1425,8 @@ SQL integer column's range or more than 38 digits on SQL Server (PRD-F25), or a 
 A refused order entry (PRD-O1, PRD-D6) is a mistake of step 4, so a mistake of step 1, 2 or 3 anywhere in the request
 is answered before it.
 A number that is not finite, such as `1e400`, is a value its column cannot read: a mistake of step 2.
+Step 5 covers both refusals of PRD-C12: an OpenSearch page beyond the window, and all rows (`length` `-1`) when more
+match than their maximum (PRD-P13).
 
 - **Reason:** One code per kind of mistake, decidable when a request holds several.
 - **Priority:** must

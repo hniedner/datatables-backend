@@ -71,6 +71,7 @@ from .protocol import DTResponse
 from .protocol import InvalidFilter
 from .protocol import PartialResultError
 from .protocol import SchemaError
+from .protocol import page_maximum
 from .rows import RowHooks
 
 __all__ = ['IndexColumn', 'NumberKind', 'SearchTable', 'TextKind', 'partial_answer']
@@ -320,8 +321,9 @@ class SearchTable:
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once; only a
         page beyond the result window and a request for all rows (``length`` -1) send anything first, the counts of
         PRD-C11, and then the search the filtered count sizes, a reversed one for a page near the end, none for a
-        refusal or the empty page. All rows are answered when they are at most the ``max_length`` the request was read
-        with, and otherwise refused with ``page_out_of_range`` and the counts. Any other failure raises, a partial
+        refusal or the empty page. All rows are answered when they are at most the smaller of the ``max_length`` the
+        request was read with and ``max_result_window``, and otherwise refused with ``page_out_of_range`` and the
+        counts. Any other failure raises, a partial
         answer as ``PartialResultError``.
         """
         try:
@@ -579,15 +581,18 @@ class SearchTable:
     ) -> DTResponse | tuple[_SearchBody, bool]:
         """The search of a page the counts decide, and whether it is reversed; or, with no search, its answer: the
         empty page when ``start`` is at or past the end (PRD-C3 wins), else a refusal carrying the real counts, of all
-        rows over the maximum or of a page in the middle beyond the window (PRD-C12).
+        rows over their maximum or of a page in the middle beyond the window (PRD-C12).
 
-        All rows are the ``filtered - start`` rows from ``start``. A page within the window is searched the ordinary
-        way. One beyond it that the reverse sort reaches (PRD-C10): the rows ``start`` to ``end - 1``, ``end`` being
-        ``min(start + length, filtered)``, are the first ones of the flipped sort from position ``filtered - end``, and
-        ``from`` plus ``size`` is ``filtered - start``, within the window."""
+        All rows are the ``filtered - start`` rows from ``start``, held to the smaller of the request's maximum and the
+        window: as many as the window holds are always reached, the ordinary way or reversed, so all rows are never
+        refused with the window's text, which sends the user to an earlier page they do not have. A page within the
+        window is searched the ordinary way. One beyond it that the reverse sort reaches (PRD-C10): the rows ``start``
+        to ``end - 1``, ``end`` being ``min(start + length, filtered)``, are the first ones of the flipped sort from
+        position ``filtered - end``, and ``from`` plus ``size`` is ``filtered - start``, within the window."""
         if params.start >= filtered:
             return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=[])
-        if (refusal := too_many_rows(params, total, filtered)) is not None:
+        maximum = min(page_maximum(params), self.max_result_window)
+        if (refusal := too_many_rows(params, total, filtered, maximum)) is not None:
             return refusal
         length = filtered - params.start if params.length == ALL_ROWS else params.length
         if params.start + length <= self.max_result_window:  # only all rows: any other page is counted beyond it

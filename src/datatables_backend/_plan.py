@@ -42,7 +42,6 @@ from .protocol import SchemaError
 from .protocol import Search
 from .protocol import SearchCriterion
 from .protocol import SearchGroup
-from .protocol import page_maximum
 
 log = logging.getLogger('datatables_backend')
 
@@ -188,17 +187,16 @@ def refused_with_counts(params: DTParams, found: InvalidFilter, total: int, filt
     return refused(params, found).model_copy(update={'recordsTotal': total, 'recordsFiltered': filtered})
 
 
-def too_many_rows(params: DTParams, total: int, filtered: int) -> DTResponse | None:
-    """The refusal of a request for all rows (``length`` -1) when more than its maximum match from ``start``, with
+def too_many_rows(params: DTParams, total: int, filtered: int, maximum: int) -> DTResponse | None:
+    """The refusal of a request for all rows (``length`` -1) when more than ``maximum`` match from ``start``, with
     the counts (PRD-C12); None for one whose rows fit, one past the end (PRD-C3) and any other length. All rows are
-    never cut short: with paging off, the rows past a cut could not be reached."""
-    maximum = page_maximum(params)
+    never cut short: with paging off, the rows past a cut could not be reached. The text offers no page length, which
+    a table with paging off does not have."""
     if params.length != ALL_ROWS or filtered - params.start <= maximum:
         return None
     found = mistake(
         'datatables_all_rows_refused',
-        f'This table shows all its rows only when at most {maximum:,} match. Narrow the search so fewer rows match, '
-        'or choose a page length.',
+        f'This table shows all its rows only when at most {maximum:,} match. Narrow the search so fewer rows match.',
     )
     return refused_with_counts(params, found, total, filtered)
 

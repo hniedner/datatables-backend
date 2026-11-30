@@ -1369,8 +1369,7 @@ def test_all_rows_over_the_maximum_are_refused_after_the_count_and_no_search():
     client = Docs(5)
     response = bounded(10).fetch_sync(every_row(4), client)
     assert refused(response, 'page_out_of_range') == (
-        'This table shows all its rows only when at most 4 match. Narrow the search so fewer rows match, or choose '
-        'a page length.'
+        'This table shows all its rows only when at most 4 match. Narrow the search so fewer rows match.'
     )
     assert (response.recordsTotal, response.recordsFiltered, response.data) == (5, 5, [])
     assert (client.searches, client.counts) == ([], [EVERYTHING])
@@ -1401,15 +1400,18 @@ def test_a_dtparams_validated_without_parse_request_answers_all_rows_up_to_the_d
 @pytest.mark.parametrize(
     ('start', 'expected'),
     [(8, ['9', '10']), (0, 'page_out_of_range')],
-    ids=['reversed-near-the-end', 'refused-in-the-middle'],
+    ids=['reversed-near-the-end', 'refused-over-the-window'],
 )
 def test_all_rows_beyond_the_result_window_follow_the_reversed_page_or_its_refusal(start: int, expected: Any):
     """SPEC-C12.8: all rows past the window are read by the reversed sort when they end within it of the last row
-    (PRD-C10), else refused with the window's text (PRD-C12), though they fit under the maximum."""
+    (PRD-C10). Otherwise they are refused as all rows, held to the window where it is below the maximum (1000 here):
+    the window's text, which sends the user to an earlier page, means nothing with paging off."""
     client = Docs(10)
     response = bounded(3).fetch_sync(every_row(start=start), client)
     if expected == 'page_out_of_range':
-        assert refused(response, expected).startswith('This table can be paged through its first 3 rows only.')
+        assert refused(response, expected) == (
+            'This table shows all its rows only when at most 3 match. Narrow the search so fewer rows match.'
+        )
         assert (response.recordsTotal, response.recordsFiltered, client.searches) == (10, 10, [])
     else:
         assert row_ids(response) == expected

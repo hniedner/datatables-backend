@@ -122,6 +122,9 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   `Invalid length parameter: send -1 for all rows, or a whole number from 1 to 2147483647.`
 - **SPEC-P13.8** [OS] Recording: a `DTParams` validated without `parse_request`, with `length` -1, is held to the
   default maximum: a filtered count of 1000 → one search of `size` 1000; of 1001 → `page_out_of_range` and no search.
+- **SPEC-P13.9** [SQL] `length` -1 that `parse_request` read with `max_length` 4, over 5 rows, validated again by
+  `DTParams.model_validate` or as a field of an app's model → `page_out_of_range` naming 4: the maximum it was read
+  with stays, where the default 1000 would answer the rows.
 - **SPEC-P14.1** [core] `columns[0][searchable]`, `columns[0][orderable]`, `columns[0][search][regex]` and
   `search[regex]` as the JSON booleans, and as the text `true` and `false` (form and JSON), read as `True` and
   `False`; as `"yes"`, `"True"`, `"TRUE"`, `"on"`, `"1"`, the empty text, the JSON integers 0, 1 and 2, or `null`, →
