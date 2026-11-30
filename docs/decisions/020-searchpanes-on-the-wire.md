@@ -118,6 +118,28 @@ true` and shows only the options whose `count` is above 0, the pill showing `cou
   `'`) and leaves the value as it is, so a selection still sends the stored value; PRD-R7 gains a clause saying so.
   The other choice is to send it raw and state in the README that a list read from the data is markup.
 
+## The label, decided (2026-11-30)
+
+The owner's call above went to the advisor under the owner's rule of 2026-11-30, and both agreed: the library
+HTML-escapes the label of a list it produces (`html.escape` with `quote=True`) and leaves `value` as stored, so a
+selection sends and matches the stored text (PRD-R8). The rule covers the SearchPanes label only; ColumnControl's and
+SearchBuilder's lists (#343) are run first, since a client that writes a label as text would show `&amp;`. A list the
+app builds itself is the app's to escape.
+
+Run before it was relied on, with the harness below, a case N added (an answer `status: [{label: 'R&amp;D', value:
+'R&D'}, {label: 'a&lt;b', value: 'a<b'}, {label: 'plain', value: 'plain'}]`, a search step typing into the pane's
+own search box, and clicks), on both majors, with no error [RUN]:
+
+- The pane shows `R&D` and `a<b`; the markup is `R&amp;D` and `a&lt;b`.
+- The pane's search box finds them by the text shown: `R&D` leaves the `R&D` row only, `a<b` the `a<b` row, and an
+  empty box all three.
+- Selecting `R&D` sends `searchPanes[status][0]=R&D`, and `a<b` sends `a<b`: the raw value.
+
+An option is stored as `{display: label, filter: value, sort: label, type: label}` (:703-708), and `preSelect` and a
+saved state match their entries against `filter`, the value (:2774-2776, :3057-3062, :3390-3400) [READ], so a
+`preSelect` names the stored value, unescaped. The pane sorts by `label`, so an escaped label sorts by its escaped
+text: only labels holding `&`, `<`, `>`, `"` or `'` can move.
+
 ## The harness
 
 `node run338.cjs <jsdom package dir> <datatables.net package dir> <datatables.net-select package dir>

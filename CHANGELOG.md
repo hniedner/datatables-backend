@@ -5,6 +5,27 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Added
+
+- SearchPanes is answered in its default mode. A selection finds the rows whose column holds one of the selected
+  values, compared as the database compares them (no case folding, so each count shown is the rows it finds), panes
+  joined with AND; `''` and `null` select the rows without a value. Before, a request with a selection was refused
+  with 422. Not a break: a refusal becomes an answer.
+- `Column(options=True)` and `max_options` (default 1000) on both tables: a request that holds `searchPanes_options`
+  gets `searchPanes.options` for those columns, each distinct value with its rows under the base filter and the
+  scope, the empty entry last, the label HTML-escaped. A column with more entries than `max_options` gets no list and
+  a WARNING `datatables_too_many_options`; a list is never cut. `options=True` on a float, a date, a hooked or an
+  unsearchable column raises `SchemaError`. New public names: `PaneOption`, `PaneLists`, `DTResponse.searchPanes`.
+- `check_mapping` reports a column declared `options=True` on a `wildcard` field or a field without doc values.
+
+### Changed
+
+- `searchPanes_options` is read: `cascadePanes` or `viewTotal` set is refused with 422 (`MalformedRequest`) naming
+  the option, where it was ignored. `searchPanes_null` is no longer checked for a selection; it is not read.
+- `DTResponse.to_dict()` keeps a `None` inside `searchPanes` (the empty entry's `value`), leaving out only unset
+  `error`, `errorCode` and `searchPanes`. A route that returns the `DTResponse` model itself now sends
+  `"searchPanes": null` beside the unset `error` and `errorCode` it already sent.
+
 ## [0.7.0] - 2026-11-30
 
 This release answers more of what DataTables 2 and 3 send: a request for all rows (`length` -1) when at most
