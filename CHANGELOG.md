@@ -5,6 +5,15 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Added
+
+- A request for all rows (`length` -1), which DataTables sends whenever paging is off and for an "All" entry of
+  `lengthMenu`, is answered with every row from `start` when at most `max_length` (default 1000) match, and refused
+  with `page_out_of_range` and the real counts otherwise; it is never cut short. Before, `parse_request` refused it
+  with `MalformedRequest` (422), so such a table got no answer. The counts run before the page for it, on SQL as on
+  OpenSearch. A table refused this way turns paging on or raises `max_length`. Not a break: a refusal becomes an
+  answer. `length` 0 and values below -1 are still refused, now with a message that names -1.
+
 ## [0.6.0] - 2026-11-29
 
 This release makes `DTResponse` refuse an argument it does not have, so a misspelt `error_code=` fails where it is

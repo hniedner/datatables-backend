@@ -156,6 +156,69 @@ def test_a_page_comes_with_both_counts(session: Session):
     assert ids(response) == [2, 3]  # no order asked: the primary key orders the rows
 
 
+def every_row(max_length: int, **body: Any) -> DTParams:
+    """A request for all rows (`length` -1), read under ``max_length``."""
+    columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ALL]
+    return parse_request({'draw': 1, 'start': 0, 'length': -1, 'columns': columns, **body}, max_length=max_length)
+
+
+@pytest.mark.parametrize(
+    ('max_length', 'body', 'rows'),
+    [
+        (
+            1000,
+            {'order': [{'column': 3, 'dir': 'desc'}]},
+            [5, 2, 4, 1, 3],
+        ),  # every row, in the order asked (the key breaks the tie desc)
+        (5, {}, [1, 2, 3, 4, 5]),  # exactly the maximum
+        (3, {'start': 2}, [3, 4, 5]),  # the rows from `start` fit, though the table holds more than the maximum
+        (3, {'start': 7}, []),  # past the end: the empty page of PRD-C3
+    ],
+    ids=['fits', 'exactly-the-maximum', 'from-start', 'past-the-end'],
+)
+def test_all_rows_are_answered_when_they_fit_under_the_maximum(
+    session: Session, max_length: int, body: dict[str, Any], rows: list[int]
+):
+    """SPEC-C12.6: `length` -1 is every row from `start`, never cut short, when they are at most the `max_length`
+    the request was read with; a page of -1 rows, or one cut at the maximum, fails here."""
+    response = table.fetch_sync(every_row(max_length, **body), session)
+    assert (response.recordsTotal, response.recordsFiltered, ids(response)) == (5, 5, rows)
+
+
+def test_all_rows_over_the_maximum_are_refused_with_the_counts_and_no_page(session: Session):
+    """SPEC-C12.7, SPEC-C11.2, SPEC-E7.1: one row over the maximum is refused, never cut short (with paging off the
+    rows past a cut could not be reached), with the real counts, and only the two counts run."""
+    statements: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    response = table.fetch_sync(every_row(4), session)
+    assert refused(response, 'page_out_of_range') == (
+        'This table shows all its rows only when at most 4 match. Narrow the search so fewer rows match, or choose '
+        'a page length.'
+    )
+    assert (response.recordsTotal, response.recordsFiltered) == (5, 5)
+    assert len(statements) == 2
+    assert all('count(' in statement.lower() for statement in statements)
+
+
+async def test_the_async_fetch_answers_all_rows_and_refuses_them_over_the_maximum(async_session: AsyncSession):
+    """SPEC-C12.6, SPEC-C12.7 through `fetch`, which runs its statements by its own lines; the maximum is held against
+    the filtered count, not the total (3 of the 5 rows hold `example`)."""
+    searched = {'search': {'value': 'example'}}
+    assert ids(await table.fetch(every_row(3, **searched), async_session)) == [1, 4, 5]
+    response = await table.fetch(every_row(2, **searched), async_session)
+    refused(response, 'page_out_of_range')
+    assert (response.recordsTotal, response.recordsFiltered) == (5, 3)
+
+
+def test_a_filter_mistake_comes_before_a_refusal_of_all_rows(session: Session):
+    """SPEC-E3.16: a mistake of the plan (step 2) is answered before the refusal of all rows (step 5), and nothing
+    runs."""
+    statements: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    refused(table.fetch_sync(every_row(1, **criterion('age', '=', 'abc')), session), 'invalid_number')
+    assert statements == []
+
+
 def test_rows_carry_only_the_declared_columns_under_their_client_names(session: Session):
     """SPEC-R1.1: `email` reads the stored `email_address`, which never reaches the client under its own name."""
     row = table.fetch_sync(request(*ALL, length=1), session).data[0]

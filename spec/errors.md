@@ -67,6 +67,8 @@ records of the logger `datatables_backend` (pytest's `caplog`); a record's **eve
 - **SPEC-E3.15** [all] A number that is not finite is a mistake of step 2, so it comes before a day after the last
   day (PRD-F24), a mistake of step 3, whichever is read first: SearchBuilder `=` `1e999` on `price` and `>`
   `9999-12-31` on `made`, in either order → `invalid_number`. (In `SPEC-E3.13` both mistakes are of step 3.)
+- **SPEC-E3.16** [all] Recording: `length` -1 read with `max_length` 1 (all rows that `SPEC-C12.7` refuses) and
+  SearchBuilder `=` `abc` on `price` → `invalid_number`, and nothing runs: no count, no page.
 - **SPEC-E4.1** [all] For each user-error case, two requests that differ only in the offending value (`abc` vs
   `xyz`, `2024-13-01` vs `2025-14-02`) answer the same `error` text, and the text contains neither value. A limit
   the server holds (an integer column's bounds, the result window, the last day there is, 9999-12-31) is the
@@ -174,7 +176,8 @@ it, as far as that is known when the mistake is found. A text is changed only to
   `2147483648` (over PRD-P10) its `draw` is None.
 - **SPEC-E6.3** [core] `MalformedRequest` is not a subclass of `InvalidFilter`, nor `InvalidFilter` of
   `MalformedRequest`.
-- **SPEC-E7.1** [SQL] Recording: a request that ends in a user error runs no statement (no page, no count).
+- **SPEC-E7.1** [SQL] Recording: a request that ends in a user error runs no statement (no page, no count), but for
+  the refusal of all rows (`length` -1, PRD-C12), which runs only the two counts of PRD-C11.
 - **SPEC-E7.2** [OS] Recording: a user error other than `page_out_of_range` sends at most the counts of PRD-C11 and
   never a page search; a `page_out_of_range` answer sends only those counts, never a page search.
 - **SPEC-E8.1** [SQL] The table's SQLAlchemy metadata has a column `ghost` that the database table lacks, and the
