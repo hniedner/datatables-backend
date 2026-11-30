@@ -386,9 +386,9 @@ def _array_criterion(value: object) -> Mapping[object, object] | None:
 class SearchCriterion(_Model):
     """A SearchBuilder condition. ``origData`` names the column; ``type`` is the client's guess and is not trusted,
     except that a finished criterion of SearchBuilder's ``array`` type is refused (PRD-P5, PRD-D7), whatever its
-    condition, ``without`` included, and an unfinished one has no condition. A new criterion has no condition and no
-    column yet, and the client sends it so; it is unfinished (PRD-F30), and so is one with no value for a condition
-    that takes one."""
+    condition, ``without`` included, and an unfinished ``without`` has no condition. A new criterion has no condition
+    and no column yet, and the client sends it so; it is unfinished (PRD-F30), and so is one with no value for a
+    condition that takes one."""
 
     condition: Annotated[Condition | None, BeforeValidator(_no_condition)] = None
     origData: str = ''
@@ -399,14 +399,14 @@ class SearchCriterion(_Model):
     @model_validator(mode='before')
     @classmethod
     def _not_an_array(cls, value: object) -> object:
-        """Refuses a finished criterion of the ``array`` type, and reads an unfinished one as having no condition, so
-        that it adds nothing (PRD-F30) whatever its condition is, ``without`` included."""
+        """Refuses a finished criterion of the ``array`` type. An unfinished ``without``, SearchBuilder's one array
+        condition outside the 16, is read as no condition, so that it adds nothing (PRD-F30) as the others do."""
         fields = _array_criterion(value)
         if fields is None:
             return value
         if _finished(fields):
             raise _refusal('searchbuilder_array')
-        return {**fields, 'condition': None}
+        return {**fields, 'condition': None} if fields.get('condition') == 'without' else value
 
 
 class SearchGroup(_Model):
