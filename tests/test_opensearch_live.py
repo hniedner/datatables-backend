@@ -10,10 +10,12 @@ on a string, number, date and boolean column alike.
 """
 
 from collections.abc import AsyncIterator
+from collections.abc import Callable
 from collections.abc import Iterator
 from contextlib import contextmanager
 import math
 import os
+import re
 import time
 from typing import Any
 
@@ -24,6 +26,7 @@ from opensearchpy.exceptions import RequestError
 import pytest
 
 from datatables_backend import Column
+from datatables_backend import DTParams
 from datatables_backend import DTResponse
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
@@ -82,6 +85,19 @@ MAPPING = {
         'label': KEYWORD_TEXT,  # declared only by the table `labelled` below
         # A whole string the server folds to ASCII and to small letters; declared only by the table `folded` below
         'folded': {'type': 'keyword', 'normalizer': 'to_ascii'},
+        # SPEC-D8.9, read by the tables `wild` and `unindexed` below. `k` is the keyword field the others are compared
+        # with; `w` and `wd` are `wildcard` fields without and with doc values; the `*_off` fields are not indexed
+        # (`k_none` has no doc values either); `n_off`, `d_off` and `b_off` hold the values of `pages`, `created` and
+        # `active`
+        'k': {'type': 'keyword'},
+        'w': {'type': 'wildcard'},
+        'wd': {'type': 'wildcard', 'doc_values': True},
+        'k_off': {'type': 'keyword', 'index': False},
+        'k_none': {'type': 'keyword', 'index': False, 'doc_values': False},
+        't_off': {'type': 'text', 'index': False},
+        'n_off': {'type': 'integer', 'index': False},
+        'd_off': {'type': 'date', 'format': 'strict_date', 'index': False},
+        'b_off': {'type': 'boolean', 'index': False},
     }
 }
 SETTINGS = {
@@ -128,6 +144,16 @@ DOCUMENTS: list[dict[str, Any]] = [
      'seen': '2026-08-01T23:00:00-05:00',  # written on the 1st, and 04:00 UTC on the 2nd
      'folded': ['a\\b', f'a{BACKSLASH}b', 'axyb']},
 ]  # fmt: skip
+# Three strings in each of the fields of SPEC-D8.9 (c3 and e5 hold none), and the values the `*_off` fields share
+# with `pages`, `created` and `active`
+WILD_FIELDS = ('k', 'w', 'wd', 'k_off', 'k_none', 't_off')
+WILD_TEXTS = {'a1': 'Apple pie', 'b2': 'Banana bread', 'd4': 'apple crumble'}
+for _document in DOCUMENTS:
+    if _document['id'] in WILD_TEXTS:
+        _document.update(dict.fromkeys(WILD_FIELDS, WILD_TEXTS[_document['id']]))
+    for _source, _copy in (('pages', 'n_off'), ('created', 'd_off'), ('active', 'b_off')):
+        if _source in _document:
+            _document[_copy] = _document[_source]
 COLUMNS = [
     IndexColumn('id', text='keyword'),
     IndexColumn('title'),  # text+keyword
@@ -990,6 +1016,194 @@ def test_a_plain_column_on_a_keyword_field_finds_nothing_and_the_check_names_the
 async def test_the_async_check_reads_the_live_mapping(async_client: AsyncOpenSearch):
     """SPEC-D8.4 on a real server, through `AsyncOpenSearch`."""
     assert await table.check_mapping(async_client) is True
+
+
+# -- wildcard fields and fields that are not indexed (SPEC-D8.9) ---
+
+# The descending sort of the wildcard field `wd` (doc values on) came back in ascending order on 3.10.0 (MEASURED
+# 2026-11-30, that version only; 3.0 to 3.9 were not tried) and in descending order on 2.19.7.
+WILDCARD_DESCENDS_ASCENDING = bool(URL) and server_version() >= (3, 0)
+
+
+def string_table(field: str, **column: Any) -> SearchTable:
+    return SearchTable(
+        INDEX, [IndexColumn('id', text='keyword'), IndexColumn(field, text='keyword', **column)], unique_key='id'
+    )
+
+
+def searched(field: str, **search: Any) -> DTParams:
+    return request('id', field, column_search={field: search})
+
+
+#: Every search of a string column, with the rows the `keyword` field `k` answers (a1 `Apple pie`, b2 `Banana bread`,
+#: d4 `apple crumble`; c3 and e5 hold none, which a negation keeps, PRD-F37)
+STRING_SEARCHES = [
+    pytest.param(lambda f: request('id', f, search={'value': 'apple'}), ['a1', 'd4'], id='global'),
+    pytest.param(lambda f: searched(f, value='apple'), ['a1', 'd4'], id='column'),
+    pytest.param(
+        lambda f: searched(f, value='^(Apple pie|Banana bread)$', regex=True), ['a1', 'b2'], id='multi-select'
+    ),
+    pytest.param(lambda f: searched(f, multi_values=['Apple pie', 'Banana bread']), ['a1', 'b2'], id='multi-values'),
+    pytest.param(lambda f: request('id', f, **criterion(f, '=', 'apple pie')), ['a1'], id='equals'),
+    pytest.param(
+        lambda f: request('id', f, **criterion(f, '!=', 'apple pie')), ['b2', 'c3', 'd4', 'e5'], id='not-equals'
+    ),
+    pytest.param(lambda f: request('id', f, **criterion(f, 'contains', 'APPLE')), ['a1', 'd4'], id='contains'),
+    pytest.param(lambda f: request('id', f, **criterion(f, 'starts', 'apple')), ['a1', 'd4'], id='starts'),
+    pytest.param(lambda f: request('id', f, **criterion(f, 'ends', 'bread')), ['b2'], id='ends'),
+    pytest.param(lambda f: request('id', f, **criterion(f, 'null')), ['c3', 'e5'], id='null'),
+    pytest.param(lambda f: request('id', f, **criterion(f, '!null')), ['a1', 'b2', 'd4'], id='not-null'),
+]
+
+
+@pytest.mark.parametrize('field', ['k', 'w', 'wd'])
+@pytest.mark.parametrize(('build', 'expected'), STRING_SEARCHES)
+def test_a_wildcard_field_answers_every_search_of_a_keyword_column_as_a_keyword_field_does(
+    client: OpenSearch, field: str, build: Callable[[str], DTParams], expected: list[str]
+):
+    """SPEC-D8.9, MEASURED 2026-11-30 on 3.10.0 and 2.19.7: the rows are those of the `keyword` field `k` holding the
+    same values, which the rows listed also name, so a wildcard field is no worse than a keyword one for a search."""
+    assert found(string_table(field).fetch_sync(build(field), client)) == expected
+
+
+@pytest.mark.parametrize('field', ['w', 'wd'])
+def test_the_check_returns_true_for_a_keyword_column_on_a_wildcard_field_that_is_not_sorted_by(
+    client: OpenSearch, field: str
+):
+    """SPEC-D8.9: the false finding was "mapped as wildcard, which no column type reads", on a field that answers
+    every search. The column is declared `orderable=False`, as a wildcard field cannot be sorted by (SPEC-D8.7)."""
+    assert string_table(field, orderable=False).check_mapping_sync(client) is True
+
+
+@pytest.mark.parametrize(
+    ('direction', 'normal'), [('asc', ['c3', 'e5', 'a1', 'b2', 'd4']), ('desc', ['d4', 'b2', 'a1', 'e5', 'c3'])]
+)
+@pytest.mark.parametrize('field', ['k', 'wd'])
+def test_a_wildcard_field_with_doc_values_sorted_descending_comes_back_ascending_on_opensearch_3(
+    client: OpenSearch, field: str, direction: str, normal: list[str]
+):
+    """SPEC-D8.9, MEASURED on 3.10.0 only (not on 3.0 to 3.9) and on 2.19.7: the `keyword` field `k` is ordered as
+    asked on both; `wd` ascending is too, but descending it comes back in ascending order on OpenSearch 3, with no
+    error. That is why SPEC-D8.7 refuses a wildcard field to sort by."""
+    params = request('id', field, order=[{'column': 1, 'dir': direction}])
+    expected = normal
+    if field == 'wd' and direction == 'desc' and WILDCARD_DESCENDS_ASCENDING:
+        expected = ['e5', 'c3', 'a1', 'b2', 'd4']  # the values ascend; the key still runs descending
+    assert ids(string_table(field).fetch_sync(params, client)) == expected
+
+
+def test_a_keyword_field_that_is_not_indexed_answers_equals_and_finds_no_substring(client: OpenSearch):
+    """SPEC-D8.9, MEASURED 2026-11-30 on 3.10.0 and 2.19.7: `=` is read from the doc values, but a substring search
+    (a wildcard query) needs the index and finds nothing, without an error: today's result, silent."""
+    unindexed = string_table('k_off')
+    assert found(unindexed.fetch_sync(request('id', 'k_off', **criterion('k_off', '=', 'apple pie')), client)) == ['a1']
+    assert found(unindexed.fetch_sync(request('id', 'k_off', **criterion('k_off', 'contains', 'apple')), client)) == []
+
+
+def test_the_check_raises_for_a_keyword_column_on_a_field_that_is_not_indexed(client: OpenSearch):
+    """SPEC-D8.9: the silent mistake of the test above is the one the check names, with the column, the field and the
+    declaration that fits."""
+    with pytest.raises(SchemaError) as raised:
+        string_table('k_off').check_mapping_sync(client)
+    assert re.search(r'"k_off".*not indexed.*searchable=False', str(raised.value), re.DOTALL)
+
+
+def number_column(field: str) -> Column:
+    return IndexColumn(field, type='number', number='integer')
+
+
+def date_column(field: str) -> Column:
+    return Column(field, type='date')
+
+
+def boolean_column(field: str) -> Column:
+    return Column(field, type='boolean')
+
+
+BY_ID = [{'column': 0, 'dir': 'asc'}]
+
+
+def all_asked(field: str, **order: Any) -> DTParams:
+    return request('id', field, order=[{'column': 1, **order}])
+
+
+def filtered(field: str, condition: str, *values: str) -> DTParams:
+    return request('id', field, order=BY_ID, **criterion(field, condition, *values))
+
+
+#: (indexed field, the field holding its values with `index: false`, its column, and the cases with the rows both answer)
+UNINDEXED = [
+    (
+        'pages',
+        'n_off',
+        number_column,
+        [
+            (lambda f: filtered(f, '=', '12'), ['a1', 'd4']),
+            (lambda f: filtered(f, '>', '12'), ['b2', 'e5']),
+            (
+                lambda f: request('id', f, order=BY_ID, column_search={f: {'multi_values': ['12', '60']}}),
+                ['a1', 'd4', 'e5'],
+            ),
+            (lambda f: all_asked(f, dir='asc'), ['c3', 'a1', 'd4', 'b2', 'e5']),
+            (lambda f: all_asked(f, dir='desc'), ['e5', 'b2', 'd4', 'a1', 'c3']),
+        ],
+    ),
+    (
+        'created',
+        'd_off',
+        date_column,
+        [
+            (lambda f: filtered(f, '=', '2026-07-15'), ['a1']),
+            (lambda f: filtered(f, '>=', '2026-07-16'), ['b2']),
+            (lambda f: request('id', f, order=BY_ID, column_search={f: {'multi_values': ['2026-07-16']}}), ['b2']),
+            (lambda f: all_asked(f, dir='asc'), ['c3', 'd4', 'e5', 'a1', 'b2']),
+            (lambda f: all_asked(f, dir='desc'), ['b2', 'a1', 'e5', 'd4', 'c3']),
+        ],
+    ),
+    (
+        'active',
+        'b_off',
+        boolean_column,
+        [
+            (lambda f: filtered(f, '=', 'true'), ['a1', 'd4']),
+            (lambda f: filtered(f, '!=', 'true'), ['b2', 'c3', 'e5']),
+            (lambda f: all_asked(f, dir='asc'), ['c3', 'b2', 'e5', 'a1', 'd4']),
+            (lambda f: all_asked(f, dir='desc'), ['d4', 'a1', 'e5', 'b2', 'c3']),
+        ],
+    ),
+]
+UNINDEXED_CASES = [
+    pytest.param(field, column, build, expected, id=f'{field}-{number}')
+    for indexed, copy, column, cases in UNINDEXED
+    for field in (indexed, copy)
+    for number, (build, expected) in enumerate(cases)
+]
+
+
+@pytest.mark.parametrize(('field', 'column', 'build', 'expected'), UNINDEXED_CASES)
+def test_a_number_date_or_boolean_field_that_is_not_indexed_answers_as_the_indexed_field_does(
+    client: OpenSearch,
+    field: str,
+    column: Callable[[str], Column],
+    build: Callable[[str], DTParams],
+    expected: list[str],
+):
+    """SPEC-D8.9, MEASURED 2026-11-30 on 3.10.0 and 2.19.7: `=`, a range, a list and an order are read from the doc
+    values, so the rows are those of the indexed field `pages`, `created` or `active` (the same values), which the
+    cases also run on."""
+    flagged = SearchTable(INDEX, [IndexColumn('id', text='keyword'), column(field)], unique_key='id')
+    assert ids(flagged.fetch_sync(build(field), client)) == expected
+
+
+@pytest.mark.parametrize(
+    ('copy', 'column'), [('n_off', number_column), ('d_off', date_column), ('b_off', boolean_column)]
+)
+def test_the_check_returns_true_for_a_number_date_or_boolean_field_that_is_not_indexed(
+    client: OpenSearch, copy: str, column: Callable[[str], Column]
+):
+    """SPEC-D8.9: such a field answers every filter and order (the test above), so the check must not raise for it."""
+    flagged = SearchTable(INDEX, [IndexColumn('id', text='keyword'), column(copy)], unique_key='id')
+    assert flagged.check_mapping_sync(client) is True
 
 
 # The tests below declare string columns on a boolean mapping. An OpenSearch column is string unless declared boolean

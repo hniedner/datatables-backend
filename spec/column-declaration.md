@@ -63,6 +63,23 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   logs one WARNING on `datatables_backend` that holds `datatables_mapping_not_checked`, the index and the privilege,
   never the server's reason (which names the user). A 404 `NotFoundError`, a `ConnectionError` and a 401
   `AuthenticationException` raise as they come.
+- **SPEC-D8.7** [OS] A `wildcard` field fits a `text="keyword"` column, and a `wildcard` `.keyword` sub-field fits a
+  `text+keyword` column. A `text="text"` column on a `wildcard` field raises, naming `text="keyword"`. An orderable
+  column or the key whose sort field is `wildcard` raises even when the field is aggregatable; the message says the
+  field is `wildcard` and names `orderable=False` or `name another key`, as for a field that is not aggregatable.
+- **SPEC-D8.8** [OS] A searchable string column raises when a field its search reads answers `searchable: false`: the
+  field of a `keyword` or `text` column, and the field or its `.keyword` sub-field of a `text+keyword` column. The
+  message names the column and the field, says it is not indexed and names `searchable=False`. A searchable number,
+  date or boolean column raises only when its field is neither searchable nor aggregatable; an aggregatable one fits.
+  A column declared `searchable=False` raises for neither.
+- **SPEC-D8.9** [OS container] A `text="keyword"` column on a `wildcard` field answers the global search, a
+  column search, a multi-select, `multi_values`, `=`, `!=`, `contains`, `starts`, `ends`, `null` and `!null` with the
+  rows the same column answers on a `keyword` field holding the same values, and the check returns True for it
+  declared `orderable=False`. On a `keyword` field mapped `index: false`, `=` finds its row and `contains` finds none
+  (today's result), and the check raises. An `integer`, `date` and `boolean` field mapped `index: false` answers
+  `=`, a range or list and an order as the indexed field does, and the check returns True. A `wildcard` field with
+  doc values sorted descending comes back in ascending order on OpenSearch 3 (MEASURED on 3.10.0 only) and in
+  descending order on 2.19.7.
 - **SPEC-D9.1** [all] A column search on `secret` with `Alpha` calls the hook once with `Alpha` and matches the stored
   `enc:Alpha` → rows 1; so does a hook object that is false as a bool, which was skipped before.
 - **SPEC-D10.1** [SQLite] A column declared as the expression `lower(colour)` is ordered by it: order asc → rows 3,

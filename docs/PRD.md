@@ -367,10 +367,12 @@ nothing else depends on it. One `_field_caps` call reads the type of every field
 reaches, and one `SchemaError` lists every column whose field does not fit, with the declaration that does:
 
 - a type the declaration does not read, such as a plain `Column` on a `keyword` field, a `date` or `boolean` field
-  declared a string, or a number kind that is not the field's;
+  declared a string, or a number kind that is not the field's (a `wildcard` field is read as a `keyword` one);
 - a `text+keyword` column whose field has no `keyword` sub-field;
 - a field that is not mapped, or that is mapped as two types across the indices;
-- a field without doc values that an order or the key sorts by.
+- a field that is not indexed and that a filter of a string column reaches, or a field that is neither indexed nor has
+  doc values and that a filter of any other column reaches;
+- a field without doc values, or a `wildcard` field, that an order or the key sorts by.
 
 A column that only shows its field is not checked, and an index pattern that matches no index raises. When the server
 refuses the call because the user lacks `indices:data/read/field_caps`, the check returns False and logs one warning
@@ -379,7 +381,10 @@ that names the index and that privilege; it returns True when the mapping fits. 
 - **Reason:** Most SQL columns carry their type; an index mapping is not read at request time, and a user allowed to
   search may not be allowed to read it (the `search` action group lacks `indices:data/read/field_caps`, MEASURED
   2026-11-29, `docs/decisions/013-the-mapping-check.md`), so the check finds a mismatch at start-up when it can and
-  never stops a table from answering. SQLAlchemy's `mssql.BIT`
+  never stops a table from answering. A `wildcard` field answers every search of a keyword column, but OpenSearch
+  3.10.0 sorts it descending in ascending order; a field that is not indexed answers a number, date or boolean filter
+  from its doc values, but a string column's substring search finds nothing on it (MEASURED 2026-11-30 on 3.10.0 and
+  2.19.7, decision 013). SQLAlchemy's `mssql.BIT`
   is a subclass of `Boolean`, and `mysql.TINYINT` one of `Integer`, not of `Boolean` (MEASURED, SQLAlchemy 2.1.9); that
   reflection gives a `TINYINT(1)` column `TINYINT` is INFERRED.
 - **Priority:** must
