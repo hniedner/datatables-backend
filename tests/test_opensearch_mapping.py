@@ -21,9 +21,11 @@ from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
 
 
-def caps(kind: str, *, aggregatable: bool = True, indices: list[str] | None = None) -> dict[str, Any]:
+def caps(
+    kind: str, *, aggregatable: bool = True, searchable: bool = True, indices: list[str] | None = None
+) -> dict[str, Any]:
     """One type entry of a field in a `_field_caps` answer."""
-    entry: dict[str, Any] = {'type': kind, 'searchable': True, 'aggregatable': aggregatable}
+    entry: dict[str, Any] = {'type': kind, 'searchable': searchable, 'aggregatable': aggregatable}
     if indices is not None:
         entry['indices'] = indices
     return {kind: entry}
@@ -157,12 +159,37 @@ def test_the_async_check_answers_as_the_sync_one():
             id='a-type-no-column-reads-one-flag',
         ),
         pytest.param({'title.keyword': caps('long')}, r'"title".*no keyword sub-field', id='sub-field-of-another-type'),
+        # SPEC-D8.7: a wildcard field is a keyword field to the declaration, so a text column on it is the mistake
+        pytest.param({'body': caps('wildcard')}, r'"body".*wildcard.*text="keyword"', id='text-on-wildcard'),
+        # SPEC-D8.8: a field that is not indexed finds nothing for a substring search (a `keyword` column, a `text`
+        # column, and a `text+keyword` one through its field or its sub-field)
+        pytest.param(
+            {'meta.author': caps('keyword', searchable=False)},
+            r'"author".*meta\.author.*not indexed.*searchable=False',
+            id='keyword-not-indexed',
+        ),
+        pytest.param(
+            {'body': caps('text', searchable=False, aggregatable=False)},
+            r'"body".*not indexed.*searchable=False',
+            id='text-not-indexed',
+        ),
+        pytest.param(
+            {'title': caps('text', searchable=False, aggregatable=False)},
+            r'"title".*title.*not indexed.*searchable=False',
+            id='text-and-keyword-field-not-indexed',
+        ),
+        pytest.param(
+            {'title.keyword': caps('keyword', searchable=False)},
+            r'"title".*title\.keyword.*not indexed.*searchable=False',
+            id='text-and-keyword-sub-field-not-indexed',
+        ),
     ],
 )
 def test_a_field_whose_mapping_does_not_fit_its_column_is_a_schema_error_that_names_the_fix(
     mapped: dict[str, Any], expected: str
 ):
-    """SPEC-D8.5: the message names the column, what its field is mapped as and the declaration that fits it."""
+    """SPEC-D8.5, SPEC-D8.7, SPEC-D8.8: the message names the column, what its field is mapped as (or that it is not
+    indexed) and the declaration that fits it."""
     fields = {name: entry for name, entry in {**FITTING, **mapped}.items() if entry is not None}
     assert re.search(expected, mismatch(fields), re.DOTALL)
 
@@ -174,13 +201,39 @@ def test_a_field_whose_mapping_does_not_fit_its_column_is_a_schema_error_that_na
         (IndexColumn('n', text='keyword'), {'n': caps('constant_keyword')}),
         (Column('n', type='date'), {'n': caps('date_nanos')}),
         (Column('n', type='number', searchable=False), {'n': caps('long')}),  # sorted by, with no kind
+        # SPEC-D8.7: a wildcard field is read as keyword; it cannot be sorted by, so these columns are not orderable
+        (IndexColumn('n', text='keyword', orderable=False), {'n': caps('wildcard')}),
+        (Column('n', orderable=False), {'n': caps('text', aggregatable=False), 'n.keyword': caps('wildcard')}),
+        # SPEC-D8.8: a number, date or boolean field that is not indexed is still searched from its doc values
+        (IndexColumn('n', type='number', number='integer'), {'n': caps('integer', searchable=False)}),
+        (Column('n', type='date'), {'n': caps('date', searchable=False)}),
+        (Column('n', type='boolean'), {'n': caps('boolean', searchable=False)}),
+        # SPEC-D8.8: a column that is not searchable is not searched, so its field may be anything
+        (IndexColumn('n', text='keyword', searchable=False), {'n': caps('keyword', searchable=False)}),
+        (
+            Column('n', type='number', searchable=False, orderable=False),
+            {'n': caps('integer', searchable=False, aggregatable=False)},
+        ),
     ],
-    ids=['match-only-text', 'constant-keyword', 'date-nanos', 'number-without-a-kind'],
+    ids=[
+        'match-only-text',
+        'constant-keyword',
+        'date-nanos',
+        'number-without-a-kind',
+        'wildcard-as-keyword',
+        'wildcard-sub-field-as-keyword',
+        'number-not-indexed',
+        'date-not-indexed',
+        'boolean-not-indexed',
+        'string-not-indexed-and-not-searchable',
+        'number-neither-and-not-searchable',
+    ],
 )
 def test_each_mapping_type_a_declaration_reads_fits_it(column: Column, mapped: dict[str, Any]):
-    """SPEC-D8.5: `match_only_text` is `text` without positions (the default of a logs mapping), `constant_keyword`
-    a `keyword` with one value, `date_nanos` a date; a number column that no filter reaches takes no kind (PRD-D23),
-    so any number type fits it."""
+    """SPEC-D8.5, SPEC-D8.7, SPEC-D8.8: `match_only_text` is `text` without positions (the default of a logs mapping),
+    `constant_keyword` a `keyword` with one value, `date_nanos` a date; a number column that no filter reaches takes
+    no kind (PRD-D23), so any number type fits it. A `wildcard` field fits a keyword column that is not sorted by, an
+    unindexed number, date or boolean field one that its doc values answer, and a column nobody searches any field."""
     table = SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
     assert checked({'id': caps('keyword'), **mapped}, table) is True
 
@@ -223,6 +276,60 @@ def test_an_orderable_column_or_the_key_on_a_field_that_cannot_be_sorted_is_a_sc
     assert re.search(r'"id".*cannot be sorted.*Declare it orderable=False and name another key', text)
     assert re.search(r'"pages".*cannot be sorted.*Declare it orderable=False, or map', text)
     assert checked({**FITTING, 'meta.author': caps('keyword', aggregatable=False)}) is True
+
+
+@pytest.mark.parametrize(
+    ('column', 'mapped', 'expected'),
+    [
+        pytest.param(
+            IndexColumn('code', text='keyword'),
+            {'code': caps('wildcard')},
+            r'"code".*wildcard.*orderable=False',
+            id='column',
+        ),
+        pytest.param(
+            Column('code'),
+            {'code': caps('text', aggregatable=False), 'code.keyword': caps('wildcard')},
+            r'"code".*wildcard.*orderable=False',
+            id='sub-field',
+        ),
+    ],
+)
+def test_an_orderable_column_on_a_wildcard_field_is_a_schema_error_even_when_it_is_aggregatable(
+    column: Column, mapped: dict[str, Any], expected: str
+):
+    """SPEC-D8.7: OpenSearch 3.10.0 sorts a `wildcard` field descending in ascending order (SPEC-D8.9), so a column
+    sorted by it would answer wrongly with no error; its `_field_caps` entry says `aggregatable: true`."""
+    table = SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
+    text = mismatch({'id': caps('keyword'), **mapped}, table)
+    assert re.search(expected, text, re.DOTALL)
+    assert 'no column type reads' not in text  # the finding is the sort, not the type
+
+
+def test_the_key_on_a_wildcard_field_is_a_schema_error_that_names_another_key():
+    """SPEC-D8.7: every order ends with the key's sort, so a `wildcard` key is wrong even when it is aggregatable."""
+    text = mismatch({**FITTING, 'id': caps('wildcard')})
+    assert re.search(r'"id".*wildcard.*orderable=False and name another key', text, re.DOTALL)
+    assert 'no column type reads' not in text  # the finding is the sort, not the type
+
+
+@pytest.mark.parametrize(
+    ('column', 'kind'),
+    [
+        (IndexColumn('n', type='number', number='integer', orderable=False), 'integer'),
+        (Column('n', type='date', orderable=False), 'date'),
+        (Column('n', type='boolean', orderable=False), 'boolean'),
+    ],
+    ids=['number', 'date', 'boolean'],
+)
+def test_a_searchable_column_on_a_field_with_neither_an_index_nor_doc_values_is_a_schema_error(
+    column: Column, kind: str
+):
+    """SPEC-D8.8: a filter of a number, date or boolean column on a field that is neither indexed nor aggregatable
+    fails the search (MEASURED, decision 013); the column is not sorted by, so only the filter is to find."""
+    table = SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
+    text = mismatch({'id': caps('keyword'), 'n': caps(kind, searchable=False, aggregatable=False)}, table)
+    assert '"n"' in text and 'not indexed' in text
 
 
 def test_every_mismatch_is_listed_in_one_error():
