@@ -766,7 +766,10 @@ An empty alternative in a categorical filter means empty, as PRD-F26 defines it,
 
 Any other regex, an unescaped metacharacter included, is refused.
 
-- **Reason:** Regular-expression search is a non-goal.
+- **Reason:** Regular-expression search is a non-goal. DataTables' manual leaves it to the server: "normally
+  server-side processing scripts will not perform regular expression searching for performance reasons on large data
+  sets" (READ, datatables.net/manual/server-side). A client's pattern can rarely use an index, and each backend reads its
+  own dialect, so one pattern would match different rows on different databases (INFERRED from their documentation).
 - **Priority:** must
 
 #### PRD-F19
@@ -1946,6 +1949,12 @@ decides. Each difference is stated here; every other answer is the same.
 - On OpenSearch a stored `""` is not missing, so not empty; on SQL it is empty.
   - **Between:** SQL and OpenSearch
   - **Requirement:** PRD-F26
+- A search set in the page with `exact: true`, `boundary: true`, `smart: false` or `caseInsensitive: false` is
+  answered as a smart, case-insensitive search: DataTables applies these options in the browser only and sends the
+  value and the `regex` flag alone (READ, 3.1.6 dataTables.mjs:5637-5648, the anchors added only at :5915-5916 and
+  :5961; 2.3.8 :4311-4313). An exact match is sent as a categorical value, `^value$` with `regex: true` (PRD-F16).
+  - **Between:** Server and DataTables' client
+  - **Requirement:** PRD-F1, PRD-F2, PRD-F9
 - A hooked column matches whole values by equality; DataTables' client and SvelteDT's local source match substrings.
   - **Between:** Server, and DataTables' client and SvelteDT's local source
   - **Requirement:** PRD-D12, PRD-D17

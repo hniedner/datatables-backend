@@ -306,7 +306,8 @@ the oldest supported releases: SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2
 On the client side it is tested against DataTables 3.1.6 (with ColumnControl 2.1.3) and DataTables 2.3.8 (with jQuery
 4.1.0 and ColumnControl 1.2.1), through the requests each page of the example sends; DataTables 1.10 and later send
 the same protocol, but 1.x is not tested. The current major and the one before it are tested, and a major leaves once
-SpryMedia stops releasing it.
+SpryMedia stops releasing it. Which parts of DataTables and its extensions the server answers, refuses or leaves to the
+app is in [docs/datatables-coverage.md][coverage].
 
 ## What the server decides
 
@@ -363,6 +364,7 @@ The library does not change how a database compares values. Each rule below is s
 [usage-timeouts]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#slow-queries-and-timeouts
 [rules]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md
 [databases]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md
+[coverage]: https://github.com/hniedner/datatables-backend/blob/main/docs/datatables-coverage.md
 [rules-columns]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#columns-and-ordering
 [rules-types]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#types-and-matching
 [rules-errors]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#errors
