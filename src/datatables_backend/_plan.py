@@ -37,6 +37,7 @@ from .protocol import DTOrder
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import ErrorCode
+from .protocol import GroupedSearch
 from .protocol import InvalidFilter
 from .protocol import SchemaError
 from .protocol import Search
@@ -57,6 +58,15 @@ SEARCH_REGEX = 'The search box does not take regular expressions. Search for pla
 SEARCH_VALUES = 'The search box takes text, not a list of values. Send the text as the search value.'
 NO_SEARCHABLE_COLUMN = (
     'No column of this table can be searched from the search box. Clear it and use a column filter instead.'
+)
+# A fixed or grouped search is set by the page's code, not typed, so these tell whoever wrote the page (PRD-F46)
+FIXED_CONTROL_CHARACTER = (
+    'A fixed or grouped search set by the page holds an invisible control character, such as a tab. Remove it from '
+    'that search.'
+)
+FIXED_NO_SEARCHABLE_COLUMN = (
+    'No column of a fixed or grouped search set by the page can be searched for text. Remove that search, or give it '
+    'columns that can be.'
 )
 # The bounds of a request's structure (PRD-F38). A request beyond one is refused as a whole, before it is read further
 MAX_DEPTH = 8  # groups of a SearchBuilder tree, the root counted as 1
@@ -422,10 +432,11 @@ class Order:
 
 @dataclass(frozen=True)
 class Plan:
-    """What one request asks for: the global search and the column searches (PRD-F1, PRD-F2), whose words are nodes of
-    their own, and the SearchBuilder tree, all joined by AND."""
+    """What one request asks for: the global search with its fixed and grouped searches (PRD-F1, PRD-F46) and the
+    column searches with their fixed ones (PRD-F2), whose words are nodes of their own, and the SearchBuilder tree, all
+    joined by AND."""
 
-    global_search: Filter | Group | None
+    global_searches: tuple[Filter | Group, ...]
     column_searches: tuple[Filter | Group, ...]
     search_builder: Filter | Group | None
     order: tuple[Order, ...]
@@ -433,7 +444,7 @@ class Plan:
     @property
     def filtered(self) -> bool:
         """Whether the request narrows the rows beyond the table's base filter."""
-        return bool(self.global_search or self.column_searches or self.search_builder)
+        return bool(self.global_searches or self.column_searches or self.search_builder)
 
 
 def check_type(column: Column) -> None:
@@ -596,17 +607,15 @@ def plan(
     """
     declared = {column.name: column for column in columns}
     order = _orders(params, declared, describe, mistakes)
-    global_search: Filter | Group | None = None
-    with mistakes.part():
-        global_search = _global_search(params, declared, describe)
+    global_searches = _global_searches(params, declared, describe, mistakes)
     column_searches = _column_searches(params, declared, describe, mistakes)
     search_builder = None
     if params.searchBuilder:
         with mistakes.part():
             _within_the_bounds(params.searchBuilder)  # before `_node` recurses into it
             search_builder = _node(params.searchBuilder, _by_origin(params, declared), describe, mistakes)
-    _too_many_conditions([global_search, *column_searches, search_builder], mistakes)
-    return Plan(global_search, tuple(column_searches), search_builder, tuple(order))
+    _too_many_conditions([*global_searches, *column_searches, search_builder], mistakes)
+    return Plan(global_searches, tuple(column_searches), search_builder, tuple(order))
 
 
 def _resolved(requested: DTColumn, declared: Mapping[str, Column]) -> str:
@@ -693,6 +702,8 @@ def _column_filter(
 ) -> Filter | Group | None:
     """The filter of one column search. It checks the control characters and the bounds first, since they come before
     every refusal of step 4 (PRD-E3), then the column."""
+    if isinstance(part, _FixedTerm) and _control_character([part.value]):
+        raise mistake('datatables_control_character', FIXED_CONTROL_CHARACTER, declared.get(key))
     _no_control_character([part.value, *(part.multi_values or [])], declared.get(key))
     _within_the_bounds_of(part, declared.get(key), describe)  # before step 4 can hide them
     column = _filterable(_lookup(declared, key, FILTER_NOT_OFFERED))
@@ -743,24 +754,77 @@ def _conditions(node: Filter | Group) -> int:
             return 1
 
 
-def _global_search(
+def _global_searches(
+    params: DTParams,
+    declared: Mapping[str, Column],
+    describe: Callable[[Column], Capabilities],
+    mistakes: Mistakes,
+) -> tuple[Filter | Group, ...]:
+    """The global search, its fixed searches and the grouped searches, in the order PRD-E3 reads them, each one more
+    filter joined by AND (PRD-F46); one with a mistake (kept in ``mistakes``) or with nothing to add is left out."""
+    found = _searchable_columns(params, declared, describe)
+    built: list[Filter | Group | None] = []
+    with mistakes.part():
+        built.append(_smart_search(params.search, found, SEARCH_CONTROL_CHARACTER, NO_SEARCHABLE_COLUMN))
+    for fixed in params.search.fixed:
+        with mistakes.part():
+            built.append(_smart_search(Search(value=fixed.term), found, *_FIXED_REASONS))
+    for group in params.search.grouped:
+        with mistakes.part():
+            built.append(_group_search(group, params, declared, describe))
+    return tuple(search for search in built if search is not None)
+
+
+#: The reasons of a fixed or grouped search's control character and of its having no column to search
+_FIXED_REASONS = (FIXED_CONTROL_CHARACTER, FIXED_NO_SEARCHABLE_COLUMN)
+
+
+def _group_search(
+    group: GroupedSearch,
     params: DTParams,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
 ) -> Filter | Group | None:
-    """The global search: every word found in some searchable column, or the whole text equal to the value of a hooked
-    column; none for text with no word. Raises the user's mistakes."""
-    text = params.search.value
+    """A grouped search: the global search's rules over the request columns it lists, each once (PRD-F46). A column
+    the server did not declare, or declares unsearchable, is refused as a column search on it is (PRD-F41), once the
+    term is known to add something; the request's ``searchable`` is not read, since the server decides."""
+    keys = dict.fromkeys(_resolved(params.columns[index], declared) for index in group.columns)
+    listed = [declared.get(key) for key in keys]
+
+    def offered() -> None:
+        for column in listed:
+            if column is None:  # never logged or answered by its name: that is the client's text
+                raise mistake('datatables_name_not_declared', FILTER_NOT_OFFERED)
+            _ = _filterable(column)
+
+    found: list[tuple[Column, ColumnType]] = [
+        (column, able.type)
+        for column in listed
+        if column is not None and column.searchable and (able := describe(column)).searched
+    ]
+    return _smart_search(Search(value=group.term), found, *_FIXED_REASONS, offered=offered)
+
+
+def _smart_search(
+    search: Search,
+    found: Sequence[tuple[Column, ColumnType]],
+    control_character: str,
+    no_column: str,
+    offered: Callable[[], None] = lambda: None,
+) -> Filter | Group | None:
+    """A smart search over the row of ``found``: every word found in some column, or the whole text equal to the value
+    of a hooked column; none for text with no word. ``control_character`` and ``no_column`` are the reasons of those
+    two refusals; ``offered`` raises the refusal of a column the search may not be on. Raises the user's mistakes."""
+    text = search.value
     if _control_character([text]):
-        raise mistake('datatables_control_character', SEARCH_CONTROL_CHARACTER)
+        raise mistake('datatables_control_character', control_character)
     if len(text) > MAX_VALUE_LENGTH:  # before every refusal of step 4 that would hide it (PRD-E3)
         raise mistake('datatables_value_too_long', SEARCH_TOO_LONG)
     searched_words = _words(text)
-    found = _searchable_columns(params, declared, describe)
     plain: list[tuple[Column, ColumnType]] = [(column, kind) for column, kind in found if column.search_value is None]
     if plain or not found:  # the cap is lifted where every searchable column is hooked (PRD-D12)
         _within_the_words(searched_words, None, in_column=False)
-    if not _adds_something(params.search, searched_words, found):
+    if not _adds_something(search, searched_words, found, no_column, offered):
         return None
     return _alternatives_of(plain, found, searched_words, text)
 
@@ -788,18 +852,25 @@ def _searchable_columns(
     return found
 
 
-def _adds_something(search: Search, searched_words: Sequence[tuple[str, bool]], found: Sequence[object]) -> bool:
-    """Whether the global search adds anything: False for text with no word (PRD-F6). Raises its refusals of step 4
-    (PRD-E3), after the cap on words, in this order: a list, then, where the text has a word, a regex, then no column
-    to search."""
+def _adds_something(
+    search: Search,
+    searched_words: Sequence[tuple[str, bool]],
+    found: Sequence[object],
+    no_column: str,
+    offered: Callable[[], None],
+) -> bool:
+    """Whether a smart search adds anything: False for text with no word (PRD-F6). Raises its refusals of step 4
+    (PRD-E3), after the cap on words, in this order: a list, then, where the text has a word, a regex, then a column it
+    may not be on (``offered``), then no column to search (``no_column`` says so)."""
     if search.multi_values:  # refused as a form, so its entries are never read
         raise mistake('datatables_values_refused', SEARCH_VALUES)
     if not searched_words:  # text with no word adds nothing (PRD-F6)
         return False
     if search.regex:
         raise mistake('datatables_regex_refused', SEARCH_REGEX)
+    offered()
     if not found:
-        raise mistake('datatables_no_searchable_column', NO_SEARCHABLE_COLUMN)
+        raise mistake('datatables_no_searchable_column', no_column)
     return True
 
 
@@ -918,6 +989,11 @@ def _idle_text(search: Search, column: Column | None) -> bool:
     return (column is None or column.search_value is None) and not _words(search.value)
 
 
+class _FixedTerm(Search):
+    """A column's fixed search (PRD-F46), searched as its column search is; the page set it, so a refusal tells the
+    page's author."""
+
+
 #: The name a ColumnControl criterion carries for a column that has none. A criterion with no column adds nothing
 #: (PRD-F30), which an active filter must not; no declared column is called this, so ``_criterion`` refuses it as an
 #: undeclared name, after the checks of step 1 (PRD-E3).
@@ -944,8 +1020,9 @@ def _column_parts(
     params: DTParams, declared: Mapping[str, Column], mistakes: Mistakes
 ) -> list[tuple[str, Search | SearchCriterion]]:
     """The filters the request's columns hold, each with the request's name for its column, in the order PRD-E3 reads
-    them: for each column its search, then its ColumnControl search, then its ColumnControl list. A ColumnControl
-    ``contains`` is a column search and its list the ``multi_values`` of one; every other logic is the SearchBuilder
+    them: for each column its search, then its fixed searches (PRD-F46), then its ColumnControl search, then its
+    ColumnControl list. A ColumnControl ``contains`` is a column search and its list the ``multi_values`` of one; every
+    other logic is the SearchBuilder
     criterion it names, with the control's text as its value. ``null`` and ``!null`` ignore what they carry (PRD-F36),
     so the text left in the input of ``empty`` and ``notEmpty`` is neither read nor measured. An idle one holds
     nothing. None if there are more than PRD-F38 allows: the request is refused as a whole, and nothing of it is
@@ -953,8 +1030,8 @@ def _column_parts(
     held: list[tuple[str, Search | SearchCriterion]] = []
     for requested in params.columns:
         key = _resolved(requested, declared)
-        if _is_search(requested.search, declared.get(key)):
-            held.append((key, requested.search))
+        searches = [requested.search, *(_FixedTerm(value=fixed.term) for fixed in requested.search.fixed)]
+        held.extend((key, search) for search in searches if _is_search(search, declared.get(key)))
         held.extend(_control_entries(requested, declared))
     if len(held) <= MAX_COLUMN_SEARCHES:
         return held

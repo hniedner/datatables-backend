@@ -20,8 +20,6 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   without them.
 - **SPEC-P4.2** [core] A SearchBuilder criterion with `value1` and `value2` beside `value` parses to the same
   request as without them.
-- **SPEC-P5.1** [core] A non-empty `search[fixed]`, `search[groups]`, `search[groupsFixed]` or
-  `columns[0][search][fixed]` → `MalformedRequest`; an empty one (JSON `[]`, or the key absent in a form) parses.
 - **SPEC-P5.2** [core] `searchPanes[colour][0]=red` → `MalformedRequest`; `searchPanes` with only empty panes (JSON
   `{"colour": []}`), and an empty `searchPanes_null` (JSON `{}`), parse.
 - **SPEC-P5.3** [core] An idle ColumnControl search (an empty value and a logic other than `empty` and `notEmpty`:

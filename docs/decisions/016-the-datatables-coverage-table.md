@@ -39,7 +39,7 @@ requirement.
 
 - How DataTables 2.3.8 sends a function or a `RegExp` as a search value: it hands the value to jQuery's `$.param`, and
   what that does with them is INFERRED from jQuery's behaviour. DataTables 3 sends a function as the text `function`
-  (READ :5613-5614).
+  (READ :5613-5614). Measured since for a fixed search on both majors: decision 018.
 - Which SearchBuilder, SearchPanes, Scroller, Select and RowGroup releases pair with DataTables 2 was not checked: the
   releases read declare `datatables.net ^3.1` or check for version 3.1 (READ, the npm registry; `versionCheck('3.1')` in
   Scroller, Select and RowGroup), so their rows say nothing about the releases for DataTables 2. SearchBuilder 1.8.4 and

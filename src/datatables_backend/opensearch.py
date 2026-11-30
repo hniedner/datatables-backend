@@ -508,8 +508,7 @@ class SearchTable:
         # The base filter and the scope limit every count; an empty mapping is no clause, which OpenSearch would refuse
         limits = [limit for limit in (self.base_filter, dict(scope) if scope else None) if limit]
         must: list[_Query] = list(limits)
-        if request.global_search is not None:
-            must.append(_compile(request.global_search))
+        must.extend(_compile(search) for search in request.global_searches)
         for column_search in request.column_searches:
             with mistakes.part():
                 must.append(_compile(column_search))

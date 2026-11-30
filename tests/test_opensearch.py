@@ -3107,6 +3107,43 @@ def test_a_filter_with_a_value_on_an_undeclared_column_is_refused_and_an_empty_o
     assert query(client) == []
 
 
+def _sorted_clauses(clauses: list[dict[str, Any]]) -> list[str]:
+    """The clauses of a request, in an order that does not matter (they are ANDed)."""
+    return sorted(json.dumps(clause, sort_keys=True) for clause in clauses)
+
+
+def test_a_fixed_search_is_the_global_search_of_its_text_and_a_group_one_over_its_columns():
+    """SPEC-F46.12, SPEC-F46.2, SPEC-F46.4: the body of a `search[fixed]` term is that of the global search with the
+    same text, beside the global search's own clauses; a group over `title` and `body` sends that of a global search
+    over only those two (the request's flag leaves `id` and `author` out of it, SPEC-F41.3). The live module pins the
+    rows of the equivalent bodies."""
+    apple = clauses_of(search={'value': 'apple'})
+    assert apple != []
+    assert clauses_of(search={'value': '', 'fixed': [{'name': 'f', 'term': 'apple'}]}) == apple
+    both = clauses_of(search={'value': 'green', 'fixed': [{'name': 'f', 'term': 'apple'}]})
+    assert _sorted_clauses(both) == _sorted_clauses([*clauses_of(search={'value': 'green'}), *apple])
+    only_two = {'id': {'searchable': False}, 'author': {'searchable': False}}
+    two_columns = clauses_of(search={'value': 'apple'}, flags=only_two)
+    assert two_columns != apple
+    for kind in ('groups', 'groupsFixed'):
+        entry = {'columns': [1, 2], 'term': 'apple', **({'name': 'g'} if kind == 'groupsFixed' else {})}
+        assert clauses_of(search={'value': '', kind: [entry]}) == two_columns
+    # A column listed twice is searched once: else its clauses, and its count in the budget (SPEC-F46.7), double
+    twice = clauses_of(search={'value': '', 'groups': [{'columns': [1, 2, 1], 'term': 'apple'}]})
+    assert twice == two_columns
+
+
+def test_a_fixed_search_of_a_column_is_that_columns_search():
+    """SPEC-F46.3, SPEC-F2.1: the body of a `columns[1][search][fixed]` term is that of a column search with the same
+    text (the live module pins its rows), and with a column search beside it both are sent."""
+    plain = clauses_of(column_search={'title': {'value': 'apple'}})
+    assert plain != []
+    fixed = {'fixed': [{'name': 'f', 'term': 'apple'}]}
+    assert clauses_of(column_search={'title': fixed}) == plain
+    beside = clauses_of(column_search={'title': fixed, 'author': {'value': 'ann'}})
+    assert _sorted_clauses(beside) == _sorted_clauses([*plain, *clauses_of(column_search={'author': {'value': 'ann'}})])
+
+
 #: A column search with `regex` false whose text PRD-F6 reduces to no word
 NO_WORD = ['   ', '"', '""', '"""', '!""', '!', '!x']
 unsearchable_title = SearchTable(
