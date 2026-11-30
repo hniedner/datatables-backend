@@ -346,11 +346,11 @@ def test_the_total_is_cached_until_the_ttl(session: Session):
     cache, params = TotalCache(ttl=60), request(*ALL, search={'value': 'red'})
     cached = SQLTable(people, COLUMNS, total_cache=cache)
     assert cached.fetch_sync(params, session).recordsTotal == 5
-    session.execute(people.delete().where(people.c.id == 1))
+    session.execute(people.insert(), EVE)  # a sixth row, `red` too
     response = cached.fetch_sync(params, session)
-    assert (response.recordsTotal, response.recordsFiltered) == (5, 1)  # the cached total, the live filtered count
+    assert (response.recordsTotal, response.recordsFiltered) == (5, 3)  # the cached total, the live filtered count
     cache.clear()
-    assert cached.fetch_sync(params, session).recordsTotal == 4
+    assert cached.fetch_sync(params, session).recordsTotal == 6
 
 
 def _scoped_by_base_filter(team: str, cache: TotalCache) -> SQLTable:

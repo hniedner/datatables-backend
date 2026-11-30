@@ -117,7 +117,7 @@ alone. On SQL, when the request filters nothing beyond the base filter and the s
 so one count (or the cached total) can serve both. It saves a full count on every unfiltered request, which is every
 page load, paging click and sort that has no search (about 70 ms at 10 million, 700 ms at 100 million on PostgreSQL),
 and all of it when the total is cached. With a cache the two numbers are then stale together, never a filtered count
-above the total. PRD-C8's first sentence drops "On OpenSearch,"; the change is its own pull request. A request for
+above the total. PRD-C8's first sentence drops "On OpenSearch,", in a pull request of its own. A request for
 all rows is the exception: its filtered count decides whether every row is answered (PRD-P13), and the page asks for
 at most the maximum, so a cached total below a grown table would cut the rows short. It counts each time, as before,
 and its count answers both and refreshes the cache.

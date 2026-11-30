@@ -60,7 +60,8 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   values by, so that the flip reverses exactly the order it flips. An ordinary body carries no `mode`.
 - **SPEC-C11.1** [OS] Recording: a `page_out_of_range` answer runs only the count calls, before any page search.
 - **SPEC-C11.2** [all] Recording, `length` -1 (all rows): the filtered count runs before the page. SQL: a refusal
-  runs only the `count(*)` statements, one when nothing filters (PRD-C8). OS: one count of the table's query (the total is its reuse, PRD-C8), then
+  runs only the `count(*)` statements, one when nothing filters (PRD-C8).
+  OS: one count of the table's query (the total is its reuse, PRD-C8), then
   one search whose `from` is `start` and whose `size` is the count minus `start`; a refusal sends that count and no
   search.
 - **SPEC-C12.1** [OS] With `max_result_window` 3 and rows 1 to 10: `start` 4, `length` 3 → errorCode
