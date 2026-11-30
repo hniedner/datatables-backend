@@ -464,17 +464,20 @@ async def tickets_table(params: DataTablesParams, session: SessionDep) -> dict[s
     return {**answer, 'searchBuilder': {'options': options}}  # keyed by each column's `data`
 ```
 
-- Give a list to every string and number column the builder offers, an empty one included, or send no
+- Give a list to every column the builder offers except a date column, an empty one included, or send no
   `searchBuilder.options` at all. SearchBuilder picks the select or the text box once, for the first column a
-  criterion picks, and keeps that choice for every other column of the same kind: a criterion moved from a column with
-  a list to one without shows a disabled, empty select and throws a `TypeError`, and one moved the other way keeps the
-  text box. On a column whose list is empty, `=` and `!=` offer nothing to pick.
+  criterion picks, and keeps that choice for every other column of the same kind (string, number, formatted number
+  such as a currency, array): a criterion moved from a column with a list to one without shows a disabled, empty
+  select and throws a `TypeError`, and one moved the other way keeps the text box. On a column whose list is empty,
+  `=` and `!=` offer nothing to pick.
 - The select shows the labels and sends the picked value as text, which the library reads by the column's declared
   type.
 - Read options from the data under the table's `base_filter` and the request's `scope`, as for ColumnControl above.
 
-Each of these was run in jsdom with DataTables 3.1.6 (SearchBuilder 2.1.1) and 2.3.8 (SearchBuilder 1.8.4), and the
-requests were answered through the library: [decision 017](decisions/017-searchbuilder-options.md).
+The text box, the select, the empty list and the moved criterion were run in jsdom on string and number columns with
+DataTables 3.1.6 (SearchBuilder 2.1.1) and 2.3.8 (SearchBuilder 1.8.4), and the library answered a typed and a
+picked value on each of the two; the other kinds are read from SearchBuilder's source: [decision
+017](decisions/017-searchbuilder-options.md).
 
 ## For client authors: several values in one column
 

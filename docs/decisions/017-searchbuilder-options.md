@@ -19,8 +19,9 @@ lists the library produces come with SearchPanes (#320).
   `XMLHttpRequest` with the case's answer, adds a criterion, picks its column and condition with real `change`
   events, reads the value element from the DOM, then gives a value and records the request that follows. SearchBuilder
   removes its placeholder select after a 50 ms timeout, so each step waits 150 ms before it reads the DOM.
-- The two harnesses are listed at the end. A run is void if jsdom reports an error the table below does not show;
-  none did.
+- The two harnesses are listed at the end. A run is void if jsdom reports an error the tables below do not show:
+  `run321.cjs` leaves jsdom's errors on stderr, which stayed empty on both majors, and `run321b.cjs` collects them in
+  each case's `errors`, which held only M1's.
 - Line numbers are `js/dataTables.searchBuilder.js` of 2.1.1.
 
 ## Without options, and keyed by `data` or by `name`
@@ -57,15 +58,18 @@ majors [RUN]:
 
 - Why M1 and M2 [READ, :820-840]: when a condition's widget is a select, SearchBuilder decides between the select and
   a text box the first time a criterion picks a column, by whether `serverData[col.data]` is set, and writes that
-  choice into the condition set itself (`this.c.conditions.string`, or the number set), which every column of that
-  kind shares. A later column of the same kind never decides again: it gets the select even with no list (M1), or the
-  text box even with one (M2). So an answer gives a list for every string and number column the builder offers, or no
-  `searchBuilder.options` at all. An empty list counts as a list (`[]` is truthy), which X1 shows is safe.
+  choice into the criterion's copy of the condition set (`this.c.conditions.string`, copied per criterion at :65),
+  which every column of that kind shares. A later column of the same kind never decides again: it gets the select even
+  with no list (M1), or the text box even with one (M2). The kinds whose `=` is a select are string (also `html`),
+  number (`num`, `html-num`), formatted number (`num-fmt`, `html-num-fmt`) and array (`initSelect` at :1962, :2097,
+  :2244, :2400); the date sets have none. Only string and number were run. So an answer gives a list for every column
+  the builder offers except a date column, or no `searchBuilder.options` at all. An empty list counts as a list (`[]`
+  is truthy), which X1 shows is safe.
 - SearchBuilder stores the answer's `searchBuilder.options` only when the key is there (:3281-3283) [READ].
 
 ## What the library does with the criteria
 
-The requests the runs sent were answered through `parse_request` and `fetch_sync` on SQLite, with a string column
+The requests of A, N1, N2 and X1 were answered through `parse_request` and `fetch_sync` on SQLite, with a string column
 `status` (rows `open`, `closed`, `reopened`) and a number column `size` [RUN]:
 
 - Case A's typed `= open`: one row, `open`; `reopened` is not matched.
@@ -75,8 +79,9 @@ The requests the runs sent were answered through `parse_request` and `fetch_sync
 ## What follows
 
 - The recipe in `docs/usage.md`: the options are added to `to_dict()`, keyed by each column's `data`, with a list
-  (an empty one included) for every string and number column the builder offers, or none at all; they are read under
-  the table's `base_filter` and the request's `scope`. The ColumnControl recipe gained the same scope sentence.
+  (an empty one included) for every column the builder offers except a date column, or none at all; they are read
+  under the table's `base_filter` and the request's `scope` (advice, not run). The ColumnControl recipe gained the same
+  scope sentence.
 - Not done: producing the options in the library. That comes with SearchPanes (#320), whose design feeds one list to
   every extension. Until then this recipe stands; it is revisited if an adopter finds it unusable.
 
