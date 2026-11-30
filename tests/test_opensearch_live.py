@@ -1226,7 +1226,7 @@ def test_all_rows_are_answered_by_the_cluster_or_refused_with_its_counts(
     all_rows = SearchTable(INDEX, COLUMNS, unique_key='id', **options)
     asked = request(*NAMES, start=start, length=-1, order=[{'column': 0, 'dir': 'asc'}])
     response = all_rows.fetch_sync(asked, client)
-    assert (response.errorCode, ids(response)) == expected
+    assert (response.errorCode, [row['id'] for row in response.data]) == expected
     assert (response.recordsTotal, response.recordsFiltered) == (5, 5)
 
 
