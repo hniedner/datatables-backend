@@ -275,7 +275,7 @@ DIGITS = ' CROSS JOIN '.join(f'dtb_bench_digits d{i}' for i in range(6))
 MILLION = ' + '.join(f'{10**i} * d{i}.d' for i in range(6))
 GENERATE = {
     'sqlite': (
-        "INSERT INTO {t} WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < {rows}) "
+        'INSERT INTO {t} WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < {rows}) '
         "SELECT n, 'item ' || n, 'city' || ((n * 7919) % 1000), (n * 31) % 100000, date('2000-01-01', '+' || (n % 9000)"
         " || ' days') FROM s"
     ),
@@ -285,13 +285,19 @@ GENERATE = {
     ),
     'mysql': (
         "INSERT INTO {t} SELECT n, CONCAT('item ', n), CONCAT('city', (n * 7919) % 1000), (n * 31) % 100000, "
-        "DATE_ADD('2000-01-01', INTERVAL n % 9000 DAY) FROM (SELECT {start} + " + MILLION + " AS n FROM " + DIGITS +
-        ") s WHERE n <= {rows}"
+        "DATE_ADD('2000-01-01', INTERVAL n % 9000 DAY) FROM (SELECT {start} + "
+        + MILLION
+        + ' AS n FROM '
+        + DIGITS
+        + ') s WHERE n <= {rows}'
     ),
     'mssql': (
         "INSERT INTO {t} WITH (TABLOCK) SELECT n, CONCAT('item ', n), CONCAT('city', (n * 7919) % 1000), "
         "(n * 31) % 100000, DATEADD(day, n % 9000, CAST('2000-01-01' AS date)) FROM (SELECT CAST({start} AS bigint) + "
-        + MILLION + " AS n FROM " + DIGITS + ") s WHERE n <= {rows}"
+        + MILLION
+        + ' AS n FROM '
+        + DIGITS
+        + ') s WHERE n <= {rows}'
     ),
 }
 
@@ -503,8 +509,10 @@ def main() -> None:
         keys = [k for k, v in results[0].items() if k.endswith('_ms')]
         summary = {k: round(statistics.median(r[k] for r in results), 2) for k in keys}
         extra = {k: v for k, v in results[0].items() if not k.endswith('_ms')}
-        print(json.dumps({'engine': engine_name, 'rows': rows, 'case': case, 'mode': mode, **summary, **extra}),
-              flush=True)
+        print(
+            json.dumps({'engine': engine_name, 'rows': rows, 'case': case, 'mode': mode, **summary, **extra}),
+            flush=True,
+        )
 
 
 if __name__ == '__main__':
