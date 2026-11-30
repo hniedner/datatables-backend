@@ -5,6 +5,26 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-30
+
+This release answers more of what DataTables 2 and 3 send: a request for all rows (`length` -1) when at most
+`max_length` rows match, ColumnControl's date control, and fixed and grouped searches, each of which used to be refused
+with 422. A request column is now found by its declared `name`, or else by its `data`. On SQL an unfiltered request
+counts once instead of twice. `check_mapping` measures `wildcard` and unindexed OpenSearch fields, and an interval
+column is read as text.
+
+**Upgrade impact:** this is a minor release and it breaks. Three changes make a setup that worked fail, each marked
+**Breaking** below. A finished SearchBuilder condition of the `array` type is refused with 422 where it was answered;
+give the column a `searchBuilderType` of its declared type. `check_mapping` can raise `SchemaError` at start-up for an
+orderable column or the key on a `wildcard` field, or a searchable column on an unindexed field. An interval column
+declared `date` raises `SchemaError`; leave its type unset. Other changes alter answers without an error: where a
+page's column `name` differs from its `data` (a SearchBuilder condition moves to the `name` column, and the global
+search can match more rows), on an undeclared interval column, and, with a `total_cache`, in `recordsFiltered` of an
+unfiltered SQL request, now as old as the cached total. A hand-built SearchBuilder node with both a group's and a
+criterion's keys is refused with 422, and two `DTParams` read with different `max_length` no longer compare equal.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Added
 
 - A request for all rows (`length` -1), which DataTables sends whenever paging is off and for an "All" entry of
@@ -15,8 +35,8 @@ and the versioning policy is in the README.
   refused this way turns paging on or raises `max_length`. Not a break: a refusal becomes an answer. `length` 0 and
   values below -1 are still refused, now with a message that names -1.
 - `DTParams.max_length`, read-only: the `max_length` the request was read with (`MAX_PAGE_LENGTH` for one validated
-  without `parse_request`). Two requests are equal only when they were read with the same maximum: `parse_request(data, max_length=50) == parse_request(data)` is now False, since the two answer all
-  rows differently.
+  without `parse_request`). Two requests are equal only when they were read with the same maximum:
+  `parse_request(data, max_length=50) == parse_request(data)` is now False, since the two answer all rows differently.
 - ColumnControl's date control is answered: `equal`, `notEqual`, `greater` and `less` compare whole days, as a
   SearchBuilder date condition does, and `empty` and `notEmpty` answer as for the other controls. A value that is not
   a day, one with a zone included, is `invalid_date`. Before, an active date search raised `MalformedRequest` (422).
@@ -43,12 +63,12 @@ and the versioning policy is in the README.
   column reads. It now reports an orderable column or the key on a `wildcard` field (OpenSearch 3.10.0 sorts one
   descending in ascending order), a searchable string column whose field is not indexed (its substring searches
   find nothing), and a searchable number, date or boolean column whose field has neither an index nor doc values.
-  A start-up that passed the check before can now raise `SchemaError` for such a column.
+  A start-up that passed the check before can now raise `SchemaError` for such a column. **Breaking.**
 - A finished SearchBuilder criterion of SearchBuilder's `array` type now raises `MalformedRequest` (422), whose
   message names the fix: give the column the `searchBuilderType` of the type the server declares for it, or remove
   the condition. Before, its `=`, `!=`, `contains`, `null` and `!null` were answered by the column's declared type,
   matching the cell as one value rather than as the list the client meant, and `without` was refused without a fix.
-  An unfinished one still adds nothing.
+  An unfinished one still adds nothing. **Breaking.**
 - On SQL, a request that filters nothing beyond the base filter and the scope runs one `COUNT(*)`, which answers
   both `recordsTotal` and `recordsFiltered`, as OpenSearch already did; with a `total_cache` holding its total, it runs
   none. Before, it counted twice, and the filtered count ran even when the total was cached. With a cache,
@@ -65,7 +85,7 @@ and the versioning policy is in the README.
   Declared `number` or `date`, it now raises `SchemaError` naming `INTERVAL` and the fixes; before, `number` was
   refused with advice to declare it `date`, and `date` was accepted. A table that declares one `date` no longer builds:
   leave the type unset (with `searchable=False` if a search on its text would mislead), or declare an expression of
-  its seconds as `number`.
+  its seconds as `number`. **Breaking.**
 - A SearchBuilder node that holds both a group's keys (`criteria`, `logic`) and a criterion's raises
   `MalformedRequest` (422). Before, it was read as a group and its condition silently added nothing. SearchBuilder
   never sends one; a hand-built request can.
