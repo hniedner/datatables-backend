@@ -125,6 +125,12 @@ def refused(response: DTResponse, code: str = 'invalid_filter') -> str:
     return response.error
 
 
+def counts_then_page(statements: list[str]) -> list[bool]:
+    """For each statement run on `dtb_test_people`, in order, whether it is a `count(*)`: the statements a first
+    connection runs to learn the dialect are left out."""
+    return ['count(' in statement.lower() for statement in statements if 'dtb_test_people' in statement]
+
+
 # -- paging, counts, rows ---------------------------------------------------------------------------------------------
 
 
@@ -209,7 +215,8 @@ def test_all_rows_survive_the_validations_an_app_may_put_the_request_through(ses
 
 def test_all_rows_over_the_maximum_are_refused_with_the_counts_and_no_page(session: Session):
     """SPEC-C12.7, SPEC-C11.2, SPEC-E7.1: one row over the maximum is refused, never cut short (with paging off the
-    rows past a cut could not be reached), with the real counts, and only the two counts run."""
+    rows past a cut could not be reached), with the real counts, and only the counts run: one, as nothing filters
+    (PRD-C8). A second count, or a page, fails here."""
     statements: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
     response = table.fetch_sync(every_row(4), session)
@@ -217,8 +224,7 @@ def test_all_rows_over_the_maximum_are_refused_with_the_counts_and_no_page(sessi
         'This table shows all its rows only when at most 4 match. Narrow the search so fewer rows match.'
     )
     assert (response.recordsTotal, response.recordsFiltered) == (5, 5)
-    assert len(statements) == 2
-    assert all('count(' in statement.lower() for statement in statements)
+    assert counts_then_page(statements) == [True]
 
 
 async def test_the_async_fetch_answers_all_rows_and_refuses_them_over_the_maximum(async_session: AsyncSession):
@@ -335,15 +341,16 @@ def test_a_declared_column_the_source_lacks_fails_at_construction():
 
 
 def test_the_total_is_cached_until_the_ttl(session: Session):
-    """SPEC-C16.1: a write is not seen until `clear()`; the filtered count is always live."""
-    cache = TotalCache(ttl=60)
+    """SPEC-C16.1: with a global search `red` (rows 1 and 3), so that the total is a count of its own (PRD-C8), a write
+    is not seen until `clear()`; the filtered count is always live."""
+    cache, params = TotalCache(ttl=60), request(*ALL, search={'value': 'red'})
     cached = SQLTable(people, COLUMNS, total_cache=cache)
-    assert cached.fetch_sync(request(*ALL), session).recordsTotal == 5
-    session.execute(people.delete().where(people.c.id == 5))
-    response = cached.fetch_sync(request(*ALL), session)
-    assert (response.recordsTotal, response.recordsFiltered) == (5, 4)  # the cached total, the live filtered count
+    assert cached.fetch_sync(params, session).recordsTotal == 5
+    session.execute(people.insert(), EVE)  # a sixth row, `red` too
+    response = cached.fetch_sync(params, session)
+    assert (response.recordsTotal, response.recordsFiltered) == (5, 3)  # the cached total, the live filtered count
     cache.clear()
-    assert cached.fetch_sync(request(*ALL), session).recordsTotal == 4
+    assert cached.fetch_sync(params, session).recordsTotal == 6
 
 
 def _scoped_by_base_filter(team: str, cache: TotalCache) -> SQLTable:
@@ -4986,6 +4993,131 @@ def test_the_page_statement_selects_no_undeclared_column(session: Session):
     page = [s for s in statements if 'dtb_test_people' in s and 'count(' not in s.lower()][-1].lower()
     assert not any(name in page for name in ('secret', 'active', 'seen_tz'))
     assert all(not {'secret', 'active', 'seen_tz'} & set(row) for row in response.data)
+
+
+_AGED = people.c.age.is_not(None)  # rows 1, 2, 4 and 5: row 3 has no age
+#: The table, the scope and the request's body; the statements run (whether each is a count) and the two counts.
+_Asked = tuple[SQLTable, ColumnElement[bool] | None, dict[str, Any]]
+_REUSE_CASES = pytest.mark.parametrize(
+    ('asked', 'ran', 'counts'),
+    [
+        ((table, None, {}), [True, False], (5, 5)),
+        ((SQLTable(people, COLUMNS, base_filter=_AGED), None, {}), [True, False], (4, 4)),
+        ((table, _AGED, {}), [True, False], (4, 4)),
+        ((table, None, {'search': {'value': 'red'}}), [True, True, False], (5, 2)),
+    ],
+    ids=['no-filter', 'base-filter', 'scope', 'global-search'],
+)
+
+
+@_REUSE_CASES
+def test_with_nothing_beyond_the_base_filter_and_the_scope_one_count_answers_both(
+    session: Session, asked: _Asked, ran: list[bool], counts: tuple[int, int]
+):
+    """SPEC-C8.3: with no filter, with the base filter `age` not null and with that scope, one `count(*)` runs, then
+    the page, and its count is both `recordsTotal` and `recordsFiltered`; a global search `red` runs two. Catches a
+    total counted apart when nothing filters, and a reuse that also takes the filtered count of a search for the
+    total."""
+    counted, scope, body = asked
+    statements: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    response = counted.fetch_sync(request(*ALL, **body), session, scope=scope)
+    assert (response.recordsTotal, response.recordsFiltered) == counts
+    assert counts_then_page(statements) == ran
+
+
+@_REUSE_CASES
+async def test_the_async_fetch_answers_both_counts_with_one_count_when_nothing_filters(
+    async_session: AsyncSession, asked: _Asked, ran: list[bool], counts: tuple[int, int]
+):
+    """SPEC-C8.3 through `fetch`, which runs its counts by its own lines."""
+    counted, scope, body = asked
+    statements: list[str] = []
+    event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    response = await counted.fetch(request(*ALL, **body), async_session, scope=scope)
+    assert (response.recordsTotal, response.recordsFiltered) == counts
+    assert counts_then_page(statements) == ran
+
+
+EVE = {'id': 6, 'name': 'Eve', 'team': 'red', 'secret': 's6'}
+
+
+def test_a_cached_total_answers_both_counts_of_an_unfiltered_request_and_no_count_runs(session: Session):
+    """SPEC-C8.4: the first request counts once and caches it; after row 6 is inserted the same request runs only the
+    page and answers 5 and 5, the two stale together. Catches a filtered count run beside a cached total (a sixth row
+    counted under a total of 5, or a count the cache was meant to save), and a first request that counts twice."""
+    statements: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    first = cached.fetch_sync(request(*ALL), session)
+    ran_first = counts_then_page(statements)
+    session.execute(people.insert(), EVE)
+    statements.clear()
+    second = cached.fetch_sync(request(*ALL), session)
+    assert [(first.recordsTotal, first.recordsFiltered), (second.recordsTotal, second.recordsFiltered)] == [
+        (5, 5), (5, 5),
+    ]  # fmt: skip
+    assert (ran_first, counts_then_page(statements)) == ([True, False], [False])
+
+
+async def test_the_async_fetch_answers_both_counts_of_an_unfiltered_request_from_the_cache(
+    async_session: AsyncSession,
+):
+    """SPEC-C8.4 through `fetch`, which reads and fills the cache in code of its own."""
+    statements: list[str] = []
+    event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    first = await cached.fetch(request(*ALL), async_session)
+    ran_first = counts_then_page(statements)
+    await async_session.execute(people.insert(), EVE)
+    statements.clear()
+    second = await cached.fetch(request(*ALL), async_session)
+    assert [(first.recordsTotal, first.recordsFiltered), (second.recordsTotal, second.recordsFiltered)] == [
+        (5, 5), (5, 5),
+    ]  # fmt: skip
+    assert (ran_first, counts_then_page(statements)) == ([True, False], [False])
+
+
+def test_all_rows_always_count_against_the_rows_there_are_and_cache_that_count(session: Session):
+    """SPEC-C8.5: a cache filled with 5, then row 6 inserted: all rows read with `max_length` 5 run one count and are
+    refused with 6 and 6 and no page; the cached 5 would have let the first 5 rows through. The unfiltered request after
+    it runs only the page and answers 6 and 6: the fresh count was cached. Catches all rows taking the cached total
+    (answered, cut short), a refusal that does not write its count (5 and 5, or a count, after it), and a second count
+    beside it."""
+    statements: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    cached.fetch_sync(request(*ALL), session)
+    session.execute(people.insert(), EVE)
+    statements.clear()
+    response = cached.fetch_sync(every_row(5), session)
+    refused(response, 'page_out_of_range')
+    ran_all = counts_then_page(statements)
+    statements.clear()
+    after = cached.fetch_sync(request(*ALL), session)
+    assert [(response.recordsTotal, response.recordsFiltered), (after.recordsTotal, after.recordsFiltered)] == [
+        (6, 6), (6, 6),
+    ]  # fmt: skip
+    assert (ran_all, counts_then_page(statements)) == ([True], [False])
+
+
+async def test_the_async_fetch_counts_all_rows_always_and_caches_that_count(async_session: AsyncSession):
+    """SPEC-C8.5 through `fetch`, which decides on its own lines whether to read the cache."""
+    statements: list[str] = []
+    event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    await cached.fetch(request(*ALL), async_session)
+    await async_session.execute(people.insert(), EVE)
+    statements.clear()
+    response = await cached.fetch(every_row(5), async_session)
+    refused(response, 'page_out_of_range')
+    ran_all = counts_then_page(statements)
+    statements.clear()
+    after = await cached.fetch(request(*ALL), async_session)
+    assert [(response.recordsTotal, response.recordsFiltered), (after.recordsTotal, after.recordsFiltered)] == [
+        (6, 6), (6, 6),
+    ]  # fmt: skip
+    assert (ran_all, counts_then_page(statements)) == ([True], [False])
 
 
 def test_a_cached_total_is_counted_once_between_two_requests_within_the_ttl(session: Session):

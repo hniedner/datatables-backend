@@ -178,7 +178,8 @@ it, as far as that is known when the mistake is found. A text is changed only to
 - **SPEC-E6.3** [core] `MalformedRequest` is not a subclass of `InvalidFilter`, nor `InvalidFilter` of
   `MalformedRequest`.
 - **SPEC-E7.1** [SQL] Recording: a request that ends in a user error runs no statement (no page, no count), but for
-  the refusal of all rows (`length` -1, PRD-C12), which runs only the two counts of PRD-C11.
+  the refusal of all rows (`length` -1, PRD-C12), which runs only the `count(*)` statements of PRD-C11 (one when
+  nothing filters, PRD-C8).
 - **SPEC-E7.2** [OS] Recording: a user error other than `page_out_of_range` sends at most the counts of PRD-C11 and
   never a page search; a `page_out_of_range` answer sends only those counts, never a page search.
 - **SPEC-E8.1** [SQL] The table's SQLAlchemy metadata has a column `ghost` that the database table lacks, and the

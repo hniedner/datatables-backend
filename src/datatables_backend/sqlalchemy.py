@@ -146,6 +146,11 @@ class _Statements:
     total: Select[int]
     filtered: Select[int]
     page: _Rows
+    #: Nothing narrows the rows beyond the base filter and the scope: the total is the filtered count too (PRD-C8)
+    unfiltered: bool
+    #: A request for all rows: its filtered count decides whether every row is answered (PRD-P13), so it is never read
+    #: from the cache
+    all_rows: bool
 
 
 class SQLTable:
@@ -162,8 +167,9 @@ class SQLTable:
         base_filter: The rows the table shows at all; it applies to ``recordsTotal`` too. For a filter that differs
             per request, such as a user's rows, pass ``scope`` to ``fetch`` instead.
         rows: Hooks that shape each row and add ``DT_RowId`` / ``DT_RowData``.
-        total_cache: Keeps ``recordsTotal`` (one ``COUNT(*)`` per TTL instead of per draw): a ``TotalCache``, or any
-            ``TotalStore`` (``AsyncTotalStore`` for ``fetch`` only), PRD-C18.
+        total_cache: Keeps ``recordsTotal`` (one ``COUNT(*)`` per TTL instead of per draw), which also answers
+            ``recordsFiltered`` when nothing filters beyond the base filter and the scope (PRD-C8): a ``TotalCache``,
+            or any ``TotalStore`` (``AsyncTotalStore`` for ``fetch`` only), PRD-C18.
     """
 
     source: FromClause
@@ -216,8 +222,7 @@ class SQLTable:
             statements = self._statements(params, _dialect(source), scope)
         except InvalidFilter as found:
             return refused(params, found)
-        total = await self._total(source, statements)
-        filtered = (await source.execute(statements.filtered)).scalar_one()
+        total, filtered = await self._counts(source, statements)
         if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
             return refusal
         result = await source.execute(statements.page)
@@ -237,8 +242,7 @@ class SQLTable:
             statements = self._statements(params, _dialect(source), scope)
         except InvalidFilter as found:
             return refused(params, found)
-        total = self._total_sync(source, statements)
-        filtered = source.execute(statements.filtered).scalar_one()
+        total, filtered = self._counts_sync(source, statements)
         if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
             return refusal
         rows = source.execute(statements.page).mappings().all()
@@ -263,13 +267,15 @@ class SQLTable:
             self.source
         )
         filtered_rows = filtered_rows.where(*limits)
-        filtered_rows = filtered_rows.where(*self._conditions(request, dialect, mistakes))
+        conditions = self._conditions(request, dialect, mistakes)
+        filtered_rows = filtered_rows.where(*conditions)
         mistakes.raise_first()
         filtered = select(func.count()).select_from(filtered_rows.subquery())
         # All rows are asked for at most the maximum: the filtered count, run first, refuses any more (PRD-P13)
-        length = params.max_length if params.length == ALL_ROWS else params.length
+        all_rows = params.length == ALL_ROWS
+        length = params.max_length if all_rows else params.length
         page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(length)
-        return _Statements(total, filtered, page)
+        return _Statements(total, filtered, page, unfiltered=not conditions, all_rows=all_rows)
 
     def _sql(self, column: Column) -> _Expr:
         return self.source.columns[column.source]
@@ -359,25 +365,35 @@ class SQLTable:
         values = sorted(compiled.params.items(), key=lambda item: item[0])
         return key_digest(f'{bind.engine.url.render_as_string(hide_password=True)} {compiled} {values!r}')
 
-    async def _total(self, source: _AsyncSource, statements: _Statements) -> int:
+    async def _counts(self, source: _AsyncSource, statements: _Statements) -> tuple[int, int]:
+        """``recordsTotal`` and ``recordsFiltered``: the total from the store, else counted (and then stored); the
+        filtered count is the total when nothing filters (PRD-C8). All rows of an unfiltered request are counted
+        afresh, as their count decides the answer."""
         store = self.total_cache
         key = self._total_key(source, statements.total) if store is not None else ''
-        if store is not None and (cached := await read_total_async(store, key)) is not None:
-            return cached
-        count = (await source.execute(statements.total)).scalar_one()
-        if store is not None:
-            await write_total_async(store, key, count)
-        return count
+        fresh = statements.unfiltered and statements.all_rows
+        total = await read_total_async(store, key) if store is not None and not fresh else None
+        if total is None:
+            total = (await source.execute(statements.total)).scalar_one()
+            if store is not None:
+                await write_total_async(store, key, total)
+        if statements.unfiltered:
+            return total, total
+        return total, (await source.execute(statements.filtered)).scalar_one()
 
-    def _total_sync(self, source: _SyncSource, statements: _Statements) -> int:
+    def _counts_sync(self, source: _SyncSource, statements: _Statements) -> tuple[int, int]:
+        """``_counts`` on a sync source."""
         store = self.total_cache
         key = self._total_key(source, statements.total) if store is not None else ''
-        if store is not None and (cached := read_total(store, key)) is not None:
-            return cached
-        count = source.execute(statements.total).scalar_one()
-        if store is not None:
-            write_total(store, key, count)
-        return count
+        fresh = statements.unfiltered and statements.all_rows
+        total = read_total(store, key) if store is not None and not fresh else None
+        if total is None:
+            total = source.execute(statements.total).scalar_one()
+            if store is not None:
+                write_total(store, key, total)
+        if statements.unfiltered:
+            return total, total
+        return total, source.execute(statements.filtered).scalar_one()
 
     def _response(self, params: DTParams, total: int, filtered: int, rows: Sequence[RowMapping]) -> DTResponse:
         return DTResponse(

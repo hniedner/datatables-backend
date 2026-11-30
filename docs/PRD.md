@@ -1290,9 +1290,14 @@ OpenSearch returns the page and the exact filtered count in one search.
 
 #### PRD-C8
 
-On OpenSearch, `recordsTotal` reuses the filtered count when nothing beyond the base filter and the scope applies.
+`recordsTotal` reuses the filtered count when nothing beyond the base filter and the scope applies.
 
-- **Reason:** The second count would give the same number.
+On SQL, a cached total (PRD-C14) then answers both counts and no count runs, except for a request for all rows
+(PRD-P13): its filtered count always runs, answers both, and is cached.
+
+- **Reason:** The second count would give the same number. A cached total makes the two counts stale together, never
+  a filtered count above the total. All rows are sized by a fresh count, so a table that grew within the TTL is
+  refused, never cut short (`docs/decisions/019-the-filtered-count-on-large-tables.md`).
 - **Priority:** must
 
 #### PRD-C9
