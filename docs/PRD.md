@@ -1951,8 +1951,8 @@ decides. Each difference is stated here; every other answer is the same.
   - **Requirement:** PRD-F26
 - A search set in the page with `exact: true`, `boundary: true`, `smart: false` or `caseInsensitive: false` is
   answered as a smart, case-insensitive search: DataTables applies these options in the browser only and sends the
-  value and the `regex` flag alone (READ, 3.1.6 dataTables.mjs:5637-5648, the anchors added only at :5915-5916 and
-  :5961; 2.3.8 :4311-4313). An exact match is sent as a categorical value, `^value$` with `regex: true` (PRD-F16).
+  value and the `regex` flag and none of these options (READ, 3.1.6 dataTables.mjs:5637-5648 and :5660-5662, the
+  anchors added only at :5915-5916 and :5961; 2.3.8 :4311-4313). An exact match is sent as a categorical value, `^value$` with `regex: true` (PRD-F16).
   - **Between:** Server and DataTables' client
   - **Requirement:** PRD-F1, PRD-F2, PRD-F9
 - A hooked column matches whole values by equality; DataTables' client and SvelteDT's local source match substrings.

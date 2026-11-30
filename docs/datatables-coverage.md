@@ -19,14 +19,15 @@ The sources are DataTables 3.1.6 and 2.3.8, SearchBuilder 2.1.1 and 1.8.4, Searc
 | `length` from 1 | Answered up to `max_length` (default 1000) | PRD-P13 |
 | `length=-1`, sent whenever paging is off and for an "All" menu entry | Refused today; to be answered when the rows fit under `max_length` (*open*, #315) | PRD-P13, decision 015 |
 | `search[value]` | Answered as a smart search | PRD-F1, PRD-F3 to PRD-F8, PRD-F14, PRD-F15 |
-| `search[regex]`, `columns[i][search][regex]` | The categorical forms answered; any other regex refused | PRD-F16 to PRD-F19 |
+| `search[regex]` | Refused for text that holds a word | PRD-F18 |
+| `columns[i][search][regex]` | The categorical forms answered; any other regex refused | PRD-F16 to PRD-F19 |
 | The search options `smart`, `caseInsensitive`, `boundary`, `exact` | Never sent: DataTables applies them in the browser only, so the server answers a smart, case-insensitive search (section 5) | PRD-F1, PRD-F2, PRD-F9 |
 | `columns[i][data]`, `columns[i][name]` | Answered; `name` falls back to `data` | PRD-P15, PRD-P18, PRD-P20, PRD-P21, PRD-D1 |
-| `columns[i][searchable]`, `columns[i][orderable]` | Read; the server's declaration decides | PRD-P14, PRD-F41, PRD-O1 |
+| `columns[i][searchable]`, `columns[i][orderable]` | Read; both sides decide: the global search skips a column either side marks unsearchable, and a column search or an order follows the server's declaration | PRD-P14, PRD-F41, PRD-O1 |
 | `columns[i][search][value]` | Answered as a smart search in that column | PRD-F2, PRD-F12 |
 | `order[i][column]`, `order[i][dir]`, `order[i][name]` | Answered; the index decides | PRD-P16, PRD-O1 to PRD-O8 |
 | `ajax.submitAs: 'json'` | Answered | PRD-P1, PRD-A9 |
-| Keys an app adds through `ajax.data`, jQuery's `_` | Ignored | PRD-P3, PRD-P4 |
+| Keys an app adds through `ajax.data`, DataTables' cache-buster `_` | Ignored | PRD-P3, PRD-P4 |
 | Fixed searches: `search[fixed]`, `columns[i][search][fixed]` | Refused when not empty (*open*, #318) | PRD-P5 |
 | Grouped searches (DataTables 3): `search[groups]`, `search[groupsFixed]` | Refused when not empty (*open*, #319) | PRD-P5 |
 | A DataTables 1.9 request (`sEcho`, ...) | Refused | PRD-P19 |
@@ -46,8 +47,8 @@ The sources are DataTables 3.1.6 and 2.3.8, SearchBuilder 2.1.1 and 1.8.4, Searc
 | Extension and what it sends or reads | Library | Decided by |
 | --- | --- | --- |
 | SearchBuilder: the `searchBuilder` tree (`logic`, `criteria`, `condition`, `data`, `origData`, `type`, `value`) | Answered by the column's declared type; the client's `type` is ignored | PRD-F27, PRD-F28, PRD-F30, PRD-F36 to PRD-F38, PRD-D7 |
-| SearchBuilder: string, number and date conditions (moment and luxon included) | Answered; a date also takes `contains` | PRD-F21, PRD-F22, PRD-F27, PRD-F43 |
-| SearchBuilder: array conditions | `without` refused; the others answered by the column's declared type, not as arrays (*open*, #322) | PRD-F27, PRD-D7 |
+| SearchBuilder: string, number and date conditions (moment and luxon included) | Answered; a date also takes `contains`, which SearchBuilder does not send | PRD-F21, PRD-F22, PRD-F27 |
+| SearchBuilder: array conditions | `without` refused; the others answered by the column's declared type, not as arrays, though section 3 lists them as not answered (*open*, #322) | PRD-P6, PRD-F27, PRD-D7, section 3 |
 | SearchBuilder: `searchBuilder.options` in the answer, the `=` select lists | Not produced (*open*, #321) | - |
 | SearchPanes: `searchPanes[col][i]`, `searchPanes_null` | Refused when a pane holds a selection (*open*, #320) | PRD-P5, PRD-L2 |
 | SearchPanes: `searchPanes_options`, `searchPanesLast` | Ignored | PRD-P3 |
