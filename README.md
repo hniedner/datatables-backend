@@ -235,8 +235,8 @@ sends, in jsdom ([decision 007][decision-007]: both, with ColumnControl 2.1.3;
 [the example](https://github.com/hniedner/datatables-backend/tree/main/examples)'s pages: 3.1.6, and 2.3.8 with
 ColumnControl 1.2.1, which send the same requests).
 
-ColumnControl's text, number and list filters are answered, and an active search of its date control is refused with a
-message that says so. They work with DataTables' default POST and with `submitAs: 'json'`, and not with an `ajax.data`
+ColumnControl's text, number, date and list filters are answered; a date is compared by whole day, and a date control
+whose `mask` leaves out the year, month or day is refused with a message that says so. They work with DataTables' default POST and with `submitAs: 'json'`, and not with an `ajax.data`
 that returns a string: ColumnControl adds its filters after `ajax.data` has run, so they would never leave the browser.
 Under server-side processing a list shows the options you give it as static `options` on the control:
 

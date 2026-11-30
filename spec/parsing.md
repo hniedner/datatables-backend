@@ -29,7 +29,7 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   `{}` parse, as JSON and as a form, and add nothing: the request equals the same one without them in everything but
   its `columnControl` fields.
 - **SPEC-P5.4** [core] An active ColumnControl search (`contains` with a value; `empty`; `notEmpty`; `greater` with a
-  value) and a list (JSON `{"0":"a","1":"b"}`; form `[list][0]=a&[list][1]=b`; a JSON array `["a","b"]` is the same
+  value; the date control's `greater` with the mask `YYYY-MM-DD`) and a list (JSON `{"0":"a","1":"b"}`; form `[list][0]=a&[list][1]=b`; a JSON array `["a","b"]` is the same
   list) parse and are kept, not dropped, and the JSON and the form give equal `DTParams`.
 - **SPEC-P5.5** [core] A ColumnControl search whose logic is outside the set (`like`, `Contains`), with a value and with
   none, as JSON and as a form, raises `MalformedRequest` with the message `Invalid columns parameter: a ColumnControl
@@ -39,10 +39,12 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
 - **SPEC-P5.6** [core] A list entry `true`, `null`, `1.5` or `{}` raises `MalformedRequest` with the message `Invalid
   columns parameter: a ColumnControl list holds a value that is neither text nor a whole number. Give each option a text
   or whole-number value.`; the entry `1`, as a JSON number and as form text, reads as the text `1`.
-- **SPEC-P5.7** [core] An active ColumnControl search with `type` `date` (a value, `empty` or `notEmpty`), as JSON and
-  as a form, raises `MalformedRequest` with the message `Invalid columns parameter: ColumnControl's date search is not
-  answered. Remove the date control from this column, or give the column a text search control.`; the idle date shape
-  parses (`SPEC-P5.3`).
+- **SPEC-P5.7** [core] An active ColumnControl search with `type` `date` (a value, `empty` or `notEmpty`) whose
+  `mask` leaves out `YYYY`, `MM` or `DD` (`YYYY-MM`, `YYYY`, `MM-DD`, and `yyyy-mm-dd`, since the parts are
+  case-sensitive), as JSON and as a form, raises `MalformedRequest` naming `columns`, with a message that begins
+  `Invalid columns parameter: `, names ColumnControl and `mask`, and holds neither the mask nor the value the client
+  sent; the same mask on an idle date search parses (`SPEC-P5.3`), and an active one with the mask `''` or
+  `YYYY-MM-DD` parses (`SPEC-P5.4`).
 - **SPEC-P5.8** [core] A ColumnControl search with a value and no logic (an empty logic, or none sent) is refused, as
   JSON and as a form, where one with an empty value is idle (`SPEC-P5.3`): `MalformedRequest` with the message `Invalid
   columns parameter: a ColumnControl search sent a value without a logic. Send the control's logic with its value.`

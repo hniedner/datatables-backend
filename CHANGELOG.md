@@ -17,6 +17,11 @@ and the versioning policy is in the README.
 - `DTParams.max_length`, read-only: the `max_length` the request was read with (`MAX_PAGE_LENGTH` for one validated
   without `parse_request`). Two requests are equal only when they were read with the same maximum: `parse_request(data, max_length=50) == parse_request(data)` is now False, since the two answer all
   rows differently.
+- ColumnControl's date control is answered: `equal`, `notEqual`, `greater` and `less` compare whole days, as a
+  SearchBuilder date condition does, and `empty` and `notEmpty` answer as for the other controls. A value that is not
+  a day, one with a zone included, is `invalid_date`. Before, an active date search raised `MalformedRequest` (422).
+  Not a break: a refusal becomes an answer. A date control whose `mask` leaves out `YYYY`, `MM` or `DD` is still
+  refused, since its client compares months or years; remove the mask, or give it all three.
 
 ## [0.6.0] - 2026-11-29
 

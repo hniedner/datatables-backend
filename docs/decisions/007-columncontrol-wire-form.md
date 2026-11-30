@@ -109,11 +109,12 @@ The refusal was `ColumnControlSearch._idle` and the `list` validator of `protoco
 
 PRD-F45 reads the shapes above (#163), as JSON and as a form: a search is a value and a logic of the closed set (the
 control's eight logics, and the number control's four), a list is the index-keyed object or an array of text and whole
-numbers read as text. `type` is read only to refuse the date control; `mask` and any other field are ignored. An idle
-search (an empty value with any logic but `empty` and `notEmpty`, or with none) and an empty list add nothing. Five
-shapes are refused, each with a message of its own that says what to change: a logic outside the set, a value with no
-logic, an active search with `type` `date`, a list entry that is neither text nor a whole number, and a list that is
-neither an array nor an object keyed by whole-number indexes. The object's keys are sorted, never used as positions, so
+numbers read as text. Since #323 the date control is answered: `type` is read only to read the date control's `mask`,
+and any other field is ignored. An idle search (an empty value with any logic but `empty` and `notEmpty`, or with none)
+and an empty list add nothing. Five shapes are refused, each with a message of its own that says what to change: a
+logic outside the set, a value with no logic, an active date search whose `mask` lacks `YYYY`, `MM` or `DD`, a list
+entry that is neither text nor a whole number, and a list that is neither an array nor an object keyed by whole-number
+indexes. The object's keys are sorted, never used as positions, so
 a key of nine digits costs nothing. What the answered shapes do to a query is in #164.
 
 ## The list's options under server-side processing (#167)
@@ -271,7 +272,151 @@ setTimeout(() => { console.error('TIMEOUT'); process.exit(2); }, 20000).unref();
 })().catch(e => { console.error(e); process.exit(1); });
 ```
 
+## The date control's value (#323)
+
+The question: what does the default date control (`searchDateTime`, with no moment, luxon or DateTime picker loaded)
+send as its value? It was run on 2026-11-29 with the harness below: node v26.13.1, jsdom 31.0.1, datatables.net 3.1.6
+and datatables.net-columncontrol 2.1.3, the registry's latest. The two tarballs came from `npm pack --ignore-scripts`
+and their integrity equals `npm view <package>@<version> dist.integrity`; jsdom came from `npm install jsdom@31.0.1
+--ignore-scripts` into an empty scratch directory [RUN]. Each case ran as a default form POST and as `submitAs: 'json'`,
+on a plain column, on one with `type: 'date'` and on one with `render: DataTable.render.datetime()`, and once with
+`mask: 'YYYY-MM'`. No case printed a console error or warning [RUN].
+
+- The control is a text input (`<input type="text">`) with a logic `<select>` of `equal`, `notEqual`, `greater`,
+  `less`, `empty` and `notEmpty` [RUN]. Without moment or luxon, `toISO` only turns `/` into `-` (line 2137) [READ].
+- It sends what the user typed. `2024-01-05`, `2024-01-05 10:30`, `2024-01-05T10:30:00Z`, `Jan 5 2024` and `2024-1-5`
+  went out as typed, `2024/01/05` as `2024-01-05`, in every case and both encodings [RUN]. So a user can send a value
+  with a zone, or one that is no date at all.
+- `mask` is sent on every request, the idle first draw included: `''` by default, the configured text otherwise [RUN].
+  The client uses it to blank the parts of both dates it leaves out before comparing (`dateToNum`, lines 2066-2110), so
+  `mask: 'YYYY-MM'` compares months [READ].
+- With moment or luxon and a display format other than `YYYY-MM-DD`, `toISO` sends `moment.utc(...).toISOString()` or
+  luxon's `toISO()`, an instant with a zone (lines 2121-2133) [READ, not run].
+- `empty` and `notEmpty` went out with the value then in the input, `''` in this run [RUN].
+
+What the library does with it is PRD-F45.
+
+The harness, as run (`node run323.cjs <jsdom package dir> <datatables.net package dir>
+<datatables.net-columncontrol package dir>`, from outside every package directory). Its output is one JSON line per
+case; the run is void if a case found no date control in the header, recorded a console error, or a gesture drew no
+request where the value or logic changed; none of these happened:
+
+```js
+'use strict';
+// usage: node run323.cjs <jsdomPkgDir> <dataTablesPkgDir> <columnControlPkgDir>
+// Drives ColumnControl's default date control (searchDateTime, no moment, luxon or DateTime picker) under
+// server-side processing and prints the columnControl part of every request, as a form POST and as submitAs json.
+const fs = require('node:fs');
+const path = require('node:path');
+const [jsdomDir, dtDir, ccDir] = process.argv.slice(2);
+const { JSDOM } = require(jsdomDir);
+const ver = (d) => JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')).version;
+const DT_SRC = fs.readFileSync(path.join(dtDir, 'js/dataTables.js'), 'utf8');
+const CC_SRC = fs.readFileSync(path.join(ccDir, 'js/dataTables.columnControl.js'), 'utf8');
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+const ROWS = [{ d: '2024-01-05' }, { d: '2024-02-10' }];
+// Each gesture: [logic or null, typed value or null]
+const GESTURES = [
+  ['equal', '2024-01-05'],
+  ['notEqual', null],
+  ['greater', null],
+  ['less', null],
+  ['equal', '2024/01/05'],
+  ['equal', '2024-01-05 10:30'],
+  ['equal', '2024-01-05T10:30:00Z'],
+  ['equal', 'Jan 5 2024'],
+  ['equal', '2024-1-5'],
+  ['equal', ''],
+  ['empty', null],
+  ['notEmpty', null],
+];
+const COLUMNS = {
+  plain: { data: 'd', name: 'd', title: 'D' },
+  typeDate: { data: 'd', name: 'd', title: 'D', type: 'date' },
+  renderDatetime: { data: 'd', name: 'd', title: 'D', render: 'DataTable.render.datetime()' },
+};
+
+async function runCase(id, column, json, mask) {
+  const dom = new JSDOM('<!doctype html><html><body><table id="t"><thead><tr><th>D</th></tr></thead>'
+    + '<tbody></tbody></table></body></html>', { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true });
+  const win = dom.window;
+  const requests = [];
+  class FakeXHR {
+    constructor() { this.readyState = 0; this.status = 0; this.statusText = ''; this.responseText = ''; this.headers = {}; }
+    open(method, url) { this.method = method; this.url = url; this.readyState = 1; }
+    setRequestHeader(k, v) { this.headers[k] = v; }
+    getAllResponseHeaders() { return 'content-type: application/json\r\n'; }
+    getResponseHeader(k) { return k.toLowerCase() === 'content-type' ? 'application/json' : null; }
+    abort() {}
+    send(body) {
+      requests.push({ contentType: this.headers['Content-Type'], body });
+      const draw = json ? JSON.parse(body).draw : Number(new URLSearchParams(body).get('draw'));
+      setTimeout(() => {
+        this.readyState = 4; this.status = 200; this.statusText = 'OK';
+        this.responseText = JSON.stringify({ draw, recordsTotal: ROWS.length, recordsFiltered: ROWS.length, data: ROWS });
+        this.onreadystatechange();
+      }, 0);
+    }
+  }
+  win.XMLHttpRequest = FakeXHR;
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  win.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
+  const errors = [];
+  win.console.error = (...a) => errors.push(a.join(' '));
+  win.console.warn = (...a) => errors.push(a.join(' '));
+  win.eval(DT_SRC);
+  win.eval(CC_SRC);
+  const control = mask ? { extend: 'searchDateTime', mask } : 'searchDateTime';
+  const colSrc = JSON.stringify({ ...column, columnControl: [control] })
+    .replace('"DataTable.render.datetime()"', 'DataTable.render.datetime()');
+  const ajax = json ? { url: '/data', type: 'POST', submitAs: 'json' } : { url: '/data', type: 'POST' };
+  const cfg = win.eval(`({serverSide: true, ajax: ${JSON.stringify(ajax)}, columns: [${colSrc}]})`);
+  const init = new Promise((r) => { cfg.initComplete = () => r(); });
+  const dt = new win.DataTable('#t', cfg);
+  await init; await tick(); await tick();
+  const input = win.document.querySelector('thead .dtcc-searchDateTime input');
+  const select = win.document.querySelector('thead .dtcc-searchDateTime select');
+  if (!input || !select) throw new Error(`${id}: no date control in the header`);
+  const logics = [...select.options].map((o) => o.value);
+  for (const [logic, value] of GESTURES) {
+    const before = requests.length;
+    if (value !== null) { input.value = value; input.dispatchEvent(new win.Event('input')); }
+    if (logic !== null && select.value !== logic) { select.value = logic; select.dispatchEvent(new win.Event('input')); }
+    await tick(); await tick(); await tick();
+    if (requests.length === before) {
+      // No redraw: record that the gesture sent nothing new.
+      requests.push({ contentType: null, body: null, gesture: [logic, value] });
+    } else {
+      requests[requests.length - 1].gesture = [logic, value];
+    }
+  }
+  win.close();
+  const cc = (r) => {
+    if (r.body === null) return 'NO REQUEST';
+    if (json) return JSON.parse(r.body).columns[0].columnControl;
+    const p = new URLSearchParams(r.body);
+    return Object.fromEntries([...p].filter(([k]) => k.startsWith('columns[0][columnControl]')));
+  };
+  return {
+    id, json, mask: mask ?? null, logics, errors,
+    contentTypes: [...new Set(requests.map((r) => r.contentType).filter(Boolean))],
+    firstDraw: cc(requests[0]),
+    gestures: requests.filter((r) => r.gesture).map((r) => ({ gesture: r.gesture, sent: cc(r) })),
+  };
+}
+
+setTimeout(() => { console.error('TIMEOUT'); process.exit(2); }, 60000).unref();
+(async () => {
+  console.log(JSON.stringify({ node: process.version, jsdom: ver(jsdomDir), datatables: ver(dtDir), columncontrol: ver(ccDir) }));
+  for (const [id, column] of Object.entries(COLUMNS)) {
+    for (const json of [false, true]) console.log(JSON.stringify(await runCase(id, column, json)));
+  }
+  console.log(JSON.stringify(await runCase('plain+mask', COLUMNS.plain, true, 'YYYY-MM')));
+})().catch((e) => { console.error(e); process.exit(1); });
+```
+
 ## What follows
 
-How a value maps to a filter, and the open questions on dates with a zone, NULL and a list option's type, are in #106
-and its follow-ups. What the library says about the list's options is in #167.
+How a value maps to a filter, and the questions on NULL and a list option's type, are in #106 and its follow-ups; the
+date control's are in #323. What the library says about the list's options is in #167.

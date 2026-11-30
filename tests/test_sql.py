@@ -5298,3 +5298,39 @@ def test_columncontrol_comparisons_on_a_date_compare_days(session: Session, logi
     Catches the four refused, dropped or read as numbers on a date column, and the bound day put on the wrong side."""
     assert _found(flags=columncontrol('born', logic, '1994-03-01'), session=session) == expected
     assert _refusal(flags=columncontrol('team', logic, 'red'), session=session) == 'invalid_filter'
+
+
+@pytest.mark.parametrize(
+    ('logic', 'value', 'mask', 'expected'),
+    [
+        ('equal', '1994-03-01', '', [1]),
+        ('notEqual', '1994-03-01', '', [2, 3, 4, 5]),
+        ('greater', '1994-03-01', '', [4]),
+        ('less', '1994-03-01', '', [2, 5]),
+        ('empty', '', '', [3]),
+        ('notEmpty', '', '', [1, 2, 4, 5]),
+        ('greater', '1994-03-01 10:30', '', [4]),  # PRD-F21: the time after the day is read and ignored
+        ('equal', '1994-03-01 10:30', 'YYYY-MM-DD hh:mm', [1]),
+        ('less', '1994-03-01', 'YYYY-MM-DD', [2, 5]),
+    ],
+)
+def test_columncontrol_date_control_answers_as_its_text_form_on_whole_days(
+    session: Session, logic: str, value: str, mask: str, expected: list[int]
+):
+    """SPEC-F45.17: sent with `type` `date` and a mask of a whole day (`''`, or one holding `YYYY`, `MM` and `DD`),
+    `equal`, `notEqual`, `greater`, `less`, `empty` and `notEmpty` give the rows the same logic gives with `type`
+    `text`: `=`, `!=`, `>` and `<` on whole days, a time after the day ignored, and `null` and `!null`; `notEqual` keeps
+    row 3, with no date (PRD-F37). Catches the date control refused, dropped, or read otherwise than its text form."""
+    date_control = columncontrol('born', logic, value, type='date', mask=mask)
+    assert _found(flags=date_control, session=session) == expected
+    assert _found(flags=columncontrol('born', logic, value), session=session) == expected
+
+
+@pytest.mark.parametrize('value', ['1994-03-01T10:30:00Z', 'Jan 5 2024'])
+@pytest.mark.parametrize('logic', ['equal', 'greater'])
+def test_columncontrol_date_control_value_that_is_no_day_is_invalid_date(session: Session, logic: str, value: str):
+    """SPEC-F45.17: a value PRD-F21 cannot read as a day, one with a zone (the default control is a free-text input)
+    or free text, is the user's mistake, answered `invalid_date` and not raised. Catches it answered by a reading of
+    its own (the zone dropped, a parser that guesses) or raised as a malformed request."""
+    flags = columncontrol('born', logic, value, type='date', mask='')
+    assert _refusal(flags=flags, session=session) == 'invalid_date'

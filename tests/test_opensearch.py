@@ -3180,6 +3180,29 @@ def test_columncontrol_sends_what_the_equivalent_condition_or_column_search_send
     assert _clauses(flags=columncontrol(column, logic, value)) == expected
 
 
+@pytest.mark.parametrize(
+    ('logic', 'value', 'mask', 'equivalent'),
+    [
+        ('equal', '2026-07-15', '', criterion('created', '=', '2026-07-15')),
+        ('notEqual', '2026-07-15', '', criterion('created', '!=', '2026-07-15')),
+        ('greater', '2026-07-15', '', criterion('created', '>', '2026-07-15')),
+        ('less', '2026-07-15', '', criterion('created', '<', '2026-07-15')),
+        ('empty', '', '', criterion('created', 'null')),
+        ('notEmpty', '', '', criterion('created', '!null')),
+        ('greater', '2026-07-15 10:30', 'YYYY-MM-DD hh:mm', criterion('created', '>', '2026-07-15')),
+        ('equal', '2026-07-15', 'YYYY-MM-DD', criterion('created', '=', '2026-07-15')),
+    ],
+)
+def test_columncontrol_date_control_sends_what_the_equivalent_condition_sends(
+    logic: str, value: str, mask: str, equivalent: dict[str, Any]
+):
+    """SPEC-F45.17: with `type` `date` and a mask of a whole day, each logic sends the body of the SearchBuilder
+    condition it names on whole days, a time after the day ignored (PRD-F21), as with `type` `text` (SPEC-F45.16)."""
+    expected = _clauses(**equivalent)
+    assert expected != []
+    assert _clauses(flags=columncontrol('created', logic, value, type='date', mask=mask)) == expected
+
+
 def test_a_columncontrol_list_sends_what_the_same_multi_values_send():
     """SPEC-F45.5: the list is the exact values of `multi_values` (PRD-F20), on text, on numbers and on days, and the
     empty entry means empty."""

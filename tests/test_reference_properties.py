@@ -129,8 +129,8 @@ Generator restrictions, each with its reason:
   is not zero and the exponent positive, which is not finite and step 2).
 - A request column's `name` is always empty, so its name is its `data` (PRD-P15), and an order entry sends no `name`:
   those readings are `parse_request`'s, which the parse properties and the hand-written tests cover.
-- ColumnControl's search is always sent with `type` `text`: the date control is refused while parsing (PRD-F45), which
-  `tests/test_parse_properties.py` covers.
+- ColumnControl's search is always sent with `type` `text`: the date control is answered as its text form (PRD-F45),
+  which the hand tests of SPEC-F45.17 pin, and a mask coarser than a day is refused while parsing (SPEC-P5.7).
 - No SearchBuilder tree near PRD-F38's bounds, no column list near 256 values and no request near PRD-C17's 960
   conditions: out of scope above. A list on the global search is sent with 257 to 600 entries, since PRD-F40 exempts
   it from PRD-F38's bounds.
