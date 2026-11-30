@@ -5,13 +5,31 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-29
+
+This release makes `DTResponse` refuse an argument it does not have, so a misspelt `error_code=` fails where it is
+written instead of sending an answer without its code. It also documents slow queries: where each database and
+OpenSearch sets a timeout, what `fetch` raises when one fires, and that a client that leaves does not stop its query.
+
+**Upgrade impact:** this is a minor release and it breaks the Python API: `DTResponse(...)` with an argument it does not
+have, such as `error_code=` or `records_total=`, raises `ValidationError` where it was ignored. Search the code for
+`DTResponse(` and use the field names `errorCode`, `recordsTotal` and `recordsFiltered`. The wire format is unchanged.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Added
+
+- `docs/usage.md` has a section on slow queries and timeouts, and `docs/databases.md` lists each engine's timeout
+  setting and what it raises: the library sets no timeout, and with FastAPI on uvicorn a route keeps running after its
+  client disconnects, so a timeout on the database or the OpenSearch client is what bounds a slow query.
+
 ### Changed
 
 - `DTResponse` refuses an argument it does not have: `DTResponse(draw=1, error_code='query_failed')` or
   `records_total=9` raises `ValidationError` naming it. Before, it was dropped, and the answer went out without its
   code or with a total of 0. The refusal is raised where the answer is built, which is often an application's error
   handler, so a misspelt argument there is now a server error instead of an answer without a code. The fix is the
-  field's own name: `errorCode`, `recordsTotal`, `recordsFiltered`. **Breaking:** the next release is a minor one.
+  field's own name: `errorCode`, `recordsTotal`, `recordsFiltered`. **Breaking.**
 
 ## [0.5.0] - 2026-11-29
 
