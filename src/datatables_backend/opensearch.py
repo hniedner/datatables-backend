@@ -403,8 +403,9 @@ class SearchTable:
         One ``_field_caps`` call reads the type of every field a filter, an order or the key reaches. A field whose
         mapping does not fit its column (a string column on a ``keyword`` field declared as a plain ``Column``, a
         number kind other than the field's, a date or a boolean field declared a string, a field mapped two ways
-        across the indices, one that is not mapped, one that a filter needs and is not indexed, or one that an order
-        needs and cannot sort, a ``wildcard`` field included) raises one
+        across the indices, one that is not mapped, one that a filter of a string column needs and is not indexed,
+        one that a filter of another column needs and has neither an index nor doc values, or one that an order needs
+        and cannot sort, a ``wildcard`` field included) raises one
         ``SchemaError`` that lists every such column with the declaration that fits. A column that only shows its
         field is not checked. An index pattern that matches no index raises ``SchemaError`` too. Nothing else depends
         on the check: ``fetch`` answers from the declaration alone.

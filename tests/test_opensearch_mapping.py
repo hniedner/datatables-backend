@@ -328,7 +328,8 @@ def test_a_searchable_column_on_a_field_with_neither_an_index_nor_doc_values_is_
     """SPEC-D8.8: a filter of a number, date or boolean column on a field that is neither indexed nor aggregatable
     fails the search (MEASURED, decision 013); the column is not sorted by, so only the filter is to find."""
     table = SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
-    assert '"n"' in mismatch({'id': caps('keyword'), 'n': caps(kind, searchable=False, aggregatable=False)}, table)
+    text = mismatch({'id': caps('keyword'), 'n': caps(kind, searchable=False, aggregatable=False)}, table)
+    assert '"n"' in text and 'not indexed' in text
 
 
 def test_every_mismatch_is_listed_in_one_error():

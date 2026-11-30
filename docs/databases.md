@@ -621,10 +621,12 @@ check `check_mapping` finds such a column.
   - A keyword column on a `wildcard` field answers every search as on a `keyword` field. Sorted descending on
     OpenSearch 3.10.0, its rows come back in ascending order, with no error. On 2.19.7 a sort on it fails unless the
     field has `doc_values: true`.
-  - A string column on a field mapped `index: false` finds nothing for the global search, a column search,
-    `contains`, `starts` and `ends`, with no error; `=`, `!=` and lists answer. A field with neither an index nor
-    doc values fails every filter with the client's `RequestError`, except `null`, which finds every document.
-  - A number, date or boolean field mapped `index: false` answers every filter and order from its doc values.
+  - A string column on a `keyword` field mapped `index: false`, with doc values, finds nothing for the global
+    search, a column search, `contains`, `starts` and `ends`, with no error; `=`, `!=` and lists answer. A `keyword`
+    field with neither an index nor doc values fails every filter with the client's `RequestError`, except `null`,
+    which finds every document; a `text` field mapped `index: false` fails every search the same way.
+  - A number, date or boolean field mapped `index: false`, with doc values (their default), answers every filter
+    and order from them.
 - **What to do:** declare a column on a `wildcard` field `IndexColumn(..., text='keyword', orderable=False)`, and do
   not make it the key. Declare a string column on a field that is not indexed `searchable=False`, or index the field.
   The start-up check `check_mapping` reports both.

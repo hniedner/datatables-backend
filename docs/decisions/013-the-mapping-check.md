@@ -43,9 +43,9 @@ about. The document id is never asked about. For each checked column:
 
 A field that is not mapped in any index is an error. A field mapped as two types across the indices of an alias or
 a pattern is an error that names each type and its indices. A field mapped in some indices and absent from others fits:
-a document without it just does not match. A field an order or the key sorts by must be aggregatable (doc values) and not `wildcard`. A field a filter of
-a string column reads must be searchable (indexed); one a filter of a number, date or boolean column reads must be
-searchable or aggregatable (#314, below).
+a document without it just does not match. A field an order or the key sorts by must be aggregatable (doc values)
+and not `wildcard`. A field a filter of a string column reads must be searchable (indexed); one a filter of a number,
+date or boolean column reads must be searchable or aggregatable (#314, below).
 A pattern that matches no index is an error. A type no column type reads (`ip`, `geo_point`, ...) is reported with
 the fix of declaring the column `searchable=False, orderable=False`.
 
@@ -105,11 +105,11 @@ read too. `tests/test_opensearch_live.py` pins the results (SPEC-D8.9).
   doc values, an ascending sort is right, and a descending sort comes back with the values in ascending order (raw
   query and the library alike). On 2.19.7 a `wildcard` field without doc values answers `aggregatable: false` and a
   sort fails (`fielddata is unsupported on fields of type [wildcard]`); with `doc_values: true` it sorts right both
-  ways. OpenSearch 3.3.0 fixed a failing sort on a `wildcard` field (opensearch-project/OpenSearch#18568); the wrong
-  descending order was found in no upstream issue. The check reports an order or the key on a `wildcard` field on
-  every version, because a page read from the end sorts descending even for an ascending order. It cannot tell the
-  version without another call and privilege, so a 2.19 field with doc values is reported too; the current release
-  comes first.
+  ways. PR opensearch-project/OpenSearch#18568, labelled for 3.3.0 (INFERRED from the label), fixed a failing sort
+  on a `wildcard` field; the wrong descending order was found in no upstream issue. The check reports an order or the
+  key on a `wildcard` field on every version, because a page read from the end sorts descending even for an ascending
+  order. It cannot tell the version without another call and privilege, so a 2.19 field with doc values is reported
+  too; the current release comes first.
 - **`index: false`.** `_field_caps` answers `searchable: false`. On a number, date or boolean field with doc values
   (their default), every filter and order answers as on the indexed field, on both servers, so it fits; how much
   slower a large index answers from doc values was not measured. On a `keyword` field with doc values, `=`, `!=`, a

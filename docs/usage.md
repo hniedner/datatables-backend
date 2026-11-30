@@ -226,8 +226,10 @@ column whose field does not fit, each with the declaration that does. A column w
 the indices of an alias or a pattern is listed, and so is one whose field is not mapped, one that an order sorts by
 and that has no doc values or is a `wildcard` field, and a searchable one whose field is not indexed (for a number,
 date or boolean column, only one without doc values either). A `wildcard` field fits a `text='keyword'` column
-([databases.md](databases.md#a-wildcard-field-sorts-wrongly-and-a-string-field-that-is-not-indexed-finds-no-substring)). An index pattern that matches no index raises `SchemaError` too. The check returns `True`
-when everything fits.
+([databases.md][databases-wildcard]). An index pattern that matches no index raises `SchemaError` too. The check
+returns `True` when everything fits.
+
+[databases-wildcard]: databases.md#a-wildcard-field-sorts-wrongly-and-a-string-field-that-is-not-indexed-finds-no-substring
 
 The check needs the privilege `indices:data/read/field_caps`. The `read` action group has it and the `search` group
 has not (MEASURED, decision 013). Without it the server answers 403, and the check returns `False` and logs one
