@@ -90,14 +90,16 @@ What it shows:
    ms for the broad search against 9 ms without it, and 9 ms against 7 ms for the rare one; the `_count` for
    `recordsTotal` takes 2 ms. Cold, the whole request takes under 300 ms (the search without the count is sent second
    and so runs warm, which makes the cold difference larger than the count's own cost).
-6. **Cold adds the disk once.** On MySQL cold, the first statement (the total count) pays for reading the table: 2.4 s
-   at 10 million, against 63 ms warm. The statements after it then run at up to a few times their warm times.
+6. **Cold adds the disk once.** On MySQL cold, the first statement of each request (its total count) pays for reading
+   the table: 1.7 to 2.4 s at 10 million, against 62 to 72 ms warm. The statements after it in the same request then
+   run at up to about three times their warm times.
 
 ## Decisions
 
 **1. A bound on the filtered count (#240's second step): not now; #333 in the backlog.** The count dominates the broad
 search on every SQL engine measured, from about a million rows on. A bound would count at most a cap of matches
-(`SELECT count(*) FROM (SELECT 1 ... LIMIT cap + 1)`), so the broad search would take milliseconds at any size. Against
+(`SELECT count(*) FROM (SELECT 1 ... LIMIT cap + 1)`); INFERRED, not run: the broad search would then take
+milliseconds at any size. Against
 it:
 
 - `recordsFiltered` would mean "at least" past the cap. DataTables has no such count. INFERRED: its info line would say

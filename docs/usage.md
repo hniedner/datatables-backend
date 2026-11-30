@@ -389,11 +389,12 @@ table, set a limit where the query runs. Each engine's setting is listed in
   only part of the hits. `fetch` raises `PartialResultError` for it and logs `opensearch_answer_partial` (PRD-E9,
   PRD-E14), so a partial page is never shown as complete.
 
-On SQL, the search box is the slow part on a large table: `LIKE '%term%'` uses no ordinary index, so the count of a
-search grows with the table, and the page of a search that matches few rows can take as long or longer. MEASURED on a
-4 vCPU, 8 GiB server: the count takes about 0.4 s per million rows on PostgreSQL, MySQL and SQLite, so about 4 s at 10
-million rows, while a page without a search, or of a search that matches many rows, takes about 1 ms. On OpenSearch
-the same search, its exact count included, takes under 20 ms warm at 10 million documents. The numbers are in
+On SQL, the search box is the slow part on a large table: the count of a search grows with the table, and the page of
+a search that matches few rows can take as long or longer (INFERRED: `LIKE '%term%'` uses no ordinary index). MEASURED
+(PostgreSQL and MySQL on a 4 vCPU, 8 GiB server, SQLite on an arm64 workstation): the count takes about 0.4 s per
+million rows, so about 4 s at 10 million rows, while a page in key order, without a search or of a search that matches
+many rows, takes about 1 ms. On OpenSearch the same search, its exact count included, takes about 20 ms warm at 10
+million documents. The numbers are in
 [decision 019](decisions/019-the-filtered-count-on-large-tables.md).
 
 The library does not stop a query when its client leaves; whether anything does is up to the application's stack.
