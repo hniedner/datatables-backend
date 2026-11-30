@@ -25,6 +25,13 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   nested groups, even beside a criterion that matches rows.
 - **SPEC-D6.3** [all] A global search with a request-searchable undeclared column → answered (rows 1, 2, 4 for
   `red`); an order on it marked unorderable → skipped; marked orderable → `invalid_filter`.
+- **SPEC-D6.4** [all] A SearchBuilder criterion's `origData` names the first request column whose `data` equals it,
+  and that column is the declared column PRD-P15 gives; with no such request column, `origData` itself is the name.
+  With the columns `{data: id, name: price}`, then `{data: id}`: `<` `8` on `origData` `id` → rows 1 (on `price`; on
+  the second column, `id`, it would be every row).
+- **SPEC-D6.5** [all] A ColumnControl search stays on its own column: with A `{data: colour, name: price}` and B
+  `{data: price, name: id}`, ColumnControl's `equal` `8` on A → rows 3 (on `price`; resolved again through B, whose
+  `data` is `price`, it would be on `id`: none).
 - **SPEC-D7.1** [all] SearchBuilder `<` `8` on `price` sent with `type: "string"` → rows 1; `contains` `7` on
   `price` sent with `type: "string"` → `invalid_filter` (the client's type is ignored both ways).
 - **SPEC-D8.1** [SQL] The fixture's `price` (a `BigInteger`), `made` (a `Date`), `active` (a `Boolean`; on SQL Server a

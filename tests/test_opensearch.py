@@ -1995,6 +1995,74 @@ def test_a_column_with_data_and_no_name_is_the_declared_column_of_that_name():
     assert by_data != sent(table, request(*NAMES))
 
 
+#: Each way of asking for the rows of one column, given the column's `data`: the column's own fields and the request's.
+#: An order, a column search, the global search, a ColumnControl search and a SearchBuilder criterion, which names its
+#: column by its `data`, as SearchBuilder does
+ON_ONE_COLUMN: dict[str, Callable[[str], tuple[dict[str, Any], dict[str, Any]]]] = {
+    'order': lambda _: ({}, {'order': [{'column': 0, 'dir': 'asc'}]}),
+    'column-search': lambda _: ({'search': {'value': 'pear', 'regex': False}}, {}),
+    'global-search': lambda _: ({}, {'search': {'value': 'pear'}}),
+    'columncontrol': lambda data: (columncontrol(data, 'equal', 'pear')[data], {}),
+    'searchbuilder': lambda data: ({}, criterion(data, '=', 'pear')),
+}
+
+
+def one_column(data: str, name: str, asked: str) -> DTParams:
+    """A page of the column (`data`, `name`) and `id`, asking as ``asked`` says."""
+    fields, body = ON_ONE_COLUMN[asked](data)
+    return request(data, 'id', flags={data: {'name': name, **fields}}, **body)
+
+
+@pytest.mark.parametrize('asked', ON_ONE_COLUMN)
+@pytest.mark.parametrize(
+    ('data', 'name'),
+    [('title', 'heading'), ('author', 'title'), ('heading', 'title')],
+    ids=['only-data-declared', 'both-declared', 'only-name-declared'],
+)
+def test_a_request_column_is_its_name_when_declared_and_else_its_data(data: str, name: str, asked: str):
+    """SPEC-P15.2, SPEC-P15.3, SPEC-D6.4: the server reads `name` when it names a declared column, and `data` when it
+    does not. Whichever names `title`, all five ways of asking send what they send on `title` itself, and a
+    SearchBuilder criterion, which names its column by `data`, follows the column to `title`; that is a search, not
+    the plain request."""
+    on_title = sent(table, one_column('title', '', asked))
+    assert on_title != sent(table, request('title', 'id'))
+    assert sent(table, one_column(data, name, asked)) == on_title
+
+
+@pytest.mark.parametrize('asked', ON_ONE_COLUMN)
+def test_a_request_column_whose_name_and_data_are_both_undeclared_is_refused(asked: str):
+    """SPEC-P15.4: neither `heading` nor `head` is declared, so each way of asking is refused with nothing sent, but
+    the global search, which leaves the column out."""
+    client = Client()
+    response = table.fetch_sync(one_column('heading', 'head', asked), client)
+    if asked == 'global-search':
+        assert response.error is None
+        assert client.searches[-1] == sent(table, request('id', search={'value': 'pear'}))
+    else:
+        refused(response)
+        assert client.searches == []
+
+
+def test_a_criterion_names_the_first_request_column_whose_data_it_is():
+    """SPEC-D6.4: two columns read `author`; the first is named `title`, so a criterion on `author` is on `title`, not
+    on the second column, `author`."""
+    columns = [
+        {'data': 'author', 'name': name, 'searchable': True, 'orderable': True, 'search': {'value': '', 'regex': False}}
+        for name in ('title', '')
+    ]
+    params = parse_request({'draw': 1, 'start': 0, 'length': 10, 'columns': columns, **criterion('author', '=', 'x')})
+    assert sent(table, params) == sent(table, request('title', **criterion('title', '=', 'x')))
+
+
+def test_a_columncontrol_search_stays_on_its_own_column():
+    """SPEC-D6.5: column A reads `author` and is named `title`; column B reads `title` and is named `id`. ColumnControl's
+    `equal` on A is on `title`; resolved again through the `data` its column name matches, it would be on B's `id`."""
+    flags = {'author': {'name': 'title', **columncontrol('author', 'equal', 'x')['author']}, 'title': {'name': 'id'}}
+    on_title = sent(table, request('title', flags=columncontrol('title', 'equal', 'x')))
+    assert on_title != sent(table, request('id', flags=columncontrol('id', 'equal', 'x')))
+    assert sent(table, request('author', 'title', flags=flags)) == on_title
+
+
 def test_an_order_entry_is_decided_by_its_column_index_not_its_name():
     """SPEC-P16.1: column 3 is `pages`, and the entry's `name` `id` is not read; ordering by `id` sorts differently."""
     by_index = sent(table, request(*NAMES, order=[{'column': 3, 'dir': 'asc', 'name': 'id'}]))

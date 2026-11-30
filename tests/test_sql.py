@@ -777,11 +777,72 @@ def test_a_name_must_be_a_declared_name_exactly(session: Session, name: str):
     refused(table.fetch_sync(request(*ALL, name, column_search={name: {'value': 'a'}}), session))
 
 
-def test_a_columns_name_decides_before_its_data(session: Session):
-    """SPEC-P15.2: `data` says where the page reads the cell; the server matches `name` when there is one. Ordered
-    by `id`, which the column's `data` names, the rows would come 1 to 5."""
-    params = request(*ALL, flags={'id': {'name': 'age'}}, order=[{'column': 0, 'dir': 'asc'}])
-    assert ids(table.fetch_sync(params, session)) == [3, 1, 4, 2, 5]
+#: Each way of asking for the rows of one column, given the column's `data`: the column's own fields and the request's,
+#: and the rows `age` gives. An order, a column search, the global search, a ColumnControl search and a SearchBuilder
+#: criterion, which names its column by its `data`, as SearchBuilder does
+ON_ONE_COLUMN: dict[str, tuple[Callable[[str], tuple[dict[str, Any], dict[str, Any]]], list[int]]] = {
+    'order': (lambda _: ({}, {'order': [{'column': 0, 'dir': 'asc'}]}), [3, 1, 4, 2, 5]),
+    'column-search': (lambda _: ({'search': {'value': '45', 'regex': False}}, {}), [2]),
+    'global-search': (lambda _: ({}, {'search': {'value': '45'}}), [2]),
+    'columncontrol': (lambda data: (columncontrol(data, 'equal', '31')[data], {}), [1, 4]),
+    'searchbuilder': (lambda data: ({}, criterion(data, '<', '40')), [1, 4]),
+}
+
+
+def _one_column(data: str, name: str, asked: str) -> DTParams:
+    """A page of the column (`data`, `name`) and `name`, asking as ``asked`` says."""
+    fields, body = ON_ONE_COLUMN[asked][0](data)
+    return request(data, 'name', flags={data: {'name': name, **fields}}, **body)
+
+
+@pytest.mark.parametrize('asked', ON_ONE_COLUMN)
+@pytest.mark.parametrize(
+    ('data', 'name'),
+    [('age', 'years'), ('id', 'age'), ('years', 'age')],
+    ids=['only-data-declared', 'both-declared', 'only-name-declared'],
+)
+def test_a_request_column_is_its_name_when_declared_and_else_its_data(
+    session: Session, data: str, name: str, asked: str
+):
+    """SPEC-P15.2, SPEC-P15.3, SPEC-D6.4: `data` says where the page reads the cell; the server reads `name` when it
+    names a declared column, and `data` when it does not. Whichever names `age`, all five ways of asking act on `age`,
+    each row holds `age`, and a SearchBuilder criterion, which names its column by `data`, follows the column to `age`.
+    The page's other column, `name`, holds no `45`. Acting on `id` instead would give rows 1 to 5 in order, none for
+    `45` and for `31`, and every row for `< 40`; an undeclared column would be refused, or left out of the global
+    search (rows none)."""
+    response = table.fetch_sync(_one_column(data, name, asked), session)
+    assert ids(response) == ON_ONE_COLUMN[asked][1]
+    assert all('age' in row for row in response.data)
+
+
+@pytest.mark.parametrize('asked', ON_ONE_COLUMN)
+def test_a_request_column_whose_name_and_data_are_both_undeclared_is_refused(session: Session, asked: str):
+    """SPEC-P15.4: neither `years` nor `yrs` is declared, so each way of asking is refused, but the global search, which
+    leaves the column out (`name` holds no `45`)."""
+    response = table.fetch_sync(_one_column('years', 'yrs', asked), session)
+    if asked == 'global-search':
+        assert ids(response) == []
+    else:
+        refused(response)
+
+
+def test_a_criterion_names_the_first_request_column_whose_data_it_is(session: Session):
+    """SPEC-D6.4: two columns read `id`; the first is named `age`, so a criterion on `id` is on `age` (rows 1, 4),
+    not on the second column, `id` (rows 1 to 5)."""
+    columns = [
+        {'data': 'id', 'name': name, 'searchable': True, 'orderable': True, 'search': {'value': '', 'regex': False}}
+        for name in ('age', '')
+    ]
+    params = parse_request({'draw': 1, 'start': 0, 'length': 10, 'columns': columns, **criterion('id', '<', '40')})
+    assert ids(table.fetch_sync(params, session)) == [1, 4]
+
+
+def test_a_columncontrol_search_stays_on_its_own_column(session: Session):
+    """SPEC-D6.5: column A reads `team` and is named `age`; column B reads `age` and is named `id`. ColumnControl's
+    `equal` `31` on A is on `age` (rows 1, 4); resolved again through the `data` its column name matches, it would be
+    on B's `id` (rows none)."""
+    flags = {'team': {'name': 'age', **columncontrol('team', 'equal', '31')['team']}, 'age': {'name': 'id'}}
+    assert ids(table.fetch_sync(request('team', 'age', flags=flags), session)) == [1, 4]
 
 
 def test_a_column_with_data_and_no_name_is_the_declared_column_of_that_name(session: Session):

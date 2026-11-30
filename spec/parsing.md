@@ -142,10 +142,17 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   `MalformedRequest` (naming `columns`, or `search` for the global `regex`).
 - **SPEC-P15.1** [all] A column with `data` `name` and an empty `name` is the declared column `name`: a column search
   `pear` on it → rows 2.
-- **SPEC-P15.2** [all] A request column is the declared column whose name equals its `name`, or its `data` when
-  `name` is empty, compared exactly: another case (`Name`), a space after it (`name `), or the source field of a
-  renamed column name no declared column, so a column search with a value on each → errorCode `invalid_filter`.
-  With `name` `price` and `data` `id`, the column is `price`: an order asc on it → rows 4, 1, 3, 2.
+- **SPEC-P15.2** [all] A request column is the declared column that its `name` names, or else the one its `data`
+  names, compared exactly: another case (`Name`), a space after it (`name `), or the source field of a renamed column
+  name no declared column, so a column search with a value on each → errorCode `invalid_filter`. With `name` `price`
+  and `data` `id`, the column is `price`: an order asc on it → rows 4, 1, 3, 2.
+- **SPEC-P15.3** [all] A column with `data` `price` and `name` `cost` (undeclared), one with `data` `id` and `name`
+  `price`, and one with `data` `cost` and `name` `price`, each on a page with `id`, are each `price`: an order asc on
+  it → rows 4, 1, 3, 2; a column search, the global search, a ColumnControl `equal` and a SearchBuilder criterion
+  whose `origData` is the column's `data` (PRD-D6) each answer as on `price` itself; each row holds `price`.
+- **SPEC-P15.4** [all] A column with `data` `cost` and `name` `costs`, neither declared: an order the request marks
+  orderable, a column search with a value, a ColumnControl search and a SearchBuilder criterion whose `origData` is
+  `cost` → errorCode `invalid_filter`; the global search leaves the column out (PRD-D6).
 - **SPEC-P16.1** [all] `order[0][column]` 3 with `order[0][name]` `id`, on a request whose column 3 is `price`,
   orders by `price`: asc → rows 4, 1, 3, 2 (the index decides).
 - **SPEC-P17.1** [core] `parse_request` returns a `DTParams` whose columns are `DTColumn`, orders `DTOrder`, search a
