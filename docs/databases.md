@@ -555,7 +555,8 @@ as `invalid_number`, where the server answers it with a 400.
   So `= 1e-50` finds it and every document holding zero, `= 0` finds it too, and no query tells the two apart. This is
   not fixed, since a fix would trade one wrong answer for another: sending the format's smallest nonzero value in place
   of `1e-50` stops `=` finding a stored zero, but it stops `=` finding the document indexed as `1e-50` too, the row
-  that shows that number (#226). Ranges are not affected beyond the table above. To have such numbers found apart from
+  that shows that number (#226). A range sees the stored 0.0 too (INFERRED: `> 0` does not find that document, though
+  its row shows `1e-50`; the measurement below ran `term` and `terms` only). To have such numbers found apart from
   zero, map the field as `double`, which keeps them.
 - **Example:** a `double` field holding 0.0: `= -0.00`, `<= -0.00`, `= -1e-400` and `<= -1e-400` find it (they found
   nothing while the library sent -0.0, and `>` and `!=` with either found it, which they no longer do; for `-1e-400`
@@ -592,12 +593,13 @@ as `invalid_number`, where the server answers it with a 400.
   `test_a_declared_kind_refuses_where_the_server_does_and_answers_where_it_answers`) is MEASURED 2026-11-28 UTC, CI (run
   46094665855), the `opensearch` jobs on 3.10.0 and 2.19.7: it passes on both. The source against the stored value is
   MEASURED 2026-11-29 (by hand on a local server, no run id) on 3.10.0 and 2.19.7, with raw queries, on a scratch
-  index with a `float` and a `half_float` field, holding one document of 0.0 and one indexed with `1e-50` and `1e-10`:
-  the second keeps them in its source and holds 0.0 in both fields (`docvalue_fields`); `term` and `terms` with `1e-50`
-  and `1e-10` find both documents, and with the formats' smallest positive values (`1.401298464324817e-45`,
-  `5.960464477539063e-08`) neither. On a `double` field holding 0.0, `1e-50` and `1e-10` in three documents, the same
-  day and servers, each value is kept in the field, and `term` and `terms` with each of the three find its document
-  only.
+  index with a `float` and a `half_float` field, holding one document of 0.0 in both fields and one indexed with `1e-50`
+  in the `float` field and `1e-10` in the `half_float` one: the second keeps them in its source and holds 0.0 in both
+  fields (`docvalue_fields`); `term` and `terms` with `1e-50` on the `float` field and `1e-10` on the `half_float` one
+  find both documents, and with each field's smallest positive value (`1.401298464324817e-45` on `float`,
+  `5.960464477539063e-08` on `half_float`) neither. On a `double` field holding 0.0, `1e-50` and `1e-10` in three
+  documents, the same day and servers, each value is kept in the field, and `term` and `terms` with each of the three
+  find its document only.
 - **Requirement:** PRD-F25, PRD-D23.
 
 ### A boolean field is a boolean column only when it is declared boolean

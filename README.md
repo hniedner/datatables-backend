@@ -344,9 +344,10 @@ The library does not change how a database compares values. Each rule below is s
   `scaling_factor` is declared too), and fails the request when
   the declared kind is wider than the field's, such as `double` over an `integer` field, which `check_mapping` finds
   ([the entry][db-number-range]).
-- On OpenSearch a `float` or `half_float` field compares the value it stores: a number too small for its format, such
-  as `1e-50` on `float`, is stored as 0, so `=` with it also finds rows holding zero, and a row whose source shows it
-  is found by `= 0`. Map such a field as `double` to keep the numbers apart ([the entry][db-float-rounding]).
+- On OpenSearch a `float` or `half_float` field compares the value it stores: a tiny positive number too small for its
+  format, such as `1e-50` on `float`, is stored as 0, so `=` with it also finds rows holding zero, and a row whose
+  source shows it is found by `= 0`. Map such a field as `double` to keep the numbers apart
+  ([the entry][db-float-rounding]).
 
 [prd]: https://github.com/hniedner/datatables-backend/blob/main/docs/PRD.md
 [changelog]: https://github.com/hniedner/datatables-backend/blob/main/CHANGELOG.md
