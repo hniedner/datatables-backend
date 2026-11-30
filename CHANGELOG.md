@@ -11,9 +11,12 @@ This release makes `DTResponse` refuse an argument it does not have, so a misspe
 written instead of sending an answer without its code. It also documents slow queries: where each database and
 OpenSearch sets a timeout, what `fetch` raises when one fires, and that a client that leaves does not stop its query.
 
-**Upgrade impact:** this is a minor release and it breaks the Python API: `DTResponse(...)` with an argument it does not
-have, such as `error_code=` or `records_total=`, raises `ValidationError` where it was ignored. Search the code for
-`DTResponse(` and use the field names `errorCode`, `recordsTotal` and `recordsFiltered`. The wire format is unchanged.
+**Upgrade impact:** this is a minor release and it breaks the Python API: `DTResponse(...)`, or a dict validated as a
+`DTResponse`, with a key it does not have, such as `error_code` or `records_total`, raises `ValidationError` where the
+key was ignored. Search the code for `DTResponse(`, `DTResponse.model_validate` and routes declared `-> DTResponse` or
+`response_model=DTResponse`: such a route that returns a dict with another key (`columnControl`, say) now answers 500.
+Use the field names `errorCode`, `recordsTotal` and `recordsFiltered`, and return a dict with keys of your own from a
+route declared to return a dict, as docs/usage.md's ColumnControl route does. The wire format is unchanged.
 
 **Security:** none; this release fixes no known vulnerability.
 
