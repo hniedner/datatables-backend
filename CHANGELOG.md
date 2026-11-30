@@ -44,6 +44,11 @@ and the versioning policy is in the README.
   descending in ascending order), a searchable string column whose field is not indexed (its substring searches
   find nothing), and a searchable number, date or boolean column whose field has neither an index nor doc values.
   A start-up that passed the check before can now raise `SchemaError` for such a column.
+- A finished SearchBuilder criterion of SearchBuilder's `array` type now raises `MalformedRequest` (422), whose
+  message names the fix: give the column the `searchBuilderType` of the type the server declares for it, or remove
+  the condition. Before, its `=`, `!=`, `contains`, `null` and `!null` were answered by the column's declared type,
+  matching the cell as one value rather than as the list the client meant, and `without` was refused without a fix.
+  An unfinished one still adds nothing.
 
 ## [0.6.0] - 2026-11-29
 

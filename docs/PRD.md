@@ -70,7 +70,9 @@ What exists (READ, researched 2026-11-19):
 - SearchPanes selections. They are refused, not answered (PRD-P5); SearchPanes is a candidate for later (PRD-L2).
   ColumnControl's filters are answered (PRD-F45), and so are DataTables' fixed and grouped searches (PRD-F46).
 - SearchBuilder's array conditions (on columns of array values). Only string, number, date and boolean conditions are
-  answered (PRD-F27).
+  answered (PRD-F27); a finished array criterion is refused (PRD-P5). An array column has no portable form: SQLite,
+  MySQL and SQL Server have no array type, and their JSON functions differ. A refusal keeps real arrays free to add
+  later, where answering them as scalars now would fix a meaning the client does not have.
 
 ## 4. Requirements
 
@@ -124,11 +126,14 @@ An unknown field under a request parameter is ignored, except as PRD-P5 says.
 
 A filter the library does not answer raises `MalformedRequest` (PRD-E6) unless it is empty or idle: a non-empty pane
 in `searchPanes` or `searchPanes_null` (SearchPanes sends an empty pane on every request); a `columns[i][columnControl]`
-shape PRD-F45 does not answer; a fixed or grouped search PRD-F46 does not answer.
+shape PRD-F45 does not answer; a fixed or grouped search PRD-F46 does not answer; a SearchBuilder criterion of
+SearchBuilder's `array` type (PRD-D7), which is idle only while unfinished (PRD-F30).
 
 - **Reason:** DataTables omits empty arrays (READ, its 3.1.5 serializer), and ColumnControl sends an idle search on
   every request, counting it active only with a value or the `empty` and `notEmpty` logics (READ, ColumnControl
-  2.1.3); dropping an active filter would answer fewer filters than asked, with no sign.
+  2.1.3); dropping an active filter would answer fewer filters than asked, with no sign. The refusal of an array
+  criterion names SearchBuilder's array type and the fix: give the column the `searchBuilderType` of the type the
+  server declares for it, or remove the condition.
 - **Priority:** must
 
 #### PRD-P6
@@ -136,8 +141,9 @@ shape PRD-F45 does not answer; a fixed or grouped search PRD-F46 does not answer
 A request whose structure cannot be read (a top-level value that is not an object, a request parameter, or a field under
 one, of the wrong type (a `null` `data` excepted, PRD-P21), a flat key that is not text, an object value among flat
 keys, keys that collide or leave a gap in an index, an `order` index outside the request's columns (PRD-O1), a
-SearchBuilder condition outside the 16 the protocol model knows, such as its array condition `without` (a missing or
-empty condition, or the text `undefined`, is none: the criterion is unfinished, PRD-F30)) raises `MalformedRequest`.
+SearchBuilder condition outside the 16 the protocol model knows, such as its array condition `without` on a criterion
+whose `type` is not `array` (PRD-P5 refuses one that is; a missing or empty condition, or the text `undefined`, is
+none: the criterion is unfinished, PRD-F30)) raises `MalformedRequest`.
 
 - **Reason:** A structural error is an integration bug, not something the user can change.
 - **Priority:** must
@@ -349,9 +355,12 @@ with no such column it is a name itself.
 
 #### PRD-D7
 
-The declared type decides how a criterion is built; the client's SearchBuilder `type` is ignored.
+The declared type decides how a criterion is built; the client's SearchBuilder `type` never changes it. A finished
+criterion whose `type` is `array` is refused (PRD-P5), as SearchBuilder then means the column's values as a list.
 
-- **Reason:** A wrong client type cannot change how a value is matched.
+- **Reason:** A wrong client type cannot change how a value is matched. An array criterion answered by the declared
+  type would match the cell as one value, not as the list the client means; section 3 says why arrays are not
+  answered.
 - **Priority:** must
 
 #### PRD-D8
