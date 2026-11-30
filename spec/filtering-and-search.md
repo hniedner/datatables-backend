@@ -600,3 +600,57 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   ignored. A value PRD-F21 cannot read as a day, `1994-03-01T10:30:00Z` (a zone) or `Jan 5 2024`, → `invalid_date` with
   each of the four comparing logics. On OS each sends the body of `=`, `!=`, `>`, `<`, `null` and `!null` on `created`,
   and a value with a zone → `invalid_date` with nothing sent.
+
+## Fixed and grouped searches
+
+The request columns are the base request's, so a group's index `1` is `name`, `2` `colour` and `7` `note`.
+
+- **SPEC-F46.1** [core] A `search[fixed]` entry, a `columns[2][search][fixed]` entry, a `search[groups]` entry with
+  `columns` `1`, `7` and a `search[groupsFixed]` entry, as a JSON object and as the form DataTables writes
+  (`search[fixed][0][name]=f&search[fixed][0][term]=red`, `search[groups][0][columns][]=1`), parse to equal
+  `DTParams`, and two requests that differ only in an entry's `name` are equal. Empty lists (JSON `[]`, or the keys
+  absent in a form) parse to the same request as none.
+- **SPEC-F46.2** [all] A `search[fixed]` term `red` → rows 1, 2, 4, as the global search `red` (`SPEC-F41.1`); with
+  the global search `pear` → rows 2; two fixed terms `red` and `apple` → rows 1.
+- **SPEC-F46.3** [all] A `columns[2][search][fixed]` term (on `colour`) `red` → rows 1, 2, 4; `red pipe` → none, since
+  every word must match within the column (`SPEC-F2.2`); with a column search `apple` on `name` → rows 1.
+- **SPEC-F46.4** [all] A group over `name` and `note` with `plum x_y` → rows 3; with `pipe` → rows 4; a group over
+  `name` and `colour` with `pipe` → none, where the global search `pipe` gives rows 4; a group listing `name` twice
+  with `apple` → rows 1. A `search[groupsFixed]` entry answers as the same group does. A group and a fixed term
+  combine with the global search with AND: the group over `name` and `colour` with `red` and the global search `pear`
+  → rows 2.
+- **SPEC-F46.5** [SQL] A group over `name` and `secret` with `Alpha` → rows 1 (the hooked column matches the whole
+  term, `SPEC-D12.1`); a fixed term of spaces only, `!` or `""` adds nothing: the answer equals the one without it.
+- **SPEC-F46.6** [SQL] A term with a tab, in `search[fixed]`, in a group and in `search[groupsFixed]`, →
+  `invalid_character` with the message `A fixed or grouped search set by the page holds an invisible control
+  character, such as a tab. Remove it from that search.`, and so does one in `columns[2][search][fixed]`. A term of
+  256 code points → `value_too_long`, and one of 17 words → `too_many_words`, in each of the four places. No message
+  holds the term.
+- **SPEC-F46.7** [SQL] On a table of 60 searchable string columns, beside the global search of 16 words (960
+  conditions, `SPEC-C17.1`): a `search[fixed]` term of one word, or a group over two of the columns with one word, →
+  `request_too_large`; beside the global search of 15 words both are answered (960 and 902). A
+  `columns[i][search][fixed]` term counts as one of the 64 column searches: 64 column searches with a value and one
+  column fixed term → `invalid_filter`.
+- **SPEC-F46.8** [SQL] With `note` declared unsearchable: a group over `name` and `note` → `invalid_filter`, and so is
+  a `columns[7][search][fixed]` term; a request column `extra` (undeclared) in a group → `invalid_filter`. With `name`
+  marked `searchable: false` in the request and declared searchable, a group over `name` and `colour` with `apple` →
+  rows 1, and a `columns[1][search][fixed]` term `apple` → rows 1: the server decides.
+- **SPEC-F46.9** [SQL] A group over `active` alone (a boolean, which the global search skips) with `true` →
+  `invalid_filter` with the message `No column of a fixed or grouped search set by the page can be searched for text.
+  Remove that search, or give it columns that can be.`; a `search[fixed]` term on a table whose only searchable column
+  is a boolean → the same.
+- **SPEC-F46.10** [core] A term that is the text `function`, in each of the four places, raises `MalformedRequest`
+  naming `search` (`columns` for a column's), with the message `Invalid search parameter: a fixed or grouped search
+  holds a function, which the server cannot run. Give it a text term.` (`Invalid columns parameter: ...` for a
+  column's); a JSON term `5`, `null` or `["a"]` raises `MalformedRequest` with `Invalid search parameter: term must be
+  text.`; a group index `9` on the base request (9 columns), `-1` and `x` raise `MalformedRequest` with `Invalid search
+  parameter: a grouped search's columns must be indexes of the request's columns.`; 65 entries in one list raise
+  `MalformedRequest` with `Invalid search parameter: a list of fixed or grouped searches holds more than 64. Set at
+  most 64.` (`Invalid columns parameter: ...` for a column's), where 64 parse. No message holds the term.
+- **SPEC-F46.11** [SQL] Step 1 is read in PRD-E3's order: a tab in the global search and in a `search[fixed]` term →
+  the global search's message; a tab in a group and 256 code points in a column search → `invalid_character`, the
+  group's; a tab in a `columns[2][search][fixed]` term and 256 code points in the ColumnControl search of the same
+  column → `invalid_character`; 256 code points in the plain column search on `colour` and a tab in its fixed term →
+  `value_too_long`.
+- **SPEC-F46.12** [OS] A `search[fixed]` term sends the body of the global search with the same text, ANDed with the
+  global search's; a group over `name` and `colour` sends the body of a global search over only those two columns.

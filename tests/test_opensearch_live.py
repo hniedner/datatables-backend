@@ -389,6 +389,81 @@ def test_the_global_search(client: OpenSearch, text: str, expected: list[str]):
     assert found(table.fetch_sync(request(*NAMES, search={'value': text}), client)) == expected
 
 
+def _group(kind: str, term: str, *columns: str) -> dict[str, Any]:
+    """The `search` part of a group (``kind`` `groups` or `groupsFixed`) over the columns ``columns`` of NAMES."""
+    entry: dict[str, Any] = {'columns': [NAMES.index(name) for name in columns], 'term': term}
+    return {kind: [{**entry, **({'name': 'g'} if kind == 'groupsFixed' else {})}]}
+
+
+def _fixed(*terms: str) -> list[dict[str, str]]:
+    return [{'name': f'f{number}', 'term': term} for number, term in enumerate(terms)]
+
+
+@pytest.mark.parametrize(
+    ('search', 'fixed', 'expected'),
+    [
+        ('', ['apple'], ['a1', 'd4']),  # SPEC-F46.2: as the global search `apple` (test_the_global_search)
+        ('green', ['apple'], ['d4']),  # the global search finds b2 and d4, the fixed term a1 and d4: AND
+        ('', ['apple', 'pie'], ['a1']),  # two fixed terms: `pie` is in the title of a1 only
+    ],
+)
+def test_a_fixed_search_narrows_the_rows_as_one_more_global_search(
+    client: OpenSearch, search: str, fixed: list[str], expected: list[str]
+):
+    """SPEC-F46.2, SPEC-F46.12 on the cluster: the rows of the body the recording tests pin as the global search's."""
+    response = table.fetch_sync(request(*NAMES, search={'value': search, 'fixed': _fixed(*fixed)}), client)
+    assert found(response) == expected
+
+
+@pytest.mark.parametrize(
+    ('column', 'term', 'expected'),
+    [
+        ('title', 'apple', ['a1', 'd4']),
+        ('title', 'apple granny', []),  # SPEC-F2.2: `granny` is in a1's body, not its title; the global search finds a1
+    ],
+)
+def test_a_fixed_search_of_a_column_needs_every_word_in_that_column(
+    client: OpenSearch, column: str, term: str, expected: list[str]
+):
+    """SPEC-F46.3, SPEC-F2.2 on the cluster."""
+    response = table.fetch_sync(request(*NAMES, column_search={column: {'fixed': _fixed(term)}}), client)
+    assert found(response) == expected
+
+
+def test_a_fixed_search_of_a_column_is_anded_with_a_column_search(client: OpenSearch):
+    """SPEC-F46.3 on the cluster: `apple` in the title is a1 and d4; `ann` in the author is a1."""
+    column_search = {'title': {'fixed': _fixed('apple')}, 'author': {'value': 'ann'}}
+    assert found(table.fetch_sync(request(*NAMES, column_search=column_search), client)) == ['a1']
+
+
+@pytest.mark.parametrize('kind', ['groups', 'groupsFixed'])
+@pytest.mark.parametrize(
+    ('term', 'columns', 'expected'),
+    [
+        ('apple granny', ('title', 'body'), ['a1']),  # the words are in different columns of the group
+        ('granny', ('title', 'author'), []),  # SPEC-F46.4: `granny` is in a1's body, which the group does not search
+        ('crumble', ('title', 'title'), ['d4']),  # a column listed twice
+    ],
+)
+def test_a_group_is_a_global_search_over_only_its_columns(
+    client: OpenSearch, kind: str, term: str, columns: tuple[str, ...], expected: list[str]
+):
+    """SPEC-F46.4 on the cluster: a `groupsFixed` entry answers as a `groups` one."""
+    response = table.fetch_sync(request(*NAMES, search=_group(kind, term, *columns)), client)
+    assert found(response) == expected
+
+
+def test_a_group_and_a_fixed_term_combine_with_the_global_search_with_and(client: OpenSearch):
+    """SPEC-F46.4 on the cluster: the group over `title` and `body` with `apple` finds a1 and d4; with the global
+    search `green` (b2, d4) it is d4, and with the global search `ann` (a1) it is a1; a fixed term `green` beside the
+    group is d4 too."""
+    group = _group('groups', 'apple', 'title', 'body')
+    assert found(table.fetch_sync(request(*NAMES, search=group), client)) == ['a1', 'd4']
+    assert found(table.fetch_sync(request(*NAMES, search={'value': 'green', **group}), client)) == ['d4']
+    assert found(table.fetch_sync(request(*NAMES, search={'value': 'ann', **group}), client)) == ['a1']
+    assert found(table.fetch_sync(request(*NAMES, search={**group, 'fixed': _fixed('green')}), client)) == ['d4']
+
+
 @pytest.mark.parametrize(
     ('column', 'value', 'expected'),
     [

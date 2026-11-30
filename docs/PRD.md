@@ -67,8 +67,8 @@ What exists (READ, researched 2026-11-19):
   which it does not create, and would not be portable across SQLite, PostgreSQL, SQL Server, MySQL and OpenSearch.
 - Creating database extensions or collations (e.g. `unaccent`, ICU collations). An app that wants them declares a
   column as an expression (PRD-D10).
-- DataTables' fixed and grouped searches and SearchPanes selections. They are refused, not answered (PRD-P5);
-  SearchPanes is a candidate for later (PRD-L2). ColumnControl's filters are answered (PRD-F45).
+- SearchPanes selections. They are refused, not answered (PRD-P5); SearchPanes is a candidate for later (PRD-L2).
+  ColumnControl's filters are answered (PRD-F45), and so are DataTables' fixed and grouped searches (PRD-F46).
 - SearchBuilder's array conditions (on columns of array values). Only string, number, date and boolean conditions are
   answered (PRD-F27).
 
@@ -122,10 +122,9 @@ An unknown field under a request parameter is ignored, except as PRD-P5 says.
 
 #### PRD-P5
 
-A filter the library does not answer raises `MalformedRequest` (PRD-E6) unless it is empty or idle: a non-empty
-`search[fixed]`, `search[groups]`, `search[groupsFixed]` or `columns[i][search][fixed]`; a non-empty pane in
-`searchPanes` or `searchPanes_null` (SearchPanes sends an empty pane on every request); a
-`columns[i][columnControl]` shape PRD-F45 does not answer.
+A filter the library does not answer raises `MalformedRequest` (PRD-E6) unless it is empty or idle: a non-empty pane
+in `searchPanes` or `searchPanes_null` (SearchPanes sends an empty pane on every request); a `columns[i][columnControl]`
+shape PRD-F45 does not answer; a fixed or grouped search PRD-F46 does not answer.
 
 - **Reason:** DataTables omits empty arrays (READ, its 3.1.5 serializer), and ColumnControl sends an idle search on
   every request, counting it active only with a value or the `empty` and `notEmpty` logics (READ, ColumnControl
@@ -1114,6 +1113,29 @@ indexes.
   recorded in `docs/decisions/007-columncontrol-wire-form.md`.
 - **Priority:** should
 
+#### PRD-F46
+
+A fixed search and a grouped search are each one more smart search over their columns, joined to the others with AND.
+
+A term of `search[fixed]` is searched as the global search is, over the same columns (PRD-F1, PRD-F41). A term of
+`columns[i][search][fixed]` is searched as that column's search is (PRD-F2), with its refusals, and counts as one of
+the 64 column searches (PRD-F38). A term of `search[groups]` or `search[groupsFixed]` is searched as the global search
+is, over only the request columns its `columns` lists, each once. Every rule of search text holds for a term
+(PRD-F3 to PRD-F8, PRD-F14, PRD-F15), and its words count in the budget (PRD-C17). A group listing a column the server
+did not declare, or declares unsearchable, is refused with `invalid_filter`, as a column search on it is (PRD-F41); a
+column the request marks unsearchable is searched, since the server decides. A group none of whose columns can be
+searched for text is refused with `invalid_filter`, as such a global search is. A search's `name` is not read. Three
+shapes raise `MalformedRequest` (PRD-E6): a term that is not text or is the text `function`, a group's column index
+outside the request's columns, and more than 64 entries in one of these lists.
+
+- **Reason:** DataTables' client narrows the rows by each fixed and each multi-column search in turn, each over its
+  own columns (READ, 3.1.6 dataTables.mjs:5809-5817, :5867-5880). Both majors send a term as text and none of its
+  search options (MEASURED in jsdom, DataTables 3.1.6 and 2.3.8, decision 018), so it is answered as the search box
+  is. A function cannot run on the server and arrives as the text `function`, so it is refused rather than searched
+  for that word. A fixed search is set in the browser, so it is no scope (`docs/usage.md`). The owner's decision of
+  2026-11-29 (#318, #319).
+- **Priority:** should
+
 ### 4.4 Ordering (O)
 
 #### PRD-O1
@@ -1416,8 +1438,9 @@ and, at run time, the set `USER_ERROR_CODES`.
 The code follows the first mistake in this order: (1) a control character (PRD-F15) is `invalid_character`, a value over
 255 code points (PRD-F14) is `value_too_long`, search text of more than 16 words (PRD-F14) is `too_many_words`, and a
 structure over the bounds (PRD-F38) is `invalid_filter`; within step 1 the first mistake is the one found first in the
-order the request is read, the global search, then the column searches in the request's order (within one column the
-plain search, then the ColumnControl search, then the ColumnControl list), then the SearchBuilder tree (its structure,
+order the request is read, the global search, then its fixed searches, then the groups, then the fixed groups (PRD-F46),
+then the column searches in the request's order (within one column the plain search, then its fixed searches, then the
+ColumnControl search, then the ColumnControl list), then the SearchBuilder tree (its structure,
 then its criteria in document order), and within one filter a control character in any of its values, then any value's
 length, then the words; last in step 1, after all of those, a request of more than 960 conditions (PRD-C17) is
 `request_too_large`, counted over the parts the plan holds, so a part left out for a mistake is not counted, and a
@@ -1987,8 +2010,18 @@ decides. Each difference is stated here; every other answer is the same.
   answered as a smart, case-insensitive search: DataTables applies these options in the browser only and sends the
   value and the `regex` flag and none of these options (READ, 3.1.6 dataTables.mjs:5637-5648 and :5660-5662, the
   anchors added only at :5915-5916 and :5961; 2.3.8 :4311-4313). An exact match is sent as a categorical value, `^value$` with `regex: true` (PRD-F16).
+  A fixed or grouped search sends no `regex` flag either, so with `regex: true` its term is searched as text (decision
+  018).
   - **Between:** Server and DataTables' client
-  - **Requirement:** PRD-F1, PRD-F2, PRD-F9
+  - **Requirement:** PRD-F1, PRD-F2, PRD-F9, PRD-F46
+- A search the page sets to a function or a regular expression object is sent as text: a function as `function`, a
+  regular expression as its source with slashes and flags (`/ab+c/i`; READ, 3.1.6 dataTables.mjs:5613-5615; MEASURED for
+  a fixed search on both majors, decision 018). A fixed or grouped search holding the term `function` is refused, so a
+  fixed search cannot look for that word; the search box and a column search take it as the word, as a user may type
+  it. A regular expression is searched as the words of that text. DataTables' client runs the function or the
+  expression.
+  - **Between:** Server and DataTables' client
+  - **Requirement:** PRD-F1, PRD-F2, PRD-F46
 - A hooked column matches whole values by equality; DataTables' client and SvelteDT's local source match substrings.
   - **Between:** Server, and DataTables' client and SvelteDT's local source
   - **Requirement:** PRD-D12, PRD-D17

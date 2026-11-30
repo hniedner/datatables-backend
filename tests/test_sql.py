@@ -5395,3 +5395,289 @@ def test_columncontrol_date_control_value_that_is_no_day_is_invalid_date(session
     its own (the zone dropped, a parser that guesses) or raised as a malformed request."""
     flags = columncontrol('born', logic, value, type='date', mask='')
     assert _refusal(flags=flags, session=session) == 'invalid_date'
+
+
+# -- DataTables' fixed and grouped searches (PRD-F46) ------------------------------------------------------------------
+
+#: Where a fixed or grouped search is set, with `term` on the table `ALL` (a group is over `name` and `team`)
+PLACES: dict[str, Callable[[str], dict[str, Any]]] = {
+    'search.fixed': lambda term: {'search': {'fixed': _fixed(term)}},
+    'column.fixed': lambda term: {'column_search': {'team': {'fixed': _fixed(term)}}},
+    'groups': lambda term: {'search': _group('groups', term, 'name', 'team')},
+    'groupsFixed': lambda term: {'search': _group('groupsFixed', term, 'name', 'team')},
+}
+CONTROL_CHARACTER = (
+    'A fixed or grouped search set by the page holds an invisible control character, such as a tab. Remove it from '
+    'that search.'
+)
+
+
+def _fixed(*terms: str) -> list[dict[str, str]]:
+    return [{'name': f'f{number}', 'term': term} for number, term in enumerate(terms)]
+
+
+def _group(kind: str, term: str, *columns: str, among: tuple[str, ...] = ALL) -> dict[str, Any]:
+    """The `search` part of a group (``kind`` `groups` or `groupsFixed`) over the columns ``columns``, which are named
+    by the position they have among the request's columns ``among``."""
+    entry: dict[str, Any] = {'columns': [among.index(column) for column in columns], 'term': term}
+    return {kind: [{**entry, **({'name': 'g'} if kind == 'groupsFixed' else {})}]}
+
+
+def _asked(session: Session, *, using: SQLTable = table, among: tuple[str, ...] = ALL, **body: Any) -> DTResponse:
+    return using.fetch_sync(request(*among, **body), session)
+
+
+def _rows(session: Session, **body: Any) -> list[Any]:
+    return sorted(ids(_asked(session, **body)))
+
+
+@pytest.mark.parametrize(
+    ('search', 'fixed', 'expected'),
+    [
+        pytest.param('', ['blue'], [2, 5], id='alone'),
+        pytest.param('example', ['blue'], [5], id='with the global search: and, not or'),
+        pytest.param('', ['red', 'example'], [1], id='two fixed terms'),
+    ],
+)
+def test_a_fixed_search_narrows_the_rows_as_one_more_global_search(
+    session: Session, search: str, fixed: list[str], expected: list[int]
+):
+    """SPEC-F46.2, SPEC-F41.1: `blue` is in the team of rows 2 and 5, `example` in the email of rows 1, 4 and 5, `red`
+    in the team of rows 1 and 3. Alone it is the global search of the same text; beside another search it is ANDed
+    (an OR, or a fixed search that replaced the global one, answers another set)."""
+    assert _rows(session, search={'value': search, 'fixed': _fixed(*fixed)}) == expected
+    if not search and len(fixed) == 1:
+        assert _rows(session, search={'value': fixed[0]}) == expected
+
+
+def test_a_fixed_search_of_a_column_is_searched_as_that_columns_search(session: Session):
+    """SPEC-F46.3, SPEC-F2.2: `red` is in the team of rows 1 and 3; `red example` finds none, since both words must be
+    in the team (row 1 holds `example` in its email, which a search of the row would find); beside a column search of
+    `example` on `email` (rows 1, 4, 5) it is ANDed."""
+    team = {'team': {'fixed': _fixed('red')}}
+    assert _rows(session, column_search=team) == _rows(session, column_search={'team': {'value': 'red'}}) == [1, 3]
+    assert _rows(session, column_search={'team': {'fixed': _fixed('red example')}}) == []
+    both = {**team, 'email': {'value': 'example'}}
+    assert _rows(session, column_search=both) == [1]
+
+
+@pytest.mark.parametrize('kind', ['groups', 'groupsFixed'])
+@pytest.mark.parametrize(
+    ('term', 'columns', 'expected'),
+    [
+        pytest.param('anna red', ('name', 'team'), [3], id='words in different columns of the group'),
+        pytest.param('example', ('name', 'team'), [], id='the email is not a column of the group'),
+        pytest.param('bob', ('name', 'name'), [2], id='a column listed twice'),
+    ],
+)
+def test_a_group_is_a_global_search_over_only_its_columns(
+    session: Session, kind: str, term: str, columns: tuple[str, ...], expected: list[int]
+):
+    """SPEC-F46.4: `anna` is in the name of row 3 and `red` in its team; `example` is in the emails of rows 1, 4 and 5,
+    which the global search finds and a group over `name` and `team` does not look into. A `groupsFixed` entry answers
+    as a `groups` one does."""
+    assert _rows(session, search=_group(kind, term, *columns)) == expected
+
+
+def test_a_group_a_fixed_term_and_the_global_search_combine_with_and(session: Session):
+    """SPEC-F46.4: the group over `name` and `team` with `red` finds rows 1 and 3, the global search `example` rows 1, 4
+    and 5, and a fixed term `example` the same: each pair, and the three, are ANDed (an OR is rows 1, 3, 4, 5)."""
+    group = _group('groups', 'red', 'name', 'team')
+    assert _rows(session, search={'value': 'example', **group}) == [1]
+    assert _rows(session, search={**group, 'fixed': _fixed('example')}) == [1]
+    assert _rows(session, search={'value': 'ann', **group, 'fixed': _fixed('example')}) == [1]
+    assert _rows(session, search=group) == [1, 3]  # the group alone finds rows beyond that one
+
+
+def test_a_group_over_a_hooked_column_matches_the_whole_term_through_the_hook(session: Session):
+    """SPEC-F46.5, SPEC-D12.1: `secret` is searched as `s` and the whole term. `3` is the stored `s3`, so row 3 is
+    found; `s3` would be a substring of it but is the value `ss3`, which no row holds. Catches a group that searches the
+    hooked column as text."""
+    hooked = SQLTable(
+        people, [Column('id', searchable=False), Column('name'), Column('secret', search_value=lambda text: f's{text}')]
+    )
+    names = ('id', 'name', 'secret')
+    for term, expected in (('3', [3]), ('s3', [])):
+        search = _group('groups', term, 'name', 'secret', among=names)
+        assert sorted(ids(_asked(session, using=hooked, among=names, search=search))) == expected
+
+
+@pytest.mark.parametrize('term', ['   ', '!', '""'], ids=['spaces', 'bang', 'empty-quote'])
+@pytest.mark.parametrize('place', PLACES)
+def test_a_term_that_reduces_to_no_word_adds_nothing(session: Session, place: str, term: str):
+    """SPEC-F46.5, SPEC-F6.2: the global search `red` finds rows 1 and 3, and a term of spaces only, `!` or `""` beside
+    it leaves them. Kept as a condition, an empty word would find no row, or only the rows with no value."""
+    body = PLACES[place](term)
+    body['search'] = {'value': 'red', **body.get('search', {})}
+    assert _rows(session, **body) == [1, 3]
+
+
+@pytest.mark.parametrize(
+    ('text', 'code'),
+    [
+        pytest.param('zqx\tzqx', 'invalid_character', id='control-character'),
+        pytest.param(('zqx' * 86)[:256], 'value_too_long', id='256-code-points'),
+        pytest.param(' '.join(f'zqx{number}' for number in range(17)), 'too_many_words', id='17-words'),
+    ],
+)
+@pytest.mark.parametrize('place', PLACES)
+def test_a_term_of_a_fixed_or_grouped_search_is_checked_like_search_text(
+    session: Session, place: str, text: str, code: str
+):
+    """SPEC-F46.6, SPEC-F14.1, SPEC-F14.2, SPEC-F15.1: a tab, 256 code points and 17 words are refused with their own
+    codes in each of the four places, and the reason names no part of the term (`zqx` is in none of the texts a
+    reason holds). A control character's reason says it is a search the page set."""
+    error = refused(_asked(session, **PLACES[place](text)), code)
+    assert 'zqx' not in error
+    if code == 'invalid_character':
+        assert error == CONTROL_CHARACTER
+
+
+@pytest.mark.parametrize('place', PLACES)
+def test_the_search_box_is_read_before_the_fixed_and_grouped_terms(session: Session, place: str):
+    """SPEC-F46.11, PRD-E3: a tab in the global search and one in a fixed or grouped term are both
+    `invalid_character`; the search box is read first, so its reason is the one answered."""
+    box = refused(_asked(session, search={'value': 'a\tb'}), 'invalid_character')
+    assert box != CONTROL_CHARACTER
+    body = PLACES[place]('a\tb')
+    body['search'] = {'value': 'a\tb', **body.get('search', {})}
+    assert refused(_asked(session, **body), 'invalid_character') == box
+
+
+TAB, LONG = 'a\tb', 'a' * 256
+READ_ORDER = [
+    # (what is searched, the code of the mistake read first)
+    pytest.param(
+        {'search': {'value': LONG, 'fixed': _fixed(TAB)}}, 'value_too_long', id='global search before its fixed terms'
+    ),
+    pytest.param(
+        {'search': {'fixed': _fixed(LONG), **_group('groups', TAB, 'name', 'team')}},
+        'value_too_long',
+        id='fixed terms before the groups',
+    ),
+    pytest.param(
+        {'search': {**_group('groups', LONG, 'name', 'team'), **_group('groupsFixed', TAB, 'name', 'team')}},
+        'value_too_long',
+        id='groups before the fixed groups',
+    ),
+    pytest.param(
+        {'search': _group('groups', TAB, 'name', 'team'), 'column_search': {'name': {'value': LONG}}},
+        'invalid_character',
+        id='a group before a column search',
+    ),
+    pytest.param(
+        {'search': _group('groupsFixed', TAB, 'name', 'team'), 'column_search': {'name': {'value': LONG}}},
+        'invalid_character',
+        id='a fixed group before a column search',
+    ),
+    pytest.param(
+        {'column_search': {'team': {'value': LONG, 'fixed': _fixed(TAB)}}},
+        'value_too_long',
+        id='a column search before its fixed terms',
+    ),
+    pytest.param(
+        {
+            'column_search': {'team': {'fixed': _fixed(TAB)}},
+            'flags': columncontrol('team', 'contains', LONG),
+        },
+        'invalid_character',
+        id='a column fixed term before its ColumnControl search',
+    ),
+]
+
+
+@pytest.mark.parametrize(('body', 'code'), READ_ORDER)
+def test_the_first_mistake_of_step_1_is_the_one_read_first(session: Session, body: dict[str, Any], code: str):
+    """SPEC-F46.11, PRD-E3: each case holds a control character (`invalid_character`) and a value of 256 code points
+    (`value_too_long`), so the code says which was read first. The spec names the global search, a group, a column's
+    fixed term and its plain search; the others follow PRD-E3's read order."""
+    assert _asked(session, **body).errorCode == code
+
+
+def _wide(columns: int) -> tuple[SQLTable, tuple[str, ...]]:
+    """A table of ``columns`` string columns that all read `email_address`, with their names."""
+    names = tuple(f'e{number}' for number in range(columns))
+    return SQLTable(people, [Column(name, field='email_address') for name in names]), names
+
+
+@pytest.mark.parametrize('kind', ['fixed', 'groups', 'groupsFixed'])
+def test_a_fixed_or_grouped_term_counts_in_the_budget_of_conditions(session: Session, kind: str):
+    """SPEC-F46.7, SPEC-C17.1, SPEC-C17.2: on 60 columns, the global search of 16 words is 960 conditions, so one word
+    of a fixed term (60 more) or of a group over two columns (2 more) is `request_too_large` with nothing run; beside
+    15 words (900) they are 960 and 902 and answered. Catches a term left out of the count, which a database would
+    refuse later, and one counted again."""
+    wide, names = _wide(60)
+    extra = (
+        {'fixed': _fixed('ann')}
+        if kind == 'fixed'
+        else _group(kind, 'ann', names[0], names[1], among=names)  # a group over two of the columns
+    )
+    sent: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    fifteen = ' '.join(LARGEST_WORDS.split()[:15])
+    assert wide.fetch_sync(request(*names, search={'value': fifteen, **extra}), session).error is None
+    sent.clear()
+    over = wide.fetch_sync(request(*names, search={'value': LARGEST_WORDS, **extra}), session)
+    assert over.errorCode == 'request_too_large'
+    assert over.data == []
+    assert sent == []
+
+
+def test_a_column_fixed_term_counts_as_one_of_the_64_column_searches(session: Session):
+    """SPEC-F46.7, PRD-F38: 63 column searches with a value and one fixed term are 64 and answered; 64 with a value
+    and a fixed term on another column are 65, `invalid_filter`."""
+    wide, names = _wide(65)
+    fixed = {names[64]: {'fixed': _fixed('ann')}}
+    values = {name: {'value': 'ann'} for name in names}
+    assert (
+        wide.fetch_sync(request(*names, column_search={**dict(list(values.items())[:63]), **fixed}), session).error
+        is None
+    )
+    over = wide.fetch_sync(request(*names, column_search={**dict(list(values.items())[:64]), **fixed}), session)
+    assert refused(over)
+
+
+@pytest.mark.parametrize('kind', ['groups', 'groupsFixed'])
+def test_a_group_over_a_column_the_server_does_not_search_is_refused(session: Session, kind: str):
+    """SPEC-F46.8, PRD-F41: `email` is declared unsearchable here and `extra` is not declared, so a group that lists one
+    of them is `invalid_filter`, as a column search on it is, and the same for a column's fixed term on `email`. Catches
+    a group that searches a column the server keeps closed, or drops it unseen."""
+    closed = SQLTable(
+        people,
+        [Column('id'), Column('name'), Column('email', field='email_address', searchable=False), Column('team')],
+    )
+    names = ('id', 'name', 'email', 'team', 'extra')
+    for column in ('email', 'extra'):
+        group = _group(kind, 'ann', 'name', column, among=names)
+        assert refused(_asked(session, using=closed, among=names, search=group))
+    fixed = {'email': {'fixed': _fixed('ann')}}
+    assert refused(_asked(session, using=closed, among=names, column_search=fixed))
+
+
+def test_the_server_and_not_the_requests_searchable_flag_decides_which_columns_a_group_or_fixed_term_searches(
+    session: Session,
+):
+    """SPEC-F46.8, SPEC-F41.3: `name` is declared searchable and the request marks it unsearchable (the global search
+    would skip it): a group over `name` and `team` with `anna`, and a fixed term of the column, still find row 3."""
+    flags = {'name': {'searchable': False}}
+    assert _rows(session, search=_group('groups', 'anna', 'name', 'team'), flags=flags) == [3]
+    assert _rows(session, column_search={'name': {'fixed': _fixed('anna')}}, flags=flags) == [3]
+
+
+def test_a_search_none_of_whose_columns_can_be_searched_for_text_is_refused(session: Session):
+    """SPEC-F46.9, SPEC-F13.1: `active` is a boolean, which the global search skips, so a group over it alone, and a
+    fixed term on a table whose only searchable column it is, are `invalid_filter` with a reason that says what to do.
+    A group of `name` and `active` is answered, by the name (the boolean is skipped, not a mistake)."""
+    reason = (
+        'No column of a fixed or grouped search set by the page can be searched for text. Remove that search, or give '
+        'it columns that can be.'
+    )
+    names = ('id', 'name', 'active')
+    booleans = SQLTable(people, [Column('id'), Column('name'), Column('active')])
+    only = _group('groups', 'true', 'active', among=names)
+    assert refused(_asked(session, using=booleans, among=names, search=only)) == reason
+    only_boolean = SQLTable(people, [Column('id', searchable=False), Column('active')])
+    fixed = {'fixed': _fixed('true')}
+    assert refused(_asked(session, using=only_boolean, among=('id', 'active'), search=fixed)) == reason
+    mixed = _group('groups', 'ann', 'name', 'active', among=names)
+    assert sorted(ids(_asked(session, using=booleans, among=names, search=mixed))) == [1, 3]

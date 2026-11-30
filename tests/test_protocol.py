@@ -572,28 +572,137 @@ def test_unknown_fields_of_a_protocol_object_are_ignored():
     assert parse_request(BRACKETED + unknown) == parse_request(BRACKETED)
 
 
-@pytest.mark.parametrize(
-    'extra',
-    [
-        ('search[fixed][0][name]', 'scope'),
-        ('search[groups][0][columns][]', '1'),
-        ('search[groupsFixed][0][name]', 'scope'),
-        ('columns[1][search][fixed][0][term]', 'x'),
-    ],
-)
-def test_a_fixed_or_grouped_search_is_refused(extra: tuple[str, str]):
-    """SPEC-P5.1: DataTables sends these only when the page sets them; dropping them would answer fewer filters than
-    asked."""
-    with pytest.raises(MalformedRequest, match=r'^Invalid (search|columns) parameter\.$'):
-        parse_request([*BRACKETED, extra])
+# -- fixed and grouped searches (PRD-F46) ---
+
+#: The base request of the spec's `items` table (SPEC-F46's indexes: `name` 1, `colour` 2, `note` 7)
+ITEMS = ('id', 'name', 'colour', 'price', 'made', 'at', 'active', 'note', 'secret')
+#: Where a fixed or grouped search is set, and the request parameter a refusal of it names
+SEARCH_PLACES = {'fixed': 'search', 'column': 'columns', 'groups': 'search', 'groupsFixed': 'search'}
 
 
-def test_a_fixed_search_in_a_json_body_is_refused_and_an_empty_one_is_not():
-    """SPEC-P5.1: an empty `fixed` (JSON `[]`) parses, a filled one is refused."""
-    body: dict[str, Any] = {'columns': [{'data': 'name', 'search': {'value': '', 'fixed': []}}]}
-    assert parse_request(body) == parse_request({'columns': [{'data': 'name'}]})
-    with pytest.raises(MalformedRequest, match='search'):
-        parse_request({'search': {'value': '', 'fixed': [{'name': 'scope', 'term': 'x'}]}})
+def _items(*, search: dict[str, Any] | None = None, colour: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The base request as JSON, with ``search`` merged into the global search and ``colour`` into the search of the
+    third column."""
+    columns = [{'data': name, 'search': {'value': ''}} for name in ITEMS]
+    columns[2]['search'] |= colour or {}
+    return {'draw': 1, 'start': 0, 'length': 10, 'columns': columns, 'search': {'value': '', **(search or {})}}
+
+
+def _search_set(place: str, term: Any, *, name: str = 'f', columns: tuple[Any, ...] = (1, 7), count: int = 1) -> Any:
+    """The JSON body that sets ``count`` searches of ``place`` with ``term``."""
+    entry: dict[str, Any] = {'name': name, 'term': term}
+    if place in ('groups', 'groupsFixed'):
+        entry['columns'] = list(columns)
+        if place == 'groups':
+            del entry['name']
+    if place == 'column':
+        return _items(colour={'fixed': [entry] * count})
+    return _items(search={place: [entry] * count})
+
+
+def _search_form(place: str, term: str, *, columns: tuple[Any, ...] = (1, 7)) -> list[tuple[str, str]]:
+    """The pairs DataTables adds to the form for one search of ``place``, in its own spelling (decision 018)."""
+    prefix = {
+        'fixed': 'search[fixed][0]',
+        'column': 'columns[2][search][fixed][0]',
+        'groups': 'search[groups][0]',
+        'groupsFixed': 'search[groupsFixed][0]',
+    }[place]
+    pairs: list[tuple[str, str]] = []
+    if place in ('groups', 'groupsFixed'):
+        pairs += [(f'{prefix}[columns][]', str(index)) for index in columns]
+    if place != 'groups':
+        pairs.append((f'{prefix}[name]', 'f'))
+    return [*pairs, (f'{prefix}[term]', term)]
+
+
+@pytest.mark.parametrize('place', SEARCH_PLACES)
+def test_a_fixed_or_grouped_search_is_read_from_json_and_from_the_form_datatables_writes(place: str):
+    """SPEC-F46.1: the four places parse to the same `DTParams` in both encodings. The request differs from one without
+    the search (it is not dropped, PRD-P5), from one with another term, and, for a group, with other columns; two
+    requests that differ only in a search's `name` are equal (PRD-F46: a name is not read)."""
+    kept = parse_request(_search_set(place, 'red'))
+    assert kept == parse_request([*as_pairs(_items()), *_search_form(place, 'red')])
+    assert kept != parse_request(_items())
+    assert kept != parse_request(_search_set(place, 'blue'))
+    assert kept == parse_request(_search_set(place, 'red', name='other'))
+    if place in ('groups', 'groupsFixed'):
+        assert kept != parse_request(_search_set(place, 'red', columns=(1, 2)))
+        parse_request(_search_set(place, 'red', columns=(0, 8)))  # the first and the last of the nine columns
+
+
+def test_empty_lists_of_fixed_and_grouped_searches_are_no_search():
+    """SPEC-F46.1: DataTables omits an empty list (READ, PRD-P5) and another client may send `[]`, which parses to the
+    request without it."""
+    empty = _items(search={'fixed': [], 'groups': [], 'groupsFixed': []}, colour={'fixed': []})
+    assert parse_request(empty) == parse_request(_items())
+
+
+@pytest.mark.parametrize('encoding', ['json', 'form'])
+@pytest.mark.parametrize('place', SEARCH_PLACES)
+def test_a_function_term_is_refused_naming_where_it_was_set(place: str, encoding: str):
+    """SPEC-F46.10: a function arrives as the text `function` (decision 018) and cannot run on the server; it is
+    `MalformedRequest`, not a search for that word. The message is the same whatever was sent."""
+    encoded = (
+        _search_set(place, 'function')
+        if encoding == 'json'
+        else [*as_pairs(_items()), *_search_form(place, 'function')]
+    )
+    with pytest.raises(MalformedRequest) as refused:
+        parse_request(encoded)
+    parameter = SEARCH_PLACES[place]
+    assert refused.value.parameter == parameter
+    assert str(refused.value) == (
+        f'Invalid {parameter} parameter: a fixed or grouped search holds a function, which the server cannot run. '
+        'Give it a text term.'
+    )
+
+
+@pytest.mark.parametrize('term', [5, None, ['a']], ids=['number', 'null', 'list'])
+@pytest.mark.parametrize('place', SEARCH_PLACES)
+def test_a_term_that_is_not_text_is_refused(place: str, term: Any):
+    """SPEC-F46.10: DataTables always sends text (decision 018), so another type is an integration bug; a number is not
+    searched as its digits. The spec words the message for `search`; for a column's term this reads it as
+    `Invalid columns parameter: ...`, as the other two refusals of a column's term are."""
+    with pytest.raises(MalformedRequest) as refused:
+        parse_request(_search_set(place, term))
+    parameter = SEARCH_PLACES[place]
+    assert refused.value.parameter == parameter
+    assert str(refused.value) == f'Invalid {parameter} parameter: term must be text.'
+
+
+@pytest.mark.parametrize('encoding', ['json', 'form'])
+@pytest.mark.parametrize('index', [9, -1, 'x'], ids=['past-the-last', 'negative', 'text'])
+@pytest.mark.parametrize('place', ['groups', 'groupsFixed'])
+def test_a_group_over_a_column_the_request_does_not_have_is_refused(place: str, index: Any, encoding: str):
+    """SPEC-F46.10: the request holds nine columns, so index 9 is outside it, as are `-1` and a text; the last one
+    (8) is read (SPEC-F46.1)."""
+    columns = (1, index)
+    encoded = (
+        _search_set(place, 'red', columns=columns)
+        if encoding == 'json'
+        else [*as_pairs(_items()), *_search_form(place, 'red', columns=columns)]
+    )
+    with pytest.raises(MalformedRequest) as refused:
+        parse_request(encoded)
+    assert refused.value.parameter == 'search'
+    assert str(refused.value) == (
+        "Invalid search parameter: a grouped search's columns must be indexes of the request's columns."
+    )
+
+
+@pytest.mark.parametrize('place', SEARCH_PLACES)
+def test_a_list_of_fixed_or_grouped_searches_holds_at_most_64(place: str):
+    """SPEC-F46.10: 64 entries parse and 65 are `MalformedRequest`, in each of the four lists; the reason names no
+    term (the 65 entries hold a sentinel)."""
+    parse_request(_search_set(place, 'red', count=64))
+    with pytest.raises(MalformedRequest) as refused:
+        parse_request(_search_set(place, 'sentinel-term', count=65))
+    parameter = SEARCH_PLACES[place]
+    assert refused.value.parameter == parameter
+    assert str(refused.value) == (
+        f'Invalid {parameter} parameter: a list of fixed or grouped searches holds more than 64. Set at most 64.'
+    )
 
 
 @pytest.mark.parametrize(

@@ -272,7 +272,9 @@ On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={
 `fetch_sync` takes the same keyword. `None` adds nothing, and on OpenSearch neither does an empty mapping.
 
 - Build the scope on the server, from the authenticated user, never from the request's parameters: a scope taken from
-  the request lets a client choose another user's rows.
+  the request lets a client choose another user's rows. A DataTables fixed search (`search.fixed()`) is no scope
+  either: the page sets it in the browser and the request carries it, so a user can change or drop it. The library
+  answers it as one more search (PRD-F46).
 - A scope is written in the terms of the stored fields, as `base_filter` is, so column hooks (`search_value`, `field=`,
   `IndexColumn.text`) do not apply to it. On SQL it is a condition on the source's columns.
 - The total cache keeps a total per scope (the docstring of `TotalCache`), so one shared cache stays right; set its

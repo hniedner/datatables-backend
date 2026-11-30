@@ -22,6 +22,11 @@ and the versioning policy is in the README.
   a day, one with a zone included, is `invalid_date`. Before, an active date search raised `MalformedRequest` (422).
   Not a break: a refusal becomes an answer. A date comparison whose `mask` leaves out `YYYY`, `MM` or `DD` is still
   refused, since its client compares months or years; remove the mask, or give it all three.
+- DataTables' fixed searches (`search.fixed()`, `column().search.fixed()`) and DataTables 3's grouped searches
+  (`columns([a, b]).search()` and its fixed form) are answered: each term is one more smart search, over all
+  searchable columns, that column, or the group's columns, joined to the other searches with AND. Before, a request
+  that carried one raised `MalformedRequest` (422). Not a break: a refusal becomes an answer. A function term, which
+  DataTables sends as the text `function`, is still refused, since the server cannot run it.
 
 ### Changed
 

@@ -28,8 +28,8 @@ The sources are DataTables 3.1.6 and 2.3.8, SearchBuilder 2.1.1 and 1.8.4, Searc
 | `order[i][column]`, `order[i][dir]`, `order[i][name]` | Answered; the index decides | PRD-P16, PRD-O1 to PRD-O8 |
 | `ajax.submitAs: 'json'` | Answered | PRD-P1, PRD-A9 |
 | Keys an app adds through `ajax.data`, DataTables' cache-buster `_` | Ignored | PRD-P3, PRD-P4 |
-| Fixed searches: `search[fixed]`, `columns[i][search][fixed]` | Refused when not empty (*open*, #318) | PRD-P5 |
-| Grouped searches (DataTables 3): `search[groups]`, `search[groupsFixed]` | Refused when not empty (*open*, #319) | PRD-P5 |
+| Fixed searches: `search[fixed]`, `columns[i][search][fixed]` | Answered as one more global search or search in that column, ANDed; a function term is refused | PRD-F46 |
+| Grouped searches (DataTables 3): `search[groups]`, `search[groupsFixed]` | Answered as one more global search over the group's columns, ANDed; a function term is refused | PRD-F46 |
 | A DataTables 1.9 request (`sEcho`, ...) | Refused | PRD-P19 |
 
 ## The answer
