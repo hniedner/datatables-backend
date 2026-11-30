@@ -1999,7 +1999,9 @@ decides. Each difference is stated here; every other answer is the same.
   - **Requirement:** PRD-F25, PRD-E7, PRD-D23
 - On OpenSearch a `float` or `half_float` field rounds a tiny positive number (`1e-50` on `float`) to zero, so `=` and a
   list with it find a document holding 0.0; a `float` range rounds the bound to the nearest float, a `half_float` range
-  in the direction of the range (#226, docs/databases.md).
+  in the direction of the range. A document indexed with such a number holds 0.0 in the field while its row shows the
+  number, so no query tells it from a zero; this is kept, since the field holds nothing else to compare (MEASURED,
+  #226, docs/databases.md).
   - **Between:** OpenSearch fields by their format
   - **Requirement:** PRD-F25, PRD-D23
 - A stored date after 9999-12-31, which PostgreSQL's `date` and `timestamp` and an OpenSearch date field can hold
