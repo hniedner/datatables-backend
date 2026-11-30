@@ -18,6 +18,9 @@ users = SQLTable(users_table, columns, total_cache=cache)
 
 - A total can be up to `ttl` seconds old: nothing outside the process tells the cache about a write. Call
   `cache.clear()` after a write that must show at once.
+- When a request filters nothing beyond the base filter and the scope, its filtered count is its total (PRD-C8). On
+  SQL the cached total then answers both and no count runs, so both are as old as the total. A request for all rows
+  (`length` -1) counts each time, since its count decides whether every row is answered, and caches that count.
 - A total is kept under what the table sends: on SQL the database's URL and the count with every bound value (the
   request's scope included), on OpenSearch the index's name, the base filter and the request's scope. Rows scoped by
   anything else share a total, so give each such scope a cache of its own: a database session's state (row-level

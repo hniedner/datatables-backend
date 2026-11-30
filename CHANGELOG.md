@@ -49,6 +49,11 @@ and the versioning policy is in the README.
   the condition. Before, its `=`, `!=`, `contains`, `null` and `!null` were answered by the column's declared type,
   matching the cell as one value rather than as the list the client meant, and `without` was refused without a fix.
   An unfinished one still adds nothing.
+- On SQL, a request that filters nothing beyond the base filter and the scope runs one `COUNT(*)`, which answers
+  both `recordsTotal` and `recordsFiltered`, as OpenSearch already did; with a `total_cache` holding its total, it runs
+  none. Before, it counted twice, and the filtered count ran even when the total was cached. With a cache,
+  `recordsFiltered` of such a request is now as old as the total (up to `ttl` seconds). A request for all rows
+  (`length` -1) still counts each time, and its count refreshes the cache.
 
 ## [0.6.0] - 2026-11-29
 
