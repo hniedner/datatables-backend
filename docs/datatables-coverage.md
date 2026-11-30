@@ -17,7 +17,7 @@ The sources are DataTables 3.1.6 and 2.3.8, SearchBuilder 2.1.1 and 1.8.4, Searc
 | `draw` | Answered, echoed | PRD-P8, PRD-P9, PRD-P10, PRD-R6 |
 | `start` | Answered | PRD-P8 to PRD-P10, PRD-C3 |
 | `length` from 1 | Answered up to `max_length` (default 1000) | PRD-P13 |
-| `length=-1`, sent whenever paging is off and for an "All" menu entry | Refused today; to be answered when the rows fit under `max_length` (*open*, #315) | PRD-P13, decision 015 |
+| `length=-1`, sent whenever paging is off and for an "All" menu entry | Answered when the rows fit under `max_length`; refused with `page_out_of_range` and the counts otherwise | PRD-P13, PRD-C12, decision 015 |
 | `search[value]` | Answered as a smart search | PRD-F1, PRD-F3 to PRD-F8, PRD-F14, PRD-F15 |
 | `search[regex]` | Refused for text that holds a word | PRD-F18 |
 | `columns[i][search][regex]` | The categorical forms answered; any other regex refused | PRD-F16 to PRD-F19 |

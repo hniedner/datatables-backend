@@ -90,10 +90,11 @@ engine.
   than 16 words, `request_too_large` for a request of more than 960 conditions (a search word counts once for each
   column searched, a selected value and a range once each; 16 words over 60 columns reach it), `invalid_number` or
   `invalid_date` for a value the column cannot read or hold, `page_out_of_range` for an OpenSearch page beyond the
-  result window, and `invalid_filter` for any other (an unknown column, a value that is not a boolean, a condition the
-  column's type does not take, a regex search). A `page_out_of_range` answer carries the real `recordsTotal` and
-  `recordsFiltered`: the library runs the counts first (one or two count calls, never a page search), and a start at or
-  past the last row answers an empty page with both counts instead. When a request holds several, a control character, a
+  result window or for all rows (`length` -1) when more match than `max_length`, and `invalid_filter` for any other (an
+  unknown column, a value that is not a boolean, a condition the column's type does not take, a regex search). A
+  `page_out_of_range` answer carries the real `recordsTotal` and `recordsFiltered`: the library runs the counts first
+  (one or two counts, never a page query), and a start at or past the last row answers an empty page with both counts
+  instead. When a request holds several, a control character, a
   value that is too long, text of too many words and a structure over the bounds are answered first (the first the
   request holds in reading order: the global search, then the column searches, then the SearchBuilder tree), and a
   request of too many conditions after them, then a number or date mistake, then any other, and the page last. The list
@@ -113,6 +114,7 @@ The codes, in the order of precedence above:
 | `invalid_date` | A value a date column cannot read or hold. | "written as YYYY-MM-DD, like 2024-03-05." |
 | `invalid_filter` | Any other mistake: an unknown column, a value that is not a boolean, a condition the column's type does not take, a regex search. | The `error` text says which and how to fix it. |
 | `page_out_of_range` | An OpenSearch page beyond the result window that the last-page read does not reach. | "Go back to an earlier page, or narrow the search so fewer rows match." |
+| `page_out_of_range` | All rows (`length` -1, paging off or "All") when more match than `max_length`. | "Narrow the search so fewer rows match, or choose a page length." |
 
 The "what the user does" column quotes the sentence of the `error` text that tells the user what to do; the text
 before it names the condition.
@@ -165,7 +167,7 @@ before it names the condition.
   Nobody is there to read it. Unlike the 422 it carries no `draw`, since the body was never read (PRD-A10). No exception
   leaves the dependency, so the server does not try a 500 and log a traceback for it, and the library logs nothing of
   its own (PRD-A9).
-- **Requests are bounded.** Page lengths are capped (1000 by default; "All" is refused), `start` goes up to
+- **Requests are bounded.** Page lengths are capped (1000 by default, all rows too), `start` goes up to
   2^53-1 and `draw` from 0 to 2^31-1, and LIKE and wildcard characters in search values are escaped. A request
   holds at most 256 values in one list and 512 in all its lists, at most 64 column searches, and a SearchBuilder tree
   of at most 8 groups deep and 64 criteria; one beyond them is answered with `invalid_filter`. One budget of 960

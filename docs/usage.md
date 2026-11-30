@@ -93,11 +93,20 @@ Source: the docstring of `RowHooks`.
 ## Page length
 
 A request for more rows than `max_length` is refused as a malformed request (`MalformedRequest`, 422 in the FastAPI
-dependency). The default is 1000, and "All" (`length` -1) is refused. Set it where the request is parsed:
+dependency). The default is 1000. Set it where the request is parsed:
 
 ```python
 params = parse_request(request_json, max_length=200)
 ```
+
+All rows (`length` -1) are what DataTables asks for whenever paging is off (`paging: false`) and for an "All" entry of
+`lengthMenu`. `fetch` answers them with every row from `start` when at most `max_length` match, and otherwise with
+`page_out_of_range` and the real counts, whose `error` tells the user to narrow the search or choose a page length. The
+rows are never cut short: with paging off, the user could not reach the rows past a cut. The counts run before the page
+for such a request, on SQL as on OpenSearch, so a refusal runs no page query. If your table is refused this way, turn
+paging on, or raise `max_length` to the most rows a page of yours may show. On OpenSearch all rows are a page like any
+other, so past `max_result_window` the reversed page or the refusal of [the result window](#the-result-window-of-opensearch)
+applies (with the default 1000 and window 10,000, only all rows from a `start` past 9,000 reach it).
 
 The FastAPI dependency calls `parse_request` with the default and has no setting for it. To refuse pages over a lower
 number, check `params.length` in the handler. To allow more than 1000, write a dependency of your own that reads the
@@ -111,15 +120,16 @@ FastAPI's 422 also echoes the request, search text included, as `input`, and a p
 `application/json`, which DataTables' `submitAs: 'json'` request is not, so `DataTablesParams` stays the way to take a
 request (a difference stated in section 5 of [the PRD](PRD.md)).
 
-A `DTParams` that `parse_request` read under a higher `max_length` keeps its length as a field of a model of yours and
-through `DTParams.model_validate`; its `model_dump()`, validated anew, is held to 1000 again, since the dump no longer
-carries the limit; read it with `parse_request(dump, max_length=...)` to keep the higher one.
+A `DTParams` that `parse_request` read under a higher `max_length` keeps its length, and the limit it answers all rows
+within, as a field of a model of yours and through `DTParams.model_validate`; its `model_dump()`, validated anew, is
+held to 1000 again, since the dump no longer carries the limit; read it with `parse_request(dump, max_length=...)` to
+keep the higher one.
 `DTParams.model_construct`, `model_copy(update=...)` and assigning a field (`params.length = ...`) skip validation, as
 in any Pydantic model, and such an instance stays unchecked when it is validated again or is a field of a model of
 yours: they are for server code, not for a client's request.
 
 Source: `parse_request`'s signature and docstring; `datatables_backend/fastapi.py`; `DTParams`; PRD-P13 for the cap,
-PRD-E6 for the refusal and PRD section 5 for the plain body.
+PRD-E6 for the refusal, PRD-C12 for the refusal of all rows and PRD section 5 for the plain body.
 
 ## Names for code around the table
 
@@ -473,8 +483,9 @@ This is the same job in this library. The left column is that package's own READ
 What differs in behaviour, each stated in [rules.md](rules.md):
 
 - A column the server did not declare cannot be filtered or sorted by; the request is answered with an error.
-- A request needs a `length` of 1 to 1000. "All" (`-1`) is refused (`MalformedRequest`), where the old package's
-  notice says its default `length` of `-1` reads the whole table.
+- A request needs a `length` of 1 to 1000, or `-1` for all rows, which are answered only when at most 1000 match
+  (`max_length`) and refused with `page_out_of_range` otherwise, where the old package's notice says its default
+  `length` of `-1` reads the whole table.
 - `LIKE` wildcards in a search value are escaped, and a client's regular expression is not run (the categorical
   forms in the section above are the exception: literal alternatives only).
 - A user's mistake comes back in the response, with an `errorCode` and a text that says how to fix it. A failure of

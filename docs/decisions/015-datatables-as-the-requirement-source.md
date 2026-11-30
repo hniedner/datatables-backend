@@ -13,8 +13,8 @@ This is the record of the audit that checked every PRD statement citing SvelteDT
 - `length=-1`, which DataTables sends whenever paging is off and for an "All" entry in `lengthMenu`, is answered with
   every row when the rows fit under the configured maximum (`max_length`, default 1000), and refused with
   `page_out_of_range` and the real counts otherwise; it is never cut short, because with paging off the rows past a cut
-  could not be reached (owner, 2026-11-29). It is to be built in #315, which changes PRD-P13; until then PRD-P13
-  refuses `-1`.
+  could not be reached (owner, 2026-11-29). It was built in #315, which changed PRD-P13; before it, PRD-P13 refused
+  `-1`.
 - LF, CR, U+2028 and U+2029 stay spaces in search text (PRD-F7). DataTables does this for the first three in the text it
   searches; U+2029 is Unicode's paragraph separator, the sibling of U+2028, so pasted text holding it means a word break
   (owner, 2026-11-29).
@@ -43,7 +43,7 @@ INFERRED says from what.
 | PRD-P2: the helper sends the bracketed, dotted or JSON form | no | Bracketed by default (READ, the captures) | None |
 | PRD-P9: SvelteDT starts `draw` at 1; DataTables INFERRED | partly | `drawCount: 0` (READ :12214), incremented before each request (:5607); 2.3.8 `iDraw: 0` (:12216), `++` (:4279); the dt3 capture's first `draw` is 1 | Reason cites DataTables, READ |
 | PRD-P10: SvelteDT pages up to 2^53-1 | yes | `start` is `settings.displayStart`, a JavaScript number with no bound (READ :5658); exact up to 2^53-1 (INFERRED, a JavaScript number) | Reason cites DataTables |
-| PRD-P13: SvelteDT pages at most 1000 rows | no | Default `lengthMenu` is `[10, 25, 50, 100]` (READ :12421); `length` is `-1` when paging is off (READ :5659; 2.3.8 :4334); the manual says `-1` means all records | Reason cites DataTables' menu; `-1` to be answered within the maximum (#315) |
+| PRD-P13: SvelteDT pages at most 1000 rows | no | Default `lengthMenu` is `[10, 25, 50, 100]` (READ :12421); `length` is `-1` when paging is off (READ :5659; 2.3.8 :4334); the manual says `-1` means all records | Reason cites DataTables' menu; `-1` answered within the maximum (#315) |
 | PRD-P16: DataTables 2 and SvelteDT send `order[i][name]` beside the index | no | DataTables 3 sends it too (READ :5651-5656, the dt3 capture); 2.3.8 :4326-4331 | Reason: DataTables 2 and 3 |
 | PRD-F1: DataTables' smart search and SvelteDT | no | The row's searchable columns are joined and one smart regex tests them (READ :5884, :1038-1049, :6028) | None |
 | PRD-F2: one syntax for both boxes, as in SvelteDT | yes | `column().search()` defaults to `smart: true` (READ :11061-11077, defaults :5094-5103; 2.3.8 :9652-9680) and runs the same `filterCreateSearch` (:5904-5971) | Reason cites DataTables |
