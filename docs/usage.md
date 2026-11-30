@@ -389,8 +389,8 @@ A refused number then logs `{"event": "datatables_number_unreadable", "level": "
 A ColumnControl list (`searchList`) shows the options you give it as static `options` on the control, as the README
 shows. An app whose options come from the data adds `columnControl: {<column>: [{label, value}]}` to the answer
 itself, keyed by the column's `name` or `data`, and gives the control no `options`. The library does not send it, and
-`DTResponse` drops a key it does not declare, so add the key to the dumped answer (`to_dict()`), as the route below
-does; a route that returns the `DTResponse` model itself cannot carry it.
+`DTResponse` refuses an argument it does not declare, so add the key to the dumped answer (`to_dict()`), as the route
+below does; a route that returns the `DTResponse` model itself cannot carry it.
 
 ```python
 @app.post('/tickets/table')
