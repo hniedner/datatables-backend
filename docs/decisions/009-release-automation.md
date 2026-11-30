@@ -1,6 +1,6 @@
 # 009: Release automation
 
-**Status: decided (owner, 2026-11-24, following the advisor).** The decisions are in sections 9 to 11.
+**Status: decided (owner, 2026-11-24, following the advisor).** The decisions are in sections 9 to 12.
 
 This is the evaluation for issue #45 (part 45a): how releases are made once #76 is built. SvelteDT (its PRD-S7) needs
 the same answers, so this note is shared with it; each section says whether it is **shared** or **Python only**. The
@@ -458,8 +458,9 @@ The owner starts every release (section 9, item 1), and he starts one in four ca
   within a day;
 - **an adopter is blocked** on a change that is merged but not released;
 - **the buildable work is done** and the open milestone waits on something outside the project (owner, 2026-11-29,
-  following the advisor): what is merged goes out as one release. Without this case, a milestone that waits on another
-  project would hold merged work back for as long as that project takes.
+  following the advisor): what is merged goes out as one release, under a milestone of its own named after it, and
+  the open milestone keeps its name. Without this case, a milestone that waits on another project would hold merged
+  work back for as long as that project takes.
 
 Otherwise there is no release: merged changes wait under `## [Unreleased]` in CHANGELOG.md. Reason: adopters get fewer,
 coherent releases, as in section 9, and each release costs the owner a release PR, a tag and a PyPI approval. The
