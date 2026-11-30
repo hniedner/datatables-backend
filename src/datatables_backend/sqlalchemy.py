@@ -29,6 +29,7 @@ from sqlalchemy import DateTime
 from sqlalchemy import Enum
 from sqlalchemy import Float
 from sqlalchemy import Integer
+from sqlalchemy import Interval
 from sqlalchemy import Join
 from sqlalchemy import Numeric
 from sqlalchemy import SmallInteger
@@ -45,6 +46,7 @@ from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import type_coerce
 from sqlalchemy.dialects.mssql import DATETIMEOFFSET
+from sqlalchemy.dialects.postgresql import INTERVAL
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import Engine
@@ -490,9 +492,10 @@ def _rows_from_a_union(source: FromClause) -> bool:
 
 
 def _stored_type(column: _Expr) -> TypeEngine[object]:
-    """The type the column stores, seen through every ``TypeDecorator`` around it."""
+    """The type the column stores, seen through every ``TypeDecorator`` around it but an ``Interval``, which stores a
+    date-time where the database has no interval type and is no date (PRD-D22)."""
     stored = column.type
-    while isinstance(stored, TypeDecorator):
+    while isinstance(stored, TypeDecorator) and not isinstance(stored, Interval):
         stored = stored.impl_instance
     return stored
 
@@ -500,6 +503,13 @@ def _stored_type(column: _Expr) -> TypeEngine[object]:
 _CAST = ' to compare it as it is stored, or give the column (or its expression, by a cast) a {declared} type'
 # What each kind of stored type is refused as: the type it fits, the declarations it refuses and the other fix.
 _MISFITS: tuple[tuple[type | tuple[type, ...], ColumnType, frozenset[ColumnType], str], ...] = (
+    (
+        (Interval, INTERVAL),
+        'string',
+        frozenset({'number', 'date'}),
+        ' (or leave the type unset), declare it searchable=False, or declare an expression that yields a number from '
+        'it, such as its seconds, as number',
+    ),
     (String, 'string', frozenset({'number', 'date', 'boolean'}), _CAST),
     ((Date, DateTime), 'date', frozenset({'number'}), _CAST),
     (
@@ -515,8 +525,8 @@ _MISFITS: tuple[tuple[type | tuple[type, ...], ColumnType, frozenset[ColumnType]
 def _check_declared_types(columns: Sequence[Column], source: FromClause) -> None:
     """A declared type that does not fit the column's SQL type is the integrator's mistake (PRD-D22): a string
     column declared a number, a date or a boolean, a date column declared a number, a boolean column declared a
-    number or a date, and a number column declared a date. Every other declaration, and a column whose type is none
-    of these, is left to the database."""
+    number or a date, an interval column declared a number or a date, and a number column declared a date. Every
+    other declaration, and a column whose type is none of these, is left to the database."""
     for column in columns:
         declared = column.type
         if declared is None:
@@ -525,13 +535,21 @@ def _check_declared_types(columns: Sequence[Column], source: FromClause) -> None
         for kind, fits, misfits, fix in _MISFITS:
             if isinstance(stored, kind) and declared in misfits:
                 raise SchemaError(
-                    f'The column "{column.name}" is declared {declared} but its SQL type is {stored}, which the '
+                    f'The column "{column.name}" is declared {declared} but its SQL type is {_name(stored)}, which the '
                     f'databases compare differently or refuse: declare it {fits}{fix.format(declared=declared)}.'
                 )
 
 
+def _name(sql_type: TypeEngine[object]) -> str:
+    """The SQL type's name, as the integrator wrote it: an ``Interval`` compiles to ``DATETIME`` by default."""
+    return 'INTERVAL' if isinstance(sql_type, Interval) else str(sql_type)
+
+
 def _sql_type(column: _Expr) -> TypeEngine[object]:
-    """The column's SQL type, seen through a ``TypeDecorator`` to the type it stores."""
+    """The column's SQL type, seen through a ``TypeDecorator`` to the type it stores, but an ``Interval``'s, which is
+    no date (``_stored_type``)."""
+    if isinstance(column.type, Interval):
+        return column.type
     return getattr(column.type, 'impl_instance', column.type)
 
 

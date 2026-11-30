@@ -244,6 +244,10 @@ _REFUSALS = {
         "the column's searchBuilderType to the type the server declares for it, such as string, or remove the "
         'condition.'
     ),
+    'searchbuilder_mixed_node': (
+        "a SearchBuilder node holds both a group's keys (criteria, logic) and a criterion's (condition, data, "
+        'origData, type, value). Send a group or a criterion, not both.'
+    ),
     'search_function': 'a fixed or grouped search holds a function, which the server cannot run. Give it a text term.',
     'search_group_column': "a grouped search's columns must be indexes of the request's columns.",
     'column_groups': 'a column search holds a grouped search, which belongs under search. Send it there.',
@@ -411,10 +415,23 @@ class SearchCriterion(_Model):
 
 
 class SearchGroup(_Model):
-    """A SearchBuilder group: criteria and nested groups joined by AND or OR."""
+    """A SearchBuilder group: criteria and nested groups joined by AND or OR. A node that also holds a criterion's key
+    is refused (PRD-P6): read as a group, its condition would add nothing, with no sign."""
 
     logic: Literal['AND', 'OR'] = 'AND'
     criteria: list[SearchNode] = []
+
+    @model_validator(mode='before')
+    @classmethod
+    def _not_a_criterion_too(cls, value: object) -> object:
+        if not SearchCriterion.model_fields.keys().isdisjoint(_keys(value)):
+            raise _refusal('searchbuilder_mixed_node')
+        return value
+
+
+def _keys(value: object) -> Iterable[object]:
+    """The keys of ``value``, a node as the client sent it, if it is an object, else none."""
+    return cast('Mapping[object, object]', value).keys() if isinstance(value, Mapping) else ()
 
 
 def _node_kind(value: object) -> str | None:

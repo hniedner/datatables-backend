@@ -59,6 +59,15 @@ and the versioning policy is in the README.
   `datatables_number_too_large`. Before, it was told to write a number "like 42 or -3.5", which it already was.
 - A column `name` or `field` that is not a string (`Column(5)`) raises `SchemaError` naming what was written. Before,
   it raised `AttributeError`.
+- An interval column (SQLAlchemy's `Interval`, PostgreSQL's `INTERVAL`) declared without a type is a string, matched
+  by the text the database writes for it. Before, SQLAlchemy's `Interval` was read as the date-time it stores where a
+  database has no interval type, so a date filter compared it with days near 1970 there and failed on PostgreSQL.
+  Declared `number` or `date`, it now raises `SchemaError` naming `INTERVAL` and the fixes; before, `number` was
+  refused with advice to declare it `date`, and `date` was accepted. A table that declares one `date` no longer builds:
+  leave the type unset, declare it `searchable=False`, or declare an expression of its seconds as `number`.
+- A SearchBuilder node that holds both a group's keys (`criteria`, `logic`) and a criterion's raises
+  `MalformedRequest` (422). Before, it was read as a group and its condition silently added nothing. SearchBuilder
+  never sends one; a hand-built request can.
 
 ## [0.6.0] - 2026-11-29
 

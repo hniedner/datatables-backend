@@ -364,6 +364,22 @@ This is a limit of the databases, not of the library: the library sends the numb
   (<https://dev.mysql.com/doc/refman/8.4/en/numeric-type-syntax.html>, fetched 2026-11-24).
 - **Requirement:** PRD-F25.
 
+### An interval is searched by each engine's own text of it
+
+- **What you see:** an interval column (SQLAlchemy's `Interval`, PostgreSQL's `INTERVAL`) is a string (PRD-D8), and a
+  search matches the text the database casts it to. PostgreSQL stores an interval and writes it as `1 day 02:00:00`;
+  the other databases have no interval type, so SQLAlchemy stores the date-time that far after 1970-01-01, and its
+  text is matched: `1970` finds every row there. On PostgreSQL, an exact match (`=`) with a text that is not an
+  interval is sent to the database, which may refuse it, as with a `Uuid`. Declare the column `searchable=False` if a
+  search on it would mislead, or declare an expression that yields a number from it, such as its seconds, as `number`.
+- **Example:** an `Interval` column holding 1 day 2 hours is matched as `1970-01-02 02:00:00.000000` on SQLite, so
+  the global search `1970` finds it, and as `1 day 02:00:00` on PostgreSQL, where it does not.
+- **How it is known:** RUN 2026-11-30 on SQLite 3.53.1 (`1970` finds every row); that every database answers a global
+  search and `contains` without failing is pinned by `tests/test_sql.py`
+  (`test_an_interval_column_declared_a_string_or_a_boolean_or_undeclared_answers_as_a_string`), which every SQL job of
+  CI runs. The texts on PostgreSQL, MySQL and SQL Server, and the refusal of `=`, are INFERRED.
+- **Requirement:** PRD-D8, PRD-D22.
+
 ### A fraction on a `TypeDecorator` over an integer is compared as a float
 
 This is a limit of the library: such a type converts what it is given, and a number with a fraction has no whole
