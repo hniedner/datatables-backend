@@ -9,13 +9,15 @@ and the versioning policy is in the README.
 
 This release renames the answer's `error_code` to `errorCode`, like DataTables' other camelCase keys, and describes the
 FastAPI adapter's route in the OpenAPI document: the request, the answer and the 422. It adds `USER_ERROR_CODES`, to
-tell a user's mistake from a `query_failed` at run time, and an example application with a DataTables 3 and a
-DataTables 2 page.
+tell a user's mistake from a `query_failed` at run time, and a DataTables 2 page to the example application, next to
+its DataTables 3 page.
 
 **Upgrade impact:** this is a minor release and it breaks the wire format and the Python API: the answer's
 `error_code` key is `errorCode`, and so are the `DTResponse` attribute and constructor argument. A client that reads
 `error_code` reads `errorCode` instead; Python code that reads `response.error_code` or passes `error_code=` uses
-`errorCode`. The codes themselves, and the log records' `error_code` attribute, are unchanged.
+`errorCode`. Reading `response.error_code` raises `AttributeError`, but `DTResponse(..., error_code=...)` is not
+refused: the argument is ignored and the answer carries no `errorCode`, so search the code for `error_code=`. The
+codes themselves, and the log records' `error_code` attribute, are unchanged.
 
 **Security:** none; this release fixes no known vulnerability.
 
