@@ -22,7 +22,7 @@ The sources are DataTables 3.1.6 and 2.3.8, SearchBuilder 2.1.1 and 1.8.4, Searc
 | `search[regex]` | Refused for text that holds a word | PRD-F18 |
 | `columns[i][search][regex]` | The categorical forms answered; any other regex refused | PRD-F16 to PRD-F19 |
 | The search options `smart`, `caseInsensitive`, `boundary`, `exact` | Never sent: DataTables applies them in the browser only, so the server answers a smart, case-insensitive search (section 5) | PRD-F1, PRD-F2, PRD-F9 |
-| `columns[i][data]`, `columns[i][name]` | Answered; `name` falls back to `data` | PRD-P15, PRD-P18, PRD-P20, PRD-P21, PRD-D1 |
+| `columns[i][data]`, `columns[i][name]` | Answered; a declared `name` wins, else `data` | PRD-P15, PRD-P18, PRD-P20, PRD-P21, PRD-D1 |
 | `columns[i][searchable]`, `columns[i][orderable]` | Read; both sides decide: the global search skips a column either side marks unsearchable, and a column search or an order follows the server's declaration | PRD-P14, PRD-F41, PRD-O1 |
 | `columns[i][search][value]` | Answered as a smart search in that column | PRD-F2, PRD-F12 |
 | `order[i][column]`, `order[i][dir]`, `order[i][name]` | Answered; the index decides | PRD-P16, PRD-O1 to PRD-O8 |

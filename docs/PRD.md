@@ -228,9 +228,11 @@ The strings `"true"` and `"false"` read as booleans. So does a JSON boolean; any
 
 #### PRD-P15
 
-A column's `name` falls back to its `data`.
+A request column is the declared column that its `name` names, or else the one its `data` names.
 
-- **Reason:** DataTables sends an empty `name` unless the page sets one.
+- **Reason:** A page that sets `name` to a declared column sorts and filters by it while the cell shows `data`; any
+  other `name` is ignored, so a page's own naming never refuses a request that `data` alone would answer. DataTables
+  sends an empty `name` unless the page sets one.
 - **Priority:** must
 
 #### PRD-P16
@@ -251,7 +253,8 @@ tree).
 
 #### PRD-P18
 
-A column's `data` may be an object (DataTables' orthogonal data); the column's identity is then its `name`. An object
+A column's `data` may be an object (DataTables' orthogonal data); the column's identity is then its `name`
+(PRD-P15). An object
 `data` with an empty `name` is a nameless column, handled as PRD-P21 says.
 
 - **Reason:** DataTables sends an object `data` for orthogonal columns; such a column has no other name the server can
@@ -339,7 +342,8 @@ SearchBuilder `origData`) must be a declared name; otherwise the request is refu
 search leaves out every undeclared column, and a column search on one counts only with a value or a non-empty
 `multi_values` list (PRD-F41); an order entry the request marks unorderable on an undeclared name is skipped (PRD-O1);
 the global search and `order` skip a nameless column (PRD-P21); a SearchBuilder criterion with no column adds nothing
-(PRD-F30).
+(PRD-F30). A SearchBuilder `origData` names the first request column whose `data` it equals, resolved as PRD-P15 says;
+with no such column it is a name itself.
 
 - **Reason:** A backend field never becomes reachable just because the client names it.
 - **Priority:** must
