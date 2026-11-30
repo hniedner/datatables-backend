@@ -876,6 +876,40 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
   `mysql`, `mysql-mysqlclient`, `mariadb`, `sqlserver`, `opensearch`).
 - **Requirement:** PRD-Q2 (the database's own driver is the adopter's to install).
 
+### The library sets no timeout; each engine has its own
+
+- **What you see:** the library's own limit: a slow query runs until the engine answers, unless the engine or the
+  driver is set to stop it. When it is stopped, `fetch` raises (it is not a user error). How a page answers that is in
+  [usage.md](usage.md#slow-queries-and-timeouts).
+
+  | Engine | Setting | Unit | When it fires |
+  |---|---|---|---|
+  | PostgreSQL | `statement_timeout` (`SET`, `ALTER ROLE ... SET`, or the connection's `options`) | ms | SQLSTATE 57014: psycopg raises `QueryCanceled`, an `OperationalError`; asyncpg's `QueryCanceledError` reaches SQLAlchemy as its base `Error` |
+  | MySQL | `max_execution_time` (session or global), or the `MAX_EXECUTION_TIME(N)` hint | ms | the statement is stopped with an error; it applies to `SELECT` only, which is all the library sends |
+  | MariaDB | `max_statement_time` (session or global) | s | the statement is stopped with an error |
+  | SQL Server | pyodbc's `Connection.timeout`, set on each new connection (SQLAlchemy's `connect` event) | s | `OperationalError` with SQLSTATE HYT00 or HYT01 |
+  | SQLite | none; a progress handler (`set_progress_handler` on each new connection) can stop a query | | `sqlite3.OperationalError: interrupted` |
+  | OpenSearch, client | opensearch-py's `timeout` (default 10) | s | `ConnectionTimeout` |
+  | OpenSearch, cluster | `search.default_search_timeout`; `search.cancel_after_time_interval` stops the request and cancels its tasks | time unit | a search that timed out answers with `timed_out: true` and part of the hits; `fetch` raises `PartialResultError` |
+
+- **Example:** on SQLite with 400,000 rows, a progress handler that stops a query after 10 ms made `fetch_sync` of a
+  global search raise SQLAlchemy's `OperationalError` wrapping `sqlite3.OperationalError: interrupted`, after 0.01 s.
+- **How it is known:** the SQLite row is MEASURED 2026-11-29 (SQLAlchemy 2.1.9, Python 3.14, a scratch run of
+  `fetch_sync`). That psycopg's `QueryCanceled` is an `OperationalError` is READ in psycopg 3.3.9, and asyncpg's
+  mapping in SQLAlchemy 2.1.9 (`dialects/postgresql/asyncpg.py`, `_asyncpg_error_translate`). That `fetch` raises
+  `PartialResultError` for `timed_out: true` is READ in `src/datatables_backend/opensearch.py` (`partial_answer`) and
+  pinned by `tests/test_opensearch.py` (SPEC-E9.4). That opensearch-py's `timeout` defaults to 10 seconds and raises
+  `ConnectionTimeout` is READ in opensearch-py 3.2.0 (`connection/base.py`, `exceptions.py`). The rest is documented,
+  not run: https://www.postgresql.org/docs/current/runtime-config-client.html (`statement_timeout`),
+  https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html (`max_execution_time`),
+  https://mariadb.com/docs/server/server-management/variables-and-modes/server-system-variables.md
+  (`max_statement_time`), https://github.com/mkleehammer/pyodbc/wiki/Connection (`timeout`), and
+  https://docs.opensearch.org/latest/install-and-configure/configuring-opensearch/search-settings/ and
+  https://docs.opensearch.org/latest/api-reference/search-apis/search/ (`timed_out`), all opened 2026-11-29. What
+  OpenSearch answers when `cancel_after_time_interval` cancels a request, and whether `search.default_search_timeout`
+  applies to the count API, are unknown.
+- **Requirement:** PRD-E9, PRD-E14.
+
 ### A global search costs one condition per word and column, and the budget does not count what the adopter adds
 
 - **What you see:** a request holds at most 960 conditions (PRD-C17): one word on one column, one list value and one

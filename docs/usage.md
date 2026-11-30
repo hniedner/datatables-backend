@@ -357,6 +357,32 @@ The answer is HTTP 200 with `errorCode` `query_failed` and the text "The table q
 the request; pass a text of yours as `message` (RUN 2026-11-29 with FastAPI's test client, on a table whose `fetch`
 raised). `USER_ERROR_CODES` tells the two apart where you read answers.
 
+## Slow queries and timeouts
+
+The library sets no timeout and cancels no query: a request runs until the database or OpenSearch answers. On a large
+table, set a limit where the query runs. Each engine's setting is listed in
+[databases.md](databases.md#the-library-sets-no-timeout-each-engine-has-its-own):
+
+- **SQL:** a statement timeout on the database (PostgreSQL's `statement_timeout`, MySQL's `max_execution_time`,
+  MariaDB's `max_statement_time`), or on the driver (pyodbc's `timeout` for SQL Server). On SQLite, a progress handler
+  can stop a query. When a timeout fires, `fetch` raises the driver's error wrapped in SQLAlchemy's `DBAPIError`.
+  That is a failure that is not the user's, answered as [above](#a-failure-that-is-not-the-users).
+- **OpenSearch:** the client's `timeout` (opensearch-py waits 10 seconds by default) raises `ConnectionTimeout`. A
+  search timeout on the cluster (`search.default_search_timeout`) gives an answer with `timed_out` set, which holds
+  only part of the hits. `fetch` raises `PartialResultError` for it and logs `opensearch_answer_partial` (PRD-E9,
+  PRD-E14), so a partial page is never shown as complete.
+
+The library does not stop a query when its client leaves; whether anything does is up to the application's stack.
+With FastAPI on uvicorn, a route keeps running after its client disconnects, whether it is `async def` or `def`. Its
+answer is then sent to nobody (MEASURED 2026-11-29: an `async def` and a `def` route, each taking `DataTablesParams`
+and waiting 2 seconds, with the client gone after 0.3 seconds, each ran to its end on Starlette 1.10.0 with FastAPI
+0.165.0 and on Starlette 0.40.0 with FastAPI 0.133.0, both on uvicorn 0.55.0). A timeout on the database is what
+bounds the work.
+
+The library has no background jobs, polling or webhooks. A DataTables request is interactive, and the page drops an
+answer whose `draw` is stale. Jobs need storage, workers and authorisation. Those belong to the application, as
+exports do (a non-goal of the PRD).
+
 ## The library's log in structlog
 
 The library logs through the standard library's `logging`, under the logger `datatables_backend`: a user's mistake, a
