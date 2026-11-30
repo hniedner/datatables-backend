@@ -124,7 +124,7 @@ request (a difference stated in section 5 of [the PRD](PRD.md)).
 A `DTParams` that `parse_request` read under a higher `max_length` keeps its length, and the limit it answers all rows
 within, as a field of a model of yours and through `DTParams.model_validate`; its `model_dump()`, validated anew, is
 held to 1000 again, since the dump no longer carries the limit; read it with `parse_request(dump, max_length=...)` to
-keep the higher one.
+keep the higher one. `params.max_length` says which limit a request holds.
 `DTParams.model_construct`, `model_copy(update=...)` and assigning a field (`params.length = ...`) skip validation, as
 in any Pydantic model, and such an instance stays unchecked when it is validated again or is a field of a model of
 yours: they are for server code, not for a client's request.

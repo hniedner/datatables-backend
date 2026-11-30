@@ -71,7 +71,6 @@ from .protocol import DTResponse
 from .protocol import InvalidFilter
 from .protocol import PartialResultError
 from .protocol import SchemaError
-from .protocol import page_maximum
 from .rows import RowHooks
 
 __all__ = ['IndexColumn', 'NumberKind', 'SearchTable', 'TextKind', 'partial_answer']
@@ -591,7 +590,7 @@ class SearchTable:
         position ``filtered - end``, and ``from`` plus ``size`` is ``filtered - start``, within the window."""
         if params.start >= filtered:
             return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=[])
-        maximum = min(page_maximum(params), self.max_result_window)
+        maximum = min(params.max_length, self.max_result_window)
         if (refusal := too_many_rows(params, total, filtered, maximum)) is not None:
             return refusal
         length = filtered - params.start if params.length == ALL_ROWS else params.length

@@ -204,8 +204,9 @@ the request's columns (PRD-O1) names `order`.
 `MalformedRequest`. All rows are answered with every row from `start` when `recordsFiltered` minus `start` is at most
 the maximum the request was read with, and otherwise refused with `page_out_of_range` and the real counts (PRD-C12);
 they are never cut short. A `DTParams` validated without `parse_request` is held by Pydantic's own validation to the
-default maximum, for a page and for all rows alike; one that `parse_request` read keeps its length and its maximum
-when it is validated again. A configured maximum that is no whole number of at least 1 raises `TypeError` or
+default maximum, for a page and for all rows alike, and so is the `model_dump()` of one read with another maximum,
+validated anew; one that `parse_request` read keeps its length and its maximum when it is validated again. A key of
+the request never sets the maximum. A configured maximum that is no whole number of at least 1 raises `TypeError` or
 `ValueError` before the request is read.
 
 - **Reason:** An unbounded page is the first way a table query goes wrong; DataTables' default length menu tops at

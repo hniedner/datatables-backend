@@ -390,6 +390,12 @@ class DTParams(_Model):
         params._max_length = max_length
         return params
 
+    @property
+    def max_length(self) -> int:
+        """The most rows this request may be answered with: the ``max_length`` ``parse_request`` read it with, else
+        ``MAX_PAGE_LENGTH``. ``fetch`` holds a request for all rows (``length`` -1) to it."""
+        return self._max_length
+
 
 class DTResponse(_Model):
     """The answer DataTables expects. ``errorCode`` says which kind of failure ``error`` reports.
@@ -508,12 +514,6 @@ def _is_tree(value: object) -> TypeGuard[_Tree]:
     """Whether ``value`` is a dict of the tree ``_unflatten`` builds, whose keys are text (a request key, or a part of
     one). ``isinstance`` alone leaves its keys and values unknown to the type checker."""
     return isinstance(value, dict)
-
-
-def page_maximum(params: DTParams) -> int:
-    """The most rows ``params`` may be answered with: the ``max_length`` ``parse_request`` read it with, else
-    ``MAX_PAGE_LENGTH``. A backend holds a request for all rows (``length`` -1) to it."""
-    return params._max_length  # pyright: ignore[reportPrivateUsage]  # a module function: DTParams gains no public name
 
 
 def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTParams:

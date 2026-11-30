@@ -104,7 +104,6 @@ from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import InvalidFilter
 from .protocol import SchemaError
-from .protocol import page_maximum
 from .rows import RowHooks
 
 # Annotations only; the asyncio ones need greenlet, which a sync-only install may not have
@@ -219,7 +218,7 @@ class SQLTable:
             return refused(params, found)
         total = await self._total(source, statements)
         filtered = (await source.execute(statements.filtered)).scalar_one()
-        if (refusal := too_many_rows(params, total, filtered, page_maximum(params))) is not None:
+        if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
             return refusal
         result = await source.execute(statements.page)
         return self._response(params, total, filtered, result.mappings().all())
@@ -240,7 +239,7 @@ class SQLTable:
             return refused(params, found)
         total = self._total_sync(source, statements)
         filtered = source.execute(statements.filtered).scalar_one()
-        if (refusal := too_many_rows(params, total, filtered, page_maximum(params))) is not None:
+        if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
             return refusal
         rows = source.execute(statements.page).mappings().all()
         return self._response(params, total, filtered, rows)
@@ -268,7 +267,7 @@ class SQLTable:
         mistakes.raise_first()
         filtered = select(func.count()).select_from(filtered_rows.subquery())
         # All rows are asked for at most the maximum: the filtered count, run first, refuses any more (PRD-P13)
-        length = page_maximum(params) if params.length == ALL_ROWS else params.length
+        length = params.max_length if params.length == ALL_ROWS else params.length
         page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(length)
         return _Statements(total, filtered, page)
 

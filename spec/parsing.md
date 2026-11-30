@@ -125,6 +125,9 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
 - **SPEC-P13.9** [SQL] `length` -1 that `parse_request` read with `max_length` 4, over 5 rows, validated again by
   `DTParams.model_validate` or as a field of an app's model → `page_out_of_range` naming 4: the maximum it was read
   with stays, where the default 1000 would answer the rows.
+- **SPEC-P13.10** [core] A request that sends a `max_length` of its own (5000), as JSON and as a form, read by
+  `parse_request` with the maximum 10 → its `max_length` is 10, and `length` 11 → `MalformedRequest`: a client
+  cannot raise its own ceiling.
 - **SPEC-P14.1** [core] `columns[0][searchable]`, `columns[0][orderable]`, `columns[0][search][regex]` and
   `search[regex]` as the JSON booleans, and as the text `true` and `false` (form and JSON), read as `True` and
   `False`; as `"yes"`, `"True"`, `"TRUE"`, `"on"`, `"1"`, the empty text, the JSON integers 0, 1 and 2, or `null`, →

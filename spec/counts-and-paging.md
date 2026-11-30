@@ -77,6 +77,10 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   (PRD-C10) of `from` 0 and `size` 2, rows 9, 10; `start` 0 → `page_out_of_range` with the message of `SPEC-C12.7`
   naming 3 (never the window's message of `SPEC-E4.24`, which sends the user to an earlier page), counts 10 and 10,
   and no search; `start` 5 of 5 rows → none, and no search.
+- **SPEC-C12.9** [OS container] `length` -1 over the five documents, ordered by `id`: with the default window →
+  `a1` to `e5`, counts 5 and 5; with a table window of 3 and `start` 2 → `c3`, `d4`, `e5`, read by the reversed sort;
+  with that window and `start` 0 → `page_out_of_range`, counts 5 and 5, `data` `[]`. The cluster takes the count body
+  and the search of `size` `filtered - start`.
 - **SPEC-C13.1** [OS] Recording only, with scripted answers: with `max_result_window` 3, `start` 8 and `length` 3,
   the count answers 10 and the reversed page search answers the hits 11, 10 (an index that grew after the count) →
   rows 10, 11, no error, and no `create_pit` call.

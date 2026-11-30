@@ -14,8 +14,8 @@ and the versioning policy is in the README.
   OpenSearch; on OpenSearch the most rows answered is the smaller of `max_length` and `max_result_window`. A table
   refused this way turns paging on or raises `max_length`. Not a break: a refusal becomes an answer. `length` 0 and
   values below -1 are still refused, now with a message that names -1.
-- A `DTParams` carries the `max_length` it was read with, so two requests are equal only when they were read with the
-  same maximum: `parse_request(data, max_length=50) == parse_request(data)` is now False, since the two answer all
+- `DTParams.max_length`, read-only: the `max_length` the request was read with (`MAX_PAGE_LENGTH` for one validated
+  without `parse_request`). Two requests are equal only when they were read with the same maximum: `parse_request(data, max_length=50) == parse_request(data)` is now False, since the two answer all
   rows differently.
 
 ## [0.6.0] - 2026-11-29

@@ -1088,6 +1088,21 @@ def test_all_rows_is_read_from_json_and_from_a_form(request_: Any):
     assert parse_request(request_).length == -1
 
 
+@pytest.mark.parametrize(
+    'sent',
+    [{'draw': 1, 'max_length': 5000}, [('draw', '1'), ('max_length', '5000')]],
+    ids=['json', 'form'],
+)
+def test_a_request_cannot_raise_its_own_ceiling(sent: Any):
+    """SPEC-P13.10: `max_length` is the server's setting, so a client's key of that name is ignored, never read as the
+    limit; a model field of that name would let a request for all rows ask for every row of the table."""
+    as_pairs = isinstance(sent, list)
+    assert parse_request(sent, max_length=10).max_length == 10
+    longer = [*sent, ('length', '11')] if as_pairs else {**sent, 'length': 11}
+    with pytest.raises(MalformedRequest):
+        parse_request(longer, max_length=10)
+
+
 @pytest.mark.parametrize('length', [0, -2, 1001])
 def test_a_length_outside_one_to_the_default_limit_is_refused(length: int):
     """SPEC-P13.1: without a `max_length`, the limit is 1000; 0 and -2 are no page length and no "All"."""
