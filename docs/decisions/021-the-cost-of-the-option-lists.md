@@ -8,7 +8,7 @@ The finding: a list that fits under `max_options` reads every row of its column,
 on each request that asks for lists, and SearchPanes asks on every draw while its default mode shows the first answer's
 lists only (decision 020). On SQL the lists of an unfiltered draw took 3 to 70 times the rest of it. An index made the
 list of a column that fits at most six times cheaper and never cheap: about 35 to 100 ms per million rows per listed
-column with an index. On OpenSearch the list search took 10 to 40 times the page, unless the shard request cache
+column with an index. On OpenSearch the list search took 10 to 41 times the page, unless the shard request cache
 answered it. So the issue's "document only" outcome does not hold. Decided with the advisor (last section): an opt-in
 in-process `OptionsCache`.
 
@@ -43,7 +43,7 @@ in-process `OptionsCache`.
 On SQL, in milliseconds: the draw without lists (one count and the page), each listed column's grouped count and empty
 count, and all lists together.
 
-| Engine | Rows | Index | Count + page | `city` grouped | `city` empty | `amount` grouped | `amount` empty | All lists | Lists / draw |
+| Engine | Rows | Index | Count+page | `city` group | `city` empty | `amount` group | `amount` empty | Lists | Lists/draw |
 |---|---|---|---|---|---|---|---|---|---|
 | PostgreSQL | 1 million | none | 10.9 | 32.5 | 12.3 | 73.7 | 13.0 | 131 | 12 |
 | PostgreSQL | 1 million | yes | 10.2 | 32.7 | 0.6 | 1.3 | 1.9 | 36.5 | 3.6 |
@@ -54,7 +54,7 @@ count, and all lists together.
 | MySQL | 10 million | none | 65.3 | 1,939 | 659 | 1,352 | 498 | 4,433 | 68 |
 | MySQL | 10 million | yes | 350 | 988 | 0.8 | 7.1 | 2.1 | 998 | 2.9 |
 | SQLite | 1 million | none | 5.6 | 215 | 32.1 | 70.2 | 20.2 | 339 | 61 |
-| SQLite | 1 million | yes | 1.9 | 43.7 | 0.2 | 0.6 | 1.6 | 46.1 | 24 |
+| SQLite | 1 million | yes | 1.9 | 43.7 | 0.2 | 0.6 | 1.6 | 46.1 | 25 |
 | SQLite | 10 million | none | 55.5 | 2,577 | 325 | 757 | 199 | 3,855 | 69 |
 | SQLite | 10 million | yes | 15.3 | 427 | 0.2 | 2.3 | 1.7 | 431 | 28 |
 
@@ -74,7 +74,7 @@ What it shows:
    10 million, either way; INFERRED, no plan was read: a parallel scan and hash aggregate is as fast as walking the
    index). On MySQL and SQLite the index made it two to six times cheaper.
 2. **A column over the cap is cheap only with an index.** The grouped count asks for `max_options` + 1 groups; read
-   in index order it stops there (1 to 7 ms), while without an index it groups every row first (74 ms to 1.4 s).
+   in index order it stops there (1 to 7 ms), while without an index it groups every row first (70 ms to 1.4 s).
 3. **The empty count is cheap with an index** (a lookup of NULL and `''`), and a full scan without one.
 4. **Against the draw**, the lists cost 3 to 70 times the rest of an unfiltered draw on SQL (the last column). The
    lowest ratios are where the draw's own count is slow: MySQL's count took 350 ms at 10 million with the two extra
@@ -110,9 +110,10 @@ per TTL rather than on every draw.
 
 **7. The bound counts listed values, not lists.** A list is up to `max_options` entries, so a count of lists would
 bound nothing. MEASURED with `tracemalloc`: a cached entry (its text and its total) takes 121 bytes at 8 characters,
-152 at 40 and 367 at 255. The default of 100,000 values is about 15 MB for values of 40 characters and 37 MB at 255;
-it holds, for example, 400 scopes with five columns of 50 values each. The oldest list is dropped first (decision 008's
-rule), until the values held are within the bound.
+152 at 40 and 367 at 255. INFERRED from those, leaving out the keys and each list's own overhead: the default of
+100,000 values is about 15 MB for values of 40 characters and 37 MB at 255. It holds, for example, 400 scopes with five
+columns of 50 values each. The oldest list is dropped first (decision 008's rule), until the values held are within the
+bound; a list with no entry counts one, and a list of more values than the bound is not kept, so it drops nothing.
 
 **8. Not for #342.** A cascaded list's `count` depends on the request's filters and must never be kept under this key
 (note on #342).
@@ -147,7 +148,7 @@ from typing import Any
 
 from opensearchpy import OpenSearch
 from opensearchpy.helpers import streaming_bulk
-from sqlalchemy import Column as SQLColumn, Date, Integer, MetaData, String, Table, create_engine, text
+from sqlalchemy import Column as SQLColumn, Date, Integer, MetaData, String, Table, create_engine, event, text
 
 from datatables_backend import Column, parse_request
 from datatables_backend.opensearch import IndexColumn, SearchTable

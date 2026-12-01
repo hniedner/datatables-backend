@@ -4664,3 +4664,39 @@ def test_a_cleared_options_cache_on_opensearch_searches_the_lists_again():
     cache.clear()
     sent.append(len(lists_searched(table, client)[1]))
     assert sent == [1, 0, 1]
+
+
+async def test_the_async_fetch_searches_only_the_lists_the_cache_lacks():
+    """SPEC-C19.3 through `fetch`, which builds its list search by its own lines: with `active` cached, the request
+    listing both sends `colour`'s aggregations alone."""
+    cache = OptionsCache(ttl=60)
+    table = cached_panes_table(cache)
+    client = AsyncPanesClient()
+    await table.fetch(request('id', 'active', **PANE_OPTIONS), client)
+    response = await table.fetch(request('id', 'colour', 'active', **PANE_OPTIONS), client)
+    assert set(pane_lists(response)) == {'colour', 'active'}
+    [_, colour_search] = list_searches(client)
+    assert terms_of(colour_search) == {('colour.keyword', 1001)}
+
+
+def test_tables_with_different_max_options_on_opensearch_keep_their_own_lists():
+    """SPEC-C19.7: with one cache, the table whose `max_options` is 3 keeps `colour` as over the bound; a table with
+    the default must still list it."""
+    cache = OptionsCache(ttl=60)
+    client = PanesClient()
+    capped, _ = lists_searched(cached_panes_table(cache, options=('colour',), max_options=3), client)
+    whole, searched = lists_searched(cached_panes_table(cache, options=('colour',)), client)
+    assert capped.searchPanes is None
+    assert len(pane_lists(whole)['colour']) == len(ITEM_BUCKETS['colour.keyword'])
+    assert len(searched) == 1
+
+
+def test_a_list_search_that_missed_a_shard_keeps_nothing():
+    """SPEC-C19.8, PRD-E9: a list read from an answer that missed a shard raises, and is not kept: the next request
+    searches again, rather than answering a partial list for a whole TTL."""
+    cache = OptionsCache(ttl=60)
+    table = cached_panes_table(cache)
+    with pytest.raises(PartialResultError):
+        lists_searched(table, PanesClient(list_shards={'total': 2, 'successful': 1, 'failed': 1}))
+    _, searched = lists_searched(table, PanesClient())
+    assert len(searched) == 1

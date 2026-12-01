@@ -1480,14 +1480,14 @@ So two scopes, two base filters or two columns never share a list, by PRD-C15's 
 list can be up to the TTL old: a value can be listed that no row holds any more, and an entry's `total` can differ from
 the rows its selection finds. A list ends by its TTL, by `clear()`, or by being the oldest when the cache is full, and
 the library registers no global hooks (PRD-C16). The bound defaults to 100,000 listed values (an entry counts one, a
-column over `max_options` one), about 15 MB for values of 40 characters and 37 MB at 255; a bound below 1 is refused
-when the cache is built.
+column over `max_options` or with no entry one), about 15 MB for values of 40 characters and 37 MB at 255; a list of
+more than the bound is not kept, and a bound below 1 is refused when the cache is built.
 
 - **Reason:** A list that fits under `max_options` reads every row of the column, or every entry of its index, on each
   request that asks for lists, which SearchPanes sends on every draw, while its default mode shows the first answer's
   lists only. Measured on SQL, that is 3 to 70 times the rest of an unfiltered draw, and an index does not make it
-  cheap (`docs/decisions/021-the-cost-of-the-option-lists.md`). It is off unless given, as `total_cache` is, since a cached
-  list can be stale. Only the in-process class is accepted: a cached list holds stored values, and no store protocol
+  cheap (`docs/decisions/021-the-cost-of-the-option-lists.md`). It is off unless given, as `total_cache` is, since a
+  cached list can be stale. Only the in-process class is accepted: a cached list holds stored values, and no store protocol
   is added until an application asks for one (adding it later widens the accepted type, which breaks no caller).
 - **Priority:** should
 

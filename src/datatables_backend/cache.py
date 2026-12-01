@@ -120,8 +120,9 @@ class KeptList:
 
     @property
     def values(self) -> int:
-        """What the list counts against ``OptionsCache.max_values``: one per entry, one for a column over the cap."""
-        return 1 if self.entries is None else len(self.entries)
+        """What the list counts against ``OptionsCache.max_values``: one per entry, one for a column over the cap or
+        with no entry, so every kept list counts."""
+        return 1 if not self.entries else len(self.entries)
 
 
 class OptionsCache:
@@ -138,10 +139,10 @@ class OptionsCache:
     and the column's aggregation; the key is their SHA-256 digest. Rows scoped by anything else share a list, as they
     share a total (``TotalCache``). The lists hold the column's stored values, in this process's memory.
 
-    It holds at most ``max_values`` listed values in all (an entry counts one, a column over ``max_options`` one;
-    100,000 by default, about 15 MB for values of 40 characters and 37 MB at 255). A list stored when it is full drops
-    the lists stored longest ago until the rest fit, so a list of more than ``max_values`` entries is not kept; a
-    read changes nothing.
+    It holds at most ``max_values`` listed values in all (an entry counts one, a column over ``max_options`` or with no
+    entry one; 100,000 by default, about 15 MB for values of 40 characters and 37 MB at 255). A list stored when it is
+    full drops the lists stored longest ago until the rest fit; a list of more than ``max_values`` entries is not kept,
+    and drops nothing. A read changes nothing.
 
     Args:
         ttl: Seconds a list is kept.
@@ -175,9 +176,11 @@ class OptionsCache:
         """Keep ``kept`` under ``key``, the newest list. For the tables' own use."""
         with self._lock:
             self._drop(key)  # a list stored again is the newest, which keeps the dict in age order
+            if kept.values > self.max_values:  # it could not fit even alone: kept, it would only empty the cache
+                return
             self._entries[key] = (kept, time.monotonic())
             self._held += kept.values
-            while self._held > self.max_values:  # a list longer than the bound drops itself last: it is not kept
+            while self._held > self.max_values:
                 self._drop(next(iter(self._entries)))
 
     def clear(self) -> None:
