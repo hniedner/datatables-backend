@@ -133,6 +133,10 @@ _NUMBER_KINDS: tuple[NumberKind, ...] = get_args(cast('object', NumberKind.__val
 #: OpenSearch 3.10.0 and 2.19.7: its 400 for 65519.999 names the float 65520.0; the exact edge, 65519.998046875, is
 #: computed from that).
 _FLOAT_FORMATS = {'float': ('<f',), 'half_float': ('<f', '<e')}
+#: The largest float, and the tie between it and 2^128, which rounds to infinity. A float field rounds a whole number
+#: straight from its digits, so it holds every one below the tie (MEASURED 2026-12-01 on 3.10.0 and 2.19.7, #353)
+_FLOAT_MAX = 2**128 - 2**104
+_FLOAT_TIE = 2**128 - 2**103
 #: The largest scaled value a ``scaled_float`` field reads as it is: the number times its factor, as a double, is
 #: rounded to a long, and one beyond ±2^63 is clamped to the largest value the field holds (MEASURED 2026-11-29 on
 #: 3.10.0 and 2.19.7 with the factors 100 and 0.5, decision 011)
@@ -1514,9 +1518,7 @@ def _accepted(kind: str, sent: int | float, factor: float | None = None) -> bool
     ``_json`` made of what ``parse_number`` allowed. With ``factor``, a ``scaled_float``'s: whether the number times
     it stays within ±2^63."""
     if kind in _FLOAT_FORMATS:
-        # A whole number of 39 digits in [M - 2^74, M), M = 2^128 - 2^103, rounds to exactly M as a double and is
-        # refused here, where the server might round it straight to a float it holds: a conservative refusal
-        number = float(sent)
+        number = _float_of(sent)
         try:
             for form in _FLOAT_FORMATS[kind]:
                 # `struct.unpack` is typed `tuple[Any, ...]`; the format is one float
@@ -1528,6 +1530,15 @@ def _accepted(kind: str, sent: int | float, factor: float | None = None) -> bool
         return abs(float(sent) * factor) <= _SCALED_EDGE
     low, high = _NUMBER_BOUNDS[kind]
     return low <= sent <= high  # exact: Python compares an int and a float without rounding either
+
+
+def _float_of(sent: int | float) -> float:
+    """``sent`` as a double that a float field rounds as it rounds ``sent``. A whole number below the tie is clamped to
+    the largest float, which is exact: through a double, one of 39 digits in [tie - 2^74, tie) would round up to the
+    tie itself and overflow, where the field reads it as the largest float (#353)."""
+    if isinstance(sent, int) and abs(sent) < _FLOAT_TIE:
+        return float(max(-_FLOAT_MAX, min(sent, _FLOAT_MAX)))
+    return float(sent)
 
 
 def _number(column: Column, value: object) -> object:

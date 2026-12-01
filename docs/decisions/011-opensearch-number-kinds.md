@@ -43,7 +43,10 @@ Three more facts:
   65520.0) where `'<e'` alone gives 65504 (CI run 46091503895, 2026-11-28 UTC, `docs/databases.md`, "A `double`, `float`
   or `half_float` field keeps -0.0 apart from 0.0; `float` and `half_float` round a tiny number"), so the library rounds
   through both formats. For `float` the measurement sent only the largest value and 3.4028238e38, so the exact rounding
-  edge, 3.4028235677973366e38, is checked by the live test (below).
+  edge, 3.4028235677973366e38, is checked by the live test (below). A whole number is rounded straight from its digits
+  to a float, not through a double: 2^128-2^103-1, which a double rounds to the tie 2^128-2^103, is answered as the
+  largest float, and the tie is refused (MEASURED 2026-12-01 on 3.10.0 and 2.19.7, `term`, `terms` and `range` alike,
+  #353), so the library clamps a whole number below the tie to the largest float before it rounds.
 
 ## What follows from it
 

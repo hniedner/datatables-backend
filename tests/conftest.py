@@ -467,7 +467,10 @@ KIND_BOUNDS = {
 #: servers. `half_float-through-float` is 65519.99 and 65519.999, a pair that straddles the edge without being its last
 #: and first: a `half_float` field reads a number as a 32-bit float first, so the edge is, computed from that,
 #: 65519.998046875 (the float tie that rounds to 65520.0) and 65519.999 is the float 65520.0 (the server's 400 for it,
-#: on both servers, CI run 46091503895), where rounded straight to half it would be 65504.
+#: on both servers, CI run 46091503895), where rounded straight to half it would be 65504. `float-whole` is the last and
+#: the first whole number of `float`'s edge, 2^128 - 2^103 - 1 and 2^128 - 2^103: the server rounds a whole number
+#: straight to a float, so the first is the tie that rounds to infinity and the last is FLT_MAX, though as a double it
+#: is the tie too (measured on both servers, #353).
 NUMBER_EDGES = [
     pytest.param('byte', '2147483647', '2147483648', id='byte-high'),
     pytest.param('byte', '-2147483648', '-2147483649', id='byte-low'),
@@ -481,6 +484,8 @@ NUMBER_EDGES = [
     pytest.param('unsigned_long', '0', '-1', id='unsigned_long-low'),
     pytest.param('float', '3.4028235677973362e38', '3.4028235677973366e38', id='float-high'),
     pytest.param('float', '-3.4028235677973362e38', '-3.4028235677973366e38', id='float-low'),
+    pytest.param('float', str(2**128 - 2**103 - 1), str(2**128 - 2**103), id='float-whole-high'),
+    pytest.param('float', str(-(2**128) + 2**103 + 1), str(-(2**128) + 2**103), id='float-whole-low'),
     pytest.param('half_float', '65519', '65520', id='half_float-high'),
     pytest.param('half_float', '-65519', '-65520', id='half_float-low'),
     pytest.param('half_float', '65519.99', '65519.999', id='half_float-through-float'),

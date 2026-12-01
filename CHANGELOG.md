@@ -40,6 +40,11 @@ and the versioning policy is in the README.
   extension with its own route; the requests each page sends are captured and answered under its tests, as the
   ColumnControl pages' are.
 
+### Fixed
+
+- An OpenSearch column declared `number="float"` answers a whole number of 39 digits just below 2^128 - 2^103, which
+  the field reads as its largest value, where it was refused with `invalid_number`.
+
 ## [0.8.0] - 2026-11-30
 
 This release answers SearchPanes on the server: a selection, which used to be refused with 422, and the counts of
