@@ -1717,7 +1717,8 @@ that hold the value under the base filter and the scope. `count` equals `total` 
 included, except that in the list of the pane `searchPanesLast` names that pane's own selection is left out. When the
 request filters nothing, `count` equals `total` and no count is read. Counts are read on each request, never cached,
 and attached to the list's entries: an entry no row under the request holds has `count` 0, and a value the list does
-not hold (a list from an options cache, PRD-C19) is not counted. The rows PRD-F47's empty option
+not hold (a list from an options cache, PRD-C19) is not counted; a column whose counts hold more values than
+`max_options` gets no list, as when its list does. The rows PRD-F47's empty option
 finds are one entry `{label: '', value: null}`, listed when there are any. Entries are in ascending order of the value
 (numbers as numbers, text by code point), the empty entry last. Selecting an entry finds exactly its `total` rows,
 unless PRD-F14 or PRD-F15 refuses its value or the list comes from an options cache (PRD-C19). A column with more

@@ -856,6 +856,13 @@ def test_a_searchpanes_last_that_is_not_text_is_malformed_and_names_it(last: Any
     assert 'searchPanesLast' in str(refused.value)
 
 
+def test_a_json_null_searchpanes_last_is_absent():
+    """SPEC-F47.9: a JSON `null` names no pane, so it leaves nothing out, as no `searchPanesLast` does; refusing it
+    would fail a client that clears the key by nulling it."""
+    body = {'columns': [{'data': 'team'}], 'searchPanes': {'team': ['a']}}
+    assert parse_request({**body, 'searchPanesLast': None}) == parse_request(body)
+
+
 def test_idle_searchpanes_and_columncontrol_parameters_are_accepted():
     """SPEC-P5.3: SearchPanes sends an empty pane, and ColumnControl an empty search, on every request."""
     idle = [

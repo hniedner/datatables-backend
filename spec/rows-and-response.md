@@ -88,6 +88,7 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
   whole request's without the selection of the pane `searchPanesLast` names: that pane's `terms` and empty-entry
   aggregations are at the top, and one `filter` aggregation holding its selection wraps every other listed column's;
   with no such pane, or one with no list, every column's are at the top under the whole request's query. Each `terms`
-  aggregation is `SPEC-R8.10`'s; a column over the cap there gets no list and the WARNING
-  `datatables_too_many_options`, and a `doc_count_error_upper_bound` above 0, a failed shard or an unreadable `_shards`
-  raises `PartialResultError`. A column with no list is not counted.
+  aggregation is `SPEC-R8.10`'s. A column with no list (over the cap in the lists' search) is not counted; a column
+  whose counts come back over the cap (a cached list older than its column) gets no list and the WARNING
+  `datatables_too_many_options`; a `doc_count_error_upper_bound` above 0, a failed shard or an unreadable `_shards`
+  raises `PartialResultError`.

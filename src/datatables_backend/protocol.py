@@ -242,10 +242,6 @@ _REFUSALS = {
         "a SearchBuilder node holds both a group's keys (criteria, logic) and a criterion's (condition, data, "
         'origData, type, value). Send a group or a criterion, not both.'
     ),
-    'searchpanes_mode': (
-        'SearchPanes asked for cascadePanes or viewTotal, which the server does not answer yet. Remove that option '
-        "from the table's searchPanes settings."
-    ),
     'search_function': 'a fixed or grouped search holds a function, which the server cannot run. Give it a text term.',
     'search_group_column': "a grouped search's columns must be indexes of the request's columns.",
     'column_groups': 'a column search holds a grouped search, which belongs under search. Send it there.',
@@ -495,18 +491,17 @@ _Flag = Annotated[bool, BeforeValidator(_flag)]
 
 class PaneModes(_Model):
     """``searchPanes_options``, which SearchPanes sends on every request: a request that holds it asks for the option
-    lists (PRD-R8). ``cascade`` and ``viewTotal`` ask for counts under the whole request, which are not answered yet,
-    so either one set is refused (PRD-P5); ``viewCount`` changes nothing the server sends."""
+    lists (PRD-R8). ``cascade`` and ``viewTotal`` also ask for each option's ``count`` under the whole request;
+    ``viewCount`` changes nothing the server sends."""
 
     cascade: _Flag = False
     viewCount: _Flag = True
     viewTotal: _Flag = False
 
-    @model_validator(mode='after')
-    def _default_mode(self) -> PaneModes:
-        if self.cascade or self.viewTotal:
-            raise _refusal('searchpanes_mode')
-        return self
+    @property
+    def counted(self) -> bool:
+        """Whether the request asks for the counts under the whole request (PRD-R8)."""
+        return self.cascade or self.viewTotal
 
 
 def _not_read(_: object) -> None:
@@ -545,6 +540,9 @@ class DTParams(_Model):
     searchPanes_null: Annotated[None, BeforeValidator(_not_read)] = None
     #: Present on every SearchPanes request; it asks for the option lists (PRD-R8)
     searchPanes_options: PaneModes | None = None
+    #: The pane SearchPanes changed last, by its key in ``searchPanes``: its own selection is left out of its counts
+    #: (PRD-F47, PRD-R8)
+    searchPanesLast: str | None = None
     #: The largest ``length`` the request was read with, which ``fetch`` holds a request for all rows to (PRD-P13)
     _max_length: int = PrivateAttr(default=MAX_PAGE_LENGTH)
 
@@ -751,17 +749,17 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
     (``columns[0].search.value``, as spring-data-jpa-datatables reads them, or ``columns.0.search.value``), or mixed.
     A flat key is the request's own when its name before the first ``.``, ``[`` or ``]`` is a request parameter
     (``draw``, ``start``, ``length``, ``columns``, ``order``, ``search``, ``searchBuilder``, ``searchPanes``,
-    ``searchPanes_null``, ``searchPanes_options``). Any other key, such as DataTables' cache-buster ``_``,
-    SearchPanes' ``searchPanesLast`` or an app's own ``ajax.data`` keys, is ignored, so an app key must not begin
+    ``searchPanes_null``, ``searchPanes_options``, ``searchPanesLast``). Any other key, such as DataTables'
+    cache-buster ``_`` or an app's own ``ajax.data`` keys, is ignored, so an app key must not begin
     with one of those names followed by ``.`` or ``[``. A request key must be ``[part]`` and ``.part`` segments, a
     bracket segment holding no ``.``; an index is ``0`` or at most 9 ASCII digits without a leading zero, and ``[]``
     appends a value, never a field.
 
     SearchPanes' selections are read (PRD-F47): ``searchPanes[<data>]`` as values, an array or an object keyed by index,
     of text, numbers, booleans or ``null``; ``searchPanes_null`` is not read, and
-    ``searchPanes_options`` asks for the option lists (PRD-R8). A ``searchPanes_options`` that asks for ``cascade`` or
-    ``viewTotal`` is refused, since the library does not answer those modes yet, and so is an option that is neither
-    ``true`` nor ``false``.
+    ``searchPanes_options`` asks for the option lists (PRD-R8), with ``cascade`` or ``viewTotal`` also for the counts
+    under the whole request, which leave out the selection of the pane ``searchPanesLast`` names in its own list. An
+    option that is neither ``true`` nor ``false``, and a ``searchPanesLast`` that is not text, are refused.
 
     DataTables' fixed and grouped searches are read (PRD-F46): ``search[fixed]`` and ``columns[i][search][fixed]`` as
     terms, ``search[groups]`` and ``search[groupsFixed]`` as terms over request column indexes. A term ``function``

@@ -509,8 +509,17 @@ new DataTable('#tickets', {
   and keeps `value` as stored: a value `a<b` shows as `a<b`, and selecting it sends `a<b`. A client that renders the
   label as text would show `a&lt;b`; have it show `value`, and its own empty message for `null`. A list you add
   yourself is yours to escape.
-- **Not answered yet.** `cascadePanes` and `viewTotal` are refused with 422 until #342. DataTables 2 sends no JSON
-  body of its own, and an `ajax.data` that returns a string breaks SearchPanes, as it breaks ColumnControl; send the
+- **Cascade and view total.** With `cascadePanes` or `viewTotal` SearchPanes rebuilds every pane from each answer
+  and reads each entry's `count` beside its `total`. `count` is the entry's rows under the whole request: the base
+  filter, the scope, the global, column, SearchBuilder and ColumnControl searches and the panes, except that the pane
+  changed last (`searchPanesLast`) leaves out its own selection in its own list, so another of its values can still be
+  added. That is what SearchPanes shows when it counts the rows itself ([decision
+  022](decisions/022-searchpanes-cascade-and-view-total.md)); SpryMedia's Editor library counts under the panes'
+  selections only. Counts are read on each filtered draw, after the lists, and never cached: on SQL two more queries
+  per listed column over the filtered rows, on OpenSearch one more search. A draw that filters nothing reads none, as
+  `count` then equals `total`. With an options cache, the counts are fresh while the list can be `ttl` old: a value the
+  cached list lacks is not counted, and a `count` can exceed its `total`.
+- **The JSON pitfall.** DataTables 2 sends no JSON body of its own, and an `ajax.data` that returns a string breaks SearchPanes, as it breaks ColumnControl; send the
   default form, or use DataTables 3's `submitAs: 'json'`.
 
 A list of your own, for a column you do not declare `options=True`, goes into the dumped answer, beside the library's

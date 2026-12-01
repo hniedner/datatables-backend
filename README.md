@@ -261,7 +261,8 @@ with `columnControl: {}` hides a list that has none.
 SearchPanes is answered in its default mode: a selection finds the rows that hold the selected values, and a column
 declared `Column('status', options=True)` sends its pane the list of its values with their counts, read under the
 table's base filter and the request's scope, whole or not at all (`max_options`, default 1000). The label of each entry
-is HTML-escaped, since SearchPanes writes it into the page as HTML. `cascadePanes` and `viewTotal` are refused for now.
+is HTML-escaped, since SearchPanes writes it into the page as HTML. `cascadePanes` and `viewTotal` are answered too: each
+entry's `count` is then its rows under the whole request, as SearchPanes counts them itself.
 SearchPanes asks for the lists on every draw, and each list reads every row of its column, so a large table is given an
 `options_cache=OptionsCache(...)`, which keeps each list for a TTL.
 Set `searchPanes: { show: true }` on those columns so that SearchPanes never hides their panes
