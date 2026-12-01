@@ -33,6 +33,9 @@ and the versioning policy is in the README.
 - The docs say what is promised: of `OptionsCache`, the constructor, `clear`, `ttl` and `max_values`, not `get`,
   `put` or `KeptList`; of the log, the event names, stable from 1.0 like the error codes, not the attributes, and no
   level beyond a refusal's WARNING.
+- `datatables_request_parser(max_length=...)` in `datatables_backend.fastapi` returns a FastAPI dependency that reads
+  the request as `DataTablesParams` does, with another page-length maximum than 1000:
+  `params: Annotated[DTParams, Depends(datatables_request_parser(max_length=5000))]`.
 
 ## [0.8.0] - 2026-11-30
 

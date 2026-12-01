@@ -40,6 +40,8 @@ from pydantic import model_validator
 from pydantic_core import ErrorDetails
 from pydantic_core import PydanticCustomError
 
+from .cache import check_at_least_one
+
 if TYPE_CHECKING:
     from pydantic.functional_validators import ModelWrapValidatorHandler  # `pydantic` 2.10 does not export it
 
@@ -816,7 +818,7 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
             is read.
         ValueError: ``max_length`` is below 1, which would refuse every page; the server's mistake too.
     """
-    _check_max_length(max_length)
+    max_length = check_at_least_one('max_length', max_length, 'the most rows a page may ask for')
     request: _Request = data
     # `data` is checked as an `object` to be iterable: the annotation does not stop a caller passing anything
     if not isinstance(data, Mapping) and not _is_multi(data) and isinstance(cast('object', data), Iterable):
@@ -830,16 +832,6 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
         exc.draw = _draw(request)
         log.warning(exc.event, extra={'parameter': exc.parameter})
         raise
-
-
-def _check_max_length(max_length: object) -> None:
-    """Raises for a ``max_length`` that is no whole number of at least 1: a setting of the server, never answered as
-    the client's mistake."""
-    fix = f'max_length must be a whole number of at least 1, not {max_length!r}: pass the most rows a page may ask for.'
-    if isinstance(max_length, bool) or not isinstance(max_length, int):
-        raise TypeError(fix)
-    if max_length < 1:
-        raise ValueError(fix)
 
 
 def _malformed(parameter: str | None = None, fix: str | None = None) -> MalformedRequest:

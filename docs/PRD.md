@@ -208,7 +208,8 @@ they are never cut short. A `DTParams` validated without `parse_request` is held
 default maximum, for a page and for all rows alike, and so is the `model_dump()` of one read with another maximum,
 validated anew; one that `parse_request` read keeps its length and its maximum when it is validated again. A key of
 the request never sets the maximum. A configured maximum that is no whole number of at least 1 raises `TypeError` or
-`ValueError` before the request is read.
+`ValueError` before the request is read. The FastAPI dependency `DataTablesParams` reads with the default
+maximum, and `datatables_request_parser(max_length=...)` returns one that reads with another.
 
 - **Reason:** An unbounded page is the first way a table query goes wrong; DataTables' default length menu tops at
   100 (READ, 3.1.6 dataTables.mjs:12421), so 1000 leaves room for a larger choice. DataTables sends `-1` whenever

@@ -45,6 +45,7 @@ APPROVED = {
     'datatables_backend.fastapi': {
         'DataTablesParams',
         'parse_datatables_request',
+        'datatables_request_parser',
         'DATATABLES_OPENAPI_RESPONSES',  # owner-approved on #295
         'DATATABLES_OPENAPI_REQUEST',
     },
