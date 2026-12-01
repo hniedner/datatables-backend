@@ -305,7 +305,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `Each value in the filter on "price" must be a number between -1.7e308 and 1.7e308.`; `abc` keeps
   `The filter on "price" needs one number, written like 42 or -3.5.`
 - **SPEC-F25.2** [SQL] On `price` (a `BigInteger`), `=` `9223372036854775808` → errorCode `invalid_number`;
-  `9223372036854775807` is answered. With `price` redeclared as a `SmallInteger`, `=` `32768` → `invalid_number`.
+  `9223372036854775807` is answered. With `price` redeclared as a `SmallInteger`, `=` `32768` → `invalid_number`;
+  redeclared as a `TypeDecorator` over a `BigInteger`, `=` `1099511627776` (2^40) is answered.
   Given a row whose `price` is -9223372036854775807: `=` `-9223372036854775807` → that row (a whole number is
   compared as the integer written, not as a float, which would hold -9223372036854775808).
 - **SPEC-F25.3** [all] SearchBuilder `=` on `price` reads `+7`, `7.`, `.7E+1` and `7` with white space around it as

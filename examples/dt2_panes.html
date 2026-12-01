@@ -70,14 +70,20 @@
     });
 
     // A user's mistake comes back as HTTP 200 with `error`. On an HTTP error (422 for a malformed request, 500 for a
-    // server failure) DataTables passes no JSON, only the request, so the page shows its status; status 0 means no
-    // answer came (the server is down or unreachable)
+    // server failure) or an answer that is not JSON (a proxy's or a login page's HTML) DataTables passes no JSON, only
+    // the request, so the page says which; status 0 means no answer came (the server is down or unreachable). After
+    // such a failure DataTables leaves its processing indicator showing and ignores `processing(false)` (its draw
+    // never ends), so the page hides the indicator itself
     table.on('xhr', (e, settings, json, xhr) => {
-      const failure = xhr.status
-        ? `the server answered HTTP ${xhr.status}. The response in the Network tab or the server's log says why.`
-        : 'the server did not answer. Check that it is running.';
+      const failure =
+        xhr.status === 200
+          ? 'the server\'s answer was not JSON. The response in the Network tab says what answered.'
+          : xhr.status
+            ? `the server answered HTTP ${xhr.status}. The response in the Network tab or the server's log says why.`
+            : 'the server did not answer. Check that it is running.';
       document.querySelector('#items-error').textContent =
         json ? (json.error ?? '') : `The table could not load: ${failure}`;
+      if (!json) table.table().container().querySelector('.dt-processing').style.display = 'none';
     });
   </script>
 </body>

@@ -98,8 +98,13 @@ and just above it, their negatives, and ±1e300, in a `term`, a `terms`, and a `
 - `below` (scaled value 2^63 - 1024) finds nothing in a `term`, as a number no document holds.
 
 So the edge is a scaled value of ±2^63, inclusive, for both factors. The library computes the product as a double.
-Whether the server rounds the product as a double or exactly decides only a number within one unit in the last
-place of the edge, and the two factors measured do not tell them apart (INFERRED; #237). `IndexColumn(...,
-scaling_factor=...)` refuses a number beyond it with `invalid_number` (`_SCALED_EDGE` in `opensearch.py`). Without
+OpenSearch 3.3 and later do the same: `ScaledFloatFieldMapper.scale` is `parse(input) * scalingFactor`, so their
+product is the library's to the bit. 2.19 and 3.0 to 3.2 multiply the two numbers' shortest decimal forms exactly and
+round the result to a double, which may differ from the library's by one unit in the last place (READ in the source of
+each of these branches and `main` on 2026-12-01, not run). Near 2^63 that unit is 1024 or 2048, and 2^63 and the
+double above it both round to the largest long, so on those releases a number within one unit of the edge finds what
+the edge or the double next to it finds, or is refused: none the library sends is clamped further than the edge itself
+is.
+`IndexColumn(..., scaling_factor=...)` refuses a number beyond the edge with `invalid_number` (`_SCALED_EDGE` in `opensearch.py`). Without
 the factor the clamp stays a stated limit. `_field_caps` does not report `scaling_factor` (decision 013), so the
 start-up check cannot compare a declared factor with the mapping's.

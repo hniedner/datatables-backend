@@ -1767,8 +1767,9 @@ a listed column (decision 017).
 `Numeric` that is no float, or a `Boolean`, declared as that kind, and on OpenSearch for a string column with a keyword
 field, a whole-number field (`long`, `integer`, `short`, `byte`) and a boolean; on any other column, an unsearchable
 one, one with a search-value hook, and OpenSearch's `_id`, it raises `SchemaError` at construction. On OpenSearch a value
-the keyword field holds no term for (one longer than its `ignore_above`) is in no list. A list the app builds and adds
-itself is the app's, and the library does not escape it.
+the keyword field holds no term for (one longer than its `ignore_above`) is in no list. On SQL a stored value over 255
+code points, or one holding a control character other than LF and CR, is listed, and selecting it is refused (PRD-F14,
+PRD-F15). A list the app builds and adds itself is the app's, and the library does not escape it.
 
 - **Reason:** SearchPanes shows the lists the answer carries and nothing else under server-side processing, keyed by
   the column's `data`, and writes a label into the page as HTML (RUN on DataTables 3.1.6 and 2.3.8, decision 020); a
