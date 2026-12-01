@@ -1473,9 +1473,12 @@ statements with their bound values, on OpenSearch the index, the base filter, th
 So two scopes, two base filters or two columns never share a list, by PRD-C15's rule. A column with more entries than
 `max_options` is kept as such: it is not read again, and its WARNING is logged when it is read, once per TTL. A cached
 list can be up to the TTL old: a value can be listed that no row holds any more, and an entry's `total` can differ from
-the rows its selection finds. The counts of PRD-R8's cascade and view-total modes are read fresh, so an entry's `count`
-can exceed its `total`, and a value the cached list lacks is not counted; on a request that filters nothing they are
-the cached totals, as old as those. A list ends by its TTL, by `clear()`, or by being the oldest when the cache is full, and
+the rows its selection finds. The counts of PRD-R8's cascade and view-total modes are read fresh. On SQL a request in
+those modes that filters reads its lists with them and puts the lists in the cache, unless the cache holds a column as
+over `max_options`, while one that filters nothing answers the cached lists, so within a TTL the totals shown can
+change between the two. On OpenSearch the counts are attached to the cached list, so an entry's `count` can exceed its
+`total`, and a value the cached list lacks is not counted; on a request that filters nothing they are the cached
+totals, as old as those. A list ends by its TTL, by `clear()`, or by being the oldest when the cache is full, and
 the library registers no global hooks (PRD-C16). The bound defaults to 100,000 listed values (an entry counts one, a
 column over `max_options` or with no entry one), about 15 MB for values of 40 characters and 37 MB at 255; a list of
 more than the bound is not kept, and a bound below 1 is refused when the cache is built.
@@ -1715,10 +1718,12 @@ zeros, a boolean `true` or `false`); `label` is that text HTML-escaped (`&`, `<`
 that hold the value under the base filter and the scope. `count` equals `total` unless `searchPanes_options` sets
 `cascade` or `viewTotal` (PRD-F47); then it is the rows that hold the value under the whole request, every filter
 included, except that in the list of the pane `searchPanesLast` names that pane's own selection is left out. When the
-request filters nothing, `count` equals `total` and no count is read. Counts are read on each request that filters, never cached,
-and attached to the list's entries: an entry no row under the request holds has `count` 0, and a value the list does
-not hold (a list from an options cache, PRD-C19) is not counted; a column whose counts hold more values than
-`max_options` gets no list, as when its list does. The rows PRD-F47's empty option
+request filters nothing, `count` equals `total` and no count is read. Counts are read on each request that filters
+and never cached, and an entry no row under the request holds has `count` 0. On SQL the list is read with its counts,
+the two groupings joined on the value so that the database compares them, whatever spelling a collation names a group
+by. On OpenSearch the counts are attached to the list's entries: a value the list does not hold (a list from an
+options cache, PRD-C19) is not counted, and a column whose counts hold more values than `max_options` gets no list, as
+when its list does. The rows PRD-F47's empty option
 finds are one entry `{label: '', value: null}`, listed when there are any. Entries are in ascending order of the value
 (numbers as numbers, text by code point), the empty entry last. Selecting an entry finds exactly its `total` rows,
 unless PRD-F14 or PRD-F15 refuses its value or the list comes from an options cache (PRD-C19). A column with more

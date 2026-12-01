@@ -515,11 +515,16 @@ new DataTable('#tickets', {
   changed last (`searchPanesLast`) leaves out its own selection in its own list, so another of its values can still be
   added. That is what SearchPanes shows when it counts the rows itself ([decision
   022](decisions/022-searchpanes-cascade-and-view-total.md)); SpryMedia's Editor library counts under the panes'
-  selections only. Counts are read on each filtered draw, after the lists, and never cached: on SQL two more queries
-  per listed column over the filtered rows, on OpenSearch one more search. A draw that filters nothing reads none, as
-  `count` then equals `total`. With an options cache, the counts are fresh while the list can be `ttl` old: a value the
-  cached list lacks is not counted, and a `count` can exceed its `total`.
-- **The JSON pitfall.** DataTables 2 sends no JSON body of its own, and an `ajax.data` that returns a string breaks SearchPanes, as it breaks ColumnControl; send the
+  selections only. Counts are read on each filtered draw and never cached; a draw that filters nothing reads none, as
+  `count` then equals `total`. On SQL a filtered draw reads each list with its counts in one statement, the grouping
+  over every row joined to the grouping under the request, so the database matches them under its own collation;
+  MEASURED on SQLite with 1 million rows and an index on the column, that statement took 43 ms against 44 ms for the
+  list alone. So with `options_cache` on, a filtered draw in these modes still reads the list (every row, or every
+  index entry, of the column), and puts it in the cache; a draw that filters nothing answers the cached list, so the
+  totals shown can change between the two within `ttl`. On OpenSearch the counts are one more search after the lists',
+  attached to the cached list: a value it lacks is not counted, and a `count` can exceed its `total`.
+- **The JSON pitfall.** DataTables 2 sends no JSON body of its own, and an `ajax.data` that returns a string breaks
+  SearchPanes, as it breaks ColumnControl; send the
   default form, or use DataTables 3's `submitAs: 'json'`.
 
 A list of your own, for a column you do not declare `options=True`, goes into the dumped answer, beside the library's

@@ -6795,32 +6795,66 @@ def test_a_last_pane_with_no_list_leaves_nothing_out(session: Session):
     assert item_ids(response) == [1]
 
 
+#: A SQLite table whose `colour` ignores case, as MySQL's and SQL Server's default collations do
+nocase_tints = Table(
+    'dtb_test_nocase_tints',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True),
+    SQLColumn('colour', String(collation='NOCASE')),
+    SQLColumn('active', Boolean),
+)
+
+
+@pytest.mark.parametrize('active', ['true', 'false'])
+def test_a_count_belongs_to_its_entry_whichever_spelling_the_database_groups_by(active: str):
+    """SPEC-R8.17: under a collation that ignores case `red` and `RED` are one entry, and the database may
+    name a group by either spelling, a different one for the rows under the request than for every row. A count matched
+    to its entry by the text would then read 0 for one of the two filters here (each keeps one spelling); each is 1.
+    Run on SQLite's `NOCASE`, as CI's MySQL, MariaDB and SQL Server legs first showed it."""
+    engine = create_engine('sqlite://')
+    nocase_tints.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            nocase_tints.insert(),
+            [{'id': 1, 'colour': 'red', 'active': True}, {'id': 2, 'colour': 'RED', 'active': False}],
+        )
+    table = SQLTable(nocase_tints, [Column('id'), Column('colour', options=True), Column('active')])
+    params = request('id', 'colour', 'active', searchPanes={'active': [active]}, searchPanesLast='active', **CASCADE)
+    with Session(engine) as database_session:
+        response = table.fetch_sync(params, database_session)
+    engine.dispose()
+    [entry] = listed(response)['colour']
+    assert (entry['value'].lower(), entry['total'], entry['count']) == ('red', 2, 1)
+
+
 @pytest.mark.usefixtures('item_rows')
 def test_counts_are_read_after_the_lists_and_only_when_they_can_differ_from_the_totals(session: Session):
-    """SPEC-R8.14: a count is a grouped query over the filtered rows per listed column (decision 022), work that a
-    request filtering nothing, or one in the default mode, does not need: there `count` equals `total`. A filtered
-    request in cascade mode reads, after the same list statements as in the default mode, one grouped count and one
-    count of the empty rows per listed column. Catches counts read on every request, counts never read, and counts
-    read before (or instead of) the lists."""
+    """SPEC-R8.14: a count is a second grouping under the request's filters, joined to the list's on the value
+    (decision 022), work that a request filtering nothing, or one in the default mode, does not need: there `count`
+    equals `total` and the list statements are the plain ones. A filtered request in cascade mode reads each list with
+    its counts: per listed column one grouped statement and one of the empty rows, no more. Catches counts read on
+    every request, counts never read, and counts read in statements of their own beside the lists (which a collation
+    that ignores case would group by another spelling, SPEC-R8.11)."""
     unfiltered, unfiltered_read = lists_read(session, counted_items, modes=CASCADE)
     default, default_read = lists_read(session, counted_items, search={'value': 'apple'})
     cascade, cascade_read = lists_read(session, counted_items, modes=CASCADE, search={'value': 'apple'})
     for response in (unfiltered, default):
         assert all(entry['count'] == entry['total'] for entries in listed(response).values() for entry in entries)
     assert (len(unfiltered_read), len(default_read)) == (4, 4)
-    assert cascade_read[:4] == default_read
-    counts = cascade_read[4:]
-    assert len(counts) == 4
-    assert sum('GROUP BY' in statement.upper() for statement in counts) == 2, counts
+    assert not any('JOIN' in statement.upper() for statement in default_read), default_read
+    assert len(cascade_read) == 4
+    assert not set(cascade_read) & set(default_read), cascade_read
+    assert sum('JOIN' in statement.upper() for statement in cascade_read) == 2, cascade_read
     assert cascade.error is None
 
 
 @pytest.mark.usefixtures('item_rows')
 def test_counts_are_read_on_every_request_and_attached_to_a_cached_list(session: Session):
-    """SPEC-C19.9: counts depend on the request, so they are never cached (decision 022): a cached count would show
-    the first request's numbers. The list stays the cached one: `teal`, added since, is not listed (a count must not
-    add an entry), and `red` counts 2 rows while its cached `total` says 1. A request with `cascade` that filters
-    nothing reads nothing and answers the cached totals as counts."""
+    """SPEC-C19.9: on SQL a filtered request with `cascade` reads each list with its counts (decision 022), so
+    neither comes from the cache: a cached count would show the first request's numbers, and a cached list
+    beside fresh counts could name a group by another spelling. The list it reads replaces the cached one: `teal`,
+    added since, is listed, and the request after it that filters nothing reads nothing and answers that list's totals
+    as counts."""
     table = item_table(options=('colour', 'active'), options_cache=OptionsCache(ttl=60))
     body: dict[str, Any] = {'searchPanes': {'active': ['true']}, 'searchPanesLast': 'active'}
     _, first_read = lists_read(session, table, modes=CASCADE, **body)
@@ -6832,17 +6866,41 @@ def test_counts_are_read_on_every_request_and_attached_to_a_cached_list(session:
         ],
     )
     second, second_read = lists_read(session, table, modes=CASCADE, **body)
-    assert (len(first_read), len(second_read)) == (8, 4)
+    assert (len(first_read), len(second_read)) == (4, 4)
     folded = case_folded_by_collation(session)
-    colour: Counts = {'RED': (1, 1), 'blue': (1, 0), 'red': (1, 2), 'reddish': (1, 0)}
+    colour: Counts = {'RED': (1, 1), 'blue': (1, 0), 'red': (2, 2), 'reddish': (1, 0), 'teal': (1, 1)}
     assert counts_of(second, folded) == {
-        'colour': {'blue': (1, 0), 'red': (2, 3), 'reddish': (1, 0)} if folded else colour,
-        'active': {'false': (1, 1), 'true': (2, 4), None: (1, 1)},
+        'colour': case_folded(colour) if folded else colour,
+        'active': {'false': (1, 1), 'true': (4, 4), None: (1, 1)},
     }
     unfiltered, unfiltered_read = lists_read(session, table, modes=CASCADE)
     assert unfiltered_read == []
-    cached: Counts = {'RED': (1, 1), 'blue': (1, 1), 'red': (1, 1), 'reddish': (1, 1)}
+    cached: Counts = {'RED': (1, 1), 'blue': (1, 1), 'red': (2, 2), 'reddish': (1, 1), 'teal': (1, 1)}
     assert counts_of(unfiltered, folded) == {
         'colour': case_folded(cached) if folded else cached,
-        'active': {'false': (1, 1), 'true': (2, 2), None: (1, 1)},
+        'active': {'false': (1, 1), 'true': (4, 4), None: (1, 1)},
     }
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_column_the_cache_holds_as_over_the_cap_is_not_counted(session: Session):
+    """SPEC-C19.9: a column the options cache holds as over `max_options` is neither read nor counted by a filtered
+    request with `cascade`: reading it with its counts on every such draw would scan the columns with the
+    most values again, which the cache is there to stop. `active` (3 entries) is still read with its counts."""
+    table = item_table(options=('colour', 'active'), options_cache=OptionsCache(ttl=60), max_options=3)
+    lists_read(session, table)
+    response, read = lists_read(session, table, modes=CASCADE, search={'value': 'apple'})
+    assert len(read) == 2
+    assert sum('JOIN' in statement.upper() for statement in read) == 1, read
+    assert set(listed(response)) == {'active'}
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_column_over_the_cap_read_with_its_counts_warns_once(session: Session, caplog: pytest.LogCaptureFixture):
+    """SPEC-R8.7, SPEC-R8.16: with no cache, a filtered request with `cascade` reads `colour` (4 entries) with its
+    counts and finds it over `max_options=3`: no list, and one WARNING, not a second for its counts."""
+    table = item_table(options=('colour', 'active'), max_options=3)
+    with caplog.at_level('WARNING', logger='datatables_backend'):
+        response, _ = lists_read(session, table, modes=CASCADE, search={'value': 'apple'})
+    assert set(listed(response)) == {'active'}
+    assert [record.message for record in caplog.records] == ['datatables_too_many_options']

@@ -82,8 +82,9 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
 - **SPEC-R8.14** [all] Recording: no count is read when it cannot differ from `total`. With `cascade` and nothing
   filtering, every `count` equals its `total` and the only list reads are `SPEC-R8.10`'s ([SQL] its two statements per
   column); a filtered request with the default `searchPanes_options` has `count` equal to `total` and reads no count
-  either. A filtered request with `cascade` reads its counts after the lists: [SQL] per listed column one count of the
-  empty rows and one grouped count under the request; [OS] one more search of `size` 0.
+  either. A filtered request with `cascade` reads its counts: [SQL] in place of the list statements, per listed column
+  one grouped statement joining the grouping over the base filter and the scope to the one under the request, and
+  one count of the empty rows under both; [OS] after the lists' search, one more search of `size` 0.
 - **SPEC-R8.15** [all] With `cascade`, for the pane `searchPanesLast` names and for a pane without a selection,
   replacing that pane's selection by one entry's `value` (`null` for the empty entry) answers `recordsFiltered` equal
   to that entry's `count` (a property over generated rows and selections, on every backend).
@@ -95,3 +96,7 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
   whose counts come back over the cap (a cached list older than its column) gets no list and the WARNING
   `datatables_too_many_options`; a `doc_count_error_upper_bound` above 0, a failed shard or an unreadable `_shards`
   raises `PartialResultError`.
+- **SPEC-R8.17** [SQLite] On a `colour` column declared `COLLATE NOCASE` holding `red` (row 1, `active` true) and
+  `RED` (row 2, `active` false), with `cascade`, a pane `active` and `searchPanesLast=active`: `colour` is one entry of
+  `total` 2 and `count` 1, whether the pane selects `true` or `false`, whichever spelling the database names the group
+  by.

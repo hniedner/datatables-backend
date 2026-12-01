@@ -79,15 +79,169 @@ What the requests carried [RUN]:
 
 - Counts are read only when the request sets `cascade` or `viewTotal`, and only when something filters; otherwise
   `count` equals `total`, as the client shows `total` alone then.
-- Counts depend on the request, so they are never cached. A list from the options cache (PRD-C19) can be older: the
-  counts are attached to its entries, a value it lacks is not counted, and a `count` can exceed its `total`.
+- Counts depend on the request, so they are never cached.
 - On OpenSearch the counts are one more search of `size` 0 after the lists' (not aggregations on the page's search,
-  so an answer refused after the counts, `page_out_of_range`, reads none, and the page's search stays as it was). The last pane's selection is held once: the query is the request without it,
-  the last pane's aggregations sit at the top, and one `filter` aggregation of that selection wraps the others, so a
-  selection of up to 256 values is not copied per column into PRD-C17's clause count.
-- Cost: in these modes each filtered draw reads, per listed column, one grouped count and one count of the empty rows
-  over the filtered rows (decision 021 measured the unfiltered list at about 35 to 100 ms per million rows per column
-  on SQL with an index on the column, and up to six times that without one).
+  so an answer refused after the counts, `page_out_of_range`, reads none, and the page's search stays as it was). The
+  last pane's selection is held once: the query is the request without it, the last pane's aggregations sit at the
+  top, and one `filter` aggregation of that selection wraps the others, so a selection of up to 256 values is not
+  copied per column into PRD-C17's clause count. A list from the options cache (PRD-C19) can be older: the counts are
+  attached to its entries, a value it lacks is not counted, and a `count` can exceed its `total`. A keyword's terms are
+  exact (or both normalised alike), so a count always finds its entry.
+- On SQL the list is read with its counts (next section).
+
+## On SQL: the count and the list are grouped by the database together
+
+The first build read the counts in statements of their own, grouped under the request, and attached them to the
+list's entries by the value's text. CI's MySQL, MariaDB and SQL Server legs failed [RUN, PR #347]: under a collation
+that ignores case, `GROUP BY` names a group by any one of its spellings, and the list (over every row) and the counts
+(over the filtered rows) named `red` and `RED`'s group differently, so the count was not found and read 0. A collation
+that ignores accents or trailing spaces does the same. Matching in Python cannot follow every collation, so the
+database compares: decided with the advisor 2026-11-30.
+
+Two forms were measured [MEASURED 2026-11-30, SQLite 3.53.1 on an arm64 workstation, decision 021's table of 1
+million rows with an index on `city` and on `amount`, `city`'s 1,000 values listed, a pane `amount` = 31 changed last,
+median of 5 warm runs, `bench342.py` below, which times what the library sends: the one-pass row with that
+form's build, not committed, the joined row with the build here]:
+
+| Form | `city`'s grouped statement |
+| --- | --- |
+| The list alone, default mode (decision 021) | 44 ms |
+| One pass: `COUNT(*)` and `SUM(CASE WHEN <request> THEN 1 ELSE 0 END)` per group, over every row | 776 ms |
+| Two groupings joined on the value: over every row, and under the request | 43 ms |
+| (The grouping under the request alone, sent by hand) | 0.1 ms |
+
+The one pass needs the request's columns for every row, so it is a table pass, 18 times the list. The joined form
+keeps the index-only list pass and an index-served count, and the database compares the two groups' values, so a
+collation decides as it does for the selection. It rests on a derived column keeping its column's collation: SQLite's
+`NOCASE` shows it (SPEC-R8.17), and CI's three case-insensitive legs check it. PostgreSQL and MySQL were not measured.
+
+What follows: a filtered request in these modes reads the list with its counts in one statement per column (and one
+for the empty rows), so its totals are fresh, and it puts the list in the options cache under the list's own key; a
+column the cache holds as over `max_options` is neither read nor counted. A request that filters nothing still answers
+the cached list, so within a TTL the totals shown can change between the two.
+
+`bench342.py`, run as `python bench342.py 1000000` with the library installed:
+
+```python
+"""#342: the cost of reading an option list with its counts on SQL, on decision 021's table (SQLite).
+
+Usage: python bench342.py ROWS   (builds /tmp/dtb342/bench.sqlite once per ROWS, indexes city and amount)
+
+Times, per statement the library sends (send to next send, as decision 021), the median of 5 warm runs of:
+  list      the default mode, nothing filtered: `city`'s grouped count and its empty count (the list alone)
+  with_counts  cascade, a pane `amount` = 31 changed last, so `city` is counted under it: the list with its counts
+and, sent by hand, the grouping under the request alone:
+  filtered  SELECT city, count(*) ... WHERE amount = 31 GROUP BY city  (plus its empty count)
+"""
+
+import statistics
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import Column as SQLColumn, Date, Integer, MetaData, String, Table, create_engine, event, text
+
+from datatables_backend import Column, parse_request
+from datatables_backend.sqlalchemy import SQLTable
+
+ROWS = int(sys.argv[1])
+PATH = Path(f'/tmp/dtb342/bench-{ROWS}.sqlite')
+NAMES = ('id', 'name', 'city', 'amount', 'created')
+TABLE = Table(
+    'dtb_bench',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('name', String(40)),
+    SQLColumn('city', String(40)),
+    SQLColumn('amount', Integer),
+    SQLColumn('created', Date),
+)
+LOAD = (
+    'INSERT INTO dtb_bench WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < {rows}) '
+    "SELECT n, 'item ' || n, 'city' || ((n * 7919) % 1000), (n * 31) % 100000, date('2000-01-01', '+' || (n % 9000)"
+    " || ' days') FROM s"
+)
+
+
+def load(engine: Any) -> None:
+    with engine.begin() as conn:
+        TABLE.create(conn)
+        conn.execute(text(LOAD.format(rows=ROWS)))
+        conn.execute(text('CREATE INDEX dtb_bench_city ON dtb_bench (city)'))
+        conn.execute(text('CREATE INDEX dtb_bench_amount ON dtb_bench (amount)'))
+        conn.execute(text('ANALYZE dtb_bench'))
+
+
+def body(cascade: bool) -> Any:
+    columns = [
+        {'data': n, 'name': '', 'searchable': True, 'orderable': True, 'search': {'value': '', 'regex': False}}
+        for n in NAMES
+    ]
+    extra: dict[str, Any] = {'searchPanes': {'amount': ['31']}, 'searchPanesLast': 'amount'} if cascade else {}
+    return parse_request(
+        {
+            'draw': 1,
+            'start': 0,
+            'length': 10,
+            'columns': columns,
+            'order': [{'column': 0, 'dir': 'asc'}],
+            'searchPanes_options': {'cascade': cascade, 'viewCount': True, 'viewTotal': False},
+            **extra,
+        }
+    )
+
+
+def timed(engine: Any, cascade: bool) -> dict[str, float]:
+    starts: list[tuple[str, float]] = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):  # noqa: ARG001, ANN001
+        starts.append((statement, time.perf_counter()))
+
+    table = SQLTable(TABLE, [Column(n, options=n == 'city') for n in NAMES])
+    with engine.connect() as conn:
+        conn.exec_driver_sql('SELECT 1')
+        event.listen(engine, 'before_cursor_execute', before)
+        response = table.fetch_sync(body(cascade), conn)
+        end = time.perf_counter()
+        event.remove(engine, 'before_cursor_execute', before)
+    ends = [t for _, t in starts[1:]] + [end]
+    times = [(s, (e - t) * 1000) for (s, t), e in zip(starts, ends, strict=True)]
+    lists = times[-2:]  # the grouped count and the empty count come last
+    assert 'GROUP BY' in lists[0][0], lists[0][0]
+    assert ('JOIN' in lists[0][0]) == cascade, lists[0][0]
+    assert response.searchPanes is not None and len(response.searchPanes.options['city']) == 1000
+    return {'grouped_ms': lists[0][1], 'empty_ms': lists[1][1], 'all_ms': sum(ms for _, ms in times)}
+
+
+def filtered(engine: Any) -> float:
+    with engine.connect() as conn:
+        start = time.perf_counter()
+        conn.execute(
+            text('SELECT city, count(*) FROM dtb_bench WHERE amount = 31 AND city IS NOT NULL GROUP BY city')
+        ).all()
+        conn.execute(text('SELECT count(*) FROM dtb_bench WHERE amount = 31 AND city IS NULL')).all()
+        return (time.perf_counter() - start) * 1000
+
+
+def main() -> None:
+    fresh = not PATH.exists()
+    engine = create_engine(f'sqlite:///{PATH}')
+    if fresh:
+        load(engine)
+    out: dict[str, Any] = {'rows': ROWS}
+    for label, cascade in (('list', False), ('with_counts', True)):
+        timed(engine, cascade)  # warm
+        runs = [timed(engine, cascade) for _ in range(5)]
+        out[label] = {k: round(statistics.median(r[k] for r in runs), 1) for k in runs[0]}
+    filtered(engine)
+    out['filtered_ms'] = round(statistics.median(filtered(engine) for _ in range(5)), 1)
+    engine.dispose()
+    print(out)
+
+
+main()
+```
 
 ## The harness
 

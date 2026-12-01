@@ -87,7 +87,6 @@ from ._plan import check_declaration
 from ._plan import check_max_options
 from ._plan import check_name
 from ._plan import check_options
-from ._plan import counted_columns
 from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
@@ -110,12 +109,13 @@ from .cache import read_total_async
 from .cache import require_sync_store
 from .cache import write_total
 from .cache import write_total_async
-from .columns import Column  # noqa: TC001  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
+from .columns import Column  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
 from .opensearch import IndexColumn  # loads no OpenSearch client library
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import InvalidFilter
+from .protocol import PaneLists
 from .protocol import SchemaError
 from .rows import RowHooks
 
@@ -139,6 +139,11 @@ type _SyncSource = Session | Connection
 type _Expr = ColumnElement[object]
 #: The SELECT of a page: one value per declared column
 type _Rows = Select[*tuple[object, ...]]
+#: A list's statements: its column, the count of its empty rows and its values grouped with their rows
+type _Grouped = Select[object, int]
+type _Listed = tuple[Column, Select[int], _Grouped]
+#: The same with a second count per row, the rows under the request (PRD-R8)
+type _Counts = tuple[Column, Select[int, int], Select[object, int, int]]
 #: A number as a column compares it (``_number``): a Python value, or a bound parameter that carries its own type
 type _Compared = int | float | Decimal | _Expr
 
@@ -166,10 +171,12 @@ class _Statements:
     all_rows: bool
     #: For each key of an option list the request asks for (PRD-R8): its column, the count of its empty rows, and its
     #: other values grouped with their rows, at most one more than the table's ``max_options``
-    lists: dict[str, tuple[Column, Select[int], Select[object, int]]]
-    #: The same two statements for each list under the whole request, the pane ``searchPanesLast`` names leaving out
-    #: its own selection in its own list: the counts of PRD-R8, read only when the request asks for them
-    counts: dict[str, tuple[Column, Select[int], Select[object, int]]]
+    lists: dict[str, _Listed]
+    #: The same two statements for each list with a second count, the rows under the whole request (the pane
+    #: ``searchPanesLast`` names leaving out its own selection in its own list): the totals and the counts of PRD-R8 in
+    #: one pass, so an entry's count is its own group's whatever spelling a collation groups by. Read only when the
+    #: request asks for counts
+    counts: dict[str, _Counts]
 
 
 class SQLTable:
@@ -256,12 +263,7 @@ class SQLTable:
             return refusal
         result = await source.execute(statements.page)
         response = self._response(params, total, filtered, result.mappings().all())
-        kept = {key: await self._kept(source, *listed) for key, listed in statements.lists.items()}
-        counted = {
-            key: await self._read(source, *statements.counts[key])
-            for key in counted_columns(kept, asked=counts_asked(params, filtered=not statements.unfiltered))
-        }
-        response.searchPanes = option_lists(kept, counted)
+        response.searchPanes = await self._option_lists(params, source, statements)
         return response
 
     def fetch_sync(
@@ -283,12 +285,7 @@ class SQLTable:
             return refusal
         rows = source.execute(statements.page).mappings().all()
         response = self._response(params, total, filtered, rows)
-        kept = {key: self._kept_sync(source, *listed) for key, listed in statements.lists.items()}
-        counted = {
-            key: self._read_sync(source, *statements.counts[key])
-            for key in counted_columns(kept, asked=counts_asked(params, filtered=not statements.unfiltered))
-        }
-        response.searchPanes = option_lists(kept, counted)
+        response.searchPanes = self._option_lists_sync(params, source, statements)
         return response
 
     # -- building ---------------------------------------------------------------------------------------------------
@@ -324,7 +321,7 @@ class SQLTable:
         last_key, last = request.last_pane or (None, None)
         without_last = [condition for node, condition in built if node is not last]
         counts = {
-            key: (column, *self._list(column, [*limits, *(without_last if key == last_key else conditions)], dialect))
+            key: (column, *self._counted_list(column, limits, without_last if key == last_key else conditions, dialect))
             for key, column in listed.items()
         }
         return _Statements(
@@ -347,6 +344,35 @@ class SQLTable:
             .where(*limits, not_(empty))
             .group_by(expr)
             .limit(self.max_options + 1)
+        )
+        return counted, grouped
+
+    def _counted_list(
+        self,
+        column: Column,
+        limits: Sequence[ColumnElement[bool]],
+        conditions: Sequence[ColumnElement[bool]],
+        dialect: Dialect,
+    ) -> tuple[Select[int, int], Select[object, int, int]]:
+        """``_list``'s two statements, each with a second count, the rows under ``conditions`` (PRD-R8). The values are
+        grouped twice, over the base filter and the scope and under ``conditions`` too, and the two joined on the
+        value: the database compares them, so a count meets its own group whatever spelling a collation that ignores
+        case, accents or trailing spaces names each group by, and each grouping can be served by an index."""
+        expr = self._sql(column)
+        empty = _empty(expr, self._type_of(column), dialect)
+        source = self.source
+        totals = select(expr.label('value'), func.count().label('rows')).select_from(source)
+        totals = totals.where(*limits, not_(empty)).group_by(expr).subquery()
+        under = select(expr.label('value'), func.count().label('rows')).select_from(source)
+        under = under.where(*limits, *conditions, not_(empty)).group_by(expr).subquery()
+        grouped = (
+            select(totals.c.value, totals.c.rows, func.coalesce(under.c.rows, 0))
+            .select_from(totals.outerjoin(under, totals.c.value == under.c.value))
+            .limit(self.max_options + 1)
+        )
+        counted = select(
+            select(func.count()).select_from(source).where(*limits, empty).scalar_subquery(),
+            select(func.count()).select_from(source).where(*limits, *conditions, empty).scalar_subquery(),
         )
         return counted, grouped
 
@@ -484,6 +510,73 @@ class SQLTable:
         values = [(value, rows) for value, rows in await source.execute(grouped)]
         return kept_list(column, self._counted(values, (await source.execute(empty)).scalar_one()), self.max_options)
 
+    async def _option_lists(self, params: DTParams, source: _AsyncSource, statements: _Statements) -> PaneLists | None:
+        """The answer's option lists (PRD-R8): each from the options cache or read, or, when the request asks for
+        counts, read with them in one pass, unless the cache holds it as over the cap."""
+        asked = counts_asked(params, filtered=not statements.unfiltered)
+        kept: dict[str, KeptList] = {}
+        counted: dict[str, KeptList] = {}
+        for key, listed in statements.lists.items():
+            if asked and not self._known_over(source, *listed):
+                kept[key], counted[key] = await self._read_counted(source, listed, statements.counts[key])
+            else:
+                kept[key] = await self._kept(source, *listed)
+        return option_lists(kept, counted)
+
+    def _option_lists_sync(self, params: DTParams, source: _SyncSource, statements: _Statements) -> PaneLists | None:
+        """``_option_lists`` on a sync source."""
+        asked = counts_asked(params, filtered=not statements.unfiltered)
+        kept: dict[str, KeptList] = {}
+        counted: dict[str, KeptList] = {}
+        for key, listed in statements.lists.items():
+            if asked and not self._known_over(source, *listed):
+                kept[key], counted[key] = self._read_counted_sync(source, listed, statements.counts[key])
+            else:
+                kept[key] = self._kept_sync(source, *listed)
+        return option_lists(kept, counted)
+
+    def _known_over(self, source: _AsyncSource | _SyncSource, _: Column, empty: Select[int], grouped: _Grouped) -> bool:
+        """Whether the options cache holds the column's list as over the cap, so it is neither read nor counted."""
+        cache = self.options_cache
+        if cache is None:
+            return False
+        kept = cache.get(self._total_key(source, empty, grouped))
+        return kept is not None and kept.entries is None
+
+    async def _read_counted(self, source: _AsyncSource, listed: _Listed, counts: _Counts) -> tuple[KeptList, KeptList]:
+        """A column's list and its counts under the request, read in one pass (PRD-R8); the list replaces the one the
+        options cache holds."""
+        column, empty, grouped = counts
+        rows = [tuple(row) for row in await source.execute(grouped)]
+        both = self._both(column, rows, tuple((await source.execute(empty)).one()))
+        self._keep(source, listed, both[0])
+        return both
+
+    def _read_counted_sync(self, source: _SyncSource, listed: _Listed, counts: _Counts) -> tuple[KeptList, KeptList]:
+        """``_read_counted`` on a sync source."""
+        column, empty, grouped = counts
+        rows = [tuple(row) for row in source.execute(grouped)]
+        both = self._both(column, rows, tuple(source.execute(empty).one()))
+        self._keep(source, listed, both[0])
+        return both
+
+    def _both(
+        self, column: Column, rows: Sequence[tuple[object, ...]], empty: tuple[object, ...]
+    ) -> tuple[KeptList, KeptList]:
+        """The list and the counts of one read: each group's value with its total, and with its count. A column over the
+        cap gets no list and so no counts, and its WARNING once."""
+        totals = kept_list(
+            column, self._counted([(row[0], _whole(row[1])) for row in rows], _whole(empty[0])), self.max_options
+        )
+        if totals.entries is None:  # over the cap: no list, so nothing is counted
+            return totals, totals
+        counts = Counted([(row[0], _whole(row[2])) for row in rows], _whole(empty[1]))
+        return totals, kept_list(column, counts, self.max_options)
+
+    def _keep(self, source: _AsyncSource | _SyncSource, listed: _Listed, kept: KeptList) -> None:
+        if self.options_cache is not None:
+            self.options_cache.put(self._total_key(source, listed[1], listed[2]), kept)
+
     def _kept_sync(
         self, source: _SyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
     ) -> KeptList:
@@ -544,6 +637,11 @@ class SQLTable:
 
 
 # -- SQL helpers ---
+
+
+def _whole(value: object) -> int:
+    """A count read from a row of untyped values."""
+    return int(cast('int', value))
 
 
 def _escape_like(value: str) -> str:
