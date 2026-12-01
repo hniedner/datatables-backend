@@ -32,6 +32,7 @@ from typing import get_args
 import unicodedata
 
 from .cache import KeptList
+from .cache import check_at_least_one
 from .columns import Column
 from .columns import ColumnType
 from .protocol import ALL_ROWS
@@ -1859,17 +1860,6 @@ def _split_on_bars(tokens: Sequence[tuple[str, bool]], alone: bool) -> list[str]
 
 #: The most entries of one option list a table answers unless it is given another ``max_options``
 MAX_OPTIONS = 1000
-
-
-def check_at_least_one(name: str, value: object, meaning: str) -> int:
-    """``value``, a whole number of at least 1: a setting of the server named ``name``, raised when the table is built
-    with a message that ends with ``meaning``, what to pass."""
-    fix = f'{name} must be a whole number of at least 1, not {value!r}: pass {meaning}.'
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(fix)
-    if value < 1:
-        raise ValueError(fix)
-    return value
 
 
 def check_max_options(max_options: object) -> int:

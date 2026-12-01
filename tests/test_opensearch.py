@@ -2502,7 +2502,7 @@ def test_fetch_sync_with_a_store_returning_awaitables_raises_and_never_drops_one
         cached.fetch_sync(params, Client())
 
 
-@pytest.mark.parametrize('given', [object(), {}], ids=['plain-object', 'dict'])
+@pytest.mark.parametrize('given', [object(), {}, OptionsCache()], ids=['plain-object', 'dict', 'options-cache'])
 def test_a_total_cache_without_get_and_put_fails_when_the_search_table_is_built(given: Any):
     """SPEC-C18.5: found at start-up, naming the argument, as on SQL."""
     with pytest.raises(TypeError, match='total_cache'):

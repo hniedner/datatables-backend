@@ -34,6 +34,7 @@ from sqlalchemy import Interval
 from sqlalchemy import Join
 from sqlalchemy import Numeric
 from sqlalchemy import SmallInteger
+from sqlalchemy import SQLColumnExpression
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import and_
@@ -144,8 +145,9 @@ type _SyncSource = Session | Connection
 #: matters, the code reads ``column.type`` at run time. SQLTable reads its columns through a plain FromClause, whose
 #: columns SQLAlchemy types ``KeyedColumnElement[Any]``, so they fit
 type _Expr = ColumnElement[object]
-#: A base filter: an expression, or SQL text in ``text()``, which SQLAlchemy reads as a condition
-type _Limit = ColumnElement[bool] | TextClause
+#: A base filter or a scope: an expression (a mapped class's attribute too), or SQL text in ``text()``, which
+#: SQLAlchemy reads as a condition
+type _Limit = SQLColumnExpression[bool] | TextClause
 #: The SELECT of a page: one value per declared column
 type _Rows = Select[*tuple[object, ...]]
 #: A list's statements: its column, the count of its empty rows and its values grouped with their rows
@@ -221,7 +223,7 @@ class SQLTable:
 
     source: FromClause
     columns: tuple[Column, ...]
-    base_filter: ColumnElement[bool] | TextClause | None
+    base_filter: SQLColumnExpression[bool] | TextClause | None
     rows: RowHooks
     total_cache: TotalStore | AsyncTotalStore | None
     _tie_breakers: list[_Expr]
@@ -232,7 +234,7 @@ class SQLTable:
         columns: Sequence[Column],
         *,
         unique_key: str | Sequence[str] | None = None,
-        base_filter: ColumnElement[bool] | TextClause | None = None,
+        base_filter: SQLColumnExpression[bool] | TextClause | None = None,
         rows: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_options: int = 1000,
@@ -257,7 +259,7 @@ class SQLTable:
         self._tie_breakers = _tie_breakers_of(self.columns, source, unique_key)
 
     async def fetch(
-        self, params: DTParams, source: _AsyncSource, /, *, scope: ColumnElement[bool] | None = None
+        self, params: DTParams, source: _AsyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
     ) -> DTResponse:
         """Answer one request on an ``AsyncSession`` or ``AsyncConnection``.
 
@@ -289,7 +291,7 @@ class SQLTable:
         return await self._with_lists(response, source, lists, statements.plain, kept)
 
     def fetch_sync(
-        self, params: DTParams, source: _SyncSource, /, *, scope: ColumnElement[bool] | None = None
+        self, params: DTParams, source: _SyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
     ) -> DTResponse:
         """``fetch`` for a ``Session`` or ``Connection``, with the same ``scope``.
 
@@ -315,9 +317,7 @@ class SQLTable:
 
     # -- building ---------------------------------------------------------------------------------------------------
 
-    def _statements(
-        self, params: DTParams, dialect: Dialect, scope: ColumnElement[bool] | None, lists: Listing
-    ) -> _Statements:
+    def _statements(self, params: DTParams, dialect: Dialect, scope: _Limit | None, lists: Listing) -> _Statements:
         """Every statement of the request, built before any runs: a bad filter never leaves a half-run query.
 
         Raises:
@@ -362,13 +362,11 @@ class SQLTable:
             plain=plain,
         )
 
-    def _limits(self, scope: ColumnElement[bool] | None) -> list[_Limit]:
+    def _limits(self, scope: _Limit | None) -> list[_Limit]:
         """The base filter and the scope, those that are set."""
         return [limit for limit in (self.base_filter, scope) if limit is not None]
 
-    def _plain(
-        self, columns: Sequence[Column], scope: ColumnElement[bool] | None, dialect: Dialect
-    ) -> dict[str, _Listed]:
+    def _plain(self, columns: Sequence[Column], scope: _Limit | None, dialect: Dialect) -> dict[str, _Listed]:
         """The statements of each column's own list under the base filter and the scope, by the column's name."""
         limits = self._limits(scope)
         return {column.name: (column, *self._list(column, limits, dialect)) for column in columns}
@@ -746,9 +744,9 @@ def _dialect(source: _AsyncSource | _SyncSource) -> Dialect:
 
 
 def _check_base_filter(base_filter: object) -> _Limit | None:
-    """``base_filter``, a SQL expression or None. SQLAlchemy refuses plain text only when a statement runs it, which is
-    a user's request, so it is refused here."""
-    if base_filter is None or isinstance(base_filter, ClauseElement):
+    """``base_filter``, a SQL expression (SQL text in ``text()`` too) or None. SQLAlchemy refuses plain text, a table
+    or a ``select()`` only when a statement runs it, which is a user's request, so they are refused here."""
+    if base_filter is None or isinstance(base_filter, SQLColumnExpression | TextClause):  # an ORM attribute too
         return cast('_Limit | None', base_filter)
     raise TypeError(
         f'base_filter must be a SQL expression, not {type(base_filter).__name__}: build it from the columns '

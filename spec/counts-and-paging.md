@@ -125,8 +125,9 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   once, as a hit is not put again (PRD-C16) ([SQL] two unfiltered requests; [OS] two with a global search `x`, as an
   unfiltered one puts its own search's count each time, PRD-C8).
 - **SPEC-C14.8** [all] `TotalCache(ttl=...)` and `OptionsCache(ttl=...)` (PRD-C19) with `0`, `-1` or NaN raise
-  `ValueError`, and with `'5m'` or `True` raise `TypeError`; each message names `ttl`. `ttl=math.inf` builds: a
-  total is kept until the bound drops it.
+  `ValueError`, and with `'5m'` or `True` raise `TypeError`; each message names `ttl`. `max_entries` and
+  `max_values` of `True` or `2.5` raise `TypeError` naming the argument. With `ttl=math.inf` a total put is still
+  found after the clock has moved on.
 - **SPEC-C15.1** [SQL] Given a `team` column holding `red` in rows 1 and 3 and `green` in row 4, of 5 rows: two
   tables over the same source whose base filters differ only in the bound value (`team = 'red'`, `team = 'green'`)
   and share one cache, each sent a global search `e` → `recordsTotal` 2 and 1.
@@ -178,8 +179,8 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   contains `call fetch`, before any statement or search is sent. With a store whose methods are plain functions
   returning awaitables, it raises the same on a request that calls `get` and on one that only calls `put` ([OS], an
   unfiltered request; [SQL] either).
-- **SPEC-C18.5** [all] `object()` and a `dict` (it has `get` but no `put`) as `total_cache` raise `TypeError` whose
-  message names `total_cache` when the table is built.
+- **SPEC-C18.5** [all] `object()`, a `dict` (it has `get` but no `put`) and an `OptionsCache` (whose `get` and `put`
+  keep lists) as `total_cache` raise `TypeError` whose message names `total_cache` when the table is built.
 - **SPEC-C19.1** [all] Recording, with `SPEC-R8.1`'s table given an `OptionsCache` and `colour` and `active` declared
   `options=True`, through `fetch_sync` and through `fetch`: two requests with `searchPanes_options` within the TTL
   answer the same lists; the first reads both lists, the second reads none ([SQL] no grouped or empty count runs; [OS]

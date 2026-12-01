@@ -46,7 +46,6 @@ from ._plan import Part
 from ._plan import Plan
 from ._plan import Range
 from ._plan import TextOneOf
-from ._plan import check_at_least_one
 from ._plan import check_declaration
 from ._plan import check_flags
 from ._plan import check_hook
@@ -72,6 +71,7 @@ from .cache import AsyncTotalStore
 from .cache import KeptList
 from .cache import OptionsCache
 from .cache import TotalStore
+from .cache import check_at_least_one
 from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import key_digest
