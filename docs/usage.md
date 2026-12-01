@@ -419,9 +419,9 @@ malformed request and a mapping check that could not run at WARNING, and an Open
 be verified at ERROR. Each record's message starts with a fixed event name (such as `datatables_number_unreadable`) and
 its fields are record attributes (such as `error_code`, `column`, `parameter`, `index`), never a value the client
 sent. The attribute keeps Python's `error_code`, where the answer's key is `errorCode`. The event names are stable
-from 1.0, like the error codes, so renaming one is a breaking change; the attributes and the level are not promised,
-and a release may add an event. An app
-on structlog renders them with its own processors through `ProcessorFormatter`, with `ExtraAdder` to keep the fields:
+from 1.0, like the error codes, so renaming one is a breaking change. The attributes are not promised, nor the level
+beyond a refusal's WARNING (PRD-E13), and a release may add an event. An app on structlog renders them with its own
+processors through `ProcessorFormatter`, with `ExtraAdder` to keep the fields:
 
 ```python
 import logging
