@@ -36,6 +36,9 @@ and the versioning policy is in the README.
 - `datatables_request_parser(max_length=...)` in `datatables_backend.fastapi` returns a FastAPI dependency that reads
   the request as `DataTablesParams` does, with another page-length maximum than 1000:
   `params: Annotated[DTParams, Depends(datatables_request_parser(max_length=5000))]`.
+- The example application has a SearchPanes page and a SearchBuilder page for DataTables 3 and DataTables 2, each
+  extension with its own route; the requests each page sends are captured and answered under its tests, as the
+  ColumnControl pages' are.
 
 ## [0.8.0] - 2026-11-30
 

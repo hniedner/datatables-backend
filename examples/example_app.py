@@ -1,18 +1,20 @@
-"""A FastAPI application on SQLite that answers the same table to a DataTables 3 and a DataTables 2 page, with invented
-data.
+"""A FastAPI application on SQLite that answers the same table, with invented data, to a page per DataTables major
+(3 and 2) and extension: ColumnControl, SearchPanes and SearchBuilder.
 
 Run it from the repository root (the uvicorn here is an overlay: it adds nothing to pyproject.toml or the lockfile):
 
     uv sync
     uv run --with uvicorn uvicorn example_app:app --app-dir examples
 
-then open http://127.0.0.1:8000/, which links the two pages. Each loads its DataTables and ColumnControl (and, for
+then open http://127.0.0.1:8000/, which links the six pages. Each loads DataTables and its extensions (and, for
 DataTables 2, jQuery) from a CDN, so it needs the network.
 Nothing in `examples/` ships in the wheel or the sdist.
 """
 
 from collections.abc import AsyncGenerator
 from collections.abc import AsyncIterator
+from collections.abc import Awaitable
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import date
 from datetime import timedelta
@@ -70,8 +72,20 @@ items_table = Table(
 # An in-memory database: one connection, shared, so every request sees the rows the lifespan wrote
 engine = create_async_engine('sqlite+aiosqlite://', poolclass=StaticPool)
 
-# The types come from the SQL columns; a name is the table's column and the page's `data`
-items = SQLTable(items_table, [Column(name) for name in ('id', 'label', 'colour', 'size', 'added', 'status')])
+
+def declared(*listed: str) -> list[Column]:
+    """The table's six columns, the `listed` ones `options=True`: each answer then lists their values for the
+    extensions. The types come from the SQL columns; a name is the table's column and the page's `data`."""
+    return [Column(name, options=name in listed) for name in ('id', 'label', 'colour', 'size', 'added', 'status')]
+
+
+# The ColumnControl pages list nothing from the data: their status list has static options
+items = SQLTable(items_table, declared())
+# The SearchPanes pages show a pane for colour and one for status, built from the lists each answer carries
+panes_items = SQLTable(items_table, declared('colour', 'status'))
+# The SearchBuilder pages offer colour, size, added and status: each but the date (which SearchBuilder picks from a
+# calendar) is listed, so `=` shows a select of its values (`searchbuilder_options=True`) instead of a text box
+builder_items = SQLTable(items_table, declared('colour', 'size', 'status'), searchbuilder_options=True)
 
 
 @asynccontextmanager
@@ -96,23 +110,40 @@ def static_page(name: str) -> str:
     return Path(__file__).with_name(name).read_text(encoding='utf-8')
 
 
-@app.get('/', response_class=HTMLResponse)
-async def index() -> str:
-    return static_page('index.html')
+# One page per extension and tested DataTables major, each a fixed file (no file name is built from the request)
+PAGES = {
+    '/': 'index.html',
+    '/dt3/': 'dt3.html',
+    '/dt2/': 'dt2.html',
+    '/dt3/panes/': 'dt3_panes.html',
+    '/dt2/panes/': 'dt2_panes.html',
+    '/dt3/builder/': 'dt3_builder.html',
+    '/dt2/builder/': 'dt2_builder.html',
+}
 
 
-# One page per tested DataTables major, each a fixed file (no file name is built from the request); both post to the
-# one route below
-@app.get('/dt3/', response_class=HTMLResponse)
-async def page_dt3() -> str:
-    return static_page('dt3.html')
+def static_route(name: str) -> Callable[[], Awaitable[str]]:
+    async def page() -> str:
+        return static_page(name)
+
+    return page
 
 
-@app.get('/dt2/', response_class=HTMLResponse)
-async def page_dt2() -> str:
-    return static_page('dt2.html')
+for path, name in PAGES.items():
+    app.add_api_route(path, static_route(name), response_class=HTMLResponse)
 
 
+# The page with ColumnControl (dt3.html, dt2.html) posts here
 @app.post('/items/table', responses=DATATABLES_OPENAPI_RESPONSES, openapi_extra=DATATABLES_OPENAPI_REQUEST)
 async def items_table_route(params: DataTablesParams, opened: SessionDep) -> dict[str, Any]:
     return (await items.fetch(params, opened)).to_dict()
+
+
+@app.post('/items/panes', responses=DATATABLES_OPENAPI_RESPONSES, openapi_extra=DATATABLES_OPENAPI_REQUEST)
+async def items_panes_route(params: DataTablesParams, opened: SessionDep) -> dict[str, Any]:
+    return (await panes_items.fetch(params, opened)).to_dict()
+
+
+@app.post('/items/builder', responses=DATATABLES_OPENAPI_RESPONSES, openapi_extra=DATATABLES_OPENAPI_REQUEST)
+async def items_builder_route(params: DataTablesParams, opened: SessionDep) -> dict[str, Any]:
+    return (await builder_items.fetch(params, opened)).to_dict()

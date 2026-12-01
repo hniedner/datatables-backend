@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>datatables-backend example: SearchBuilder on DataTables 3</title>
+  <!-- DataTables 3.1.6, DateTime 2.2.0 (SearchBuilder needs it for a date column) and SearchBuilder 2.1.1 from
+       jsDelivr, pinned, with the sha384 of the npm package's own file -->
+  <link rel="stylesheet"
+        href="https://cdn.jsdelivr.net/npm/datatables.net-dt@3.1.6/css/dataTables.dataTables.css"
+        integrity="sha384-2k9uLoQeYmuou+pC4erXygdeL+yT3d6Ila9GLHKP6ePBTHikB2cJUBB+WvpOcROP" crossorigin="anonymous">
+  <link rel="stylesheet"
+        href="https://cdn.jsdelivr.net/npm/datatables.net-datetime@2.2.0/dist/dataTables.dateTime.css"
+        integrity="sha384-ovJQ7MLb7CitVJhff2vQW38SAN5gjjV1jMYWTnRoN++4abrn0zRY+jpJo+tUDro2" crossorigin="anonymous">
+  <link rel="stylesheet"
+        href="https://cdn.jsdelivr.net/npm/datatables.net-searchbuilder-dt@2.1.1/css/searchBuilder.dataTables.css"
+        integrity="sha384-i17sKA6S8+uJJ8r68bsHujhGWbtp5UETfenKVbYF0mAi16atJ+y0sNGw+rbSbBZJ" crossorigin="anonymous">
+  <style>
+    body { font-family: sans-serif; margin: 2rem; }
+    #items-error { color: #b00020; min-height: 1.5em; }
+    .hint { color: #444; max-width: 40rem; }
+  </style>
+</head>
+<body>
+  <h1>Items <small>(SearchBuilder, DataTables 3)</small></h1>
+  <p id="items-error" role="alert"></p>
+  <p class="hint">
+    Add a condition, pick a column and a condition, then a value: Colour, Size and Status offer their values
+    in a select for "Equals", Added a calendar.
+  </p>
+  <table id="items" class="display" style="width: 100%">
+    <thead>
+      <tr><th>Id</th><th>Label</th><th>Colour</th><th>Size</th><th>Added</th><th>Status</th></tr>
+    </thead>
+  </table>
+
+  <script src="https://cdn.jsdelivr.net/npm/datatables.net@3.1.6/js/dataTables.js"
+          integrity="sha384-kjMsuXECk5iOSaQaDlW6suB6KfPnl2jvIbEUafAqXP/+UmkXRGxDu+LGphwJANSL"
+          crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/datatables.net-datetime@2.2.0/dist/dataTables.dateTime.js"
+          integrity="sha384-Rgdt9JSB+897nn+zuPyeEieaHG6dXONvJUDISA9VlIA5JMzgSPqBXEWPCxb6oJs1"
+          crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/datatables.net-searchbuilder@2.1.1/js/dataTables.searchBuilder.js"
+          integrity="sha384-DsvVw6R7nqPCSYuGftgE58RXCvpM9rGeaNvFTfvqgJvNOmJS9EyQLiaDVubTQ9m+"
+          crossorigin="anonymous"></script>
+  <script>
+    // No alert(): every DataTables warning goes to the console; the page also shows a failed or refused request (`xhr`)
+    DataTable.ext.errMode = (settings, techNote, message) => console.warn(message);
+
+    const table = new DataTable('#items', {
+      serverSide: true,
+      processing: true,
+      ajax: { url: '/items/builder', type: 'POST' },
+      layout: { top1: 'searchBuilder' },
+      // Only the columns the server lists (colour, size, status) and the date: a column without a list would get a
+      // text box for "Equals" where the others get a select, and SearchBuilder cannot mix the two
+      searchBuilder: { columns: [2, 3, 4, 5] },
+      columns: [
+        { data: 'id' },
+        { data: 'label' },
+        { data: 'colour' },
+        { data: 'size' },
+        { data: 'added' },
+        { data: 'status' },
+      ],
+    });
+
+    // A user's mistake comes back as HTTP 200 with `error`. On an HTTP error (422 for a malformed request, 500 for a
+    // server failure) DataTables passes no JSON, only the request, so the page shows its status; status 0 means no
+    // answer came (the server is down or unreachable)
+    table.on('xhr', (e, settings, json, xhr) => {
+      const failure = xhr.status
+        ? `the server answered HTTP ${xhr.status}. The response in the Network tab or the server's log says why.`
+        : 'the server did not answer. Check that it is running.';
+      document.querySelector('#items-error').textContent =
+        json ? (json.error ?? '') : `The table could not load: ${failure}`;
+    });
+  </script>
+</body>
+</html>
