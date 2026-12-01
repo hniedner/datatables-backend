@@ -45,7 +45,8 @@ and the versioning policy is in the README.
 - An OpenSearch column declared `number="float"` answers a whole number of 39 digits just below 2^128 - 2^103, which
   the field reads as its largest value, where it was refused with `invalid_number`.
 - The example pages say that an answer was not JSON, where they said the server answered HTTP 200, and hide
-  DataTables' processing indicator after a failed request, which DataTables leaves showing.
+  DataTables' processing indicator after a failed request, which DataTables leaves showing until a later request
+  succeeds; the README's client snippet hides it too, and says why.
 
 ## [0.8.0] - 2026-11-30
 
