@@ -110,8 +110,7 @@ def test_the_builder_makes_the_requests_the_page_sends(major: str):
 @pytest.mark.parametrize('as_json', [False, True], ids=['form', 'json'])
 def test_the_first_draw_is_the_first_page_of_every_row(client: TestClient, as_json: bool):
     """The page's first request, as a form and as the JSON of `submitAs: 'json'` (which keeps the form's
-    Content-Type). The answer holds the four keys DataTables reads and no `error: null`, which a route annotated
-    `-> DTResponse` would add."""
+    Content-Type). The answer holds the four keys DataTables reads and no `error: null`."""
     answer = post(client, page_request(1), as_json=as_json)
     assert set(answer) == KEYS
     assert answer['recordsTotal'] == answer['recordsFiltered'] == len(example_app.SEED)
