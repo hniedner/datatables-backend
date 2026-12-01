@@ -410,24 +410,26 @@ table, set a limit where the query runs. Each engine's setting is listed in
   only part of the hits. `fetch` raises `PartialResultError` for it and logs `opensearch_answer_partial` (PRD-E9,
   PRD-E14), so a partial page is never shown as complete.
 
-On SQL, the search box is the slow part on a large table. It searches every searchable column for the term with
-`LIKE '%term%'` (`ILIKE` on PostgreSQL), and INFERRED, no ordinary index serves a pattern that starts with `%`, so the
-database reads every row: for the count of a search, and for its page too when the search matches few rows. MEASURED
-(PostgreSQL and MySQL on a 4 vCPU, 8 GiB server, SQLite on an arm64 workstation, warm): the count takes about 0.4 s per
-million rows, so about 4 s at 10 million rows. The page of a search that matches many rows, or a page in key order
-without a search, takes about 1 ms at every size. Up to 10 million rows, the page of a search that matches almost no row
-takes as long as the count on MySQL and SQLite, and about three times as long on PostgreSQL: 13 s at 10 million rows,
-after a 4.6 s count. On OpenSearch the same search, its exact count included, takes about 20 ms warm at 10 million
-documents. The numbers are in [decision 019](decisions/019-the-filtered-count-on-large-tables.md).
+On SQL, the search box is the slow part on a large table. It searches its searchable columns for each word of the
+term with `LIKE '%word%'` (`ILIKE` on PostgreSQL), and INFERRED, no ordinary index serves a pattern that starts with
+`%`, so the database reads every row: for the count of a search, and for its page too when the search matches few
+rows. MEASURED (PostgreSQL and MySQL on a 4 vCPU, 8 GiB server, SQLite on an arm64 workstation, warm): the count takes
+about 0.4 s per million rows, so about 4 s at 10 million rows. The page of a search that matches many rows, or a page
+in key order without a search, takes about 1 ms at every size. Up to 10 million rows, the page of a search that matches
+almost no row takes as long as the count on MySQL and SQLite, and about three times as long on PostgreSQL: 13 s at
+10 million rows, after a 4.6 s count. On OpenSearch the same search, its exact count included, takes about 20 ms warm
+at 10 million documents. The numbers are in [decision 019](decisions/019-the-filtered-count-on-large-tables.md).
 
-The cure is an index that serves a substring search, or the OpenSearch backend. On PostgreSQL, the `pg_trgm` extension's
-GIN index serves `ILIKE '%term%'` (`CREATE EXTENSION pg_trgm`, then
-`CREATE INDEX ON items USING gin (name gin_trgm_ops)`). NOT MEASURED here: how much it saves on these tables. INFERRED: the box searches its columns joined by
-`OR`, so an index helps only when every searchable column has one. A column that does not hold text is searched through
-an expression that writes it as text (such as `CAST(amount AS VARCHAR)`), which needs an index on that same expression.
-`searchable=False` leaves a column out of every search; declare it on a column nobody searches by its text. MySQL,
-MariaDB, SQL Server and SQLite have no index that `LIKE '%term%'` on the table itself uses (from their documentation,
-not run): their full-text indexes answer their own query syntax, which the library does not write.
+The cure is the OpenSearch backend (above) or, INFERRED, an index that serves a substring search. On PostgreSQL, the
+`pg_trgm` extension's GIN index serves `ILIKE '%word%'` (from its documentation, not run): `CREATE EXTENSION pg_trgm`,
+then `CREATE INDEX ON items USING gin (name gin_trgm_ops)`. NOT MEASURED here: whether, and how much, it saves on
+these tables, and whether the planner picks it over walking the key's index for a page. INFERRED: the box joins its
+columns by `OR`, so an index helps only when every searchable column has one. A column that does not hold text is
+searched through an expression that writes it as text (such as `CAST(amount AS VARCHAR)`), which needs an index on
+that same expression. `searchable=False` leaves a column out of every search; declare it on a column nobody searches
+by its text. MySQL, MariaDB, SQL Server and SQLite have no index that `LIKE '%word%'` on the table itself uses (from
+their documentation, not run): their full-text indexes answer their own query syntax, which the library does not
+write.
 
 The library does not stop a query when its client leaves; whether anything does is up to the application's stack.
 With FastAPI on uvicorn, a route keeps running after its client disconnects, whether it is `async def` or `def`. Its
