@@ -115,9 +115,9 @@ _HOLDS: Mapping[ColumnType, str] = {
 }
 
 #: Every mistake a user can make, by the fixed name it is logged under: the ``errorCode`` it is answered with, and
-#: its step in the order that decides which of a request's mistakes is answered (PRD-E3). The names are internal
-#: for now. ``parse_request`` logs a malformed request under two more: ``datatables_request_malformed`` and
-#: ``datatables_length_refused``.
+#: its step in the order that decides which of a request's mistakes is answered (PRD-E3). The names are stable
+#: from 1.0 (docs/usage.md). ``parse_request`` logs a malformed request under two more:
+#: ``datatables_request_malformed`` and ``datatables_length_refused``.
 MISTAKES: Mapping[str, tuple[ErrorCode, int]] = {
     'datatables_control_character': ('invalid_character', 1),
     'datatables_tree_too_deep': ('invalid_filter', 1),

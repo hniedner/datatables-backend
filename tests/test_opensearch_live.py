@@ -528,8 +528,7 @@ def test_searchbuilder_contains_with_padding_finds_the_text_inside_it(client: Op
 
 @pytest.mark.parametrize(
     ('column', 'expected'),
-    # Main answered every row on both (run 45075131757); the target: analysed text holds no space, the wildcard `* *`
-    # finds the rows holding one, as SQL's substring does
+    # analysed text holds no space; the wildcard `* *` finds the rows holding one, as SQL's substring does
     [('only_text', []), ('both', ['p4', 'p5'])],
 )
 def test_searchbuilder_contains_of_one_space(client: OpenSearch, column: str, expected: list[str]):
