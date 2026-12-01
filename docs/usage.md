@@ -418,8 +418,10 @@ The library logs through the standard library's `logging`, under the logger `dat
 malformed request and a mapping check that could not run at WARNING, and an OpenSearch answer that is partial or cannot
 be verified at ERROR. Each record's message starts with a fixed event name (such as `datatables_number_unreadable`) and
 its fields are record attributes (such as `error_code`, `column`, `parameter`, `index`), never a value the client
-sent. The attribute keeps Python's `error_code`, where the answer's key is `errorCode`. An app
-on structlog renders them with its own processors through `ProcessorFormatter`, with `ExtraAdder` to keep the fields:
+sent. The attribute keeps Python's `error_code`, where the answer's key is `errorCode`. The event names are stable
+from 1.0, like the error codes, so renaming one is a breaking change. The attributes are not promised, nor the level
+beyond a refusal's WARNING (PRD-E13), and a release may add an event. An app on structlog renders them with its own
+processors through `ProcessorFormatter`, with `ExtraAdder` to keep the fields:
 
 ```python
 import logging
@@ -494,7 +496,10 @@ new DataTable('#tickets', {
   the rows a selection finds; call `clear()` after a write that must show at once. A column over `max_options` is kept
   as such, so its WARNING is logged once per `ttl`. The cache holds the listed values in the process's memory, at
   most `max_values` of them (100,000 by default, about 15 MB for values of 40 characters), the oldest lists dropped
-  first. It accepts only an `OptionsCache`; there is no store protocol for the lists.
+  first. Its constructor, `clear()`, `ttl` and `max_values` are the API; `get`, `put` and `KeptList` serve the
+  tables and may change in any release. A table accepts only an `OptionsCache`: there is no store protocol for the
+  lists, and one is designed when an application asks for it
+  ([decision 021](decisions/021-the-cost-of-the-option-lists.md)).
 - **Which columns.** On SQL a column whose type is a string type or an `Enum`, an integer, a `Numeric` that is no float,
   or a `Boolean`, declared as that kind; on OpenSearch a string column with a keyword field, a `long`, `integer`,
   `short` or `byte` field, and a boolean. On OpenSearch a value longer than the keyword field's `ignore_above` (256

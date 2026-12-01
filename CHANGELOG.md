@@ -30,6 +30,9 @@ and the versioning policy is in the README.
 
 - `FixedSearch`, `GroupedSearch`, `ColumnControl`, `ColumnControlSearch`, `PaneModes` and `Condition` are exported
   from `datatables_backend`: each is the type of a field reachable from `DTParams`.
+- The docs say what is promised: of `OptionsCache`, the constructor, `clear`, `ttl` and `max_values`, not `get`,
+  `put` or `KeptList`; of the log, the event names, stable from 1.0 like the error codes, not the attributes, and no
+  level beyond a refusal's WARNING.
 
 ## [0.8.0] - 2026-11-30
 
