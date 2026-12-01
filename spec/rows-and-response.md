@@ -22,6 +22,11 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
   four plus exactly `columnControl` and `searchBuilder`, whose only key is `options`.
 - **SPEC-R5.3** [core] An answer built with an argument it does not have (`error_code='query_failed'`,
   `records_total=9`) raises `ValidationError` naming that argument, where the answer is built.
+- **SPEC-R5.4** [core] `model_dump()` and `model_dump_json()` leave out the same unset keys as `to_dict()`, so a
+  FastAPI route annotated `-> DTResponse` answers a successful request with exactly `draw`, `recordsTotal`,
+  `recordsFiltered` and `data`; the empty entry of a SearchPanes list keeps `value: null`;
+  `DTResponse.model_validate(answer.model_dump())` equals the answer; and that route's OpenAPI answer schema still
+  lists `error`, `errorCode`, `searchPanes`, `columnControl` and `searchBuilder`, none of them required.
 - **SPEC-R6.1** [all] `draw` 41 in the request → `draw` 41 in the answer, for rows and for a user error alike.
 - **SPEC-R7.1** [SQL] Given a fifth row whose `note` is `<b>x</b> & "y"`: its `note` comes back as that text
   unchanged (no HTML escaping); row 1's NULL `note` is `None`, its `made` equals

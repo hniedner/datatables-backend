@@ -82,8 +82,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   gets a 422 body that the documented 422 schema accepts (`detail` an object with `message`, and `draw` when it was
   read), and that schema refuses FastAPI's default list of validation errors.
 - **SPEC-A13.2** [FastAPI] On that route, annotated `-> dict[str, Any]`, the document lists the statuses 200, 400 and
-  422; the 200 schema has exactly `draw`, `recordsTotal`, `recordsFiltered`, `data`, `error` and `errorCode`, and the
-  400 schema accepts the disconnect's body.
+  422; the 200 schema has exactly `draw`, `recordsTotal`, `recordsFiltered`, `data`, `error`, `errorCode`,
+  `searchPanes`, `columnControl` and `searchBuilder`, and the 400 schema accepts the disconnect's body.
 - **SPEC-A13.3** [FastAPI] The documented request body has the media types `application/json`,
   `application/x-www-form-urlencoded` and `multipart/form-data`; the JSON schema has the top-level properties of
   `DTParams`, each form an object of text fields, and every `$ref` in the document resolves to a component.

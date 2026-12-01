@@ -16,6 +16,9 @@ and the versioning policy is in the README.
   `select()`. Each message names the setting and what to pass. `SQLTable`'s `base_filter` and `fetch`'s `scope` are
   now typed to take SQL text in `sqlalchemy.text(...)` and a mapped class's attribute too, which they always
   answered.
+- **Breaking:** `DTResponse.model_dump()` and `model_dump_json()` leave out `error`, `errorCode`, `searchPanes`,
+  `columnControl` and `searchBuilder` when they are unset, as `to_dict()` does, so a FastAPI route annotated
+  `-> DTResponse` no longer sends them as `null`. Code that reads `model_dump()['error']` reads `answer.error`.
 
 ## [0.8.0] - 2026-11-30
 

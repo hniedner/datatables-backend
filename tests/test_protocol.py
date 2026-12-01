@@ -1266,6 +1266,29 @@ def test_an_answer_with_option_lists_holds_them_under_searchpanes_options_with_t
     }
 
 
+#: An answer with a SearchPanes list whose empty entry has the value None
+WITH_EMPTY_ENTRY = DTResponse(
+    draw=5,
+    recordsTotal=3,
+    recordsFiltered=3,
+    searchPanes=PaneLists(options={'colour': [PaneOption(label='', value=None, total=1, count=1)]}),
+)
+
+
+@pytest.mark.parametrize(
+    'answer',
+    [DTResponse(draw=5, recordsTotal=9, recordsFiltered=2), DTResponse.query_failed(5), WITH_EMPTY_ENTRY],
+    ids=['success', 'error', 'empty pane entry'],
+)
+def test_every_dump_of_an_answer_is_what_to_dict_gives_and_validates_back(answer: DTResponse):
+    """SPEC-R5.4: `to_dict()`'s keys are pinned by SPEC-R5.2. It catches a dump that sends `error: null` and the other
+    unset keys (what FastAPI sends for a route annotated `-> DTResponse`), one that drops a set `error`, and one that
+    drops every None, which takes the empty entry's `value: null` (PRD-R8) and so fails to validate back."""
+    assert answer.model_dump() == answer.to_dict()
+    assert json.loads(answer.model_dump_json()) == answer.to_dict()
+    assert DTResponse.model_validate(answer.model_dump()) == answer
+
+
 def test_an_empty_list_for_a_single_value_key_is_refused():
     """A form decoder may give a key no value as an empty list; dropping the key would drop the filter."""
     with pytest.raises(MalformedRequest):
