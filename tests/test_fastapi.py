@@ -283,8 +283,8 @@ def test_a_request_over_the_budget_answers_http_200_with_its_code():
     assert (response.json()['draw'], response.json()['errorCode']) == (4, 'request_too_large')
 
 
-def test_a_user_error_over_sql_answers_http_200_with_the_whole_body(session: Session):
-    """SPEC-A11.1: `=` `abc` on `age` is `invalid_number`, and the body is the 200 answer a client reads."""
+def people_app(session: Session) -> FastAPI:
+    """An app whose route returns the answer itself, annotated `-> DTResponse`, rather than `to_dict()`."""
     sql_app = FastAPI()
     people_table = SQLTable(people, [Column('id'), Column('age')])
 
@@ -292,8 +292,18 @@ def test_a_user_error_over_sql_answers_http_200_with_the_whole_body(session: Ses
     def answer_people(params: DataTablesParams) -> DTResponse:
         return people_table.fetch_sync(params, session)
 
-    columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ('id', 'age')]
-    response = TestClient(sql_app).post('/people', json={'draw': 3, 'columns': columns, **criterion('age', '=', 'abc')})
+    return sql_app
+
+
+PEOPLE_COLUMNS = [{'data': name, 'searchable': True, 'orderable': True} for name in ('id', 'age')]
+
+
+def test_a_user_error_over_sql_answers_http_200_with_the_whole_body(session: Session):
+    """SPEC-A11.1, SPEC-R5.4: `=` `abc` on `age` is `invalid_number`, and the body is the 200 answer a client reads,
+    without the unset option lists."""
+    response = TestClient(people_app(session)).post(
+        '/people', json={'draw': 3, 'columns': PEOPLE_COLUMNS, **criterion('age', '=', 'abc')}
+    )
     assert response.status_code == 200
     body = response.json()
     assert isinstance(body['error'], str) and body['error']
@@ -304,10 +314,32 @@ def test_a_user_error_over_sql_answers_http_200_with_the_whole_body(session: Ses
         'data': [],
         'error': body['error'],
         'errorCode': 'invalid_number',
-        'searchPanes': None,  # a route that returns the model, not `to_dict()`, sends unset fields as null (PRD-R5)
-        'columnControl': None,
-        'searchBuilder': None,
     }
+
+
+def test_a_route_annotated_dtresponse_answers_a_success_with_only_the_four_keys(session: Session):
+    """SPEC-R5.4: it catches the `error: null`, `errorCode: null` and null option lists beside the rows, and a fix that
+    overrides the `model_dump` methods, which FastAPI's serialiser never calls, instead of the model's serialiser."""
+    response = TestClient(people_app(session)).post(
+        '/people', json={'draw': 7, 'columns': PEOPLE_COLUMNS, **criterion('age', '=', '31')}
+    )
+    assert (response.status_code, response.json()) == (
+        200,
+        {'draw': 7, 'recordsTotal': 5, 'recordsFiltered': 2, 'data': [{'id': 1, 'age': 31}, {'id': 4, 'age': 31}]},
+    )
+
+
+def test_a_route_annotated_dtresponse_still_documents_the_left_out_keys_as_optional(session: Session):
+    """SPEC-R5.4: leaving the unset keys out of the dump must not take them out of the route's OpenAPI answer, which a
+    client generator types from: it catches a serializer whose return type (`dict[str, Any]`, say) replaces the
+    model's schema, and one that marks a left-out key required."""
+    document = people_app(session).openapi()
+    schema = document['paths']['/people']['post']['responses']['200']['content']['application/json']['schema']
+    if '$ref' in schema:  # an inline schema, which a serializer's return type gives, is checked as it is
+        schema = document['components']['schemas'][schema['$ref'].removeprefix('#/components/schemas/')]
+    left_out = {'error', 'errorCode', 'searchPanes', 'columnControl', 'searchBuilder'}
+    assert left_out <= set(schema.get('properties', {})), schema
+    assert not left_out & set(schema.get('required', []))
 
 
 async def _answer_to_a_client_that_goes_away(messages: list[dict[str, Any]]) -> list[MutableMapping[str, Any]]:

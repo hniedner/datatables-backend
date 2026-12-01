@@ -320,12 +320,13 @@ Source: `parse_datatables_request` in `datatables_backend/fastapi.py`; SPEC-A9.1
 
 ## What a FastAPI route returns
 
-Return `fetch(...).to_dict()`, as the README does. Annotating the route `-> DTResponse` makes FastAPI serialise the model
-as it is, so every answer also carries `error: null` and `errorCode: null` (RUN 2026-11-24 with FastAPI's test
-client: `to_dict()` answered `draw`, `recordsTotal`, `recordsFiltered` and `data`; the model route added the two null
-keys), where `to_dict()` leaves an unset one out. DataTables 3.1.5 reads only a truthy `error` (READ,
-`js/dataTables.js:5541-5543`: `var error = json.error || json.sError; if (error) { log(...) }`), so the nulls are
-harmless to it, and `errorCode` appears nowhere in that file (READ).
+Return `fetch(...).to_dict()`, as the README does, or the `DTResponse` itself from a route annotated `-> DTResponse`:
+both answer the same JSON. Every dump of the answer (`to_dict()`, `model_dump()`, `model_dump_json()`) leaves out
+`error`, `errorCode`, `searchPanes`, `columnControl` and `searchBuilder` when they are unset, so a successful answer
+carries only `draw`, `recordsTotal`, `recordsFiltered` and `data`; the route's OpenAPI document still lists the five
+as optional. Code that read `model_dump()['error']` reads `answer.error` instead. A `null` inside them stays: the
+empty entry of an option list has the `value` `null`. `response_model_exclude_none=True` on the route would drop that
+`value` too, so leave it off.
 
 ## The route's OpenAPI document
 
