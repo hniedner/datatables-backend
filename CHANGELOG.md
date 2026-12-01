@@ -23,7 +23,8 @@ and the versioning policy is in the README.
 - **Breaking:** `SearchGroup` is now `BuilderGroup`, and `SearchCriterion` is now `BuilderCriterion`: they are
   SearchBuilder's nodes. Their fields and the wire are unchanged.
 - **Breaking:** `DTParams.searchPanes_null`, always `None` since 0.8.0, is removed; the key is ignored like any unknown
-  key, and a request that carries it parses as before.
+  key, and a request that carries it parses as before, except one that holds nothing else, which is refused as
+  holding no DataTables parameter, as any request without one is.
 
 ### Added
 
