@@ -748,7 +748,8 @@ reduces to the empty word (a lone `"`, `"""`, `!""`, `""`, a bare `!`, or a `!` 
 and adds nothing. The 16-word cap is lifted only where PRD-D12 and PRD-D17 say. The 255-code-point bound is the bound of
 every value the client sends, measured on the text as sent, before trimming and before a hook: a column search, each
 entry of a `multi_values` list, each alternative of a categorical filter (PRD-F16), after unescaping and not the raw
-pattern, and each value a SearchBuilder condition reads (PRD-F36), a number or a date as well. A value no condition
+pattern, and each value a SearchBuilder condition reads (PRD-F36), a number or a date as well, after PRD-F27 reads its
+HTML escapes back. A value no condition
 reads, a surplus value or that of `null`, is not measured. The 16-word cap applies to text that is split into words, not
 to a list, a SearchBuilder value, or a value read as one number, date or boolean.
 
@@ -924,9 +925,13 @@ mean the year, month or day span of PRD-F22. A boolean column takes `=`, `!=`, `
 narrowed by PRD-D18 and PRD-D19. A condition that does not fit the column's type is a user mistake, refused with
 `invalid_filter` and a reason; a condition outside the 16 is structural (PRD-P6).
 The two values of `between` and `!between` are a range in either order, as SearchBuilder's own filter takes them.
+Each value is read after one pass that turns `&amp;`, `&lt;`, `&gt;` and `&quot;` back into `&`, `<`, `>` and `"`,
+so `&amp;lt;` is the text `&lt;`; a value that holds one of the four as text is read as its character (section 5).
 
 - **Reason:** Typed comparisons and range filters for any DataTables 2.x client; a wrong condition is a user mistake
-  (draft 2's PRD-F29, merged here).
+  (draft 2's PRD-F29, merged here). SearchBuilder 2 (DataTables 3) HTML-escapes those four characters in every value
+  it sends, typed or picked from a list, where SearchBuilder 1 (DataTables 2) sends the text itself (RUN on both,
+  decision 017): read as sent, `= AT&T` from DataTables 3 found no row.
 - **Priority:** must
 
 #### PRD-F28
@@ -2184,6 +2189,15 @@ decides. Each difference is stated here; every other answer is the same.
   except on SQLite.
   - **Between:** SQLite, PostgreSQL, MySQL, MariaDB and SQL Server
   - **Requirement:** PRD-F23
+- SearchBuilder's values are read with their HTML escapes turned back (PRD-F27), as DataTables 3's SearchBuilder 2
+  sends them. DataTables 2's SearchBuilder 1, and any other client, sends the text itself, so a value that holds
+  `&amp;`, `&lt;`, `&gt;` or `&quot;` as text is read as `&`, `<`, `>` or `"`. On both, SearchBuilder strips
+  diacritics from a value typed into its text box (`Müller` arrives as `Muller`) and not from one picked from a list;
+  the server cannot restore them, so a typed value matches only where the database ignores accents. A page that sets
+  `DataTable.util.diacritics((s) => s)` sends them, and turns off DataTables' accent folding in its client-side
+  searches on that page (RUN on both, decision 017).
+  - **Between:** Server and DataTables' client-side SearchBuilder
+  - **Requirement:** PRD-F27
 - DataTables' client-side SearchBuilder reads an empty number as 0 (`+''`), so there NULL fails `!= 0` and `!between`
   over a range holding 0; the server lets NULL satisfy every negative condition.
   - **Between:** Server and DataTables' client-side SearchBuilder (READ, SearchBuilder 2.1.1 `numConditions`, its `!=`

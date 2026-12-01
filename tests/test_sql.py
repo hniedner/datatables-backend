@@ -1480,6 +1480,26 @@ def test_the_two_values_of_between_are_a_range_in_either_order(
     assert ids(table.fetch_sync(request(*ALL, **criterion(column, condition, *values)), session)) == expected
 
 
+@pytest.mark.parametrize(
+    ('condition', 'value', 'expected'),
+    [
+        ('=', 'AT&amp;T', [6]),  # SearchBuilder 2 writes `&` as `&amp;`
+        ('contains', '&quot;Q&quot; &lt;R&gt;', [8]),
+        ('=', 'a&amp;lt;b', [7]),  # one pass: the text `a&lt;b`, not `a<b`
+        ('=', 'AT&T', [6]),  # SearchBuilder 1 sends the text as typed
+        ('=', '&amp;' * 200, [9]),  # 1000 code points as sent, 200 once read: PRD-F14 measures the read value
+    ],
+)
+def test_a_searchbuilder_value_is_read_after_its_html_escapes(
+    session: Session, condition: str, value: str, expected: list[int]
+):
+    """SPEC-F27.10: catches a SearchBuilder 2 value read as sent, so that `= AT&T` from DataTables 3 found no row, and a
+    decoding run twice or measured before it is read."""
+    names = {6: 'AT&T', 7: 'a&lt;b', 8: 'say "Q" <R>', 9: '&' * 200}
+    session.execute(people.insert(), [{'id': key, 'name': name, 'secret': f's{key}'} for key, name in names.items()])
+    assert ids(table.fetch_sync(request(*ALL, **criterion('name', condition, value)), session)) == expected
+
+
 #: `seen_tz` holds 23:59 UTC on the 15th (row 1), 00:00 UTC on the 16th (row 2), nothing (row 3), noon on 2025-01-01
 #: (row 4) and 20:00 on the 14th (row 5): the instants of rows 1 and 2 are a minute apart, their UTC days are not
 AWARE_CASES = [
