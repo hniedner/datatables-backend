@@ -6390,7 +6390,12 @@ def lists_read(
 
 
 async def async_lists_read(
-    async_session: AsyncSession, table: SQLTable, *, scope: ColumnElement[bool] | None = None, **body: Any
+    async_session: AsyncSession,
+    table: SQLTable,
+    *,
+    scope: ColumnElement[bool] | None = None,
+    modes: dict[str, Any] = PANE_OPTIONS,
+    **body: Any,
 ) -> tuple[DTResponse, list[str]]:
     """`lists_read` through `fetch`."""
     sent: list[str] = []
@@ -6400,7 +6405,7 @@ async def async_lists_read(
         await table.fetch(item_request(**body), async_session, scope=scope)
         plain = [statement for statement in sent if 'dtb_test_people' in statement]
         sent.clear()
-        response = await table.fetch(item_request(**body, **PANE_OPTIONS), async_session, scope=scope)
+        response = await table.fetch(item_request(**body, **modes), async_session, scope=scope)
     finally:
         event.remove(async_session.get_bind(), 'before_cursor_execute', listen)
     asked = [statement for statement in sent if 'dtb_test_people' in statement]
@@ -6828,7 +6833,7 @@ def test_a_count_belongs_to_its_entry_whichever_spelling_the_database_groups_by(
 
 
 @pytest.mark.usefixtures('item_rows')
-def test_counts_are_read_after_the_lists_and_only_when_they_can_differ_from_the_totals(session: Session):
+def test_counts_are_read_only_when_they_can_differ_from_the_totals(session: Session):
     """SPEC-R8.14: a count is a second grouping under the request's filters, joined to the list's on the value
     (decision 022), work that a request filtering nothing, or one in the default mode, does not need: there `count`
     equals `total` and the list statements are the plain ones. A filtered request in cascade mode reads each list with
@@ -6882,11 +6887,33 @@ def test_counts_are_read_on_every_request_and_attached_to_a_cached_list(session:
     }
 
 
+async def test_the_async_fetch_reads_a_list_with_its_counts_and_keeps_it(async_session: AsyncSession):
+    """SPEC-C19.9 through `fetch`, which reads and keeps its lists by its own lines: a filtered request with `cascade`
+    reads `colour` and `active` with their counts (two statements each) and keeps the lists, so the unfiltered request
+    after it reads none; a column the cache holds as over the cap is neither read nor counted."""
+    await async_session.execute(people.insert(), ITEM_ROWS)
+    table = item_table(options=('colour', 'active'), options_cache=OptionsCache(ttl=60))
+    body: dict[str, Any] = {'searchPanes': {'active': ['true']}, 'searchPanesLast': 'active'}
+    counted, read = await async_lists_read(async_session, table, modes=CASCADE, **body)
+    assert len(read) == 4
+    assert sum('JOIN' in statement.upper() for statement in read) == 2, read
+    assert {entry['value']: entry['count'] for entry in listed(counted)['active']} == {'false': 1, 'true': 2, None: 1}
+    _, unfiltered_read = await async_lists_read(async_session, table, modes=CASCADE)
+    assert unfiltered_read == []
+    capped = item_table(options=('colour', 'active'), options_cache=OptionsCache(ttl=60), max_options=2)
+    await async_lists_read(async_session, capped)
+    response, capped_read = await async_lists_read(async_session, capped, modes=CASCADE, **body)
+    assert len(capped_read) == 0
+    assert response.searchPanes is None
+
+
 @pytest.mark.usefixtures('item_rows')
 def test_a_column_the_cache_holds_as_over_the_cap_is_not_counted(session: Session):
     """SPEC-C19.9: a column the options cache holds as over `max_options` is neither read nor counted by a filtered
     request with `cascade`: reading it with its counts on every such draw would scan the columns with the
     most values again, which the cache is there to stop. `active` (3 entries) is still read with its counts."""
+    if case_folded_by_collation(session):  # `red` and `RED` are one entry: a fourth value keeps `colour` over the cap
+        session.execute(people.insert(), [{'id': 15, 'team': 'green', 'secret': 's'}])
     table = item_table(options=('colour', 'active'), options_cache=OptionsCache(ttl=60), max_options=3)
     lists_read(session, table)
     response, read = lists_read(session, table, modes=CASCADE, search={'value': 'apple'})
@@ -6899,6 +6926,8 @@ def test_a_column_the_cache_holds_as_over_the_cap_is_not_counted(session: Sessio
 def test_a_column_over_the_cap_read_with_its_counts_warns_once(session: Session, caplog: pytest.LogCaptureFixture):
     """SPEC-R8.7, SPEC-R8.16: with no cache, a filtered request with `cascade` reads `colour` (4 entries) with its
     counts and finds it over `max_options=3`: no list, and one WARNING, not a second for its counts."""
+    if case_folded_by_collation(session):  # `red` and `RED` are one entry: a fourth value keeps `colour` over the cap
+        session.execute(people.insert(), [{'id': 15, 'team': 'green', 'secret': 's'}])
     table = item_table(options=('colour', 'active'), max_options=3)
     with caplog.at_level('WARNING', logger='datatables_backend'):
         response, _ = lists_read(session, table, modes=CASCADE, search={'value': 'apple'})

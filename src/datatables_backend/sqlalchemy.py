@@ -173,9 +173,9 @@ class _Statements:
     #: other values grouped with their rows, at most one more than the table's ``max_options``
     lists: dict[str, _Listed]
     #: The same two statements for each list with a second count, the rows under the whole request (the pane
-    #: ``searchPanesLast`` names leaving out its own selection in its own list): the totals and the counts of PRD-R8 in
-    #: one pass, so an entry's count is its own group's whatever spelling a collation groups by. Read only when the
-    #: request asks for counts
+    #: ``searchPanesLast`` names leaving out its own selection in its own list): the totals and the counts of PRD-R8
+    #: in one statement, so an entry's count is its own group's whatever spelling a collation groups by. Read only
+    #: when the request asks for counts
     counts: dict[str, _Counts]
 
 
@@ -512,7 +512,7 @@ class SQLTable:
 
     async def _option_lists(self, params: DTParams, source: _AsyncSource, statements: _Statements) -> PaneLists | None:
         """The answer's option lists (PRD-R8): each from the options cache or read, or, when the request asks for
-        counts, read with them in one pass, unless the cache holds it as over the cap."""
+        counts, read with them in one statement, unless the cache holds it as over the cap."""
         asked = counts_asked(params, filtered=not statements.unfiltered)
         kept: dict[str, KeptList] = {}
         counted: dict[str, KeptList] = {}
@@ -544,8 +544,8 @@ class SQLTable:
         return kept is not None and kept.entries is None
 
     async def _read_counted(self, source: _AsyncSource, listed: _Listed, counts: _Counts) -> tuple[KeptList, KeptList]:
-        """A column's list and its counts under the request, read in one pass (PRD-R8); the list replaces the one the
-        options cache holds."""
+        """A column's list and its counts under the request, read in one statement (PRD-R8); the list replaces the one
+        the options cache holds."""
         column, empty, grouped = counts
         rows = [tuple(row) for row in await source.execute(grouped)]
         both = self._both(column, rows, tuple((await source.execute(empty)).one()))

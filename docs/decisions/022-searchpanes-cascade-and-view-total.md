@@ -96,7 +96,7 @@ list's entries by the value's text. CI's MySQL, MariaDB and SQL Server legs fail
 that ignores case, `GROUP BY` names a group by any one of its spellings, and the list (over every row) and the counts
 (over the filtered rows) named `red` and `RED`'s group differently, so the count was not found and read 0. A collation
 that ignores accents or trailing spaces does the same. Matching in Python cannot follow every collation, so the
-database compares: decided with the advisor 2026-11-30.
+database compares.
 
 Two forms were measured [MEASURED 2026-11-30, SQLite 3.53.1 on an arm64 workstation, decision 021's table of 1
 million rows with an index on `city` and on `amount`, `city`'s 1,000 values listed, a pane `amount` = 31 changed last,
@@ -105,10 +105,10 @@ form's build, not committed, the joined row with the build here]:
 
 | Form | `city`'s grouped statement |
 | --- | --- |
-| The list alone, default mode (decision 021) | 44 ms |
+| The list alone, default mode (decision 021's run, at `bc04f72`) | 44 ms |
 | One pass: `COUNT(*)` and `SUM(CASE WHEN <request> THEN 1 ELSE 0 END)` per group, over every row | 776 ms |
 | Two groupings joined on the value: over every row, and under the request | 43 ms |
-| (The grouping under the request alone, sent by hand) | 0.1 ms |
+| (The grouped and the empty count under the request alone, sent by hand: `filtered_ms`) | 0.1 ms |
 
 The one pass needs the request's columns for every row, so it is a table pass, 18 times the list. The joined form
 keeps the index-only list pass and an index-served count, and the database compares the two groups' values, so a
@@ -125,7 +125,8 @@ the cached list, so within a TTL the totals shown can change between the two.
 ```python
 """#342: the cost of reading an option list with its counts on SQL, on decision 021's table (SQLite).
 
-Usage: python bench342.py ROWS   (builds /tmp/dtb342/bench.sqlite once per ROWS, indexes city and amount)
+Usage: python bench342.py ROWS   (builds /tmp/dtb342/bench-ROWS.sqlite once, indexes city and amount; the directory
+must exist)
 
 Times, per statement the library sends (send to next send, as decision 021), the median of 5 warm runs of:
   list      the default mode, nothing filtered: `city`'s grouped count and its empty count (the list alone)

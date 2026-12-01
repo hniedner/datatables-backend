@@ -520,7 +520,8 @@ new DataTable('#tickets', {
   over every row joined to the grouping under the request, so the database matches them under its own collation;
   MEASURED on SQLite with 1 million rows and an index on the column, that statement took 43 ms against 44 ms for the
   list alone. So with `options_cache` on, a filtered draw in these modes still reads the list (every row, or every
-  index entry, of the column), and puts it in the cache; a draw that filters nothing answers the cached list, so the
+  index entry, of the column), and puts it in the cache, unless the cache holds the column as over `max_options`, which
+  is then neither read nor counted; a draw that filters nothing answers the cached list, so the
   totals shown can change between the two within `ttl`. On OpenSearch the counts are one more search after the lists',
   attached to the cached list: a value it lacks is not counted, and a `count` can exceed its `total`.
 - **The JSON pitfall.** DataTables 2 sends no JSON body of its own, and an `ajax.data` that returns a string breaks

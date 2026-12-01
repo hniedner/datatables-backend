@@ -211,7 +211,7 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   of `colour` `red` and a sixth of `colour` `teal`, both `active` true, the same request within the TTL reads the
   counts again: [OS] and no list, so `colour` has no `teal` entry, and `red` has `total` 1 and `count` 2 (where case
   is told apart); [SQL] with the list, which it puts in the cache, so `teal` is listed and `red` has `total` 2 and
-  `count` 2. [all] A request with `cascade` that filters nothing then reads no list and no count, and every `count`
+  `count` 2 (where case is told apart; 3 and 3 where it is not). [all] A request with `cascade` that filters nothing then reads no list and no count, and every `count`
   equals its cached `total`. [SQL] With `max_options=3`, a column the cache holds as over the cap (`colour`) is
   neither read nor counted by a filtered request with `cascade`.
 - **SPEC-C17.1** [all] A request of exactly 960 conditions is answered (PRD-C17). [SQL] Nearly the most binds: lists of
