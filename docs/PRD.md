@@ -81,7 +81,7 @@ filtering and search, `PRD-O` ordering, `PRD-C` counts and paging, `PRD-E` error
 `PRD-A` API, `PRD-Q` packaging and quality, `PRD-L` later. Each id holds one behaviour.
 
 A **request parameter** is one of `draw`, `start`, `length`, `columns`, `order`, `search`, `searchBuilder`,
-`searchPanes`, `searchPanes_null` and `searchPanes_options`. A flat key's **first segment** is its text before the first `.`, `[` or `]`.
+`searchPanes`, `searchPanes_options` and `searchPanesLast`. A flat key's **first segment** is its text before the first `.`, `[` or `]`.
 
 ### 4.1 Parsing (P)
 
@@ -1677,7 +1677,7 @@ Each row is a dict keyed by the client-facing names.
 
 An optional row hook can reshape a row (e.g. through a Pydantic model).
 
-The hooks are given as a `RowHooks`; any other object but `None` raises `TypeError` when the table is built.
+The hooks are given as a `RowHooks` in `row_hooks`; any other object but `None` raises `TypeError` when the table is built.
 
 - **Reason:** Apps shape rows without post-processing the response.
 - **Priority:** must

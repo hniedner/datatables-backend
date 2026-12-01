@@ -171,7 +171,7 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
 - **SPEC-P16.1** [all] `order[0][column]` 3 with `order[0][name]` `id`, on a request whose column 3 is `price`,
   orders by `price`: asc → rows 4, 1, 3, 2 (the index decides).
 - **SPEC-P17.1** [core] `parse_request` returns a `DTParams` whose columns are `DTColumn`, orders `DTOrder`, search a
-  `Search`, and SearchBuilder a tree of `SearchGroup` and `SearchCriterion`.
+  `Search`, and SearchBuilder a tree of `BuilderGroup` and `BuilderCriterion`.
 - **SPEC-P18.1** [all] A column whose `data` is `{"_": "name", "sort": "name"}` and `name` `name` is the declared
   column `name` (a column search `pear` on it → rows 2); with an empty `name` it is nameless (PRD-P21), so a column
   search `pear` on it → errorCode `invalid_filter`.

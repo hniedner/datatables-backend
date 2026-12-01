@@ -19,6 +19,16 @@ and the versioning policy is in the README.
 - **Breaking:** `DTResponse.model_dump()` and `model_dump_json()` leave out `error`, `errorCode`, `searchPanes`,
   `columnControl` and `searchBuilder` when they are unset, as `to_dict()` does, so a FastAPI route annotated
   `-> DTResponse` no longer sends them as `null`. Code that reads `model_dump()['error']` reads `answer.error`.
+- **Breaking:** the tables' `rows=` keyword and `rows` attribute are now `row_hooks`: they take a `RowHooks`, not rows.
+- **Breaking:** `SearchGroup` is now `BuilderGroup`, and `SearchCriterion` is now `BuilderCriterion`: they are
+  SearchBuilder's nodes. Their fields and the wire are unchanged.
+- **Breaking:** `DTParams.searchPanes_null`, always `None` since 0.8.0, is removed; the key is ignored like any unknown
+  key, and a request that carries it parses as before.
+
+### Added
+
+- `FixedSearch`, `GroupedSearch`, `ColumnControl`, `ColumnControlSearch`, `PaneModes` and `Condition` are exported
+  from `datatables_backend`: each is the type of a field reachable from `DTParams`.
 
 ## [0.8.0] - 2026-11-30
 

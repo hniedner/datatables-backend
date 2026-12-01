@@ -394,7 +394,7 @@ def _unescaped(values: list[str]) -> list[str]:
     return [_SEARCHBUILDER_ESCAPE.sub(lambda found: _SEARCHBUILDER_ESCAPES[found[0]], value) for value in values]
 
 
-class SearchCriterion(_Model):
+class BuilderCriterion(_Model):
     """A SearchBuilder condition. ``origData`` names the column; ``type`` is the client's guess and is not trusted,
     except that a finished criterion of SearchBuilder's ``array`` type is refused (PRD-P5, PRD-D7), whatever its
     condition, ``without`` included, and an unfinished ``without`` has no condition. A new criterion has no condition
@@ -421,7 +421,7 @@ class SearchCriterion(_Model):
         return {**fields, 'condition': None} if fields.get('condition') == 'without' else value
 
 
-class SearchGroup(_Model):
+class BuilderGroup(_Model):
     """A SearchBuilder group: criteria and nested groups joined by AND or OR. A node that also holds a criterion's key
     is refused (PRD-P6): read as a group, its condition would add nothing, with no sign."""
 
@@ -431,7 +431,7 @@ class SearchGroup(_Model):
     @model_validator(mode='before')
     @classmethod
     def _not_a_criterion_too(cls, value: object) -> object:
-        if not SearchCriterion.model_fields.keys().isdisjoint(_keys(value)):
+        if not BuilderCriterion.model_fields.keys().isdisjoint(_keys(value)):
             raise _refusal('searchbuilder_mixed_node')
         return value
 
@@ -444,7 +444,7 @@ def _keys(value: object) -> Iterable[object]:
 def _node_kind(value: object) -> str | None:
     if isinstance(value, Mapping):
         fields = cast('Mapping[object, object]', value)  # `isinstance` leaves its keys and values unknown
-    elif isinstance(value, (SearchGroup, SearchCriterion)):
+    elif isinstance(value, (BuilderGroup, BuilderCriterion)):
         fields = vars(value)
     else:  # neither: pydantic reports it, and the request is malformed
         return None
@@ -453,7 +453,7 @@ def _node_kind(value: object) -> str | None:
 
 #: A group or a criterion, told apart by the group's own keys (both would validate a criterion's dict otherwise)
 type SearchNode = Annotated[
-    Annotated[SearchGroup, Tag('group')] | Annotated[SearchCriterion, Tag('criterion')], Discriminator(_node_kind)
+    Annotated[BuilderGroup, Tag('group')] | Annotated[BuilderCriterion, Tag('criterion')], Discriminator(_node_kind)
 ]
 
 
@@ -517,11 +517,6 @@ class PaneModes(_Model):
         return self.cascade or self.viewTotal
 
 
-def _not_read(_: object) -> None:
-    """A request parameter accepted whatever it holds and dropped: SearchPanes' ``searchPanes_null`` flag, which is
-    also true for a JSON ``0`` or ``false``, so the value decides (PRD-F47)."""
-
-
 #: The validation-context key of ``parse_request``'s ``max_length``, namespaced so that an app's own context does not
 #: hold it by accident
 _MAX_LENGTH = 'datatables_backend.max_length'
@@ -546,11 +541,9 @@ class DTParams(_Model):
     columns: list[DTColumn] = []
     order: list[DTOrder] = []
     search: Search = Search()
-    searchBuilder: SearchGroup | None = None
+    searchBuilder: BuilderGroup | None = None
     #: SearchPanes' selections by pane key, the ``data`` of a request column (PRD-F47); an empty pane selects nothing
     searchPanes: Annotated[dict[str, list[str | None]], BeforeValidator(_panes)] = {}
-    #: Not read: the value of a selection decides, never this flag
-    searchPanes_null: Annotated[None, BeforeValidator(_not_read)] = None
     #: Present on every SearchPanes request; it asks for the option lists (PRD-R8)
     searchPanes_options: PaneModes | None = None
     #: The pane SearchPanes changed last, by its key in ``searchPanes``: its own selection is left out of its counts
@@ -789,17 +782,18 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
     (``columns[0].search.value``, as spring-data-jpa-datatables reads them, or ``columns.0.search.value``), or mixed.
     A flat key is the request's own when its name before the first ``.``, ``[`` or ``]`` is a request parameter
     (``draw``, ``start``, ``length``, ``columns``, ``order``, ``search``, ``searchBuilder``, ``searchPanes``,
-    ``searchPanes_null``, ``searchPanes_options``, ``searchPanesLast``). Any other key, such as DataTables'
+    ``searchPanes_options``, ``searchPanesLast``). Any other key, such as DataTables'
     cache-buster ``_`` or an app's own ``ajax.data`` keys, is ignored, so an app key must not begin
     with one of those names followed by ``.`` or ``[``. A request key must be ``[part]`` and ``.part`` segments, a
     bracket segment holding no ``.``; an index is ``0`` or at most 9 ASCII digits without a leading zero, and ``[]``
     appends a value, never a field.
 
     SearchPanes' selections are read (PRD-F47): ``searchPanes[<data>]`` as values, an array or an object keyed by index,
-    of text, numbers, booleans or ``null``; ``searchPanes_null`` is not read, and
-    ``searchPanes_options`` asks for the option lists (PRD-R8), with ``cascade`` or ``viewTotal`` also for the counts
-    under the whole request, which leave out the selection of the pane ``searchPanesLast`` names in its own list. An
-    option that is neither ``true`` nor ``false``, and a ``searchPanesLast`` that is not text, are refused.
+    of text, numbers, booleans or ``null``; ``searchPanes_null`` is ignored like any other key, as the value
+    decides, and ``searchPanes_options`` asks for the option lists (PRD-R8), with ``cascade`` or ``viewTotal`` also
+    for the counts under the whole request, which leave out the selection of the pane ``searchPanesLast`` names in its
+    own list. An option that is neither ``true`` nor ``false``, and a ``searchPanesLast`` that is not text, are
+    refused.
 
     DataTables' fixed and grouped searches are read (PRD-F46): ``search[fixed]`` and ``columns[i][search][fixed]`` as
     terms, ``search[groups]`` and ``search[groupsFixed]`` as terms over request column indexes. A term ``function``

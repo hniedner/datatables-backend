@@ -80,7 +80,7 @@ from datatables_backend import RowHooks
 users = SQLTable(
     users_table,
     columns,
-    rows=RowHooks(
+    row_hooks=RowHooks(
         shape=lambda row: UserOut(**row).model_dump(mode='json'),  # the row the client receives
         row_id=lambda row: f'user-{row["id"]}',  # DT_RowId: the id of the row's <tr>
         row_data=lambda row: {'email': row['email']},  # DT_RowData: jQuery data() on the <tr>
@@ -648,7 +648,7 @@ This is the same job in this library. The left column is that package's own READ
 
 | sqlalchemy2-datatables | datatables-backend |
 | --- | --- |
-| `DataTable(request_params=params, table=table, column_names=[...], engine=engine, callbacks=callbacks)`, built for each request | `SQLTable(table, [Column('id'), ...], rows=RowHooks(...))`, built once (or per request, see above); `params = parse_request(request_json)` |
+| `DataTable(request_params=params, table=table, column_names=[...], engine=engine, callbacks=callbacks)`, built for each request | `SQLTable(table, [Column('id'), ...], row_hooks=RowHooks(...))`, built once (or per request, see above); `params = parse_request(request_json)` |
 | `datatable.output_result()` | `(await table.fetch(params, session)).to_dict()`; `fetch_sync` for a sync `Session` or `Connection` |
 | an `Engine` | a `Session` or `Connection`; `AsyncSession` or `AsyncConnection` for the async `fetch` |
 | `column_names`, the names of the table's columns | `Column(name, field=..., type=...)`: the server declares each column the client may see, search and sort |

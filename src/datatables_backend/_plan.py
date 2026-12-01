@@ -36,6 +36,8 @@ from .cache import check_at_least_one
 from .columns import Column
 from .columns import ColumnType
 from .protocol import ALL_ROWS
+from .protocol import BuilderCriterion
+from .protocol import BuilderGroup
 from .protocol import BuilderLists
 from .protocol import Condition
 from .protocol import DTColumn
@@ -50,8 +52,6 @@ from .protocol import PaneLists
 from .protocol import PaneOption
 from .protocol import SchemaError
 from .protocol import Search
-from .protocol import SearchCriterion
-from .protocol import SearchGroup
 from .protocol import values_taken
 
 log = logging.getLogger('datatables_backend')
@@ -719,7 +719,7 @@ def _column_searches(
     parts = _column_parts(params, declared, mistakes)
     for key, part in parts:
         with mistakes.part():
-            if isinstance(part, SearchCriterion):
+            if isinstance(part, BuilderCriterion):
                 built = _criterion(part, declared, describe)
             else:
                 listed = _within_the_lists(part, declared.get(key), listed)
@@ -791,7 +791,7 @@ def _column_filter(
 
 
 def _node(
-    item: SearchGroup | SearchCriterion,
+    item: BuilderGroup | BuilderCriterion,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
     mistakes: Mistakes,
@@ -799,7 +799,7 @@ def _node(
     """The filter of a SearchBuilder group or criterion. A criterion with a mistake (kept in ``mistakes``) is left
     out, like an empty group, which adds nothing. The recursion is as deep as the tree, which ``_within_the_bounds``
     checked."""
-    if isinstance(item, SearchCriterion):
+    if isinstance(item, BuilderCriterion):
         with mistakes.part():
             return _criterion(item, declared, describe)
         return None
@@ -1103,7 +1103,7 @@ _COLUMNCONTROL_CONDITIONS: Mapping[str, Condition] = {
 
 def _column_parts(
     params: DTParams, declared: Mapping[str, Column], mistakes: Mistakes
-) -> list[tuple[str, Search | SearchCriterion]]:
+) -> list[tuple[str, Search | BuilderCriterion]]:
     """The filters the request's columns hold, each with the request's name for its column, in the order PRD-E3 reads
     them: for each column its search, then its fixed searches (PRD-F46), then its ColumnControl search, then its
     ColumnControl list. A ColumnControl ``contains`` is a column search and its list the ``multi_values`` of one; every
@@ -1112,7 +1112,7 @@ def _column_parts(
     so the text left in the input of ``empty`` and ``notEmpty`` is neither read nor measured. An idle one holds
     nothing. None if there are more than PRD-F38 allows: the request is refused as a whole, and nothing of it is
     read."""
-    held: list[tuple[str, Search | SearchCriterion]] = []
+    held: list[tuple[str, Search | BuilderCriterion]] = []
     for requested in params.columns:
         key = _resolved(requested, declared)
         searches = [requested.search, *(_FixedTerm(value=fixed.term) for fixed in requested.search.fixed)]
@@ -1125,9 +1125,11 @@ def _column_parts(
     return []
 
 
-def _control_entries(requested: DTColumn, declared: Mapping[str, Column]) -> list[tuple[str, Search | SearchCriterion]]:
+def _control_entries(
+    requested: DTColumn, declared: Mapping[str, Column]
+) -> list[tuple[str, Search | BuilderCriterion]]:
     """The filters a column's ColumnControl holds, in the order PRD-E3 reads them: its search, then its list."""
-    held: list[tuple[str, Search | SearchCriterion]] = []
+    held: list[tuple[str, Search | BuilderCriterion]] = []
     control = requested.columnControl
     key = _resolved(requested, declared)
     if control.search.logic in ('', 'contains'):
@@ -1139,7 +1141,7 @@ def _control_entries(requested: DTColumn, declared: Mapping[str, Column]) -> lis
         named = key or _NO_COLUMN
         # Built unvalidated: SearchBuilder's HTML escapes are read back on parsing (PRD-F27), a ColumnControl value is
         # read as sent
-        criterion = SearchCriterion.model_construct(condition=condition, origData=named, value=[control.search.value])
+        criterion = BuilderCriterion.model_construct(condition=condition, origData=named, value=[control.search.value])
         held.append((key, criterion))
     if control.list:
         held.append((key, _ControlList(multi_values=control.list)))
@@ -1202,7 +1204,7 @@ def _within_the_list_size(size: int, column: Column | None, listed: int) -> int:
     return listed + size
 
 
-def _within_the_bounds(root: SearchGroup) -> None:
+def _within_the_bounds(root: BuilderGroup) -> None:
     """Raise the mistake of a SearchBuilder tree beyond PRD-F38's bounds. No call recurses, so no depth can exhaust
     the stack: the depth is checked first and stops at the first group below level ``MAX_DEPTH``, and the criteria
     are counted only in a tree that passed, stopping at one too many."""
@@ -1210,23 +1212,23 @@ def _within_the_bounds(root: SearchGroup) -> None:
     _check_criteria(root)
 
 
-def _check_depth(root: SearchGroup) -> None:
+def _check_depth(root: BuilderGroup) -> None:
     """Raise the mistake of a tree with a group below level ``MAX_DEPTH``, found without recursion."""
     groups = [(root, 1)]
     while groups:
         group, depth = groups.pop()
         if depth > MAX_DEPTH:
             raise mistake('datatables_tree_too_deep', SEARCH_DEPTH)
-        groups.extend((child, depth + 1) for child in group.criteria if isinstance(child, SearchGroup))
+        groups.extend((child, depth + 1) for child in group.criteria if isinstance(child, BuilderGroup))
 
 
-def _check_criteria(root: SearchGroup) -> None:
+def _check_criteria(root: BuilderGroup) -> None:
     """Raise the mistake of a tree with more than ``MAX_CRITERIA`` criteria, counted without recursion."""
     criteria = 0
     pending = [root]
     while pending:
         for child in pending.pop().criteria:
-            if isinstance(child, SearchGroup):
+            if isinstance(child, BuilderGroup):
                 pending.append(child)
                 continue
             criteria += 1
@@ -1294,7 +1296,7 @@ def _no_control_character(texts: Iterable[str], column: Column | None) -> None:
 
 
 def _criterion(
-    item: SearchCriterion,
+    item: BuilderCriterion,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
 ) -> Filter | None:
@@ -1364,7 +1366,7 @@ def _condition_days(condition: Condition, texts: Sequence[str], column: Column, 
     return days
 
 
-def _complete(item: SearchCriterion, needed: int, column: Column, texts: Sequence[str]) -> bool:
+def _complete(item: BuilderCriterion, needed: int, column: Column, texts: Sequence[str]) -> bool:
     """Whether the criterion holds every value its condition takes (``needed``), ``texts`` being those it holds; or the
     mistake of one with more values than that, which are never read. Each kind calls it right after reading its
     values, so that an unreadable value is the mistake answered, then a surplus, and a missing value leaves the

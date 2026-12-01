@@ -341,7 +341,7 @@ def test_row_hooks_shape_rows_and_add_row_id_and_data(session: Session):
     hooked = SQLTable(
         people,
         COLUMNS,
-        rows=RowHooks(
+        row_hooks=RowHooks(
             shape=lambda row: {'id': row['id'], 'label': row['name'].upper()},
             row_id=lambda row: f'person-{row["id"]}',
             row_data=lambda row: {'pk': row['id']} if row['id'] == 1 else None,
@@ -354,7 +354,7 @@ def test_row_hooks_shape_rows_and_add_row_id_and_data(session: Session):
 
 def test_a_row_shaped_through_a_model_carries_the_field_the_model_adds(session: Session):
     """SPEC-R2.1: `shape` maps each row through a Pydantic model that adds `label`; every row carries it."""
-    shaped = SQLTable(people, COLUMNS, rows=labelled('name'))
+    shaped = SQLTable(people, COLUMNS, row_hooks=labelled('name'))
     rows = shaped.fetch_sync(request(*ALL), session).data
     assert [(row['id'], row['label']) for row in rows] == [
         (1, 'label Ann'), (2, 'label Bob'), (3, 'label anna_100%'), (4, 'label Cy'), (5, 'label Dee'),
@@ -364,7 +364,7 @@ def test_a_row_shaped_through_a_model_carries_the_field_the_model_adds(session: 
 
 def test_the_row_id_hook_adds_dt_rowid_and_without_it_no_row_has_one(session: Session):
     """SPEC-R3.1: a hook returning `row_<id>` gives each row its `DT_RowId`; the plain table adds none."""
-    hooked = SQLTable(people, COLUMNS, rows=RowHooks(row_id=lambda row: f'row_{row["id"]}'))
+    hooked = SQLTable(people, COLUMNS, row_hooks=RowHooks(row_id=lambda row: f'row_{row["id"]}'))
     rows = hooked.fetch_sync(request(*ALL), session).data
     assert [row['DT_RowId'] for row in rows] == [f'row_{number}' for number in range(1, 6)]
     assert all('DT_RowId' not in row for row in table.fetch_sync(request(*ALL), session).data)
@@ -372,7 +372,7 @@ def test_the_row_id_hook_adds_dt_rowid_and_without_it_no_row_has_one(session: Se
 
 def test_the_row_data_hook_adds_dt_rowdata_and_without_it_no_row_has_any(session: Session):
     """SPEC-R4.1: a hook returning `{"pk": id}` gives each row its `DT_RowData`; the plain table adds none."""
-    hooked = SQLTable(people, COLUMNS, rows=RowHooks(row_data=lambda row: {'pk': row['id']}))
+    hooked = SQLTable(people, COLUMNS, row_hooks=RowHooks(row_data=lambda row: {'pk': row['id']}))
     rows = hooked.fetch_sync(request(*ALL), session).data
     assert [row['DT_RowData'] for row in rows] == [{'pk': number} for number in range(1, 6)]
     assert all('DT_RowData' not in row for row in table.fetch_sync(request(*ALL), session).data)
@@ -584,8 +584,8 @@ def test_row_hooks_that_are_no_row_hooks_fail_when_the_table_is_built():
     """SPEC-R2.2: a dict of hooks would fail only when the first row is shaped; found at start-up, naming the class to
     give."""
     hooks: Any = {'shape': dict}
-    with pytest.raises(TypeError, match='RowHooks'):
-        SQLTable(people, COLUMNS, rows=hooks)
+    with pytest.raises(TypeError, match=r'^row_hooks must be a RowHooks'):
+        SQLTable(people, COLUMNS, row_hooks=hooks)
 
 
 # -- ordering ---
@@ -4215,7 +4215,7 @@ def test_an_exception_of_a_row_hook_propagates_unchanged(session: Session, hook:
     def fail(_: Any) -> Any:
         raise failure
 
-    hooked = SQLTable(people, [Column('id'), Column('name')], rows=RowHooks(**{hook: fail}))
+    hooked = SQLTable(people, [Column('id'), Column('name')], row_hooks=RowHooks(**{hook: fail}))
     with pytest.raises(ValueError, match='the hook failed') as raised:
         hooked.fetch_sync(request('id', 'name'), session)
     assert raised.value is failure

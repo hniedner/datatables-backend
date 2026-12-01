@@ -316,7 +316,7 @@ class SearchTable:
             a table without one raises ``SchemaError``.
         base_filter: A query that limits the documents the table shows at all; it applies to ``recordsTotal`` too. For
             a filter that differs per request, such as a user's documents, pass ``scope`` to ``fetch`` instead.
-        rows: Hooks that shape each row and add ``DT_RowId`` / ``DT_RowData``; a ``RowHooks``, else ``TypeError``.
+        row_hooks: Hooks that shape each row and add ``DT_RowId`` / ``DT_RowData``; a ``RowHooks``, else ``TypeError``.
         total_cache: Keeps ``recordsTotal`` for requests that filter: a ``TotalCache``, or any ``TotalStore``
             (``AsyncTotalStore`` for ``fetch`` only), PRD-C18; without a callable ``get`` and ``put``, ``TypeError``.
             One store per cluster.
@@ -341,7 +341,7 @@ class SearchTable:
         *,
         unique_key: str | Sequence[str] | None = None,
         base_filter: Mapping[str, object] | None = None,
-        rows: RowHooks | None = None,
+        row_hooks: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_result_window: int = _MAX_RESULT_WINDOW,
         max_options: int = 1000,
@@ -353,7 +353,7 @@ class SearchTable:
         self.index: str = index
         self.columns: tuple[Column, ...] = tuple(_held(column) for column in columns)
         self.base_filter: dict[str, object] | None = dict(base_filter) if base_filter else None
-        self.rows: RowHooks = check_row_hooks(rows)
+        self.row_hooks: RowHooks = check_row_hooks(row_hooks)
         self.total_cache: TotalStore | AsyncTotalStore | None = check_total_cache(total_cache)
         self.max_result_window: int = check_at_least_one(
             'max_result_window', max_result_window, "the index's index.max_result_window, 10000 by default"
@@ -878,7 +878,7 @@ class SearchTable:
         hits = cast('_SearchAnswer', answer)['hits']['hits']
         if reverse:  # a reversed page comes back from the end: the rows are shown in the order asked
             hits = hits[::-1]
-        data = [self.rows.apply(self._row(hit)) for hit in hits]
+        data = [self.row_hooks.apply(self._row(hit)) for hit in hits]
         return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=data)
 
     def _row(self, hit: _Hit) -> dict[str, object]:

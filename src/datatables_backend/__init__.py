@@ -15,21 +15,27 @@ from .columns import Column
 from .columns import ColumnType
 from .protocol import MAX_PAGE_LENGTH
 from .protocol import USER_ERROR_CODES
+from .protocol import BuilderCriterion
+from .protocol import BuilderGroup
 from .protocol import BuilderLists
+from .protocol import ColumnControl
+from .protocol import ColumnControlSearch
+from .protocol import Condition
 from .protocol import DTColumn
 from .protocol import DTOrder
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import ErrorCode
+from .protocol import FixedSearch
+from .protocol import GroupedSearch
 from .protocol import ListOption
 from .protocol import MalformedRequest
 from .protocol import PaneLists
+from .protocol import PaneModes
 from .protocol import PaneOption
 from .protocol import PartialResultError
 from .protocol import SchemaError
 from .protocol import Search
-from .protocol import SearchCriterion
-from .protocol import SearchGroup
 from .protocol import parse_request
 from .rows import RowHooks
 from .tables import AsyncTable
@@ -40,25 +46,31 @@ __all__ = [
     'USER_ERROR_CODES',
     'AsyncTable',
     'AsyncTotalStore',
+    'BuilderCriterion',
+    'BuilderGroup',
     'BuilderLists',
     'Column',
+    'ColumnControl',
+    'ColumnControlSearch',
     'ColumnType',
+    'Condition',
     'DTColumn',
     'DTOrder',
     'DTParams',
     'DTResponse',
     'ErrorCode',
+    'FixedSearch',
+    'GroupedSearch',
     'ListOption',
     'MalformedRequest',
     'OptionsCache',
     'PaneLists',
+    'PaneModes',
     'PaneOption',
     'PartialResultError',
     'RowHooks',
     'SchemaError',
     'Search',
-    'SearchCriterion',
-    'SearchGroup',
     'SyncTable',
     'TotalCache',
     'TotalStore',
