@@ -14,13 +14,13 @@ take effect. Several names change: `rows=` is `row_hooks=`, `SearchGroup` and `S
 `datatables_request_parser(max_length=...)` for pages longer than 1000 rows, and the example application gains
 SearchPanes and SearchBuilder pages.
 
-**Upgrade impact:** this is a minor release and it breaks in Python. Rename `rows=` to `row_hooks=`, `SearchGroup` to
-`BuilderGroup`, `SearchCriterion` to `BuilderCriterion` and `MalformedRequest` to `MalformedRequestError`, and stop
-reading `DTParams.searchPanes_null`, which is removed. A setting listed under "Changed" that was wrong now raises when
-the table or cache is built. A route that returns the `DTResponse` model itself, rather than `to_dict()`, no longer sends
-`error`, `errorCode`, `searchPanes`, `columnControl` and `searchBuilder` as `null` when they are unset. On the wire, for
-a client other than DataTables: a request whose only DataTables key is `searchPanes_null` is refused with 422;
-DataTables never sends one.
+**Upgrade impact:** this is a minor release and it breaks in Python and, in two places, on the wire. Rename `rows=` to
+`row_hooks=`, `SearchGroup` to `BuilderGroup`, `SearchCriterion` to `BuilderCriterion` and `MalformedRequest` to
+`MalformedRequestError`, and stop reading `DTParams.searchPanes_null`, which is removed. A setting listed under
+"Changed" that was wrong now raises when the table or cache is built. A route that returns the `DTResponse` model
+itself, rather than `to_dict()`, no longer sends `error`, `errorCode`, `searchPanes`, `columnControl` and
+`searchBuilder` as `null` when they are unset. On the wire, for a client other than DataTables: a request whose only
+DataTables key is `searchPanes_null` is refused with 422; DataTables never sends one.
 
 **Security:** none; this release fixes no known vulnerability.
 
