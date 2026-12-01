@@ -145,6 +145,10 @@ class OptionsCache:
     full drops the lists stored longest ago until the rest fit; a list of more than ``max_values`` entries is not kept,
     and drops nothing. A read changes nothing.
 
+    The constructor, ``clear``, ``ttl`` and ``max_values`` are the API. ``get``, ``put`` and ``KeptList`` serve the
+    tables and may change in any release. There is no store protocol for the lists; one is designed when an
+    application asks for it (decision 021).
+
     Args:
         ttl: Seconds a list is kept, above 0; ``math.inf`` keeps it until it is dropped for room or ``clear`` is
             called.
