@@ -280,10 +280,11 @@ class _Request:
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
     #: async requests of one table run half way together. Empty when the table has no cache.
     key: str = ''
-    #: The SearchPanes lists the request asks for, by the key each goes under, every list the answer carries, and the
-    #: query they are read under: the base filter and the scope
+    #: The SearchPanes lists the request asks for, by the key each goes under
     lists: tuple[tuple[str, Column], ...] = ()
+    #: Every list the answer carries (PRD-R8)
     listing: Listing = field(default_factory=lambda: Listing({}, {}, {}))
+    #: The query every list is read under: the base filter and the scope
     list_query: _Query = field(default_factory=dict)
     #: The counts of PRD-R8 are asked for and can differ from the totals
     counts_asked: bool = False

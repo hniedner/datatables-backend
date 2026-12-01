@@ -1,10 +1,10 @@
 # 017: SearchBuilder's options under server-side processing
 
 This is the record of issue #321. Under server-side processing SearchBuilder takes the options of its `=` and `!=`
-select from the answer's `searchBuilder.options`, which the library does not produce. The question was whether those
+select from the answer's `searchBuilder.options`, which the library did not produce until #343. The question was whether those
 conditions can be used without them, and what an app that sends them has to get right. Nothing here is a requirement.
 
-The decision: the library does not produce the options yet. An app adds them to the dumped answer, as it does
+The decision: the library does not produce the options yet (it does since #343, decision 023). An app adds them to the dumped answer, as it does
 ColumnControl's (decision 007), and the recipe is in `docs/usage.md` ("SearchBuilder options from the data"). Since
 `=` and `!=` work without options (a free-text box, answered as typed), the recipe stays out of the README. Option
 lists the library produces come with SearchPanes (#320).

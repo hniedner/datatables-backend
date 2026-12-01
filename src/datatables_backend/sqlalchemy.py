@@ -261,9 +261,10 @@ class SQLTable:
         Requests with equal scopes may share a cached total; those with different ones never do (PRD-C15).
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
-        any statement runs; any other failure raises. A request for all rows (``length`` -1) is answered with every
-        row from ``start`` when they are at most the ``max_length`` it was read with, and otherwise refused with
-        ``page_out_of_range`` and the counts, which alone run before it (PRD-C11).
+        any statement of the page runs; a refused answer then reads only ColumnControl's lists (PRD-R8). Any other
+        failure raises. A request for all rows (``length`` -1) is answered with every row from ``start`` when they are
+        at most the ``max_length`` it was read with, and otherwise refused with ``page_out_of_range`` and the counts,
+        which alone run before it (PRD-C11).
         """
         dialect = _dialect(source)
         lists = listing(params, self.columns, builder=self.searchbuilder_options)

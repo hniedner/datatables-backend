@@ -667,7 +667,8 @@ class DTResponse(_Model):
     data: list[dict[str, Any]] = []  # pyright: ignore[reportExplicitAny]  # an app's own rows, as above
     error: str | None = None
     errorCode: ErrorCode | Literal['query_failed'] | None = None
-    #: The option lists the request asks for (PRD-R8); each is left out of ``to_dict`` when there are none
+    #: SearchPanes' option lists, when the request asks for them (PRD-R8); each list field is left out of ``to_dict``
+    #: when unset
     searchPanes: PaneLists | None = None
     #: ColumnControl's option lists, keyed by the request column's ``name``, else its ``data`` (PRD-R8)
     columnControl: dict[str, list[ListOption]] | None = None

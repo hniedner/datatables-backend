@@ -7147,7 +7147,7 @@ def test_a_refused_request_answers_column_controls_lists_from_the_options_cache_
 
 @pytest.mark.usefixtures('item_rows')
 def test_searchbuilder_lists_come_with_searchbuilder_options_keyed_by_data_without_an_empty_entry(
-    session: Session, caplog: pytest.LogCaptureFixture
+    session: Session,
 ):
     """SPEC-R8.21: SearchBuilder reads a list by `data` (decision 017), so `tint`, not the `name` `colour` that keys
     ColumnControl's; its own `null` condition selects the empty rows, so an empty entry would be a second way that
@@ -7163,8 +7163,7 @@ def test_searchbuilder_lists_come_with_searchbuilder_options_keyed_by_data_witho
     if case_folded_by_collation(session):  # `red` and `RED` are one entry: a fifth colour keeps `colour` at 4
         session.execute(people.insert(), [{'id': 15, 'team': 'green', 'secret': 's'}])
     capped = item_table(options=EXTENSION_LISTED, searchbuilder_options=True, max_options=3)
-    with caplog.at_level(logging.WARNING, logger='datatables_backend'):
-        assert search_builder(capped.fetch_sync(item_request(), session)) == {'active': SB_ACTIVE, 'note': SB_NOTE}
+    assert search_builder(capped.fetch_sync(item_request(), session)) == {'active': SB_ACTIVE, 'note': SB_NOTE}
     off = item_table(options=EXTENSION_LISTED).fetch_sync(item_request(), session)
     assert off.error is None, off.error
     assert (off.searchBuilder, 'searchBuilder' in off.to_dict()) == (None, False)

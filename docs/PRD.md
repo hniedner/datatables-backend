@@ -1686,7 +1686,7 @@ An optional hook adds `DT_RowData` to a row.
 #### PRD-R5
 
 `DTResponse` has exactly `draw`, `recordsTotal`, `recordsFiltered` and `data`, plus `error` and `errorCode` when set,
-and the option lists the request asks for.
+and the option lists of PRD-R8.
 
 The option lists are under `searchPanes`, `columnControl` and `searchBuilder` (PRD-R8); `to_dict()` leaves out each
 that has none, as it leaves out an unset `error` and `errorCode`.
