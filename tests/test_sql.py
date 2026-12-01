@@ -5,6 +5,7 @@ It runs on SQLite, or on the database DTB_SQL_URL names (the container jobs: Pos
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC
 from datetime import date
 from datetime import datetime
@@ -6014,17 +6015,17 @@ def item_table(
     options: tuple[str, ...] = ('colour', 'price', 'active', 'note'),
     unsearchable: tuple[str, ...] = (),
     base_filter: ColumnElement[bool] | None = None,
-    max_options: int = 1000,
-    options_cache: OptionsCache | None = None,
+    **settings: Any,
 ) -> SQLTable:
-    """The `items` table of the spec, `options` declared on the columns ``options``."""
+    """The `items` table of the spec, `options` declared on the columns ``options``; ``settings`` are `SQLTable`'s
+    own (`max_options`, `options_cache`, `searchbuilder_options`)."""
     columns = [
         Column(name, field=ITEM_FIELDS.get(name), options=name in options, searchable=name not in unsearchable)
         for name in ITEMS[:-1]
     ]
     columns.append(Column('secret', search_value=lambda text: f'enc:{text}', orderable=False))
     kept = people.c.id > 10 if base_filter is None else and_(people.c.id > 10, base_filter)
-    return SQLTable(people, columns, base_filter=kept, max_options=max_options, options_cache=options_cache)
+    return SQLTable(people, columns, base_filter=kept, **settings)
 
 
 items = item_table()
@@ -6323,32 +6324,44 @@ def test_max_options_that_is_no_positive_whole_number_fails_when_the_table_is_bu
 
 
 @pytest.mark.usefixtures('item_rows')
-def test_a_refused_request_runs_no_list_query_and_an_answered_one_reads_its_lists_after_the_page(session: Session):
-    """SPEC-R8.8, PRD-E7: the lists of a refused request would be work for an answer nobody gets, and reading them
-    before the page would delay every page. The statements with `searchPanes_options` are those without it, then the
-    list queries."""
+def test_a_refused_request_reads_only_column_controls_lists_and_an_answered_one_reads_its_lists_after_the_page(
+    session: Session,
+):
+    """SPEC-R8.8, SPEC-R8.20, PRD-E7: SearchPanes' and SearchBuilder's lists and the counts of a refused request would
+    be work for an answer nobody reads, while ColumnControl empties its list and drops the user's ticks from an answer
+    without its key (decision 023). So with `cascade` and `searchbuilder_options=True`, the request refused with
+    `invalid_filter` runs exactly the list statements of an answered one (two per listed column, no count), the one
+    refused with `page_out_of_range` runs them after its counts, and an answered one after the page."""
+    table = item_table(searchbuilder_options=True)  # `colour`, `price`, `active` and `note` listed
 
-    def statements_of(params: DTParams) -> tuple[DTResponse, list[str]]:
+    def statements_of(on: SQLTable, params: DTParams) -> tuple[DTResponse, list[str]]:
         sent: list[str] = []
         listen = lambda *args: sent.append(args[2])  # noqa: E731
         event.listen(session.get_bind(), 'before_cursor_execute', listen)
         try:
-            response = items.fetch_sync(params, session)
+            response = on.fetch_sync(params, session)
         finally:
             event.remove(session.get_bind(), 'before_cursor_execute', listen)
         return response, [statement for statement in sent if 'dtb_test_people' in statement]
 
-    mistake, mistake_sent = statements_of(item_request(searchPanes={'nope': ['x']}, **PANE_OPTIONS))
+    _, list_statements = lists_read(session, table, modes={})
+    assert len(list_statements) == 8
+    mistake, mistake_sent = statements_of(table, item_request(searchPanes={'nope': ['x']}, **CASCADE))
     refused(mistake)
-    assert (mistake.searchPanes, mistake_sent) == (None, [])
+    assert (mistake.searchPanes, mistake.searchBuilder) == (None, None)
+    assert set(column_control(mistake)) == {'colour', 'price', 'active', 'note'}
+    assert sorted(mistake_sent) == sorted(list_statements)
     columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ITEMS]
     beyond = {'draw': 1, 'start': 0, 'length': -1, 'columns': columns}
-    _, plain_sent = statements_of(parse_request(beyond, max_length=2))
-    too_many, too_many_sent = statements_of(parse_request({**beyond, **PANE_OPTIONS}, max_length=2))
+    _, plain_sent = statements_of(unlisted(table), parse_request(beyond, max_length=2))
+    too_many, too_many_sent = statements_of(table, parse_request({**beyond, **CASCADE}, max_length=2))
     refused(too_many, 'page_out_of_range')
-    assert (too_many.searchPanes, too_many_sent) == (None, plain_sent)
-    _, page_sent = statements_of(item_request())
-    answered, answered_sent = statements_of(item_request(**PANE_OPTIONS))
+    assert (too_many.searchPanes, too_many.searchBuilder) == (None, None)
+    assert set(column_control(too_many)) == {'colour', 'price', 'active', 'note'}
+    assert too_many_sent[: len(plain_sent)] == plain_sent
+    assert sorted(too_many_sent[len(plain_sent) :]) == sorted(list_statements)
+    _, page_sent = statements_of(unlisted(table), item_request())
+    answered, answered_sent = statements_of(table, item_request(**PANE_OPTIONS))
     assert listed(answered)
     assert answered_sent[: len(page_sent)] == page_sent
     assert len(answered_sent) > len(page_sent)
@@ -6406,6 +6419,12 @@ def test_options_on_a_string_enum_integer_numeric_or_boolean_column_builds():
 # -- the options cache (PRD-C19) ---
 
 
+def unlisted(table: SQLTable) -> SQLTable:
+    """``table`` with no column declared `options=True`: it runs the same page statements and reads no list."""
+    columns = [replace(column, options=False) for column in table.columns]
+    return SQLTable(table.source, columns, base_filter=table.base_filter)
+
+
 def lists_read(
     session: Session,
     table: SQLTable,
@@ -6415,12 +6434,14 @@ def lists_read(
     **body: Any,
 ) -> tuple[DTResponse, list[str]]:
     """The answer to the `items` request ``body`` with the `searchPanes_options` ``modes``, and the statements it ran
-    beyond the same request without them: its list statements, which run after the page (SPEC-R8.8), and its counts."""
+    beyond the same request on the table with no list (`unlisted`): its list statements, which run after the page
+    (SPEC-R8.8), and its counts. ColumnControl's lists are read on every request (SPEC-R8.18), so the request without
+    ``modes`` is no baseline: it reads the lists, and warms the options cache."""
     sent: list[str] = []
     listen = lambda *args: sent.append(args[2])  # noqa: E731
     event.listen(session.get_bind(), 'before_cursor_execute', listen)
     try:
-        table.fetch_sync(item_request(**body), session, scope=scope)
+        unlisted(table).fetch_sync(item_request(**body), session, scope=scope)
         plain = [statement for statement in sent if 'dtb_test_people' in statement]
         sent.clear()
         response = table.fetch_sync(item_request(**body, **modes), session, scope=scope)
@@ -6444,7 +6465,7 @@ async def async_lists_read(
     listen = lambda *args: sent.append(args[2])  # noqa: E731
     event.listen(async_session.get_bind(), 'before_cursor_execute', listen)
     try:
-        await table.fetch(item_request(**body), async_session, scope=scope)
+        await unlisted(table).fetch(item_request(**body), async_session, scope=scope)
         plain = [statement for statement in sent if 'dtb_test_people' in statement]
         sent.clear()
         response = await table.fetch(item_request(**body, **modes), async_session, scope=scope)
@@ -6975,3 +6996,236 @@ def test_a_column_over_the_cap_read_with_its_counts_warns_once(session: Session,
         response, _ = lists_read(session, table, modes=CASCADE, search={'value': 'apple'})
     assert set(listed(response)) == {'active'}
     assert [record.message for record in caplog.records] == ['datatables_too_many_options']
+
+
+# -- ColumnControl's and SearchBuilder's option lists (PRD-R8) ---
+
+#: The columns SPEC-R8.18 to SPEC-R8.21 declare `options=True`
+EXTENSION_LISTED = ('colour', 'active', 'note')
+#: The empty entry of a ColumnControl list: ColumnControl sends `''` back, which PRD-F45 reads as empty
+EMPTY_ENTRY: dict[str, Any] = {'label': '', 'value': ''}
+
+
+def entry(value: str, label: str | None = None) -> dict[str, Any]:
+    return {'label': value if label is None else label, 'value': value}
+
+
+#: SPEC-R8.18's ColumnControl lists of `active` and `note`, and SPEC-R8.21's SearchBuilder lists (no empty entry)
+CC_ACTIVE = [entry('false'), entry('true'), EMPTY_ENTRY]
+CC_NOTE = [entry('5" pipe', label='5&quot; pipe'), entry('x_y'), EMPTY_ENTRY]
+SB_ACTIVE = CC_ACTIVE[:-1]
+SB_NOTE = CC_NOTE[:-1]
+
+
+def column_control(response: DTResponse) -> dict[str, list[dict[str, Any]]]:
+    """ColumnControl's lists of an answer, refused or not, each entry as a dict."""
+    assert response.columnControl is not None, 'the answer carries no ColumnControl lists'
+    return {key: [option.model_dump() for option in entries] for key, entries in response.columnControl.items()}
+
+
+def search_builder(response: DTResponse) -> dict[str, list[dict[str, Any]]]:
+    """SearchBuilder's lists of an answer, each entry as a dict."""
+    assert response.error is None, response.error
+    assert response.searchBuilder is not None, 'the answer carries no SearchBuilder lists'
+    return {key: [option.model_dump() for option in entries] for key, entries in response.searchBuilder.options.items()}
+
+
+def assert_colour_entries(session: Session, entries: list[dict[str, Any]]) -> None:
+    """`colour`'s entries in code-point order, as SPEC-R8.1's; under a collation that ignores case `red` and `RED` are
+    one entry, whose spelling is not stated (PRD-R8)."""
+    if not case_folded_by_collation(session):
+        assert entries == [entry('RED'), entry('blue'), entry('red'), entry('reddish')]
+        return
+    assert len(entries) == 3
+    assert all(option['label'] == option['value'] for option in entries)
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_column_control_lists_each_listed_column_on_every_answer_with_an_empty_text_entry(session: Session):
+    """SPEC-R8.18: ColumnControl sends no sign that a column has a list (decision 023), so a request without
+    `searchPanes_options` gets them: `{label, value}`, the label escaped as SearchPanes' (PRD-R7), and the empty entry
+    `''`, which ColumnControl sends back and PRD-F45 reads as empty (a `null` value would show no Empty button). With
+    `searchPanes_options` too, ColumnControl's lists are the same and SearchPanes' keep their own form (`value` None,
+    `total` and `count`): one read feeds both, and neither may take the other's entries."""
+    table = item_table(options=EXTENSION_LISTED)
+    response = table.fetch_sync(item_request(), session)
+    assert response.error is None, response.error
+    lists = column_control(response)
+    assert set(lists) == set(EXTENSION_LISTED)
+    assert_colour_entries(session, lists['colour'])
+    assert (lists['active'], lists['note']) == (CC_ACTIVE, CC_NOTE)
+    assert (response.searchPanes, response.searchBuilder) == (None, None)
+    both = table.fetch_sync(item_request(**PANE_OPTIONS), session)
+    assert column_control(both) == lists
+    panes = listed(both)
+    assert panes['active'] == [option('false'), option('true', 2), empty_option(1)]
+    assert panes['note'] == [option('5" pipe', label='5&quot; pipe'), option('x_y'), empty_option(2)]
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_column_control_lists_are_keyed_by_name_else_data_and_the_first_request_column_of_a_key_wins(
+    session: Session, caplog: pytest.LogCaptureFixture
+):
+    """SPEC-R8.19: ColumnControl looks a list up by the column's `name`, then its `data` (decision 023); keyed by
+    `data` alone, a column sent with a `name` finds no list. Two request columns of one `name` share one key, the first
+    one's. A request listing no `options` column gets no key, and a column over `max_options` no entry, which hides the
+    list, with the one WARNING of PRD-R8."""
+    colour = item_table(options=('colour',))
+
+    def keys(flags: dict[str, dict[str, Any]]) -> set[str]:
+        return set(column_control(colour.fetch_sync(item_request(flags=flags), session)))
+
+    assert keys({'colour': {'name': 'shade'}}) == {'shade'}
+    assert keys({'colour': {'data': 'tint', 'name': 'colour'}}) == {'colour'}
+    assert keys({'colour': {'name': ''}}) == {'colour'}
+    named_x = {'note': {'name': 'x'}, 'colour': {'name': 'x'}}
+    both = item_table(options=('colour', 'note'))
+    shared = both.fetch_sync(item_request(names=('id', 'note', 'colour'), flags=named_x), session)
+    assert column_control(shared) == {'x': CC_NOTE}
+    unlisted_columns = items.fetch_sync(item_request(names=('id', 'name')), session)
+    assert unlisted_columns.error is None, unlisted_columns.error
+    assert (unlisted_columns.columnControl, 'columnControl' in unlisted_columns.to_dict()) == (None, False)
+    if case_folded_by_collation(session):  # `red` and `RED` are one entry: a fifth colour keeps `colour` at 4
+        session.execute(people.insert(), [{'id': 15, 'team': 'green', 'secret': 's'}])
+    capped = item_table(options=('colour',), max_options=3)
+    with caplog.at_level(logging.DEBUG, logger='datatables_backend'):
+        over = capped.fetch_sync(item_request(), session)
+    assert (over.columnControl, over.to_dict()['columnControl']) == ({}, {})
+    assert logged(caplog) == ['datatables_too_many_options']
+
+
+#: The requests SPEC-R8.20 refuses before the page: an undeclared pane (`invalid_filter`) and SearchBuilder's `price`
+#: `=` `abc` (`invalid_number`, SPEC-E1.1)
+REFUSED_BEFORE_THE_PAGE: list[tuple[dict[str, Any], str]] = [
+    ({'searchPanes': {'nope': ['x']}}, 'invalid_filter'),
+    (criterion('price', '=', 'abc'), 'invalid_number'),
+]
+
+
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize('limited_by', ['base-filter', 'scope'])
+def test_a_refused_answer_carries_column_controls_lists_under_the_base_filter_and_the_scope(
+    session: Session, limited_by: str
+):
+    """SPEC-R8.20: an answer without ColumnControl's key empties its list and drops the user's ticks from the next
+    request (decision 023), so a refusal carries the lists, read under the base filter and the scope as every list
+    (SPEC-R8.4): one read without them would offer values the user may not see. `price` above 7 keeps `blue` and
+    `reddish`."""
+    keep = people.c.age > 7
+    table = item_table(options=('colour',), base_filter=keep if limited_by == 'base-filter' else None)
+    scope = keep if limited_by == 'scope' else None
+    for body, code in REFUSED_BEFORE_THE_PAGE:
+        response = table.fetch_sync(item_request(**body), session, scope=scope)
+        refused(response, code)
+        assert column_control(response) == {'colour': [entry('blue'), entry('reddish')]}, code
+    columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ITEMS]
+    beyond = parse_request({'draw': 1, 'start': 0, 'length': -1, 'columns': columns}, max_length=1)
+    too_many = table.fetch_sync(beyond, session, scope=scope)
+    refused(too_many, 'page_out_of_range')
+    assert column_control(too_many) == {'colour': [entry('blue'), entry('reddish')]}
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_refused_request_answers_column_controls_lists_from_the_options_cache_without_a_statement(
+    session: Session,
+):
+    """SPEC-R8.20, PRD-C19: a refusal reads the lists as an answer does, so a list the options cache holds is not read
+    again; a refusal that bypassed the cache would read every listed column on each mistake the user types."""
+    table = item_table(options=('colour',), options_cache=OptionsCache(ttl=60))
+    first = table.fetch_sync(item_request(), session)
+    sent: list[str] = []
+    listen = lambda *args: sent.append(args[2])  # noqa: E731
+    event.listen(session.get_bind(), 'before_cursor_execute', listen)
+    try:
+        mistake = table.fetch_sync(item_request(searchPanes={'nope': ['x']}), session)
+    finally:
+        event.remove(session.get_bind(), 'before_cursor_execute', listen)
+    refused(mistake)
+    assert column_control(mistake) == column_control(first)
+    assert [statement for statement in sent if 'dtb_test_people' in statement] == []
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_searchbuilder_lists_come_with_searchbuilder_options_keyed_by_data_without_an_empty_entry(
+    session: Session,
+):
+    """SPEC-R8.21: SearchBuilder reads a list by `data` (decision 017), so `tint`, not the `name` `colour` that keys
+    ColumnControl's; its own `null` condition selects the empty rows, so an empty entry would be a second way that
+    SearchBuilder cannot send back. With `max_options=3` `colour` has no entry, and the others keep theirs. Without
+    the table option there is no key: SearchBuilder breaks when one offered column has a list and the next none, and
+    only the app knows which columns it offers."""
+    table = item_table(options=EXTENSION_LISTED, searchbuilder_options=True)
+    tint = {'colour': {'data': 'tint', 'name': 'colour'}}
+    lists = search_builder(table.fetch_sync(item_request(flags=tint), session))
+    assert set(lists) == {'tint', 'active', 'note'}
+    assert_colour_entries(session, lists['tint'])
+    assert (lists['active'], lists['note']) == (SB_ACTIVE, SB_NOTE)
+    if case_folded_by_collation(session):  # `red` and `RED` are one entry: a fifth colour keeps `colour` at 4
+        session.execute(people.insert(), [{'id': 15, 'team': 'green', 'secret': 's'}])
+    capped = item_table(options=EXTENSION_LISTED, searchbuilder_options=True, max_options=3)
+    assert search_builder(capped.fetch_sync(item_request(), session)) == {'active': SB_ACTIVE, 'note': SB_NOTE}
+    off = item_table(options=EXTENSION_LISTED).fetch_sync(item_request(), session)
+    assert off.error is None, off.error
+    assert (off.searchBuilder, 'searchBuilder' in off.to_dict()) == (None, False)
+
+
+@pytest.mark.parametrize('given', ['yes', 1], ids=['text', 'one'])
+def test_searchbuilder_options_that_is_no_bool_fails_when_the_table_is_built(given: Any):
+    """SPEC-R8.21: `'yes'` or `1` read as true would send lists the app did not mean to; found at start-up, naming
+    the option."""
+    with pytest.raises(TypeError, match='searchbuilder_options'):
+        SQLTable(people, [Column('id'), Column('team', options=True)], searchbuilder_options=given)
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_an_answer_holds_exactly_the_keys_of_the_lists_it_carries(session: Session):
+    """SPEC-R5.2: a key DataTables' extensions do not read is drift; SearchPanes' lists come with ColumnControl's,
+    SearchBuilder's with the table option, and each holds only its own `options`."""
+    base = {'draw', 'recordsTotal', 'recordsFiltered', 'data'}
+    panes = items.fetch_sync(item_request(**PANE_OPTIONS), session).to_dict()
+    assert set(panes) == base | {'searchPanes', 'columnControl'}
+    assert set(panes['searchPanes']) == {'options'}
+    builder = item_table(searchbuilder_options=True).fetch_sync(item_request(), session).to_dict()
+    assert set(builder) == base | {'columnControl', 'searchBuilder'}
+    assert set(builder['searchBuilder']) == {'options'}
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_one_read_per_listed_column_feeds_searchpanes_columncontrol_and_searchbuilder(session: Session):
+    """SPEC-R8.22: the three keys come from one read of each listed column, two statements each (SPEC-R8.10); a read
+    per key would double or triple the cost of every draw, which decision 021 measured at up to 70 times the rest of
+    an unfiltered one. With an options cache holding the lists, none is read."""
+    table = item_table(options=('colour', 'active'), searchbuilder_options=True)
+    response, read = lists_read(session, table)
+    assert len(read) == 4
+    assert (
+        set(listed(response)) == set(column_control(response)) == set(search_builder(response)) == {'colour', 'active'}
+    )
+    cached = item_table(options=('colour', 'active'), searchbuilder_options=True, options_cache=OptionsCache(ttl=60))
+    lists_read(session, cached)
+    response, read = lists_read(session, cached)
+    assert read == []
+    assert (
+        set(listed(response)) == set(column_control(response)) == set(search_builder(response)) == {'colour', 'active'}
+    )
+
+
+async def test_the_async_fetch_answers_column_control_and_searchbuilder_lists_and_a_refusals_lists(
+    async_session: AsyncSession,
+):
+    """SPEC-R8.18, SPEC-R8.20, SPEC-R8.21 through `fetch`, which reads its lists and answers its refusals by its own
+    lines."""
+    await async_session.execute(people.insert(), ITEM_ROWS)
+    table = item_table(options=EXTENSION_LISTED, searchbuilder_options=True)
+    answered = await table.fetch(item_request(), async_session)
+    assert (column_control(answered)['note'], search_builder(answered)['note']) == (CC_NOTE, SB_NOTE)
+    scope = people.c.age > 7
+    mistake = await table.fetch(item_request(searchPanes={'nope': ['x']}), async_session, scope=scope)
+    refused(mistake)
+    assert mistake.searchBuilder is None
+    assert column_control(mistake)['colour'] == [entry('blue'), entry('reddish')]
+    columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ITEMS]
+    beyond = parse_request({'draw': 1, 'start': 0, 'length': -1, 'columns': columns}, max_length=1)
+    too_many = await table.fetch(beyond, async_session, scope=scope)
+    refused(too_many, 'page_out_of_range')
+    assert column_control(too_many)['colour'] == [entry('blue'), entry('reddish')]

@@ -620,8 +620,12 @@ def _key(column: DTColumn, declared: Mapping[str, Declared]) -> str | None:
     return column.data
 
 
-def _exact(kind: Kind, column: str, values: Sequence[str], reading: _Reading) -> Predicate | None:
-    """A categorical filter's values or a list (`multi_values`, ColumnControl's list) matched exactly (`_wanted`)."""
+def _exact(
+    kind: Kind, column: str, values: Sequence[str], reading: _Reading, *, control: bool = False
+) -> Predicate | None:
+    """A categorical filter's values or a list (`multi_values`, ColumnControl's list) matched exactly (`_wanted`).
+    PRD-F45: the empty entry of a ColumnControl list (``control``) also matches a stored `''` on a string column where
+    PRD-F26 does not call it empty (every searchable string column of the OpenSearch property has a keyword field)."""
     engine = reading.engine
     wanted, empty, failed = _wanted(kind, values, reading)
     if failed:
@@ -629,7 +633,7 @@ def _exact(kind: Kind, column: str, values: Sequence[str], reading: _Reading) ->
 
     def matches(row: Row) -> bool:
         cell = row[column]
-        if empty and _empty(kind, cell, engine):
+        if empty and (_empty(kind, cell, engine) or (control and kind == 'string' and cell == '')):
             return True
         if cell is None:
             return False
@@ -820,7 +824,7 @@ def _columncontrol(
         if key is None:
             reading.refuse()
         else:
-            clauses.append(_exact(found_kind, key, entries, reading))
+            clauses.append(_exact(found_kind, key, entries, reading, control=True))
     return clauses
 
 

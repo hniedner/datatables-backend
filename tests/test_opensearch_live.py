@@ -1882,24 +1882,29 @@ PANES_NAMES = ('id', 'name', 'colour', 'price', 'made', 'at', 'active', 'note')
 PANES_OPTIONS: dict[str, Any] = {'searchPanes_options': {'cascade': False, 'viewCount': True, 'viewTotal': False}}
 
 
-def panes_table(*extra: str, base_filter: dict[str, Any] | None = None) -> SearchTable:
-    """The `items` table over documents 1 to 4 and ``extra``, `options` declared on `colour`, `price`, `active` and
-    `note`."""
+def panes_table(
+    *extra: str,
+    base_filter: dict[str, Any] | None = None,
+    options: tuple[str, ...] = ('colour', 'price', 'active', 'note'),
+    searchbuilder_options: bool = False,
+) -> SearchTable:
+    """The `items` table over documents 1 to 4 and ``extra``, `options` declared on the columns ``options``."""
     kept: dict[str, Any] = {'terms': {'id': ['1', '2', '3', '4', *extra]}}
     return SearchTable(
         PANES_INDEX,
         [
             IndexColumn('id', text='keyword'),
             IndexColumn('name'),
-            IndexColumn('colour', options=True),
-            IndexColumn('price', type='number', number='long', options=True),
+            IndexColumn('colour', options='colour' in options),
+            IndexColumn('price', type='number', number='long', options='price' in options),
             Column('made', type='date'),
             Column('at', type='date'),
-            Column('active', type='boolean', options=True),
-            IndexColumn('note', options=True),
+            Column('active', type='boolean', options='active' in options),
+            IndexColumn('note', options='note' in options),
         ],
         unique_key='id',
         base_filter={'bool': {'must': [kept, base_filter]}} if base_filter else kept,
+        searchbuilder_options=searchbuilder_options,
     )
 
 
@@ -2010,6 +2015,57 @@ def test_option_lists_read_the_base_filter_and_the_scope_on_the_cluster(
     params = request(*PANES_NAMES, search={'value': search}, **PANES_OPTIONS)
     lists = option_lists(table.fetch_sync(params, panes_client, scope=scope))
     assert lists['colour'] == [listed_option('blue'), listed_option('reddish')]
+
+
+# -- ColumnControl's and SearchBuilder's option lists (PRD-R8) on the cluster ---
+
+#: SPEC-R8.18's ColumnControl lists of `colour`, `active` and `note`; SearchBuilder's (SPEC-R8.21) have no empty entry
+EXTENSION_LISTED = ('colour', 'active', 'note')
+CC_LISTS: dict[str, list[dict[str, str]]] = {
+    'colour': [{'label': value, 'value': value} for value in ('RED', 'blue', 'red', 'reddish')],
+    'active': [{'label': 'false', 'value': 'false'}, {'label': 'true', 'value': 'true'}, {'label': '', 'value': ''}],
+    'note': [
+        {'label': '5&quot; pipe', 'value': '5" pipe'},
+        {'label': 'x_y', 'value': 'x_y'},
+        {'label': '', 'value': ''},
+    ],
+}
+
+
+def extension_lists(lists: dict[str, Any] | None) -> dict[str, list[dict[str, Any]]]:
+    assert lists is not None, 'the answer carries no such lists'
+    return {key: [option.model_dump() for option in entries] for key, entries in lists.items()}
+
+
+def test_column_control_and_searchbuilder_lists_on_the_cluster(panes_client: OpenSearch):
+    """SPEC-R8.18, SPEC-R8.21 on the cluster: the list search's answer read as the recording tests assume, without
+    `searchPanes_options`; `''` and a missing `note` are the one empty entry."""
+    table = panes_table(options=EXTENSION_LISTED, searchbuilder_options=True)
+    response = table.fetch_sync(request(*PANES_NAMES), panes_client)
+    assert response.error is None, response.error
+    assert extension_lists(response.columnControl) == CC_LISTS
+    builder = response.searchBuilder.options if response.searchBuilder is not None else None
+    assert extension_lists(builder) == {
+        key: entries[:-1] if key != 'colour' else entries for key, entries in CC_LISTS.items()
+    }
+    assert response.searchPanes is None
+
+
+@pytest.mark.parametrize(
+    ('body', 'code'),
+    [({'searchPanes': {'nope': ['x']}}, 'invalid_filter'), (criterion('price', '=', 'abc'), 'invalid_number')],
+    ids=['undeclared-pane', 'searchbuilder-number'],
+)
+def test_a_refused_answer_carries_column_controls_lists_under_the_scope_on_the_cluster(
+    panes_client: OpenSearch, body: dict[str, Any], code: str
+):
+    """SPEC-R8.20 on the cluster: the refusal's list search keeps the scope, `price` above 7: `blue` and `reddish`."""
+    table = panes_table(options=('colour',))
+    response = table.fetch_sync(request(*PANES_NAMES, **body), panes_client, scope={'range': {'price': {'gt': 7}}})
+    assert response.errorCode == code
+    assert extension_lists(response.columnControl) == {
+        'colour': [{'label': 'blue', 'value': 'blue'}, {'label': 'reddish', 'value': 'reddish'}]
+    }
 
 
 # -- SearchPanes' cascade and view-total counts (PRD-R8) on the cluster ---

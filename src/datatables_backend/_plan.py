@@ -35,6 +35,7 @@ from .cache import KeptList
 from .columns import Column
 from .columns import ColumnType
 from .protocol import ALL_ROWS
+from .protocol import BuilderLists
 from .protocol import Condition
 from .protocol import DTColumn
 from .protocol import DTOrder
@@ -43,6 +44,7 @@ from .protocol import DTResponse
 from .protocol import ErrorCode
 from .protocol import GroupedSearch
 from .protocol import InvalidFilter
+from .protocol import ListOption
 from .protocol import PaneLists
 from .protocol import PaneOption
 from .protocol import SchemaError
@@ -330,8 +332,9 @@ class OneOf:
 
 @dataclass(frozen=True)
 class TextOneOf(OneOf):
-    """``blank`` says the empty entry also matches the value ``''`` where PRD-F26's "empty" does not already: on
-    OpenSearch, for a SearchPanes selection, whose empty option a form body cannot tell from ``''`` (PRD-F47)."""
+    """``blank`` says the empty entry also matches the value ``''`` where PRD-F26's "empty" does not already, on
+    OpenSearch: for a SearchPanes selection, whose empty option a form body cannot tell from ``''`` (PRD-F47), and for
+    a ColumnControl list, whose empty entry stands for both (PRD-F45)."""
 
     values: tuple[object, ...]
     empty: bool = False
@@ -1070,6 +1073,11 @@ class _FixedTerm(Search):
     page's author."""
 
 
+class _ControlList(Search):
+    """A ColumnControl list (PRD-F45), searched as ``multi_values`` are, but for its empty entry, which also matches a
+    stored ``''`` where PRD-F26's "empty" does not already."""
+
+
 #: The name a ColumnControl criterion carries for a column that has none. A criterion with no column adds nothing
 #: (PRD-F30), which an active filter must not; no declared column is called this, so ``_criterion`` refuses it as an
 #: undeclared name, after the checks of step 1 (PRD-E3).
@@ -1133,7 +1141,7 @@ def _control_entries(requested: DTColumn, declared: Mapping[str, Column]) -> lis
         criterion = SearchCriterion.model_construct(condition=condition, origData=named, value=[control.search.value])
         held.append((key, criterion))
     if control.list:
-        held.append((key, Search(multi_values=control.list)))
+        held.append((key, _ControlList(multi_values=control.list)))
     return held
 
 
@@ -1696,7 +1704,9 @@ def _column_search(search: Search, column: Column, able: Capabilities) -> Filter
     _refuse_text_and_list(search, column)
     if not (search.multi_values or search.regex):
         return _plain_text_search(search, column, able)
-    return _one_of_node(_list_texts(search, column), column, able)
+    node = _one_of_node(_list_texts(search, column), column, able)
+    blank = isinstance(search, _ControlList) and isinstance(node, TextOneOf)
+    return replace(node, blank=node.empty) if blank else node
 
 
 def _refuse_text_and_list(search: Search, column: Column) -> None:
@@ -1861,6 +1871,16 @@ def check_max_options(max_options: object) -> int:
     return max_options
 
 
+def check_searchbuilder_options(searchbuilder_options: object) -> bool:
+    """``searchbuilder_options``, a bool: a setting of the server, raised when the table is built."""
+    if not isinstance(searchbuilder_options, bool):
+        raise TypeError(
+            f'searchbuilder_options must be True or False, not {searchbuilder_options!r}: pass True when the '
+            "page's SearchBuilder offers only columns declared options=True and dates."
+        )
+    return searchbuilder_options
+
+
 def check_options(
     columns: Sequence[Column], describe: Callable[[Column], Capabilities], unlistable: Callable[[Column], str | None]
 ) -> None:
@@ -1884,19 +1904,72 @@ def _not_listed(column: Column, describe: Callable[[Column], Capabilities]) -> s
     return None
 
 
-def listed_columns(params: DTParams, columns: Sequence[Column]) -> dict[str, Column]:
-    """The columns whose option lists the request asks for, by the key each list goes under: the ``data`` of each
-    request column whose declared column (PRD-P15) is declared ``options=True``. None asked for when the request holds
-    no ``searchPanes_options``."""
-    if params.searchPanes_options is None:
-        return {}
+@dataclass(frozen=True)
+class Listing:
+    """The option lists an answer carries (PRD-R8), each by the key it goes under: SearchPanes' (``panes``) and
+    SearchBuilder's (``builder``) by the request column's ``data``, ColumnControl's (``controls``) by its ``name``,
+    else its ``data``. Each list is of the request column's declared column (PRD-P15); the first request column of a
+    key wins."""
+
+    panes: Mapping[str, Column]
+    controls: Mapping[str, Column]
+    builder: Mapping[str, Column]
+
+    def columns(self, *, refused: bool) -> list[Column]:
+        """The columns whose lists are read, each once: on a refused answer only ColumnControl's."""
+        keyed = [self.controls] if refused else [self.panes, self.controls, self.builder]
+        found = {column.name: column for lists in keyed for column in lists.values()}
+        return list(found.values())
+
+
+def listing(params: DTParams, columns: Sequence[Column], *, builder: bool) -> Listing:
+    """The option lists of the request: SearchPanes' when it holds ``searchPanes_options``, ColumnControl's always, as
+    its requests do not say which columns have one, and SearchBuilder's when the table is built with ``builder``."""
     declared = {column.name: column for column in columns}
+    listed = [
+        (requested, column)
+        for requested in params.columns
+        if (column := declared.get(_resolved(requested, declared))) is not None and column.options
+    ]
+    by_data = _first_of_each_key((requested.data, column) for requested, column in listed)
+    controls = _first_of_each_key((requested.name or requested.data, column) for requested, column in listed)
+    return Listing(by_data if params.searchPanes_options is not None else {}, controls, by_data if builder else {})
+
+
+def _first_of_each_key(keyed: Iterable[tuple[str, Column]]) -> dict[str, Column]:
     found: dict[str, Column] = {}
-    for requested in params.columns:
-        column = declared.get(_resolved(requested, declared))
-        if column is not None and column.options and requested.data and requested.data not in found:
-            found[requested.data] = column
+    for key, column in keyed:
+        if key and key not in found:
+            found[key] = column
     return found
+
+
+def extension_lists(response: DTResponse, listing: Listing, kept: Mapping[str, KeptList]) -> DTResponse:
+    """``response`` with ColumnControl's lists, and on an answer that is not refused SearchBuilder's, from ``kept``,
+    each column's list by its name (PRD-R8). A column over ``max_options`` has no entry."""
+    if listing.controls:
+        response.columnControl = _plain_lists(listing.controls, kept, empty=True)
+    if listing.builder and response.errorCode is None:
+        response.searchBuilder = BuilderLists(options=_plain_lists(listing.builder, kept, empty=False))
+    return response
+
+
+def _plain_lists(
+    keyed: Mapping[str, Column], kept: Mapping[str, KeptList], *, empty: bool
+) -> dict[str, list[ListOption]]:
+    """The ``{label, value}`` lists of the ``keyed`` columns, with ColumnControl's empty entry ``{label: '', value:
+    ''}`` when ``empty``, else without one."""
+    lists: dict[str, list[ListOption]] = {}
+    for key, column in keyed.items():
+        entries = kept[column.name].entries
+        if entries is not None:
+            lists[key] = [_plain(value) for value, _ in entries if value is not None or empty]
+    return lists
+
+
+def _plain(value: str | None) -> ListOption:
+    text = '' if value is None else value
+    return ListOption(label=html.escape(text, quote=True), value=text)
 
 
 @dataclass(frozen=True)

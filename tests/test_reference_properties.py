@@ -2131,6 +2131,86 @@ def test_every_listed_option_finds_exactly_its_total(pane_leg: PaneLeg, rows: li
     assert pane_leg.runner.run(fetched()).searchPanes == answer.searchPanes
 
 
+# -- ColumnControl and SearchBuilder: every option finds its rows (SPEC-R8.18, SPEC-R8.21) ---
+
+#: `PANE_TABLE` with SearchBuilder's lists on
+PANE_BUILDER_TABLE = SQLTable(
+    pane_rows_table,
+    [Column('id'), *(Column(name, options=True) for name in ('s', 'e', 'n', 'b'))],
+    searchbuilder_options=True,
+)
+
+
+def extension_selection(names: tuple[str, ...], name: str, value: str, extension: str) -> dict[str, Any]:
+    """A request body over the columns ``names`` that picks ``value`` on the column ``name``: ticked in its
+    ColumnControl list (``extension`` `columnControl`), or SearchBuilder's `=` with it (`searchBuilder`)."""
+    columns: list[dict[str, Any]] = [{'data': each, 'searchable': True, 'orderable': True} for each in names]
+    body: dict[str, Any] = {'draw': 1, 'start': 0, 'length': 10, 'columns': columns}
+    if extension == 'columnControl':
+        columns[names.index(name)]['columnControl'] = {'list': {'0': value}}
+    else:
+        body['searchBuilder'] = {'logic': 'AND', 'criteria': [{'condition': '=', 'origData': name, 'value': [value]}]}
+    return body
+
+
+def extension_options_find_their_rows(answer: DTResponse, select: Callable[[str, str, str], DTResponse]) -> None:
+    """SPEC-R8.18's and SPEC-R8.21's check, shared with tests/test_reference_opensearch.py, on an answer with
+    SearchPanes' lists: ColumnControl's lists are SearchPanes' entries as `{label, value}`, the empty entry's `value`
+    `''`; SearchBuilder's are the same without the empty entry. ``select`` (a request picking a column's value in
+    ColumnControl's list, or with SearchBuilder's `=`) finds at least the `total` rows of the entry, and ColumnControl's
+    empty entry exactly its `total`: a ColumnControl list answers as `multi_values` does and SearchBuilder's `=` as
+    PRD-F9 says, both ignoring case, so `red` also finds `RED`, which a list keeps apart where the database tells case
+    apart (spec/README.md's `colour`)."""
+    assert answer.error is None, answer.error
+    panes = answer.searchPanes.options if answer.searchPanes is not None else {}
+    column_control = {
+        key: [option.model_dump() for option in entries] for key, entries in (answer.columnControl or {}).items()
+    }
+    builder = answer.searchBuilder.options if answer.searchBuilder is not None else {}
+    assert column_control == {
+        name: [{'label': entry.label, 'value': '' if entry.value is None else entry.value} for entry in entries]
+        for name, entries in panes.items()
+    }
+    assert {key: [option.model_dump() for option in entries] for key, entries in builder.items()} == {
+        name: [{'label': entry.label, 'value': entry.value} for entry in entries if entry.value is not None]
+        for name, entries in panes.items()
+    }
+    for name, entries in panes.items():
+        for entry in entries:
+            ticked = select(name, '' if entry.value is None else entry.value, 'columnControl')
+            assert ticked.error is None, (name, entry, ticked.error)
+            if entry.value is None:
+                assert ticked.recordsFiltered == entry.total, (name, entry)
+                continue
+            assert ticked.recordsFiltered >= entry.total, (name, entry)
+            built = select(name, entry.value, 'searchBuilder')
+            assert built.error is None, (name, entry, built.error)
+            assert built.recordsFiltered >= entry.total, (name, entry)
+
+
+@server_examples(PANE_EXAMPLES)
+@given(pane_rows())
+def test_every_column_control_and_searchbuilder_option_finds_its_rows(pane_leg: PaneLeg, rows: list[dict[str, Any]]):
+    """SPEC-R8.18, SPEC-R8.21: one read feeds SearchPanes', ColumnControl's and SearchBuilder's lists, so their
+    entries are the same values; and each value a client sends back finds its rows. Catches a ColumnControl list built
+    from another read or with SearchPanes' empty `value` None (which ColumnControl cannot send back), a SearchBuilder
+    list with an empty entry, and a value spelled so that ColumnControl's list or SearchBuilder's `=` does not read it
+    (a boolean as `1`, a number as `7.0`, an escaped label)."""
+    with pane_leg.sync.begin() as connection:
+        connection.execute(pane_rows_table.delete())
+        if rows:
+            connection.execute(pane_rows_table.insert(), rows)
+    names = ('id', 's', 'e', 'n', 'b')
+    with Session(pane_leg.sync) as session:
+        answer = PANE_BUILDER_TABLE.fetch_sync(pane_request(searchPanes_options={'viewCount': True}), session)
+        extension_options_find_their_rows(
+            answer,
+            lambda name, value, extension: PANE_BUILDER_TABLE.fetch_sync(
+                parse_request(extension_selection(names, name, value, extension)), session
+            ),
+        )
+
+
 # -- SearchPanes: every count of the cascade and view-total modes finds itself (SPEC-R8.15) ---
 
 #: The values a selection of the count property draws on each column of `PANE_TABLE` (None the empty option): the

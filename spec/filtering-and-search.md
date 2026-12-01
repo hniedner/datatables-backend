@@ -611,6 +611,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   ignored. A value PRD-F21 cannot read as a day, `1994-03-01T10:30:00Z` (a zone) or `Jan 5 2024`, → `invalid_date` with
   each of the four comparing logics. On OS each sends the body of `=`, `!=`, `>`, `<`, `null` and `!null` on `created`,
   and a value with a zone → `invalid_date` with nothing sent.
+- **SPEC-F45.18** [OS] A ColumnControl list `Apple pie`, `''` on `title` sends a term on `''` on its keyword field
+  beside the missing field; the same `multi_values` send none (`SPEC-F20.2`).
 
 ## Fixed and grouped searches
 

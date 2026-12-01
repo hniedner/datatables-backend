@@ -26,6 +26,15 @@ and the versioning policy is in the README.
   the pane named by `searchPanesLast` leaving out its own selection in its own list, as SearchPanes counts them itself.
   Counts are read on each filtered draw and never cached. `searchPanesLast` is now read; one that is not text is
   refused with 422 naming it.
+- ColumnControl's and SearchBuilder's option lists. Every answer, a refused one included, carries `columnControl` for
+  each request column declared `options=True`, keyed by its `name`, else its `data`: each value as `{label, value}`,
+  the rows without a value as `{label: '', value: ''}`. With `searchbuilder_options=True` on the table, every answer
+  that is not refused carries `searchBuilder.options` keyed by `data`, the same lists without the empty entry. One
+  read per column feeds every key. A column over `max_options` has no entry. New public names: `ListOption`,
+  `BuilderLists`, `DTResponse.columnControl`, `DTResponse.searchBuilder`.
+- On OpenSearch the empty entry `''` of a ColumnControl list also finds a stored `''` on a string column with a keyword
+  field, as the list's Empty entry counts it; it finds more rows than before, never fewer. A client's own
+  `multi_values` `['']`, ColumnControl's `empty` logic and SearchBuilder's `null` still find the missing field only.
 
 ### Changed
 
@@ -34,6 +43,10 @@ and the versioning policy is in the README.
 - `DTResponse.to_dict()` keeps a `None` inside `searchPanes` (the empty entry's `value`), leaving out only unset
   `error`, `errorCode` and `searchPanes`. A route that returns the `DTResponse` model itself now sends
   `"searchPanes": null` beside the unset `error` and `errorCode` it already sent.
+- A table with a column declared `options=True` now reads that column's list on every request whose columns include it,
+  not only on SearchPanes' (ColumnControl's lists, above), so a page without SearchPanes pays for the list too; an
+  `options_cache` keeps it for its TTL. A route that returns the `DTResponse` model itself also sends
+  `"columnControl": null` and `"searchBuilder": null` when unset.
 
 ### Fixed
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Collection
+from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC
@@ -76,6 +77,7 @@ from ._plan import Empty
 from ._plan import Equals
 from ._plan import Filter
 from ._plan import Group
+from ._plan import Listing
 from ._plan import Mistakes
 from ._plan import Not
 from ._plan import NumberOneOf
@@ -87,11 +89,13 @@ from ._plan import check_declaration
 from ._plan import check_max_options
 from ._plan import check_name
 from ._plan import check_options
+from ._plan import check_searchbuilder_options
 from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
+from ._plan import extension_lists
 from ._plan import kept_list
-from ._plan import listed_columns
+from ._plan import listing
 from ._plan import mistake
 from ._plan import option_lists
 from ._plan import plan
@@ -177,6 +181,8 @@ class _Statements:
     #: in one statement, so an entry's count is its own group's whatever spelling a collation groups by. Read only
     #: when the request asks for counts
     counts: dict[str, _Counts]
+    #: The statements of the own list of each column whose list the answer carries (PRD-R8), by the column's name
+    plain: dict[str, _Listed]
 
 
 class SQLTable:
@@ -201,6 +207,9 @@ class SQLTable:
             at least 1.
         options_cache: Keeps each option list for its TTL, so it is read once per TTL instead of on every request
             that asks for lists (PRD-C19); an ``OptionsCache``, else ``TypeError``.
+        searchbuilder_options: Whether every answer that is not refused carries SearchBuilder's option lists
+            (PRD-R8): set it when the page's SearchBuilder offers only columns declared ``options=True`` and dates.
+            Raises ``TypeError`` unless a bool.
     """
 
     source: FromClause
@@ -221,8 +230,10 @@ class SQLTable:
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_options: int = 1000,
         options_cache: OptionsCache | None = None,
+        searchbuilder_options: bool = False,
     ) -> None:
         self.options_cache: OptionsCache | None = check_options_cache(options_cache)
+        self.searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
         self.source = source
         self.columns = tuple(columns)
         _check_columns(self.columns)
@@ -250,21 +261,25 @@ class SQLTable:
         Requests with equal scopes may share a cached total; those with different ones never do (PRD-C15).
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
-        any statement runs; any other failure raises. A request for all rows (``length`` -1) is answered with every
-        row from ``start`` when they are at most the ``max_length`` it was read with, and otherwise refused with
-        ``page_out_of_range`` and the counts, which alone run before it (PRD-C11).
+        any statement of the page runs; a refused answer then reads only ColumnControl's lists (PRD-R8). Any other
+        failure raises. A request for all rows (``length`` -1) is answered with every row from ``start`` when they are
+        at most the ``max_length`` it was read with, and otherwise refused with ``page_out_of_range`` and the counts,
+        which alone run before it (PRD-C11).
         """
+        dialect = _dialect(source)
+        lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
-            statements = self._statements(params, _dialect(source), scope)
+            statements = self._statements(params, dialect, scope, lists)
         except InvalidFilter as found:
-            return refused(params, found)
+            plain = self._plain(lists.columns(refused=True), scope, dialect)
+            return await self._with_lists(refused(params, found), source, lists, plain, {})
         total, filtered = await self._counts(source, statements)
         if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
-            return refusal
+            return await self._with_lists(refusal, source, lists, statements.plain, {})
         result = await source.execute(statements.page)
         response = self._response(params, total, filtered, result.mappings().all())
-        response.searchPanes = await self._option_lists(params, source, statements)
-        return response
+        response.searchPanes, kept = await self._option_lists(params, source, statements)
+        return await self._with_lists(response, source, lists, statements.plain, kept)
 
     def fetch_sync(
         self, params: DTParams, source: _SyncSource, /, *, scope: ColumnElement[bool] | None = None
@@ -276,21 +291,26 @@ class SQLTable:
         """
         if self.total_cache is not None:
             require_sync_store(self.total_cache)
+        dialect = _dialect(source)
+        lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
-            statements = self._statements(params, _dialect(source), scope)
+            statements = self._statements(params, dialect, scope, lists)
         except InvalidFilter as found:
-            return refused(params, found)
+            plain = self._plain(lists.columns(refused=True), scope, dialect)
+            return self._with_lists_sync(refused(params, found), source, lists, plain, {})
         total, filtered = self._counts_sync(source, statements)
         if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
-            return refusal
+            return self._with_lists_sync(refusal, source, lists, statements.plain, {})
         rows = source.execute(statements.page).mappings().all()
         response = self._response(params, total, filtered, rows)
-        response.searchPanes = self._option_lists_sync(params, source, statements)
-        return response
+        response.searchPanes, kept = self._option_lists_sync(params, source, statements)
+        return self._with_lists_sync(response, source, lists, statements.plain, kept)
 
     # -- building ---------------------------------------------------------------------------------------------------
 
-    def _statements(self, params: DTParams, dialect: Dialect, scope: ColumnElement[bool] | None) -> _Statements:
+    def _statements(
+        self, params: DTParams, dialect: Dialect, scope: ColumnElement[bool] | None, lists: Listing
+    ) -> _Statements:
         """Every statement of the request, built before any runs: a bad filter never leaves a half-run query.
 
         Raises:
@@ -300,7 +320,7 @@ class SQLTable:
         mistakes = Mistakes()
         request = plan(params, self.columns, self._describe, mistakes)
         total = select(func.count()).select_from(self.source)
-        limits = [limit for limit in (self.base_filter, scope) if limit is not None]
+        limits = self._limits(scope)
         total = total.where(*limits)
 
         filtered_rows = select(*(self._sql(column).label(column.name) for column in self.columns)).select_from(
@@ -316,17 +336,35 @@ class SQLTable:
         all_rows = params.length == ALL_ROWS
         length = params.max_length if all_rows else params.length
         page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(length)
-        listed = listed_columns(params, self.columns)
-        lists = {key: (column, *self._list(column, limits, dialect)) for key, column in listed.items()}
+        panes = {key: (column, *self._list(column, limits, dialect)) for key, column in lists.panes.items()}
         last_key, last = request.last_pane or (None, None)
         without_last = [condition for node, condition in built if node is not last]
         counts = {
             key: (column, *self._counted_list(column, limits, without_last if key == last_key else conditions, dialect))
-            for key, column in listed.items()
+            for key, column in lists.panes.items()
         }
+        plain = self._plain(lists.columns(refused=False), scope, dialect)
         return _Statements(
-            total, filtered, page, unfiltered=not conditions, all_rows=all_rows, lists=lists, counts=counts
+            total,
+            filtered,
+            page,
+            unfiltered=not conditions,
+            all_rows=all_rows,
+            lists=panes,
+            counts=counts,
+            plain=plain,
         )
+
+    def _limits(self, scope: ColumnElement[bool] | None) -> list[ColumnElement[bool]]:
+        """The base filter and the scope, those that are set."""
+        return [limit for limit in (self.base_filter, scope) if limit is not None]
+
+    def _plain(
+        self, columns: Sequence[Column], scope: ColumnElement[bool] | None, dialect: Dialect
+    ) -> dict[str, _Listed]:
+        """The statements of each column's own list under the base filter and the scope, by the column's name."""
+        limits = self._limits(scope)
+        return {column.name: (column, *self._list(column, limits, dialect)) for column in columns}
 
     def _list(
         self, column: Column, limits: Sequence[ColumnElement[bool]], dialect: Dialect
@@ -510,9 +548,12 @@ class SQLTable:
         values = [(value, rows) for value, rows in await source.execute(grouped)]
         return kept_list(column, self._counted(values, (await source.execute(empty)).scalar_one()), self.max_options)
 
-    async def _option_lists(self, params: DTParams, source: _AsyncSource, statements: _Statements) -> PaneLists | None:
-        """The answer's option lists (PRD-R8): each from the options cache or read, or, when the request asks for
-        counts, read with them in one statement, unless the cache holds it as over the cap."""
+    async def _option_lists(
+        self, params: DTParams, source: _AsyncSource, statements: _Statements
+    ) -> tuple[PaneLists | None, dict[str, KeptList]]:
+        """The answer's SearchPanes lists (PRD-R8), and each column's list they read, by its name: each from the
+        options cache or read, or, when the request asks for counts, read with them in one statement, unless the cache
+        holds it as over the cap."""
         asked = counts_asked(params, filtered=not statements.unfiltered)
         kept: dict[str, KeptList] = {}
         counted: dict[str, KeptList] = {}
@@ -521,9 +562,11 @@ class SQLTable:
                 kept[key], counted[key] = await self._read_counted(source, listed, statements.counts[key])
             else:
                 kept[key] = await self._kept(source, *listed)
-        return option_lists(kept, counted)
+        return option_lists(kept, counted), _by_column(statements, kept)
 
-    def _option_lists_sync(self, params: DTParams, source: _SyncSource, statements: _Statements) -> PaneLists | None:
+    def _option_lists_sync(
+        self, params: DTParams, source: _SyncSource, statements: _Statements
+    ) -> tuple[PaneLists | None, dict[str, KeptList]]:
         """``_option_lists`` on a sync source."""
         asked = counts_asked(params, filtered=not statements.unfiltered)
         kept: dict[str, KeptList] = {}
@@ -533,7 +576,36 @@ class SQLTable:
                 kept[key], counted[key] = self._read_counted_sync(source, listed, statements.counts[key])
             else:
                 kept[key] = self._kept_sync(source, *listed)
-        return option_lists(kept, counted)
+        return option_lists(kept, counted), _by_column(statements, kept)
+
+    async def _with_lists(
+        self,
+        response: DTResponse,
+        source: _AsyncSource,
+        lists: Listing,
+        plain: Mapping[str, _Listed],
+        kept: dict[str, KeptList],
+    ) -> DTResponse:
+        """``response`` with ColumnControl's and SearchBuilder's lists (PRD-R8): each column's list from ``kept``, the
+        lists SearchPanes' read, else from the options cache or read by its ``plain`` statements."""
+        for column in lists.columns(refused=response.errorCode is not None):
+            if column.name not in kept:
+                kept[column.name] = await self._kept(source, *plain[column.name])
+        return extension_lists(response, lists, kept)
+
+    def _with_lists_sync(
+        self,
+        response: DTResponse,
+        source: _SyncSource,
+        lists: Listing,
+        plain: Mapping[str, _Listed],
+        kept: dict[str, KeptList],
+    ) -> DTResponse:
+        """``_with_lists`` on a sync source."""
+        for column in lists.columns(refused=response.errorCode is not None):
+            if column.name not in kept:
+                kept[column.name] = self._kept_sync(source, *plain[column.name])
+        return extension_lists(response, lists, kept)
 
     def _known_over(self, source: _AsyncSource | _SyncSource, _: Column, empty: Select[int], grouped: _Grouped) -> bool:
         """Whether the options cache holds the column's list as over the cap, so it is neither read nor counted."""
@@ -655,6 +727,11 @@ def _bind(source: _AsyncSource | _SyncSource) -> Engine | Connection | AsyncConn
     # A source without `get_bind` is one of the two connections; AsyncConnection is imported for the checker only, so
     # no isinstance can tell it
     return get_bind() if get_bind else cast('Connection | AsyncConnection', source)
+
+
+def _by_column(statements: _Statements, kept: Mapping[str, KeptList]) -> dict[str, KeptList]:
+    """The SearchPanes lists ``kept``, by key, as each column's list by its name."""
+    return {statements.lists[key][0].name: found for key, found in kept.items()}
 
 
 def _dialect(source: _AsyncSource | _SyncSource) -> Dialect:

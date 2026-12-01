@@ -254,9 +254,10 @@ columns: [
 ```
 
 A value is text or a whole number. A list with static `options` shows them and ignores options in the answer
-([decision 007][decision-007]); an app whose options come from the data adds
-`columnControl: {<column>: [{label, value}]}` to the answer itself ([the recipe][usage-columncontrol]), and an answer
-with `columnControl: {}` hides a list that has none.
+([decision 007][decision-007]). A list without them shows the one every answer carries for a column declared
+`Column('status', options=True)`: `columnControl: {<column>: [{label, value}]}`, its values under the base filter and
+the scope, keyed by the column's `name`, else its `data` ([the details][usage-columncontrol]). SearchBuilder gets the
+same lists as selects when the table is built with `searchbuilder_options=True`.
 
 SearchPanes is answered in its default mode: a selection finds the rows that hold the selected values, and a column
 declared `Column('status', options=True)` sends its pane the list of its values with their counts, read under the

@@ -31,6 +31,8 @@ APPROVED = {
         'PaneLists',  # owner-approved on #340 (PRD-R8)
         'PaneOption',
         'OptionsCache',  # PRD-C19 (#341)
+        'ListOption',  # #343, names pending the owner's approval in the PR
+        'BuilderLists',
     },
     'datatables_backend.sqlalchemy': {'SQLTable'},
     'datatables_backend.opensearch': {'SearchTable', 'IndexColumn', 'TextKind', 'NumberKind', 'partial_answer'},

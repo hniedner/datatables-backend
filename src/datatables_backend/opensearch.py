@@ -38,6 +38,7 @@ from ._plan import Empty
 from ._plan import Equals
 from ._plan import Filter
 from ._plan import Group
+from ._plan import Listing
 from ._plan import Mistakes
 from ._plan import Not
 from ._plan import OneOf
@@ -51,13 +52,15 @@ from ._plan import check_hook
 from ._plan import check_max_options
 from ._plan import check_name
 from ._plan import check_options
+from ._plan import check_searchbuilder_options
 from ._plan import check_type
 from ._plan import counted_columns
 from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
+from ._plan import extension_lists
 from ._plan import kept_list
-from ._plan import listed_columns
+from ._plan import listing
 from ._plan import mistake
 from ._plan import option_lists
 from ._plan import plan
@@ -277,9 +280,11 @@ class _Request:
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
     #: async requests of one table run half way together. Empty when the table has no cache.
     key: str = ''
-    #: The option lists the request asks for, by the key each goes under, and the query they are read under: the base
-    #: filter and the scope
+    #: The SearchPanes lists the request asks for, by the key each goes under
     lists: tuple[tuple[str, Column], ...] = ()
+    #: Every list the answer carries (PRD-R8)
+    listing: Listing = field(default_factory=lambda: Listing({}, {}, {}))
+    #: The query every list is read under: the base filter and the scope
     list_query: _Query = field(default_factory=dict)
     #: The counts of PRD-R8 are asked for and can differ from the totals
     counts_asked: bool = False
@@ -319,6 +324,9 @@ class SearchTable:
             at least 1.
         options_cache: Keeps each option list for its TTL, so it is searched for once per TTL instead of on every
             request that asks for lists (PRD-C19); an ``OptionsCache``, else ``TypeError``. One cache per cluster.
+        searchbuilder_options: Whether every answer that is not refused carries SearchBuilder's option lists
+            (PRD-R8): set it when the page's SearchBuilder offers only columns declared ``options=True`` and dates.
+            Raises ``TypeError`` unless a bool.
     """
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
@@ -333,8 +341,10 @@ class SearchTable:
         max_result_window: int = _MAX_RESULT_WINDOW,
         max_options: int = 1000,
         options_cache: OptionsCache | None = None,
+        searchbuilder_options: bool = False,
     ) -> None:
         self.options_cache: OptionsCache | None = check_options_cache(options_cache)
+        self.searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
         self.index: str = index
         self.columns: tuple[Column, ...] = tuple(_held(column) for column in columns)
         self.base_filter: dict[str, object] | None = dict(base_filter) if base_filter else None
@@ -388,10 +398,13 @@ class SearchTable:
         counts. Any other failure raises, a partial
         answer as ``PartialResultError``.
         """
+        lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
-            request = self._request(params, scope)
+            request = self._request(params, scope, lists)
         except InvalidFilter as found:
-            return refused(params, found)
+            query = self._limits_query(scope)
+            kept = await self._read_async(lists.columns(refused=True), query, client)
+            return extension_lists(refused(params, found), lists, kept)
         if request.counted:
             return await self._fetch_counted(params, request, client)
         return await self._fetch_within(params, request, client)
@@ -431,10 +444,12 @@ class SearchTable:
         """
         if self.total_cache is not None:
             require_sync_store(self.total_cache)
+        lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
-            request = self._request(params, scope)
+            request = self._request(params, scope, lists)
         except InvalidFilter as found:
-            return refused(params, found)
+            kept = self._read(lists.columns(refused=True), self._limits_query(scope), client)
+            return extension_lists(refused(params, found), lists, kept)
         if request.counted:
             return self._fetch_counted_sync(params, request, client)
         return self._fetch_within_sync(params, request, client)
@@ -560,7 +575,7 @@ class SearchTable:
 
     # -- building ---------------------------------------------------------------------------------------------------
 
-    def _request(self, params: DTParams, scope: Mapping[str, object] | None) -> _Request:
+    def _request(self, params: DTParams, scope: Mapping[str, object] | None, lists: Listing) -> _Request:
         """Both request bodies, built before either is sent.
 
         Raises:
@@ -571,8 +586,7 @@ class SearchTable:
         """
         mistakes = Mistakes()
         request = plan(params, self.columns, _describe, mistakes)
-        # The base filter and the scope limit every count; an empty mapping is no clause, which OpenSearch would refuse
-        limits = [limit for limit in (self.base_filter, dict(scope) if scope else None) if limit]
+        limits = self._limits(scope)
         must: list[_Query] = list(limits)
         must.extend(_compile(search) for search in request.global_searches)
         for column_search in request.column_searches:
@@ -600,12 +614,21 @@ class SearchTable:
             if self.total_cache is not None
             else ''
         )
-        lists = tuple(listed_columns(params, self.columns).items())
         asked = counts_asked(params, filtered=request.filtered)
         last_pane = _last_pane(request, must, len(limits) + len(request.global_searches))
-        return _Request(
-            search, count if request.filtered else None, counted, flipped, key, lists, count['query'], asked, last_pane
-        )
+        panes = tuple(lists.panes.items())
+        filtered = count if request.filtered else None
+        return _Request(search, filtered, counted, flipped, key, panes, lists, count['query'], asked, last_pane)
+
+    def _limits(self, scope: Mapping[str, object] | None) -> list[_Query]:
+        """The base filter and the scope, which limit every count; an empty mapping is no clause, which OpenSearch would
+        refuse."""
+        return [limit for limit in (self.base_filter, dict(scope) if scope else None) if limit]
+
+    def _limits_query(self, scope: Mapping[str, object] | None) -> _Query:
+        """The query of the base filter and the scope, the one option lists are read under (PRD-R8)."""
+        limits = self._limits(scope)
+        return {'bool': {'must': limits}} if limits else {'match_all': {}}
 
     def _list_body(self, lists: Sequence[tuple[str, Column]], query: _Query) -> _ListBody:
         """One search of the option lists under ``query``, the base filter and the scope (PRD-R8): for each listed
@@ -725,39 +748,48 @@ class SearchTable:
         return refused_with_counts(params, beyond, total, filtered)
 
     def _with_lists(self, response: DTResponse, request: _Request, client: _SyncClient) -> DTResponse:
-        """``response`` with the option lists the request asks for, read after the page; a refusal carries none. A
-        list the options cache holds is not searched for (PRD-C19)."""
-        if not request.lists or response.errorCode is not None:
-            return response
-        kept, missing = self._cached(request)
-        if missing:
-            body = self._list_body(missing, request.list_query)
-            kept |= self._lists(client.search(index=self.index, body=body), missing, request.list_query)
-        listed = {key: kept[key] for key, _ in request.lists}
-        counted = self._to_count(request, listed)
-        if counted:
-            answer = client.search(index=self.index, body=self._counts_body(counted, request))
-            response.searchPanes = option_lists(listed, self._counts(answer, counted))
-        else:
-            response.searchPanes = option_lists(listed)
-        return response
+        """``response`` with the option lists it carries (PRD-R8), read after the page; a refusal carries only
+        ColumnControl's. A list the options cache holds is not searched for (PRD-C19)."""
+        lists = request.listing.columns(refused=response.errorCode is not None)
+        kept = self._read(lists, request.list_query, client)
+        if request.lists and response.errorCode is None:
+            listed = {key: kept[column.name] for key, column in request.lists}
+            counted = self._to_count(request, listed)
+            if counted:
+                answer = client.search(index=self.index, body=self._counts_body(counted, request))
+                response.searchPanes = option_lists(listed, self._counts(answer, counted))
+            else:
+                response.searchPanes = option_lists(listed)
+        return extension_lists(response, request.listing, kept)
 
     async def _with_lists_async(self, response: DTResponse, request: _Request, client: _AsyncClient) -> DTResponse:
         """``_with_lists`` on an async client."""
-        if not request.lists or response.errorCode is not None:
-            return response
-        kept, missing = self._cached(request)
+        lists = request.listing.columns(refused=response.errorCode is not None)
+        kept = await self._read_async(lists, request.list_query, client)
+        if request.lists and response.errorCode is None:
+            listed = {key: kept[column.name] for key, column in request.lists}
+            counted = self._to_count(request, listed)
+            if counted:
+                answer = await client.search(index=self.index, body=self._counts_body(counted, request))
+                response.searchPanes = option_lists(listed, self._counts(answer, counted))
+            else:
+                response.searchPanes = option_lists(listed)
+        return extension_lists(response, request.listing, kept)
+
+    def _read(self, columns: Sequence[Column], query: _Query, client: _SyncClient) -> dict[str, KeptList]:
+        """Each column's list under ``query``, by its name: from the options cache, else in one search."""
+        kept, missing = self._cached(columns, query)
         if missing:
-            body = self._list_body(missing, request.list_query)
-            kept |= self._lists(await client.search(index=self.index, body=body), missing, request.list_query)
-        listed = {key: kept[key] for key, _ in request.lists}
-        counted = self._to_count(request, listed)
-        if counted:
-            answer = await client.search(index=self.index, body=self._counts_body(counted, request))
-            response.searchPanes = option_lists(listed, self._counts(answer, counted))
-        else:
-            response.searchPanes = option_lists(listed)
-        return response
+            kept |= self._lists(client.search(index=self.index, body=self._list_body(missing, query)), missing, query)
+        return kept
+
+    async def _read_async(self, columns: Sequence[Column], query: _Query, client: _AsyncClient) -> dict[str, KeptList]:
+        """``_read`` on an async client."""
+        kept, missing = self._cached(columns, query)
+        if missing:
+            body = self._list_body(missing, query)
+            kept |= self._lists(await client.search(index=self.index, body=body), missing, query)
+        return kept
 
     def _to_count(self, request: _Request, listed: Mapping[str, KeptList]) -> list[tuple[str, Column]]:
         """The listed columns whose counts are read: none unless the request asks for counts (PRD-R8)."""
@@ -779,17 +811,18 @@ class SearchTable:
             counts[key] = kept_list(column, self._counted(column, terms, empty), self.max_options)
         return counts
 
-    def _cached(self, request: _Request) -> tuple[dict[str, KeptList], list[tuple[str, Column]]]:
-        """The request's lists the options cache holds, by key, and the others, which are searched for."""
+    def _cached(self, columns: Sequence[Column], query: _Query) -> tuple[dict[str, KeptList], list[tuple[str, Column]]]:
+        """The lists under ``query`` the options cache holds, by the column's name, and the other columns by theirs,
+        which are searched for."""
         kept: dict[str, KeptList] = {}
         missing: list[tuple[str, Column]] = []
         cache = self.options_cache
-        for key, column in request.lists:
-            found = cache.get(self._list_key(column, request.list_query)) if cache is not None else None
+        for column in columns:
+            found = cache.get(self._list_key(column, query)) if cache is not None else None
             if found is None:
-                missing.append((key, column))
+                missing.append((column.name, column))
             else:
-                kept[key] = found
+                kept[column.name] = found
         return kept, missing
 
     def _list_key(self, column: Column, query: _Query) -> str:
@@ -1528,7 +1561,7 @@ def _one_of(node: AnyOneOf) -> _Query:
     column = node.column
     missing = [_compile(Empty(column, node.type))] if node.empty else []
     if isinstance(node, TextOneOf) and node.blank and (whole := _keyword(column)) is not None:
-        missing.append({'term': {whole: ''}})  # a pane's empty option, which a form body sends as `''` too (PRD-F47)
+        missing.append({'term': {whole: ''}})  # a pane's empty option or a ColumnControl list's (PRD-F47, PRD-F45)
     if node.type == 'date':  # each day as the range `=` gives it
         days = [_compile(Days(column, *day_bounds(day))) for day in node.values]
         return _any([*days, *missing])

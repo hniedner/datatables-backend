@@ -99,8 +99,10 @@ class AsyncClient(Client):
 
 
 def query(client: Client) -> list[dict[str, Any]]:
-    """The clauses the request added to the base filter."""
-    must = client.searches[-1]['query']['bool']['must']
+    """The clauses the request added to the base filter, in its last search that is no list search (a search with
+    aggregations, which ColumnControl's lists send after the page, SPEC-R8.18)."""
+    [*_, last] = [body for body in client.searches if not body.get('aggs', body.get('aggregations'))]
+    must = last['query']['bool']['must']
     assert must[0] == {'term': {'published': True}}
     return must[1:]
 
@@ -3325,10 +3327,21 @@ def test_columncontrol_date_control_value_that_is_no_day_is_invalid_date_with_no
 def test_a_columncontrol_list_sends_what_the_same_multi_values_send():
     """SPEC-F45.5: the list is the exact values of `multi_values` (PRD-F20), on text, on numbers and on days, and the
     empty entry means empty."""
-    for column, values in (('title', ['Apple pie', '']), ('pages', ['12', '30']), ('created', ['2026-07-15'])):
+    for column, values in (('title', ['Apple pie']), ('pages', ['12', '30']), ('created', ['2026-07-15'])):
         expected = _clauses(column_search={column: {'multi_values': values}})
         assert expected != []
         assert _clauses(flags=columncontrol_list(column, values)) == expected
+
+
+def test_a_columncontrol_lists_empty_entry_also_finds_a_stored_empty_text_on_opensearch():
+    """SPEC-F45.18: the empty entry of a ColumnControl list on a string column with a keyword field stands for the
+    missing field and a stored `''` alike, as the list the library sends counts them (PRD-R8), so it also sends a term
+    on `''`; a client's own `multi_values` `['']` stays the missing field only (SPEC-F20.2). Catches the list's Empty
+    entry finding none of the documents with `''` it lists, and the rule leaking into `multi_values`."""
+    listed = json.dumps(_clauses(flags=columncontrol_list('title', ['Apple pie', ''])))
+    own = json.dumps(_clauses(column_search={'title': {'multi_values': ['Apple pie', '']}}))
+    blank = json.dumps({'term': {'title.keyword': ''}})
+    assert (blank in listed, blank in own) == (True, False)
 
 
 def test_the_filters_of_one_column_are_three_clauses_and_none_replaces_another():
@@ -4237,7 +4250,7 @@ def terms_of(body: Mapping[str, Any]) -> set[tuple[str, int]]:
 
 def pane_clauses(panes: dict[str, Any] | None = None, **body: Any) -> list[dict[str, Any]]:
     """The clauses a request with the selection ``panes`` adds to the base filter."""
-    client = Client()
+    client = PanesClient()  # the table lists columns, so ColumnControl's lists are read too (SPEC-R8.18)
     response = panes_table.fetch_sync(request(*PANE_NAMES, searchPanes=panes or {}, **body), client)
     assert response.error is None, response.error
     return query(client)
@@ -4248,7 +4261,7 @@ def test_option_lists_are_one_aggregation_search_after_the_page_under_the_base_f
     (the base filter and the scope, not the request's search), with a `terms` aggregation of `max_options` + 1 per
     listed column on its keyword field and one more for its empty entry. A size of `max_options` could not tell a
     full list from a cut one; the request's search in the query would change the lists as the user types."""
-    unfiltered = Client()
+    unfiltered = PanesClient()
     panes_table.fetch_sync(request(*PANE_NAMES), unfiltered, scope=PANE_SCOPE)
     client = PanesClient()
     response = panes_table.fetch_sync(
@@ -4402,18 +4415,28 @@ def json_items(node: Any) -> list[Any]:
     return found
 
 
-def test_a_refused_request_on_opensearch_sends_no_list_search():
-    """SPEC-R8.8: a mistake sends nothing, and a page beyond the window runs its count and no list search; neither
-    answer carries lists."""
+def test_a_refused_request_on_opensearch_sends_only_column_controls_list_search():
+    """SPEC-R8.8, SPEC-R8.20: with `cascade` and `searchbuilder_options=True`, a mistake sends no page search and no
+    count, only the one list search of ColumnControl's lists (no counts search); a page beyond the window runs its
+    count and then that list search. Neither answer carries SearchPanes' or SearchBuilder's lists, both carry
+    ColumnControl's."""
+    table = cached_panes_table(None, options=PANE_LISTED, searchbuilder_options=True, max_result_window=3)
     client = PanesClient()
-    mistake = panes_table.fetch_sync(request(*PANE_NAMES, searchPanes={'nope': ['x']}, **PANE_OPTIONS), client)
+    mistake = table.fetch_sync(request(*PANE_NAMES, searchPanes={'nope': ['x']}, **PANE_CASCADE), client)
     refused(mistake)
-    assert (mistake.searchPanes, client.searches, client.counts) == (None, [], [])
-    narrow = SearchTable('docs', PANE_COLUMNS, unique_key='id', max_result_window=3)
-    beyond = narrow.fetch_sync(request(*PANE_NAMES, start=4, length=3, **PANE_OPTIONS), client)
+    assert (mistake.searchPanes, mistake.searchBuilder) == (None, None)
+    assert set(column_control(mistake)) == set(PANE_LISTED)
+    [lists] = client.searches
+    assert terms_of(lists) == {('colour.keyword', 1001), ('price', 1001), ('active', 1001), ('note.keyword', 1001)}
+    assert client.counts == []
+    client = PanesClient()
+    beyond = table.fetch_sync(request(*PANE_NAMES, start=4, length=3, **PANE_CASCADE), client)
     refused(beyond, 'page_out_of_range')
-    assert (beyond.searchPanes, list_searches(client)) == (None, [])
+    assert (beyond.searchPanes, beyond.searchBuilder) == (None, None)
+    assert set(column_control(beyond)) == set(PANE_LISTED)
     assert client.counts
+    assert client.searches == list_searches(client)
+    assert len(client.searches) == 1
 
 
 @pytest.mark.parametrize(
@@ -4473,10 +4496,11 @@ def test_max_options_that_is_no_positive_whole_number_fails_when_the_search_tabl
     ids=['undeclared', 'number', 'boolean', '257-values', '256-and-257', '256-code-points', 'tab'],
 )
 def test_a_pane_mistake_on_opensearch_is_answered_before_anything_is_sent(panes: dict[str, Any], code: str):
-    """SPEC-F47.3, SPEC-F47.4, SPEC-F47.8: the same mistakes as on SQL (tests/test_sql.py), found before the query."""
-    client = Client()
+    """SPEC-F47.3, SPEC-F47.4, SPEC-F47.8: the same mistakes as on SQL (tests/test_sql.py), found before the query:
+    no page search and no count is sent, only ColumnControl's lists are read (SPEC-R8.20)."""
+    client = PanesClient()
     refused(panes_table.fetch_sync(request(*PANE_NAMES, searchPanes=panes), client), code)
-    assert (client.searches, client.counts) == ([], [])
+    assert (client.searches, client.counts) == (list_searches(client), [])
 
 
 def test_a_pane_on_an_unsearchable_column_on_opensearch_is_refused():
@@ -4531,13 +4555,12 @@ def cached_panes_table(
     *,
     options: tuple[str, ...] = ('colour', 'active'),
     base_filter: dict[str, Any] = PUBLISHED,
-    max_options: int = 1000,
+    **settings: Any,
 ) -> SearchTable:
-    """`panes_table` with `options` declared on the columns ``options`` only and ``cache`` as its `options_cache`."""
+    """`panes_table` with `options` declared on the columns ``options`` only and ``cache`` as its `options_cache`;
+    ``settings`` are `SearchTable`'s own (`max_options`, `searchbuilder_options`, `max_result_window`)."""
     columns = [replace(column, options=column.name in options) for column in PANE_COLUMNS]
-    return SearchTable(
-        'docs', columns, unique_key='id', base_filter=base_filter, max_options=max_options, options_cache=cache
-    )
+    return SearchTable('docs', columns, unique_key='id', base_filter=base_filter, options_cache=cache, **settings)
 
 
 def lists_searched(
@@ -4781,7 +4804,7 @@ def assert_counts_search_holds_the_last_selection_once(client: SequencedPanesCli
     the lists'; its query is the request's without `active`'s selection; `active`'s `terms` and empty-entry
     aggregations are at the top beside one `filter` aggregation, which holds `active`'s selection and every other
     listed column's aggregations, each `terms` aggregation as the lists' (SPEC-R8.10)."""
-    without_last = Client()
+    without_last = PanesClient()
     others = {**ACTIVE_CHANGED_LAST, 'searchPanes': {'colour': ['red']}}
     del others['searchPanesLast']
     panes_table.fetch_sync(request(*PANE_NAMES, **others), without_last, scope=PANE_SCOPE)
@@ -4833,7 +4856,7 @@ def test_the_last_panes_selection_is_left_out_behind_a_column_search_and_another
     params = request(*PANE_NAMES, **searches, searchPanes=panes, searchPanesLast='active', **PANE_CASCADE)
     response = panes_table.fetch_sync(params, client, scope=PANE_SCOPE)
     assert response.error is None, response.error
-    without_last = Client()
+    without_last = PanesClient()
     panes_table.fetch_sync(
         request(*PANE_NAMES, **searches, searchPanes={'colour': ['red']}), without_last, scope=PANE_SCOPE
     )
@@ -4970,3 +4993,191 @@ def test_counts_on_opensearch_are_searched_on_every_request_and_attached_to_a_ca
         'colour': {'RED': (1, 1), 'blue': (1, 1), 'red': (1, 1), 'reddish': (1, 1)},
         'active': {'false': (1, 1), 'true': (2, 2), None: (1, 1)},
     }
+
+
+# -- ColumnControl's and SearchBuilder's option lists (PRD-R8) ---
+
+#: Every column `panes_table` lists, and the columns SPEC-R8.18 to SPEC-R8.21 declare `options=True`
+PANE_LISTED = ('colour', 'price', 'active', 'note')
+EXTENSION_LISTED = ('colour', 'active', 'note')
+#: The empty entry of a ColumnControl list: ColumnControl sends `''` back, which PRD-F45 reads as empty
+EMPTY_ENTRY: dict[str, Any] = {'label': '', 'value': ''}
+
+
+def list_entry(value: str, label: str | None = None) -> dict[str, Any]:
+    return {'label': value if label is None else label, 'value': value}
+
+
+#: SPEC-R8.18's ColumnControl lists from ITEM_BUCKETS, and SPEC-R8.21's SearchBuilder lists (no empty entry)
+CC_COLOUR = [list_entry('RED'), list_entry('blue'), list_entry('red'), list_entry('reddish')]
+CC_ACTIVE = [list_entry('false'), list_entry('true'), EMPTY_ENTRY]
+CC_NOTE = [list_entry('5" pipe', label='5&quot; pipe'), list_entry('x_y'), EMPTY_ENTRY]
+CC_LISTS = {'colour': CC_COLOUR, 'active': CC_ACTIVE, 'note': CC_NOTE}
+SB_LISTS = {'colour': CC_COLOUR, 'active': CC_ACTIVE[:-1], 'note': CC_NOTE[:-1]}
+
+
+def column_control(response: DTResponse) -> dict[str, list[dict[str, Any]]]:
+    """ColumnControl's lists of an answer, refused or not, each entry as a dict."""
+    assert response.columnControl is not None, 'the answer carries no ColumnControl lists'
+    return {key: [option.model_dump() for option in entries] for key, entries in response.columnControl.items()}
+
+
+def search_builder(response: DTResponse) -> dict[str, list[dict[str, Any]]]:
+    """SearchBuilder's lists of an answer, each entry as a dict."""
+    assert response.error is None, response.error
+    assert response.searchBuilder is not None, 'the answer carries no SearchBuilder lists'
+    return {key: [option.model_dump() for option in entries] for key, entries in response.searchBuilder.options.items()}
+
+
+def test_column_control_lists_on_opensearch_come_on_every_request_from_one_list_search_after_the_page():
+    """SPEC-R8.18, SPEC-R8.10: a request without `searchPanes_options` gets ColumnControl's lists, from the one list
+    search after the page under the base filter and the scope (not the request's search), `''` the empty entry and
+    the label escaped. With `searchPanes_options` too, the lists are the same, SearchPanes' keep their own form, and
+    the one list search feeds both."""
+    table = cached_panes_table(None, options=EXTENSION_LISTED)
+    unfiltered = PanesClient()
+    table.fetch_sync(request(*PANE_NAMES), unfiltered, scope=PANE_SCOPE)
+    client = PanesClient()
+    params = request(*PANE_NAMES, search={'value': 'apple'})
+    response = table.fetch_sync(params, client, scope=PANE_SCOPE)
+    assert response.error is None, response.error
+    assert column_control(response) == CC_LISTS
+    assert (response.searchPanes, response.searchBuilder) == (None, None)
+    _, lists = client.searches
+    assert list_searches(client) == [lists]
+    assert lists['query'] == unfiltered.searches[0]['query']
+    assert terms_of(lists) == {('colour.keyword', 1001), ('active', 1001), ('note.keyword', 1001)}
+    client = PanesClient()
+    both = table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), client)
+    assert column_control(both) == CC_LISTS
+    assert pane_lists(both)['note'] == [
+        pane_option('5" pipe', label='5&quot; pipe'),
+        pane_option('x_y'),
+        empty_pane_option(2),
+    ]
+    assert len(list_searches(client)) == 1
+
+
+def test_column_control_lists_on_opensearch_are_keyed_by_name_else_data_and_the_first_column_of_a_key_wins(
+    caplog: pytest.LogCaptureFixture,
+):
+    """SPEC-R8.19: ColumnControl looks a list up by `name`, then `data` (decision 023); two request columns of one
+    `name` share the first one's key; a request listing no `options` column gets no key, and a column over
+    `max_options` no entry, with one WARNING."""
+    colour = cached_panes_table(None, options=('colour',))
+
+    def keys(flags: dict[str, dict[str, Any]]) -> set[str]:
+        return set(column_control(colour.fetch_sync(request(*PANE_NAMES, flags=flags), PanesClient())))
+
+    assert keys({'colour': {'name': 'shade'}}) == {'shade'}
+    assert keys({'colour': {'data': 'tint', 'name': 'colour'}}) == {'colour'}
+    assert keys({'colour': {'name': ''}}) == {'colour'}
+    both = cached_panes_table(None, options=('colour', 'note'))
+    named_x = {'note': {'name': 'x'}, 'colour': {'name': 'x'}}
+    shared = both.fetch_sync(request('id', 'note', 'colour', flags=named_x), PanesClient())
+    assert column_control(shared) == {'x': CC_NOTE}
+    client = PanesClient()
+    none = panes_table.fetch_sync(request('id', 'name'), client)
+    assert (none.error, none.columnControl, 'columnControl' in none.to_dict()) == (None, None, False)
+    assert list_searches(client) == []
+    capped = cached_panes_table(None, options=('colour',), max_options=3)
+    with caplog.at_level(logging.DEBUG, logger='datatables_backend'):
+        over = capped.fetch_sync(request(*PANE_NAMES), PanesClient(other={'colour.keyword': 1}))
+    assert (over.columnControl, over.to_dict()['columnControl']) == ({}, {})
+    assert [record.msg for record in caplog.records] == ['datatables_too_many_options']
+
+
+@pytest.mark.parametrize(
+    ('body', 'code'),
+    [({'searchPanes': {'nope': ['x']}}, 'invalid_filter'), (criterion('price', '=', 'abc'), 'invalid_number')],
+    ids=['undeclared-pane', 'searchbuilder-number'],
+)
+def test_a_refused_answer_on_opensearch_carries_column_controls_lists_read_under_the_base_filter_and_the_scope(
+    body: dict[str, Any], code: str
+):
+    """SPEC-R8.20: an answer without ColumnControl's key empties its list and drops the user's ticks (decision 023),
+    so a refusal before the page carries the lists, from one list search under the base filter and the scope, as an
+    answer's (SPEC-R8.4); one without them would offer values the user may not see. With the options cache holding the
+    list, nothing is sent."""
+    table = cached_panes_table(None, options=('colour',))
+    unfiltered = PanesClient()
+    table.fetch_sync(request(*PANE_NAMES), unfiltered, scope=PANE_SCOPE)
+    client = PanesClient()
+    response = table.fetch_sync(request(*PANE_NAMES, **body), client, scope=PANE_SCOPE)
+    refused(response, code)
+    assert column_control(response) == {'colour': CC_COLOUR}
+    [lists] = client.searches
+    assert lists['query'] == unfiltered.searches[0]['query']
+    assert terms_of(lists) == {('colour.keyword', 1001)}
+    cached = cached_panes_table(OptionsCache(ttl=60), options=('colour',))
+    cached.fetch_sync(request(*PANE_NAMES), PanesClient())
+    client = PanesClient()
+    response = cached.fetch_sync(request(*PANE_NAMES, **body), client)
+    refused(response, code)
+    assert column_control(response) == {'colour': CC_COLOUR}
+    assert (client.searches, client.counts) == ([], [])
+
+
+def test_searchbuilder_lists_on_opensearch_come_with_searchbuilder_options_keyed_by_data_without_an_empty_entry():
+    """SPEC-R8.21: SearchBuilder reads a list by `data` (decision 017), so `tint`, not the `name` `colour` that keys
+    ColumnControl's; it has its own `null` condition, so no empty entry. With `max_options=3` `colour` has no entry
+    and the others keep theirs; without the table option there is no key."""
+    table = cached_panes_table(None, options=EXTENSION_LISTED, searchbuilder_options=True)
+    tint = {'colour': {'data': 'tint', 'name': 'colour'}}
+    lists = search_builder(table.fetch_sync(request(*PANE_NAMES, flags=tint), PanesClient()))
+    assert lists == {'tint': SB_LISTS['colour'], 'active': SB_LISTS['active'], 'note': SB_LISTS['note']}
+    capped = cached_panes_table(None, options=EXTENSION_LISTED, searchbuilder_options=True, max_options=3)
+    over = capped.fetch_sync(request(*PANE_NAMES), PanesClient(other={'colour.keyword': 1}))
+    assert search_builder(over) == {'active': SB_LISTS['active'], 'note': SB_LISTS['note']}
+    off = cached_panes_table(None, options=EXTENSION_LISTED).fetch_sync(request(*PANE_NAMES), PanesClient())
+    assert off.error is None, off.error
+    assert (off.searchBuilder, 'searchBuilder' in off.to_dict()) == (None, False)
+
+
+@pytest.mark.parametrize('given', ['yes', 1], ids=['text', 'one'])
+def test_searchbuilder_options_that_is_no_bool_fails_when_the_search_table_is_built(given: Any):
+    """SPEC-R8.21: found at start-up, naming the option, as on SQL."""
+    with pytest.raises(TypeError, match='searchbuilder_options'):
+        SearchTable('docs', PANE_COLUMNS, unique_key='id', searchbuilder_options=given)
+
+
+def test_an_answer_on_opensearch_holds_exactly_the_keys_of_the_lists_it_carries():
+    """SPEC-R5.2: SearchPanes' lists come with ColumnControl's, SearchBuilder's with the table option, and each holds
+    only its own `options`."""
+    base = {'draw', 'recordsTotal', 'recordsFiltered', 'data'}
+    panes = panes_table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), PanesClient()).to_dict()
+    assert set(panes) == base | {'searchPanes', 'columnControl'}
+    assert set(panes['searchPanes']) == {'options'}
+    builder = cached_panes_table(None, searchbuilder_options=True).fetch_sync(request(*PANE_NAMES), PanesClient())
+    assert set(builder.to_dict()) == base | {'columnControl', 'searchBuilder'}
+    assert set(builder.to_dict()['searchBuilder']) == {'options'}
+
+
+def test_one_list_search_on_opensearch_feeds_searchpanes_columncontrol_and_searchbuilder():
+    """SPEC-R8.22: the three keys come from one list search (SPEC-R8.10); a search per key would double or triple the
+    cost of every draw (decision 021). With an options cache holding the lists, none is sent."""
+    for cache in (None, OptionsCache(ttl=60)):
+        table = cached_panes_table(cache, searchbuilder_options=True)
+        client = PanesClient()
+        for _ in range(2):
+            response = table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), client)
+            assert set(pane_lists(response)) == set(column_control(response)) == set(search_builder(response))
+            assert set(search_builder(response)) == {'colour', 'active'}
+        assert len(list_searches(client)) == (2 if cache is None else 1)
+
+
+async def test_the_async_fetch_on_opensearch_answers_column_control_and_searchbuilder_lists_and_a_refusals_lists():
+    """SPEC-R8.18, SPEC-R8.20, SPEC-R8.21 through `fetch`, which sends its searches and answers its refusals by its own
+    lines."""
+    table = cached_panes_table(None, options=EXTENSION_LISTED, searchbuilder_options=True, max_result_window=3)
+    answered = await table.fetch(request(*PANE_NAMES, length=3), AsyncPanesClient())
+    assert (column_control(answered), search_builder(answered)) == (CC_LISTS, SB_LISTS)
+    client = AsyncPanesClient()
+    mistake = await table.fetch(request(*PANE_NAMES, searchPanes={'nope': ['x']}), client, scope=PANE_SCOPE)
+    refused(mistake)
+    assert (column_control(mistake), mistake.searchBuilder) == (CC_LISTS, None)
+    [lists] = client.searches
+    assert lists['query'] == {'bool': {'must': [PUBLISHED, PANE_SCOPE]}}
+    beyond = await table.fetch(request(*PANE_NAMES, start=4, length=3), AsyncPanesClient())
+    refused(beyond, 'page_out_of_range')
+    assert (column_control(beyond), beyond.searchBuilder) == (CC_LISTS, None)
