@@ -64,7 +64,7 @@ Don't use `uv run --with ... pytest`: the project's `pytest` script runs the pro
 - Every user mistake is found while parsing, planning (`_plan.plan()`) or building the query, before the page is
   queried; only the counts of PRD-C11 may run first. It is answered with one of the stable codes of PRD-E2
   (`invalid_filter`, `invalid_date`, `invalid_number`, `page_out_of_range`), as HTTP 200 in the FastAPI adapter
-  (PRD-A11). A structural error raises `MalformedRequest`, answered 422. Any other failure raises.
+  (PRD-A11). A structural error raises `MalformedRequestError`, answered 422. Any other failure raises.
 - A message or log line never contains a search value or a name the client sent. A name is logged only when the
   server declared it.
 - Tests go through the public API: `parse_request`, then `fetch` or `fetch_sync`. They run on real SQLite (sync and
