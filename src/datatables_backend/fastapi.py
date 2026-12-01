@@ -7,6 +7,8 @@ async def users_table(params: DataTablesParams, session: SessionDep) -> dict[str
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
+from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 import json
@@ -21,6 +23,8 @@ from fastapi import HTTPException
 from fastapi import Request
 from starlette.requests import ClientDisconnect  # Starlette is FastAPI's own dependency; FastAPI does not re-export it
 
+from .cache import check_at_least_one
+from .protocol import MAX_PAGE_LENGTH
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import MalformedRequest
@@ -30,6 +34,7 @@ __all__ = [
     'DATATABLES_OPENAPI_REQUEST',
     'DATATABLES_OPENAPI_RESPONSES',
     'DataTablesParams',
+    'datatables_request_parser',
     'parse_datatables_request',
 ]
 
@@ -53,8 +58,29 @@ async def parse_datatables_request(request: Request) -> DTParams:
     parsing does, and nothing is logged: it is neither the integrator's mistake nor the user's, so it is no 422, and no
     exception leaves for the server to report as an unhandled error.
     """
+    return await _parsed(request, MAX_PAGE_LENGTH)
+
+
+def datatables_request_parser(*, max_length: int) -> Callable[[Request], Awaitable[DTParams]]:
+    """A dependency that reads the request as ``parse_datatables_request`` does, its pages held to ``max_length`` rows
+    instead of 1000 (PRD-P13): ``params: Annotated[DTParams, Depends(datatables_request_parser(max_length=5000))]``.
+
+    Raises:
+        TypeError: ``max_length`` is not an ``int``, or is a ``bool``, raised here, at start-up, not on a request.
+        ValueError: ``max_length`` is below 1.
+    """
+    max_length = check_at_least_one('max_length', max_length, 'the most rows a page may ask for')
+
+    async def parse(request: Request) -> DTParams:
+        return await _parsed(request, max_length)
+
+    return parse
+
+
+async def _parsed(request: Request, max_length: int) -> DTParams:
+    """The request's parameters, its pages held to ``max_length``, or the HTTP error that answers it."""
     try:
-        return parse_request(await _data(request))
+        return parse_request(await _data(request), max_length=max_length)
     except ClientDisconnect:  # an ordinary event (a page left, a proxy timed out), nobody is there to read an error
         raise HTTPException(status_code=400, detail=_DISCONNECTED) from None
     except MalformedRequest as exc:

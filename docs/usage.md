@@ -112,9 +112,26 @@ smaller of `max_length` and the table's `max_result_window`, since that many row
 way or by the reversed page of [the result window](#the-result-window-of-opensearch); raising `max_length` above the
 window gains nothing there.
 
-The FastAPI dependency calls `parse_request` with the default and has no setting for it. To refuse pages over a lower
-number, check `params.length` in the handler. To allow more than 1000, write a dependency of your own that reads the
-request as `datatables_backend/fastapi.py` does and calls `parse_request(data, max_length=...)`.
+The FastAPI dependency `DataTablesParams` reads the request with the default. For another maximum, lower or higher,
+take the dependency `datatables_request_parser` returns, which reads the request the same way with yours:
+
+```python
+from typing import Annotated
+
+from fastapi import Depends
+
+from datatables_backend import DTParams
+from datatables_backend.fastapi import datatables_request_parser
+
+LongPages = Annotated[DTParams, Depends(datatables_request_parser(max_length=5000))]
+
+
+@app.post('/users/table')
+async def users_table_route(params: LongPages, session: SessionDep) -> dict[str, Any]:
+    return (await users.fetch(params, session)).to_dict()
+```
+
+A `max_length` that is no whole number of at least 1 raises when `datatables_request_parser` is called, at start-up.
 
 A request validated another way, by `DTParams.model_validate` on its data or as a route's plain body
 (`params: DTParams`), is held to the default 1000 and to `order` indexes within its columns. It raises Pydantic's

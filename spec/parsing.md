@@ -132,7 +132,7 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
 - **SPEC-P13.4** [core] A `DTParams` that `parse_request` read with `length` 5000 and the maximum 10000 keeps
   `length` 5000 as a field of an app's model and through `DTParams.model_validate`; its `model_dump`, validated
   anew, → `ValidationError` of type `page_too_long`.
-- **SPEC-P13.5** [FastAPI] `length` 1001 through the dependency, with `draw` 6 → HTTP 422 whose `detail` is
+- **SPEC-P13.5** [FastAPI] `length` 1001 through `DataTablesParams`, with `draw` 6 → HTTP 422 whose `detail` is
   `{"message": "Invalid length parameter: at most 1000 rows per request.", "draw": 6}`.
 - **SPEC-P13.6** [core] `parse_request` with `max_length` 0 or -1 → `ValueError`, and with `True`, 1.5, `"1000"` or
   `None` → `TypeError`, each saying `max_length must be a whole number of at least 1`, none a `MalformedRequest`, and
@@ -151,6 +151,13 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   cannot raise its own ceiling.
 - **SPEC-P13.11** [core] The same request read with `max_length` 50 and with the default → not equal; read twice with
   50 → equal.
+- **SPEC-P13.12** [FastAPI] A route whose parameter is `Annotated[DTParams, Depends(datatables_request_parser(
+  max_length=5000))]` answers `length` 5000, as JSON and as a form, with `params.max_length` 5000; `length` 5001 with
+  `draw` 6 → HTTP 422 whose `detail` is `{"message": "Invalid length parameter: at most 5000 rows per request.",
+  "draw": 6}`. A route on `DataTablesParams` in the same app still refuses 1001.
+- **SPEC-P13.13** [FastAPI] `datatables_request_parser` with `max_length` 0 → `ValueError`, and with `True` or
+  `"5000"` → `TypeError`, each saying `max_length must be a whole number of at least 1`, raised by the call itself,
+  before any route is declared or request read.
 - **SPEC-P14.1** [core] `columns[0][searchable]`, `columns[0][orderable]`, `columns[0][search][regex]` and
   `search[regex]` as the JSON booleans, and as the text `true` and `false` (form and JSON), read as `True` and
   `False`; as `"yes"`, `"True"`, `"TRUE"`, `"on"`, `"1"`, the empty text, the JSON integers 0, 1 and 2, or `null`, →

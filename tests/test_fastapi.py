@@ -2,8 +2,10 @@
 
 from collections.abc import MutableMapping
 import json
+from typing import Annotated
 from typing import Any
 
+from fastapi import Depends
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
@@ -15,6 +17,7 @@ from datatables_backend import DTResponse
 from datatables_backend.fastapi import DATATABLES_OPENAPI_REQUEST
 from datatables_backend.fastapi import DATATABLES_OPENAPI_RESPONSES
 from datatables_backend.fastapi import DataTablesParams
+from datatables_backend.fastapi import datatables_request_parser
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
 from datatables_backend.sqlalchemy import SQLTable
@@ -82,13 +85,56 @@ def test_a_route_that_takes_dtparams_as_its_body_answers_fastapis_own_422(body: 
 
 
 def test_the_dependency_keeps_the_default_page_length_limit():
-    """SPEC-P13.5: the dependency has no setting for the limit, so 1001 rows are refused as `parse_request` refuses
+    """SPEC-P13.5: `DataTablesParams` has no setting for the limit, so 1001 rows are refused as `parse_request` refuses
     them."""
     response = client.post('/table', json={'draw': 6, 'length': 1001})
     assert (response.status_code, response.json()) == (
         422,
         {'detail': {'message': 'Invalid length parameter: at most 1000 rows per request.', 'draw': 6}},
     )
+
+
+@app.api_route('/wide-table', methods=['GET', 'POST'])
+def wide_table(
+    params: Annotated[DTParams, Depends(datatables_request_parser(max_length=5000))],
+) -> dict[str, int]:
+    return {'length': params.length, 'max_length': params.max_length}
+
+
+@pytest.mark.parametrize('as_form', [False, True], ids=['json', 'form'])
+def test_a_parser_made_with_a_higher_max_length_reads_that_many_rows_and_refuses_more(as_form: bool):
+    """SPEC-P13.12: `datatables_request_parser(max_length=5000)` answers 5000 rows, as JSON and as a form, with the
+    maximum on the params; 5001 is refused with its draw; a route on `DataTablesParams` in the same app still
+    refuses 1001, so one route's setting does not leak into the others."""
+
+    def post(path: str, length: int):
+        body = {'draw': 6, 'length': length}
+        return (
+            client.post(path, data={key: str(value) for key, value in body.items()})
+            if as_form
+            else client.post(path, json=body)
+        )
+
+    allowed = post('/wide-table', 5000)
+    assert (allowed.status_code, allowed.json()) == (200, {'length': 5000, 'max_length': 5000})
+    refused = post('/wide-table', 5001)
+    assert (refused.status_code, refused.json()) == (
+        422,
+        {'detail': {'message': 'Invalid length parameter: at most 5000 rows per request.', 'draw': 6}},
+    )
+    assert post('/table', 1001).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ('max_length', 'error'), [(0, ValueError), (True, TypeError), ('5000', TypeError)], ids=['zero', 'bool', 'string']
+)
+def test_a_parser_made_with_a_bad_max_length_raises_when_made_not_when_a_request_comes(
+    max_length: Any, error: type[Exception]
+):
+    """SPEC-P13.13: the server's mistake surfaces at start-up, from the call itself, before any route is declared or
+    request read, as `parse_request` raises it."""
+    with pytest.raises(error, match=r'^max_length must be a whole number of at least 1'):
+        datatables_request_parser(max_length=max_length)
 
 
 def test_a_422_leaves_out_a_draw_that_could_not_be_read():
