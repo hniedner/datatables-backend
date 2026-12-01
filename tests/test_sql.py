@@ -322,7 +322,8 @@ def test_sql_text_and_a_mapped_attribute_are_conditions_of_the_whole_answer(sess
     assert listed(found)['team'] == [option('blue', 2), option('green'), option('red')]
     assert above_three.fetch_sync(request(*ALL), session).recordsTotal == 2
     assert above_one.fetch_sync(request(*ALL), session).recordsTotal == 4
-    assert ids(table.fetch_sync(request(*ALL), session, scope=text('id > 3'))) == [4, 5]
+    scoped = table.fetch_sync(request(*ALL), session, scope=text('id > 3'))
+    assert (scoped.recordsTotal, scoped.recordsFiltered, ids(scoped)) == (2, 2, [4, 5])
 
     class Base(DeclarativeBase):
         pass
