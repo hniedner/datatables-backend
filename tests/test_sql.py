@@ -3584,7 +3584,8 @@ class CountedBig(TypeDecorator[int]):
 
 def test_an_integer_type_under_a_type_decorator_keeps_its_range(session: Session):
     """SPEC-F25.2: a `TypeDecorator` over a `BigInteger` holds 64 bits, so `= 2^40` is answered and `= 2^63` is refused
-    with the 64-bit bounds. It catches the range read from the decorator itself, which no integer type is: 32 bits."""
+    with the 64-bit bounds. It catches the range read from the decorator itself, which is no `BigInteger` and so
+    gets the 32-bit default."""
     numbers = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('b', CountedBig))
     numbers.create(session.connection())
     session.execute(numbers.insert(), [{'id': 1, 'b': 2**40}])
