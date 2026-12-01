@@ -456,6 +456,12 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   The two apply together: the base filter alone gives rows 1, 2, 3 and the scope alone rows 2, 3, 4.
 - **SPEC-F31.3** [all] A scope of `None`, and on OS an empty mapping, answers exactly as no scope does: on SQL the same
   rows and counts, on OS the same request bodies sent.
+- **SPEC-F31.4** [SQL] A base filter given as plain text (`'id > 1'`), as the table or as a `select()` raises
+  `TypeError` whose message names `base_filter` and `sqlalchemy.text` when the table is built. The same text in
+  `text('id > 1')` is the base filter of the whole answer: `recordsTotal` 4, a global search `bob` `recordsFiltered`
+  1, a `team` list of rows 2 to 5 (`blue` 2, `green` 1, `red` 1), and a `TotalCache` shared with a table whose base
+  filter is `text('id > 3')` keeps 4 and 2 apart. A scope in `text('id > 3')` and a mapped class's boolean
+  attribute as the base filter (`active`) each answer their rows: 4 and 5; 1 and 4.
 - **SPEC-F32.1** [OS] Global search `17` → none; `2024` → none (the number and date columns are skipped).
 - **SPEC-F33.1** [OS] Column search on `price`: `7` → rows 1 (not 17).
 - **SPEC-F33.2** [OS] Column search on `price`: `7 8`, `!78`, `"7"` and `abc` → errorCode `invalid_number`.

@@ -71,7 +71,9 @@ from .cache import AsyncTotalStore
 from .cache import KeptList
 from .cache import OptionsCache
 from .cache import TotalStore
+from .cache import check_at_least_one
 from .cache import check_options_cache
+from .cache import check_total_cache
 from .cache import key_digest
 from .cache import read_total
 from .cache import read_total_async
@@ -87,6 +89,7 @@ from .protocol import InvalidFilter
 from .protocol import PartialResultError
 from .protocol import SchemaError
 from .rows import RowHooks
+from .rows import check_row_hooks
 
 __all__ = ['IndexColumn', 'NumberKind', 'SearchTable', 'TextKind', 'partial_answer']
 
@@ -313,12 +316,14 @@ class SearchTable:
             a table without one raises ``SchemaError``.
         base_filter: A query that limits the documents the table shows at all; it applies to ``recordsTotal`` too. For
             a filter that differs per request, such as a user's documents, pass ``scope`` to ``fetch`` instead.
-        rows: Hooks that shape each row and add ``DT_RowId`` / ``DT_RowData``.
+        rows: Hooks that shape each row and add ``DT_RowId`` / ``DT_RowData``; a ``RowHooks``, else ``TypeError``.
         total_cache: Keeps ``recordsTotal`` for requests that filter: a ``TotalCache``, or any ``TotalStore``
-            (``AsyncTotalStore`` for ``fetch`` only), PRD-C18. One store per cluster.
+            (``AsyncTotalStore`` for ``fetch`` only), PRD-C18; without a callable ``get`` and ``put``, ``TypeError``.
+            One store per cluster.
         max_result_window: The index's ``max_result_window``. A page beyond it that ends within that many rows of
             the last row is read by a reversed sort after the counts (PRD-C10); any other is refused with the real
-            counts, or answered empty when ``start`` is past the last row.
+            counts, or answered empty when ``start`` is past the last row. Raises ``TypeError`` or ``ValueError``
+            unless a whole number of at least 1.
         max_options: The most entries of one option list (PRD-R8); a column with more gets no list, and a WARNING
             ``datatables_too_many_options`` names it. Raises ``TypeError`` or ``ValueError`` unless a whole number of
             at least 1.
@@ -348,9 +353,11 @@ class SearchTable:
         self.index: str = index
         self.columns: tuple[Column, ...] = tuple(_held(column) for column in columns)
         self.base_filter: dict[str, object] | None = dict(base_filter) if base_filter else None
-        self.rows: RowHooks = rows or RowHooks()
-        self.total_cache: TotalStore | AsyncTotalStore | None = total_cache
-        self.max_result_window: int = max_result_window
+        self.rows: RowHooks = check_row_hooks(rows)
+        self.total_cache: TotalStore | AsyncTotalStore | None = check_total_cache(total_cache)
+        self.max_result_window: int = check_at_least_one(
+            'max_result_window', max_result_window, "the index's index.max_result_window, 10000 by default"
+        )
         self.max_options: int = check_max_options(max_options)
         check_declaration(self.columns, _describe)
         if unique_key is None:

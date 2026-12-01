@@ -32,6 +32,7 @@ from typing import get_args
 import unicodedata
 
 from .cache import KeptList
+from .cache import check_at_least_one
 from .columns import Column
 from .columns import ColumnType
 from .protocol import ALL_ROWS
@@ -1863,12 +1864,7 @@ MAX_OPTIONS = 1000
 
 def check_max_options(max_options: object) -> int:
     """``max_options``, a whole number of at least 1: a setting of the server, raised when the table is built."""
-    fix = f'max_options must be a whole number of at least 1, not {max_options!r}: pass the most entries a list holds.'
-    if isinstance(max_options, bool) or not isinstance(max_options, int):
-        raise TypeError(fix)
-    if max_options < 1:
-        raise ValueError(fix)
-    return max_options
+    return check_at_least_one('max_options', max_options, 'the most entries a list holds')
 
 
 def check_searchbuilder_options(searchbuilder_options: object) -> bool:

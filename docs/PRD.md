@@ -960,7 +960,9 @@ request, limit the rows the table shows at all, for `recordsTotal`, `recordsFilt
 together.
 
 A scope is written in the terms of the stored fields, as the base filter is, so column hooks do not apply to it. A scope
-of `None`, and on OpenSearch an empty mapping, adds nothing.
+of `None`, and on OpenSearch an empty mapping, adds nothing. On SQL either may be SQL text in `text()`; a base filter
+that is not a SQL expression, such as plain text, a table or a `select()`, raises `TypeError` when the table is built,
+since SQLAlchemy would refuse it only when a request runs it.
 
 - **Reason:** Row-level scoping belongs to the server, not the client; a scope that differs per user is passed per
   request so the table can stay shared (PRD-A2). A scope is built by the server from the authenticated user, never from
@@ -1355,10 +1357,11 @@ On OpenSearch, a count that is only a lower bound is replaced by an exact count.
 
 An OpenSearch page is served when `start + length <= max_result_window` (the ordinary way) or
 `recordsFiltered - start <= max_result_window` (by reversing the sort and the page). `max_result_window` defaults to
-10,000 and can be set per table. A reversed page flips every sort entry, the unique key included, a missing value
-staying the lowest, and asks for `from = max(0, F - start - length)` and `size = min(length, F - start)`, F being
-`recordsFiltered`, so that `from + size = F - start`; each flipped entry names the sort `mode` of its original
-direction, and the hits are shown in the reverse of the order they come in.
+10,000 and can be set per table; one that is not a whole number of at least 1 raises when the table is built. A
+reversed page flips every sort entry, the unique key included, a missing value staying the lowest, and asks for
+`from = max(0, F - start - length)` and `size = min(length, F - start)`, F being `recordsFiltered`, so that
+`from + size = F - start`; each flipped entry names the sort `mode` of its original direction, and the hits are shown
+in the reverse of the order they come in.
 
 - **Reason:** "Last page" on a large index is an ordinary press in DataTables' default pager (READ, 3.1.6
   dataTables.mjs:11757-11763, :11785-11797); the reverse sort reaches it within the window.
@@ -1405,7 +1408,8 @@ dropped first.
 
 This is `TotalCache`; a store the application supplies sets its own bound (PRD-C18). The bound defaults to 10,000
 totals, about 2.6 MB. A deployment with more distinct scopes active within one TTL raises it, or most of its requests
-count. A bound below 1 is refused when the cache is built.
+count. A bound that is not a whole number of at least 1, and a TTL that is not a number of seconds above 0, are
+refused when the cache is built; an infinite TTL keeps a total until it is dropped for room.
 
 - **Reason:** An unfiltered count of a large table is costly; the bound keeps a scope per user or tenant from growing
   the cache without limit. The oldest total is also the one nearest its expiry, and a read changes nothing, so the rule
@@ -1458,7 +1462,8 @@ expression column add conditions of their own, which the budget does not count.
 The total cache is any object with `get` and `put`; `TotalCache` is the in-process one.
 
 The table is given the object as `total_cache`: a `TotalStore` (sync methods) or an `AsyncTotalStore` (coroutine
-methods, for `fetch`). `fetch_sync` refuses an async store with a `TypeError` that names the fix: before anything is
+methods, for `fetch`); an `OptionsCache`, and an object without a callable `get` and `put`, raise `TypeError` when
+the table is built. `fetch_sync` refuses an async store with a `TypeError` that names the fix: before anything is
 queried when `get` or `put` is a coroutine function, at the first store call when a plain method returns an awaitable.
 An exception from the store propagates, so the request fails.
 
@@ -1477,21 +1482,22 @@ empties it itself.
 The option lists of PRD-R8 can be cached by a caller-supplied `OptionsCache`, a TTL cache that holds at most a set
 number of listed values, the oldest list dropped first.
 
-The table is given it as `options_cache`; any other object raises `TypeError` when the table is built. A list is kept
-per column under an SHA-256 digest of what the list is read from: on SQL the database (its URL) and the list's
-statements with their bound values, on OpenSearch the index, the base filter, the scope and the column's aggregation.
-So two scopes, two base filters or two columns never share a list, by PRD-C15's rule. A column with more entries than
-`max_options` is kept as such: it is not read again, and its WARNING is logged when it is read, once per TTL. A cached
-list can be up to the TTL old: a value can be listed that no row holds any more, and an entry's `total` can differ from
-the rows its selection finds. The counts of PRD-R8's cascade and view-total modes are read fresh. On SQL a request in
-those modes that filters reads its lists with them and puts the lists in the cache, unless the cache holds a column as
-over `max_options`, while one that filters nothing answers the cached lists, so within a TTL the totals shown can
-change between the two. On OpenSearch the counts are attached to the cached list, so an entry's `count` can exceed its
-`total`, and a value the cached list lacks is not counted; on a request that filters nothing they are the cached
-totals, as old as those. A list ends by its TTL, by `clear()`, or by being the oldest when the cache is full, and
-the library registers no global hooks (PRD-C16). The bound defaults to 100,000 listed values (an entry counts one, a
-column over `max_options` or with no entry one), about 15 MB for values of 40 characters and 37 MB at 255; a list of
-more than the bound is not kept, and a bound below 1 is refused when the cache is built.
+The table is given it as `options_cache`; any other object raises `TypeError` when the table is built. Its bound and TTL
+are refused as `TotalCache`'s are (PRD-C14). A list is kept per column under an SHA-256 digest of what the list is read
+from: on SQL the database (its URL) and the list's statements with their bound values, on OpenSearch the index, the base
+filter, the scope and the column's aggregation. So two scopes, two base filters or two columns never share a list, by
+PRD-C15's rule. A column with more entries than `max_options` is kept as such: it is not read again, and its WARNING is
+logged when it is read, once per TTL. A cached list can be up to the TTL old: a value can be listed that no row holds
+any more, and an entry's `total` can differ from the rows its selection finds. The counts of PRD-R8's cascade and
+view-total modes are read fresh. On SQL a request in those modes that filters reads its lists with them and puts the
+lists in the cache, unless the cache holds a column as over `max_options`, while one that filters nothing answers the
+cached lists, so within a TTL the totals shown can change between the two. On OpenSearch the counts are attached to the
+cached list, so an entry's `count` can exceed its `total`, and a value the cached list lacks is not counted; on a
+request that filters nothing they are the cached totals, as old as those. A list ends by its TTL, by `clear()`, or by
+being the oldest when the cache is full, and the library registers no global hooks (PRD-C16). The bound defaults to
+100,000 listed values (an entry counts one, a column over `max_options` or with no entry one), about 15 MB for values of
+40 characters and 37 MB at 255; a list of more than the bound is not kept, and a bound below 1 is refused when the cache
+is built.
 
 - **Reason:** A list that fits under `max_options` reads every row of the column, or every entry of its index, on each
   request that asks for lists, which is every draw (SearchPanes asks on every one, ColumnControl's are on every
@@ -1670,6 +1676,8 @@ Each row is a dict keyed by the client-facing names.
 #### PRD-R2
 
 An optional row hook can reshape a row (e.g. through a Pydantic model).
+
+The hooks are given as a `RowHooks`; any other object but `None` raises `TypeError` when the table is built.
 
 - **Reason:** Apps shape rows without post-processing the response.
 - **Priority:** must

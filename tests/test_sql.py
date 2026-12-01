@@ -13,6 +13,7 @@ from datetime import timedelta
 from datetime import timezone
 from decimal import Decimal
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -61,7 +62,10 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.orm import Mapped
 from sqlalchemy.orm import Session
+from sqlalchemy.orm import mapped_column
 from sqlalchemy.pool import Pool
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.expression import ColumnElement
@@ -296,6 +300,43 @@ def test_a_scope_limits_the_total_the_count_and_the_page_together_with_the_base_
     assert reds.fetch_sync(params, session, scope=None) == reds.fetch_sync(params, session)
 
 
+@pytest.mark.parametrize('given', ['id > 1', people, select(people.c.id)], ids=['text', 'table', 'select'])
+def test_a_base_filter_that_is_no_condition_fails_when_the_table_is_built(given: Any):
+    """SPEC-F31.4: SQLAlchemy refuses plain text, a table or a `select()` as a condition only when the first request
+    runs it, so the mistake would reach a user; found at start-up, naming the fix."""
+    with pytest.raises(TypeError, match=r'base_filter.*sqlalchemy\.text'):
+        SQLTable(people, COLUMNS, base_filter=given)
+
+
+def test_sql_text_and_a_mapped_attribute_are_conditions_of_the_whole_answer(session: Session):
+    """SPEC-F31.4: SQL text in `text()` limits every statement the answer is built from, which are built apart: the
+    total, the filtered count, an option list and the total cache's key (two filters sharing a cache would otherwise
+    share a total). A scope in `text()` limits too, and a mapped class's boolean attribute, which is no SQL
+    expression itself, is a base filter."""
+    cache = TotalCache(ttl=60)
+    listed_team = [*COLUMNS[:-1], Column('team', orderable=False, options=True)]
+    above_one = SQLTable(people, listed_team, base_filter=text('id > 1'), total_cache=cache)
+    above_three = SQLTable(people, COLUMNS, base_filter=text('id > 3'), total_cache=cache)
+    found = above_one.fetch_sync(request(*ALL, search={'value': 'bob'}, **PANE_OPTIONS), session)
+    assert (found.recordsTotal, found.recordsFiltered, ids(found)) == (4, 1, [2])
+    assert listed(found)['team'] == [option('blue', 2), option('green'), option('red')]
+    assert above_three.fetch_sync(request(*ALL), session).recordsTotal == 2
+    assert above_one.fetch_sync(request(*ALL), session).recordsTotal == 4
+    scoped = table.fetch_sync(request(*ALL), session, scope=text('id > 3'))
+    assert (scoped.recordsTotal, scoped.recordsFiltered, ids(scoped)) == (2, 2, [4, 5])
+
+    class Base(DeclarativeBase):
+        pass
+
+    class Person(Base):
+        __tablename__ = people.name
+        id: Mapped[int] = mapped_column(primary_key=True)
+        active: Mapped[bool] = mapped_column()
+
+    mapped = SQLTable(Person.__table__, [Column('id')], base_filter=Person.active)
+    assert ids(mapped.fetch_sync(request('id'), session)) == [1, 4]
+
+
 def test_row_hooks_shape_rows_and_add_row_id_and_data(session: Session):
     hooked = SQLTable(
         people,
@@ -528,6 +569,23 @@ def test_fetch_sync_with_a_store_returning_awaitables_raises(session: Session):
     cached = SQLTable(people, COLUMNS, total_cache=AwaitingStore())
     with pytest.raises(TypeError, match='call fetch'):
         cached.fetch_sync(request(*ALL), session)
+
+
+@pytest.mark.parametrize('given', [object(), {}, OptionsCache()], ids=['plain-object', 'dict', 'options-cache'])
+def test_a_total_cache_without_get_and_put_fails_when_the_table_is_built(given: Any):
+    """SPEC-C18.5: an object without `get` and `put` would fail only at the first request that counts, a `dict` (it
+    has `get`) only when a total is put, and an `OptionsCache` (whose `get` and `put` keep lists) at its first hit;
+    found at start-up, naming the argument."""
+    with pytest.raises(TypeError, match='total_cache'):
+        SQLTable(people, COLUMNS, total_cache=given)
+
+
+def test_row_hooks_that_are_no_row_hooks_fail_when_the_table_is_built():
+    """SPEC-R2.2: a dict of hooks would fail only when the first row is shaped; found at start-up, naming the class to
+    give."""
+    hooks: Any = {'shape': dict}
+    with pytest.raises(TypeError, match='RowHooks'):
+        SQLTable(people, COLUMNS, rows=hooks)
 
 
 # -- ordering ---
@@ -5337,6 +5395,34 @@ def test_a_cache_with_no_room_is_refused_when_built_and_the_default_is_10000():
         with pytest.raises(ValueError, match='max_entries'):
             TotalCache(max_entries=bound)
     assert TotalCache().max_entries == 10_000
+
+
+@pytest.mark.parametrize('cache', [TotalCache, OptionsCache])
+def test_a_cache_ttl_that_is_no_number_above_zero_fails_when_built(cache: type[TotalCache | OptionsCache]):
+    """SPEC-C14.8: a TTL of 0 or less keeps nothing while the cache looks switched on, NaN never lets one expire (no
+    comparison with it holds), and `'5m'` fails only at the first lookup; each found at start-up, naming `ttl`. An
+    infinite TTL is a choice, not a mistake."""
+    for ttl in (0, -1, math.nan):
+        with pytest.raises(ValueError, match='ttl'):
+            cache(ttl=ttl)
+    wrong: tuple[Any, ...] = ('5m', True)
+    for ttl in wrong:
+        with pytest.raises(TypeError, match='ttl'):
+            cache(ttl=ttl)
+    bound = 'max_entries' if cache is TotalCache else 'max_values'
+    bounds: tuple[Any, ...] = (True, 2.5)
+    for value in bounds:
+        with pytest.raises(TypeError, match=bound):
+            cache(**{bound: value})
+
+
+def test_a_total_cache_of_infinite_ttl_keeps_a_total_as_time_passes(monkeypatch: pytest.MonkeyPatch):
+    """SPEC-C14.8: an infinite TTL is a choice for rows that do not change; an expiry that read it as already past, or
+    as NaN, would keep nothing while the cache looked switched on."""
+    cache, now = TotalCache(ttl=math.inf), time.monotonic()
+    cache.put('key', 5)
+    monkeypatch.setattr(time, 'monotonic', lambda: now + 1e9)
+    assert cache.get('key') == 5
 
 
 def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_path: Path):
