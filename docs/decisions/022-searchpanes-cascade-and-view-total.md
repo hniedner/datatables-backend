@@ -1,0 +1,320 @@
+# 022: SearchPanes' cascade and view-total counts
+
+This is the record of issue #342, step (e) of #320: what an option's `count` means when SearchPanes asks for
+`cascadePanes` or `viewTotal`, which #339 and #340 refused. Nothing here is a requirement. Every line marked [RUN] was
+run on 2026-11-30; [READ] is from the source named.
+
+The finding: `count` is the rows that hold the value under the whole request (the base filter, the scope and every
+filter), except that in the list of the pane `searchPanesLast` names that pane's own selection is left out. Answered
+so, SearchPanes shows on both majors exactly what it shows when it counts the rows itself, at every step of six
+scenarios in each mode. SpryMedia's own server library counts differently (below). Agreed with the advisor on
+2026-11-30; it is PRD-R8's `count` clause and PRD-F47's `searchPanesLast` clause.
+
+## What SearchPanes does with the counts
+
+[READ, `js/dataTables.searchPanes.js` of datatables.net-searchpanes 3.0.1]
+
+- With `cascadePanes` or `viewTotal` SearchPanes builds `SearchPanesST` (:3222-3237, :3633), which, on every answer
+  that carries `searchPanes.options`, repopulates every pane from it (`_setXHR` :2515-2531, `_serverTotals`
+  :3277-3300). So these modes need the lists, and fresh counts, on every draw, where the default mode shows the first
+  answer's lists only (decision 020).
+- A pane reads `count` as the rows shown and `total` as the rows in all (`_serverPopulate` :1777-1790). Cascade hides
+  an option whose `count` is 0 (`_shouldAddRow` :2186) but adds back an option still selected (:1840-1850);
+  view-total shows `count (total)` once any of a pane's counts differs from its total (:3289-3297), else `total`.
+- Counting itself (a client-side table), SearchPanes counts `shown` over the rows the whole table's search leaves
+  (`rows({search: 'applied'})`, :2020-2027): the global search counts as well as the panes.
+- A request carries `searchPanesLast` while any pane holds a selection: the `data` of the pane of the last entry of
+  SearchPanes' selection list (:2340, :2999-3004).
+
+## What SpryMedia's server library does
+
+[READ, Editor-PHP at cf8158a, `Editor/SearchPaneOptions.php`, `exec()`]
+
+- `total` is the rows per value under the pane's own `where` only; it is read only with `viewTotal`, and without it
+  `total` is sent equal to `count`.
+- `count` (with `viewCount` or `cascade`) is the rows per value under the SearchPanes selections only: the global,
+  column and SearchBuilder searches are not applied. The pane `searchPanesLast` names leaves out its own selection.
+- An empty option is selected by `searchPanes_null` being `'true'`, which decision 020 found is also true for a JSON
+  `0` or `false`.
+
+So the library takes Editor's rule for `searchPanesLast` and applies the whole request, as the client does. PRD
+section 5 states the difference.
+
+## How it was run
+
+- 2026-11-30, in jsdom 31.0.1 on node v26.13.1, with datatables.net 3.1.6, datatables.net-select 4.1.1 and
+  datatables.net-searchpanes 3.0.1, and with datatables.net 2.3.8, datatables.net-select 3.1.3,
+  datatables.net-searchpanes 2.3.5 and jQuery 3.7.1, packed and installed as decision 020 says.
+- `run342.cjs` (at the end) builds a table of 7 rows and four columns, `status`, `owner`, `color` and `tag` (three
+  rows of `tag` are `''`), with `searchPanes.show: true` on every column, in each mode: `cascadePanes`, `viewTotal`,
+  and both. It runs each scenario twice: client-side (SearchPanes counts the rows itself, the reference) and
+  server-side, answered by a fake server over the same rows with `count` as above and `total` the rows per value of
+  the whole table. It clicks pane rows with real mouse events (Ctrl to toggle), sets searches through the API, waits
+  700 ms after each step, and compares every pane's shown rows (label, pill, selection) and `recordsDisplay` after
+  every step.
+- Scenarios: S1 select `Status` open, `Owner` ann, Ctrl+`Status` closed, global search `red`, `Color` red, clear the
+  search; S2 select `Status` open, `Owner` ann, then clear `Owner`'s only selection; S3 select in three panes, then
+  deselect the first pane's value; S4 the empty option in a cascaded pane; S5 a column search (`blu` on `color`), then
+  two selections, then clear the search; S6 two selections, then destroy and rebuild the table with `stateSave`.
+- A first run on DataTables 3 alone compared three other meanings of `count`; each differed from the client
+  [RUN]: the whole request with each pane's own selection kept (the selected pane shrinks to its selection, so a
+  second value cannot be added with Ctrl); the selections only, Editor's (the counts ignore a global search); and the
+  whole request with every pane leaving out its own selection (in cascade, panes other than the last keep options the
+  client hides).
+
+## Results
+
+[RUN, both majors] All 18 comparisons (6 scenarios, 3 modes) match, with no error. In S1 the Ctrl click on `closed`
+finds no row in cascade on both sides, as cascade hides it once `Owner` ann is selected; view-total makes the click.
+
+What the requests carried [RUN]:
+
+- After the last pane's only selection is cleared (S2), `searchPanesLast` names another pane that still holds a
+  selection.
+- After the first pane's value is deselected (S3), it still names the pane clicked last.
+- After a rebuild with saved state (S6), the request carries the restored selections and `searchPanesLast`. A request
+  with selections and no `searchPanesLast` was not seen; the rule then leaves nothing out.
+
+## What follows for the build
+
+- Counts are read only when the request sets `cascade` or `viewTotal`, and only when something filters; otherwise
+  `count` equals `total`, as the client shows `total` alone then.
+- Counts depend on the request, so they are never cached. A list from the options cache (PRD-C19) can be older: the
+  counts are attached to its entries, a value it lacks is not counted, and a `count` can exceed its `total`.
+- On OpenSearch the counts are one more search of `size` 0 after the lists' (not aggregations on the page's search,
+  so a refused answer costs nothing). The last pane's selection is held once: the query is the request without it,
+  the last pane's aggregations sit at the top, and one `filter` aggregation of that selection wraps the others, so a
+  selection of up to 256 values is not copied per column into PRD-C17's clause count.
+- Cost: in these modes each filtered draw reads, per listed column, one grouped count over the filtered rows
+  (decision 021 measured the unfiltered list at about 35 to 100 ms per million rows per column on SQL).
+
+## The harness
+
+`node run342.cjs <jsdom package dir> <datatables.net package dir> <datatables.net-select package dir>
+<datatables.net-searchpanes package dir> [<jquery package dir>]`, from outside every package directory. It prints a
+header line, one JSON line per run, then one summary line per scenario and mode: `MATCH`, or the first step whose
+panes differ from the client-side run.
+
+```js
+'use strict';
+// usage: node run342.cjs <jsdomPkgDir> <dataTablesPkgDir> <selectPkgDir> <searchPanesPkgDir> [<jqueryPkgDir>]
+// Runs SearchPanes' cascadePanes and viewTotal modes over several draws: once client-side (SearchPanes counts the
+// rows itself, the reference) and once server-side per candidate meaning of `count`, answered by a fake server over
+// the same rows. Prints a header, one JSON line per (scenario, mode, semantics) with each pane's rows after every
+// step, and one summary line per (scenario, mode, semantics): MATCH, or the first step whose panes differ from the
+// client-side reference.
+const fs = require('node:fs');
+const path = require('node:path');
+const [jsdomDir, dtDir, selDir, spDir, jqDir] = process.argv.slice(2);
+const { JSDOM, VirtualConsole } = require(jsdomDir);
+const ver = (d) => JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')).version;
+const SRC = [
+  ...(jqDir ? [path.join(jqDir, 'dist/jquery.js')] : []),
+  path.join(dtDir, 'js/dataTables.js'),
+  path.join(selDir, 'js/dataTables.select.js'),
+  path.join(spDir, 'js/dataTables.searchPanes.js'),
+].map((f) => fs.readFileSync(f, 'utf8'));
+
+const ROWS = [
+  { status: 'open', owner: 'ann', color: 'red', tag: 'x' },
+  { status: 'open', owner: 'bob', color: 'red', tag: '' },
+  { status: 'closed', owner: 'ann', color: 'blue', tag: 'y' },
+  { status: 'closed', owner: 'carl', color: 'blue', tag: '' },
+  { status: 'open', owner: 'carl', color: 'green', tag: 'x' },
+  { status: 'reopened', owner: 'ann', color: 'red', tag: '' },
+  { status: 'open', owner: 'ann', color: 'blue', tag: 'y' },
+];
+const KEYS = ['status', 'owner', 'color', 'tag'];
+const COLS = KEYS.map((k) => ({ data: k, title: k[0].toUpperCase() + k.slice(1) }));
+// Steps: ['pane', title, label, ctrl] clicks an option (ctrl toggles it); ['search', text] sets the global search;
+// ['colsearch', index, text] sets a column search; ['reload'] destroys the table and builds it again (saved state).
+const SCENARIOS = {
+  S1_sequence: { steps: [
+    ['pane', 'Status', 'open', false], ['pane', 'Owner', 'ann', false], ['pane', 'Status', 'closed', true],
+    ['search', 'red'], ['pane', 'Color', 'red', false], ['search', '']] },
+  S2_clear_last_only_selection: { steps: [
+    ['pane', 'Status', 'open', false], ['pane', 'Owner', 'ann', false], ['pane', 'Owner', 'ann', true]] },
+  S3_three_panes_then_change_first: { steps: [
+    ['pane', 'Status', 'open', false], ['pane', 'Owner', 'ann', false], ['pane', 'Color', 'red', false],
+    ['pane', 'Status', 'open', true]] },
+  S4_empty_option_cascaded: { steps: [
+    ['pane', 'Status', 'open', false], ['pane', 'Tag', 'Empty', false], ['pane', 'Owner', 'bob', false]] },
+  S5_column_search: { steps: [
+    ['colsearch', 2, 'blu'], ['pane', 'Status', 'closed', false], ['pane', 'Owner', 'ann', false],
+    ['colsearch', 2, '']] },
+  S6_reload_saved_state: { stateSave: true, steps: [
+    ['pane', 'Status', 'open', false], ['pane', 'Owner', 'ann', false], ['reload']] },
+};
+const MODES = { cascade: { cascadePanes: true }, viewTotal: { viewTotal: true }, both: { cascadePanes: true, viewTotal: true } };
+
+const has = (v, term) => v.toLowerCase().includes(term.toLowerCase());
+const globalOk = (row, q) => (!q.term || KEYS.some((k) => has(row[k], q.term)))
+  && Object.entries(q.colTerms).every(([k, t]) => !t || has(row[k], t));
+const panesOk = (row, sel, except) => Object.entries(sel).every(([k, vs]) => k === except || !vs.length || vs.includes(row[k]));
+// What `count` counts for pane `col`, per candidate. (S1 on DataTables 3 ruled out whole, editor and facet.)
+const SEMANTICS = {
+  wholeMinusLast: (row, q, col) => globalOk(row, q) && panesOk(row, q.sel, col === q.last ? col : null),
+};
+
+function parseForm(body) {
+  const p = new URLSearchParams(body);
+  const sel = {};
+  const colTerms = {};
+  for (const [k, v] of p) {
+    const m = /^searchPanes\[([^\]]+)\]\[\d+\]$/.exec(k);
+    if (m) (sel[m[1]] ||= []).push(v);
+    const c = /^columns\[(\d+)\]\[search\]\[value\]$/.exec(k);
+    if (c) colTerms[p.get(`columns[${c[1]}][data]`)] = v;
+  }
+  return { draw: Number(p.get('draw')), term: p.get('search[value]') || '', colTerms, sel,
+    last: p.get('searchPanesLast'), start: Number(p.get('start')), length: Number(p.get('length')) };
+}
+
+function answer(q, semantics) {
+  const shown = ROWS.filter((r) => globalOk(r, q) && panesOk(r, q.sel, null));
+  const options = {};
+  for (const col of KEYS) {
+    const values = [...new Set(ROWS.map((r) => r[col]))].sort();
+    options[col] = values.map((v) => ({
+      label: v, value: v === '' ? null : v,
+      total: ROWS.filter((r) => r[col] === v).length,
+      count: ROWS.filter((r) => r[col] === v && SEMANTICS[semantics](r, q, col)).length,
+    }));
+  }
+  return { draw: q.draw, recordsTotal: ROWS.length, recordsFiltered: shown.length,
+    data: shown.slice(q.start, q.length < 0 ? undefined : q.start + q.length), searchPanes: { options } };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function panes(doc, win) {
+  const out = {};
+  for (const p of doc.querySelectorAll('div.dtsp-searchPane')) {
+    let hidden = false;
+    for (let e = p; e && e.nodeType === 1; e = e.parentElement) {
+      if (win.getComputedStyle(e).display === 'none' || e.classList.contains('dtsp-hidden')) hidden = true;
+    }
+    const box = p.querySelector('input');
+    out[box ? box.getAttribute('placeholder') : '?'] = hidden ? 'hidden' : [...p.querySelectorAll('tbody tr')]
+      .filter((tr) => tr.querySelector('span.dtsp-name'))
+      .map((tr) => `${tr.querySelector('span.dtsp-name').textContent} ${tr.querySelector('span.dtsp-pill')?.textContent ?? ''}`
+        + (tr.classList.contains('selected') ? ' *' : ''));
+  }
+  return out;
+}
+
+async function runCase(scenario, mode, semantics) {
+  const sc = SCENARIOS[scenario];
+  const errors = [];
+  const vc = new VirtualConsole();
+  vc.on('jsdomError', (e) => errors.push(String(e && (e.detail || e.message || e)).split('\n')[0]));
+  vc.on('error', (...a) => errors.push(a.join(' ').split('\n')[0]));
+  const head = COLS.map((c) => `<th>${c.title}</th>`).join('');
+  const dom = new JSDOM(`<!doctype html><html><body><table id="t"><thead><tr>${head}</tr></thead><tbody></tbody></table>`
+    + '</body></html>', { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc });
+  const win = dom.window;
+  win.addEventListener('error', (e) => errors.push(String(e.message)));
+  const sent = [];
+  class FakeXHR {
+    constructor() { this.readyState = 0; this.status = 0; this.responseText = ''; }
+    open() { this.readyState = 1; }
+    setRequestHeader() {}
+    getAllResponseHeaders() { return 'content-type: application/json\r\n'; }
+    getResponseHeader(k) { return k.toLowerCase() === 'content-type' ? 'application/json' : null; }
+    overrideMimeType() {}
+    abort() {}
+    send(body) {
+      const q = parseForm(body);
+      sent.push({ term: q.term, colTerms: q.colTerms, sel: q.sel, last: q.last });
+      const a = answer(q, semantics);
+      setTimeout(() => {
+        this.readyState = 4; this.status = 200; this.statusText = 'OK';
+        this.responseText = JSON.stringify(a); this.response = this.responseText;
+        if (this.onreadystatechange) this.onreadystatechange();
+        if (this.onload) this.onload();
+      }, 0);
+    }
+  }
+  win.XMLHttpRequest = FakeXHR;
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  win.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
+  for (const s of SRC) win.eval(s);
+  const conf = { layout: { top1: { searchPanes: MODES[mode] } }, columns: COLS,
+    columnDefs: [{ searchPanes: { show: true }, targets: '_all' }] };
+  if (sc.stateSave) conf.stateSave = true;
+  if (semantics === 'client') conf.data = ROWS;
+  else { conf.serverSide = true; conf.ajax = { url: '/data', type: 'POST' }; }
+  const build = async () => {
+    const cfg = win.eval('(' + JSON.stringify(conf) + ')');
+    const init = new Promise((r) => { cfg.initComplete = () => r(); });
+    const api = new win.DataTable('#t', cfg);
+    await init; await sleep(400);
+    return api;
+  };
+  let api = await build();
+  const doc = win.document;
+  const snaps = [{ after: 'init', rows: api.page.info().recordsDisplay, panes: panes(doc, win) }];
+  for (const [kind, a, b, ctrl] of sc.steps) {
+    let after;
+    if (kind === 'search') {
+      api.search(a).draw();
+      after = `search '${a}'`;
+    } else if (kind === 'colsearch') {
+      api.column(a).search(b).draw();
+      after = `column ${a} search '${b}'`;
+    } else if (kind === 'reload') {
+      api.destroy();
+      api = await build();
+      after = 'reload';
+    } else {
+      after = `${a}:${b}${ctrl ? ' (ctrl)' : ''}`;
+      const pane = [...doc.querySelectorAll('div.dtsp-searchPane')]
+        .find((p) => p.querySelector('input')?.getAttribute('placeholder') === a);
+      const tr = pane && [...pane.querySelectorAll('tbody tr')]
+        .find((r) => r.querySelector('span.dtsp-name')?.textContent === b);
+      if (!tr) { snaps.push({ after, error: 'no such row', panes: panes(doc, win) }); continue; }
+      const td = tr.querySelector('td');
+      for (const type of ['mousedown', 'mouseup', 'click']) {
+        td.dispatchEvent(new win.MouseEvent(type, { bubbles: true, cancelable: true, ctrlKey: ctrl, metaKey: ctrl }));
+      }
+    }
+    await sleep(700);
+    snaps.push({ after, sent: semantics === 'client' ? undefined : sent.at(-1),
+      rows: api.page.info().recordsDisplay, panes: panes(doc, win) });
+  }
+  win.close();
+  return { scenario, mode, semantics, snaps, errors };
+}
+
+function compare(ref, run) {
+  for (let i = 0; i < Math.max(ref.snaps.length, run.snaps.length); i++) {
+    const r = ref.snaps[i];
+    const s = run.snaps[i];
+    if (!r || !s || JSON.stringify(r.panes) !== JSON.stringify(s.panes) || r.rows !== s.rows || !!r.error !== !!s.error) {
+      return `DIFFERS at step ${i} (${(r || s).after})`;
+    }
+  }
+  return run.errors.length || ref.errors.length ? 'MATCH, but errors' : 'MATCH';
+}
+
+setTimeout(() => { console.error('TIMEOUT'); process.exit(2); }, 600000).unref();
+(async () => {
+  const head = { node: process.version, jsdom: ver(jsdomDir), datatables: ver(dtDir), select: ver(selDir),
+    searchpanes: ver(spDir) };
+  if (jqDir) head.jquery = ver(jqDir);
+  console.log(JSON.stringify(head));
+  const summary = [];
+  for (const scenario of Object.keys(SCENARIOS)) {
+    for (const mode of Object.keys(MODES)) {
+      const ref = await runCase(scenario, mode, 'client');
+      console.log(JSON.stringify(ref));
+      for (const s of Object.keys(SEMANTICS)) {
+        const run = await runCase(scenario, mode, s);
+        console.log(JSON.stringify(run));
+        summary.push(`${scenario} ${mode} ${s}: ${compare(ref, run)}`);
+      }
+    }
+  }
+  for (const line of summary) console.log(line);
+})().catch((e) => { console.error(e); process.exit(1); });
+```

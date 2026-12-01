@@ -62,3 +62,32 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
   `doc_count_error_upper_bound` above 0 on a list within the cap, a failed shard or an unreadable `_shards` raises
   `PartialResultError`, and a count missing from the answer raises; a column over the cap gets no list whatever its
   error bound.
+- **SPEC-R8.11** [all] With `colour` and `active` declared `options=True`, `searchPanes_options[cascade]=true`, a pane
+  `active` `true` and `searchPanesLast=active`: `colour` → `RED` (`total` 1, `count` 1), `blue` (1, 0), `red` (1, 1),
+  `reddish` (1, 0), where case is told apart (under a case-insensitive collation `red` has `total` 2 and `count` 2);
+  `active`, whose own selection is left out, → `false` (1, 1), `true` (2, 2) and the empty entry (1, 1). The same
+  with `viewTotal=true` instead, and with both.
+- **SPEC-R8.12** [all] Every filter counts: with `cascade`, no pane and the global search `apple` (rows 1), `colour`
+  → `red` `count` 1 and every other entry 0, `active` → `true` 1, `false` 0, the empty entry 0; with the SearchBuilder
+  criterion `price` `>` `7` instead (rows 2, 3), `colour` → `blue` 1, `reddish` 1, the others 0, and `active` →
+  `false` 1, the empty entry 1, `true` 0. `total` stays as in `SPEC-R8.1` and `SPEC-R8.2`.
+- **SPEC-R8.13** [all] With `cascade`, panes `colour` (`red`, `reddish`) and `active` (`true`), where case is told
+  apart: with `searchPanesLast=colour`, `colour` → `red` 1, `RED` 1, `blue` 0, `reddish` 0 and `active` → `true` 1,
+  `false` 0, the empty entry 0; with `searchPanesLast=active`, `colour` → `red` 1, the others 0, and `active` →
+  `true` 1, `false` 1, the empty entry 0; with `searchPanesLast` absent, `nope` or `Colour`, `colour` → `red` 1 and
+  `active` → `true` 1, every other entry 0. Every one answers rows 1.
+- **SPEC-R8.14** [all] Recording: no count is read when it cannot differ from `total`. With `cascade` and nothing
+  filtering, every `count` equals its `total` and the only list reads are `SPEC-R8.10`'s ([SQL] its two statements per
+  column); a filtered request with the default `searchPanes_options` has `count` equal to `total` and reads no count
+  either. A filtered request with `cascade` reads its counts after the lists: [SQL] per listed column one count of the
+  empty rows and one grouped count under the request; [OS] one more search of `size` 0.
+- **SPEC-R8.15** [all] With `cascade`, for the pane `searchPanesLast` names and for a pane without a selection,
+  replacing that pane's selection by one entry's `value` (`null` for the empty entry) answers `recordsFiltered` equal
+  to that entry's `count` (a property over generated rows and selections, on every backend).
+- **SPEC-R8.16** [OS] Recording: the counts are one search of `size` 0 after the lists' search, whose query is the
+  whole request's without the selection of the pane `searchPanesLast` names: that pane's `terms` and empty-entry
+  aggregations are at the top, and one `filter` aggregation holding its selection wraps every other listed column's;
+  with no such pane, or one with no list, every column's are at the top under the whole request's query. Each `terms`
+  aggregation is `SPEC-R8.10`'s; a column over the cap there gets no list and the WARNING
+  `datatables_too_many_options`, and a `doc_count_error_upper_bound` above 0, a failed shard or an unreadable `_shards`
+  raises `PartialResultError`. A column with no list is not counted.

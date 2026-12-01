@@ -6365,10 +6365,15 @@ def test_options_on_a_string_enum_integer_numeric_or_boolean_column_builds():
 
 
 def lists_read(
-    session: Session, table: SQLTable, *, scope: ColumnElement[bool] | None = None, **body: Any
+    session: Session,
+    table: SQLTable,
+    *,
+    scope: ColumnElement[bool] | None = None,
+    modes: dict[str, Any] = PANE_OPTIONS,
+    **body: Any,
 ) -> tuple[DTResponse, list[str]]:
-    """The answer to the `items` request ``body`` with `searchPanes_options`, and the statements it ran beyond the same
-    request without them: its list statements, which run after the page (SPEC-R8.8)."""
+    """The answer to the `items` request ``body`` with the `searchPanes_options` ``modes``, and the statements it ran
+    beyond the same request without them: its list statements, which run after the page (SPEC-R8.8), and its counts."""
     sent: list[str] = []
     listen = lambda *args: sent.append(args[2])  # noqa: E731
     event.listen(session.get_bind(), 'before_cursor_execute', listen)
@@ -6376,7 +6381,7 @@ def lists_read(
         table.fetch_sync(item_request(**body), session, scope=scope)
         plain = [statement for statement in sent if 'dtb_test_people' in statement]
         sent.clear()
-        response = table.fetch_sync(item_request(**body, **PANE_OPTIONS), session, scope=scope)
+        response = table.fetch_sync(item_request(**body, **modes), session, scope=scope)
     finally:
         event.remove(session.get_bind(), 'before_cursor_execute', listen)
     asked = [statement for statement in sent if 'dtb_test_people' in statement]
@@ -6609,3 +6614,209 @@ def test_tables_with_different_max_options_keep_their_own_lists(session: Session
     assert capped[0].searchPanes is None
     assert len(listed(whole[0])['colour']) == 4
     assert [len(read) for _, read in (capped, whole)] == [2, 2]
+
+
+# -- SearchPanes' cascade and view-total counts (PRD-R8) ---
+
+#: SearchPanes' `searchPanes_options` in its cascade mode, its view-total mode and both (decision 022)
+CASCADE: dict[str, Any] = {'searchPanes_options': {'cascade': True, 'viewCount': True, 'viewTotal': False}}
+VIEW_TOTAL: dict[str, Any] = {'searchPanes_options': {'cascade': False, 'viewCount': True, 'viewTotal': True}}
+BOTH_MODES: dict[str, Any] = {'searchPanes_options': {'cascade': True, 'viewCount': True, 'viewTotal': True}}
+#: The `items` table listing `colour` and `active` (SPEC-R8.11)
+counted_items = item_table(options=('colour', 'active'))
+
+#: An expected list: (`total`, `count`) by value, None the empty entry
+Counts = dict[str | None, tuple[int, int]]
+
+
+def counts_of(response: DTResponse, folded: bool) -> dict[str, Counts]:
+    """Each list's (`total`, `count`) by value. Where the collation ignores case (``folded``) by the lower-case value,
+    as the spelling the database lists for `red` and `RED` is not stated (PRD-R8)."""
+    return {
+        name: {
+            (entry['value'].lower() if folded and entry['value'] is not None else entry['value']): (
+                entry['total'],
+                entry['count'],
+            )
+            for entry in entries
+        }
+        for name, entries in listed(response).items()
+    }
+
+
+def case_folded(expected: Counts) -> Counts:
+    """``expected`` where the collation ignores case: `red` and `RED` are one value, whose total and count are the
+    sums of theirs. Holds only for a request whose filters do not tell `red` from `RED`."""
+    merged: Counts = {}
+    for value, (total, count) in expected.items():
+        key = value.lower() if value is not None else None
+        before = merged.get(key, (0, 0))
+        merged[key] = (before[0] + total, before[1] + count)
+    return merged
+
+
+#: `colour` and `active` of SPEC-R8.11: the pane `active` `true` is the one changed last
+ACTIVE_LAST_COLOUR: Counts = {'RED': (1, 1), 'blue': (1, 0), 'red': (1, 1), 'reddish': (1, 0)}
+ACTIVE_LAST_ACTIVE: Counts = {'false': (1, 1), 'true': (2, 2), None: (1, 1)}
+
+
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize('modes', [CASCADE, VIEW_TOTAL, BOTH_MODES], ids=['cascade', 'view-total', 'both'])
+def test_an_option_counts_its_rows_under_the_request_and_the_last_pane_leaves_out_its_own_selection(
+    session: Session, modes: dict[str, Any]
+):
+    """SPEC-R8.11: SearchPanes shows `count` in these modes and hides an option whose count is 0 (decision 022). A
+    count equal to `total` would offer `blue` and `reddish`, which no row with `active` `true` holds; a count under
+    `active`'s own selection would leave `active` showing `true` alone, so a second value could not be added. The
+    page still finds the rows of the selection."""
+    params = item_request(searchPanes={'active': ['true']}, searchPanesLast='active', **modes)
+    response = counted_items.fetch_sync(params, session)
+    folded = case_folded_by_collation(session)
+    assert counts_of(response, folded) == {
+        'colour': case_folded(ACTIVE_LAST_COLOUR) if folded else ACTIVE_LAST_COLOUR,
+        'active': ACTIVE_LAST_ACTIVE,
+    }
+    assert item_ids(response) == [1, 4]
+
+
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize(
+    ('body', 'colour', 'active'),
+    [
+        (
+            {'search': {'value': 'apple'}},
+            {'RED': (1, 0), 'blue': (1, 0), 'red': (1, 1), 'reddish': (1, 0)},
+            {'false': (1, 0), 'true': (2, 1), None: (1, 0)},
+        ),
+        (
+            criterion('price', '>', '7'),
+            {'RED': (1, 0), 'blue': (1, 1), 'red': (1, 0), 'reddish': (1, 1)},
+            {'false': (1, 1), 'true': (2, 0), None: (1, 1)},
+        ),
+    ],
+    ids=['global-search', 'searchbuilder'],
+)
+def test_every_filter_of_the_request_counts(session: Session, body: dict[str, Any], colour: Counts, active: Counts):
+    """SPEC-R8.12: SearchPanes, counting the rows itself, counts under the whole table's search (decision 022); a
+    count under the panes' selections only (SpryMedia's server, PRD section 5) would leave every count equal to its
+    total here, where no pane is selected. `total` stays the rows under the base filter (SPEC-R8.1, SPEC-R8.2)."""
+    response = counted_items.fetch_sync(item_request(**body, **CASCADE), session)
+    folded = case_folded_by_collation(session)
+    assert counts_of(response, folded) == {'colour': case_folded(colour) if folded else colour, 'active': active}
+
+
+#: SPEC-R8.13's lists, by what `searchPanesLast` names, where case is told apart and where it is not: `colour` `red`
+#: and `reddish` select `RED` too where the collation ignores case
+LAST_PANE_COUNTS: dict[str, tuple[dict[str, Counts], dict[str, Counts]]] = {
+    'colour': (
+        {
+            'colour': {'RED': (1, 1), 'blue': (1, 0), 'red': (1, 1), 'reddish': (1, 0)},
+            'active': {'false': (1, 0), 'true': (2, 1), None: (1, 0)},
+        },
+        {
+            'colour': {'blue': (1, 0), 'red': (2, 2), 'reddish': (1, 0)},
+            'active': {'false': (1, 0), 'true': (2, 2), None: (1, 0)},
+        },
+    ),
+    'active': (
+        {
+            'colour': {'RED': (1, 0), 'blue': (1, 0), 'red': (1, 1), 'reddish': (1, 0)},
+            'active': {'false': (1, 1), 'true': (2, 1), None: (1, 0)},
+        },
+        {
+            'colour': {'blue': (1, 0), 'red': (2, 2), 'reddish': (1, 0)},
+            'active': {'false': (1, 1), 'true': (2, 2), None: (1, 0)},
+        },
+    ),
+    'none': (
+        {
+            'colour': {'RED': (1, 0), 'blue': (1, 0), 'red': (1, 1), 'reddish': (1, 0)},
+            'active': {'false': (1, 0), 'true': (2, 1), None: (1, 0)},
+        },
+        {
+            'colour': {'blue': (1, 0), 'red': (2, 2), 'reddish': (1, 0)},
+            'active': {'false': (1, 0), 'true': (2, 2), None: (1, 0)},
+        },
+    ),
+}
+
+
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize(
+    ('last', 'expected'),
+    [
+        ({'searchPanesLast': 'colour'}, 'colour'),
+        ({'searchPanesLast': 'active'}, 'active'),
+        ({}, 'none'),
+        ({'searchPanesLast': 'nope'}, 'none'),
+        ({'searchPanesLast': 'Colour'}, 'none'),
+    ],
+    ids=['colour', 'active', 'absent', 'no-such-pane', 'other-case'],
+)
+def test_only_the_pane_searchpanes_last_names_leaves_out_its_own_selection(
+    session: Session, last: dict[str, Any], expected: str
+):
+    """SPEC-R8.13, SPEC-F47.9: with two panes selected, only the pane changed last counts without its own selection
+    (decision 022): every pane leaving out its own would keep options in `colour` that SearchPanes hides, and none
+    would stop a second value being added to the last pane. The name is matched as text to the pane keys, so `Colour`
+    and an unknown name leave nothing out. `searchPanesLast` never changes the rows found: dropping the last pane's
+    selection from the page would find row 4 (or rows 2 and 4)."""
+    panes = {'colour': ['red', 'reddish'], 'active': ['true']}
+    response = counted_items.fetch_sync(item_request(searchPanes=panes, **last, **CASCADE), session)
+    folded = case_folded_by_collation(session)
+    apart, together = LAST_PANE_COUNTS[expected]
+    assert counts_of(response, folded) == (together if folded else apart)
+    assert item_ids(response) == ([1, 4] if folded else [1])
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_counts_are_read_after_the_lists_and_only_when_they_can_differ_from_the_totals(session: Session):
+    """SPEC-R8.14: a count is a grouped query over the filtered rows per listed column (decision 022), work that a
+    request filtering nothing, or one in the default mode, does not need: there `count` equals `total`. A filtered
+    request in cascade mode reads, after the same list statements as in the default mode, one grouped count and one
+    count of the empty rows per listed column. Catches counts read on every request, counts never read, and counts
+    read before (or instead of) the lists."""
+    unfiltered, unfiltered_read = lists_read(session, counted_items, modes=CASCADE)
+    default, default_read = lists_read(session, counted_items, search={'value': 'apple'})
+    cascade, cascade_read = lists_read(session, counted_items, modes=CASCADE, search={'value': 'apple'})
+    for response in (unfiltered, default):
+        assert all(entry['count'] == entry['total'] for entries in listed(response).values() for entry in entries)
+    assert (len(unfiltered_read), len(default_read)) == (4, 4)
+    assert cascade_read[:4] == default_read
+    counts = cascade_read[4:]
+    assert len(counts) == 4
+    assert sum('GROUP BY' in statement.upper() for statement in counts) == 2, counts
+    assert cascade.error is None
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_counts_are_read_on_every_request_and_attached_to_a_cached_list(session: Session):
+    """SPEC-C19.9: counts depend on the request, so they are never cached (decision 022): a cached count would show
+    the first request's numbers. The list stays the cached one: `teal`, added since, is not listed (a count must not
+    add an entry), and `red` counts 2 rows while its cached `total` says 1. A request with `cascade` that filters
+    nothing reads nothing and answers the cached totals as counts."""
+    table = item_table(options=('colour', 'active'), options_cache=OptionsCache(ttl=60))
+    body: dict[str, Any] = {'searchPanes': {'active': ['true']}, 'searchPanesLast': 'active'}
+    _, first_read = lists_read(session, table, modes=CASCADE, **body)
+    session.execute(
+        people.insert(),
+        [
+            {'id': 15, 'team': 'red', 'active': True, 'secret': 's'},
+            {'id': 16, 'team': 'teal', 'active': True, 'secret': 's'},
+        ],
+    )
+    second, second_read = lists_read(session, table, modes=CASCADE, **body)
+    assert (len(first_read), len(second_read)) == (8, 4)
+    folded = case_folded_by_collation(session)
+    colour: Counts = {'RED': (1, 1), 'blue': (1, 0), 'red': (1, 2), 'reddish': (1, 0)}
+    assert counts_of(second, folded) == {
+        'colour': {'blue': (1, 0), 'red': (2, 3), 'reddish': (1, 0)} if folded else colour,
+        'active': {'false': (1, 1), 'true': (2, 4), None: (1, 1)},
+    }
+    unfiltered, unfiltered_read = lists_read(session, table, modes=CASCADE)
+    assert unfiltered_read == []
+    cached: Counts = {'RED': (1, 1), 'blue': (1, 1), 'red': (1, 1), 'reddish': (1, 1)}
+    assert counts_of(unfiltered, folded) == {
+        'colour': case_folded(cached) if folded else cached,
+        'active': {'false': (1, 1), 'true': (2, 2), None: (1, 1)},
+    }

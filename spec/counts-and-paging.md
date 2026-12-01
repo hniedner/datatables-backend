@@ -206,6 +206,11 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   rows: the first has no `colour` list (4 entries), the second lists all 4; each reads it.
 - **SPEC-C19.8** [OS] Recording: a list search answered with a failed shard raises `PartialResultError` and keeps
   nothing: the next request, answered whole, searches its lists again.
+- **SPEC-C19.9** [all] Recording, with an `OptionsCache` and `SPEC-R8.11`'s request (`cascade`, a pane `active`
+  `true`, `searchPanesLast=active`): the first request reads the `colour` list and its counts. Given then a fifth row
+  of `colour` `red` and a sixth of `colour` `teal`, both `active` true, the same request within the TTL reads the
+  counts again and no list: `colour` has no `teal` entry, and `red` has `total` 1 and `count` 2 (where case is told
+  apart). A request with `cascade` that filters nothing reads no count, and every `count` equals its cached `total`.
 - **SPEC-C17.1** [all] A request of exactly 960 conditions is answered (PRD-C17). [SQL] Nearly the most binds: lists of
   256 and 255 days on `seen` and `seen_tz`, which may hold a time (two parameters each), 64 criteria `between` `0` and
   `99` on `id`, 24 column searches of the 16 words of `LARGEST_WORDS` and one of a word, on columns that read

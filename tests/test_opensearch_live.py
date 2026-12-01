@@ -2010,3 +2010,101 @@ def test_option_lists_read_the_base_filter_and_the_scope_on_the_cluster(
     params = request(*PANES_NAMES, search={'value': search}, **PANES_OPTIONS)
     lists = option_lists(table.fetch_sync(params, panes_client, scope=scope))
     assert lists['colour'] == [listed_option('blue'), listed_option('reddish')]
+
+
+# -- SearchPanes' cascade and view-total counts (PRD-R8) on the cluster ---
+
+#: SearchPanes' `searchPanes_options` in its cascade mode, its view-total mode and both (decision 022)
+PANES_MODES: dict[str, dict[str, Any]] = {
+    'cascade': {'searchPanes_options': {'cascade': True, 'viewCount': True, 'viewTotal': False}},
+    'view-total': {'searchPanes_options': {'cascade': False, 'viewCount': True, 'viewTotal': True}},
+    'both': {'searchPanes_options': {'cascade': True, 'viewCount': True, 'viewTotal': True}},
+}
+
+
+def colour_and_active_counts(response: DTResponse) -> dict[str, dict[str | None, tuple[int, int]]]:
+    """The (`total`, `count`) of each entry of `colour` and `active`, by value, None the empty entry."""
+    lists = option_lists(response)
+    return {
+        name: {entry['value']: (entry['total'], entry['count']) for entry in lists[name]}
+        for name in ('colour', 'active')
+    }
+
+
+@pytest.mark.parametrize('mode', sorted(PANES_MODES))
+def test_an_option_counts_its_rows_under_the_request_on_the_cluster(panes_client: OpenSearch, mode: str):
+    """SPEC-R8.11 on the cluster: the counts search's answer read as the recording tests assume (SPEC-R8.16)."""
+    params = request(*PANES_NAMES, searchPanes={'active': ['true']}, searchPanesLast='active', **PANES_MODES[mode])
+    response = panes_table().fetch_sync(params, panes_client)
+    assert colour_and_active_counts(response) == {
+        'colour': {'RED': (1, 1), 'blue': (1, 0), 'red': (1, 1), 'reddish': (1, 0)},
+        'active': {'false': (1, 1), 'true': (2, 2), None: (1, 1)},
+    }
+    assert found(response) == ['1', '4']
+
+
+@pytest.mark.parametrize(
+    ('body', 'expected'),
+    [
+        (
+            {'search': {'value': 'apple'}},
+            {
+                'colour': {'RED': (1, 0), 'blue': (1, 0), 'red': (1, 1), 'reddish': (1, 0)},
+                'active': {'false': (1, 0), 'true': (2, 1), None: (1, 0)},
+            },
+        ),
+        (
+            criterion('price', '>', '7'),
+            {
+                'colour': {'RED': (1, 0), 'blue': (1, 1), 'red': (1, 0), 'reddish': (1, 1)},
+                'active': {'false': (1, 1), 'true': (2, 0), None: (1, 1)},
+            },
+        ),
+    ],
+    ids=['global-search', 'searchbuilder'],
+)
+def test_every_filter_of_the_request_counts_on_the_cluster(
+    panes_client: OpenSearch, body: dict[str, Any], expected: dict[str, Any]
+):
+    """SPEC-R8.12 on the cluster."""
+    params = request(*PANES_NAMES, **body, **PANES_MODES['cascade'])
+    assert colour_and_active_counts(panes_table().fetch_sync(params, panes_client)) == expected
+
+
+#: SPEC-R8.13's lists by what `searchPanesLast` names
+LAST_PANE_COUNTS: dict[str, dict[str, dict[str | None, tuple[int, int]]]] = {
+    'colour': {
+        'colour': {'RED': (1, 1), 'blue': (1, 0), 'red': (1, 1), 'reddish': (1, 0)},
+        'active': {'false': (1, 0), 'true': (2, 1), None: (1, 0)},
+    },
+    'active': {
+        'colour': {'RED': (1, 0), 'blue': (1, 0), 'red': (1, 1), 'reddish': (1, 0)},
+        'active': {'false': (1, 1), 'true': (2, 1), None: (1, 0)},
+    },
+    'none': {
+        'colour': {'RED': (1, 0), 'blue': (1, 0), 'red': (1, 1), 'reddish': (1, 0)},
+        'active': {'false': (1, 0), 'true': (2, 1), None: (1, 0)},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ('last', 'expected'),
+    [
+        ({'searchPanesLast': 'colour'}, 'colour'),
+        ({'searchPanesLast': 'active'}, 'active'),
+        ({}, 'none'),
+        ({'searchPanesLast': 'nope'}, 'none'),
+        ({'searchPanesLast': 'Colour'}, 'none'),
+    ],
+    ids=['colour', 'active', 'absent', 'no-such-pane', 'other-case'],
+)
+def test_only_the_pane_searchpanes_last_names_leaves_out_its_own_selection_on_the_cluster(
+    panes_client: OpenSearch, last: dict[str, Any], expected: str
+):
+    """SPEC-R8.13, SPEC-F47.9 on the cluster: the counts search (SPEC-R8.16) and the page agree with SQL's."""
+    panes = {'colour': ['red', 'reddish'], 'active': ['true']}
+    params = request(*PANES_NAMES, searchPanes=panes, **last, **PANES_MODES['cascade'])
+    response = panes_table().fetch_sync(params, panes_client)
+    assert colour_and_active_counts(response) == LAST_PANE_COUNTS[expected]
+    assert found(response) == ['1']

@@ -20,8 +20,8 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   without them.
 - **SPEC-P4.2** [core] A SearchBuilder criterion with `value1` and `value2` beside `value` parses to the same
   request as without them.
-- **SPEC-P5.2** [core] `searchPanes_options[cascade]=true`, `searchPanes_options[viewTotal]=true`, and JSON
-  `{"searchPanes_options": {"cascade": true}}` → `MalformedRequest` naming `searchPanes_options`; the defaults SearchPanes
+- **SPEC-P5.2** [core] `searchPanes_options[cascade]=true`, `searchPanes_options[viewTotal]=true`, JSON
+  `{"searchPanes_options": {"cascade": true}}`, the defaults SearchPanes
   sends (`cascade` `false`, `viewCount` `true`, `viewTotal` `false`, as text and as JSON booleans), a selection
   `searchPanes[colour][0]=red` with its `searchPanes_null[colour][0]=false`, and empty panes (JSON `{"colour": []}`,
   `{"colour": {}}`) parse.

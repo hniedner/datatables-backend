@@ -2129,3 +2129,89 @@ def test_every_listed_option_finds_exactly_its_total(pane_leg: PaneLeg, rows: li
             return await PANE_TABLE.fetch(pane_request(searchPanes_options={'viewCount': True}), session)
 
     assert pane_leg.runner.run(fetched()).searchPanes == answer.searchPanes
+
+
+# -- SearchPanes: every count of the cascade and view-total modes finds itself (SPEC-R8.15) ---
+
+#: The values a selection of the count property draws on each column of `PANE_TABLE` (None the empty option): the
+#: values its rows draw from, so that a selection finds rows or none
+PANE_SELECTABLE: dict[str, list[str | None]] = {
+    's': [None, *PANE_STRINGS],
+    'e': [None, 'mid', 'high', 'low'],
+    'n': [None, '-7', '0', '7', '17', '70'],
+    'b': [None, 'true', 'false'],
+}
+
+
+@st.composite
+def counting_requests(draw: st.DrawFn, selectable: dict[str, list[str | None]]) -> dict[str, Any]:
+    """The body of a request in the cascade or view-total mode: up to two panes of one to three values each, now and
+    then a SearchBuilder criterion on `n` (a filter that is no pane), and a `searchPanesLast` that names a selected
+    pane, a column with no selection, or nothing; absent now and then."""
+    names = draw(st.lists(st.sampled_from(sorted(selectable)), max_size=2, unique=True))
+    panes = {
+        name: draw(st.lists(st.sampled_from(selectable[name]), min_size=1, max_size=3, unique=True)) for name in names
+    }
+    mode = draw(st.sampled_from(['cascade', 'viewTotal']))
+    body: dict[str, Any] = {'searchPanes': panes, 'searchPanes_options': {'viewCount': True, mode: True}}
+    if draw(st.booleans()):
+        body['searchBuilder'] = {'logic': 'AND', 'criteria': [{'condition': '>=', 'origData': 'n', 'value': ['0']}]}
+    last = draw(st.sampled_from([*names, *sorted(selectable), 'nope', None]))
+    if last is not None:
+        body['searchPanesLast'] = last
+    return body
+
+
+def selected_instead(body: dict[str, Any], name: str, value: str | None) -> dict[str, Any]:
+    """``body`` in the default mode, with the pane ``name``'s selection replaced by ``value``."""
+    plain = {key: part for key, part in body.items() if key not in ('searchPanes_options', 'searchPanesLast')}
+    return {**plain, 'searchPanes': {**body['searchPanes'], name: [value]}}
+
+
+def options_find_their_counts(
+    answer: DTResponse, body: dict[str, Any], select: Callable[[str, str | None], DTResponse]
+) -> None:
+    """SPEC-R8.15's check, shared with tests/test_reference_opensearch.py: for the pane `searchPanesLast` of ``body``
+    names and for every column without a selection, ``select`` (the request with that pane's selection replaced by one
+    value, `selected_instead`) answers each entry's `count`. A pane with a selection that is not the last is not
+    checked: its count keeps its own selection, which one value cannot replace."""
+    assert answer.error is None, answer.error
+    lists = answer.searchPanes.options if answer.searchPanes is not None else {}
+    panes, last = body['searchPanes'], body.get('searchPanesLast')
+    for name, entries in lists.items():
+        if panes.get(name) and name != last:
+            continue
+        for entry in entries:
+            found = select(name, entry.value)
+            assert found.error is None, (name, entry, found.error)
+            assert found.recordsFiltered == entry.count, (name, entry)
+
+
+@server_examples(PANE_EXAMPLES)
+@given(pane_rows(), counting_requests(PANE_SELECTABLE))
+def test_every_count_finds_its_rows_when_its_pane_selects_it(
+    pane_leg: PaneLeg, rows: list[dict[str, Any]], body: dict[str, Any]
+):
+    """SPEC-R8.15: in the cascade and view-total modes, for the pane changed last and every pane without a selection,
+    selecting one entry's `value` instead answers `recordsFiltered` equal to its `count`. Catches a count read under
+    less than the whole request (the SearchBuilder criterion or another pane left out), one that keeps the last pane's
+    own selection, one that leaves out a pane `searchPanesLast` does not name, a count that compares a value
+    differently from its selection (case, blanks, the empty option), and counts attached to the wrong entries. `fetch`
+    answers the same counts as `fetch_sync`."""
+    with pane_leg.sync.begin() as connection:
+        connection.execute(pane_rows_table.delete())
+        if rows:
+            connection.execute(pane_rows_table.insert(), rows)
+    with Session(pane_leg.sync) as session:
+        answer = PANE_TABLE.fetch_sync(pane_request(**body), session)
+        options_find_their_counts(
+            answer,
+            body,
+            lambda name, value: PANE_TABLE.fetch_sync(pane_request(**selected_instead(body, name, value)), session),
+        )
+
+    async def fetched() -> DTResponse:
+        async with AsyncSession(pane_leg.async_) as session:
+            return await PANE_TABLE.fetch(pane_request(**body), session)
+
+    assert pane_leg.runner.run(fetched()).searchPanes == answer.searchPanes
