@@ -1486,7 +1486,7 @@ def test_the_two_values_of_between_are_a_range_in_either_order(
         ('=', 'AT&amp;T', [6]),  # SearchBuilder 2 writes `&` as `&amp;`
         ('contains', '&quot;Q&quot; &lt;R&gt;', [8]),
         ('=', 'a&amp;lt;b', [7]),  # one pass: the text `a&lt;b`, not `a<b`
-        ('=', 'AT&T', [6]),  # SearchBuilder 1 sends the text as typed
+        ('=', 'AT&T', [6]),  # SearchBuilder 1 turns the four back into characters itself
         ('=', '&amp;' * 200, [9]),  # 1000 code points as sent, 200 once read: PRD-F14 measures the read value
         ('=', 'it&#39;s &copy; &amp', [10]),  # only the four, each with its `;`: not HTML's whole set
     ],
