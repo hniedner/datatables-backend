@@ -456,6 +456,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   The two apply together: the base filter alone gives rows 1, 2, 3 and the scope alone rows 2, 3, 4.
 - **SPEC-F31.3** [all] A scope of `None`, and on OS an empty mapping, answers exactly as no scope does: on SQL the same
   rows and counts, on OS the same request bodies sent.
+- **SPEC-F31.4** [SQL] A base filter given as plain text (`'id > 1'`) raises `TypeError` whose message names
+  `base_filter` and `text(...)` when the table is built; the same text in `text('id > 1')` answers rows 2 and up.
 - **SPEC-F32.1** [OS] Global search `17` → none; `2024` → none (the number and date columns are skipped).
 - **SPEC-F33.1** [OS] Column search on `price`: `7` → rows 1 (not 17).
 - **SPEC-F33.2** [OS] Column search on `price`: `7 8`, `!78`, `"7"` and `abc` → errorCode `invalid_number`.

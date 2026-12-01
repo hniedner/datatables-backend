@@ -7,6 +7,8 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
   `colour` and never `colour_code`.
 - **SPEC-R2.1** [all] With `RowHooks(shape=...)` mapping each row through a Pydantic model that adds a field
   `label`, every row in `data` carries `label`.
+- **SPEC-R2.2** [all] A `dict` `{'shape': ...}` as `rows` raises `TypeError` whose message names `RowHooks` when
+  the table is built.
 - **SPEC-R3.1** [all] With a row-id hook returning `row_<id>`, row 1 carries `DT_RowId` `row_1`; without the hook no
   row has `DT_RowId`.
 - **SPEC-R4.1** [all] With a row-data hook returning `{"pk": id}`, row 1 carries `DT_RowData` `{"pk": 1}`; without

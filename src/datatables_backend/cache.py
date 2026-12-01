@@ -9,6 +9,7 @@ import inspect
 import threading
 import time
 from typing import Protocol
+from typing import cast
 
 
 class TotalStore(Protocol):
@@ -78,7 +79,8 @@ class TotalCache:
         max_entries: The most totals kept; at least 1.
 
     Raises:
-        ValueError: ``max_entries`` is below 1, which would cache nothing.
+        ValueError: ``max_entries`` is below 1, which would cache nothing, or ``ttl`` is not above 0.
+        TypeError: ``ttl`` is not an ``int`` or a ``float`` (``True`` included).
     """
 
     def __init__(self, ttl: float = 300.0, *, max_entries: int = 10_000) -> None:
@@ -86,7 +88,7 @@ class TotalCache:
             raise ValueError(
                 f'max_entries must be at least 1, not {max_entries}: pass how many totals to keep, 10000 by default.'
             )
-        self.ttl: float = ttl
+        self.ttl: float = check_ttl(ttl)
         self.max_entries: int = max_entries
         self._entries: dict[str, tuple[int, float]] = {}
         self._lock: threading.Lock = threading.Lock()
@@ -149,7 +151,8 @@ class OptionsCache:
         max_values: The most listed values kept; at least 1.
 
     Raises:
-        ValueError: ``max_values`` is below 1, which would cache nothing.
+        ValueError: ``max_values`` is below 1, which would cache nothing, or ``ttl`` is not above 0.
+        TypeError: ``ttl`` is not an ``int`` or a ``float`` (``True`` included).
     """
 
     def __init__(self, ttl: float = 300.0, *, max_values: int = 100_000) -> None:
@@ -158,7 +161,7 @@ class OptionsCache:
                 f'max_values must be at least 1, not {max_values}: pass how many listed values to keep, 100000 by '
                 'default.'
             )
-        self.ttl: float = ttl
+        self.ttl: float = check_ttl(ttl)
         self.max_values: int = max_values
         self._entries: dict[str, tuple[KeptList, float]] = {}
         self._held: int = 0
@@ -193,6 +196,27 @@ class OptionsCache:
         entry = self._entries.pop(key, None)
         if entry is not None:
             self._held -= entry[0].values
+
+
+def check_ttl(ttl: object) -> float:
+    """``ttl``, a number of seconds above 0: 0 or less would keep nothing while the cache looks switched on, and NaN
+    would keep everything, as no comparison with it holds. ``math.inf`` keeps an entry until the bound drops it."""
+    fix = f'ttl must be a number of seconds above 0, not {ttl!r}: pass how long an entry is kept, 300 by default.'
+    if isinstance(ttl, bool) or not isinstance(ttl, int | float):
+        raise TypeError(fix)
+    if not ttl > 0:
+        raise ValueError(fix)
+    return ttl
+
+
+def check_total_cache(total_cache: object) -> TotalStore | AsyncTotalStore | None:
+    """``total_cache`` as a table keeps it; an object without a callable ``get`` and ``put`` raises ``TypeError``."""
+    if total_cache is None or all(callable(getattr(total_cache, method, None)) for method in ('get', 'put')):
+        return cast('TotalStore | AsyncTotalStore | None', total_cache)
+    raise TypeError(
+        f'total_cache must have a get and a put method, not {type(total_cache).__name__}: pass TotalCache(ttl=...), '
+        'which keeps the totals, or a TotalStore of your own.'
+    )
 
 
 def check_options_cache(options_cache: object) -> OptionsCache | None:

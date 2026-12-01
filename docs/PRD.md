@@ -960,7 +960,8 @@ request, limit the rows the table shows at all, for `recordsTotal`, `recordsFilt
 together.
 
 A scope is written in the terms of the stored fields, as the base filter is, so column hooks do not apply to it. A scope
-of `None`, and on OpenSearch an empty mapping, adds nothing.
+of `None`, and on OpenSearch an empty mapping, adds nothing. On SQL a base filter that is not a SQL expression, such as
+plain text, raises `TypeError` when the table is built, since SQLAlchemy would refuse it only when a request runs it.
 
 - **Reason:** Row-level scoping belongs to the server, not the client; a scope that differs per user is passed per
   request so the table can stay shared (PRD-A2). A scope is built by the server from the authenticated user, never from
@@ -1355,7 +1356,7 @@ On OpenSearch, a count that is only a lower bound is replaced by an exact count.
 
 An OpenSearch page is served when `start + length <= max_result_window` (the ordinary way) or
 `recordsFiltered - start <= max_result_window` (by reversing the sort and the page). `max_result_window` defaults to
-10,000 and can be set per table. A reversed page flips every sort entry, the unique key included, a missing value
+10,000 and can be set per table; one that is not a whole number of at least 1 raises when the table is built. A reversed page flips every sort entry, the unique key included, a missing value
 staying the lowest, and asks for `from = max(0, F - start - length)` and `size = min(length, F - start)`, F being
 `recordsFiltered`, so that `from + size = F - start`; each flipped entry names the sort `mode` of its original
 direction, and the hits are shown in the reverse of the order they come in.
@@ -1405,7 +1406,7 @@ dropped first.
 
 This is `TotalCache`; a store the application supplies sets its own bound (PRD-C18). The bound defaults to 10,000
 totals, about 2.6 MB. A deployment with more distinct scopes active within one TTL raises it, or most of its requests
-count. A bound below 1 is refused when the cache is built.
+count. A bound below 1, and a TTL that is not a number of seconds above 0, are refused when the cache is built.
 
 - **Reason:** An unfiltered count of a large table is costly; the bound keeps a scope per user or tenant from growing
   the cache without limit. The oldest total is also the one nearest its expiry, and a read changes nothing, so the rule
@@ -1458,7 +1459,8 @@ expression column add conditions of their own, which the budget does not count.
 The total cache is any object with `get` and `put`; `TotalCache` is the in-process one.
 
 The table is given the object as `total_cache`: a `TotalStore` (sync methods) or an `AsyncTotalStore` (coroutine
-methods, for `fetch`). `fetch_sync` refuses an async store with a `TypeError` that names the fix: before anything is
+methods, for `fetch`); an object without a callable `get` and `put` raises `TypeError` when the table is built.
+`fetch_sync` refuses an async store with a `TypeError` that names the fix: before anything is
 queried when `get` or `put` is a coroutine function, at the first store call when a plain method returns an awaitable.
 An exception from the store propagates, so the request fails.
 
@@ -1477,7 +1479,8 @@ empties it itself.
 The option lists of PRD-R8 can be cached by a caller-supplied `OptionsCache`, a TTL cache that holds at most a set
 number of listed values, the oldest list dropped first.
 
-The table is given it as `options_cache`; any other object raises `TypeError` when the table is built. A list is kept
+The table is given it as `options_cache`; any other object raises `TypeError` when the table is built. Its TTL is
+refused as `TotalCache`'s is (PRD-C14). A list is kept
 per column under an SHA-256 digest of what the list is read from: on SQL the database (its URL) and the list's
 statements with their bound values, on OpenSearch the index, the base filter, the scope and the column's aggregation.
 So two scopes, two base filters or two columns never share a list, by PRD-C15's rule. A column with more entries than
@@ -1670,6 +1673,8 @@ Each row is a dict keyed by the client-facing names.
 #### PRD-R2
 
 An optional row hook can reshape a row (e.g. through a Pydantic model).
+
+The hooks are given as a `RowHooks`; any other object raises `TypeError` when the table is built.
 
 - **Reason:** Apps shape rows without post-processing the response.
 - **Priority:** must

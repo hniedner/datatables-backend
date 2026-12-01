@@ -5,6 +5,16 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** a table or cache setting that could never work raises when it is built, where it used to build and
+  fail on a request or never take effect: `max_result_window` that is not a whole number of at least 1 (`ValueError`
+  below 1, `TypeError` for anything but an `int`, `True` included); a `total_cache` without a callable `get` and
+  `put`; `rows` that is not a `RowHooks`; a `ttl` of `TotalCache` or `OptionsCache` that is not a number of seconds
+  above 0; on `SQLTable` a `base_filter` that is not a SQL expression (wrap SQL text in `sqlalchemy.text(...)`). Each
+  message names the setting and what to pass. `SQLTable`'s `base_filter` is now typed to take SQL text in
+  `sqlalchemy.text(...)` too, which it always answered.
+
 ## [0.8.0] - 2026-11-30
 
 This release answers SearchPanes on the server: a selection, which used to be refused with 422, and the counts of

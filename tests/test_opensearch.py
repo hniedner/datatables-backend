@@ -2502,6 +2502,31 @@ def test_fetch_sync_with_a_store_returning_awaitables_raises_and_never_drops_one
         cached.fetch_sync(params, Client())
 
 
+@pytest.mark.parametrize('given', [object(), {}], ids=['plain-object', 'dict'])
+def test_a_total_cache_without_get_and_put_fails_when_the_search_table_is_built(given: Any):
+    """SPEC-C18.5: found at start-up, naming the argument, as on SQL."""
+    with pytest.raises(TypeError, match='total_cache'):
+        SearchTable('docs', COLUMNS, unique_key='id', total_cache=given)
+
+
+def test_row_hooks_that_are_no_row_hooks_fail_when_the_search_table_is_built():
+    """SPEC-R2.2: found at start-up, naming the class to give, as on SQL."""
+    hooks: Any = {'shape': dict}
+    with pytest.raises(TypeError, match='RowHooks'):
+        SearchTable('docs', COLUMNS, unique_key='id', rows=hooks)
+
+
+@pytest.mark.parametrize(
+    ('window', 'error'),
+    [(0, ValueError), (-1, ValueError), ('x', TypeError), (2.5, TypeError), (True, TypeError)],
+)
+def test_a_max_result_window_that_is_no_whole_number_of_at_least_one_fails_when_built(window: Any, error: type):
+    """SPEC-C10.7: `0` would refuse every page that is not empty, `True` reads as 1, and `'x'` fails only at the
+    first comparison; each found at start-up, naming the argument."""
+    with pytest.raises(error, match='max_result_window'):
+        SearchTable('docs', COLUMNS, unique_key='id', max_result_window=window)
+
+
 class Indexes:
     """A recording client over several indexes, each with its own number of documents."""
 

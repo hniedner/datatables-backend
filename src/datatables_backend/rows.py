@@ -32,3 +32,15 @@ class RowHooks:
         if self.row_data and (row_data := self.row_data(shaped)):
             shaped['DT_RowData'] = row_data
         return shaped
+
+
+def check_row_hooks(rows: object) -> RowHooks:
+    """``rows`` as a table keeps it, ``RowHooks()`` for None; any other object but a ``RowHooks`` raises
+    ``TypeError``."""
+    if rows is None:
+        return RowHooks()
+    if isinstance(rows, RowHooks):
+        return rows
+    raise TypeError(
+        f'rows must be a RowHooks, not {type(rows).__name__}: pass RowHooks(shape=..., row_id=..., row_data=...).'
+    )
