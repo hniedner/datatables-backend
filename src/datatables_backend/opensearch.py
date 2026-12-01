@@ -1513,10 +1513,10 @@ def _accepted(kind: str, sent: int | float, factor: float | None = None) -> bool
     infinity in its format, as it reads the number: through each of ``_FLOAT_FORMATS``, so a ``half_float`` field's
     ``65519.999`` is the float 65520.0 and overflows half, where straight to half it would be 65504. ``struct.pack``
     raises ``OverflowError`` there. It is given a float: ``struct`` would raise ``struct.error`` for an int too large to
-    convert. ``float(sent)``, outside the ``try``, would raise ``OverflowError`` for one too large for a double, which
-    a number never is: a whole number has at most 255 digits (PRD-F14) and any other is the finite double
-    ``_json`` made of what ``parse_number`` allowed. With ``factor``, a ``scaled_float``'s: whether the number times
-    it stays within ±2^63."""
+    convert. ``_float_of(sent)``, which clamps a whole number just below the tie, is outside the ``try``: it would
+    raise ``OverflowError`` for one too large for a double, which a number never is: a whole number has at most 255
+    digits (PRD-F14) and any other is the finite double ``_json`` made of what ``parse_number`` allowed. With
+    ``factor``, a ``scaled_float``'s: whether the number times it stays within ±2^63."""
     if kind in _FLOAT_FORMATS:
         number = _float_of(sent)
         try:
