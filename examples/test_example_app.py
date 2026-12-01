@@ -373,6 +373,6 @@ def test_the_extension_offers_the_columns_the_app_lists(client: TestClient, page
     assert setting
     offered = {COLUMNS[int(index)] for index in setting[1].split(',')}
     response = client.post(f'/items/{key}', content=CAPTURED[page]['first_draw'], headers={'Content-Type': FORM})
+    assert response.status_code == 200
     lists = response.json()['searchPanes' if key == 'panes' else 'searchBuilder']['options']
-    assert offered - {'added'} == set(lists)
-    assert key == 'panes' or 'added' in offered
+    assert offered == set(lists) | ({'added'} if key == 'builder' else set())

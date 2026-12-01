@@ -43,7 +43,7 @@ not `cascadePanes`, and the SearchBuilder pages no nested group; docs/usage.md d
 ## The CDN files
 
 Pinned, from jsDelivr, each with the SRI hash of the file the npm package holds (`integrity` in the page, FETCHED and
-hashed 2026-11-24 for `dt3.html`, 2026-11-29 for `dt2.html` and 2026-12-01 for the SearchPanes and SearchBuilder pages;
+hashed 2026-11-24 for `dt3.html`, 2026-11-29 for `dt2.html` and 2026-11-30 for the SearchPanes and SearchBuilder pages;
 each file equals the member of the npm tarball, whose integrity equals the registry's):
 
 | Page | Package | File |
@@ -78,7 +78,7 @@ each file equals the member of the npm tarball, whose integrity equals the regis
 
 Each extension's release is the newest that asks for the page's DataTables major. DataTables 3 needs no jQuery;
 DataTables 2 does. To move a page to another version, fetch its files, compute
-`openssl dgst -sha384 -binary FILE | openssl base64 -A`, change the URLs and hashes, renew that page's `page_requests_<major>.json`
+`openssl dgst -sha384 -binary FILE | openssl base64 -A`, change the URLs and hashes, renew that page's capture (`page_requests_<major>[_panes|_builder].json`)
 (the test says if the wire form moved, or if the two majors no longer send the same requests), and run the check by
 hand below on that page. Each page adds one hand check to every pin change, which is why only two majors get a page.
 

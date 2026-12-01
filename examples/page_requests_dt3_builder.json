@@ -5,7 +5,7 @@
     "datatables.net": "3.1.6",
     "datatables.net-searchbuilder": "2.1.1"
   },
-  "captured_on": "2026-12-01",
+  "captured_on": "2026-11-30",
   "gestures": [
     "load (first_draw); Add Condition, Colour, Equals, pick red (colour_red); Add Condition, Size, Greater Than, type 50 (and_size_over_50); Add Condition, Added, Before, type 2026-06-01 (and_added_before_june); then click the logic button, And to Or (any_of_the_three)"
   ],
