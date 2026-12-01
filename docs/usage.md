@@ -379,6 +379,7 @@ string, and answers with the status and JSON body this function returns. It does
 `datatables_backend/fastapi.py` is the model to compare with:
 
 ```python
+from contextlib import suppress
 import json
 from typing import Any
 from urllib.parse import parse_qsl
@@ -399,20 +400,20 @@ def users_table_answer(body: bytes, query_string: str, session: Session) -> tupl
         if exc.draw is not None:  # the request's own draw, when that part could be read
             detail['draw'] = exc.draw
         return 422, {'detail': detail}
-    except (ValueError, RecursionError):  # a body that is not UTF-8, or a form of more than 1,000 fields
+    except (ValueError, RecursionError):  # a form not UTF-8 or over 1,000 fields; a request nested too deep to read
         return 422, {'detail': {'message': MALFORMED}}
     return 200, users.fetch_sync(params, session).to_dict()
 
 
 def request_data(body: bytes, query_string: str) -> dict[str, Any] | list[tuple[str, str]]:
     """The body when there is one, else the query string; never the two merged. A body that is a JSON object is read
-    as JSON whatever its Content-Type, since DataTables' `submitAs: 'json'` keeps the form's; any other body as a form."""
+    as JSON whatever its Content-Type, since DataTables' `submitAs: 'json'` keeps the form's; any other is a form."""
     if not body.strip():
         return parse_qsl(query_string, keep_blank_values=True)
-    try:
-        data = json.loads(body)
-    except ValueError:
-        data = None
+    data = None
+    if body.lstrip().startswith(b'{'):
+        with suppress(ValueError, RecursionError):  # not JSON after all, or nested too deep to decode: a form
+            data = json.loads(body)
     if isinstance(data, dict):
         return data
     return parse_qsl(body.decode(), keep_blank_values=True, max_num_fields=1000)
