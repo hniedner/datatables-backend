@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>datatables-backend example: SearchPanes on DataTables 3</title>
+  <!-- DataTables 3.1.6, Select 4.1.1 and SearchPanes 3.0.1 from jsDelivr, pinned, with the sha384 of the npm
+       package's own file -->
+  <link rel="stylesheet"
+        href="https://cdn.jsdelivr.net/npm/datatables.net-dt@3.1.6/css/dataTables.dataTables.css"
+        integrity="sha384-2k9uLoQeYmuou+pC4erXygdeL+yT3d6Ila9GLHKP6ePBTHikB2cJUBB+WvpOcROP" crossorigin="anonymous">
+  <link rel="stylesheet"
+        href="https://cdn.jsdelivr.net/npm/datatables.net-select-dt@4.1.1/css/select.dataTables.css"
+        integrity="sha384-bJVtQsZyn27HEu9GjU7PW6xZqbNKzeeVAg6BufQwRGQt7CjP3yb3udpROQDtg/fo" crossorigin="anonymous">
+  <link rel="stylesheet"
+        href="https://cdn.jsdelivr.net/npm/datatables.net-searchpanes-dt@3.0.1/css/searchPanes.dataTables.css"
+        integrity="sha384-NvPvD7DuPwP9OE4kOjOVC84X3UXKoY0rfcpo474d34wG/ejp5EM+dmmQlc9yfewr" crossorigin="anonymous">
+  <style>
+    body { font-family: sans-serif; margin: 2rem; }
+    #items-error { color: #b00020; min-height: 1.5em; }
+    .hint { color: #444; max-width: 40rem; }
+  </style>
+</head>
+<body>
+  <h1>Items <small>(SearchPanes, DataTables 3)</small></h1>
+  <p id="items-error" role="alert"></p>
+  <p class="hint">
+    Click a value in a pane to show only its rows; Ctrl+click (Cmd+click on a Mac) adds another value of the
+    same pane. Once the table is filtered, each value shows its rows under the filter, then in brackets its rows in
+    the whole table.
+  </p>
+  <table id="items" class="display" style="width: 100%">
+    <thead>
+      <tr><th>Id</th><th>Label</th><th>Colour</th><th>Size</th><th>Added</th><th>Status</th></tr>
+    </thead>
+  </table>
+
+  <script src="https://cdn.jsdelivr.net/npm/datatables.net@3.1.6/js/dataTables.js"
+          integrity="sha384-kjMsuXECk5iOSaQaDlW6suB6KfPnl2jvIbEUafAqXP/+UmkXRGxDu+LGphwJANSL"
+          crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/datatables.net-select@4.1.1/js/dataTables.select.js"
+          integrity="sha384-0nxbSWmVqH+zkgzf6Y2IM9ZbiKjK/bLaWxw1684wcd1/OF3Cphj1394jz9R4d4Ju"
+          crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/datatables.net-searchpanes@3.0.1/js/dataTables.searchPanes.js"
+          integrity="sha384-Rexe2C7g3TS8ChwBximQsdJS1b1T9i/9EVbMJC+VC4UQgbKmqZss4R1upS6WuSkl"
+          crossorigin="anonymous"></script>
+  <script>
+    // No alert(): every DataTables warning goes to the console; the page also shows a failed or refused request (`xhr`)
+    DataTable.ext.errMode = (settings, techNote, message) => console.warn(message);
+
+    const table = new DataTable('#items', {
+      serverSide: true,
+      processing: true,
+      ajax: { url: '/items/panes', type: 'POST' },
+      layout: { top1: 'searchPanes' },
+      // A pane for colour and one for status, each listing the values and counts the answer carries; viewTotal shows
+      // each value's rows under the current search beside its rows in the whole table
+      searchPanes: { columns: [2, 5], viewTotal: true },
+      columnDefs: [{ searchPanes: { show: true }, targets: [2, 5] }],
+      columns: [
+        { data: 'id' },
+        { data: 'label' },
+        { data: 'colour' },
+        { data: 'size' },
+        { data: 'added' },
+        { data: 'status' },
+      ],
+    });
+
+    // A user's mistake comes back as HTTP 200 with `error`. On an HTTP error (422 for a malformed request, 500 for a
+    // server failure) DataTables passes no JSON, only the request, so the page shows its status; status 0 means no
+    // answer came (the server is down or unreachable)
+    table.on('xhr', (e, settings, json, xhr) => {
+      const failure = xhr.status
+        ? `the server answered HTTP ${xhr.status}. The response in the Network tab or the server's log says why.`
+        : 'the server did not answer. Check that it is running.';
+      document.querySelector('#items-error').textContent =
+        json ? (json.error ?? '') : `The table could not load: ${failure}`;
+    });
+  </script>
+</body>
+</html>

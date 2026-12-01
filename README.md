@@ -274,7 +274,8 @@ Options (`TotalCache` or a total store of your own, `OptionsCache`, `RowHooks`, 
 per-user filter) and patterns (an answer for a failure that is not the user's, the library's log in structlog):
 [docs/usage.md][usage].
 
-A runnable example, FastAPI on SQLite with one route and a page each for DataTables 3 and DataTables 2, is in
+A runnable example, FastAPI on SQLite with a page each for DataTables 3 and DataTables 2 with ColumnControl, with
+SearchPanes and with SearchBuilder, a route per extension, is in
 [`examples/`](https://github.com/hniedner/datatables-backend/tree/main/examples); it is not part of the package.
 To run it, clone the repository and, from its root:
 
@@ -283,7 +284,7 @@ uv sync
 uv run --with uvicorn uvicorn example_app:app --app-dir examples
 ```
 
-Then open <http://127.0.0.1:8000/> and follow a link to either page; the pages load DataTables from a CDN.
+Then open <http://127.0.0.1:8000/> and follow a link to a page; the pages load DataTables from a CDN.
 [`examples/README.md`](https://github.com/hniedner/datatables-backend/blob/main/examples/README.md) lists its files
 and a hand check for each page.
 
@@ -319,11 +320,12 @@ and async; psycopg2 with asyncpg); MySQL 8.4 (pymysql, aiomysql; also mysqlclien
 (pymysql, aiomysql); SQL Server 2022 (pyodbc, aioodbc, ODBC Driver 18); and OpenSearch 3.10.0 and 2.19.7. It also runs
 the oldest supported releases: SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6 and FastAPI 0.133.
 
-On the client side it is tested against DataTables 3.1.6 (with ColumnControl 2.1.3) and DataTables 2.3.8 (with jQuery
-4.1.0 and ColumnControl 1.2.1), through the requests each page of the example sends; DataTables 1.10 and later send
-the same protocol, but 1.x is not tested. The current major and the one before it are tested, and a major leaves once
-SpryMedia stops releasing it. Which parts of DataTables and its extensions the server answers, refuses or leaves to the
-app is in [docs/datatables-coverage.md][coverage].
+On the client side it is tested against DataTables 3.1.6 (with ColumnControl 2.1.3, Select 4.1.1 and SearchPanes 3.0.1,
+DateTime 2.2.0 and SearchBuilder 2.1.1) and DataTables 2.3.8 (with jQuery 4.1.0 and ColumnControl 1.2.1, Select 3.1.3
+and SearchPanes 2.3.5, DateTime 1.6.3 and SearchBuilder 1.8.4), through the requests each page of the example sends,
+captured in jsdom; DataTables 1.10 and later send the same protocol, but 1.x is not tested. The current major and the
+one before it are tested, and a major leaves once SpryMedia stops releasing it. Which parts of DataTables and its
+extensions the server answers, refuses or leaves to the app is in [docs/datatables-coverage.md][coverage].
 
 ## What the server decides
 
