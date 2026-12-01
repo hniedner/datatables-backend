@@ -35,6 +35,15 @@ and the versioning policy is in the README.
   `error`, `errorCode` and `searchPanes`. A route that returns the `DTResponse` model itself now sends
   `"searchPanes": null` beside the unset `error` and `errorCode` it already sent.
 
+### Fixed
+
+- A SearchBuilder value is read with its HTML escapes turned back (`&amp;`, `&lt;`, `&gt;`, `&quot;`, in one pass).
+  DataTables 3's SearchBuilder escapes them in every value it sends, so `= AT&T` found no row. DataTables 2's turns
+  them into characters itself; a value that still holds one of the four (a typed `&amp;amp;`, or one from another
+  client) is now read as the character. The 255-code-point
+  bound measures the value as read. SearchBuilder also strips diacritics from typed values on both majors, which the
+  server cannot undo: `docs/usage.md` shows the page setting that keeps them.
+
 ## [0.7.0] - 2026-11-30
 
 This release answers more of what DataTables 2 and 3 send: a request for all rows (`length` -1) when at most

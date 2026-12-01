@@ -419,6 +419,13 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `17` and `8` → rows 2, 3, as `between` `8` and `17` (the numbers are compared, not their texts), and `!between` `17`
   and `8` → rows 1, 4 (PRD-F37); on `made` (date), `between` `2024-12-31` and `2024-03-05` → rows 1, 2 (both ends
   whole days).
+- **SPEC-F27.10** [all] A value's HTML escapes are read back once: `=` on `name` with `AT&amp;T` finds `AT&T`;
+  `contains` with `&quot;Q&quot; &lt;R&gt;` finds `say "Q" <R>`; `=` with `a&amp;lt;b` finds `a&lt;b`, not `a<b`;
+  `=` with `AT&T` finds it as well; `=` with `&quot;` 45 times (270 code points as sent) finds `"` 45 times and is
+  not `value_too_long` (PRD-F14); `=` with `it&#39;s &copy; &amp` finds that text (only the four, each with its `;`);
+  `between` on `age` with `9` and `&amp;` 60 times → errorCode `invalid_number`, not `value_too_long` (the second
+  value is read back too). A ColumnControl `equal` `AT&amp;T` or `starts` `AT&amp;`, and a column search `AT&amp;T`,
+  are read as sent: each finds `AT&amp;T`, not `AT&T`.
 - **SPEC-F28.1** [all] Group OR of `colour = blue` and `price = 7` → rows 1, 3.
 - **SPEC-F28.2** [all] Group AND of `colour = red` and a nested OR group of `price = 17` and `price null` → rows 4
   (dropping the nested group would give rows 1, 4; OR throughout would give rows 1, 2, 4).

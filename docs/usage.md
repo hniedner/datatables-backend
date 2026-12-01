@@ -592,6 +592,11 @@ async def tickets_table(params: DataTablesParams, session: SessionDep) -> dict[s
 - The select shows the labels and sends the picked value as text, which the library reads by the column's declared
   type.
 - Read options from the data under the table's `base_filter` and the request's `scope`, as for ColumnControl above.
+- DataTables 3's SearchBuilder HTML-escapes `&`, `<`, `>` and `"` in each value it sends, and the library reads them
+  back, so a value that holds `&amp;` as text from another client is read as `&`. On both majors SearchBuilder strips
+  diacritics from a value typed into its text box (`Müller` is sent as `Muller`), which the server cannot restore; a
+  picked value keeps them. To send them, set `DataTable.util.diacritics((s) => s)` on the page; it also turns off
+  DataTables' accent folding in client-side searches on that page.
 
 The text box, the select, the empty list and the moved criterion were run in jsdom on string and number columns with
 DataTables 3.1.6 (SearchBuilder 2.1.1) and 2.3.8 (SearchBuilder 1.8.4), and the library answered a typed and a

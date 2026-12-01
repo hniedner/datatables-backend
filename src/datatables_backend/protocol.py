@@ -382,6 +382,16 @@ def _array_criterion(value: object) -> Mapping[object, object] | None:
     return fields if fields.get('type') == 'array' else None
 
 
+#: What SearchBuilder 2 (DataTables 3) writes for `&`, `<`, `>` and `"` in every value it sends (PRD-F27)
+_SEARCHBUILDER_ESCAPES = {'&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"'}
+_SEARCHBUILDER_ESCAPE = re.compile('|'.join(_SEARCHBUILDER_ESCAPES))
+
+
+def _unescaped(values: list[str]) -> list[str]:
+    """SearchBuilder's values with its HTML escapes read back in one pass, so ``&amp;lt;`` is the text ``&lt;``."""
+    return [_SEARCHBUILDER_ESCAPE.sub(lambda found: _SEARCHBUILDER_ESCAPES[found[0]], value) for value in values]
+
+
 class SearchCriterion(_Model):
     """A SearchBuilder condition. ``origData`` names the column; ``type`` is the client's guess and is not trusted,
     except that a finished criterion of SearchBuilder's ``array`` type is refused (PRD-P5, PRD-D7), whatever its
@@ -393,7 +403,8 @@ class SearchCriterion(_Model):
     origData: str = ''
     data: str = ''
     type: str = ''
-    value: list[str] = []
+    #: Each value with SearchBuilder 2's HTML escapes read back (PRD-F27), before PRD-F14 measures it
+    value: Annotated[list[str], AfterValidator(_unescaped)] = []
 
     @model_validator(mode='before')
     @classmethod

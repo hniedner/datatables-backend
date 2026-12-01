@@ -1480,6 +1480,48 @@ def test_the_two_values_of_between_are_a_range_in_either_order(
     assert ids(table.fetch_sync(request(*ALL, **criterion(column, condition, *values)), session)) == expected
 
 
+@pytest.mark.parametrize(
+    ('condition', 'value', 'expected'),
+    [
+        ('=', 'AT&amp;T', [6]),  # SearchBuilder 2 writes `&` as `&amp;`
+        ('contains', '&quot;Q&quot; &lt;R&gt;', [8]),
+        ('=', 'a&amp;lt;b', [7]),  # one pass: the text `a&lt;b`, not `a<b`
+        ('=', 'AT&T', [6]),  # SearchBuilder 1 turns the four back into characters itself
+        ('=', '&quot;' * 45, [9]),  # 270 code points as sent, 45 once read: PRD-F14 measures the read value
+        ('=', 'it&#39;s &copy; &amp', [10]),  # only the four, each with its `;`: not HTML's whole set
+    ],
+)
+def test_a_searchbuilder_value_is_read_after_its_html_escapes(
+    session: Session, condition: str, value: str, expected: list[int]
+):
+    """SPEC-F27.10: catches a SearchBuilder 2 value read as sent, so that `= AT&T` from DataTables 3 found no row, and a
+    decoding run twice or measured before it is read."""
+    names = {6: 'AT&T', 7: 'a&lt;b', 8: 'say "Q" <R>', 9: '"' * 45, 10: 'it&#39;s &copy; &amp'}
+    session.execute(people.insert(), [{'id': key, 'name': name, 'secret': f's{key}'} for key, name in names.items()])
+    assert ids(table.fetch_sync(request(*ALL, **criterion('name', condition, value)), session)) == expected
+
+
+def test_the_second_value_of_a_searchbuilder_range_is_read_after_its_html_escapes_too(session: Session):
+    """SPEC-F27.10: catches only the first value being read back. 60 `&amp;` are 300 code points as sent, which
+    PRD-F14 refuses as too long, and 60 once read, which is no number."""
+    params = request(*ALL, **criterion('age', 'between', '9', '&amp;' * 60))
+    refused(table.fetch_sync(params, session), 'invalid_number')
+
+
+@pytest.mark.parametrize(
+    'flags',
+    [columncontrol('name', 'equal', 'AT&amp;T'), columncontrol('name', 'starts', 'AT&amp;'), {}],
+)
+def test_only_searchbuilder_values_have_their_html_escapes_read_back(session: Session, flags: dict[str, Any]):
+    """SPEC-F27.10: catches the read-back reaching a ColumnControl search or a column search, which send the text as
+    typed: each finds the row holding `AT&amp;T` as text, not the one holding `AT&T`."""
+    session.execute(
+        people.insert(), [{'id': 6, 'name': 'AT&T', 'secret': 's6'}, {'id': 7, 'name': 'AT&amp;T', 'secret': 's7'}]
+    )
+    column_search = {} if flags else {'name': {'value': 'AT&amp;T'}}
+    assert ids(table.fetch_sync(request(*ALL, flags=flags, column_search=column_search), session)) == [7]
+
+
 #: `seen_tz` holds 23:59 UTC on the 15th (row 1), 00:00 UTC on the 16th (row 2), nothing (row 3), noon on 2025-01-01
 #: (row 4) and 20:00 on the 14th (row 5): the instants of rows 1 and 2 are a minute apart, their UTC days are not
 AWARE_CASES = [

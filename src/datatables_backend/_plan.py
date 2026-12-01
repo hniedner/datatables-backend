@@ -85,7 +85,7 @@ MAX_COLUMN_SEARCHES = 64  # column searches that hold a value
 #: one. Measured in docs/decisions/005: a request of this many is answered by every supported database.
 MAX_CONDITIONS = 960
 # The bounds of a value and of search text (PRD-F14)
-MAX_VALUE_LENGTH = 255  # code points of any value the client sends, as sent
+MAX_VALUE_LENGTH = 255  # code points of any value the client sends, as sent (a SearchBuilder value as PRD-F27 reads it)
 MAX_SEARCH_WORDS = 16  # counted after the split; a word that reduces to nothing is not counted
 SEARCH_DEPTH = f'The search builder nests more than {MAX_DEPTH} groups. Nest at most {MAX_DEPTH} groups.'
 SEARCH_CRITERIA = f'The search builder holds more than {MAX_CRITERIA} criteria. Use at most {MAX_CRITERIA} criteria.'
@@ -1128,7 +1128,10 @@ def _control_entries(requested: DTColumn, declared: Mapping[str, Column]) -> lis
     elif control.search.value or control.search.logic in ('empty', 'notEmpty'):
         condition = _COLUMNCONTROL_CONDITIONS[control.search.logic]
         named = key or _NO_COLUMN
-        held.append((key, SearchCriterion(condition=condition, origData=named, value=[control.search.value])))
+        # Built unvalidated: SearchBuilder's HTML escapes are read back on parsing (PRD-F27), a ColumnControl value is
+        # read as sent
+        criterion = SearchCriterion.model_construct(condition=condition, origData=named, value=[control.search.value])
+        held.append((key, criterion))
     if control.list:
         held.append((key, Search(multi_values=control.list)))
     return held
