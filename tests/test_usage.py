@@ -1,0 +1,75 @@
+"""docs/usage.md's route without FastAPI runs as written: it is the whole route for every other framework, so a renamed
+export or a changed refusal fails here. The block runs on SQLite (sync), with the table it calls `users` supplied."""
+
+from collections.abc import Iterator
+import json
+from pathlib import Path
+import re
+from typing import Any
+from urllib.parse import urlencode
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from datatables_backend import Column
+from datatables_backend.sqlalchemy import SQLTable
+
+USAGE = (Path(__file__).parents[1] / 'docs' / 'usage.md').read_text()
+SECTION = USAGE.split('## A route without FastAPI\n', 1)[1].split('\n## ', 1)[0]
+(BLOCK,) = re.findall(r'```python\n(.*?)```', SECTION, re.DOTALL)
+REQUEST = {
+    'draw': 7,
+    'start': 0,
+    'length': 10,
+    'columns': [{'data': name, 'searchable': True, 'orderable': True} for name in ('id', 'email')],
+    'order': [{'column': 0, 'dir': 'desc'}],
+    'search': {'value': 'example.org'},
+}
+FORM = urlencode(
+    {
+        'draw': 7,
+        'start': 0,
+        'length': 10,
+        'order[0][column]': 0,
+        'order[0][dir]': 'desc',
+        'search[value]': 'example.org',
+        'columns[0][data]': 'id',
+        'columns[1][data]': 'email',
+    }
+)
+ROWS = [{'id': 2, 'email': 'bob@example.org'}, {'id': 1, 'email': 'ann@example.org'}]
+
+
+@pytest.fixture
+def answer() -> Iterator[Any]:
+    """The block's `users_table_answer`, bound to a session on a SQLite table of two users."""
+    metadata = sa.MetaData()
+    table = sa.Table('users', metadata, sa.Column('id', sa.Integer, primary_key=True), sa.Column('email', sa.String))
+    engine = sa.create_engine('sqlite://')
+    metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(sa.insert(table), ROWS)
+    scope: dict[str, Any] = {'__name__': 'routes', 'users': SQLTable(table, [Column('id'), Column('email')])}
+    exec(compile(BLOCK, 'docs/usage.md', 'exec'), scope)  # noqa: S102
+    with Session(engine) as session:
+        yield lambda body, query='': scope['users_table_answer'](body, query, session)
+    engine.dispose()
+
+
+def test_a_form_a_json_body_and_a_query_string_get_the_same_answer(answer: Any):
+    """DataTables' default form post, `submitAs: 'json'` (whose Content-Type the function never reads) and a GET."""
+    expected = (200, {'draw': 7, 'recordsTotal': 2, 'recordsFiltered': 2, 'data': ROWS})
+    assert answer(FORM.encode()) == expected
+    assert answer(json.dumps(REQUEST).encode()) == expected
+    assert answer(b'', FORM) == expected
+
+
+def test_a_request_the_library_cannot_read_is_a_422_with_its_draw_and_no_value(answer: Any):
+    assert answer(json.dumps({**REQUEST, 'length': 'many'}).encode()) == (
+        422,
+        {'detail': {'message': 'Invalid length parameter: send a whole number, as DataTables does.', 'draw': 7}},
+    )
+    malformed = {'detail': {'message': 'The table request is malformed: send it as a JSON object or as a form.'}}
+    assert answer(b'\xff=1') == (422, malformed)  # not UTF-8
+    assert answer('&'.join(['a=1'] * 1001).encode()) == (422, malformed)  # over the field limit
