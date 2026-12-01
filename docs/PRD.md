@@ -1485,8 +1485,8 @@ when the cache is built.
 
 - **Reason:** A list that fits under `max_options` reads every row of the column, or every entry of its index, on each
   request that asks for lists, which SearchPanes sends on every draw, while its default mode shows the first answer's
-  lists only. Measured, that is 20 to 70 times the rest of an unfiltered draw, with or without an index
-  (`docs/decisions/021-the-cost-of-the-option-lists.md`). It is off unless given, as `total_cache` is, since a cached
+  lists only. Measured on SQL, that is 3 to 70 times the rest of an unfiltered draw, and an index does not make it
+  cheap (`docs/decisions/021-the-cost-of-the-option-lists.md`). It is off unless given, as `total_cache` is, since a cached
   list can be stale. Only the in-process class is accepted: a cached list holds stored values, and no store protocol
   is added until an application asks for one (adding it later widens the accepted type, which breaks no caller).
 - **Priority:** should

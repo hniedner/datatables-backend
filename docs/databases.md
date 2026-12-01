@@ -407,7 +407,9 @@ the count statement with its bound values, and it sees nothing else.
   `recordsTotal`, so one scope can be shown the total of another. That state is row-level security or `SET ROLE`
   on PostgreSQL, a tenant per schema through `search_path` or SQLAlchemy's `schema_translate_map`, and `USE` of
   another database on MySQL or SQL Server. A scope written into the source, the base filter or the `scope` of `fetch`
-  is told apart. Give each such scope a `TotalCache` of its own.
+  is told apart. Give each such scope a `TotalCache` of its own. An `OptionsCache` keeps its lists the same way
+  (PRD-C19), so it shares them across such scopes too, which shows one scope the values of another: give each such
+  scope an `OptionsCache` of its own as well.
 - **Example:** one engine, one `SQLTable` with a cache, and `SET ROLE` per request with a row-level security
   policy: the second role is answered the first role's total until the TTL ends.
 - **How it is known:** read in the code (the key is built from the URL and the compiled count); not run on a
@@ -497,12 +499,25 @@ filter, and it sees nothing else.
 
 - **What you see:** two clusters that hold an index of the same name, and two users whose documents differ by
   document-level security, share one cached `recordsTotal`. Give each cluster, and each such user or role, a
-  `TotalCache` of its own.
+  `TotalCache` of its own. An `OptionsCache` keys its lists by the index, the base filter, the scope and the column
+  (PRD-C19), so it shares them the same way, showing one user the values of another: give each its own as well.
 - **Example:** one `SearchTable` over `docs` with a cache, used with the clients of two clusters: the second
   cluster is answered the first cluster's total until the TTL ends.
 - **How it is known:** read in the code (the key is built from the index name, the base filter and the request's
   scope); not run on a server.
 - **Requirement:** PRD-C15.
+
+### The shard request cache answers a repeated option-list search until the index changes
+
+- **What you see:** the search of the option lists (PRD-R8) has `size` 0, so OpenSearch's shard request cache keeps
+  its answer, and a repeated list search takes about as long as the page's search. Without that cache it reads every
+  document: 47 ms at 1 million documents and 176 ms at 10 million, against about 5 ms for the page. A refresh that
+  changed the index empties the cache, and an index that takes writes refreshes every second by default, so its draws
+  mostly read again; an `OptionsCache` (PRD-C19) keeps the lists whatever the index does.
+- **How it is known:** MEASURED on OpenSearch 3.10.0, with the cache on and with `index.requests.cache.enable: false`
+  ([decision 021](decisions/021-the-cost-of-the-option-lists.md)); that a refresh empties it is INFERRED from
+  OpenSearch's documentation of the shard request cache, not run.
+- **Requirement:** PRD-C19.
 
 ### A number outside the range of a wrongly declared field fails the request
 

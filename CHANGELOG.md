@@ -17,6 +17,11 @@ and the versioning policy is in the README.
   a WARNING `datatables_too_many_options`; a list is never cut. `options=True` on a float, a date, a hooked or an
   unsearchable column raises `SchemaError`. New public names: `PaneOption`, `PaneLists`, `DTResponse.searchPanes`.
 - `check_mapping` reports a column declared `options=True` on a `wildcard` field or a field without doc values.
+- `OptionsCache` and `options_cache=` on both tables: keeps each option list for a TTL (300 s by default), so a list
+  is read once per TTL instead of on every SearchPanes draw, where it reads every row of its column. A list is kept
+  per column, scope and base filter; at most `max_values` listed values (100,000 by default), the oldest lists dropped
+  first. A column over `max_options` is cached too, so its WARNING is logged once per TTL. Off unless given; any
+  other object raises `TypeError`. New public name: `OptionsCache`.
 
 ### Changed
 
