@@ -30,10 +30,12 @@ from pydantic import ConfigDict
 from pydantic import Discriminator
 from pydantic import Field
 from pydantic import PrivateAttr
+from pydantic import SerializerFunctionWrapHandler
 from pydantic import Tag
 from pydantic import TypeAdapter
 from pydantic import ValidationError
 from pydantic import ValidationInfo
+from pydantic import model_serializer
 from pydantic import model_validator
 from pydantic_core import ErrorDetails
 from pydantic_core import PydanticCustomError
@@ -667,7 +669,7 @@ class DTResponse(_Model):
     data: list[dict[str, Any]] = []  # pyright: ignore[reportExplicitAny]  # an app's own rows, as above
     error: str | None = None
     errorCode: ErrorCode | Literal['query_failed'] | None = None
-    #: SearchPanes' option lists, when the request asks for them (PRD-R8); each list field is left out of ``to_dict``
+    #: SearchPanes' option lists, when the request asks for them (PRD-R8); each list field is left out of every dump
     #: when unset
     searchPanes: PaneLists | None = None
     #: ColumnControl's option lists, keyed by the request column's ``name``, else its ``data`` (PRD-R8)
@@ -683,10 +685,17 @@ class DTResponse(_Model):
     def to_dict(self) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny]  # its rows are `data`'s, read as `Any`
         """The JSON object DataTables reads; unset ``error``, ``errorCode`` and option lists are left out. A value
         ``None`` inside them stays: the empty entry of an option list has the ``value`` ``null``."""
-        return self.model_dump(exclude={name for name in _UNSET_LEFT_OUT if getattr(self, name) is None})
+        return self.model_dump()
+
+    #: No return type: Pydantic would document it in place of the model's fields, in the OpenAPI answer too
+    @model_serializer(mode='wrap')
+    def _leave_out_unset(self, handler: SerializerFunctionWrapHandler):
+        """Every dump, and so a route annotated ``-> DTResponse``, leaves out an unset field of ``_UNSET_LEFT_OUT``."""
+        dumped = cast('dict[str, object]', handler(self))
+        return {key: value for key, value in dumped.items() if value is not None or key not in _UNSET_LEFT_OUT}
 
 
-#: The fields of an answer ``to_dict`` leaves out when they are unset
+#: The fields of an answer every dump leaves out when they are unset
 _UNSET_LEFT_OUT = ('error', 'errorCode', 'searchPanes', 'columnControl', 'searchBuilder')
 
 
