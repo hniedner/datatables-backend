@@ -89,6 +89,7 @@ from ._plan import check_name
 from ._plan import check_options
 from ._plan import day_bounds
 from ._plan import declared_key
+from ._plan import kept_list
 from ._plan import listed_columns
 from ._plan import mistake
 from ._plan import option_lists
@@ -97,7 +98,10 @@ from ._plan import refused
 from ._plan import too_many_rows
 from ._plan import without_trailing_zeros
 from .cache import AsyncTotalStore
+from .cache import KeptList
+from .cache import OptionsCache
 from .cache import TotalStore
+from .cache import check_options_cache
 from .cache import key_digest
 from .cache import read_total
 from .cache import read_total_async
@@ -183,6 +187,8 @@ class SQLTable:
         max_options: The most entries of one option list (PRD-R8); a column with more gets no list, and a WARNING
             ``datatables_too_many_options`` names it. Raises ``TypeError`` or ``ValueError`` unless a whole number of
             at least 1.
+        options_cache: Keeps each option list for its TTL, so it is read once per TTL instead of on every request
+            that asks for lists (PRD-C19); an ``OptionsCache``, else ``TypeError``.
     """
 
     source: FromClause
@@ -202,7 +208,9 @@ class SQLTable:
         rows: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_options: int = 1000,
+        options_cache: OptionsCache | None = None,
     ) -> None:
+        self.options_cache: OptionsCache | None = check_options_cache(options_cache)
         self.source = source
         self.columns = tuple(columns)
         _check_columns(self.columns)
@@ -243,11 +251,8 @@ class SQLTable:
             return refusal
         result = await source.execute(statements.page)
         response = self._response(params, total, filtered, result.mappings().all())
-        counted: dict[str, tuple[Column, Counted]] = {}
-        for key, (column, empty, grouped) in statements.lists.items():
-            values = [(value, rows) for value, rows in await source.execute(grouped)]
-            counted[key] = (column, self._counted(values, (await source.execute(empty)).scalar_one()))
-        response.searchPanes = option_lists(counted, self.max_options)
+        kept = {key: await self._kept(source, *listed) for key, listed in statements.lists.items()}
+        response.searchPanes = option_lists(kept)
         return response
 
     def fetch_sync(
@@ -269,11 +274,8 @@ class SQLTable:
             return refusal
         rows = source.execute(statements.page).mappings().all()
         response = self._response(params, total, filtered, rows)
-        counted: dict[str, tuple[Column, Counted]] = {}
-        for key, (column, empty, grouped) in statements.lists.items():
-            values = [(value, rows) for value, rows in source.execute(grouped)]
-            counted[key] = (column, self._counted(values, source.execute(empty).scalar_one()))
-        response.searchPanes = option_lists(counted, self.max_options)
+        kept = {key: self._kept_sync(source, *listed) for key, listed in statements.lists.items()}
+        response.searchPanes = option_lists(kept)
         return response
 
     # -- building ---------------------------------------------------------------------------------------------------
@@ -428,14 +430,45 @@ class SQLTable:
 
     # -- running ----------------------------------------------------------------------------------------------------
 
-    def _total_key(self, source: _AsyncSource | _SyncSource, total: Select[int]) -> str:
-        """The database (its URL without the password) and the count as this database runs it, with every bound
-        value of the source, the base filter and the request's scope: two scopes that differ only in a value never
-        share a total."""
+    def _total_key(self, source: _AsyncSource | _SyncSource, *statements: Select[int] | Select[object, int]) -> str:
+        """The database (its URL without the password) and the statements as this database runs them, with every
+        bound value of the source, the base filter and the request's scope: two scopes that differ only in a value
+        never share a total, nor a list (PRD-C15, PRD-C19)."""
         bind = _bind(source)
-        compiled = total.compile(dialect=bind.dialect)
-        values = sorted(compiled.params.items(), key=lambda item: item[0])
-        return key_digest(f'{bind.engine.url.render_as_string(hide_password=True)} {compiled} {values!r}')
+        key = bind.engine.url.render_as_string(hide_password=True)
+        for statement in statements:
+            compiled = statement.compile(dialect=bind.dialect)
+            values = sorted(compiled.params.items(), key=lambda item: item[0])
+            key += f' {compiled} {values!r}'
+        return key_digest(key)
+
+    async def _kept(
+        self, source: _AsyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
+    ) -> KeptList:
+        """A column's option list: from the options cache, else read (and then kept)."""
+        cache = self.options_cache
+        key = self._total_key(source, empty, grouped) if cache is not None else ''
+        if cache is not None and (kept := cache.get(key)) is not None:
+            return kept
+        values = [(value, rows) for value, rows in await source.execute(grouped)]
+        kept = kept_list(column, self._counted(values, (await source.execute(empty)).scalar_one()), self.max_options)
+        if cache is not None:
+            cache.put(key, kept)
+        return kept
+
+    def _kept_sync(
+        self, source: _SyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
+    ) -> KeptList:
+        """``_kept`` on a sync source."""
+        cache = self.options_cache
+        key = self._total_key(source, empty, grouped) if cache is not None else ''
+        if cache is not None and (kept := cache.get(key)) is not None:
+            return kept
+        values = [(value, rows) for value, rows in source.execute(grouped)]
+        kept = kept_list(column, self._counted(values, source.execute(empty).scalar_one()), self.max_options)
+        if cache is not None:
+            cache.put(key, kept)
+        return kept
 
     async def _counts(self, source: _AsyncSource, statements: _Statements) -> tuple[int, int]:
         """``recordsTotal`` and ``recordsFiltered``: the total from the store, else counted (and then stored); the

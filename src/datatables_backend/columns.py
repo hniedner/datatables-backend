@@ -38,7 +38,8 @@ class Column:
             of its own (a ``TypeDecorator``, ``Uuid``) compares as that type compares, and an expression without a
             type is compared as sent.
         options: Whether the answer lists the column's distinct values with their row counts, for SearchPanes, when
-            the request asks for them (PRD-R8).
+            the request asks for them (PRD-R8). SearchPanes asks on every draw, and the list reads every row of the
+            column (or every entry of its index) each time: give the table an ``options_cache`` (PRD-C19).
     """
 
     name: str

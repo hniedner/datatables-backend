@@ -30,6 +30,7 @@ APPROVED = {
         'USER_ERROR_CODES',  # owner-approved on #298
         'PaneLists',  # owner-approved on #340 (PRD-R8)
         'PaneOption',
+        'OptionsCache',  # PRD-C19 (#341)
     },
     'datatables_backend.sqlalchemy': {'SQLTable'},
     'datatables_backend.opensearch': {'SearchTable', 'IndexColumn', 'TextKind', 'NumberKind', 'partial_answer'},

@@ -71,6 +71,7 @@ from datatables_backend import USER_ERROR_CODES
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
+from datatables_backend import OptionsCache
 from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
@@ -5972,6 +5973,7 @@ def item_table(
     unsearchable: tuple[str, ...] = (),
     base_filter: ColumnElement[bool] | None = None,
     max_options: int = 1000,
+    options_cache: OptionsCache | None = None,
 ) -> SQLTable:
     """The `items` table of the spec, `options` declared on the columns ``options``."""
     columns = [
@@ -5980,7 +5982,7 @@ def item_table(
     ]
     columns.append(Column('secret', search_value=lambda text: f'enc:{text}', orderable=False))
     kept = people.c.id > 10 if base_filter is None else and_(people.c.id > 10, base_filter)
-    return SQLTable(people, columns, base_filter=kept, max_options=max_options)
+    return SQLTable(people, columns, base_filter=kept, max_options=max_options, options_cache=options_cache)
 
 
 items = item_table()
@@ -6357,3 +6359,253 @@ def test_options_on_a_string_enum_integer_numeric_or_boolean_column_builds():
     accepted = [Column(name, options=True) for name in ('text', 'kind', 'whole', 'exact', 'flag')]
     table = SQLTable(OPTION_TYPES, [Column('id'), *accepted])
     assert [column.name for column in table.columns if column.options] == ['text', 'kind', 'whole', 'exact', 'flag']
+
+
+# -- the options cache (PRD-C19) ---
+
+
+def lists_read(
+    session: Session, table: SQLTable, *, scope: ColumnElement[bool] | None = None, **body: Any
+) -> tuple[DTResponse, list[str]]:
+    """The answer to the `items` request ``body`` with `searchPanes_options`, and the statements it ran beyond the same
+    request without them: its list statements, which run after the page (SPEC-R8.8)."""
+    sent: list[str] = []
+    listen = lambda *args: sent.append(args[2])  # noqa: E731
+    event.listen(session.get_bind(), 'before_cursor_execute', listen)
+    try:
+        table.fetch_sync(item_request(**body), session, scope=scope)
+        plain = [statement for statement in sent if 'dtb_test_people' in statement]
+        sent.clear()
+        response = table.fetch_sync(item_request(**body, **PANE_OPTIONS), session, scope=scope)
+    finally:
+        event.remove(session.get_bind(), 'before_cursor_execute', listen)
+    asked = [statement for statement in sent if 'dtb_test_people' in statement]
+    assert asked[: len(plain)] == plain
+    return response, asked[len(plain) :]
+
+
+async def async_lists_read(
+    async_session: AsyncSession, table: SQLTable, *, scope: ColumnElement[bool] | None = None, **body: Any
+) -> tuple[DTResponse, list[str]]:
+    """`lists_read` through `fetch`."""
+    sent: list[str] = []
+    listen = lambda *args: sent.append(args[2])  # noqa: E731
+    event.listen(async_session.get_bind(), 'before_cursor_execute', listen)
+    try:
+        await table.fetch(item_request(**body), async_session, scope=scope)
+        plain = [statement for statement in sent if 'dtb_test_people' in statement]
+        sent.clear()
+        response = await table.fetch(item_request(**body, **PANE_OPTIONS), async_session, scope=scope)
+    finally:
+        event.remove(async_session.get_bind(), 'before_cursor_execute', listen)
+    asked = [statement for statement in sent if 'dtb_test_people' in statement]
+    assert asked[: len(plain)] == plain
+    return response, asked[len(plain) :]
+
+
+#: SPEC-C19.1's requests: two plain ones, then one with a global search
+THREE_DRAWS: tuple[dict[str, Any], ...] = ({}, {}, {'search': {'value': 'apple'}})
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_cached_option_list_answers_the_next_request_without_reading_the_column(session: Session):
+    """SPEC-C19.1: the lists SearchPanes asks for on every draw are read once per TTL (PRD-C19); the second and third
+    requests answer the first's lists and run no grouped or empty count, also with a global search, which never changes
+    a list (SPEC-R8.4). Catches an `options_cache` that is ignored, and one keyed by the request's search (the third
+    request would read again)."""
+    table = item_table(options=('colour', 'active'), options_cache=OptionsCache(ttl=60))
+    answers = [lists_read(session, table, **body) for body in THREE_DRAWS]
+    first = listed(answers[0][0])
+    assert set(first) == {'colour', 'active'}
+    assert [listed(response) for response, _ in answers] == [first, first, first]
+    assert [len(read) for _, read in answers] == [4, 0, 0]  # each column's grouped and empty count, once
+
+
+async def test_the_async_fetch_answers_a_cached_option_list_without_reading_the_column(async_session: AsyncSession):
+    """SPEC-C19.1 through `fetch`, which reads its lists by its own lines."""
+    await async_session.execute(people.insert(), ITEM_ROWS)
+    table = item_table(options=('colour', 'active'), options_cache=OptionsCache(ttl=60))
+    answers = [await async_lists_read(async_session, table, **body) for body in THREE_DRAWS]
+    first = listed(answers[0][0])
+    assert set(first) == {'colour', 'active'}
+    assert [listed(response) for response, _ in answers] == [first, first, first]
+    assert [len(read) for _, read in answers] == [4, 0, 0]
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_cached_option_list_is_read_again_after_the_ttl(session: Session):
+    """SPEC-C19.2: a row of the new colour `teal` is not listed at once (the list is up to the TTL old, PRD-C19); a
+    request after the TTL (0.3 s, waited out) reads the column again and lists it. Catches a list that never expires,
+    and one that is not cached at all (`teal` listed at once)."""
+    table = item_table(options=('colour',), options_cache=OptionsCache(ttl=0.3))
+    params = item_request(**PANE_OPTIONS)
+    first = listed(table.fetch_sync(params, session))['colour']
+    session.execute(people.insert(), [{'id': 15, 'team': 'teal', 'secret': 's'}])
+    assert listed(table.fetch_sync(params, session))['colour'] == first
+    time.sleep(0.35)
+    assert listed(table.fetch_sync(params, session))['colour'] == [*first, option('teal')]
+
+
+#: SPEC-R8.4's `colour` list where `price` is above 7, and above 8
+ABOVE_7 = [option('blue'), option('reddish')]
+ABOVE_8 = [option('reddish')]
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_one_options_cache_keeps_the_lists_of_each_scope_base_filter_and_column_apart(session: Session):
+    """SPEC-C19.3, PRD-C15: a list shared across scopes or base filters that differ only in a bound value would show a
+    user values from rows they may not see, and one keyed by the table alone would answer one column's list for
+    another. The base filters are `price >= 8` and `>= 9` (the rows of the scopes), so that their statements are not
+    the scopes' statements, which may share a list by PRD-C19. A key without the column would answer `active`'s list
+    for `colour`, or read `active` again."""
+    cache = OptionsCache(ttl=60)
+    scoped = item_table(options=('colour',), options_cache=cache)
+    asked = [
+        lists_read(session, scoped, scope=people.c.age > 7),
+        lists_read(session, scoped, scope=people.c.age > 8),
+        lists_read(session, item_table(options=('colour',), base_filter=people.c.age >= 8, options_cache=cache)),
+        lists_read(session, item_table(options=('colour',), base_filter=people.c.age >= 9, options_cache=cache)),
+    ]
+    assert [listed(response)['colour'] for response, _ in asked] == [ABOVE_7, ABOVE_8, ABOVE_7, ABOVE_8]
+    assert [len(read) for _, read in asked] == [2, 2, 2, 2]
+    both = item_table(options=('colour', 'active'), options_cache=cache)
+    _, active_read = lists_read(session, both, names=('id', 'active'))
+    response, colour_read = lists_read(session, both, names=('id', 'colour', 'active'))
+    assert set(listed(response)) == {'colour', 'active'}
+    assert len(active_read) == 2
+    assert len(colour_read) == 2
+    assert all('team' in statement and 'active' not in statement for statement in colour_read), colour_read
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_cached_column_over_max_options_is_not_read_again_and_warns_once_per_ttl(
+    session: Session, caplog: pytest.LogCaptureFixture
+):
+    """SPEC-C19.4, PRD-R8: the column over `max_options` is kept as such, so the second request neither reads it nor
+    logs the WARNING again (a warning per draw floods the log), and still answers no list for it. Catches an
+    over-the-bound column left out of the cache (read and logged on every request) and a cached one answered as an
+    empty list."""
+    if case_folded_by_collation(session):
+        session.execute(people.insert(), [{'id': 15, 'team': 'green', 'secret': 's'}])
+    table = item_table(options=('colour', 'active'), max_options=3, options_cache=OptionsCache(ttl=60))
+    with caplog.at_level(logging.DEBUG, logger='datatables_backend'):
+        first, first_read = lists_read(session, table)
+        warned = logged(caplog)
+        caplog.clear()
+        second, second_read = lists_read(session, table)
+    assert (warned, logged(caplog)) == (['datatables_too_many_options'], [])
+    assert (set(listed(first)), set(listed(second))) == ({'active'}, {'active'})
+    assert (len(first_read), second_read) == (4, [])
+
+
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize(
+    ('column', 'entries', 'max_values', 'reads'),
+    [('colour', 4, 6, [2, 2, 2]), ('colour', 4, 8, [2, 2, 0]), ('active', 3, 5, [2, 2, 2])],
+    ids=['over', 'room', 'empty-entry-counts'],
+)
+def test_a_full_options_cache_drops_the_oldest_list(
+    session: Session, column: str, entries: int, max_values: int, reads: list[int]
+):
+    """SPEC-C19.5: `colour` (4 entries) listed by two tables whose base filters differ (both keep every row): with room
+    for 6 values T2's list drops T1's, which T1 then reads again; with room for 8 both stay. `active` (`false`, `true`
+    and the empty entry, 3) with room for 5 shows that the empty entry counts (2 + 2 would fit). Breaks if the cache
+    has no bound, counts lists rather than values, or leaves the empty entry out of the count."""
+    if case_folded_by_collation(session):
+        session.execute(people.insert(), [{'id': 15, 'team': 'green', 'secret': 's'}])
+    cache = OptionsCache(ttl=60, max_values=max_values)
+    first = item_table(options=(column,), base_filter=people.c.id > 0, options_cache=cache)
+    second = item_table(options=(column,), base_filter=people.c.id > 1, options_cache=cache)
+    asked = [lists_read(session, table) for table in (first, second, first)]
+    assert [len(listed(response)[column]) for response, _ in asked] == [entries] * 3
+    assert [len(read) for _, read in asked] == reads
+
+
+@pytest.mark.parametrize('max_values', [0, -1])
+def test_an_options_cache_bound_below_one_fails_when_it_is_built(max_values: int):
+    """SPEC-C19.6: a cache that can hold no value would read every list on every request while it looked switched on;
+    found at start-up, naming the argument. The default bound and TTL are those PRD-C19 states."""
+    with pytest.raises(ValueError, match='max_values'):
+        OptionsCache(max_values=max_values)
+    default = OptionsCache()
+    assert (default.max_values, default.ttl) == (100_000, 300)
+
+
+@pytest.mark.parametrize('given', [TotalCache(), object()], ids=['total-cache', 'plain-object'])
+def test_an_options_cache_that_is_no_options_cache_fails_when_the_table_is_built(given: Any):
+    """SPEC-C19.6: a `TotalCache` given as `options_cache` (the two read alike) would fail on the first request that
+    asks for lists, or never cache; found at start-up, naming the class to give."""
+    with pytest.raises(TypeError, match='OptionsCache'):
+        SQLTable(people, [Column('id'), Column('team', options=True)], options_cache=given)
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_cleared_options_cache_reads_the_lists_again(session: Session):
+    """SPEC-C19.6: `clear()` is how an application shows a change at once (PRD-C19); one that kept the lists would
+    answer them until the TTL. Read, cached, cleared, read again, cached again: `active`'s 3 values fill the bound, so
+    a `clear()` that forgot the values it held would drop the list read after it."""
+    cache = OptionsCache(ttl=60, max_values=3)
+    table = item_table(options=('active',), options_cache=cache)
+    reads = [len(lists_read(session, table)[1]), len(lists_read(session, table)[1])]
+    cache.clear()
+    reads += [len(lists_read(session, table)[1]), len(lists_read(session, table)[1])]
+    assert reads == [2, 0, 2, 0]
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_without_an_options_cache_every_request_reads_its_lists(session: Session):
+    """SPEC-C19.1, PRD-C19: the cache is off unless given; a table that cached by default would answer a list up to a
+    TTL old that nobody asked to keep."""
+    table = item_table(options=('colour',))
+    asked = [lists_read(session, table) for _ in range(2)]
+    assert listed(asked[0][0]) == listed(asked[1][0])
+    assert [len(read) for _, read in asked] == [2, 2]
+
+
+async def test_the_async_fetch_keeps_the_lists_of_two_scopes_apart(async_session: AsyncSession):
+    """SPEC-C19.3 through `fetch`, which keys its lists by its own lines: a key without the scope would answer the
+    first scope's values to the second."""
+    await async_session.execute(people.insert(), ITEM_ROWS)
+    table = item_table(options=('colour',), options_cache=OptionsCache(ttl=60))
+    asked = [await async_lists_read(async_session, table, scope=people.c.age > above) for above in (7, 8)]
+    assert [listed(response)['colour'] for response, _ in asked] == [ABOVE_7, ABOVE_8]
+    assert [len(read) for _, read in asked] == [2, 2]
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_list_longer_than_max_values_is_not_kept_and_drops_no_other(session: Session):
+    """SPEC-C19.5: with room for 3 values, `active` (3) is kept and `colour` (4) cannot be; storing it must neither
+    keep it (over the bound) nor empty the cache of `active` on its way out."""
+    if case_folded_by_collation(session):
+        session.execute(people.insert(), [{'id': 15, 'team': 'green', 'secret': 's'}])
+    cache = OptionsCache(ttl=60, max_values=3)
+    active = item_table(options=('active',), options_cache=cache)
+    colour = item_table(options=('colour',), options_cache=cache)
+    asked = [lists_read(session, table) for table in (active, colour, active, colour)]
+    assert [len(read) for _, read in asked] == [2, 2, 0, 2]
+    assert len(listed(asked[3][0])['colour']) == 4
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_an_empty_list_counts_against_max_values(session: Session):
+    """SPEC-C19.5: a scope that keeps no row has a list with no entry, which still counts one, so the lists of many
+    empty scopes cannot pile up beyond the bound: with room for 1, the second drops the first."""
+    cache = OptionsCache(ttl=60, max_values=1)
+    table = item_table(options=('colour',), options_cache=cache)
+    scopes = (people.c.age > 100, people.c.age > 101, people.c.age > 100)
+    asked = [lists_read(session, table, scope=scope) for scope in scopes]
+    assert [len(read) for _, read in asked] == [2, 2, 2]
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_tables_with_different_max_options_keep_their_own_lists(session: Session):
+    """SPEC-C19.7: with one cache, the table whose `max_options` is 3 keeps `colour` as over the bound; a table over
+    the same rows with the default must still list it, not answer the other's "no list"."""
+    if case_folded_by_collation(session):
+        session.execute(people.insert(), [{'id': 15, 'team': 'green', 'secret': 's'}])
+    cache = OptionsCache(ttl=60)
+    capped = lists_read(session, item_table(options=('colour',), max_options=3, options_cache=cache))
+    whole = lists_read(session, item_table(options=('colour',), options_cache=cache))
+    assert capped[0].searchPanes is None
+    assert len(listed(whole[0])['colour']) == 4
+    assert [len(read) for _, read in (capped, whole)] == [2, 2]

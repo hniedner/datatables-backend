@@ -468,10 +468,32 @@ new DataTable('#tickets', {
   pane shows "No data available in table", and the library logs the WARNING `datatables_too_many_options` naming the
   column. Without `show: true` (or a `threshold`) SearchPanes hides a pane whose column has many distinct values for
   the table's size.
-- **What it costs.** The lists are read on every request that asks for them, after the page: on SQL two queries per
-  listed column (a grouped count and a count of the empty rows), on OpenSearch one search of aggregations. SearchPanes
-  in its default mode shows the lists of the first answer only, so later reads change nothing on the page; whether to
-  cache them or send them on the first draw only is #341.
+- **What it costs.** The lists are read on every request that asks for them, which SearchPanes sends on every draw,
+  after the page: on SQL two queries per listed column (a grouped count and a count of the empty rows), on OpenSearch
+  one search of aggregations. A list that fits under `max_options` reads every row of its column, or every entry of the
+  column's index. MEASURED on 10 million rows ([decision 021](decisions/021-the-cost-of-the-option-lists.md)), the
+  grouped count of one column of 1,000 values took about 0.35 s on PostgreSQL, 1 s on MySQL and 0.43 s on SQLite
+  with an index on the column, and 0.35 s, 1.9 s and 2.6 s without one, against about 0.08 s for the rest of an
+  unfiltered draw on PostgreSQL. On OpenSearch the search of two lists took 0.18 s, or a few milliseconds when the
+  shard request cache answered it. SearchPanes in its default mode shows
+  the lists of the first answer only, so later reads change nothing on the page.
+- **The options cache.** `options_cache=OptionsCache(ttl=300)` on the table keeps each list for `ttl` seconds, so it
+  is read once per `ttl` (PRD-C19); share one instance between tables:
+
+  ```python
+  from datatables_backend import OptionsCache
+
+  lists = OptionsCache(ttl=60)  # one instance for every table and request of the process
+  tickets = SQLTable(ticket_table, columns, options_cache=lists)
+  ```
+
+  A list is kept per column under its scope and base filter, as a total is (the caveats of
+  [the total cache](#a-shared-total-cache) apply: a session's state or a second cluster with the same index name is
+  not in the key). A cached list can be up to `ttl` old, listing a value no row holds any more or a count other than
+  the rows a selection finds; call `clear()` after a write that must show at once. A column over `max_options` is kept
+  as such, so its WARNING is logged once per `ttl`. The cache holds the listed values in the process's memory, at
+  most `max_values` of them (100,000 by default, about 15 MB for values of 40 characters), the oldest lists dropped
+  first. It accepts only an `OptionsCache`; there is no store protocol for the lists.
 - **Which columns.** On SQL a column whose type is a string type or an `Enum`, an integer, a `Numeric` that is no float,
   or a `Boolean`, declared as that kind; on OpenSearch a string column with a keyword field, a `long`, `integer`,
   `short` or `byte` field, and a boolean. On OpenSearch a value longer than the keyword field's `ignore_above` (256

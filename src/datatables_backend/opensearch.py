@@ -54,6 +54,7 @@ from ._plan import check_options
 from ._plan import check_type
 from ._plan import day_bounds
 from ._plan import declared_key
+from ._plan import kept_list
 from ._plan import listed_columns
 from ._plan import mistake
 from ._plan import option_lists
@@ -62,7 +63,10 @@ from ._plan import refused
 from ._plan import refused_with_counts
 from ._plan import too_many_rows
 from .cache import AsyncTotalStore
+from .cache import KeptList
+from .cache import OptionsCache
 from .cache import TotalStore
+from .cache import check_options_cache
 from .cache import key_digest
 from .cache import read_total
 from .cache import read_total_async
@@ -75,7 +79,6 @@ from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import InvalidFilter
-from .protocol import PaneLists
 from .protocol import PartialResultError
 from .protocol import SchemaError
 from .rows import RowHooks
@@ -270,9 +273,10 @@ class _Request:
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
     #: async requests of one table run half way together. Empty when the table has no cache.
     key: str = ''
-    #: The option lists the request asks for, by the key each goes under, and the one search that reads them all
+    #: The option lists the request asks for, by the key each goes under, and the query they are read under: the base
+    #: filter and the scope
     lists: tuple[tuple[str, Column], ...] = ()
-    list_body: _ListBody | None = None
+    list_query: _Query = field(default_factory=dict)
 
     @property
     def filtered_count(self) -> _CountBody:
@@ -301,6 +305,11 @@ class SearchTable:
         max_result_window: The index's ``max_result_window``. A page beyond it that ends within that many rows of
             the last row is read by a reversed sort after the counts (PRD-C10); any other is refused with the real
             counts, or answered empty when ``start`` is past the last row.
+        max_options: The most entries of one option list (PRD-R8); a column with more gets no list, and a WARNING
+            ``datatables_too_many_options`` names it. Raises ``TypeError`` or ``ValueError`` unless a whole number of
+            at least 1.
+        options_cache: Keeps each option list for its TTL, so it is searched for once per TTL instead of on every
+            request that asks for lists (PRD-C19); an ``OptionsCache``, else ``TypeError``. One cache per cluster.
     """
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
@@ -314,7 +323,9 @@ class SearchTable:
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_result_window: int = _MAX_RESULT_WINDOW,
         max_options: int = 1000,
+        options_cache: OptionsCache | None = None,
     ) -> None:
+        self.options_cache: OptionsCache | None = check_options_cache(options_cache)
         self.index: str = index
         self.columns: tuple[Column, ...] = tuple(_held(column) for column in columns)
         self.base_filter: dict[str, object] | None = dict(base_filter) if base_filter else None
@@ -581,8 +592,7 @@ class SearchTable:
             else ''
         )
         lists = tuple(listed_columns(params, self.columns).items())
-        list_body = self._list_body(lists, count['query']) if lists else None
-        return _Request(search, count if request.filtered else None, counted, flipped, key, lists, list_body)
+        return _Request(search, count if request.filtered else None, counted, flipped, key, lists, count['query'])
 
     def _list_body(self, lists: Sequence[tuple[str, Column]], query: _Query) -> _ListBody:
         """One search of the option lists under ``query``, the base filter and the scope (PRD-R8): for each listed
@@ -679,31 +689,64 @@ class SearchTable:
         return refused_with_counts(params, beyond, total, filtered)
 
     def _with_lists(self, response: DTResponse, request: _Request, client: _SyncClient) -> DTResponse:
-        """``response`` with the option lists the request asks for, read after the page; a refusal carries none."""
-        if request.list_body is None or response.errorCode is not None:
+        """``response`` with the option lists the request asks for, read after the page; a refusal carries none. A
+        list the options cache holds is not searched for (PRD-C19)."""
+        if not request.lists or response.errorCode is not None:
             return response
-        response.searchPanes = self._lists(client.search(index=self.index, body=request.list_body), request)
+        kept, missing = self._cached(request)
+        if missing:
+            body = self._list_body(missing, request.list_query)
+            kept |= self._lists(client.search(index=self.index, body=body), missing, request.list_query)
+        response.searchPanes = option_lists({key: kept[key] for key, _ in request.lists})
         return response
 
     async def _with_lists_async(self, response: DTResponse, request: _Request, client: _AsyncClient) -> DTResponse:
         """``_with_lists`` on an async client."""
-        if request.list_body is None or response.errorCode is not None:
+        if not request.lists or response.errorCode is not None:
             return response
-        response.searchPanes = self._lists(await client.search(index=self.index, body=request.list_body), request)
+        kept, missing = self._cached(request)
+        if missing:
+            body = self._list_body(missing, request.list_query)
+            kept |= self._lists(await client.search(index=self.index, body=body), missing, request.list_query)
+        response.searchPanes = option_lists({key: kept[key] for key, _ in request.lists})
         return response
 
-    def _lists(self, answer: Mapping[str, object], request: _Request) -> PaneLists | None:
-        """The option lists of the list search's ``answer``. Raises ``PartialResultError`` for an answer not known to
-        cover every shard; an aggregation or a count missing from it raises ``KeyError``, never reads as none."""
+    def _cached(self, request: _Request) -> tuple[dict[str, KeptList], list[tuple[str, Column]]]:
+        """The request's lists the options cache holds, by key, and the others, which are searched for."""
+        kept: dict[str, KeptList] = {}
+        missing: list[tuple[str, Column]] = []
+        cache = self.options_cache
+        for key, column in request.lists:
+            found = cache.get(self._list_key(column, request.list_query)) if cache is not None else None
+            if found is None:
+                missing.append((key, column))
+            else:
+                kept[key] = found
+        return kept, missing
+
+    def _list_key(self, column: Column, query: _Query) -> str:
+        """The options cache's key of a column's list: the index and the column's own list search under ``query``,
+        the base filter and the scope, so two scopes never share a list (PRD-C19)."""
+        body = self._list_body((('', column),), query)
+        return key_digest(f'{self.index} {json.dumps(body, sort_keys=True, default=str)}')
+
+    def _lists(
+        self, answer: Mapping[str, object], lists: Sequence[tuple[str, Column]], query: _Query
+    ) -> dict[str, KeptList]:
+        """The option lists of the list search's ``answer``, by key, each kept in the options cache. Raises
+        ``PartialResultError`` for an answer not known to cover every shard; an aggregation or a count missing from it
+        raises ``KeyError``, never reads as none."""
         if partial_answer(answer, index=self.index):
             raise PartialResultError(f'The option lists of {self.index} did not cover every shard.')
         aggregations = cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
-        counted: dict[str, tuple[Column, Counted]] = {}
-        for index, (key, column) in enumerate(request.lists):
+        kept: dict[str, KeptList] = {}
+        for index, (key, column) in enumerate(lists):
             terms = cast('_Terms', aggregations[f'values{index}'])
             empty = int(cast('int', aggregations[f'empty{index}']['doc_count']))
-            counted[key] = (column, self._counted(column, terms, empty))
-        return option_lists(counted, self.max_options)
+            kept[key] = kept_list(column, self._counted(column, terms, empty), self.max_options)
+            if self.options_cache is not None:
+                self.options_cache.put(self._list_key(column, query), kept[key])
+        return kept
 
     def _counted(self, column: Column, terms: _Terms, empty: int) -> Counted:
         """One column's values from its ``terms`` aggregation. The list is over the bound when a value was left out

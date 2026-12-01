@@ -31,6 +31,7 @@ from typing import cast
 from typing import get_args
 import unicodedata
 
+from .cache import KeptList
 from .columns import Column
 from .columns import ColumnType
 from .protocol import ALL_ROWS
@@ -1899,24 +1900,30 @@ class Counted:
     over: bool = False
 
 
-def option_lists(counted: Mapping[str, tuple[Column, Counted]], max_options: int) -> PaneLists | None:
-    """The answer's option lists from what was ``counted`` for each key; a column with more than ``max_options``
-    entries gets none, with one WARNING. None when no column has a list."""
-    lists: dict[str, list[PaneOption]] = {}
-    for key, (column, found) in counted.items():
-        entries = [_option(value, total) for value, total in sorted(found.values, key=lambda item: _order(item[0]))]
-        if found.empty:
-            entries.append(PaneOption(label='', value=None, total=found.empty, count=found.empty))
-        if found.over or len(entries) > max_options:
-            log.warning('datatables_too_many_options', extra={'column': column.name, 'max_options': max_options})
-            continue
-        lists[key] = entries
+def kept_list(column: Column, found: Counted, max_options: int) -> KeptList:
+    """A column's list from what was ``found``, in the answer's order: its values by ``_order``, then the empty entry.
+    A column with more than ``max_options`` entries gets none, with one WARNING, logged here as the column is read."""
+    entries = [(_value_text(value), total) for value, total in sorted(found.values, key=lambda item: _order(item[0]))]
+    listed: list[tuple[str | None, int]] = [*entries, *([(None, found.empty)] if found.empty else [])]
+    if found.over or len(listed) > max_options:
+        log.warning('datatables_too_many_options', extra={'column': column.name, 'max_options': max_options})
+        return KeptList(None)
+    return KeptList(tuple(listed))
+
+
+def option_lists(kept: Mapping[str, KeptList]) -> PaneLists | None:
+    """The answer's option lists, by key, from each column's ``kept`` list; None when no column has one."""
+    lists = {
+        key: [_option(value, total) for value, total in found.entries]
+        for key, found in kept.items()
+        if found.entries is not None
+    }
     return PaneLists(options=lists) if lists else None
 
 
-def _option(value: object, total: int) -> PaneOption:
-    text = _value_text(value)
-    return PaneOption(label=html.escape(text, quote=True), value=text, total=total, count=total)
+def _option(value: str | None, total: int) -> PaneOption:
+    label = '' if value is None else html.escape(value, quote=True)
+    return PaneOption(label=label, value=value, total=total, count=total)
 
 
 def _value_text(value: object) -> str:

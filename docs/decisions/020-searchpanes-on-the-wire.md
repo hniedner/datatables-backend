@@ -111,7 +111,7 @@ true` and shows only the options whose `count` is above 0, the pill showing `cou
 - #341: since the default mode shows only the first answer's lists, the measurement decides between a list per draw,
   a cache, or lists only on the first draw. That revises #341's "no first-draw signal": DataTables numbers its first
   request `draw` 1 [RUN on DataTables 2, in M's error text; not recorded on DataTables 3], and a later `rebuildPane()`
-  would then show those first lists (:2413, :2517) [READ]. Not decided here.
+  would then show those first lists (:2413, :2517) [READ]. Not decided here; decision 021 decided it (an opt-in cache).
 - The label, for the owner: SearchPanes inserts it as HTML, and the library writes it from the data. PRD-R7 leaves
   escaping row values to the page, where `columns.render` (for example DataTables' `text` renderer) is the page's
   means; the pane's label has no such hook. Recommendation: the library HTML-escapes the label (`&`, `<`, `>`, `"`,

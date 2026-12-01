@@ -1,8 +1,9 @@
-"""A cache for ``recordsTotal``: counting every row of a large table on every draw is the slowest part of a draw."""
+"""A cache for ``recordsTotal`` and one for the option lists: each reads every row of a large table on every draw."""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable
+from dataclasses import dataclass
 import hashlib
 import inspect
 import threading
@@ -107,6 +108,101 @@ class TotalCache:
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+
+
+@dataclass(frozen=True)
+class KeptList:
+    """One column's option list as a table reads it, before it becomes the answer's entries: each entry's value text
+    (``None`` for the empty entry) with its rows, in the answer's order; ``entries`` is ``None`` when the column has
+    more entries than ``max_options`` and so gets no list (PRD-R8)."""
+
+    entries: tuple[tuple[str | None, int], ...] | None
+
+    @property
+    def values(self) -> int:
+        """What the list counts against ``OptionsCache.max_values``: one per entry, one for a column over the cap or
+        with no entry, so every kept list counts."""
+        return 1 if not self.entries else len(self.entries)
+
+
+class OptionsCache:
+    """Keeps each column's option list (PRD-R8) for ``ttl`` seconds, so a table reads it once per ``ttl`` instead of on
+    every request that asks for lists (PRD-C19). Share one instance between tables and requests.
+
+    Nothing outside the process tells it about writes: a list can be up to ``ttl`` seconds old, listing a value no row
+    holds any more, or a ``total`` other than the rows its selection finds. Call ``clear`` after a write that must show
+    at once. A column with more entries than the table's ``max_options`` is kept as such, so it is read, and its
+    WARNING logged, once per ``ttl``.
+
+    A list is kept under what the table reads it from: on SQL the database's URL and the list's statements with every
+    bound value (the request's ``scope`` included), on OpenSearch the index, the base filter, the request's ``scope``
+    and the column's aggregation; the key is their SHA-256 digest. Rows scoped by anything else share a list, as they
+    share a total (``TotalCache``). The lists hold the column's stored values, in this process's memory.
+
+    It holds at most ``max_values`` listed values in all (an entry counts one, a column over ``max_options`` or with no
+    entry one; 100,000 by default, about 15 MB for values of 40 characters and 37 MB at 255). A list stored when it is
+    full drops the lists stored longest ago until the rest fit; a list of more than ``max_values`` entries is not kept,
+    and drops nothing. A read changes nothing.
+
+    Args:
+        ttl: Seconds a list is kept.
+        max_values: The most listed values kept; at least 1.
+
+    Raises:
+        ValueError: ``max_values`` is below 1, which would cache nothing.
+    """
+
+    def __init__(self, ttl: float = 300.0, *, max_values: int = 100_000) -> None:
+        if max_values < 1:
+            raise ValueError(
+                f'max_values must be at least 1, not {max_values}: pass how many listed values to keep, 100000 by '
+                'default.'
+            )
+        self.ttl: float = ttl
+        self.max_values: int = max_values
+        self._entries: dict[str, tuple[KeptList, float]] = {}
+        self._held: int = 0
+        self._lock: threading.Lock = threading.Lock()
+
+    def get(self, key: str) -> KeptList | None:
+        """The list kept under ``key``, or None if there is none (or it has ended). For the tables' own use."""
+        with self._lock:
+            entry = self._entries.get(key)
+        if entry is None or time.monotonic() - entry[1] >= self.ttl:
+            return None
+        return entry[0]
+
+    def put(self, key: str, kept: KeptList) -> None:
+        """Keep ``kept`` under ``key``, the newest list. For the tables' own use."""
+        with self._lock:
+            self._drop(key)  # a list stored again is the newest, which keeps the dict in age order
+            if kept.values > self.max_values:  # it could not fit even alone: kept, it would only empty the cache
+                return
+            self._entries[key] = (kept, time.monotonic())
+            self._held += kept.values
+            while self._held > self.max_values:
+                self._drop(next(iter(self._entries)))
+
+    def clear(self) -> None:
+        """Drops every list."""
+        with self._lock:
+            self._entries.clear()
+            self._held = 0
+
+    def _drop(self, key: str) -> None:
+        entry = self._entries.pop(key, None)
+        if entry is not None:
+            self._held -= entry[0].values
+
+
+def check_options_cache(options_cache: object) -> OptionsCache | None:
+    """``options_cache`` as a table keeps it; any object but an ``OptionsCache`` or None raises ``TypeError``."""
+    if options_cache is None or isinstance(options_cache, OptionsCache):
+        return options_cache
+    raise TypeError(
+        f'options_cache must be an OptionsCache, not {type(options_cache).__name__}: pass OptionsCache(ttl=...), '
+        'which keeps the option lists.'
+    )
 
 
 def key_digest(key: str) -> str:
