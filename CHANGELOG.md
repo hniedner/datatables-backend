@@ -5,6 +5,25 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-30
+
+This release answers SearchPanes on the server: a selection, which used to be refused with 422, and the counts of
+`cascadePanes` and `viewTotal`. A column declared `options=True` gets its list of distinct values, read by the
+database, for SearchPanes and ColumnControl, and for SearchBuilder with `searchbuilder_options=True` on the table; an
+`OptionsCache` keeps each list for a TTL. A SearchBuilder value is read with DataTables 3's HTML escapes turned back,
+so `= AT&T` now finds its rows.
+
+**Upgrade impact:** this is a minor release and it breaks in two places. On the wire, for a client other than
+DataTables: a `searchPanes_options` value of `cascade`, `viewCount` or `viewTotal` other than `true` or `false`, or a
+`searchPanesLast` that is not text, is refused with 422 where it was ignored; DataTables sends neither. In Python, code
+that reads `DTParams.searchPanes` now finds each pane's selected values as a list, and `DTParams.searchPanes_null` is
+always `None`. A route that returns the `DTResponse` model itself, rather than `to_dict()`, sends three new
+keys, `searchPanes`, `columnControl` and `searchBuilder`, as `null` when unset. Two changes alter answers without an
+error: a SearchBuilder value that holds `&amp;`, `&lt;`, `&gt;` or `&quot;` is read as the character, and on
+OpenSearch the empty entry of a ColumnControl list also finds a stored `''`.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Added
 
 - SearchPanes is answered in its default mode. A selection finds the rows whose column holds one of the selected
@@ -18,7 +37,7 @@ and the versioning policy is in the README.
   unsearchable column raises `SchemaError`. New public names: `PaneOption`, `PaneLists`, `DTResponse.searchPanes`.
 - `check_mapping` reports a column declared `options=True` on a `wildcard` field or a field without doc values.
 - `OptionsCache` and `options_cache=` on both tables: keeps each option list for a TTL (300 s by default), so a list
-  is read once per TTL instead of on every SearchPanes draw, where it reads every row of its column. A list is kept
+  is read once per TTL instead of on every draw, where it reads every row of its column. A list is kept
   per column, scope and base filter; at most `max_values` listed values (100,000 by default), the oldest lists dropped
   first. A column over `max_options` is cached too, so its WARNING is logged once per TTL. Off unless given; any
   other object raises `TypeError`. New public name: `OptionsCache`.
@@ -30,8 +49,10 @@ and the versioning policy is in the README.
   each request column declared `options=True`, keyed by its `name`, else its `data`: each value as `{label, value}`,
   the rows without a value as `{label: '', value: ''}`. With `searchbuilder_options=True` on the table, every answer
   that is not refused carries `searchBuilder.options` keyed by `data`, the same lists without the empty entry. One
-  read per column feeds every key. A column over `max_options` has no entry. New public names: `ListOption`,
-  `BuilderLists`, `DTResponse.columnControl`, `DTResponse.searchBuilder`.
+  read per column feeds every key. A column over `max_options` has no entry. So a column declared `options=True` is
+  read on every request whose columns include it, on a page without SearchPanes too; an `options_cache` keeps its
+  list for the TTL. New public names: `ListOption`, `BuilderLists`, `DTResponse.columnControl`,
+  `DTResponse.searchBuilder`.
 - On OpenSearch the empty entry `''` of a ColumnControl list also finds a stored `''` on a string column with a keyword
   field, as the list's Empty entry counts it; it finds more rows than before, never fewer. A client's own
   `multi_values` `['']`, ColumnControl's `empty` logic and SearchBuilder's `null` still find the missing field only.
@@ -39,23 +60,24 @@ and the versioning policy is in the README.
 ### Changed
 
 - `searchPanes_options` is read, where it was ignored: a value of `cascade`, `viewCount` or `viewTotal` other than
-  `true` or `false` is refused with 422 (`MalformedRequest`) naming `searchPanes_options`. `searchPanes_null` is no longer checked for a selection; it is not read.
-- `DTResponse.to_dict()` keeps a `None` inside `searchPanes` (the empty entry's `value`), leaving out only unset
-  `error`, `errorCode` and `searchPanes`. A route that returns the `DTResponse` model itself now sends
-  `"searchPanes": null` beside the unset `error` and `errorCode` it already sent.
-- A table with a column declared `options=True` now reads that column's list on every request whose columns include it,
-  not only on SearchPanes' (ColumnControl's lists, above), so a page without SearchPanes pays for the list too; an
-  `options_cache` keeps it for its TTL. A route that returns the `DTResponse` model itself also sends
-  `"columnControl": null` and `"searchBuilder": null` when unset.
+  `true` or `false` is refused with 422 (`MalformedRequest`) naming `searchPanes_options`, and so is a
+  `searchPanesLast` that is not text. DataTables sends neither. **Breaking.**
+- `DTParams.searchPanes` holds each pane's selected values as a list (`dict[str, list[str | None]]`), where each pane
+  held what SearchPanes sends for a pane without a selection, since a selection was refused.
+  `DTParams.searchPanes_null` is no longer checked for a selection and is not read: it is always `None`. **Breaking.**
+- `DTResponse.to_dict()` leaves out the new `searchPanes`, `columnControl` and `searchBuilder` when unset, as it leaves
+  out `error` and `errorCode`, and keeps a `None` inside them (the empty entry's `value`). A route that returns the
+  `DTResponse` model itself now sends all three as `null` when unset, beside the `error` and `errorCode` it already
+  sent.
 
 ### Fixed
 
 - A SearchBuilder value is read with its HTML escapes turned back (`&amp;`, `&lt;`, `&gt;`, `&quot;`, in one pass).
   DataTables 3's SearchBuilder escapes them in every value it sends, so `= AT&T` found no row. DataTables 2's turns
   them into characters itself; a value that still holds one of the four (a typed `&amp;amp;`, or one from another
-  client) is now read as the character. The 255-code-point
-  bound measures the value as read. SearchBuilder also strips diacritics from typed values on both majors, which the
-  server cannot undo: `docs/usage.md` shows the page setting that keeps them.
+  client) is now read as the character. The 255-code-point bound measures the value as read. SearchBuilder also
+  strips diacritics from typed values on both majors, which the server cannot undo: `docs/usage.md` shows the page
+  setting that keeps them.
 
 ## [0.7.0] - 2026-11-30
 
