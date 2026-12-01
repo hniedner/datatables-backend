@@ -105,8 +105,8 @@ Run on 2026-11-30 with the same packages and jsdom, by `run343sb.cjs` (at the en
   (an empty one included) for every column the builder offers except a date column, or none at all; they are read
   under the table's `base_filter` and the request's `scope` (advice, not run). The ColumnControl recipe gained the same
   scope sentence.
-- Not done: producing the options in the library. That comes with SearchPanes (#320), whose design feeds one list to
-  every extension. Until then this recipe stands; it is revisited if an adopter finds it unusable.
+- Producing the options in the library came with #343: `searchbuilder_options=True` on the table
+  ([decision 023](023-columncontrol-and-searchbuilder-lists.md)). The recipe now covers a list of the app's own.
 
 ## The harnesses
 

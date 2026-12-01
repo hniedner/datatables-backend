@@ -2158,11 +2158,9 @@ def extension_options_find_their_rows(answer: DTResponse, select: Callable[[str,
     SearchPanes' lists: ColumnControl's lists are SearchPanes' entries as `{label, value}`, the empty entry's `value`
     `''`; SearchBuilder's are the same without the empty entry. ``select`` (a request picking a column's value in
     ColumnControl's list, or with SearchBuilder's `=`) finds at least the `total` rows of the entry, and ColumnControl's
-    empty entry exactly its `total`.
-
-    The spec states `recordsFiltered` equal to the `total` for every entry; that does not hold: a ColumnControl list
-    answers as `multi_values` does and SearchBuilder's `=` as PRD-F9 says, both ignoring case, so `red` also finds
-    `RED`, which a list keeps apart where the database tells case apart (spec/README.md's `colour`)."""
+    empty entry exactly its `total`: a ColumnControl list answers as `multi_values` does and SearchBuilder's `=` as
+    PRD-F9 says, both ignoring case, so `red` also finds `RED`, which a list keeps apart where the database tells case
+    apart (spec/README.md's `colour`)."""
     assert answer.error is None, answer.error
     panes = answer.searchPanes.options if answer.searchPanes is not None else {}
     column_control = {

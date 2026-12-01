@@ -468,8 +468,8 @@ new DataTable('#tickets', {
   pane shows "No data available in table", and the library logs the WARNING `datatables_too_many_options` naming the
   column. Without `show: true` (or a `threshold`) SearchPanes hides a pane whose column has many distinct values for
   the table's size.
-- **What it costs.** The lists are read on every request that asks for them, which SearchPanes sends on every draw,
-  after the page: on SQL two queries per listed column (a grouped count and a count of the empty rows), on OpenSearch
+- **What it costs.** The lists are read on every request whose columns include an `options=True` column, as
+  ColumnControl's lists go on every answer (see below), after the page: on SQL two queries per listed column (a grouped count and a count of the empty rows), on OpenSearch
   one search of aggregations. A list that fits under `max_options` reads every row of its column, or every entry of the
   column's index. MEASURED on 10 million rows ([decision 021](decisions/021-the-cost-of-the-option-lists.md)), the
   grouped count of one column of 1,000 values took about 0.35 s on PostgreSQL, 1 s on MySQL and 0.43 s on SQLite
@@ -543,44 +543,55 @@ reads was run in [decision 020](decisions/020-searchpanes-on-the-wire.md).
 ## ColumnControl list options from the data
 
 A ColumnControl list (`searchList`) shows the options you give it as static `options` on the control, as the README
-shows. An app whose options come from the data adds `columnControl: {<column>: [{label, value}]}` to the answer
-itself, keyed by the column's `name` or `data`, and gives the control no `options`. The library does not send it, and
-`DTResponse` refuses an argument it does not declare, so add the key to the dumped answer (`to_dict()`), as the route
-below does; a route that returns the `DTResponse` model itself cannot carry it.
+shows, or, with no `options`, the list the answer carries. Every answer carries `columnControl` for each request
+column whose declared column has `options=True`, keyed by the request column's `name`, else its `data`: each distinct
+value as `{label, value}` under the table's `base_filter` and the request's `scope`, the label HTML-escaped as in a
+SearchPanes entry, and the rows with no value as `{label: '', value: ''}`, which ColumnControl shows as "Empty" and
+sends back as the empty text the library reads as empty (PRD-F45). A refused answer carries them too: ColumnControl
+reloads its list from every answer, and an answer without the key empties the list and drops the user's ticks from the
+next request ([decision 023](decisions/023-columncontrol-and-searchbuilder-lists.md)). A column over `max_options` has
+no entry, so its list is hidden. Each column is read once per answer for every key that lists it, and an
+`options_cache` keeps it as for SearchPanes.
+
+A list of your own, for a column you do not declare `options=True`, goes into the dumped answer (`to_dict()`), beside
+the library's: `DTResponse` refuses an argument it does not declare, so a route that returns the model itself cannot
+carry it.
 
 ```python
 @app.post('/tickets/table')
 async def tickets_table(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
     answer = (await tickets.fetch(params, session)).to_dict()
     options = [{'label': 'Open', 'value': 'open'}, {'label': 'Closed', 'value': 'closed'}]  # or read from the data
-    return {**answer, 'columnControl': {'status': options}}  # 'status' is a declared column's name
+    answer.setdefault('columnControl', {})['status'] = options  # keyed by the request column's name, else its data
+    return answer
 ```
 
-Read options from the data under the table's `base_filter` and the request's `scope`, as the rows are read: read
-without them, the list offers values from rows the user may not see.
-
-Use `{'label': ..., 'value': ...}` with text or whole-number values (PRD-F45 reads a list's values as text). The list
-is hidden by an answer that has a `columnControl` key with no entry for its column, and a list with static `options`
-ignores the answer's. What the client does with each answer was run in decision 007 (the section on the list's
-options); the route shapes were run through the FastAPI test client: the `to_dict()` route above answered the key, the
-route that returned the `DTResponse` model did not.
+Read it under the table's `base_filter` and the request's `scope`, as the rows are read: read without them, the list
+offers values from rows the user may not see. Use text or whole-number values (PRD-F45 reads a list's values as
+text), HTML-escape the label, and add the list to every answer, a refused one included. A list with static `options`
+ignores the answer's.
 
 ## SearchBuilder options from the data
 
 Under server-side processing, SearchBuilder's `=` and `!=` on a string or number column show a text box, and the
-library answers the value typed there. An app that wants a select of values instead adds `searchBuilder: {options:
-{<column>: [{label, value}]}}` to the dumped answer, keyed by each column's `data` (an entry keyed by `name` is not
-read). The library does not send it; add it to `to_dict()`, as for ColumnControl above.
+library answers the value typed there. For a select of values instead, build the table with
+`searchbuilder_options=True` when the page's SearchBuilder offers only columns declared `options=True` and dates (its
+`columns` setting). Every answer that is not refused then carries `searchBuilder.options`, keyed by each request
+column's `data`: the column's values as `{label, value}`, as ColumnControl's list but with no empty entry, as
+SearchBuilder's own Empty condition selects those rows. SearchBuilder keeps the lists of the last answer that carried
+them, so a refused answer carries none. A column over `max_options` has no entry, which breaks the builder as below:
+keep such a column out of it.
 
 ```python
-@app.post('/tickets/table')
-async def tickets_table(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
-    answer = (await tickets.fetch(params, session)).to_dict()
-    options = {
-        'status': [{'label': 'Open', 'value': 'open'}, {'label': 'Closed', 'value': 'closed'}],  # or read from the data
-        'owner': [],  # a string column with no list still gets an entry
-    }
-    return {**answer, 'searchBuilder': {'options': options}}  # keyed by each column's `data`
+tickets = SQLTable(ticket_table, columns, searchbuilder_options=True)
+```
+
+A list of your own goes into the dumped answer, keyed by `data` (an entry keyed by `name` is not read):
+
+```python
+answer = (await tickets.fetch(params, session)).to_dict()
+lists = answer.setdefault('searchBuilder', {'options': {}})['options']
+lists['owner'] = [{'label': html.escape(name), 'value': name} for name in owners]  # or [] for no list
 ```
 
 - Give a list to every column the builder offers except a date column, an empty one included, or send no
@@ -591,7 +602,7 @@ async def tickets_table(params: DataTablesParams, session: SessionDep) -> dict[s
   `=` and `!=` offer nothing to pick.
 - The select shows the labels and sends the picked value as text, which the library reads by the column's declared
   type.
-- Read options from the data under the table's `base_filter` and the request's `scope`, as for ColumnControl above.
+- Read a list of your own under the table's `base_filter` and the request's `scope`, as for ColumnControl above.
 - DataTables 3's SearchBuilder HTML-escapes `&`, `<`, `>` and `"` in each value it sends, and the library reads them
   back, so a value that holds `&amp;` as text from another client is read as `&`. On both majors SearchBuilder strips
   diacritics from a value typed into its text box (`Müller` is sent as `Muller`), which the server cannot restore; a

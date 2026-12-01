@@ -419,4 +419,5 @@ setTimeout(() => { console.error('TIMEOUT'); process.exit(2); }, 60000).unref();
 ## What follows
 
 How a value maps to a filter, and the questions on NULL and a list option's type, are in #106 and its follow-ups; the
-date control's are in #323. What the library says about the list's options is in #167.
+date control's are in #323. What the library says about the list's options is in #167; the library sends them since
+#343 ([decision 023](023-columncontrol-and-searchbuilder-lists.md)).

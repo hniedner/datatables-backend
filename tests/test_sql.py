@@ -7095,7 +7095,7 @@ def test_column_control_lists_are_keyed_by_name_else_data_and_the_first_request_
 
 
 #: The requests SPEC-R8.20 refuses before the page: an undeclared pane (`invalid_filter`) and SearchBuilder's `price`
-#: `=` `abc`, which the spec names as `invalid_filter` and PRD-E2 answers `invalid_number` (SPEC-E1.1)
+#: `=` `abc` (`invalid_number`, SPEC-E1.1)
 REFUSED_BEFORE_THE_PAGE: list[tuple[dict[str, Any], str]] = [
     ({'searchPanes': {'nope': ['x']}}, 'invalid_filter'),
     (criterion('price', '=', 'abc'), 'invalid_number'),

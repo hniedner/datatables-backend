@@ -40,7 +40,7 @@ The sources are DataTables 3.1.6 and 2.3.8, SearchBuilder 2.1.1 and 1.8.4, Searc
 | `error` | A user error, at HTTP 200, with `errorCode` beside it | PRD-E1, PRD-E2, PRD-A11, PRD-R5 |
 | `DT_RowId`, `DT_RowData` | Through the `row_id` and `row_data` hooks of `RowHooks` | PRD-R3, PRD-R4 |
 | `DT_RowClass`, `DT_RowAttr` | Through the `shape` hook, which returns the row the client receives | PRD-R2 |
-| An extension's key (`columnControl`, `searchBuilder`) | Added by the app to `to_dict()`; `DTResponse` declares none | PRD-R5 |
+| `columnControl`, `searchBuilder` | The option lists of the columns declared `options=True`: ColumnControl's on every answer, SearchBuilder's with `searchbuilder_options=True` | PRD-R5, PRD-R8 |
 | `searchPanes` | The option lists of the columns declared `options=True`, when the request asks for them | PRD-R5, PRD-R8 |
 
 ## Extensions
@@ -50,7 +50,7 @@ The sources are DataTables 3.1.6 and 2.3.8, SearchBuilder 2.1.1 and 1.8.4, Searc
 | SearchBuilder: the `searchBuilder` tree (`logic`, `criteria`, `condition`, `data`, `origData`, `type`, `value`) | Answered by the column's declared type; the client's `type` never changes it, and its `array` type is refused | PRD-F27, PRD-F28, PRD-F30, PRD-F36 to PRD-F38, PRD-D7 |
 | SearchBuilder: string, number and date conditions (moment and luxon included) | Answered; a date also takes `contains`, which SearchBuilder does not send | PRD-F21, PRD-F22, PRD-F27 |
 | SearchBuilder: array conditions | Refused once finished, with the fix: give the column the `searchBuilderType` of its declared type; an unfinished one adds nothing | PRD-P5, PRD-D7, PRD-F30, section 3 |
-| SearchBuilder: `searchBuilder.options` in the answer, the `=` select lists | Added by the app (docs/usage.md, "SearchBuilder options from the data"); without them `=` and `!=` take typed text, which is answered | PRD-R5, decision 017 |
+| SearchBuilder: `searchBuilder.options` in the answer, the `=` select lists | Sent for the columns declared `options=True` when the table is built with `searchbuilder_options=True`; without them `=` and `!=` take typed text, which is answered | PRD-R8, decisions 017 and 023 |
 | SearchPanes: `searchPanes[col][i]` | Answered: the values of a pane joined by OR, compared as the database compares them, panes by AND | PRD-F47, PRD-F38 |
 | SearchPanes: `searchPanes_null` | Not read: the value decides | PRD-F47 |
 | SearchPanes: `searchPanesLast` | Read as text: names the pane whose own selection its list's counts leave out; never changes the rows | PRD-F47, PRD-R8 |
@@ -58,7 +58,7 @@ The sources are DataTables 3.1.6 and 2.3.8, SearchBuilder 2.1.1 and 1.8.4, Searc
 | SearchPanes: `searchPanes.options` in the answer | Produced for the columns declared `options=True`, whole or not at all; the label HTML-escaped | PRD-R8, decision 020 |
 | ColumnControl: text, number and date searches | Answered; a date by whole day, and a `mask` without the year, month or day refused | PRD-F45, PRD-F21 |
 | ColumnControl: the list (`searchList`) | Answered as a list of values | PRD-F45, PRD-F38 |
-| ColumnControl: the list's options in the answer | Added by the app (docs/usage.md, "ColumnControl list options from the data") | PRD-R5, decision 007 |
+| ColumnControl: the list's options in the answer | Sent on every answer, a refused one included, for the columns declared `options=True` | PRD-R8, decisions 007 and 023 |
 | Scroller | Answered: it pages with `start` and `length` | PRD-C3, PRD-C10 |
 | StateSave | Answered: a restored state arrives as ordinary parameters | - |
 | ColReorder | Answered: columns are matched by name | PRD-D1 |

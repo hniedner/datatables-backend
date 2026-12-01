@@ -5086,8 +5086,8 @@ def test_a_refused_answer_on_opensearch_carries_column_controls_lists_read_under
 ):
     """SPEC-R8.20: an answer without ColumnControl's key empties its list and drops the user's ticks (decision 023),
     so a refusal before the page carries the lists, from one list search under the base filter and the scope, as an
-    answer's (SPEC-R8.4); one without them would offer values the user may not see. The spec names `price` `=` `abc`
-    `invalid_filter`; PRD-E2 answers it `invalid_number`. With the options cache holding the list, nothing is sent."""
+    answer's (SPEC-R8.4); one without them would offer values the user may not see. With the options cache holding the
+    list, nothing is sent."""
     table = cached_panes_table(None, options=('colour',))
     unfiltered = PanesClient()
     table.fetch_sync(request(*PANE_NAMES), unfiltered, scope=PANE_SCOPE)
