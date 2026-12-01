@@ -1487,7 +1487,7 @@ def test_the_two_values_of_between_are_a_range_in_either_order(
         ('contains', '&quot;Q&quot; &lt;R&gt;', [8]),
         ('=', 'a&amp;lt;b', [7]),  # one pass: the text `a&lt;b`, not `a<b`
         ('=', 'AT&T', [6]),  # SearchBuilder 1 turns the four back into characters itself
-        ('=', '&amp;' * 200, [9]),  # 1000 code points as sent, 200 once read: PRD-F14 measures the read value
+        ('=', '&quot;' * 45, [9]),  # 270 code points as sent, 45 once read: PRD-F14 measures the read value
         ('=', 'it&#39;s &copy; &amp', [10]),  # only the four, each with its `;`: not HTML's whole set
     ],
 )
@@ -1496,7 +1496,7 @@ def test_a_searchbuilder_value_is_read_after_its_html_escapes(
 ):
     """SPEC-F27.10: catches a SearchBuilder 2 value read as sent, so that `= AT&T` from DataTables 3 found no row, and a
     decoding run twice or measured before it is read."""
-    names = {6: 'AT&T', 7: 'a&lt;b', 8: 'say "Q" <R>', 9: '&' * 200, 10: 'it&#39;s &copy; &amp'}
+    names = {6: 'AT&T', 7: 'a&lt;b', 8: 'say "Q" <R>', 9: '"' * 45, 10: 'it&#39;s &copy; &amp'}
     session.execute(people.insert(), [{'id': key, 'name': name, 'secret': f's{key}'} for key, name in names.items()])
     assert ids(table.fetch_sync(request(*ALL, **criterion('name', condition, value)), session)) == expected
 

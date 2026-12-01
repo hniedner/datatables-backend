@@ -421,7 +421,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   whole days).
 - **SPEC-F27.10** [all] A value's HTML escapes are read back once: `=` on `name` with `AT&amp;T` finds `AT&T`;
   `contains` with `&quot;Q&quot; &lt;R&gt;` finds `say "Q" <R>`; `=` with `a&amp;lt;b` finds `a&lt;b`, not `a<b`;
-  `=` with `AT&T` finds it as well; `=` with `&amp;` 200 times (1000 code points as sent) finds `&` 200 times and is
+  `=` with `AT&T` finds it as well; `=` with `&quot;` 45 times (270 code points as sent) finds `"` 45 times and is
   not `value_too_long` (PRD-F14); `=` with `it&#39;s &copy; &amp` finds that text (only the four, each with its `;`);
   `between` on `age` with `9` and `&amp;` 60 times → errorCode `invalid_number`, not `value_too_long` (the second
   value is read back too). A ColumnControl `equal` `AT&amp;T` or `starts` `AT&amp;`, and a column search `AT&amp;T`,
