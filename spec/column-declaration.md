@@ -185,7 +185,9 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   first whole numbers for `half_float`), but for the `half_float` pair of `65519.99` and `65519.999`, which straddles
   its edge: `byte`, `short` and `integer` 2147483647 and 2147483648, -2147483648 and -2147483649; `long` 2^63-1 and
   2^63, -2^63 and -2^63-1; `unsigned_long` 2^64-1 and 2^64, 0 and -1; `float` 3.4028235677973362e38 and
-  3.4028235677973366e38 and their negatives; `half_float` 65519 and 65520 and their negatives, and `65519.99` and
+  3.4028235677973366e38 and their negatives, and the whole numbers 2^128-2^103-1 and 2^128-2^103 and their negatives
+  (a float field rounds a whole number straight from its digits, so the first is read as the largest float, though as
+  a double it is the tie that rounds to infinity); `half_float` 65519 and 65520 and their negatives, and `65519.99` and
   `65519.999`. Live, on both servers: the same value through a column declared `double` is the server's own 400, and `byte`
   and `short` are refused at 2^31 as the integer is. A `half_float` field reads a number as a 32-bit float before it
   rounds to half, so between 65519 and 65520 its edge is, computed from that, 65519.998046875, the tie that rounds to
