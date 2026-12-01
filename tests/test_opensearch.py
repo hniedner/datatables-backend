@@ -186,7 +186,7 @@ def test_rows_are_read_from_the_source_by_field_including_dotted_paths():
     `_source` holds it, an HTML text unescaped."""
     html = '<b>x</b> & "y"'
     hit = {'_source': {'id': 'a', 'title': html, 'pages': 3, 'meta': {'author': 'Ann'}}, '_score': 1.0}
-    hooked = SearchTable('docs', COLUMNS, unique_key='id', rows=RowHooks(row_id=lambda row: row['id']))
+    hooked = SearchTable('docs', COLUMNS, unique_key='id', row_hooks=RowHooks(row_id=lambda row: row['id']))
     (row,) = hooked.fetch_sync(request(*NAMES), Client(hits=[hit])).data
     assert row == {
         'id': 'a', 'title': html, 'body': None, 'pages': 3, 'created': None, 'author': 'Ann', 'DT_RowId': 'a',
@@ -2127,7 +2127,7 @@ HITS = [{'_source': {'id': name, 'title': f'title {name}', 'pages': 1}, '_score'
 
 def test_a_row_shaped_through_a_model_carries_the_field_the_model_adds():
     """SPEC-R2.1: `shape` maps each row through a Pydantic model that adds `label`; every row carries it."""
-    shaped = SearchTable('docs', COLUMNS, unique_key='id', rows=labelled('id'))
+    shaped = SearchTable('docs', COLUMNS, unique_key='id', row_hooks=labelled('id'))
     rows = shaped.fetch_sync(request(*NAMES), Client(hits=HITS)).data
     assert [(row['id'], row['label']) for row in rows] == [('a', 'label a'), ('b', 'label b')]
     assert all(set(row) == {*NAMES, 'label'} for row in rows)
@@ -2135,7 +2135,7 @@ def test_a_row_shaped_through_a_model_carries_the_field_the_model_adds():
 
 def test_the_row_id_hook_adds_dt_rowid_and_without_it_no_row_has_one():
     """SPEC-R3.1: a hook returning `row_<id>` gives each row its `DT_RowId`; the plain table adds none."""
-    hooked = SearchTable('docs', COLUMNS, unique_key='id', rows=RowHooks(row_id=lambda row: f'row_{row["id"]}'))
+    hooked = SearchTable('docs', COLUMNS, unique_key='id', row_hooks=RowHooks(row_id=lambda row: f'row_{row["id"]}'))
     rows = hooked.fetch_sync(request(*NAMES), Client(hits=HITS)).data
     assert [row['DT_RowId'] for row in rows] == ['row_a', 'row_b']
     assert all('DT_RowId' not in row for row in table.fetch_sync(request(*NAMES), Client(hits=HITS)).data)
@@ -2143,7 +2143,7 @@ def test_the_row_id_hook_adds_dt_rowid_and_without_it_no_row_has_one():
 
 def test_the_row_data_hook_adds_dt_rowdata_and_without_it_no_row_has_any():
     """SPEC-R4.1: a hook returning `{"pk": id}` gives each row its `DT_RowData`; the plain table adds none."""
-    hooked = SearchTable('docs', COLUMNS, unique_key='id', rows=RowHooks(row_data=lambda row: {'pk': row['id']}))
+    hooked = SearchTable('docs', COLUMNS, unique_key='id', row_hooks=RowHooks(row_data=lambda row: {'pk': row['id']}))
     rows = hooked.fetch_sync(request(*NAMES), Client(hits=HITS)).data
     assert [row['DT_RowData'] for row in rows] == [{'pk': 'a'}, {'pk': 'b'}]
     assert all('DT_RowData' not in row for row in table.fetch_sync(request(*NAMES), Client(hits=HITS)).data)
@@ -2512,8 +2512,8 @@ def test_a_total_cache_without_get_and_put_fails_when_the_search_table_is_built(
 def test_row_hooks_that_are_no_row_hooks_fail_when_the_search_table_is_built():
     """SPEC-R2.2: found at start-up, naming the class to give, as on SQL."""
     hooks: Any = {'shape': dict}
-    with pytest.raises(TypeError, match='RowHooks'):
-        SearchTable('docs', COLUMNS, unique_key='id', rows=hooks)
+    with pytest.raises(TypeError, match=r'^row_hooks must be a RowHooks'):
+        SearchTable('docs', COLUMNS, unique_key='id', row_hooks=hooks)
 
 
 @pytest.mark.parametrize(
@@ -2919,7 +2919,7 @@ def test_an_exception_of_a_row_hook_propagates_unchanged(hook: str):
     def fail(_: Any) -> Any:
         raise failure
 
-    hooked = SearchTable('docs', COLUMNS, unique_key='id', rows=RowHooks(**{hook: fail}))
+    hooked = SearchTable('docs', COLUMNS, unique_key='id', row_hooks=RowHooks(**{hook: fail}))
     with pytest.raises(ValueError, match='the hook failed') as raised:
         hooked.fetch_sync(request(*NAMES), Client(hits=[{'_source': {'id': 'a'}}]))
     assert raised.value is failure

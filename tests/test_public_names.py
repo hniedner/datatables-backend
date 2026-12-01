@@ -23,15 +23,21 @@ APPROVED = {
         'DTColumn',
         'DTOrder',
         'Search',
-        'SearchCriterion',
-        'SearchGroup',
+        'BuilderCriterion',  # #358, renamed from SearchCriterion
+        'BuilderGroup',
+        'FixedSearch',  # #358: each is reachable from a field of DTParams
+        'GroupedSearch',
+        'ColumnControl',
+        'ColumnControlSearch',
+        'PaneModes',
+        'Condition',
         'ErrorCode',
         'MAX_PAGE_LENGTH',
         'USER_ERROR_CODES',  # owner-approved on #298
         'PaneLists',  # owner-approved on #340 (PRD-R8)
         'PaneOption',
         'OptionsCache',  # PRD-C19 (#341)
-        'ListOption',  # #343, names pending the owner's approval in the PR
+        'ListOption',  # owner-approved on #343
         'BuilderLists',
     },
     'datatables_backend.sqlalchemy': {'SQLTable'},

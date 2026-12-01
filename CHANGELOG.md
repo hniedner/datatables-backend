@@ -10,7 +10,7 @@ and the versioning policy is in the README.
 - **Breaking:** a table or cache setting that could never work raises when it is built, where it used to build and
   fail on a request or never take effect: `max_result_window`, `max_entries` and `max_values` that are not a whole
   number of at least 1 (`ValueError` below 1, `TypeError` for anything but an `int`, `True` included); a
-  `total_cache` without a callable `get` and `put`, or an `OptionsCache`; `rows` that is not a `RowHooks`; a `ttl` of
+  `total_cache` without a callable `get` and `put`, or an `OptionsCache`; `row_hooks` that is not a `RowHooks`; a `ttl` of
   `TotalCache` or `OptionsCache` that is not a number of seconds above 0 (`math.inf` keeps an entry until it is
   dropped for room); on `SQLTable` a `base_filter` that is not a SQL expression, such as plain text, a table or a
   `select()`. Each message names the setting and what to pass. `SQLTable`'s `base_filter` and `fetch`'s `scope` are
@@ -19,6 +19,16 @@ and the versioning policy is in the README.
 - **Breaking:** `DTResponse.model_dump()` and `model_dump_json()` leave out `error`, `errorCode`, `searchPanes`,
   `columnControl` and `searchBuilder` when they are unset, as `to_dict()` does, so a FastAPI route annotated
   `-> DTResponse` no longer sends them as `null`. Code that reads `model_dump()['error']` reads `answer.error`.
+- **Breaking:** the tables' `rows=` keyword and `rows` attribute are now `row_hooks`: they take a `RowHooks`, not rows.
+- **Breaking:** `SearchGroup` is now `BuilderGroup`, and `SearchCriterion` is now `BuilderCriterion`: they are
+  SearchBuilder's nodes. Their fields and the wire are unchanged.
+- **Breaking:** `DTParams.searchPanes_null`, always `None` since 0.8.0, is removed; the key is ignored like any unknown
+  key, and a request that carries it parses as before.
+
+### Added
+
+- `FixedSearch`, `GroupedSearch`, `ColumnControl`, `ColumnControlSearch`, `PaneModes` and `Condition` are exported
+  from `datatables_backend`: each is the type of a field reachable from `DTParams`.
 
 ## [0.8.0] - 2026-11-30
 

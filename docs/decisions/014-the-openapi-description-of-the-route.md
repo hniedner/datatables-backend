@@ -43,8 +43,8 @@ a committed snapshot of it, gets a missing contract for the request and the erro
 
 `openapi_extra` is merged into the operation as it is and cannot add components. `DTParams`' schema refers to its
 `$defs`, and a `#/$defs/...` pointer inside an operation resolves against the document's root, where there is none.
-So every reference is inlined. The one recursion, a SearchBuilder group inside a group (`SearchGroup` → `SearchNode`
-→ `SearchGroup`), is cut at its second occurrence into an untyped object with a description: `DTParams` sets no depth
+So every reference is inlined. The one recursion, a SearchBuilder group inside a group (`BuilderGroup` → `SearchNode`
+→ `BuilderGroup`), is cut at its second occurrence into an untyped object with a description: `DTParams` sets no depth
 limit, so no fixed depth would be true. An embedded `$id`, which JSON Schema 2020-12 allows for a self-contained
 schema, was not used: support for it in OpenAPI tools varies (INFERRED, not measured), and the inlined form needs none.
 The test walks the whole document and fails on any reference that does not resolve.

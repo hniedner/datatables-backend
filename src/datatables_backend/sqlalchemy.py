@@ -206,7 +206,7 @@ class SQLTable:
         base_filter: The rows the table shows at all; it applies to ``recordsTotal`` too. For a filter that differs
             per request, such as a user's rows, pass ``scope`` to ``fetch`` instead. A SQL expression, else
             ``TypeError``: wrap SQL text in ``sqlalchemy.text()``.
-        rows: Hooks that shape each row and add ``DT_RowId`` / ``DT_RowData``; a ``RowHooks``, else ``TypeError``.
+        row_hooks: Hooks that shape each row and add ``DT_RowId`` / ``DT_RowData``; a ``RowHooks``, else ``TypeError``.
         total_cache: Keeps ``recordsTotal`` (one ``COUNT(*)`` per TTL instead of per draw), which also answers
             ``recordsFiltered`` when nothing filters beyond the base filter and the scope (PRD-C8): a ``TotalCache``,
             or any ``TotalStore`` (``AsyncTotalStore`` for ``fetch`` only), PRD-C18; without a callable ``get`` and
@@ -224,7 +224,7 @@ class SQLTable:
     source: FromClause
     columns: tuple[Column, ...]
     base_filter: SQLColumnExpression[bool] | TextClause | None
-    rows: RowHooks
+    row_hooks: RowHooks
     total_cache: TotalStore | AsyncTotalStore | None
     _tie_breakers: list[_Expr]
 
@@ -235,7 +235,7 @@ class SQLTable:
         *,
         unique_key: str | Sequence[str] | None = None,
         base_filter: SQLColumnExpression[bool] | TextClause | None = None,
-        rows: RowHooks | None = None,
+        row_hooks: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_options: int = 1000,
         options_cache: OptionsCache | None = None,
@@ -247,7 +247,7 @@ class SQLTable:
         self.columns = tuple(columns)
         _check_columns(self.columns)
         self.base_filter = _check_base_filter(base_filter)
-        self.rows = check_row_hooks(rows)
+        self.row_hooks = check_row_hooks(row_hooks)
         self.total_cache = check_total_cache(total_cache)
         self.max_options: int = check_max_options(max_options)
         missing = [column.source for column in self.columns if column.source not in source.columns]
@@ -709,7 +709,7 @@ class SQLTable:
             draw=params.draw,
             recordsTotal=total,
             recordsFiltered=filtered,
-            data=[self.rows.apply(dict(row)) for row in rows],
+            data=[self.row_hooks.apply(dict(row)) for row in rows],
         )
 
 

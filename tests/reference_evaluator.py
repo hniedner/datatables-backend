@@ -36,11 +36,11 @@ from typing import Any
 from typing import Literal
 import unicodedata
 
+from datatables_backend import BuilderCriterion
+from datatables_backend import BuilderGroup
 from datatables_backend import DTColumn
 from datatables_backend import DTParams
 from datatables_backend import Search
-from datatables_backend import SearchCriterion
-from datatables_backend import SearchGroup
 
 type Kind = Literal['string', 'number', 'decimal', 'date', 'boolean']
 type Declared = tuple[str, Kind, bool, bool]
@@ -845,7 +845,7 @@ def _control_search(logic: str, value: str, key: str | None, kind: Kind, reading
     return _condition(kind, key, condition, values, reading)
 
 
-def _criterion(criterion: SearchCriterion, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:
+def _criterion(criterion: BuilderCriterion, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:
     """One SearchBuilder criterion. PRD-F30: one with no condition, no column, or without the values its condition
     takes (an empty value counts as missing) adds nothing. PRD-D6, PRD-F41: one on a column the server does not
     declare searchable is refused, and PRD-F27: one whose condition does not fit the declared type, each without its
@@ -883,13 +883,13 @@ def _read_surplus(kind: Kind, condition: str, taken: list[str], reading: _Readin
     reading.refuse()
 
 
-def _group(group: SearchGroup, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:
+def _group(group: BuilderGroup, declared: Mapping[str, Declared], reading: _Reading) -> Predicate | None:
     """PRD-F28: a group joins its children with AND or OR; an empty group, and one whose every child adds nothing,
     adds nothing (PRD-F30)."""
     children: list[Predicate] = []
     for node in group.criteria:
         child = (
-            _group(node, declared, reading) if isinstance(node, SearchGroup) else _criterion(node, declared, reading)
+            _group(node, declared, reading) if isinstance(node, BuilderGroup) else _criterion(node, declared, reading)
         )
         if child is not None:
             children.append(child)
@@ -1008,9 +1008,9 @@ def _column_filters(
     yield column.columnControl.list, column.columnControl.list, []
 
 
-def _criteria(group: SearchGroup) -> Iterator[SearchCriterion]:
+def _criteria(group: BuilderGroup) -> Iterator[BuilderCriterion]:
     for node in group.criteria:
-        if isinstance(node, SearchGroup):
+        if isinstance(node, BuilderGroup):
             yield from _criteria(node)
         else:
             yield node

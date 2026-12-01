@@ -9,6 +9,8 @@ from pydantic import BaseModel
 from pydantic import ValidationError
 import pytest
 
+from datatables_backend import BuilderCriterion
+from datatables_backend import BuilderGroup
 from datatables_backend import DTColumn
 from datatables_backend import DTOrder
 from datatables_backend import DTParams
@@ -17,8 +19,6 @@ from datatables_backend import MalformedRequest
 from datatables_backend import PaneLists
 from datatables_backend import PaneOption
 from datatables_backend import Search
-from datatables_backend import SearchCriterion
-from datatables_backend import SearchGroup
 from datatables_backend import parse_request
 from datatables_backend.protocol import InvalidFilter
 
@@ -76,7 +76,7 @@ def test_the_default_form_encoding_is_read():
     assert params.columns[1].key == 'age'
     assert params.searchBuilder is not None
     criterion = params.searchBuilder.criteria[0]
-    assert isinstance(criterion, SearchCriterion)
+    assert isinstance(criterion, BuilderCriterion)
     assert criterion.value == ['1', '9']
 
 
@@ -95,9 +95,9 @@ def test_a_searchbuilder_tree_keeps_groups_and_criteria_apart():
     )
     assert params.searchBuilder is not None
     first, second = params.searchBuilder.criteria
-    assert isinstance(first, SearchCriterion)
-    assert isinstance(second, SearchGroup)
-    assert isinstance(second.criteria[0], SearchCriterion)  # SPEC-P17.1: a tree of groups and criteria
+    assert isinstance(first, BuilderCriterion)
+    assert isinstance(second, BuilderGroup)
+    assert isinstance(second.criteria[0], BuilderCriterion)  # SPEC-P17.1: a tree of groups and criteria
 
 
 @pytest.mark.parametrize(
@@ -837,11 +837,14 @@ def test_a_searchpanes_option_that_is_neither_true_nor_false_is_malformed(
 def test_searchpanes_null_is_not_read():
     """SPEC-F47.9: the flag is also true for a JSON `0` or `false` (decision 020), so the value decides, never the
     flag; a request with the flag and no selection is the base request. Reading it as an empty-option selection would
-    filter the table with nothing selected."""
+    filter the table with nothing selected. It is ignored like any unknown key, so `DTParams` holds no field for it
+    (#358)."""
     flagged = [('searchPanes_null[team][0]', 'true')]
     assert parse_request(BRACKETED + flagged) == parse_request(BRACKETED)
     body = {'columns': [{'data': 'team'}]}
-    assert parse_request({**body, 'searchPanes_null': {'team': {'0': True}}}) == parse_request(body)
+    parsed = parse_request({**body, 'searchPanes_null': {'team': {'0': True}}})
+    assert parsed == parse_request(body)
+    assert 'searchPanes_null' not in parsed.model_dump()
 
 
 @pytest.mark.parametrize('last', [3, ['team']], ids=['number', 'list'])
@@ -901,7 +904,7 @@ def test_a_multi_dict_keeps_every_value_of_a_repeated_key():
     builder = parse_request(repeated).searchBuilder
     assert builder is not None
     criterion = builder.criteria[0]
-    assert isinstance(criterion, SearchCriterion)
+    assert isinstance(criterion, BuilderCriterion)
     assert criterion.value == ['1', '9']
     with pytest.raises(MalformedRequest):
         parse_request(ImmutableMultiDict([('search[value]', 'a'), ('search[value]', 'b')]))
@@ -1325,7 +1328,7 @@ def test_an_empty_list_for_an_append_key_is_accepted():
     )
     assert params.searchBuilder is not None
     criterion = params.searchBuilder.criteria[0]
-    assert isinstance(criterion, SearchCriterion)
+    assert isinstance(criterion, BuilderCriterion)
     assert criterion.value == []
 
 
