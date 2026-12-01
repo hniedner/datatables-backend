@@ -14,6 +14,8 @@ from datatables_backend import DTOrder
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
 from datatables_backend import MalformedRequest
+from datatables_backend import PaneLists
+from datatables_backend import PaneOption
 from datatables_backend import Search
 from datatables_backend import SearchCriterion
 from datatables_backend import SearchGroup
@@ -549,7 +551,6 @@ def test_keys_a_real_client_adds_are_ignored():
         ('_[x]', '1'),
         ('myApp.x', '1'),
         ('myAppKey', 'x'),
-        ('searchPanes_options', 'x'),
         ('searchPanesLast', 'x'),
         ('status', 'open'),
         ('filter[owner]', 'me'),
@@ -777,23 +778,82 @@ def test_an_index_with_a_leading_zero_is_refused(pairs: list[tuple[str, str]]):
 
 
 @pytest.mark.parametrize(
-    'extra',
+    'asked',
     [
-        ('searchPanes[team][0]', 'red'),
-        ('searchPanes_null[team][0]', 'true'),
+        [('searchPanes_options[cascade]', 'true')],
+        [('searchPanes_options[viewTotal]', 'true')],
+        {'searchPanes_options': {'cascade': True}},
     ],
+    ids=['cascade', 'view-total', 'json-cascade'],
 )
-def test_a_searchpanes_filter_is_refused(extra: tuple[str, str]):
-    """SPEC-P5.2: SearchPanes filters are not answered; dropping them would answer fewer filters than asked."""
-    with pytest.raises(MalformedRequest, match=r'^Invalid (searchPanes|searchPanes_null) parameter\.$'):
-        parse_request([*BRACKETED, extra])
+def test_searchpanes_cascade_and_view_total_are_refused(asked: list[tuple[str, str]] | dict[str, Any]):
+    """SPEC-P5.2: both modes read a second count per option, which is not specified (PRD-P5); answering them with the
+    default mode's lists would show counts the client did not ask for, with no sign."""
+    request = [*BRACKETED, *asked] if isinstance(asked, list) else {'columns': [{'data': 'a'}], **asked}
+    with pytest.raises(MalformedRequest) as refused:
+        parse_request(request)
+    assert refused.value.parameter == 'searchPanes_options'
+    assert 'searchPanes_options' in str(refused.value)
+
+
+#: The options SearchPanes sends on every request (decision 020), as a form and as JSON booleans
+DEFAULT_OPTIONS_FORM = [
+    ('searchPanes_options[cascade]', 'false'),
+    ('searchPanes_options[viewCount]', 'true'),
+    ('searchPanes_options[viewTotal]', 'false'),
+]
+DEFAULT_OPTIONS_JSON = {'searchPanes_options': {'cascade': False, 'viewCount': True, 'viewTotal': False}}
+
+
+@pytest.mark.parametrize(
+    'request_',
+    [
+        [*BRACKETED, *DEFAULT_OPTIONS_FORM],
+        {'columns': [{'data': 'team'}], **DEFAULT_OPTIONS_JSON},
+        [*BRACKETED, ('searchPanes[team][0]', 'red'), ('searchPanes_null[team][0]', 'false')],
+        {'columns': [{'data': 'team'}], 'searchPanes': {'team': []}},
+        {'columns': [{'data': 'team'}], 'searchPanes': {'team': {}}, 'searchPanes_null': {'team': {}}},
+    ],
+    ids=['default-options-form', 'default-options-json', 'selection', 'empty-pane-list', 'empty-pane-object'],
+)
+def test_what_searchpanes_sends_in_its_default_mode_parses(request_: list[tuple[str, str]] | dict[str, Any]):
+    """SPEC-P5.2: the defaults SearchPanes sends on every request, a selection with its `searchPanes_null` flag, and
+    an empty pane. Refusing the defaults would refuse every request of a table with SearchPanes; refusing a selection
+    is what the library did before PRD-F47."""
+    parse_request(request_)
+
+
+@pytest.mark.parametrize(
+    'request_',
+    [
+        [*BRACKETED, ('searchPanes_options[viewCount]', 'maybe')],
+        {'columns': [{'data': 'team'}], 'searchPanes_options': {'cascade': 1}},
+        {'columns': [{'data': 'team'}], 'searchPanes_options': {'viewTotal': 'yes'}},
+    ],
+    ids=['view-count-text', 'cascade-json-number', 'view-total-json-text'],
+)
+def test_a_searchpanes_option_that_is_neither_true_nor_false_is_malformed(
+    request_: list[tuple[str, str]] | dict[str, Any],
+):
+    """SPEC-F47.9: SearchPanes sends `true` or `false` (decision 020); reading anything else as false would answer a
+    mode the client may have asked for, and `viewCount`, though not read, is checked as the other two."""
+    with pytest.raises(MalformedRequest):
+        parse_request(request_)
+
+
+def test_searchpanes_null_and_searchpanes_last_are_not_read():
+    """SPEC-F47.9: the flag is also true for a JSON `0` or `false` (decision 020), so the value decides, never the
+    flag; a request with the flag and no selection is the base request. Reading it as an empty-option selection would
+    filter the table with nothing selected."""
+    flagged = [('searchPanes_null[team][0]', 'true'), ('searchPanesLast', 'team')]
+    assert parse_request(BRACKETED + flagged) == parse_request(BRACKETED)
+    body = {'columns': [{'data': 'team'}]}
+    assert parse_request({**body, 'searchPanes_null': {'team': {'0': True}}}) == parse_request(body)
 
 
 def test_idle_searchpanes_and_columncontrol_parameters_are_accepted():
-    """SPEC-P5.3: SearchPanes sends its options, and ColumnControl an empty search, on every request."""
+    """SPEC-P5.3: SearchPanes sends an empty pane, and ColumnControl an empty search, on every request."""
     idle = [
-        ('searchPanes_options[cascade]', 'false'),
-        ('searchPanes_options[viewTotal]', 'false'),
         ('columns[2][columnControl][search][value]', ''),
         ('columns[2][columnControl][search][logic]', 'contains'),
         ('columns[2][columnControl][search][type]', 'text'),
@@ -812,19 +872,6 @@ def test_an_index_too_long_for_a_number_is_refused():
     """SPEC-P7.1: a `MalformedRequest`, not a `ValueError` from converting the index."""
     with pytest.raises(MalformedRequest, match='columns'):
         parse_request([(f'columns[{"1" * 5000}][data]', 'a')])
-
-
-def test_an_idle_searchpanes_body_is_accepted_and_a_selection_is_not():
-    """SPEC-P5.2: SearchPanes sends an empty pane (an object, or JSON `[]`) on every request; only a selection is a
-    filter."""
-    idle = {'searchPanes': {'team': {}, 'colour': []}, 'searchPanes_null': {'team': {}}}
-    assert (
-        parse_request({'columns': [{'data': 'a'}], **idle}).columns
-        == parse_request({'columns': [{'data': 'a'}]}).columns
-    )
-    with pytest.raises(MalformedRequest) as refused:
-        parse_request({'searchPanes': {'team': {'0': 'red'}}})
-    assert str(refused.value) == 'Invalid searchPanes parameter.'
 
 
 def test_a_multi_dict_keeps_every_value_of_a_repeated_key():
@@ -1179,6 +1226,34 @@ def test_an_answer_holds_only_what_datatables_reads():
     }
 
 
+def test_an_answer_with_option_lists_holds_them_under_searchpanes_options_with_the_empty_entry_value_null():
+    """SPEC-R5.2: the lists are the one key added, holding only `options`; the empty entry keeps `value: null`
+    (PRD-R8), which SearchPanes reads as the empty option. Leaving out every None, as for `error`, would drop it."""
+    lists = PaneLists(
+        options={
+            'colour': [
+                PaneOption(label='red', value='red', total=2, count=2),
+                PaneOption(label='', value=None, total=1, count=1),
+            ]
+        }
+    )
+    answer = DTResponse(draw=5, recordsTotal=3, recordsFiltered=3, searchPanes=lists)
+    assert answer.to_dict() == {
+        'draw': 5,
+        'recordsTotal': 3,
+        'recordsFiltered': 3,
+        'data': [],
+        'searchPanes': {
+            'options': {
+                'colour': [
+                    {'label': 'red', 'value': 'red', 'total': 2, 'count': 2},
+                    {'label': '', 'value': None, 'total': 1, 'count': 1},
+                ]
+            }
+        },
+    }
+
+
 def test_an_empty_list_for_a_single_value_key_is_refused():
     """A form decoder may give a key no value as an empty list; dropping the key would drop the filter."""
     with pytest.raises(MalformedRequest):
@@ -1406,7 +1481,15 @@ def test_of_two_malformed_parameters_the_earlier_check_is_named(body: dict[str, 
 
 def test_a_response_holds_exactly_the_fields_datatables_and_the_error_use():
     """SPEC-R5.1: a field added to the model would reach every client; a field dropped would break one."""
-    assert list(DTResponse.model_fields) == ['draw', 'recordsTotal', 'recordsFiltered', 'data', 'error', 'errorCode']
+    assert list(DTResponse.model_fields) == [
+        'draw',
+        'recordsTotal',
+        'recordsFiltered',
+        'data',
+        'error',
+        'errorCode',
+        'searchPanes',
+    ]
 
 
 @pytest.mark.parametrize('name', ['error_code', 'records_total', 'metadata'])

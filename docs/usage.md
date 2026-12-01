@@ -438,6 +438,71 @@ logging.getLogger('datatables_backend').addHandler(handler)
 A refused number then logs `{"event": "datatables_number_unreadable", "level": "warning", "error_code":
 "invalid_number", "column": "age"}` (RUN 2026-11-29 with structlog 26.1.0, on SQLite).
 
+## SearchPanes
+
+Declare `options=True` on each column whose pane lists its values, and give the panes `show: true` on the page:
+
+```python
+tickets = SQLTable(
+    ticket_table,
+    [Column('id'), Column('title'), Column('status', options=True), Column('priority', options=True)],
+    max_options=1000,  # the default: a column with more distinct values gets no list
+)
+```
+
+```js
+new DataTable('#tickets', {
+  serverSide: true,
+  ajax: { url: '/tickets/table', type: 'POST' },
+  layout: { top1: 'searchPanes' },
+  columns: [{ data: 'id' }, { data: 'title' }, { data: 'status' }, { data: 'priority' }],
+  columnDefs: [{ searchPanes: { show: true }, targets: [2, 3] }],
+});
+```
+
+- **The lists.** Every SearchPanes request carries `searchPanes_options`, and the answer to it carries
+  `searchPanes.options`: for each request column whose declared column has `options=True`, keyed by its `data`, every
+  distinct value with the rows that hold it under the table's `base_filter` and the request's `scope`. The rows that
+  hold no value (NULL, or `''` where the column stores text) are one entry with `value: null`, last, which the pane
+  shows as its empty message. A list is whole or absent: a column with more entries than `max_options` gets none, its
+  pane shows "No data available in table", and the library logs the WARNING `datatables_too_many_options` naming the
+  column. Without `show: true` (or a `threshold`) SearchPanes hides a pane whose column has many distinct values for
+  the table's size.
+- **What it costs.** The lists are read on every request that asks for them, after the page: on SQL two queries per
+  listed column (a grouped count and a count of the empty rows), on OpenSearch one search of aggregations. SearchPanes
+  in its default mode shows the lists of the first answer only, so later reads change nothing on the page; whether to
+  cache them or send them on the first draw only is #341.
+- **Which columns.** On SQL a column whose type is a string type or an `Enum`, an integer, a `Numeric` that is no float,
+  or a `Boolean`, declared as that kind; on OpenSearch a string column with a keyword field, a `long`, `integer`,
+  `short` or `byte` field, and a boolean. On OpenSearch a value longer than the keyword field's `ignore_above` (256
+  under dynamic mapping) is in no list, as the field holds no term for it; it could not be selected anyway, being over
+  255 characters. A float, a date, a column with a `search_value` hook or one declared
+  `searchable=False` raises `SchemaError` when the table is built. `check_mapping` reports a listed column on a
+  `wildcard` field, whose counts OpenSearch gets wrong, or on a field without doc values.
+- **The selection.** A selected value finds the rows that hold it as the database compares it, with no case folding,
+  so each count shown is the rows it finds; under a case-insensitive collation (MySQL's default) `Red` and `red` are
+  one entry. The empty entry finds the rows without a value. A selection is answered on any searchable column, also
+  one you list yourself, and goes through the column's `search_value` hook, so a list of your own sends the plain value.
+- **The label is HTML.** SearchPanes writes an entry's `label` into the page as HTML, so the library HTML-escapes it
+  and keeps `value` as stored: a value `a<b` shows as `a<b`, and selecting it sends `a<b`. A client that renders the
+  label as text would show `a&lt;b`; have it show `value`, and its own empty message for `null`. A list you add
+  yourself is yours to escape.
+- **Not answered yet.** `cascadePanes` and `viewTotal` are refused with 422 until #342. DataTables 2 sends no JSON
+  body of its own, and an `ajax.data` that returns a string breaks SearchPanes, as it breaks ColumnControl; send the
+  default form, or use DataTables 3's `submitAs: 'json'`.
+
+A list of your own, for a column you do not declare `options=True`, goes into the dumped answer, beside the library's
+lists when it sends some:
+
+```python
+answer = (await tickets.fetch(params, session)).to_dict()
+lists = answer.setdefault('searchPanes', {'options': {}})['options']
+lists['owner'] = [{'label': html.escape(name), 'value': name, 'total': rows, 'count': rows} for name, rows in owners]
+```
+
+Read it under the table's `base_filter` and the request's `scope`, as the library does. What SearchPanes sends and
+reads was run in [decision 020](decisions/020-searchpanes-on-the-wire.md).
+
 ## ColumnControl list options from the data
 
 A ColumnControl list (`searchList`) shows the options you give it as static `options` on the control, as the README

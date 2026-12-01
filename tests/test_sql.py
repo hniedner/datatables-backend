@@ -3969,6 +3969,28 @@ def test_a_request_searches_at_most_64_columns(session: Session, searched: int, 
         refused(response)
 
 
+@pytest.mark.parametrize(('searched', 'answered'), [(63, True), (64, False)], ids=['63-and-a-pane', '64-and-a-pane'])
+def test_a_searchpanes_pane_is_one_of_the_64_column_searches(session: Session, searched: int, *, answered: bool):
+    """SPEC-F47.8, PRD-F38: a pane holding a value counts as a column search, so a client cannot add 64 panes, each
+    a list of 256 values, beside 64 column searches."""
+    names = ('name',) * searched
+    params = request(*names, column_search={'name': {'value': 'Ann'}}, searchPanes={'name': ['Ann']})
+    response = table.fetch_sync(params, session)
+    if answered:
+        assert ids(response) == [1]
+    else:
+        refused(response)
+
+
+@pytest.mark.parametrize(('plain', 'answered'), [(958, True), (959, False)], ids=['960', '961'])
+def test_a_searchpanes_value_is_a_condition_of_the_budget(session: Session, plain: int, *, answered: bool):
+    """SPEC-F47.8, PRD-C17: one word over ``plain`` columns and the hooked `secret` is ``plain`` + 1 conditions, and a
+    pane value one more: 960 are answered, 961 refused before any query, as SQL Server's parameter limit needs."""
+    wide, params = hooked_wide_request(plain, search='ann', searchPanes={'e0': ['a']})
+    response = wide.fetch_sync(params, session)
+    assert response.errorCode == (None if answered else 'request_too_large')
+
+
 def test_the_global_search_covers_a_column_once_however_often_the_request_names_it(session: Session):
     """SPEC-F38.7: the column `name` named 1,000 times asks the database the same as when it is named once."""
     statements: list[str] = []
@@ -5918,3 +5940,420 @@ def test_a_search_none_of_whose_columns_can_be_searched_for_text_is_refused(sess
     assert refused(_asked(session, using=only_boolean, among=('id', 'active'), search=fixed)) == reason
     mixed = _group('groups', 'ann', 'name', 'active', among=names)
     assert sorted(ids(_asked(session, using=booleans, among=names, search=mixed))) == [1, 3]
+
+
+# -- SearchPanes: selections (PRD-F47) and option lists (PRD-R8) ---
+
+#: The spec's `items` rows (spec/README.md) on `dtb_test_people`, from id 11, so that the base filter `id > 10` keeps
+#: them apart from ROWS: `colour` is `team`, `price` `age`, `made` `born`, `at` `seen_tz`, `note` `email_address`.
+#: Row n of the spec is id 10 + n.
+ITEM_ROWS: list[dict[str, Any]] = [
+    {'id': 11, 'name': 'Red Apple', 'team': 'red', 'age': 7, 'born': date(2024, 3, 5),
+     'seen_tz': datetime(2024, 3, 5, 23, 30, tzinfo=UTC), 'active': True, 'email_address': None,
+     'secret': 'enc:Alpha'},
+    {'id': 12, 'name': 'reddish pear', 'team': 'reddish', 'age': 17, 'born': date(2024, 12, 31),
+     'seen_tz': datetime(2024, 3, 6, 0, 30, tzinfo=UTC), 'active': False, 'email_address': '',
+     'secret': 'enc:Beta'},
+    {'id': 13, 'name': 'Blue 50% plum', 'team': 'blue', 'age': 8, 'born': None, 'seen_tz': None, 'active': None,
+     'email_address': 'x_y', 'secret': 'enc:Gamma'},
+    {'id': 14, 'name': 'ÄPFEL', 'team': 'RED', 'age': None, 'born': date(2023, 1, 1),
+     'seen_tz': datetime(2023, 1, 1, 12, 0, tzinfo=UTC), 'active': True, 'email_address': '5" pipe',
+     'secret': 'enc:Delta'},
+]  # fmt: skip
+ITEMS = ('id', 'name', 'colour', 'price', 'made', 'at', 'active', 'note', 'secret')
+ITEM_FIELDS = {'colour': 'team', 'price': 'age', 'made': 'born', 'at': 'seen_tz', 'note': 'email_address'}
+#: What SearchPanes sends on every request (decision 020): the request asks for the option lists
+PANE_OPTIONS: dict[str, Any] = {'searchPanes_options': {'cascade': False, 'viewCount': True, 'viewTotal': False}}
+
+
+def item_table(
+    *,
+    options: tuple[str, ...] = ('colour', 'price', 'active', 'note'),
+    unsearchable: tuple[str, ...] = (),
+    base_filter: ColumnElement[bool] | None = None,
+    max_options: int = 1000,
+) -> SQLTable:
+    """The `items` table of the spec, `options` declared on the columns ``options``."""
+    columns = [
+        Column(name, field=ITEM_FIELDS.get(name), options=name in options, searchable=name not in unsearchable)
+        for name in ITEMS[:-1]
+    ]
+    columns.append(Column('secret', search_value=lambda text: f'enc:{text}', orderable=False))
+    kept = people.c.id > 10 if base_filter is None else and_(people.c.id > 10, base_filter)
+    return SQLTable(people, columns, base_filter=kept, max_options=max_options)
+
+
+items = item_table()
+
+
+@pytest.fixture
+def item_rows(session: Session) -> None:
+    session.execute(people.insert(), ITEM_ROWS)
+
+
+def case_folded_by_collation(session: Session) -> bool:
+    """MySQL's and MariaDB's default collations and SQL Server's `Latin1_General_CI_AS` compare `red` and `RED` as
+    equal; SQLite and PostgreSQL tell them apart."""
+    return session.get_bind().dialect.name in ('mysql', 'mariadb', 'mssql')
+
+
+def item_ids(response: DTResponse) -> list[int]:
+    """The spec's row numbers of the rows answered."""
+    return [row_id - 10 for row_id in ids(response)]
+
+
+def item_request(*, names: tuple[str, ...] = ITEMS, **body: Any) -> DTParams:
+    return request(*names, **body)
+
+
+def item_form(*pairs: tuple[str, str]) -> DTParams:
+    """The base request for ITEMS as a form body, with ``pairs`` added."""
+    form = [('draw', '1'), ('start', '0'), ('length', '10')]
+    for index, name in enumerate(ITEMS):
+        form += [(f'columns[{index}][data]', name), (f'columns[{index}][searchable]', 'true')]
+    return parse_request([*form, *pairs])
+
+
+def selected(session: Session, panes: dict[str, Any], table: SQLTable = items, **body: Any) -> list[int]:
+    """The spec's rows the selection ``panes`` finds."""
+    return item_ids(table.fetch_sync(item_request(searchPanes=panes, **body), session))
+
+
+def listed(response: DTResponse) -> dict[str, list[dict[str, Any]]]:
+    """The option lists of an answer, each entry as a dict."""
+    assert response.error is None, response.error
+    assert response.searchPanes is not None, 'the answer carries no option lists'
+    return {name: [entry.model_dump() for entry in entries] for name, entries in response.searchPanes.options.items()}
+
+
+def option(value: str, total: int = 1, label: str | None = None) -> dict[str, Any]:
+    return {'label': value if label is None else label, 'value': value, 'total': total, 'count': total}
+
+
+def empty_option(total: int) -> dict[str, Any]:
+    return {'label': '', 'value': None, 'total': total, 'count': total}
+
+
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize(('value', 'apart'), [('red', [1]), ('RED', [4])])
+def test_a_pane_selection_compares_as_the_database_compares_the_column_and_adds_no_case_folding(
+    session: Session, value: str, apart: list[int]
+):
+    """SPEC-F47.1, PRD-D21: a selection is plain equality, so its rows are the count its option lists (PRD-R8);
+    folded, `red` would find rows 1 and 4 while its option says 1. Where the collation ignores case, it is the
+    database that finds both. The multi-select `red` on the same column still folds (PRD-F9): the pane's rule must
+    not leak into it."""
+    expected = [1, 4] if case_folded_by_collation(session) else apart
+    assert selected(session, {'colour': [value]}) == expected
+    multi = items.fetch_sync(item_request(column_search={'colour': {'multi_values': ['red']}}), session)
+    assert item_ids(multi) == [1, 4]
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_the_values_of_a_pane_are_ored_and_panes_and_other_filters_are_anded(session: Session):
+    """SPEC-F47.2: an AND inside a pane finds nothing, an OR across panes too much, and a selection that ignored the
+    global search finds row 1."""
+    folded = case_folded_by_collation(session)
+    assert selected(session, {'colour': ['red', 'blue']}) == ([1, 3, 4] if folded else [1, 3])
+    assert selected(session, {'colour': ['red'], 'active': ['true']}) == ([1, 4] if folded else [1])
+    assert selected(session, {'colour': ['red']}, search={'value': 'pear'}) == []
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_pane_names_the_request_column_by_its_data_and_only_a_declared_searchable_column(session: Session):
+    """SPEC-F47.3, PRD-D6: request column 2 is sent as `data` `tint` and `name` `colour`, so the pane `tint` is the
+    declared `colour`. A pane on a column the server did not declare, or declares unsearchable, is refused as a column
+    search on it is, never dropped (which would answer every row)."""
+    tint = {'colour': {'data': 'tint', 'name': 'colour'}}
+    assert item_ids(items.fetch_sync(item_request(flags=tint, searchPanes={'tint': ['blue']}), session)) == [3]
+    refused(items.fetch_sync(item_request(searchPanes={'nope': ['blue']}), session))
+    closed = item_table(options=(), unsearchable=('colour',))  # an option list on it is refused (SPEC-R8.9)
+    refused(closed.fetch_sync(item_request(searchPanes={'colour': ['blue']}), session))
+
+
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize(
+    ('panes', 'expected'),
+    [
+        ({'price': ['7']}, [1]),
+        ({'price': ['7.0']}, [1]),  # a number, not the text `7`
+        ({'active': ['true']}, [1, 4]),
+        ({'active': ['1']}, [1, 4]),
+        ({'active': [True]}, [1, 4]),  # a JSON boolean
+        ({'made': ['2024-03-05']}, [1]),
+        ({'at': ['2024-03-05']}, [1]),  # row 1's UTC day; row 2 is 00:30 UTC on the 6th
+    ],
+    ids=['number', 'number-spelled-otherwise', 'boolean-text', 'boolean-digit', 'boolean-json', 'date', 'date-time'],
+)
+def test_a_pane_value_is_read_by_the_declared_type_of_its_column(
+    session: Session, panes: dict[str, Any], expected: list[int]
+):
+    """SPEC-F47.4: compared as text, `7.0` finds nothing and `true` no boolean; a date-time compared with the day's
+    text finds nothing."""
+    assert selected(session, panes) == expected
+
+
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize(
+    ('panes', 'code'), [({'price': ['abc']}, 'invalid_number'), ({'active': ['yes']}, 'invalid_filter')]
+)
+def test_a_pane_value_its_column_cannot_read_is_refused(session: Session, panes: dict[str, Any], code: str):
+    """SPEC-F47.4: answered as no row, the user would not learn that the value was no number or boolean."""
+    refused(items.fetch_sync(item_request(searchPanes=panes), session), code)
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_the_empty_option_selects_null_and_the_empty_string_in_a_form_and_in_json(session: Session):
+    """SPEC-F47.5, PRD-F26: SearchPanes sends the empty option as `''` in a form and as `null` in JSON (decision 020);
+    either alone (NULL or `''`) would miss a row the option counts."""
+    assert item_ids(items.fetch_sync(item_form(('searchPanes[note][0]', '')), session)) == [1, 2]
+    assert selected(session, {'note': [None]}) == [1, 2]
+    assert selected(session, {'note': ['']}) == [1, 2]
+    assert selected(session, {'price': ['']}) == [4]
+    assert selected(session, {'note': ['', 'x_y']}) == [1, 2, 3]
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_pane_on_a_hooked_column_goes_through_the_hook(session: Session):
+    """SPEC-F47.6, PRD-D9: every value a client sends for a hooked column goes through the hook, so `Alpha` finds the
+    stored `enc:Alpha`, and the stored text itself finds nothing."""
+    assert selected(session, {'secret': ['Alpha']}) == [1]
+    assert selected(session, {'secret': ['enc:Alpha']}) == []
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_json_selection_is_read_by_its_values_and_never_by_the_null_flag(session: Session):
+    """SPEC-F47.7, decision 020: SearchPanes sends an object keyed by index, an idle empty pane, and a
+    `searchPanes_null` flag that is false here; a JSON `0` or `false` on a string column is its JSON text, which the
+    flag would wrongly call the empty option."""
+    body: dict[str, Any] = {
+        'searchPanes': {'colour': {'0': 'blue'}, 'note': {}},
+        'searchPanes_null': {'colour': {'0': False}, 'note': {}},
+    }
+    assert item_ids(items.fetch_sync(item_request(**body), session)) == [3]
+    session.execute(
+        people.insert(), [{'id': 15, 'team': '0', 'secret': 's'}, {'id': 16, 'team': 'false', 'secret': 's'}]
+    )
+    assert selected(session, {'colour': [0]}) == [5]
+    assert selected(session, {'colour': [False]}) == [6]
+
+
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize(
+    ('panes', 'code'),
+    [
+        ({'colour': [f'v{n}' for n in range(257)]}, 'invalid_filter'),
+        ({'colour': [f'v{n}' for n in range(256)], 'note': [f'v{n}' for n in range(257)]}, 'invalid_filter'),
+        ({'colour': ['a' * 256]}, 'value_too_long'),
+        ({'colour': ['a\tb']}, 'invalid_character'),
+    ],
+    ids=['257-values', '256-and-257', '256-code-points', 'tab'],
+)
+def test_a_pane_is_bounded_as_any_list_and_value_the_client_sends(session: Session, panes: dict[str, Any], code: str):
+    """SPEC-F47.8, PRD-F38, PRD-F14, PRD-F15: unbounded, a pane is query work without limit, and a control character
+    once cut a pattern short on SQLite."""
+    refused(items.fetch_sync(item_request(searchPanes=panes), session), code)
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_panes_count_among_the_lists_of_a_request(session: Session):
+    """SPEC-F47.8, PRD-F38: two panes of 256 values are answered, and a third list of one value takes the request over
+    the 512 values all lists hold together. Not counted, panes would let a request past the bound."""
+    full = {'colour': ['red', *(f'v{n}' for n in range(255))], 'note': [f'v{n}' for n in range(256)]}
+    assert selected(session, full) == []  # `note` holds none of its values
+    one_more: dict[str, Any] = {'column_search': {'name': {'multi_values': ['Red Apple']}}}
+    refused(items.fetch_sync(item_request(searchPanes=full, **one_more), session))
+
+
+async def test_the_async_fetch_answers_a_selection_and_its_lists(async_session: AsyncSession):
+    """SPEC-F47.1, SPEC-R8.1 through `fetch`, which runs its statements by its own lines."""
+    await async_session.execute(people.insert(), ITEM_ROWS)
+    dialect = async_session.get_bind().dialect.name
+    response = await items.fetch(item_request(searchPanes={'colour': ['blue']}, **PANE_OPTIONS), async_session)
+    assert item_ids(response) == [3]
+    colour = listed(response)['colour']
+    if dialect in ('mysql', 'mariadb', 'mssql'):
+        assert len(colour) == 3
+    else:
+        assert colour == [option('RED'), option('blue'), option('red'), option('reddish')]
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_an_option_list_holds_each_distinct_value_with_its_rows_in_code_point_order(session: Session):
+    """SPEC-R8.1: `RED` before `blue` is code-point order, not the collation's, and each `label` is its `value` (no
+    markup to escape). Under a case-insensitive collation `red` and `RED` are one value of the database, so one entry
+    of 2 rows; which spelling the database gives is not stated (PRD-R8), so the test takes either."""
+    colour = listed(items.fetch_sync(item_request(**PANE_OPTIONS), session))['colour']
+    if not case_folded_by_collation(session):
+        assert colour == [option('RED'), option('blue'), option('red'), option('reddish')]
+        return
+    values = [entry['value'] for entry in colour]
+    assert len(values) == 3
+    assert values == sorted(values)
+    assert {entry['value'].lower(): entry['total'] for entry in colour} == {'red': 2, 'blue': 1, 'reddish': 1}
+    assert all(entry['count'] == entry['total'] and entry['label'] == entry['value'] for entry in colour)
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_option_lists_are_ordered_by_type_with_the_empty_entry_last_and_labels_escaped(session: Session):
+    """SPEC-R8.2: numbers as numbers (`17` after `8`), booleans as `false` and `true`, NULL and `''` one empty entry
+    last with `value` None; `"` escaped in the label and kept in the value, which a selection sends back."""
+    lists = listed(items.fetch_sync(item_request(**PANE_OPTIONS), session))
+    assert lists['price'] == [option('7'), option('8'), option('17'), empty_option(1)]
+    assert lists['active'] == [option('false'), option('true', 2), empty_option(1)]
+    assert lists['note'] == [option('5" pipe', label='5&quot; pipe'), option('x_y'), empty_option(2)]
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_label_is_html_escaped_and_its_value_selects_the_row(session: Session):
+    """SPEC-R8.3, PRD-R7: SearchPanes writes a label into the page as HTML (decision 020), so stored markup must not
+    become markup there; the value stays the stored text, or selecting it would find nothing."""
+    markup = '<b>&\'"'
+    session.execute(people.insert(), [{'id': 15, 'team': markup, 'secret': 's'}])
+    colour = listed(items.fetch_sync(item_request(**PANE_OPTIONS), session))['colour']
+    assert option(markup, label='&lt;b&gt;&amp;&#x27;&quot;') in colour
+    assert selected(session, {'colour': [markup]}) == [5]
+
+
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize('limited_by', ['base-filter', 'scope'])
+def test_option_lists_read_the_base_filter_and_the_scope_and_nothing_else(session: Session, limited_by: str):
+    """SPEC-R8.4: a list that ignored the base filter would offer values the user may not see; one that read the
+    request's search would change under the user while they type."""
+    keep = people.c.age > 7
+    table = item_table(base_filter=keep) if limited_by == 'base-filter' else items
+    scope = keep if limited_by == 'scope' else None
+    for search in ('', 'apple'):
+        params = item_request(search={'value': search}, **PANE_OPTIONS)
+        colour = listed(table.fetch_sync(params, session, scope=scope))['colour']
+        assert colour == [option('blue'), option('reddish')], search
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_option_lists_are_keyed_by_data_and_only_where_the_request_asks_for_them(session: Session):
+    """SPEC-R8.6: SearchPanes reads a list by the column's `data` (decision 020); a list under the declared name, one
+    for a column the request does not show, or lists for a request that did not ask, would be answered for nothing
+    (or, by name, not found)."""
+    tint = {'colour': {'data': 'tint', 'name': 'colour'}}
+    keyed = listed(items.fetch_sync(item_request(flags=tint, **PANE_OPTIONS), session))
+    assert 'tint' in keyed
+    assert 'colour' not in keyed
+    shown = listed(items.fetch_sync(item_request(names=('id', 'colour'), **PANE_OPTIONS), session))
+    assert set(shown) == {'colour'}
+    for response in (
+        items.fetch_sync(item_request(), session),
+        items.fetch_sync(item_request(names=('id', 'name'), **PANE_OPTIONS), session),
+    ):
+        assert response.error is None
+        assert response.searchPanes is None
+        assert 'searchPanes' not in response.to_dict()
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_column_over_max_options_gets_no_list_and_one_warning(session: Session, caplog: pytest.LogCaptureFixture):
+    """SPEC-R8.7: a list is sent whole or not at all, never cut, and the operator learns which column and which bound.
+    Under a case-insensitive collation `RED` is `red`, so a fifth colour keeps `colour` at 4 entries there."""
+    if case_folded_by_collation(session):
+        session.execute(people.insert(), [{'id': 15, 'team': 'green', 'secret': 's'}])
+    capped = item_table(options=('colour', 'active'), max_options=3)
+    with caplog.at_level(logging.DEBUG, logger='datatables_backend'):
+        lists = listed(capped.fetch_sync(item_request(**PANE_OPTIONS), session))
+    assert set(lists) == {'active'}
+    assert logged(caplog) == ['datatables_too_many_options']
+    [record] = caplog.records
+    assert (getattr(record, 'column', None), getattr(record, 'max_options', None)) == ('colour', 3)
+    only_colour = item_table(options=('colour',), max_options=3)
+    assert only_colour.fetch_sync(item_request(**PANE_OPTIONS), session).searchPanes is None
+    roomy = item_table(options=('colour',), max_options=4)
+    assert len(listed(roomy.fetch_sync(item_request(**PANE_OPTIONS), session))['colour']) == 4
+
+
+@pytest.mark.parametrize(
+    ('max_options', 'error'), [(0, ValueError), ('5', TypeError), (True, TypeError)], ids=['zero', 'text', 'bool']
+)
+def test_max_options_that_is_no_positive_whole_number_fails_when_the_table_is_built(max_options: Any, error: type):
+    """SPEC-R8.7: 0 would leave out every list with a warning per request, and `'5'` or `True` would compare as
+    something other than the bound the integrator meant; found at start-up, not on a user's request."""
+    with pytest.raises(error):
+        SQLTable(people, [Column('id'), Column('team', options=True)], max_options=max_options)
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_refused_request_runs_no_list_query_and_an_answered_one_reads_its_lists_after_the_page(session: Session):
+    """SPEC-R8.8, PRD-E7: the lists of a refused request would be work for an answer nobody gets, and reading them
+    before the page would delay every page. The statements with `searchPanes_options` are those without it, then the
+    list queries."""
+
+    def statements_of(params: DTParams) -> tuple[DTResponse, list[str]]:
+        sent: list[str] = []
+        listen = lambda *args: sent.append(args[2])  # noqa: E731
+        event.listen(session.get_bind(), 'before_cursor_execute', listen)
+        try:
+            response = items.fetch_sync(params, session)
+        finally:
+            event.remove(session.get_bind(), 'before_cursor_execute', listen)
+        return response, [statement for statement in sent if 'dtb_test_people' in statement]
+
+    mistake, mistake_sent = statements_of(item_request(searchPanes={'nope': ['x']}, **PANE_OPTIONS))
+    refused(mistake)
+    assert (mistake.searchPanes, mistake_sent) == (None, [])
+    columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ITEMS]
+    beyond = {'draw': 1, 'start': 0, 'length': -1, 'columns': columns}
+    _, plain_sent = statements_of(parse_request(beyond, max_length=2))
+    too_many, too_many_sent = statements_of(parse_request({**beyond, **PANE_OPTIONS}, max_length=2))
+    refused(too_many, 'page_out_of_range')
+    assert (too_many.searchPanes, too_many_sent) == (None, plain_sent)
+    _, page_sent = statements_of(item_request())
+    answered, answered_sent = statements_of(item_request(**PANE_OPTIONS))
+    assert listed(answered)
+    assert answered_sent[: len(page_sent)] == page_sent
+    assert len(answered_sent) > len(page_sent)
+
+
+#: The SQL types `options=True` is declared on (SPEC-R8.9): never created, only declared
+OPTION_TYPES = Table(
+    'dtb_test_option_types',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True),
+    SQLColumn('text', String(20)),
+    SQLColumn('kind', Enum('a', 'b', name='dtb_test_option_kind')),
+    SQLColumn('whole', Integer),
+    SQLColumn('exact', Numeric(10, 2)),
+    SQLColumn('flag', Boolean),
+    SQLColumn('real', Float),
+    SQLColumn('doc', postgresql.JSON),
+    SQLColumn('day', Date),
+)
+
+
+@pytest.mark.parametrize(
+    ('source', 'column'),
+    [
+        (OPTION_TYPES, Column('text', searchable=False, options=True)),
+        (OPTION_TYPES, Column('text', search_value=lambda text: f'enc:{text}', options=True)),
+        (OPTION_TYPES, Column('day', options=True)),
+        (OPTION_TYPES, Column('real', options=True)),
+        (OPTION_TYPES, Column('doc', type='string', options=True)),
+        (
+            select(OPTION_TYPES.c.id, literal_column('text').label('untyped')).subquery(),
+            Column('untyped', type='string', options=True),
+        ),
+        (OPTION_TYPES, Column('whole', type='string', options=True)),
+    ],
+    ids=['unsearchable', 'hooked', 'date', 'float', 'json', 'untyped-expression', 'integer-declared-string'],
+)
+def test_options_on_a_column_whose_values_cannot_be_listed_and_selected_fails_when_the_table_is_built(
+    source: Any, column: Column
+):
+    """SPEC-R8.9: an unsearchable column's option could not be selected, a hooked one lists stored text the hook would
+    change again, and a float's, a date's, a JSON's or an untyped expression's grouping and equality are not shown to
+    agree (PRD-R8); an integer declared `string` would be selected as text. Each found at start-up, naming the column."""
+    with pytest.raises(SchemaError, match=f'"{column.name}"'):
+        SQLTable(source, [Column('id'), column])
+
+
+def test_options_on_a_string_enum_integer_numeric_or_boolean_column_builds():
+    """SPEC-R8.9: the types PRD-R8 accepts; a rule that refused one would leave a supported column without its list."""
+    accepted = [Column(name, options=True) for name in ('text', 'kind', 'whole', 'exact', 'flag')]
+    table = SQLTable(OPTION_TYPES, [Column('id'), *accepted])
+    assert [column.name for column in table.columns if column.options] == ['text', 'kind', 'whole', 'exact', 'flag']

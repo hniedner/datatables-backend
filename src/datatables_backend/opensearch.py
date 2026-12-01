@@ -32,6 +32,7 @@ from ._plan import AnyEquals
 from ._plan import AnyOneOf
 from ._plan import Capabilities
 from ._plan import Contains
+from ._plan import Counted
 from ._plan import Days
 from ._plan import Empty
 from ._plan import Equals
@@ -43,14 +44,19 @@ from ._plan import OneOf
 from ._plan import Part
 from ._plan import Plan
 from ._plan import Range
+from ._plan import TextOneOf
 from ._plan import check_declaration
 from ._plan import check_flags
 from ._plan import check_hook
+from ._plan import check_max_options
 from ._plan import check_name
+from ._plan import check_options
 from ._plan import check_type
 from ._plan import day_bounds
 from ._plan import declared_key
+from ._plan import listed_columns
 from ._plan import mistake
+from ._plan import option_lists
 from ._plan import plan
 from ._plan import refused
 from ._plan import refused_with_counts
@@ -69,6 +75,7 @@ from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import InvalidFilter
+from .protocol import PaneLists
 from .protocol import PartialResultError
 from .protocol import SchemaError
 from .rows import RowHooks
@@ -222,6 +229,36 @@ class _CountBody(TypedDict):
     query: _Query
 
 
+class _ListBody(TypedDict):
+    """The search of the option lists (PRD-R8): no hits, an aggregation of each listed column's values and one of its
+    empty documents."""
+
+    query: _Query
+    size: int
+    aggs: dict[str, _Query]
+
+
+class _Bucket(TypedDict):
+    key: object
+    doc_count: int
+
+
+class _BooleanBucket(_Bucket):
+    """A boolean field's bucket, whose ``key`` is 1 or 0."""
+
+    key_as_string: str
+
+
+class _Terms(TypedDict):
+    buckets: list[_Bucket]
+    sum_other_doc_count: int
+    doc_count_error_upper_bound: int
+
+
+#: The whole-number kinds a list is read from: a float's bucket key and its equality are not shown to agree (PRD-R8)
+_LISTED_NUMBERS = frozenset({'long', 'integer', 'short', 'byte'})
+
+
 @dataclass(frozen=True)
 class _Request:
     search: _SearchBody
@@ -233,6 +270,9 @@ class _Request:
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
     #: async requests of one table run half way together. Empty when the table has no cache.
     key: str = ''
+    #: The option lists the request asks for, by the key each goes under, and the one search that reads them all
+    lists: tuple[tuple[str, Column], ...] = ()
+    list_body: _ListBody | None = None
 
     @property
     def filtered_count(self) -> _CountBody:
@@ -273,6 +313,7 @@ class SearchTable:
         rows: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_result_window: int = _MAX_RESULT_WINDOW,
+        max_options: int = 1000,
     ) -> None:
         self.index: str = index
         self.columns: tuple[Column, ...] = tuple(_held(column) for column in columns)
@@ -280,6 +321,7 @@ class SearchTable:
         self.rows: RowHooks = rows or RowHooks()
         self.total_cache: TotalStore | AsyncTotalStore | None = total_cache
         self.max_result_window: int = max_result_window
+        self.max_options: int = check_max_options(max_options)
         check_declaration(self.columns, _describe)
         if unique_key is None:
             raise SchemaError(
@@ -304,6 +346,7 @@ class SearchTable:
             )
         _check_unused_kinds(self.columns, self.unique_key)
         _check_number_kinds(self.columns)
+        check_options(self.columns, _describe, _unlistable)
 
     async def fetch(
         self, params: DTParams, client: _AsyncClient, /, *, scope: Mapping[str, object] | None = None
@@ -340,11 +383,13 @@ class SearchTable:
         total = await self._total_async(client, request, filtered)
         page = self._counted_page(params, request, total, filtered)
         if isinstance(page, DTResponse):
-            return page
+            return await self._with_lists_async(page, request, client)
         body, reverse = page
         answer = await client.search(index=self.index, body=body)
         _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
-        return self._response(params, answer, total, filtered, reverse=reverse)
+        return await self._with_lists_async(
+            self._response(params, answer, total, filtered, reverse=reverse), request, client
+        )
 
     async def _fetch_within(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
         """A page within the window: the search first; then a count of its query when the search's total is only a
@@ -354,7 +399,7 @@ class SearchTable:
         if _lower_bound(answer):
             filtered = self._count(await client.count(index=self.index, body=request.filtered_count))
         total = await self._total_async(client, request, filtered)
-        return self._response(params, answer, total, filtered)
+        return await self._with_lists_async(self._response(params, answer, total, filtered), request, client)
 
     def fetch_sync(
         self, params: DTParams, client: _SyncClient, /, *, scope: Mapping[str, object] | None = None
@@ -380,11 +425,11 @@ class SearchTable:
         total = self._total(client, request, filtered)
         page = self._counted_page(params, request, total, filtered)
         if isinstance(page, DTResponse):
-            return page
+            return self._with_lists(page, request, client)
         body, reverse = page
         answer = client.search(index=self.index, body=body)
         _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
-        return self._response(params, answer, total, filtered, reverse=reverse)
+        return self._with_lists(self._response(params, answer, total, filtered, reverse=reverse), request, client)
 
     def _fetch_within_sync(self, params: DTParams, request: _Request, client: _SyncClient) -> DTResponse:
         """``_fetch_within`` on a sync client."""
@@ -393,7 +438,7 @@ class SearchTable:
         if _lower_bound(answer):
             filtered = self._count(client.count(index=self.index, body=request.filtered_count))
         total = self._total(client, request, filtered)
-        return self._response(params, answer, total, filtered)
+        return self._with_lists(self._response(params, answer, total, filtered), request, client)
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 
@@ -490,6 +535,7 @@ class SearchTable:
             or _keyword_mismatch(column, fields)
             or _index_mismatch(column, fields)
             or _sort_mismatch(column, fields, key=column in self.unique_key)
+            or _list_mismatch(column, fields)
         )
 
     # -- building ---------------------------------------------------------------------------------------------------
@@ -534,7 +580,24 @@ class SearchTable:
             if self.total_cache is not None
             else ''
         )
-        return _Request(search, count if request.filtered else None, counted, flipped, key)
+        lists = tuple(listed_columns(params, self.columns).items())
+        list_body = self._list_body(lists, count['query']) if lists else None
+        return _Request(search, count if request.filtered else None, counted, flipped, key, lists, list_body)
+
+    def _list_body(self, lists: Sequence[tuple[str, Column]], query: _Query) -> _ListBody:
+        """One search of the option lists under ``query``, the base filter and the scope (PRD-R8): for each listed
+        column a ``terms`` aggregation of one more bucket than ``max_options``, so that a full list is told from a cut
+        one, and a ``filter`` aggregation of the documents its empty option selects (PRD-F47)."""
+        aggs: dict[str, _Query] = {}
+        for index, (_, column) in enumerate(lists):
+            string = _type_of(column) == 'string'
+            field = cast('str', _keyword(column)) if string else column.source  # a listed string has a keyword field
+            empty: list[_Query] = [_compile(Empty(column, _type_of(column)))]
+            if string:
+                empty.append({'term': {field: ''}})
+            aggs[f'values{index}'] = {'terms': {'field': field, 'size': self.max_options + 1}}
+            aggs[f'empty{index}'] = {'filter': _any(empty) if len(empty) > 1 else empty[0]}
+        return {'query': query, 'size': 0, 'aggs': aggs}
 
     # -- running ----------------------------------------------------------------------------------------------------
 
@@ -614,6 +677,49 @@ class SearchTable:
             'page, or narrow the search so fewer rows match.',
         )
         return refused_with_counts(params, beyond, total, filtered)
+
+    def _with_lists(self, response: DTResponse, request: _Request, client: _SyncClient) -> DTResponse:
+        """``response`` with the option lists the request asks for, read after the page; a refusal carries none."""
+        if request.list_body is None or response.errorCode is not None:
+            return response
+        response.searchPanes = self._lists(client.search(index=self.index, body=request.list_body), request)
+        return response
+
+    async def _with_lists_async(self, response: DTResponse, request: _Request, client: _AsyncClient) -> DTResponse:
+        """``_with_lists`` on an async client."""
+        if request.list_body is None or response.errorCode is not None:
+            return response
+        response.searchPanes = self._lists(await client.search(index=self.index, body=request.list_body), request)
+        return response
+
+    def _lists(self, answer: Mapping[str, object], request: _Request) -> PaneLists | None:
+        """The option lists of the list search's ``answer``. Raises ``PartialResultError`` for an answer not known to
+        cover every shard; an aggregation or a count missing from it raises ``KeyError``, never reads as none."""
+        if partial_answer(answer, index=self.index):
+            raise PartialResultError(f'The option lists of {self.index} did not cover every shard.')
+        aggregations = cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
+        counted: dict[str, tuple[Column, Counted]] = {}
+        for index, (key, column) in enumerate(request.lists):
+            terms = cast('_Terms', aggregations[f'values{index}'])
+            empty = int(cast('int', aggregations[f'empty{index}']['doc_count']))
+            counted[key] = (column, self._counted(column, terms, empty))
+        return option_lists(counted, self.max_options)
+
+    def _counted(self, column: Column, terms: _Terms, empty: int) -> Counted:
+        """One column's values from its ``terms`` aggregation. The list is over the bound when a value was left out
+        (``sum_other_doc_count`` above 0) or one bucket more than ``max_options`` came back; it then gets no list, so
+        its counts are not read. A list within the bound must be exact: a ``doc_count_error_upper_bound`` above 0
+        raises ``PartialResultError``."""
+        values = [
+            (_bucket_value(column, bucket), int(bucket['doc_count']))
+            for bucket in terms['buckets']
+            if bucket['key'] != ''  # `''` is counted with the empty documents
+        ]
+        if terms['sum_other_doc_count'] > 0 or len(values) > self.max_options:
+            return Counted(values, empty, over=True)
+        if terms['doc_count_error_upper_bound'] != 0:
+            raise PartialResultError(f'The option counts of {self.index} may be wrong: a shard did not count all.')
+        return Counted(values, empty)
 
     def _response(
         self, params: DTParams, answer: Mapping[str, object], total: int, filtered: int, *, reverse: bool = False
@@ -958,6 +1064,50 @@ def _sort_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | No
     )
 
 
+def _list_mismatch(column: Column, fields: _FieldCaps) -> str | None:
+    """Whether the field ``column``'s option list reads can be listed: one without doc values answers ``aggregatable:
+    false``, and a ``terms`` aggregation on a ``wildcard`` field returns wrong buckets (OpenSearch issue 22992, open on
+    2026-11-30)."""
+    if not column.options:
+        return None
+    field = (_keyword(column) if _type_of(column) == 'string' else None) or column.source
+    types = _types(fields, field)
+    if 'wildcard' in types:
+        return (
+            f'The column "{column.name}" lists the values of "{field}", a wildcard field, whose counts OpenSearch gets '
+            'wrong. Remove options=True, or map the field as keyword.'
+        )
+    if all(entry.get('aggregatable') is not False for entry in types.values()):
+        return None
+    return (
+        f'The column "{column.name}" lists the values of "{field}", which has no doc values to count. Remove '
+        'options=True, or map the field with doc values.'
+    )
+
+
+def _unlistable(column: Column) -> str | None:
+    """Why OpenSearch cannot list the column's values, or None: a string needs its keyword field, a number one of the
+    whole-number kinds (PRD-R8)."""
+    if column.source == _DOCUMENT_ID:  # held unsearchable, so the reason is asked before the generic ones
+        return 'shows the document id, which has no value to list'
+    match _type_of(column):
+        case 'string' if _keyword(column) is None:
+            return 'is analysed text only, which has no whole values to list'
+        case 'number' if not (isinstance(column, IndexColumn) and column.number in _LISTED_NUMBERS):
+            kind = column.number if isinstance(column, IndexColumn) else None
+            return f'is a {kind} field: a list takes long, integer, short or byte'
+        case _:
+            return None
+
+
+def _bucket_value(column: Column, bucket: _Bucket) -> object:
+    """A ``terms`` bucket's value as the column's type holds it: a boolean's key is 1 or 0, its text ``true`` or
+    ``false``."""
+    if _type_of(column) == 'boolean':
+        return cast('_BooleanBucket', bucket)['key_as_string'] == 'true'
+    return bucket['key']
+
+
 # -- query building ---
 
 
@@ -1254,6 +1404,8 @@ def _one_of(node: AnyOneOf) -> _Query:
     PRD-F20), which is never one of the values sent."""
     column = node.column
     missing = [_compile(Empty(column, node.type))] if node.empty else []
+    if isinstance(node, TextOneOf) and node.blank and (whole := _keyword(column)) is not None:
+        missing.append({'term': {whole: ''}})  # a pane's empty option, which a form body sends as `''` too (PRD-F47)
     if node.type == 'date':  # each day as the range `=` gives it
         days = [_compile(Days(column, *day_bounds(day))) for day in node.values]
         return _any([*days, *missing])

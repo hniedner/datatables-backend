@@ -80,6 +80,9 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   `=`, a range or list and an order as the indexed field does, and the check returns True. A `wildcard` field with
   doc values sorted descending comes back in ascending order on OpenSearch 3 (MEASURED on 3.10.0 only) and in
   descending order on 2.19.7.
+- **SPEC-D8.10** [OS] A column declared `options=True` on a `wildcard` field, and one on a field without doc values,
+  are reported by the check, naming the column and its option list; the same column without `options` on a
+  `wildcard` field declared `orderable=False` is not.
 - **SPEC-D9.1** [all] A column search on `secret` with `Alpha` calls the hook once with `Alpha` and matches the stored
   `enc:Alpha` → rows 1; so does a hook object that is false as a bool, which was skipped before.
 - **SPEC-D10.1** [SQLite] A column declared as the expression `lower(colour)` is ordered by it: order asc → rows 3,

@@ -1,8 +1,8 @@
 # datatables-backend
 
-Answer DataTables server-side requests (paging, sorting, search and SearchBuilder filters) from SQL or OpenSearch with
-one table declaration. It is secure by default: every request is checked against that declaration before any query runs
-(see [Safety](https://github.com/hniedner/datatables-backend#safety)).
+Answer DataTables server-side requests (paging, sorting, search, SearchBuilder and SearchPanes) from SQL or OpenSearch
+with one table declaration. It is secure by default: every request is checked against that declaration before any query
+runs (see [Safety](https://github.com/hniedner/datatables-backend#safety)).
 
 [![PyPI](https://img.shields.io/pypi/v/datatables-backend)](https://pypi.org/project/datatables-backend/)
 [![CI](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml)
@@ -258,6 +258,13 @@ A value is text or a whole number. A list with static `options` shows them and i
 `columnControl: {<column>: [{label, value}]}` to the answer itself ([the recipe][usage-columncontrol]), and an answer
 with `columnControl: {}` hides a list that has none.
 
+SearchPanes is answered in its default mode: a selection finds the rows that hold the selected values, and a column
+declared `Column('status', options=True)` sends its pane the list of its values with their counts, read under the
+table's base filter and the request's scope, whole or not at all (`max_options`, default 1000). The label of each entry
+is HTML-escaped, since SearchPanes writes it into the page as HTML. `cascadePanes` and `viewTotal` are refused for now.
+Set `searchPanes: { show: true }` on those columns so that SearchPanes never hides their panes
+([the recipe][usage-searchpanes]).
+
 Options (`TotalCache` or a total store of your own, `RowHooks`, page limits, `scope=` on `fetch` for a per-user filter)
 and patterns (an answer for a failure that is not the user's, the library's log in structlog): [docs/usage.md][usage].
 
@@ -358,6 +365,7 @@ The library does not change how a database compares values. Each rule below is s
 [db-number-range]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#a-number-outside-the-range-of-a-wrongly-declared-field-fails-the-request
 [db-float-rounding]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#a-double-float-or-half_float-field-keeps--00-apart-from-00-float-and-half_float-round-a-tiny-number
 [decision-007]: https://github.com/hniedner/datatables-backend/blob/main/docs/decisions/007-columncontrol-wire-form.md#the-lists-options-under-server-side-processing-167
+[usage-searchpanes]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#searchpanes
 [usage-columncontrol]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#columncontrol-list-options-from-the-data
 [usage-check-mapping]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#check-the-declaration-against-the-mapping
 [usage]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md

@@ -70,6 +70,7 @@ from ._plan import AnyOneOf
 from ._plan import Bound
 from ._plan import Capabilities
 from ._plan import Contains
+from ._plan import Counted
 from ._plan import Days
 from ._plan import Empty
 from ._plan import Equals
@@ -83,10 +84,14 @@ from ._plan import Part
 from ._plan import Plan
 from ._plan import Range
 from ._plan import check_declaration
+from ._plan import check_max_options
 from ._plan import check_name
+from ._plan import check_options
 from ._plan import day_bounds
 from ._plan import declared_key
+from ._plan import listed_columns
 from ._plan import mistake
+from ._plan import option_lists
 from ._plan import plan
 from ._plan import refused
 from ._plan import too_many_rows
@@ -153,6 +158,9 @@ class _Statements:
     #: A request for all rows: its filtered count decides whether every row is answered (PRD-P13), so it is never read
     #: from the cache
     all_rows: bool
+    #: For each key of an option list the request asks for (PRD-R8): its column, the count of its empty rows, and its
+    #: other values grouped with their rows, at most one more than the table's ``max_options``
+    lists: dict[str, tuple[Column, Select[int], Select[object, int]]]
 
 
 class SQLTable:
@@ -172,6 +180,9 @@ class SQLTable:
         total_cache: Keeps ``recordsTotal`` (one ``COUNT(*)`` per TTL instead of per draw), which also answers
             ``recordsFiltered`` when nothing filters beyond the base filter and the scope (PRD-C8): a ``TotalCache``,
             or any ``TotalStore`` (``AsyncTotalStore`` for ``fetch`` only), PRD-C18.
+        max_options: The most entries of one option list (PRD-R8); a column with more gets no list, and a WARNING
+            ``datatables_too_many_options`` names it. Raises ``TypeError`` or ``ValueError`` unless a whole number of
+            at least 1.
     """
 
     source: FromClause
@@ -190,6 +201,7 @@ class SQLTable:
         base_filter: ColumnElement[bool] | None = None,
         rows: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
+        max_options: int = 1000,
     ) -> None:
         self.source = source
         self.columns = tuple(columns)
@@ -197,11 +209,13 @@ class SQLTable:
         self.base_filter = base_filter
         self.rows = rows or RowHooks()
         self.total_cache = total_cache
+        self.max_options: int = check_max_options(max_options)
         missing = [column.source for column in self.columns if column.source not in source.columns]
         if missing:
             raise SchemaError(f'{source} has no column {", ".join(missing)}')
         check_declaration(self.columns, self._describe)  # after the missing columns: a type is read from the source
         _check_declared_types(self.columns, source)
+        check_options(self.columns, self._describe, self._unlistable)
         self._tie_breakers = _tie_breakers_of(self.columns, source, unique_key)
 
     async def fetch(
@@ -228,7 +242,13 @@ class SQLTable:
         if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
             return refusal
         result = await source.execute(statements.page)
-        return self._response(params, total, filtered, result.mappings().all())
+        response = self._response(params, total, filtered, result.mappings().all())
+        counted: dict[str, tuple[Column, Counted]] = {}
+        for key, (column, empty, grouped) in statements.lists.items():
+            values = [(value, rows) for value, rows in await source.execute(grouped)]
+            counted[key] = (column, self._counted(values, (await source.execute(empty)).scalar_one()))
+        response.searchPanes = option_lists(counted, self.max_options)
+        return response
 
     def fetch_sync(
         self, params: DTParams, source: _SyncSource, /, *, scope: ColumnElement[bool] | None = None
@@ -248,7 +268,13 @@ class SQLTable:
         if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
             return refusal
         rows = source.execute(statements.page).mappings().all()
-        return self._response(params, total, filtered, rows)
+        response = self._response(params, total, filtered, rows)
+        counted: dict[str, tuple[Column, Counted]] = {}
+        for key, (column, empty, grouped) in statements.lists.items():
+            values = [(value, rows) for value, rows in source.execute(grouped)]
+            counted[key] = (column, self._counted(values, source.execute(empty).scalar_one()))
+        response.searchPanes = option_lists(counted, self.max_options)
+        return response
 
     # -- building ---------------------------------------------------------------------------------------------------
 
@@ -277,7 +303,51 @@ class SQLTable:
         all_rows = params.length == ALL_ROWS
         length = params.max_length if all_rows else params.length
         page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(length)
-        return _Statements(total, filtered, page, unfiltered=not conditions, all_rows=all_rows)
+        lists = {
+            key: (column, *self._list(column, limits, dialect))
+            for key, column in listed_columns(params, self.columns).items()
+        }
+        return _Statements(total, filtered, page, unfiltered=not conditions, all_rows=all_rows, lists=lists)
+
+    def _list(
+        self, column: Column, limits: Sequence[ColumnElement[bool]], dialect: Dialect
+    ) -> tuple[Select[int], Select[object, int]]:
+        """The two statements of a column's option list under ``limits``, the base filter and the scope: the count of
+        the rows PRD-F26 calls empty, which is what the empty option selects (PRD-F47), and the other rows grouped by
+        value, one more group than ``max_options`` at most. Counting the empty rows by the same condition the
+        selection uses keeps the two equal also where a PAD SPACE collation finds ``' '`` equal to ``''``."""
+        expr = self._sql(column)
+        empty = _empty(expr, self._type_of(column), dialect)
+        counted = select(func.count()).select_from(self.source).where(*limits, empty)
+        grouped = (
+            select(expr, func.count())
+            .select_from(self.source)
+            .where(*limits, not_(empty))
+            .group_by(expr)
+            .limit(self.max_options + 1)
+        )
+        return counted, grouped
+
+    def _counted(self, values: Sequence[tuple[object, int]], empty: int) -> Counted:
+        return Counted(values, empty, over=len(values) > self.max_options)
+
+    def _unlistable(self, column: Column) -> str | None:
+        """Why the column's values cannot be listed and selected, or None when they can: its stored SQL type must be
+        one whose grouping and equality agree, and be of its declared kind (PRD-R8)."""
+        stored = _stored_type(self._sql(column))
+        name = _name(stored)
+        kind = self._type_of(column)
+        fits = {
+            'string': isinstance(stored, String),  # an `Enum` is a `String`
+            'number': isinstance(stored, Integer) or (isinstance(stored, Numeric) and not isinstance(stored, Float)),
+            'boolean': isinstance(stored, Boolean),
+        }
+        if fits.get(kind, False):
+            return None
+        return (
+            f'stores {name}, declared {kind}: a list takes a string type or an Enum declared string, an '
+            'integer or a Numeric that is no float declared number, or a Boolean declared boolean'
+        )
 
     def _sql(self, column: Column) -> _Expr:
         return self.source.columns[column.source]

@@ -119,3 +119,19 @@ read too. `tests/test_opensearch_live.py` pins the results (SPEC-D8.9).
   which finds every document; an `integer` field without either fails the same way. A `text` field fails a search
   (`Cannot search on field [...] since it is not indexed`). So a searchable string column needs every field its search
   reads indexed, and any other searchable column needs its field indexed or with doc values.
+
+Since then (2026-11-30): the wrong descending order is filed upstream as opensearch-project/OpenSearch#23777 (likely
+from the sort change of #18568, 3.3.0 on). Check its state at each release. When a release fixes it, SPEC-D8.9's live
+pin of the wrong order turns red on the new server image: then drop or narrow the report of an order or the key on a
+`wildcard` field. Narrow it as well if an adopter on 2.x reports the false finding for a field with doc values. The
+report stays as it is until one of the two happens (owner, 2026-11-30, following the advisor): reading the server's
+version would cost a call, a privilege and a table of versions that goes stale.
+
+## Option lists on wildcard fields and fields without doc values (#340, 2026-11-30)
+
+A column declared `options=True` (PRD-R8) is listed by a `terms` aggregation on its field. The check reports one on a
+`wildcard` field, since a `terms` aggregation there returns wrong buckets, counts and keys with no error (READ,
+opensearch-project/OpenSearch#22992, open on 2026-11-30, with an open fix in #23002), and one on a field without doc
+values (`aggregatable: false`), which a `terms` aggregation cannot read. Neither was run here; SPEC-D8.10 pins the
+report through a recorded `_field_caps` answer. When #22992 is fixed in a release, run a list on a `wildcard` field
+and drop that report if the counts are right.

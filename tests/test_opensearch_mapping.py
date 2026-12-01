@@ -386,3 +386,40 @@ def test_any_other_failure_of_the_check_raises_as_it_comes(error: Exception):
     the cluster does not know would otherwise be reported as a declaration that fits."""
     with pytest.raises(type(error)):
         checked(FITTING, error=error)
+
+
+@pytest.mark.parametrize(
+    'mapped',
+    [caps('wildcard'), caps('keyword', aggregatable=False)],
+    ids=['wildcard', 'no-doc-values'],
+)
+def test_an_option_list_on_a_wildcard_field_or_one_without_doc_values_is_a_schema_error(mapped: dict[str, Any]):
+    """SPEC-D8.10: a `terms` aggregation on a `wildcard` field returns wrong buckets (OpenSearch issue 22992) and one on
+    a field without doc values fails the search, so the list would be wrong or the table would fail on SearchPanes'
+    first request. The same column without `options` is no finding (the field is not sorted by): the report is for
+    the list, not the field."""
+    listed = IndexColumn('code', text='keyword', orderable=False, options=True)
+    table = SearchTable('docs', [IndexColumn('id', text='keyword'), listed], unique_key='id')
+    text = mismatch({'id': caps('keyword'), 'code': mapped}, table)
+    assert re.search(r'"code".*option', text, re.DOTALL)
+    plain = SearchTable(
+        'docs',
+        [IndexColumn('id', text='keyword'), IndexColumn('code', text='keyword', orderable=False)],
+        unique_key='id',
+    )
+    assert checked({'id': caps('keyword'), 'code': mapped}, plain) is True
+
+
+def test_an_option_list_on_a_text_column_reads_its_keyword_sub_field():
+    """SPEC-D8.10: a `text+keyword` column, the default, lists its `.keyword` sub-field. Checking the analysed text field
+    instead, which is never aggregatable, would refuse every such column at start-up; checking neither would miss a
+    `wildcard` sub-field."""
+    table = SearchTable(
+        'docs',
+        [IndexColumn('id', text='keyword'), IndexColumn('title', orderable=False, options=True)],
+        unique_key='id',
+    )
+    fitting = {'id': caps('keyword'), 'title': caps('text', aggregatable=False), 'title.keyword': caps('keyword')}
+    assert checked(fitting, table) is True
+    text = mismatch({**fitting, 'title.keyword': caps('wildcard')}, table)
+    assert re.search(r'"title".*option', text, re.DOTALL)

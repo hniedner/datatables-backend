@@ -20,6 +20,8 @@ from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import ErrorCode
 from .protocol import MalformedRequest
+from .protocol import PaneLists
+from .protocol import PaneOption
 from .protocol import PartialResultError
 from .protocol import SchemaError
 from .protocol import Search
@@ -43,6 +45,8 @@ __all__ = [
     'DTResponse',
     'ErrorCode',
     'MalformedRequest',
+    'PaneLists',
+    'PaneOption',
     'PartialResultError',
     'RowHooks',
     'SchemaError',

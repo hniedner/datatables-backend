@@ -38,6 +38,7 @@ from typing import Any
 
 from hypothesis import event
 from hypothesis import given
+from hypothesis import strategies as st
 from opensearchpy import AsyncOpenSearch
 from opensearchpy import OpenSearch
 import pytest
@@ -59,6 +60,7 @@ from .test_reference_properties import answer_of
 from .test_reference_properties import cases
 from .test_reference_properties import engine_for
 from .test_reference_properties import events
+from .test_reference_properties import options_find_their_totals
 from .test_reference_properties import pinned
 
 pytestmark = opensearch_live()
@@ -208,3 +210,52 @@ def test_the_opensearch_backend_answers_as_the_reference_evaluator(
     assert synced == expected, '`fetch_sync` and the reference evaluator answer differently'
     fetched = answer_of(leg.runner.run(table.fetch(params, leg.async_client)))
     assert fetched == expected, '`fetch` and the reference evaluator answer differently'
+
+
+#: The option-list property's columns on this leg's index: `s` a `keyword`, `n` a `long`, `b` a `boolean`
+PANE_TABLE = SearchTable(
+    INDEX,
+    [
+        IndexColumn('id', type='number', number='long'),
+        IndexColumn('s', text='keyword', options=True),
+        IndexColumn('n', type='number', number='long', options=True),
+        Column('b', type='boolean', options=True),
+    ],
+    unique_key='id',
+)
+#: `''`, a blank and a missing field (one empty option on OpenSearch: PRD-F47), values that differ only by case or by
+#: a trailing space, and markup
+PANE_STRINGS = ['', ' ', 'a', 'a ', 'A', 'red', 'Red', 'RED', 'reddish', '<b>&', 'x_y', '5" pipe']
+
+
+@st.composite
+def pane_rows(draw: st.DrawFn) -> list[dict[str, Any]]:
+    count = draw(st.integers(min_value=0, max_value=8))
+    cells = {
+        's': st.none() | st.sampled_from(PANE_STRINGS),
+        'n': st.none() | st.sampled_from([-7, 0, 7, 17, 70]),
+        'b': st.none() | st.booleans(),
+    }
+    return [{'id': key, **{name: draw(cell) for name, cell in cells.items()}} for key in range(1, count + 1)]
+
+
+def pane_request(**body: Any) -> Any:
+    columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ('id', 's', 'n', 'b')]
+    return parse_request({'draw': 1, 'start': 0, 'length': 10, 'columns': columns, **body})
+
+
+@server_examples(100)
+@given(pane_rows())
+def test_every_listed_option_finds_exactly_its_total_on_opensearch(leg: Leg, rows: list[dict[str, Any]]):
+    """SPEC-R8.5 on the cluster: for every entry, selecting its `value` (None for the empty entry) answers
+    `recordsFiltered` equal to its `total`, and the totals add up to `recordsTotal`. Catches a `terms` bucket and a
+    selection that compare differently (a `''` bucket listed beside the empty entry, a boolean's key `1` sent back as
+    a value the selection does not read)."""
+    load(leg, rows)
+    answer = PANE_TABLE.fetch_sync(pane_request(searchPanes_options={'viewCount': True}), leg.client)
+    options_find_their_totals(
+        answer,
+        len(rows),
+        ('s', 'n', 'b'),
+        lambda name, value: PANE_TABLE.fetch_sync(pane_request(searchPanes={name: [value]}), leg.client),
+    )

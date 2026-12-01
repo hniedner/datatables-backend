@@ -37,6 +37,8 @@ class Column:
             whose SQLAlchemy type is a string type or an ``Enum`` is folded, whatever this says: a column with a type
             of its own (a ``TypeDecorator``, ``Uuid``) compares as that type compares, and an expression without a
             type is compared as sent.
+        options: Whether the answer lists the column's distinct values with their row counts, for SearchPanes, when
+            the request asks for them (PRD-R8).
     """
 
     name: str
@@ -47,6 +49,7 @@ class Column:
     orderable: bool | None = None
     search_value: Callable[[str], object] | None = None
     fold_case: bool = True
+    options: bool = False
 
     @property
     def source(self) -> str:

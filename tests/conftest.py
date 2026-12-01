@@ -148,9 +148,9 @@ def pytest_report_header() -> list[str]:
 
 
 metadata = MetaData()
-#: the last two are created by tests in test_sql.py, and `dtb_test_tags` also by the reference property
-#: (tests/test_reference_properties.py)
-TEST_TABLES = frozenset({'dtb_test_people', 'dtb_test_tags', 'dtb_test_stamps'})
+#: `dtb_test_tags` and `dtb_test_stamps` are created by tests in test_sql.py, `dtb_test_tags` also by the reference
+#: property and `dtb_test_panes` by the option-list property (tests/test_reference_properties.py)
+TEST_TABLES = frozenset({'dtb_test_people', 'dtb_test_tags', 'dtb_test_stamps', 'dtb_test_panes'})
 
 people = Table(
     'dtb_test_people',

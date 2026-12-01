@@ -13,12 +13,15 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from datetime import date
 from datetime import time
 from datetime import timedelta
 from decimal import Decimal
 from decimal import InvalidOperation
+from enum import Enum
 from functools import partial
+import html
 import logging
 import math
 import re
@@ -39,6 +42,8 @@ from .protocol import DTResponse
 from .protocol import ErrorCode
 from .protocol import GroupedSearch
 from .protocol import InvalidFilter
+from .protocol import PaneLists
+from .protocol import PaneOption
 from .protocol import SchemaError
 from .protocol import Search
 from .protocol import SearchCriterion
@@ -324,8 +329,12 @@ class OneOf:
 
 @dataclass(frozen=True)
 class TextOneOf(OneOf):
+    """``blank`` says the empty entry also matches the value ``''`` where PRD-F26's "empty" does not already: on
+    OpenSearch, for a SearchPanes selection, whose empty option a form body cannot tell from ``''`` (PRD-F47)."""
+
     values: tuple[object, ...]
     empty: bool = False
+    blank: bool = False
     type: Literal['string'] = field(default='string', init=False)
 
 
@@ -488,13 +497,14 @@ def check_name(column: Column) -> None:
 
 
 def check_flags(column: Column) -> None:
-    """Raise ``SchemaError`` for a ``searchable``, ``orderable`` or ``fold_case`` that is not a bool (``orderable`` may
-    be ``None`` too): a dataclass field checks nothing at run time, and a truthy or falsy stand-in such as ``'no'`` or
-    ``0`` would build a table that reads it as the opposite or silently as a bool."""
+    """Raise ``SchemaError`` for a ``searchable``, ``orderable``, ``fold_case`` or ``options`` that is not a bool
+    (``orderable`` may be ``None`` too): a dataclass field checks nothing at run time, and a truthy or falsy stand-in
+    such as ``'no'`` or ``0`` would build a table that reads it as the opposite or silently as a bool."""
     flags = (
         ('searchable', column.searchable, False),
         ('orderable', column.orderable, True),
         ('fold_case', column.fold_case, False),
+        ('options', column.options, False),
     )
     for name, value, may_be_none in flags:
         if not isinstance(value, bool) and not (may_be_none and value is None):
@@ -618,12 +628,14 @@ def plan(
     declared = {column.name: column for column in columns}
     order = _orders(params, declared, describe, mistakes)
     global_searches = _global_searches(params, declared, describe, mistakes)
-    column_searches = _column_searches(params, declared, describe, mistakes)
+    column_searches, listed, searched = _column_searches(params, declared, describe, mistakes)
+    by_origin = _by_origin(params, declared)
+    column_searches += _pane_selections(params, by_origin, describe, mistakes, (listed, searched))
     search_builder = None
     if params.searchBuilder:
         with mistakes.part():
             _within_the_bounds(params.searchBuilder)  # before `_node` recurses into it
-            search_builder = _node(params.searchBuilder, _by_origin(params, declared), describe, mistakes)
+            search_builder = _node(params.searchBuilder, by_origin, describe, mistakes)
     _too_many_conditions([*global_searches, *column_searches, search_builder], mistakes)
     return Plan(global_searches, tuple(column_searches), search_builder, tuple(order))
 
@@ -687,12 +699,14 @@ def _column_searches(
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
     mistakes: Mistakes,
-) -> list[Filter | Group]:
+) -> tuple[list[Filter | Group], int, int]:
     """The filters of the column searches and ColumnControl's entries, in the order PRD-E3 reads them; one with a
-    mistake (kept in ``mistakes``) or with nothing to add is left out."""
+    mistake (kept in ``mistakes``) or with nothing to add is left out. Also the values their lists hold and the column
+    searches they are, which PRD-F38 bounds together with the SearchPanes panes."""
     column_searches: list[Filter | Group] = []
     listed = 0
-    for key, part in _column_parts(params, declared, mistakes):
+    parts = _column_parts(params, declared, mistakes)
+    for key, part in parts:
         with mistakes.part():
             if isinstance(part, SearchCriterion):
                 built = _criterion(part, declared, describe)
@@ -701,7 +715,52 @@ def _column_searches(
                 built = _column_filter(part, key, declared, describe)
             if built is not None:
                 column_searches.append(built)
-    return column_searches
+    return column_searches, listed, len(parts)
+
+
+def _pane_selections(
+    params: DTParams,
+    declared: Mapping[str, Column],
+    describe: Callable[[Column], Capabilities],
+    mistakes: Mistakes,
+    held: tuple[int, int],
+) -> list[Filter | Group]:
+    """The filters of SearchPanes' panes that hold a value, each the list of its values (PRD-F47), after the column
+    searches in PRD-E3's order. ``declared`` names the columns by a request column's ``data`` as for an ``origData``
+    (PRD-D6). A pane counts as a list and as one of the column searches PRD-F38 bounds; ``held`` is the values the
+    column searches list and the column searches there are."""
+    listed, searched = held
+    panes = [(key, values) for key, values in params.searchPanes.items() if values]
+    if searched + len(panes) > MAX_COLUMN_SEARCHES:
+        with mistakes.part():
+            raise mistake('datatables_too_many_column_searches', TOO_MANY_COLUMN_SEARCHES)
+        return []
+    selections: list[Filter | Group] = []
+    for key, values in panes:
+        with mistakes.part():
+            column = declared.get(key)
+            texts = [value for value in values if value is not None]
+            _no_control_character(texts, column)
+            _within_the_length(texts, column, search=False)
+            listed = _within_the_list_size(len(values), column, listed)
+            selections.append(_pane(values, _filterable(_lookup(declared, key, FILTER_NOT_OFFERED)), describe))
+    return selections
+
+
+def _pane(values: Sequence[str | None], column: Column, describe: Callable[[Column], Capabilities]) -> AnyOneOf:
+    """A pane's values as the list of exact values it selects: compared as sent, through the column's hook, with no
+    case folding (PRD-F47, PRD-D21). ``''`` and ``None`` are the empty option."""
+    able = describe(column)
+    held = [value for value in values if value]
+    if held and not able.whole_string:  # analysed text holds no whole string to match exactly (PRD-D19)
+        raise mistake(
+            'datatables_search_refused',
+            f'The column "{column.name}" can be searched only for text it contains, not for a list of exact values. '
+            'Type the text to search for instead.',
+            column,
+        )
+    node = _listed_values(held, replace(column, fold_case=False), able.type, len(held) < len(values))
+    return replace(node, blank=node.empty) if isinstance(node, TextOneOf) else node
 
 
 def _column_filter(
@@ -1105,7 +1164,13 @@ def _within_the_lists(search: Search, column: Column | None, listed: int) -> int
     """The values listed so far, ``listed``, and those of ``search``, if they are within PRD-F38's bounds. ``column``
     is the declared column the search is on, which the reason names; None for a name the server did not declare,
     which it never does."""
-    size = _list_size(search)
+    return _within_the_list_size(_list_size(search), column, listed)
+
+
+def _within_the_list_size(size: int, column: Column | None, listed: int) -> int:
+    """The values listed so far, ``listed``, and the ``size`` of one more list, if they are within PRD-F38's bounds.
+    ``column`` is the declared column the list is on, which the reason names; None for a name the server did not
+    declare."""
     if size > MAX_LIST_VALUES:
         where = f'The filter on "{column.name}"' if column else 'A column filter'
         raise mistake(
@@ -1768,3 +1833,111 @@ def _split_on_bars(tokens: Sequence[tuple[str, bool]], alone: bool) -> list[str]
             current = []
     values.append(''.join(current))
     return values
+
+
+# -- option lists (PRD-R8) ---------------------------------------------------------------------------------------------
+
+#: The most entries of one option list a table answers unless it is given another ``max_options``
+MAX_OPTIONS = 1000
+
+
+def check_max_options(max_options: object) -> int:
+    """``max_options``, a whole number of at least 1: a setting of the server, raised when the table is built."""
+    fix = f'max_options must be a whole number of at least 1, not {max_options!r}: pass the most entries a list holds.'
+    if isinstance(max_options, bool) or not isinstance(max_options, int):
+        raise TypeError(fix)
+    if max_options < 1:
+        raise ValueError(fix)
+    return max_options
+
+
+def check_options(
+    columns: Sequence[Column], describe: Callable[[Column], Capabilities], unlistable: Callable[[Column], str | None]
+) -> None:
+    """Raise ``SchemaError`` for a column declared ``options=True`` whose values cannot be listed and selected
+    (PRD-R8): an unsearchable one, whose option could not be selected; a hooked one, whose stored text the hook would
+    change again; a date, whose grouping and equality are not shown to agree; and, asked first, one the backend's
+    ``unlistable`` gives a reason for, which completes the sentence "The column ... declares options=True but ..."."""
+    for column in columns:
+        if column.options and (reason := unlistable(column) or _not_listed(column, describe)) is not None:
+            raise SchemaError(f'The column "{column.name}" declares options=True but {reason}. Remove options=True.')
+
+
+def _not_listed(column: Column, describe: Callable[[Column], Capabilities]) -> str | None:
+    """Why no backend lists ``column``'s values, or None."""
+    if not column.searchable:
+        return 'is declared searchable=False, so an option could not be selected'
+    if column.search_value is not None:
+        return 'has a search_value hook, which would change the listed stored value again'
+    if describe(column).type == 'date':
+        return 'is a date, which an option list does not take yet'
+    return None
+
+
+def listed_columns(params: DTParams, columns: Sequence[Column]) -> dict[str, Column]:
+    """The columns whose option lists the request asks for, by the key each list goes under: the ``data`` of each
+    request column whose declared column (PRD-P15) is declared ``options=True``. None asked for when the request holds
+    no ``searchPanes_options``."""
+    if params.searchPanes_options is None:
+        return {}
+    declared = {column.name: column for column in columns}
+    found: dict[str, Column] = {}
+    for requested in params.columns:
+        column = declared.get(_resolved(requested, declared))
+        if column is not None and column.options and requested.data and requested.data not in found:
+            found[requested.data] = column
+    return found
+
+
+@dataclass(frozen=True)
+class Counted:
+    """What a backend read of one column's values: each distinct value but the empty ones with the rows that hold it,
+    the rows PRD-F47's empty option finds, and whether there are more values than it read (``over``)."""
+
+    values: Sequence[tuple[object, int]]
+    empty: int
+    over: bool = False
+
+
+def option_lists(counted: Mapping[str, tuple[Column, Counted]], max_options: int) -> PaneLists | None:
+    """The answer's option lists from what was ``counted`` for each key; a column with more than ``max_options``
+    entries gets none, with one WARNING. None when no column has a list."""
+    lists: dict[str, list[PaneOption]] = {}
+    for key, (column, found) in counted.items():
+        entries = [_option(value, total) for value, total in sorted(found.values, key=lambda item: _order(item[0]))]
+        if found.empty:
+            entries.append(PaneOption(label='', value=None, total=found.empty, count=found.empty))
+        if found.over or len(entries) > max_options:
+            log.warning('datatables_too_many_options', extra={'column': column.name, 'max_options': max_options})
+            continue
+        lists[key] = entries
+    return PaneLists(options=lists) if lists else None
+
+
+def _option(value: object, total: int) -> PaneOption:
+    text = _value_text(value)
+    return PaneOption(label=html.escape(text, quote=True), value=text, total=total, count=total)
+
+
+def _value_text(value: object) -> str:
+    """A listed value as the text a selection sends back and the column's declared type reads (PRD-F47)."""
+    match value:
+        case bool():
+            return 'true' if value else 'false'
+        case Enum():
+            return value.name
+        case Decimal():
+            return format(without_trailing_zeros(value), 'f')
+        case _:
+            return str(value)
+
+
+def _order(value: object) -> tuple[int, object]:
+    """The order of a column's values: numbers as numbers (a boolean false first), text by code point."""
+    match value:
+        case Enum():
+            return (1, value.name)
+        case str():
+            return (1, value)
+        case _:
+            return (0, value)
