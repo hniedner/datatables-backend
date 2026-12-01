@@ -611,13 +611,13 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   ignored. A value PRD-F21 cannot read as a day, `1994-03-01T10:30:00Z` (a zone) or `Jan 5 2024`, → `invalid_date` with
   each of the four comparing logics. On OS each sends the body of `=`, `!=`, `>`, `<`, `null` and `!null` on `created`,
   and a value with a zone → `invalid_date` with nothing sent.
+- **SPEC-F45.18** [OS] A ColumnControl list `Apple pie`, `''` on `title` sends a term on `''` on its keyword field
+  beside the missing field; the same `multi_values` send none (`SPEC-F20.2`).
 
 ## Fixed and grouped searches
 
 The request columns are the base request's, so a group's index `1` is `name`, `2` `colour` and `7` `note`.
 
-- **SPEC-F45.18** [OS] A ColumnControl list `Apple pie`, `''` on `title` sends a term on `''` on its keyword field
-  beside the missing field; the same `multi_values` send none (`SPEC-F20.2`).
 - **SPEC-F46.1** [core] A `search[fixed]` entry, a `columns[2][search][fixed]` entry, a `search[groups]` entry with
   `columns` `1`, `7` and a `search[groupsFixed]` entry, as a JSON object and as the form DataTables writes
   (`search[fixed][0][name]=f&search[fixed][0][term]=red`, `search[groups][0][columns][]=1`), parse to equal
