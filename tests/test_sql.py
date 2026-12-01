@@ -3575,6 +3575,25 @@ def test_a_fraction_on_a_converting_integer_type_is_compared_as_a_float(session:
     assert ids(table.fetch_sync(request('id', 'i', **criterion('i', '=', '7.5')), session)) == []
 
 
+class CountedBig(TypeDecorator[int]):
+    """A 64-bit whole number that converts nothing."""
+
+    impl = BigInteger
+    cache_ok = True
+
+
+def test_an_integer_type_under_a_type_decorator_keeps_its_range(session: Session):
+    """SPEC-F25.2: a `TypeDecorator` over a `BigInteger` holds 64 bits, so `= 2^40` is answered and `= 2^63` is refused
+    with the 64-bit bounds. It catches the range read from the decorator itself, which no integer type is: 32 bits."""
+    numbers = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('b', CountedBig))
+    numbers.create(session.connection())
+    session.execute(numbers.insert(), [{'id': 1, 'b': 2**40}])
+    table = SQLTable(numbers, [Column('id'), Column('b')])
+    assert ids(table.fetch_sync(request('id', 'b', **criterion('b', '=', str(2**40))), session)) == [1]
+    beyond = table.fetch_sync(request('id', 'b', **criterion('b', '=', str(2**63))), session)
+    assert f'between {-(2**63)} and {2**63 - 1}' in refused(beyond, 'invalid_number')
+
+
 @pytest.mark.parametrize(
     ('condition', 'value', 'expected'),
     [

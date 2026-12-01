@@ -534,7 +534,8 @@ new DataTable('#tickets', {
   or a `Boolean`, declared as that kind; on OpenSearch a string column with a keyword field, a `long`, `integer`,
   `short` or `byte` field, and a boolean. On OpenSearch a value longer than the keyword field's `ignore_above` (256
   under dynamic mapping) is in no list, as the field holds no term for it; it could not be selected anyway, being over
-  255 characters. A float, a date, a column with a `search_value` hook or one declared
+  255 characters. On SQL such a value is listed, and so is one holding a control character other than LF and CR (a
+  tab), but selecting it is refused with `value_too_long` or `invalid_character`, as for any search value. A float, a date, a column with a `search_value` hook or one declared
   `searchable=False` raises `SchemaError` when the table is built. `check_mapping` reports a listed column on a
   `wildcard` field, whose counts OpenSearch gets wrong, or on a field without doc values.
 - **The selection.** A selected value finds the rows that hold it as the database compares it, with no case folding,

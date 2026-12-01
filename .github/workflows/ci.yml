@@ -572,7 +572,8 @@ jobs:
 
   # MariaDB 12.3, the current long-term support line (https://mariadb.org/about/#maintenance-policy), through the
   # same drivers as MySQL. The `mariadb+` URLs make SQLAlchemy name the dialect `mariadb`, which the library's
-  # MariaDB branches and the tests key on. The `mariadb` connector is not run: SQLAlchemy has no async form of it.
+  # MariaDB branches and the tests key on. The `mariadb` connector is not run: it would be a third driver on a dialect
+  # these two already run, and on Linux it builds from source against MariaDB Connector/C (no Linux wheel on PyPI).
   mariadb:
     runs-on: ubuntu-latest
     services:
