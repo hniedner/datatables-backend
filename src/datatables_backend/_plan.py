@@ -155,8 +155,8 @@ def mistake(event: str, reason: str, column: Column | None = None) -> InvalidFil
 
 
 class _Part:
-    """The ``with`` of ``Mistakes.part``: keeps an ``InvalidFilterError`` raised inside it and lets any other exception
-    go.
+    """The ``with`` of ``Mistakes.part``: keeps an ``InvalidFilterError`` raised inside it and lets any
+    other exception go.
 
     A class and not a ``@contextmanager`` generator, because ``__exit__`` is declared ``-> bool``: a type checker takes
     such a ``with`` to possibly swallow an exception, so it reads the code after ``with mistakes.part(): return ...``

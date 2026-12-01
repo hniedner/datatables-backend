@@ -591,10 +591,9 @@ class SearchTable:
 
         Raises:
             InvalidFilterError: the one of the user's mistakes that decides the answer, from the plan or from the
-            clauses
-                built here. It is raised in one place, once every clause is built. A page beyond the result window and
-                too many rows for all rows are no raise: they are the last step of PRD-E3, decided once the counts have
-                run first.
+                clauses built here. It is raised in one place, once every clause is built. A page beyond the result
+                window and too many rows for all rows are no raise: they are the last step of PRD-E3, decided once
+                the counts have run first.
         """
         mistakes = Mistakes()
         request = plan(params, self.columns, _describe, mistakes)

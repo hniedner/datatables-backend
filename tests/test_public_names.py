@@ -17,7 +17,7 @@ APPROVED = {
         'SyncTable',  # owner-approved on #245
         'AsyncTable',
         'SchemaError',
-        'MalformedRequestError',  # renamed from MalformedRequest (N818; advisor + session agreed 2026-12-01)
+        'MalformedRequestError',  # renamed from MalformedRequest (N818)
         'PartialResultError',
         'ColumnType',
         'DTColumn',
