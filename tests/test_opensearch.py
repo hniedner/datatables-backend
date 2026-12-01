@@ -4820,6 +4820,42 @@ async def test_the_async_fetch_sends_the_counts_search_too():
     assert counted_entries(response) == ACTIVE_CHANGED_LAST_COUNTS
 
 
+def test_the_last_panes_selection_is_left_out_behind_a_column_search_and_another_pane():
+    """SPEC-R8.16: the selection left out is the last pane's wherever it sits among the clauses: here behind a column
+    search, a ColumnControl search and the pane `colour`. Dropping the clause at the wrong place would drop a column
+    search, or `colour`'s selection, from the counts instead."""
+    searches: dict[str, Any] = {
+        'column_search': {'name': {'value': 'apple'}},
+        'flags': {'note': {'columnControl': {'search': {'value': 'pipe', 'logic': 'contains', 'type': 'text'}}}},
+    }
+    panes = {'colour': ['red'], 'active': ['true']}
+    client = SequencedPanesClient(PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY))
+    params = request(*PANE_NAMES, **searches, searchPanes=panes, searchPanesLast='active', **PANE_CASCADE)
+    response = panes_table.fetch_sync(params, client, scope=PANE_SCOPE)
+    assert response.error is None, response.error
+    without_last = Client()
+    panes_table.fetch_sync(
+        request(*PANE_NAMES, **searches, searchPanes={'colour': ['red']}), without_last, scope=PANE_SCOPE
+    )
+    [selection] = pane_clauses({'active': ['true']})
+    _, counts = list_searches(client)
+    assert counts['query'] == without_last.searches[0]['query']
+    [wrapper] = [aggregation for aggregation in aggregations_of(counts).values() if aggregations_of(aggregation)]
+    assert wrapper['filter'] == selection
+
+
+def test_a_last_pane_that_is_the_only_filter_counts_its_own_list_under_every_document():
+    """SPEC-R8.16: with the last pane's selection the only clause, on a table with no base filter and no scope, the
+    counts query left is `match_all`; keeping the selection there would count `active` `true` alone in its own
+    list."""
+    table = SearchTable('docs', PANE_COLUMNS, unique_key='id')
+    client = SequencedPanesClient(PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY))
+    params = request(*PANE_NAMES, searchPanes={'active': ['true']}, searchPanesLast='active', **PANE_CASCADE)
+    assert table.fetch_sync(params, client).error is None
+    _, counts = list_searches(client)
+    assert counts['query'] == {'match_all': {}}
+
+
 @pytest.mark.parametrize(
     'last',
     [

@@ -1715,7 +1715,7 @@ zeros, a boolean `true` or `false`); `label` is that text HTML-escaped (`&`, `<`
 that hold the value under the base filter and the scope. `count` equals `total` unless `searchPanes_options` sets
 `cascade` or `viewTotal` (PRD-F47); then it is the rows that hold the value under the whole request, every filter
 included, except that in the list of the pane `searchPanesLast` names that pane's own selection is left out. When the
-request filters nothing, `count` equals `total` and no count is read. Counts are read on each request, never cached,
+request filters nothing, `count` equals `total` and no count is read. Counts are read on each request that filters, never cached,
 and attached to the list's entries: an entry no row under the request holds has `count` 0, and a value the list does
 not hold (a list from an options cache, PRD-C19) is not counted; a column whose counts hold more values than
 `max_options` gets no list, as when its list does. The rows PRD-F47's empty option

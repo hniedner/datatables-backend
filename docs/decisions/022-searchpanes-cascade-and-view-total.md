@@ -14,15 +14,15 @@ scenarios in each mode. SpryMedia's own server library counts differently (below
 
 [READ, `js/dataTables.searchPanes.js` of datatables.net-searchpanes 3.0.1]
 
-- With `cascadePanes` or `viewTotal` SearchPanes builds `SearchPanesST` (:3222-3237, :3633), which, on every answer
-  that carries `searchPanes.options`, repopulates every pane from it (`_setXHR` :2515-2531, `_serverTotals`
-  :3277-3300). So these modes need the lists, and fresh counts, on every draw, where the default mode shows the first
+- With `cascadePanes` or `viewTotal` SearchPanes builds `SearchPanesST` (:3222-3234, :3633-3634), which, on every answer
+  that carries `searchPanes.options`, repopulates every pane from it (`_setXHR` :2514-2533, `_serverTotals`
+  :3277-3301). So these modes need the lists, and fresh counts, on every draw, where the default mode shows the first
   answer's lists only (decision 020).
-- A pane reads `count` as the rows shown and `total` as the rows in all (`_serverPopulate` :1777-1790). Cascade hides
-  an option whose `count` is 0 (`_shouldAddRow` :2186) but adds back an option still selected (:1840-1850);
+- A pane reads `count` as the rows shown and `total` as the rows in all (`_serverPopulate` :1778-1791). Cascade hides
+  an option whose `count` is 0 (`_shouldAddRow` :2186) but adds back an option still selected (:1840-1851);
   view-total shows `count (total)` once any of a pane's counts differs from its total (:3289-3297), else `total`.
 - Counting itself (a client-side table), SearchPanes counts `shown` over the rows the whole table's search leaves
-  (`rows({search: 'applied'})`, :2020-2027): the global search counts as well as the panes.
+  (`rows({search: 'applied'})`, :2020-2030): the global search counts as well as the panes.
 - A request carries `searchPanesLast` while any pane holds a selection: the `data` of the pane of the last entry of
   SearchPanes' selection list (:2340, :2999-3004).
 
@@ -82,11 +82,12 @@ What the requests carried [RUN]:
 - Counts depend on the request, so they are never cached. A list from the options cache (PRD-C19) can be older: the
   counts are attached to its entries, a value it lacks is not counted, and a `count` can exceed its `total`.
 - On OpenSearch the counts are one more search of `size` 0 after the lists' (not aggregations on the page's search,
-  so a refused answer costs nothing). The last pane's selection is held once: the query is the request without it,
+  so an answer refused after the counts, `page_out_of_range`, reads none, and the page's search stays as it was). The last pane's selection is held once: the query is the request without it,
   the last pane's aggregations sit at the top, and one `filter` aggregation of that selection wraps the others, so a
   selection of up to 256 values is not copied per column into PRD-C17's clause count.
-- Cost: in these modes each filtered draw reads, per listed column, one grouped count over the filtered rows
-  (decision 021 measured the unfiltered list at about 35 to 100 ms per million rows per column on SQL).
+- Cost: in these modes each filtered draw reads, per listed column, one grouped count and one count of the empty rows
+  over the filtered rows (decision 021 measured the unfiltered list at about 35 to 100 ms per million rows per column
+  on SQL with an index on the column, and up to six times that without one).
 
 ## The harness
 
@@ -99,7 +100,7 @@ panes differ from the client-side run.
 'use strict';
 // usage: node run342.cjs <jsdomPkgDir> <dataTablesPkgDir> <selectPkgDir> <searchPanesPkgDir> [<jqueryPkgDir>]
 // Runs SearchPanes' cascadePanes and viewTotal modes over several draws: once client-side (SearchPanes counts the
-// rows itself, the reference) and once server-side per candidate meaning of `count`, answered by a fake server over
+// rows itself, the reference) and once server-side per meaning of `count` in SEMANTICS, answered by a fake server over
 // the same rows. Prints a header, one JSON line per (scenario, mode, semantics) with each pane's rows after every
 // step, and one summary line per (scenario, mode, semantics): MATCH, or the first step whose panes differ from the
 // client-side reference.
@@ -151,7 +152,8 @@ const has = (v, term) => v.toLowerCase().includes(term.toLowerCase());
 const globalOk = (row, q) => (!q.term || KEYS.some((k) => has(row[k], q.term)))
   && Object.entries(q.colTerms).every(([k, t]) => !t || has(row[k], t));
 const panesOk = (row, sel, except) => Object.entries(sel).every(([k, vs]) => k === except || !vs.length || vs.includes(row[k]));
-// What `count` counts for pane `col`, per candidate. (S1 on DataTables 3 ruled out whole, editor and facet.)
+// What `count` counts for pane `col`. (S1 on DataTables 3 ruled out the whole request with own selections kept, the
+// selections only, and the whole request with every pane leaving out its own selection.)
 const SEMANTICS = {
   wholeMinusLast: (row, q, col) => globalOk(row, q) && panesOk(row, q.sel, col === q.last ? col : null),
 };

@@ -6693,8 +6693,18 @@ def test_an_option_counts_its_rows_under_the_request_and_the_last_pane_leaves_ou
             {'RED': (1, 0), 'blue': (1, 1), 'red': (1, 0), 'reddish': (1, 1)},
             {'false': (1, 1), 'true': (2, 0), None: (1, 1)},
         ),
+        (
+            {'column_search': {'note': {'value': 'x_y'}}},
+            {'RED': (1, 0), 'blue': (1, 1), 'red': (1, 0), 'reddish': (1, 0)},
+            {'false': (1, 0), 'true': (2, 0), None: (1, 1)},
+        ),
+        (
+            {'flags': {'note': {'columnControl': {'search': {'value': 'pipe', 'logic': 'contains', 'type': 'text'}}}}},
+            {'RED': (1, 1), 'blue': (1, 0), 'red': (1, 0), 'reddish': (1, 0)},
+            {'false': (1, 0), 'true': (2, 1), None: (1, 0)},
+        ),
     ],
-    ids=['global-search', 'searchbuilder'],
+    ids=['global-search', 'searchbuilder', 'column-search', 'columncontrol'],
 )
 def test_every_filter_of_the_request_counts(session: Session, body: dict[str, Any], colour: Counts, active: Counts):
     """SPEC-R8.12: SearchPanes, counting the rows itself, counts under the whole table's search (decision 022); a
@@ -6767,6 +6777,22 @@ def test_only_the_pane_searchpanes_last_names_leaves_out_its_own_selection(
     apart, together = LAST_PANE_COUNTS[expected]
     assert counts_of(response, folded) == (together if folded else apart)
     assert item_ids(response) == ([1, 4] if folded else [1])
+
+
+@pytest.mark.usefixtures('item_rows')
+def test_a_last_pane_with_no_list_leaves_nothing_out(session: Session):
+    """SPEC-R8.13: `searchPanesLast` naming a selected pane that has no list (`price` is not declared `options=True`)
+    leaves its selection in every list's counts, since no list is that pane's own. Leaving it out of the others would
+    count `RED` and `true` (2) under `active` alone."""
+    params = item_request(searchPanes={'active': ['true'], 'price': ['7']}, searchPanesLast='price', **CASCADE)
+    response = counted_items.fetch_sync(params, session)
+    folded = case_folded_by_collation(session)
+    colour: Counts = {'RED': (1, 0), 'blue': (1, 0), 'red': (1, 1), 'reddish': (1, 0)}
+    assert counts_of(response, folded) == {
+        'colour': case_folded(colour) if folded else colour,
+        'active': {'false': (1, 0), 'true': (2, 1), None: (1, 0)},
+    }
+    assert item_ids(response) == [1]
 
 
 @pytest.mark.usefixtures('item_rows')

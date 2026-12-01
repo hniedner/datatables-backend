@@ -70,7 +70,10 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
 - **SPEC-R8.12** [all] Every filter counts: with `cascade`, no pane and the global search `apple` (rows 1), `colour`
   → `red` `count` 1 and every other entry 0, `active` → `true` 1, `false` 0, the empty entry 0; with the SearchBuilder
   criterion `price` `>` `7` instead (rows 2, 3), `colour` → `blue` 1, `reddish` 1, the others 0, and `active` →
-  `false` 1, the empty entry 1, `true` 0. `total` stays as in `SPEC-R8.1` and `SPEC-R8.2`.
+  `false` 1, the empty entry 1, `true` 0; with the column search `note` `x_y` (rows 3), `colour` → `blue` 1 and
+  `active` → the empty entry 1, the others 0; with a ColumnControl search `contains` `pipe` on `note` (rows 4),
+  `colour` → `RED` 1 (where case is told apart) and `active` → `true` 1, the others 0. `total` stays as in
+  `SPEC-R8.1` and `SPEC-R8.2`.
 - **SPEC-R8.13** [all] With `cascade`, panes `colour` (`red`, `reddish`) and `active` (`true`), where case is told
   apart: with `searchPanesLast=colour`, `colour` → `red` 1, `RED` 1, `blue` 0, `reddish` 0 and `active` → `true` 1,
   `false` 0, the empty entry 0; with `searchPanesLast=active`, `colour` → `red` 1, the others 0, and `active` →
