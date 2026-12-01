@@ -132,7 +132,7 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
 - **SPEC-P13.4** [core] A `DTParams` that `parse_request` read with `length` 5000 and the maximum 10000 keeps
   `length` 5000 as a field of an app's model and through `DTParams.model_validate`; its `model_dump`, validated
   anew, → `ValidationError` of type `page_too_long`.
-- **SPEC-P13.5** [FastAPI] `length` 1001 through the dependency, with `draw` 6 → HTTP 422 whose `detail` is
+- **SPEC-P13.5** [FastAPI] `length` 1001 through `DataTablesParams`, with `draw` 6 → HTTP 422 whose `detail` is
   `{"message": "Invalid length parameter: at most 1000 rows per request.", "draw": 6}`.
 - **SPEC-P13.6** [core] `parse_request` with `max_length` 0 or -1 → `ValueError`, and with `True`, 1.5, `"1000"` or
   `None` → `TypeError`, each saying `max_length must be a whole number of at least 1`, none a `MalformedRequest`, and
