@@ -13,10 +13,11 @@ database, for SearchPanes and ColumnControl, and for SearchBuilder with `searchb
 `OptionsCache` keeps each list for a TTL. A SearchBuilder value is read with DataTables 3's HTML escapes turned back,
 so `= AT&T` now finds its rows.
 
-**Upgrade impact:** this is a minor release and it breaks on the wire only, for a client other than DataTables: a
-`searchPanes_options` value of `cascade`, `viewCount` or `viewTotal` other than `true` or `false`, or a
-`searchPanesLast` that is not text, is refused with 422 where it was ignored. DataTables sends neither, and no change
-to your code is needed. A route that returns the `DTResponse` model itself, rather than `to_dict()`, sends three new
+**Upgrade impact:** this is a minor release and it breaks in two places. On the wire, for a client other than
+DataTables: a `searchPanes_options` value of `cascade`, `viewCount` or `viewTotal` other than `true` or `false`, or a
+`searchPanesLast` that is not text, is refused with 422 where it was ignored; DataTables sends neither. In Python, code
+that reads `DTParams.searchPanes` now finds each pane's selected values as a list, and `DTParams.searchPanes_null` is
+always `None`. A route that returns the `DTResponse` model itself, rather than `to_dict()`, sends three new
 keys, `searchPanes`, `columnControl` and `searchBuilder`, as `null` when unset. Two changes alter answers without an
 error: a SearchBuilder value that holds `&amp;`, `&lt;`, `&gt;` or `&quot;` is read as the character, and on
 OpenSearch the empty entry of a ColumnControl list also finds a stored `''`.
@@ -60,8 +61,10 @@ OpenSearch the empty entry of a ColumnControl list also finds a stored `''`.
 
 - `searchPanes_options` is read, where it was ignored: a value of `cascade`, `viewCount` or `viewTotal` other than
   `true` or `false` is refused with 422 (`MalformedRequest`) naming `searchPanes_options`, and so is a
-  `searchPanesLast` that is not text. DataTables sends neither. **Breaking.** `searchPanes_null` is no longer checked
-  for a selection; it is not read.
+  `searchPanesLast` that is not text. DataTables sends neither. **Breaking.**
+- `DTParams.searchPanes` holds each pane's selected values as a list (`dict[str, list[str | None]]`), where each pane
+  held what SearchPanes sends for a pane without a selection, since a selection was refused.
+  `DTParams.searchPanes_null` is no longer checked for a selection and is not read: it is always `None`. **Breaking.**
 - `DTResponse.to_dict()` leaves out the new `searchPanes`, `columnControl` and `searchBuilder` when unset, as it leaves
   out `error` and `errorCode`, and keeps a `None` inside them (the empty entry's `value`). A route that returns the
   `DTResponse` model itself now sends all three as `null` when unset, beside the `error` and `errorCode` it already
