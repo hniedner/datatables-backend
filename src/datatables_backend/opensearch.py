@@ -62,6 +62,7 @@ from ._plan import refused
 from ._plan import refused_with_counts
 from ._plan import too_many_rows
 from .cache import AsyncTotalStore
+from .cache import OptionsCache
 from .cache import TotalStore
 from .cache import key_digest
 from .cache import read_total
@@ -314,7 +315,9 @@ class SearchTable:
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_result_window: int = _MAX_RESULT_WINDOW,
         max_options: int = 1000,
+        options_cache: OptionsCache | None = None,
     ) -> None:
+        self.options_cache: OptionsCache | None = options_cache
         self.index: str = index
         self.columns: tuple[Column, ...] = tuple(_held(column) for column in columns)
         self.base_filter: dict[str, object] | None = dict(base_filter) if base_filter else None

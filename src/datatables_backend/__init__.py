@@ -8,6 +8,7 @@ imported; ``[opensearch]`` installs one) and ``datatables_backend.fastapi`` (``[
 __version__ = '0.7.0'
 
 from .cache import AsyncTotalStore
+from .cache import OptionsCache
 from .cache import TotalCache
 from .cache import TotalStore
 from .columns import Column
@@ -45,6 +46,7 @@ __all__ = [
     'DTResponse',
     'ErrorCode',
     'MalformedRequest',
+    'OptionsCache',
     'PaneLists',
     'PaneOption',
     'PartialResultError',

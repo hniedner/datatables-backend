@@ -1467,6 +1467,30 @@ empties it itself.
   library choosing the store; the digest keeps personal data in a bound value out of it.
 - **Priority:** should
 
+#### PRD-C19
+
+The option lists of PRD-R8 can be cached by a caller-supplied `OptionsCache`, a TTL cache that holds at most a set
+number of listed values, the oldest list dropped first.
+
+The table is given it as `options_cache`; any other object raises `TypeError` when the table is built. A list is kept
+per column under an SHA-256 digest of what the list is read from: on SQL the database (its URL) and the list's
+statements with their bound values, on OpenSearch the index, the base filter, the scope and the column's aggregation.
+So two scopes, two base filters or two columns never share a list, by PRD-C15's rule. A column with more entries than
+`max_options` is kept as such: it is not read again, and its WARNING is logged when it is read, once per TTL. A cached
+list can be up to the TTL old: a value can be listed that no row holds any more, and an entry's `total` can differ from
+the rows its selection finds. A list ends by its TTL, by `clear()`, or by being the oldest when the cache is full, and
+the library registers no global hooks (PRD-C16). The bound defaults to 100,000 listed values (an entry counts one, a
+column over `max_options` one), about 15 MB for values of 40 characters and 37 MB at 255; a bound below 1 is refused
+when the cache is built.
+
+- **Reason:** A list that fits under `max_options` reads every row of the column, or every entry of its index, on each
+  request that asks for lists, which SearchPanes sends on every draw, while its default mode shows the first answer's
+  lists only. Measured, that is 20 to 70 times the rest of an unfiltered draw, with or without an index
+  (`docs/decisions/021-the-cost-of-the-option-lists.md`). It is off unless given, as `total_cache` is, since a cached
+  list can be stale. Only the in-process class is accepted: a cached list holds stored values, and no store protocol
+  is added until an application asks for one (adding it later widens the accepted type, which breaks no caller).
+- **Priority:** should
+
 ### 4.6 Errors (E)
 
 #### PRD-E1
@@ -1694,10 +1718,11 @@ zeros, a boolean `true` or `false`); `label` is that text HTML-escaped (`&`, `<`
 that hold the value under the base filter and the scope, and `count` equals `total`. The rows PRD-F47's empty option
 finds are one entry `{label: '', value: null}`, listed when there are any. Entries are in ascending order of the value
 (numbers as numbers, text by code point), the empty entry last. Selecting an entry finds exactly its `total` rows,
-unless PRD-F14 or PRD-F15 refuses its value. A column with more entries than the table's `max_options` (default 1000)
-gets no list, and the library logs the WARNING `datatables_too_many_options` naming the column and `max_options`; a
-list is never cut. A refused answer, `page_out_of_range` included, carries no lists, and the lists are read after the
-page. `options=True` is accepted on SQL for a column whose SQL type is a string type, an `Enum`, an integer type, a
+unless PRD-F14 or PRD-F15 refuses its value or the list comes from an options cache (PRD-C19). A column with more
+entries than the table's `max_options` (default 1000) gets no list, and the library logs the WARNING
+`datatables_too_many_options` naming the column and `max_options` when it reads the column; a list is never cut. A
+refused answer, `page_out_of_range` included, carries no lists, and the lists are read after the page.
+`options=True` is accepted on SQL for a column whose SQL type is a string type, an `Enum`, an integer type, a
 `Numeric` that is no float, or a `Boolean`, declared as that kind, and on OpenSearch for a string column with a keyword
 field, a whole-number field (`long`, `integer`, `short`, `byte`) and a boolean; on any other column, an unsearchable
 one, one with a search-value hook, and OpenSearch's `_id`, it raises `SchemaError` at construction. On OpenSearch a value

@@ -97,6 +97,7 @@ from ._plan import refused
 from ._plan import too_many_rows
 from ._plan import without_trailing_zeros
 from .cache import AsyncTotalStore
+from .cache import OptionsCache
 from .cache import TotalStore
 from .cache import key_digest
 from .cache import read_total
@@ -202,7 +203,9 @@ class SQLTable:
         rows: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_options: int = 1000,
+        options_cache: OptionsCache | None = None,
     ) -> None:
+        self.options_cache: OptionsCache | None = options_cache
         self.source = source
         self.columns = tuple(columns)
         _check_columns(self.columns)

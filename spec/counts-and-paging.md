@@ -173,6 +173,29 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   contains `call fetch`, before any statement or search is sent. With a store whose methods are plain functions
   returning awaitables, it raises the same on a request that calls `get` and on one that only calls `put` ([OS], an
   unfiltered request; [SQL] either).
+- **SPEC-C19.1** [all] Recording, with `SPEC-R8.1`'s table given an `OptionsCache` and `colour` and `active` declared
+  `options=True`, through `fetch_sync` and through `fetch`: two requests with `searchPanes_options` within the TTL
+  answer the same lists; the first reads both lists, the second reads none ([SQL] no grouped or empty count runs; [OS]
+  no search with aggregations is sent). A global search `apple` on the second changes neither.
+- **SPEC-C19.2** [all] With an `OptionsCache` of TTL 0.3 seconds: the first request lists `colour`; a request made
+  right after adding a row of a new `colour` `teal` lists the same entries; after the test waits 0.35 seconds, past the
+  TTL, the next request reads again and lists `teal`.
+- **SPEC-C19.3** [all] One `OptionsCache` shared by requests whose scopes keep `price` above 7 and above 8: each
+  answers its own `colour` list (`SPEC-R8.4`) and reads it on its first request; likewise two tables over the same
+  source whose base filters keep `price` at 8 or more and at 9 or more (a base filter and a scope that build the same
+  statement may share a list, as they select the same rows). With only `active` cached, a request listing `colour` and `active` reads
+  `colour` alone ([SQL] its two statements; [OS] one search whose aggregations are `colour`'s only).
+- **SPEC-C19.4** [all] With `max_options=3` and an `OptionsCache`: the first request logs one WARNING
+  `datatables_too_many_options` naming `colour`; a second within the TTL logs none, reads no list for `colour`, and
+  still has no `colour` list.
+- **SPEC-C19.5** [SQL] One `OptionsCache` shared by two tables over the same source whose base filters differ but keep
+  every row (T1, T2), each listing `colour` alone (4 entries): with `max_values` 6, T1, T2, T1 read 2, 2, 2 statements
+  (T2's list drops T1's, as 4 + 4 is over 6); with `max_values` 8, they read 2, 2, 0. Each listing `active` alone
+  (`false`, `true` and the empty entry, 3) with `max_values` 5, they read 2, 2, 2: the empty entry counts one.
+- **SPEC-C19.6** [all] `OptionsCache(max_values=0)` and `OptionsCache(max_values=-1)` raise `ValueError` whose message
+  names `max_values`; `OptionsCache().max_values` is 100,000 and `OptionsCache().ttl` 300. A `TotalCache` and a plain
+  object given as `options_cache` raise `TypeError` naming `OptionsCache` when the table is built. After `clear()` the
+  next request reads its lists again.
 - **SPEC-C17.1** [all] A request of exactly 960 conditions is answered (PRD-C17). [SQL] Nearly the most binds: lists of
   256 and 255 days on `seen` and `seen_tz`, which may hold a time (two parameters each), 64 criteria `between` `0` and
   `99` on `id`, 24 column searches of the 16 words of `LARGEST_WORDS` and one of a word, on columns that read

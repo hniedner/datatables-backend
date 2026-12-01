@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import re
+import time
 from typing import Any
 from typing import cast
 from typing import get_args
@@ -23,6 +24,7 @@ import pytest
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
+from datatables_backend import OptionsCache
 from datatables_backend import PartialResultError
 from datatables_backend import RowHooks
 from datatables_backend import SchemaError
@@ -4510,3 +4512,155 @@ def test_a_pane_names_the_request_column_by_its_data_on_opensearch():
     """SPEC-F47.3: the pane `tint` is the request column whose `data` is `tint` and whose `name` is `colour`."""
     tint = {'colour': {'data': 'tint', 'name': 'colour'}}
     assert pane_clauses({'tint': ['blue']}, flags=tint) == pane_clauses({'colour': ['blue']})
+
+
+# -- the options cache (PRD-C19) ---
+
+PUBLISHED = {'term': {'published': True}}
+
+
+def cached_panes_table(
+    cache: Any,
+    *,
+    options: tuple[str, ...] = ('colour', 'active'),
+    base_filter: dict[str, Any] = PUBLISHED,
+    max_options: int = 1000,
+) -> SearchTable:
+    """`panes_table` with `options` declared on the columns ``options`` only and ``cache`` as its `options_cache`."""
+    columns = [replace(column, options=column.name in options) for column in PANE_COLUMNS]
+    return SearchTable(
+        'docs', columns, unique_key='id', base_filter=base_filter, max_options=max_options, options_cache=cache
+    )
+
+
+def lists_searched(
+    table: SearchTable, client: PanesClient, *names: str, scope: dict[str, Any] | None = None, **body: Any
+) -> tuple[DTResponse, list[Mapping[str, Any]]]:
+    """The answer to a request with `searchPanes_options`, and the list searches it sent."""
+    before = len(list_searches(client))
+    response = table.fetch_sync(request(*(names or PANE_NAMES), **body, **PANE_OPTIONS), client, scope=scope)
+    return response, list_searches(client)[before:]
+
+
+#: SPEC-C19.1's requests: two plain ones, then one with a global search
+THREE_DRAWS: tuple[dict[str, Any], ...] = ({}, {}, {'search': {'value': 'apple'}})
+
+
+def test_a_cached_option_list_on_opensearch_answers_the_next_request_without_a_list_search():
+    """SPEC-C19.1: the lists SearchPanes asks for on every draw are read once per TTL (PRD-C19); the second and third
+    requests answer the first's lists and send no search with aggregations, also with a global search, which never
+    changes a list (SPEC-R8.4). Catches an `options_cache` that is ignored, and one keyed by the request's search."""
+    table = cached_panes_table(OptionsCache(ttl=60))
+    client = PanesClient()
+    answers = [lists_searched(table, client, **body) for body in THREE_DRAWS]
+    first = pane_lists(answers[0][0])
+    assert set(first) == {'colour', 'active'}
+    assert [pane_lists(response) for response, _ in answers] == [first, first, first]
+    assert [len(searches) for _, searches in answers] == [1, 0, 0]
+
+
+async def test_the_async_fetch_answers_a_cached_option_list_on_opensearch_without_a_list_search():
+    """SPEC-C19.1 through `fetch`, which sends its list search by its own lines."""
+    table = cached_panes_table(OptionsCache(ttl=60))
+    client = AsyncPanesClient()
+    answers: list[tuple[DTResponse, int]] = []
+    for body in THREE_DRAWS:
+        response = await table.fetch(request(*PANE_NAMES, **body, **PANE_OPTIONS), client)
+        answers.append((response, len(list_searches(client))))
+    first = pane_lists(answers[0][0])
+    assert set(first) == {'colour', 'active'}
+    assert [pane_lists(response) for response, _ in answers] == [first, first, first]
+    assert [sent for _, sent in answers] == [1, 1, 1]
+
+
+def test_a_cached_option_list_on_opensearch_is_read_again_after_the_ttl():
+    """SPEC-C19.2: a document of the new colour `teal` is not listed at once; a request after the TTL (0.3 s, waited
+    out) searches again and lists it. Catches a list that never expires, and one not cached at all."""
+    table = cached_panes_table(OptionsCache(ttl=0.3), options=('colour',))
+    client = PanesClient()
+    params = request(*PANE_NAMES, **PANE_OPTIONS)
+    first = pane_lists(table.fetch_sync(params, client))['colour']
+    client.buckets = {**ITEM_BUCKETS, 'colour.keyword': [*ITEM_BUCKETS['colour.keyword'], bucket('teal')]}
+    assert pane_lists(table.fetch_sync(params, client))['colour'] == first
+    time.sleep(0.35)
+    assert pane_lists(table.fetch_sync(params, client))['colour'] == [*first, pane_option('teal')]
+
+
+class RangedPanesClient(PanesClient):
+    """`PanesClient` whose `colour` buckets are those of the rows its query keeps: `price` above 8 (`gt` 8 or `gte` 9)
+    is `reddish`, else above 7 `blue` and `reddish` (SPEC-R8.4)."""
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        query = json.dumps(body.get('query'))
+        kept = ['reddish'] if '"gt": 8' in query or '"gte": 9' in query else ['blue', 'reddish']
+        self.buckets = {**ITEM_BUCKETS, 'colour.keyword': [bucket(value) for value in kept]}
+        return super().search(index=index, body=body)
+
+
+def test_one_options_cache_on_opensearch_keeps_the_lists_of_each_scope_base_filter_and_column_apart():
+    """SPEC-C19.3, PRD-C15: a list shared across scopes or base filters that differ only in a bound value would show a
+    user values from documents they may not see; one keyed without the column would answer one column's list for
+    another. The base filters are `price >= 8` and `>= 9` (the documents of the scopes), so that their queries are not
+    the scopes' queries. With `active` cached, the request listing both searches `colour`'s aggregations alone."""
+    cache = OptionsCache(ttl=60)
+    client = RangedPanesClient()
+    scoped = cached_panes_table(cache, options=('colour',))
+    asked = [
+        lists_searched(scoped, client, scope={'range': {'price': {'gt': 7}}}),
+        lists_searched(scoped, client, scope={'range': {'price': {'gt': 8}}}),
+        lists_searched(
+            cached_panes_table(cache, options=('colour',), base_filter={'range': {'price': {'gte': 8}}}), client
+        ),
+        lists_searched(
+            cached_panes_table(cache, options=('colour',), base_filter={'range': {'price': {'gte': 9}}}), client
+        ),
+    ]
+    above_7 = [pane_option('blue'), pane_option('reddish')]
+    above_8 = [pane_option('reddish')]
+    assert [pane_lists(response)['colour'] for response, _ in asked] == [above_7, above_8, above_7, above_8]
+    assert [len(searches) for _, searches in asked] == [1, 1, 1, 1]
+    both = cached_panes_table(cache)
+    _, active_searched = lists_searched(both, client, 'id', 'active')
+    response, colour_searched = lists_searched(both, client, 'id', 'colour', 'active')
+    assert set(pane_lists(response)) == {'colour', 'active'}
+    assert len(active_searched) == 1
+    [colour_search] = colour_searched
+    assert terms_of(colour_search) == {('colour.keyword', 1001)}
+    assert len(colour_search.get('aggs', colour_search.get('aggregations', {}))) == 2
+
+
+def test_a_cached_column_over_max_options_on_opensearch_is_not_searched_again_and_warns_once_per_ttl(
+    caplog: pytest.LogCaptureFixture,
+):
+    """SPEC-C19.4, PRD-R8: the column over `max_options` is kept as such, so the second request neither searches it
+    nor logs the WARNING again, and still answers no list for it. Catches an over-the-bound column left out of the
+    cache and a cached one answered as an empty list."""
+    table = cached_panes_table(OptionsCache(ttl=60), max_options=3)
+    client = PanesClient(other={'colour.keyword': 1})
+    client.buckets = {**ITEM_BUCKETS, 'colour.keyword': ITEM_BUCKETS['colour.keyword'][:3]}
+    with caplog.at_level(logging.DEBUG, logger='datatables_backend'):
+        first, first_searched = lists_searched(table, client)
+        warned = [record.msg for record in caplog.records]
+        caplog.clear()
+        second, second_searched = lists_searched(table, client)
+    assert (warned, [record.msg for record in caplog.records]) == (['datatables_too_many_options'], [])
+    assert (set(pane_lists(first)), set(pane_lists(second))) == ({'active'}, {'active'})
+    assert (len(first_searched), second_searched) == (1, [])
+
+
+@pytest.mark.parametrize('given', [TotalCache(), object()], ids=['total-cache', 'plain-object'])
+def test_an_options_cache_that_is_no_options_cache_fails_when_the_search_table_is_built(given: Any):
+    """SPEC-C19.6: found at start-up, naming the class to give, as on SQL."""
+    with pytest.raises(TypeError, match='OptionsCache'):
+        cached_panes_table(given)
+
+
+def test_a_cleared_options_cache_on_opensearch_searches_the_lists_again():
+    """SPEC-C19.6: `clear()` shows a change at once (PRD-C19). Searched, cached, cleared, searched again."""
+    cache = OptionsCache(ttl=60)
+    table = cached_panes_table(cache)
+    client = PanesClient()
+    sent = [len(lists_searched(table, client)[1]), len(lists_searched(table, client)[1])]
+    cache.clear()
+    sent.append(len(lists_searched(table, client)[1]))
+    assert sent == [1, 0, 1]

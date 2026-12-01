@@ -109,6 +109,18 @@ class TotalCache:
             self._entries.clear()
 
 
+class OptionsCache:
+    """Keeps each column's option list (PRD-R8) for ``ttl`` seconds, at most ``max_values`` listed values in all
+    (PRD-C19). Skeleton: not built yet (#341)."""
+
+    def __init__(self, ttl: float = 300.0, *, max_values: int = 100_000) -> None:
+        self.ttl: float = ttl
+        self.max_values: int = max_values
+
+    def clear(self) -> None:
+        """Drops every list."""
+
+
 def key_digest(key: str) -> str:
     """A key holds bound values, which can be personal data or a long list: a store is handed only its digest."""
     return hashlib.sha256(key.encode()).hexdigest()
