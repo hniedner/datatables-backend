@@ -223,6 +223,8 @@ const table = new DataTable('#users', {
 table.on('xhr', (e, settings, json) => {
   // json is null after an HTTP error (a 422 or 500): DataTables fires `xhr` with no JSON
   document.querySelector('#users-error').textContent = json?.error ?? ''; // json.errorCode is the stable code
+  // After a failed request DataTables leaves "Processing..." showing until a later request succeeds
+  if (!json) table.table().container().querySelector('.dt-processing').style.display = 'none';
 });
 ```
 
@@ -235,6 +237,13 @@ request fires `xhr` with a null `json`: `js/dataTables.js` line 5582 in 3.1.5, 5
 sends, in jsdom ([decision 007][decision-007]: both, with ColumnControl 2.1.3;
 [the example](https://github.com/hniedner/datatables-backend/tree/main/examples)'s pages: 3.1.6, and 2.3.8 with
 ColumnControl 1.2.1, which send the same requests).
+
+The indicator line works around DataTables itself. A server-side draw sets `doingDraw` and returns to wait for the
+answer, and only a drawn answer clears it; while it is set, `processingDisplay(settings, false)` returns early. So after
+a failed request both DataTables' own call to hide the indicator and `processing(false)` do nothing (`js/dataTables.js`
+in 3.1.6, lines 6386, 6401, 5596 and 3696; in 2.3.8 the flag is `bDrawing`, lines 3462, 3482, 4260 and 5061). Run in
+jsdom on both: without the line, the indicator stays until a later request succeeds; with it, it hides at once and shows
+again on the next request.
 
 ColumnControl's text, number, date and list filters are answered; a date is compared by whole day, and a date comparison
 whose `mask` leaves out the year, month or day is refused with a message that says so. They work with DataTables'
