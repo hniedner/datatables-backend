@@ -85,7 +85,7 @@ from .columns import ColumnType
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
-from .protocol import InvalidFilter
+from .protocol import InvalidFilterError
 from .protocol import PartialResultError
 from .protocol import SchemaError
 from .rows import RowHooks
@@ -412,7 +412,7 @@ class SearchTable:
         lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
             request = self._request(params, scope, lists)
-        except InvalidFilter as found:
+        except InvalidFilterError as found:
             query = self._limits_query(scope)
             kept = await self._read_async(lists.columns(refused=True), query, client)
             return extension_lists(refused(params, found), lists, kept)
@@ -458,7 +458,7 @@ class SearchTable:
         lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
             request = self._request(params, scope, lists)
-        except InvalidFilter as found:
+        except InvalidFilterError as found:
             kept = self._read(lists.columns(refused=True), self._limits_query(scope), client)
             return extension_lists(refused(params, found), lists, kept)
         if request.counted:
@@ -590,7 +590,8 @@ class SearchTable:
         """Both request bodies, built before either is sent.
 
         Raises:
-            InvalidFilter: the one of the user's mistakes that decides the answer, from the plan or from the clauses
+            InvalidFilterError: the one of the user's mistakes that decides the answer, from the plan or from the
+            clauses
                 built here. It is raised in one place, once every clause is built. A page beyond the result window and
                 too many rows for all rows are no raise: they are the last step of PRD-E3, decided once the counts have
                 run first.

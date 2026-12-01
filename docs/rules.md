@@ -123,7 +123,7 @@ before it names the condition.
 ## Requests
 
 - **A request the library cannot read is the integration's mistake, not the user's.** `parse_request` raises
-  `MalformedRequest`, whose message names the request parameter and never a key or value, and whose `draw` is the
+  `MalformedRequestError`, whose message names the request parameter and never a key or value, and whose `draw` is the
   request's own when that could be read. The FastAPI dependency answers it with HTTP 422 in FastAPI's own shape: the
   `detail` is an object with a `message` and, when `draw` could be read, the request's `draw` (PRD-A10). A request
   with a `draw` of 5 and a `length` of `abc`:

@@ -8,7 +8,7 @@ records of the logger `datatables_backend` (pytest's `caplog`); a record's **eve
   raise) a `DTResponse` with `draw` 7, `errorCode` `invalid_number`, a non-empty `error`, `data` `[]`,
   `recordsTotal` 0 and `recordsFiltered` 0.
 - **SPEC-E1.2** [all] SearchBuilder `<` `a` on `name` → `fetch` and `fetch_sync` return the answer with errorCode
-  `invalid_filter`; `InvalidFilter` does not propagate out of either.
+  `invalid_filter`; `InvalidFilterError` does not propagate out of either.
 - **SPEC-E2.1** [all] Across every user-error case in the specs, `fetch` answers one of exactly `invalid_filter`,
   `invalid_character`, `value_too_long`, `too_many_words`, `request_too_large`, `invalid_date`, `invalid_number`,
   `page_out_of_range`; it never answers another code (`query_failed` is the app's, PRD-E5).
@@ -171,12 +171,12 @@ it, as far as that is known when the mistake is found. A text is changed only to
   `recordsTotal` 0, `recordsFiltered` 0 and `data` `[]`.
 - **SPEC-E5.2** [all] When the connection or client raises during `fetch`, the call raises; it never returns
   `query_failed`.
-- **SPEC-E6.1** [core] `parse_request` with `length` `abc` and `draw` `3` raises `MalformedRequest` whose `draw` is 3;
-  it is not answered as `invalid_filter`.
-- **SPEC-E6.2** [core] `parse_request` with `draw` `x` raises `MalformedRequest` whose `draw` is None; with `draw`
+- **SPEC-E6.1** [core] `parse_request` with `length` `abc` and `draw` `3` raises `MalformedRequestError` whose `draw` is
+  3; it is not answered as `invalid_filter`.
+- **SPEC-E6.2** [core] `parse_request` with `draw` `x` raises `MalformedRequestError` whose `draw` is None; with `draw`
   `2147483648` (over PRD-P10) its `draw` is None.
-- **SPEC-E6.3** [core] `MalformedRequest` is not a subclass of `InvalidFilter`, nor `InvalidFilter` of
-  `MalformedRequest`.
+- **SPEC-E6.3** [core] `MalformedRequestError` is not a subclass of `InvalidFilterError`, nor `InvalidFilterError` of
+  `MalformedRequestError`.
 - **SPEC-E7.1** [SQL] Recording: a request that ends in a user error runs no statement (no page, no count), but for
   the refusal of all rows (`length` -1, PRD-C12), which runs only the `count(*)` statements of PRD-C11 (one when
   nothing filters, PRD-C8).
@@ -202,12 +202,12 @@ it, as far as that is known when the mistake is found. A text is changed only to
 - **SPEC-E10.1** [all] For every refusal in the specs, no log record of any level holds the search value or an
   undeclared column name the client sent: with a marker string in each value and in an undeclared name, the marker
   appears in no record's message, arguments or extra fields.
-- **SPEC-E10.2** [core] `parse_request` with `length` 123456, over the maximum, raises `MalformedRequest` and logs one
-  record, whose message, arguments and extra fields hold none of the digits of that number.
+- **SPEC-E10.2** [core] `parse_request` with `length` 123456, over the maximum, raises `MalformedRequestError` and logs
+  one record, whose message, arguments and extra fields hold none of the digits of that number.
 - **SPEC-E11.1** [all] A refusal on the undeclared `secret_field` logs a record that does not name it.
 - **SPEC-E12.1** [all] Every record the library emits comes from the logger `datatables_backend` or a child of it,
   through the standard `logging` module.
-- **SPEC-E13.1** [all] Each `MalformedRequest` raised and each user error answered logs exactly one WARNING record;
+- **SPEC-E13.1** [all] Each `MalformedRequestError` raised and each user error answered logs exactly one WARNING record;
   the same case twice logs the same event name twice, and two different cases log different event names: a column
   search `x` on the undeclared `extra`, and an order on `secret` marked `orderable: true` (server-unorderable).
 - **SPEC-E13.2** [all] A request whose column 0 is `secret`, marked `orderable: false` (so DataTables' default order

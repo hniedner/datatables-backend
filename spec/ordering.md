@@ -3,7 +3,7 @@
 Statements for PRD section 4.4. Form, backends, answers and the `items` fixture: see `README.md`. Here the answer
 lists rows in the order they come back.
 
-- **SPEC-O1.1** [all] `order[0][column]` 8 on a request with 8 columns (indexes 0 to 7) → `MalformedRequest` naming
+- **SPEC-O1.1** [all] `order[0][column]` 8 on a request with 8 columns (indexes 0 to 7) → `MalformedRequestError` naming
   `order`.
 - **SPEC-O1.2** [all] An order on `price`, request `orderable: true`, server-declared unorderable → errorCode
   `invalid_filter`.

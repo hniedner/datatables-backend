@@ -1,7 +1,7 @@
 """A request checked against the declared columns, as typed filters every backend compiles the same way.
 
 What the user can get wrong is found here and while a backend builds its query, before anything runs, as an
-``InvalidFilter`` with a reason that never quotes their input. No mistake stops the checking: each is kept in a
+``InvalidFilterError`` with a reason that never quotes their input. No mistake stops the checking: each is kept in a
 ``Mistakes`` collector, and the one that decides the answer is raised when the build is complete.
 """
 
@@ -46,7 +46,7 @@ from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import ErrorCode
 from .protocol import GroupedSearch
-from .protocol import InvalidFilter
+from .protocol import InvalidFilterError
 from .protocol import ListOption
 from .protocol import PaneLists
 from .protocol import PaneOption
@@ -147,15 +147,16 @@ MISTAKES: Mapping[str, tuple[ErrorCode, int]] = {
 }
 
 
-def mistake(event: str, reason: str, column: Column | None = None) -> InvalidFilter:
+def mistake(event: str, reason: str, column: Column | None = None) -> InvalidFilterError:
     """The user's mistake ``event``, to raise inside ``Mistakes.part``. ``column`` is named in the log, so it must
     be a declared one."""
     code, step = MISTAKES[event]
-    return InvalidFilter(reason, code=code, step=step, event=event, column=column.name if column else None)
+    return InvalidFilterError(reason, code=code, step=step, event=event, column=column.name if column else None)
 
 
 class _Part:
-    """The ``with`` of ``Mistakes.part``: keeps an ``InvalidFilter`` raised inside it and lets any other exception go.
+    """The ``with`` of ``Mistakes.part``: keeps an ``InvalidFilterError`` raised inside it and lets any other exception
+    go.
 
     A class and not a ``@contextmanager`` generator, because ``__exit__`` is declared ``-> bool``: a type checker takes
     such a ``with`` to possibly swallow an exception, so it reads the code after ``with mistakes.part(): return ...``
@@ -163,14 +164,14 @@ class _Part:
     that code unreachable.
     """
 
-    def __init__(self, found: list[InvalidFilter]) -> None:
-        self._found: list[InvalidFilter] = found
+    def __init__(self, found: list[InvalidFilterError]) -> None:
+        self._found: list[InvalidFilterError] = found
 
     def __enter__(self) -> None:
         return None
 
     def __exit__(self, exc_type: object, exc: BaseException | None, traceback: object) -> bool:
-        if isinstance(exc, InvalidFilter):
+        if isinstance(exc, InvalidFilterError):
             self._found.append(exc)
             return True
         return False
@@ -186,7 +187,7 @@ class Mistakes:
     """
 
     def __init__(self) -> None:
-        self._found: list[InvalidFilter] = []
+        self._found: list[InvalidFilterError] = []
 
     def part(self) -> _Part:
         return _Part(self._found)
@@ -196,13 +197,13 @@ class Mistakes:
             raise min(self._found, key=lambda found: found.step)
 
 
-def refused(params: DTParams, found: InvalidFilter) -> DTResponse:
+def refused(params: DTParams, found: InvalidFilterError) -> DTResponse:
     """The answer to the user's mistake, logged once: never their text, and a column only by its declared name."""
     log.warning(found.event, extra={'error_code': found.code, 'column': found.column})
     return DTResponse(draw=params.draw, error=str(found), errorCode=found.code)
 
 
-def refused_with_counts(params: DTParams, found: InvalidFilter, total: int, filtered: int) -> DTResponse:
+def refused_with_counts(params: DTParams, found: InvalidFilterError, total: int, filtered: int) -> DTResponse:
     """``refused``, carrying the real counts: a page the counts decided, which a client can still offer a way back
     from (PRD-C12)."""
     return refused(params, found).model_copy(update={'recordsTotal': total, 'recordsFiltered': filtered})
@@ -1525,7 +1526,7 @@ def _within_the_fraction_limit(number: Decimal, column: Column, *, listed: bool)
     return number
 
 
-def _too_many_fraction_digits(column: Column, *, listed: bool) -> InvalidFilter:
+def _too_many_fraction_digits(column: Column, *, listed: bool) -> InvalidFilterError:
     """The mistake of a number of more than 16,383 digits after the decimal point, in a filter on ``column``."""
     needed = (
         f'Each value in the filter on "{column.name}" must be a number'
@@ -1539,7 +1540,7 @@ def _too_many_fraction_digits(column: Column, *, listed: bool) -> InvalidFilter:
     )
 
 
-def _beyond_a_decimal(text: str, column: Column, *, listed: bool) -> InvalidFilter:
+def _beyond_a_decimal(text: str, column: Column, *, listed: bool) -> InvalidFilterError:
     """The mistake of ``text``, a number whose exponent no ``Decimal`` holds: a nonzero one with a negative exponent has
     more than 16,383 digits after the point, and one with a positive exponent is too large; a zero, which has no
     fraction to count and is not large, is no number a filter can use."""
@@ -1551,7 +1552,7 @@ def _beyond_a_decimal(text: str, column: Column, *, listed: bool) -> InvalidFilt
     return _too_large(column, listed=listed)
 
 
-def _too_large(column: Column, *, listed: bool) -> InvalidFilter:
+def _too_large(column: Column, *, listed: bool) -> InvalidFilterError:
     """The mistake of a number too large for a float, ``1e400`` or ``-1e400``, in a filter on ``column``. The bound
     in the reason is rounded down, so it is true of every number refused."""
     needed = (
@@ -1577,7 +1578,7 @@ def without_trailing_zeros(value: Decimal) -> Decimal:
     return Decimal((sign, digits, exponent))
 
 
-def number_unreadable(column: Column, *, listed: bool) -> InvalidFilter:
+def number_unreadable(column: Column, *, listed: bool) -> InvalidFilterError:
     """The mistake of a value in a filter on ``column`` that is no number, or a zero whose exponent no ``Decimal``
     holds (``_beyond_a_decimal`` tells which)."""
     needed = (
@@ -1600,7 +1601,7 @@ def parse_boolean(text: str, column: Column) -> bool:
     return value
 
 
-def _last_day(column: Column) -> InvalidFilter:
+def _last_day(column: Column) -> InvalidFilterError:
     """The mistake of ``>`` the last day there is (PRD-F24). The day in the reason is the calendar's own limit, never
     read from what the user typed."""
     return mistake(

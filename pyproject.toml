@@ -122,9 +122,10 @@ quote-style = "single"
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "ARG", "PL", "PERF", "S", "FURB", "T20", "FIX", "TD", "TC", "ANN401"]
-ignore = ["N815", "N818"]
 
 [tool.ruff.lint.per-file-ignores]
+# The request and answer models name their fields as DataTables sends and reads them (recordsTotal, errorCode)
+"src/datatables_backend/protocol.py" = ["N815"]
 "tests/**" = ["S101", "PLR2004", "ARG", "E501", "PLC0415", "ANN401"]
 "examples/test_*.py" = ["S101", "PLR2004", "ANN401"]
 "scripts/trace_check.py" = ["T201"]

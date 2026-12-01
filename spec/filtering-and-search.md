@@ -409,7 +409,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   rows 1, 2 (PRD-F22).
 - **SPEC-F27.4** [all] The criterion's `type` is ignored: `<` `8` on `price` sent with `type: "string"` → rows 1
   (honouring the client's type would refuse `<` with `invalid_filter`).
-- **SPEC-F27.5** [all] SearchBuilder condition `without` → `MalformedRequest` (PRD-P6).
+- **SPEC-F27.5** [all] SearchBuilder condition `without` → `MalformedRequestError` (PRD-P6).
 - **SPEC-F27.6** [all] On `price`: `<` `8` → rows 1; `between` `7` and `8` → rows 1, 3; `!between` `7` and `8` →
   rows 2, 4 (PRD-F37).
 - **SPEC-F27.7** [all] SearchBuilder sends `value1` and `value2` beside `value`; they are ignored: `=` on `name` with
@@ -485,7 +485,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `invalid_filter`.
 - **SPEC-F36.2** [all] `null` on `note` with the values `[]` → rows 1, 2 on SQL, rows 1 on OS; with `[""]` → the
   same; with `abc` and a value holding U+0000 → the same, no refusal (PRD-F15 does not apply).
-- **SPEC-F36.3** [all] `null` with a value that is not text → `MalformedRequest` (PRD-P6).
+- **SPEC-F36.3** [all] `null` with a value that is not text → `MalformedRequestError` (PRD-P6).
 - **SPEC-F36.4** [all] `=` on `name` with `Bob` and a second value holding U+0000 → errorCode `invalid_filter` (the
   surplus value is not read, so no `invalid_character`); `=` on `price` with `abc` and `1` → errorCode
   `invalid_number` (the value the condition reads is checked first, PRD-E3).
@@ -502,7 +502,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F38.3** [all] A categorical filter or `multi_values` list of 256 values is answered; 257 → errorCode
   `invalid_filter`. A categorical regex of 256 values is longer than 255 code points; that is intended, since its
   values are exact values, not search text (PRD-F7), and PRD-F38 allows 256 of them.
-- **SPEC-F38.4** [all] A tree 10,000 groups deep → `MalformedRequest`, with no `RecursionError`: the parser refuses
+- **SPEC-F38.4** [all] A tree 10,000 groups deep → `MalformedRequestError`, with no `RecursionError`: the parser refuses
   a tree deeper than it can walk (PRD-P6).
 - **SPEC-F38.5** [all] Two lists of 256 values each, on `name` and `email` (SQL) or `title` and `author` (OS), are
   answered; with a third list of one value on `team` (SQL) or `id` (OS) → errorCode `invalid_filter`: all the lists
@@ -660,18 +660,18 @@ The request columns are the base request's, so a group's index `1` is `name`, `2
   `invalid_filter` with the message `No column of a fixed or grouped search set by the page can be searched for text.
   Remove that search, or give it columns that can be.`; a `search[fixed]` term on a table whose only searchable column
   is a boolean → the same.
-- **SPEC-F46.10** [core] A term that is the text `function`, in each of the four places, raises `MalformedRequest`
+- **SPEC-F46.10** [core] A term that is the text `function`, in each of the four places, raises `MalformedRequestError`
   naming `search` (`columns` for a column's), with the message `Invalid search parameter: a fixed or grouped search
   holds a function, which the server cannot run. Give it a text term.` (`Invalid columns parameter: ...` for a
-  column's); a JSON term `5`, `null` or `["a"]` raises `MalformedRequest` with `Invalid search parameter: term must be
-  text.` (`Invalid columns parameter: term must be text.` for a column's); a group index `9` on the base request (9
-  columns), `-1` and `x` raise `MalformedRequest` with `Invalid search parameter: a grouped search's columns must be
-  indexes of the request's columns.`; 65 entries in one list raise
-  `MalformedRequest` with `Invalid search parameter: a list of fixed or grouped searches holds more than 64. Set at
+  column's); a JSON term `5`, `null` or `["a"]` raises `MalformedRequestError` with `Invalid search parameter: term must
+  be text.` (`Invalid columns parameter: term must be text.` for a column's); a group index `9` on the base request (9
+  columns), `-1` and `x` raise `MalformedRequestError` with `Invalid search parameter: a grouped search's columns must
+  be indexes of the request's columns.`; 65 entries in one list raise
+  `MalformedRequestError` with `Invalid search parameter: a list of fixed or grouped searches holds more than 64. Set at
   most 64.` (`Invalid columns parameter: ...` for a column's), where 64 parse; a non-empty `groups` or `groupsFixed`
-  under `columns[2][search]` raises `MalformedRequest` with `Invalid columns parameter: a column search holds a grouped
-  search, which belongs under search. Send it there.`, where an empty one parses. A JSON `true` as a group's column is
-  refused as `x` is. No message holds the term.
+  under `columns[2][search]` raises `MalformedRequestError` with `Invalid columns parameter: a column search holds a
+  grouped search, which belongs under search. Send it there.`, where an empty one parses. A JSON `true` as a group's
+  column is refused as `x` is. No message holds the term.
 - **SPEC-F46.11** [SQL] Step 1 is read in PRD-E3's order: a tab in the global search and in a `search[fixed]` term →
   the global search's message; a tab in a group and 256 code points in a column search → `invalid_character`, the
   group's; a tab in a `columns[2][search][fixed]` term and 256 code points in the ColumnControl search of the same
@@ -705,8 +705,8 @@ The request columns are the base request's, so a group's index `1` is `name`, `2
   64 and a pane → `invalid_filter`; a pane value that makes the request's 961st condition → `request_too_large`;
   a value of 256 code points → `value_too_long`; a value holding a tab → `invalid_character`.
 - **SPEC-F47.9** [core] `searchPanes_options[viewCount]=maybe`, and a JSON `{"searchPanes_options": {"cascade": 1}}`,
-  → `MalformedRequest`; `searchPanes_null` is not read, and `DTParams` has no field for it: a request with
+  → `MalformedRequestError`; `searchPanes_null` is not read, and `DTParams` has no field for it: a request with
   `searchPanes_null[colour][0]=true` and no selection answers as the base request. `searchPanesLast=colour` parses, a
-  JSON `{"searchPanesLast": null}` parses as without it, and JSON `{"searchPanesLast": 3}` and `{"searchPanesLast": ["colour"]}` → `MalformedRequest` naming `searchPanesLast`; [all] a
-  `searchPanesLast` never changes the rows: with a pane `colour` `red` it answers rows 1 whatever it names (where case
-  is told apart).
+  JSON `{"searchPanesLast": null}` parses as without it, and JSON `{"searchPanesLast": 3}` and `{"searchPanesLast":
+  ["colour"]}` → `MalformedRequestError` naming `searchPanesLast`; [all] a `searchPanesLast` never changes the rows:
+  with a pane `colour` `red` it answers rows 1 whatever it names (where case is told apart).

@@ -74,7 +74,7 @@ table), as long as it asserts the behaviour the statement states.
 - `errorCode X`, or just the code: returned, not raised, as a response with `error`, `errorCode` X,
   `recordsTotal` 0, `recordsFiltered` 0 and `data` `[]` (decided below). The one exception is `page_out_of_range`,
   which carries the real counts (PRD-C12).
-- An exception class (`MalformedRequest`, `SchemaError`, `PartialResultError`): raised, from `parse_request`, the
+- An exception class (`MalformedRequestError`, `SchemaError`, `PartialResultError`): raised, from `parse_request`, the
   constructor or `fetch` as the statement says.
 - `HTTP 422`, `HTTP 200`: the status the FastAPI app answers, with the JSON body the statement names.
 - **Recording**: a SQL connection that records each statement it runs, or an OpenSearch client that records each
@@ -132,7 +132,7 @@ value. "A row holding `w`" means a row with `w` in some searchable column.
   client by body equality with that equivalent, and names it. A statement whose hits are scripted is checked on the
   recording client only.
 - **Sort direction** (reviewer's decision, 2026-11-20): `order[i][dir]` must be exactly `asc` or `desc`; anything
-  else is `MalformedRequest`, a structural error, since DataTables and SvelteDT send only those words (P6.5).
+  else is `MalformedRequestError`, a structural error, since DataTables and SvelteDT send only those words (P6.5).
 - **Empty global regex** (reviewer's decision, 2026-11-20): a global search with `search[regex]` true whose value is
   empty, or reduced to nothing by PRD-F6, is idle, since the flag has nothing to apply to (PRD-F6) and a
   regex-configured client sends it on every request (F18.3).
