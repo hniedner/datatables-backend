@@ -35,7 +35,8 @@ in-process `OptionsCache`.
   index next refreshes with a change. Each size ran with it on (the default) and then with
   `index.requests.cache.enable: false`, which is what an index written to between draws gets. INFERRED: an index that
   takes writes refreshes every second by default, so most of its draws miss that cache.
-- **Not measured: SQL Server** (its image does not start on this VM, decision 019).
+- **Not measured: SQL Server** (its image does not start on this VM, decision 019). Tried again on 2026-12-01 for
+  #354, with CI's image by digest under the VM's x86-64 emulation: the same segmentation fault at start.
 - The harness is listed at the end.
 
 ## The result, warm

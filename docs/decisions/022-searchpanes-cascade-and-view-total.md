@@ -113,7 +113,23 @@ form's build, not committed, the joined row with the build here]:
 The one pass needs the request's columns for every row, so it is a table pass, 18 times the list. The joined form
 keeps the index-only list pass and an index-served count, and the database compares the two groups' values, so a
 collation decides as it does for the selection. It rests on a derived column keeping its column's collation: SQLite's
-`NOCASE` shows it (SPEC-R8.17), and CI's three case-insensitive legs check it. PostgreSQL and MySQL were not measured.
+`NOCASE` shows it (SPEC-R8.17), and CI's three case-insensitive legs check it.
+
+On PostgreSQL and MySQL the joined form costs what the list alone costs [MEASURED 2026-12-01 for #354, on decision
+021's VM, servers and settings with CI's images by digest, decision 021's table with an index on `city` and on
+`amount`, the same request, median of 5 warm runs, SQLAlchemy 2.1.9 with psycopg 3.3.9 and PyMySQL 2.2.8, the
+library at `159bbe7`, `bench354.py` below]:
+
+| Engine | Rows | `city`'s list alone | `city`'s list with its counts (joined) | The grouping under the request alone, by hand |
+| --- | --- | --- | --- | --- |
+| PostgreSQL 18 | 1 million | 32.7 ms | 32.2 ms | 0.8 ms |
+| PostgreSQL 18 | 10 million | 351 ms | 353 ms | 1.0 ms |
+| MySQL 8.4 | 1 million | 101 ms | 98.1 ms | 0.6 ms |
+| MySQL 8.4 | 10 million | 962 ms | 963 ms | 0.8 ms |
+
+So the counts add nothing measurable to the list's grouped statement; the list's own pass is the cost, as decision 021
+found. The one-pass form was not run on these two. SQL Server was not measured: its image still does not start on this
+VM (decision 021).
 
 What follows: a filtered request in these modes reads the list with its counts in one statement per column (and one
 for the empty rows), so its totals are fresh, and it puts the list in the options cache under the list's own key; a
@@ -239,6 +255,176 @@ def main() -> None:
     out['filtered_ms'] = round(statistics.median(filtered(engine) for _ in range(5)), 1)
     engine.dispose()
     print(out)
+
+
+main()
+```
+
+`bench354.py`, run as `python bench354.py load ENGINE ROWS`, then `python bench354.py run ENGINE ROWS`, one server
+at a time, with the library installed:
+
+```python
+"""#354: decision 022's measurement on PostgreSQL and MySQL: an option list read with its counts.
+
+Usage (one engine at a time; the container runs alone on the VM):
+    python bench354.py load ENGINE ROWS     # decision 021's table, with an index on city and on amount
+    python bench354.py run ENGINE ROWS
+
+ENGINE: postgresql | mysql. Times, per statement the library sends (send to next send, as decision 021), the median
+of 5 warm runs after one not kept, of:
+  list         the default mode, nothing filtered: `city`'s grouped count and its empty count (the list alone)
+  with_counts  cascade, a pane `amount` = 31 changed last, so `city` is counted under it: the list with its counts
+and, sent by hand, the grouping under the request alone:
+  filtered     SELECT city, count(*) ... WHERE amount = 31 GROUP BY city  (plus its empty count)
+"""
+
+import json
+import statistics
+import sys
+import time
+from typing import Any
+
+from sqlalchemy import Column as SQLColumn, Date, Integer, MetaData, String, Table, create_engine, event, text
+
+from datatables_backend import Column, parse_request
+from datatables_backend.sqlalchemy import SQLTable
+
+URLS = {
+    'postgresql': 'postgresql+psycopg://postgres:dtb-test-only@localhost:5432/dtb',
+    'mysql': 'mysql+pymysql://root:dtb-test-only@127.0.0.1:3306/dtb',
+}
+NAMES = ('id', 'name', 'city', 'amount', 'created')
+DIGITS = ' CROSS JOIN '.join(f'dtb_bench_digits d{i}' for i in range(6))
+MILLION = ' + '.join(f'{10**i} * d{i}.d' for i in range(6))
+GENERATE = {
+    'postgresql': (
+        "INSERT INTO {t} SELECT n, 'item ' || n, 'city' || ((n::bigint * 7919) % 1000), (n::bigint * 31) % 100000, "
+        "date '2000-01-01' + (n % 9000) FROM generate_series(1, {rows}) n"
+    ),
+    'mysql': (
+        "INSERT INTO {t} SELECT n, CONCAT('item ', n), CONCAT('city', (n * 7919) % 1000), (n * 31) % 100000, "
+        "DATE_ADD('2000-01-01', INTERVAL n % 9000 DAY) FROM (SELECT {start} + "
+        + MILLION
+        + ' AS n FROM '
+        + DIGITS
+        + ') s WHERE n <= {rows}'
+    ),
+}
+ANALYZE = {'postgresql': 'VACUUM ANALYZE {t}', 'mysql': 'ANALYZE TABLE {t}'}
+
+
+def sql_table(rows: int) -> Table:
+    return Table(
+        f'dtb_bench_{rows}',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('name', String(40)),
+        SQLColumn('city', String(40)),
+        SQLColumn('amount', Integer),
+        SQLColumn('created', Date),
+    )
+
+
+def load(engine_name: str, rows: int) -> None:
+    engine = create_engine(URLS[engine_name])
+    table = sql_table(rows)
+    with engine.begin() as conn:
+        table.drop(conn, checkfirst=True)
+        table.create(conn)
+        if engine_name == 'mysql':
+            conn.execute(text('DROP TABLE IF EXISTS dtb_bench_digits'))
+            conn.execute(text('CREATE TABLE dtb_bench_digits (d INT PRIMARY KEY)'))
+            conn.execute(text('INSERT INTO dtb_bench_digits VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)'))
+    starts = range(1, rows + 1, 1_000_000) if engine_name == 'mysql' else [1]
+    for start in starts:
+        with engine.begin() as conn:
+            conn.execute(text(GENERATE[engine_name].format(t=table.name, rows=rows, start=start)))
+        print(f'loaded from {start}', file=sys.stderr, flush=True)
+    with engine.begin() as conn:
+        for column in ('city', 'amount'):
+            conn.execute(text(f'CREATE INDEX {table.name}_{column} ON {table.name} ({column})'))
+    with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as conn:
+        conn.execute(text(ANALYZE[engine_name].format(t=table.name)))
+        print(conn.execute(text(f'SELECT count(*) FROM {table.name}')).scalar_one(), file=sys.stderr)
+
+
+def body(cascade: bool) -> Any:
+    columns = [
+        {'data': n, 'name': '', 'searchable': True, 'orderable': True, 'search': {'value': '', 'regex': False}}
+        for n in NAMES
+    ]
+    extra: dict[str, Any] = {'searchPanes': {'amount': ['31']}, 'searchPanesLast': 'amount'} if cascade else {}
+    return parse_request(
+        {
+            'draw': 1,
+            'start': 0,
+            'length': 10,
+            'columns': columns,
+            'order': [{'column': 0, 'dir': 'asc'}],
+            'searchPanes_options': {'cascade': cascade, 'viewCount': True, 'viewTotal': False},
+            **extra,
+        }
+    )
+
+
+def timed(engine: Any, rows: int, cascade: bool) -> dict[str, Any]:
+    starts: list[tuple[str, float]] = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):  # noqa: ARG001, ANN001
+        starts.append((statement, time.perf_counter()))
+
+    table = SQLTable(sql_table(rows), [Column(n, options=n == 'city') for n in NAMES])
+    with engine.connect() as conn:
+        conn.exec_driver_sql('SELECT 1')
+        event.listen(engine, 'before_cursor_execute', before)
+        response = table.fetch_sync(body(cascade), conn)
+        end = time.perf_counter()
+        event.remove(engine, 'before_cursor_execute', before)
+    ends = [t for _, t in starts[1:]] + [end]
+    times = [(s, (e - t) * 1000) for (s, t), e in zip(starts, ends, strict=True)]
+    lists = times[-2:]  # the grouped count and the empty count come last
+    assert 'GROUP BY' in lists[0][0], lists[0][0]
+    assert ('JOIN' in lists[0][0]) == cascade, lists[0][0]
+    assert response.searchPanes is not None and len(response.searchPanes.options['city']) == 1000
+    if cascade:
+        counted = sum(1 for o in response.searchPanes.options['city'] if o.count)
+        assert 0 < counted < 1000, counted
+    return {
+        'grouped_ms': lists[0][1],
+        'empty_ms': lists[1][1],
+        'all_ms': sum(ms for _, ms in times),
+        'statement': lists[0][0],
+    }
+
+
+def filtered(engine: Any, rows: int) -> float:
+    name = sql_table(rows).name
+    with engine.connect() as conn:
+        start = time.perf_counter()
+        conn.execute(
+            text(f'SELECT city, count(*) FROM {name} WHERE amount = 31 AND city IS NOT NULL GROUP BY city')
+        ).all()
+        conn.execute(text(f'SELECT count(*) FROM {name} WHERE amount = 31 AND city IS NULL')).all()
+        return (time.perf_counter() - start) * 1000
+
+
+def main() -> None:
+    command, engine_name, rows = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    if command == 'load':
+        load(engine_name, rows)
+        return
+    engine = create_engine(URLS[engine_name])
+    out: dict[str, Any] = {'engine': engine_name, 'rows': rows}
+    for label, cascade in (('list', False), ('with_counts', True)):
+        timed(engine, rows, cascade)  # warm
+        runs = [timed(engine, rows, cascade) for _ in range(5)]
+        out[label] = {k: round(statistics.median(r[k] for r in runs), 1) for k in runs[0] if k.endswith('_ms')}
+        if rows == 1_000_000:
+            out[label]['statement'] = runs[0]['statement']
+    filtered(engine, rows)
+    out['filtered_ms'] = round(statistics.median(filtered(engine, rows) for _ in range(5)), 1)
+    engine.dispose()
+    print(json.dumps(out))
 
 
 main()
