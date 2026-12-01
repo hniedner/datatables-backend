@@ -372,6 +372,67 @@ async def users_table_route(params: DataTablesParams, session: SessionDep) -> di
 
 Source: `datatables_backend/fastapi.py`; SPEC-A13.1 to A13.3.
 
+## A route without FastAPI
+
+The library needs no framework: a route in Flask, Django, Litestar or any other reads the request's body and query
+string, and answers with the status and JSON body this function returns. It does what the FastAPI adapter does, and
+`datatables_backend/fastapi.py` is the model to compare with:
+
+```python
+from contextlib import suppress
+import json
+from typing import Any
+from urllib.parse import parse_qsl
+
+from sqlalchemy.orm import Session
+
+from datatables_backend import MalformedRequestError, parse_request
+
+MALFORMED = 'The table request is malformed: send it as a JSON object or as a form.'
+
+
+def users_table_answer(body: bytes, query_string: str, session: Session) -> tuple[int, dict[str, Any]]:
+    """The HTTP status and JSON body that answer a DataTables request, from its raw body and query string."""
+    try:
+        params = parse_request(request_data(body, query_string))
+    except MalformedRequestError as exc:  # not a request the library can read: its message names no value
+        detail: dict[str, Any] = {'message': str(exc)}
+        if exc.draw is not None:  # the request's own draw, when that part could be read
+            detail['draw'] = exc.draw
+        return 422, {'detail': detail}
+    except (ValueError, RecursionError):  # a form not UTF-8 or over 1,000 fields; a request nested too deep to read
+        return 422, {'detail': {'message': MALFORMED}}
+    return 200, users.fetch_sync(params, session).to_dict()
+
+
+def request_data(body: bytes, query_string: str) -> dict[str, Any] | list[tuple[str, str]]:
+    """The body when there is one, else the query string; never the two merged. A body that is a JSON object is read
+    as JSON whatever its Content-Type, since DataTables' `submitAs: 'json'` keeps the form's; any other is a form."""
+    if not body.strip():
+        return parse_qsl(query_string, keep_blank_values=True)
+    data = None
+    if body.lstrip().startswith(b'{'):
+        with suppress(ValueError, RecursionError):  # not JSON after all, or nested too deep to decode: a form
+            data = json.loads(body)
+    if isinstance(data, dict):
+        return data
+    return parse_qsl(body.decode(), keep_blank_values=True, max_num_fields=1000)
+```
+
+- Answer with the returned status and the body as JSON. A user's mistake (`invalid_filter` and the other codes) is a
+  200 with `error` and `errorCode`, as with the adapter; only a request the library cannot read is a 422, with the
+  message and the request's `draw` in `{"detail": {...}}`.
+- Put nothing else of the request into the 422: its message names at most a parameter, never a value. The 1,000-field
+  limit is the one Starlette's form parser holds the adapter to.
+- `request_data` reads a URL-encoded form, which is what DataTables posts. A `multipart/form-data` body is not:
+  pass the framework's parsed form to `parse_request` instead, which reads anything with a `getlist` method or a list
+  of key-value pairs.
+- An async route (an `AsyncSession`) calls `await users.fetch(params, session)` in place of `fetch_sync`. A failure
+  that is not the user's raises out of `fetch_sync`, as described next.
+
+The function names no framework, so the project adds none to test it: `tests/test_usage.py` runs it as written on
+SQLite, with a form, a JSON body and a query string, and with the requests it refuses.
+
 ## A failure that is not the user's
 
 `fetch` answers a user's mistake and raises everything else (a lost connection, a missing table, a bug). To answer

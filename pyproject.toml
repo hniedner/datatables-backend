@@ -10,7 +10,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "R. Hannes Niedner" }]
 requires-python = ">=3.12"
-keywords = ["datatables", "server-side", "sqlalchemy", "opensearch", "fastapi", "searchbuilder", "pagination", "async"]
+keywords = ["datatables", "server-side", "sqlalchemy", "opensearch", "fastapi", "searchbuilder", "searchpanes", "columncontrol", "pagination", "async"]
 dynamic = ["version"]
 dependencies = [
     "pydantic>=2.10",
@@ -18,7 +18,7 @@ dependencies = [
     "pydantic>=2.14; python_version >= '3.15'",
 ]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Framework :: AsyncIO",
     "Framework :: FastAPI",
     "Framework :: Pydantic :: 2",

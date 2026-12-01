@@ -5,6 +5,27 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-01
+
+This release marks the library as beta: 0.9.0 is the last break planned before 1.0. The docs gain a route for a
+framework other than FastAPI, and the package's PyPI keywords name SearchPanes and ColumnControl.
+
+**Upgrade impact:** none; nothing in the Python API or on the wire changes.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Changed
+
+- The PyPI classifier is `Development Status :: 4 - Beta`, where it was `3 - Alpha`. The README says that 0.9.0 is
+  the last break planned before 1.0, and that one a bug or a security hole forces would come in a minor release whose
+  notes say so.
+
+### Added
+
+- docs/usage.md, "A route without FastAPI": the whole route for any other framework, read and answered as the FastAPI
+  adapter does, the 422 for a request the library cannot read included. A test runs it as written.
+- The PyPI keywords `searchpanes` and `columncontrol`.
+
 ## [0.9.0] - 2026-12-01
 
 This release settles public names before 1.0 and finds a broken setting when a table is built. A table or cache
@@ -768,7 +789,8 @@ The first release, a release candidate: install it with `pip install --pre datat
 
 What it does: see [0.1.0].
 
-[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.1
 [0.9.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.0
 [0.8.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.8.0
 [0.7.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.7.0

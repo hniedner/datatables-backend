@@ -243,7 +243,8 @@ answer, and only a drawn answer clears it; while it is set, `processingDisplay(s
 a failed request both DataTables' own call to hide the indicator and `processing(false)` do nothing (`js/dataTables.js`
 in 3.1.6, lines 6386, 6401, 5596 and 3696; in 2.3.8 the flag is `bDrawing`, lines 3462, 3482, 4260 and 5061). Run in
 jsdom on both: without the line, the indicator stays until a later request succeeds; with it, it hides at once and shows
-again on the next request.
+again on the next request. Reported upstream as
+[DataTables/DataTablesSrc#417](https://github.com/DataTables/DataTablesSrc/issues/417).
 
 ColumnControl's text, number, date and list filters are answered; a date is compared by whole day, and a date comparison
 whose `mask` leaves out the year, month or day is refused with a message that says so. They work with DataTables'
@@ -299,19 +300,21 @@ and a hand check for each page.
 
 ## Scope, status and alternatives
 
-The library is read-only and framework-agnostic.
+The library is read-only and framework-agnostic: FastAPI has an adapter, and a route in any other framework calls
+`parse_request` and `fetch` itself ([a route without FastAPI][usage-no-fastapi]).
 
 Other backends are not a supported extension point before 1.0: a backend outside this repository would have to import
 the plan's nodes (`datatables_backend._plan`), which are private and still change. That may open later.
 
-> Status: 0.9.0, alpha (PyPI classifier "Development Status :: 3 - Alpha"). Before 1.0, a patch release (0.x.y) may add
+> Status: 0.9.1, beta (PyPI classifier "Development Status :: 4 - Beta"). Before 1.0, a patch release (0.x.y) may add
 > features and never breaks; a minor release (0.x) may break the Python API and lists each such change in
 > [CHANGELOG.md][changelog], so `~=0.9.0` takes every feature and fix and no break. The same holds on the wire: a patch
 > release may answer a request that an earlier one refused, and nothing else changes, except that a patch release may
 > refuse a request to close a security hole, and that a patch release may correct an answer that was wrong, or refuse a
 > number that the database or the library cannot represent, and its notes say so; what an accepted request means, the
-> shape of the answer and the set of error codes change only in a minor release whose notes say so. See
-> [docs/PRD.md][prd] for the scope and design.
+> shape of the answer and the set of error codes change only in a minor release whose notes say so. 0.9.0 is the last
+> break planned before 1.0: one that a bug or a security hole forces would come in a minor release whose notes say so.
+> See [docs/PRD.md][prd] for the scope and design.
 
 If you need a SQL backend with editing (DataTables Editor), use SpryMedia's own
 [`datatables_server`](https://pypi.org/project/datatables-server/). This library adds:
@@ -390,6 +393,7 @@ The library does not change how a database compares values. Each rule below is s
 [usage-scope]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-filter-per-user-pass-it-to-fetch
 [usage-length]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#page-length
 [usage-timeouts]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#slow-queries-and-timeouts
+[usage-no-fastapi]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-route-without-fastapi
 [rules]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md
 [databases]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md
 [coverage]: https://github.com/hniedner/datatables-backend/blob/main/docs/datatables-coverage.md
