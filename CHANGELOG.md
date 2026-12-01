@@ -5,6 +5,25 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-01
+
+This release settles public names before 1.0 and finds a broken setting when a table is built. A table or cache
+setting that could never work raises with a message naming the setting, where it used to fail on a request or never
+take effect. Several names change: `rows=` is `row_hooks=`, `SearchGroup` and `SearchCriterion` are `BuilderGroup` and
+`BuilderCriterion`, and `MalformedRequest` is `MalformedRequestError`. The FastAPI adapter gains
+`datatables_request_parser(max_length=...)` for pages longer than 1000 rows, and the example application gains
+SearchPanes and SearchBuilder pages.
+
+**Upgrade impact:** this is a minor release and it breaks in Python and, in two places, on the wire. Rename `rows=` to
+`row_hooks=`, `SearchGroup` to `BuilderGroup`, `SearchCriterion` to `BuilderCriterion` and `MalformedRequest` to
+`MalformedRequestError`, and stop reading `DTParams.searchPanes_null`, which is removed. A setting listed under
+"Changed" that was wrong now raises when the table or cache is built. A route that returns the `DTResponse` model
+itself, rather than `to_dict()`, no longer sends `error`, `errorCode`, `searchPanes`, `columnControl` and
+`searchBuilder` as `null` when they are unset. On the wire, for a client other than DataTables: a request whose only
+DataTables key is `searchPanes_null` is refused with 422; DataTables never sends one.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Changed
 
 - **Breaking:** a table or cache setting that could never work raises when it is built, where it used to build and
@@ -749,7 +768,12 @@ The first release, a release candidate: install it with `pip install --pre datat
 
 What it does: see [0.1.0].
 
-[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.0
+[0.8.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.8.0
+[0.7.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.7.0
+[0.6.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.6.0
+[0.5.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.5.0
 [0.4.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.4.0
 [0.3.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.3.0
 [0.2.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.2.0
