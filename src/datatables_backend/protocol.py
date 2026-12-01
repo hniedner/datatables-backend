@@ -694,7 +694,7 @@ class DTResponse(_Model):
 _UNSET_LEFT_OUT = ('error', 'errorCode', 'searchPanes', 'columnControl', 'searchBuilder')
 
 
-class MalformedRequest(ValueError):
+class MalformedRequestError(ValueError):
     """The request is not a DataTables request the library can read. The message names a request parameter, never
     the client's key or value.
 
@@ -709,7 +709,7 @@ class MalformedRequest(ValueError):
     parameter: str | None = None
 
 
-class InvalidFilter(ValueError):
+class InvalidFilterError(ValueError):
     """The user's filter cannot be answered. The message is written for the user and never quotes what they typed.
 
     ``code`` is the answer's ``errorCode``, ``step`` its place in the order that decides which of a request's
@@ -800,7 +800,7 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
     DataTables' fixed and grouped searches are read (PRD-F46): ``search[fixed]`` and ``columns[i][search][fixed]`` as
     terms, ``search[groups]`` and ``search[groupsFixed]`` as terms over request column indexes. A term ``function``
     (how DataTables sends a function), a group's column that is not the index of a request column, more than 64
-    entries in one list, and a grouped search under a column raise ``MalformedRequest``.
+    entries in one list, and a grouped search under a column raise ``MalformedRequestError``.
 
     ColumnControl's per-column part is read (PRD-F45): ``columns[i][columnControl][search]`` as a value and a logic, and
     ``columns[i][columnControl][list]`` as text entries, as JSON or as a form; its idle search and empty list add
@@ -809,7 +809,7 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
     says what to change.
 
     Raises:
-        MalformedRequest: the request holds no DataTables parameter (an empty one, or DataTables 1.9's form), or
+        MalformedRequestError: the request holds no DataTables parameter (an empty one, or DataTables 1.9's form), or
             the structure, a request key's shape, a paging number, or the page length is wrong, or a
             filter the library does not answer is sent, or an ``order`` entry points outside the request's columns.
             The message names the request parameter where it can, and never quotes the request's keys or values.
@@ -828,20 +828,20 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
             return _parse(request, max_length)
         except RecursionError:  # flat keys or a JSON body nested deeper than Python walks: no request has that
             raise _malformed() from None
-    except MalformedRequest as exc:
+    except MalformedRequestError as exc:
         exc.draw = _draw(request)
         log.warning(exc.event, extra={'parameter': exc.parameter})
         raise
 
 
-def _malformed(parameter: str | None = None, fix: str | None = None) -> MalformedRequest:
+def _malformed(parameter: str | None = None, fix: str | None = None) -> MalformedRequestError:
     """The refusal that names ``parameter``, a request parameter and so never the client's text, or none, and says
     what to send (``fix``) where that is known."""
     if not parameter:
         text = 'The table request is malformed.'
     else:
         text = f'Invalid {parameter} parameter: {fix}' if fix else f'Invalid {parameter} parameter.'
-    refusal = MalformedRequest(text)
+    refusal = MalformedRequestError(text)
     refusal.parameter = parameter
     return refusal
 
@@ -879,7 +879,7 @@ def _parse(data: _Request, max_length: int) -> DTParams:
     # `_is_flat` is False only for a mapping (pairs and multi-dicts are always flat); its keys stay as sent, text or not
     body = _unflatten(data) if _is_flat(data) else dict(cast('Mapping[str, object]', data))
     if not body.keys() & DTParams.model_fields.keys():  # empty, or another protocol (e.g. DataTables 1.9's sEcho)
-        raise MalformedRequest(
+        raise MalformedRequestError(
             'The table request holds no DataTables parameter: send them as a JSON object or as a form.'
         )
     _encodable(body)
@@ -887,7 +887,7 @@ def _parse(data: _Request, max_length: int) -> DTParams:
 
 
 def _encodable(body: _Tree) -> None:
-    """Raise ``MalformedRequest`` for a body no driver can take: a lone surrogate, or something that is no JSON."""
+    """Raise ``MalformedRequestError`` for a body no driver can take: a lone surrogate, or something that is no JSON."""
     try:
         _ = json.dumps(body, ensure_ascii=False).encode()  # raises for what it cannot encode
     except (UnicodeEncodeError, TypeError, ValueError):  # a lone surrogate (no driver can encode it), or no JSON
@@ -903,14 +903,14 @@ _BOUNDS = {
 
 
 def _validated(body: _Tree, max_length: int) -> DTParams:
-    """``body`` as ``DTParams``, its ``length`` at most ``max_length``. Raises ``MalformedRequest`` naming the request
-    parameter that failed and, where known, what to send for it."""
+    """``body`` as ``DTParams``, its ``length`` at most ``max_length``. Raises ``MalformedRequestError`` naming the
+    request parameter that failed and, where known, what to send for it."""
     try:
         return DTParams.model_validate(body, context={_MAX_LENGTH: max_length})
     except ValidationError as exc:
         first = exc.errors()[0]
         if first['type'] in _BOUNDS:  # DTParams' own check, whose message names its parameter (its `loc` is empty)
-            refusal = MalformedRequest(first['msg'])
+            refusal = MalformedRequestError(first['msg'])
             refusal.parameter, refusal.event = _BOUNDS[first['type']]
             raise refusal from None
         # The request parameter, and a field of the protocol's own under it: the path is otherwise the client's key
@@ -1010,10 +1010,10 @@ def _items_of(data: _Request) -> Iterable[tuple[object, object]]:
 
 def _add(root: _Tree, key: object, raw: object) -> None:
     """Put the value or values of one flat key into ``root``, under its path; a key that is not the request's own is
-    left out. Raises ``MalformedRequest`` for a key that is no text, and as ``_path``, ``_values_of`` and ``_assign``
-    do."""
+    left out. Raises ``MalformedRequestError`` for a key that is no text, and as ``_path``, ``_values_of`` and
+    ``_assign`` do."""
     if not isinstance(key, str):
-        raise MalformedRequest('The table request is malformed.')
+        raise MalformedRequestError('The table request is malformed.')
     path = _path(key)
     if path is None:
         return
@@ -1022,8 +1022,8 @@ def _add(root: _Tree, key: object, raw: object) -> None:
 
 
 def _values_of(key: str, raw: object, path: list[str]) -> list[object]:
-    """The values one flat key holds: a list is its values, anything else is one. Raises ``MalformedRequest`` for an
-    empty list under a single-value key, and for an object among the values (JSON and form mixed)."""
+    """The values one flat key holds: a list is its values, anything else is one. Raises ``MalformedRequestError`` for
+    an empty list under a single-value key, and for an object among the values (JSON and form mixed)."""
     if _is_list(raw) and not raw and not key.endswith('[]'):  # no value for a single-value key
         raise _malformed(path[0])
     values = raw if _is_list(raw) else [raw]
@@ -1033,12 +1033,12 @@ def _values_of(key: str, raw: object, path: list[str]) -> list[object]:
 
 
 def _descend(node: _Tree, path: list[str]) -> _Tree:
-    """The dict at the end of ``path`` below ``node``, creating each part that is missing. Raises ``MalformedRequest``
-    for a part that already holds something that is no dict."""
+    """The dict at the end of ``path`` below ``node``, creating each part that is missing. Raises
+    ``MalformedRequestError`` for a part that already holds something that is no dict."""
     for part in path:
         child = node.setdefault(part, dict[str, object]())
         if not _is_tree(child):
-            raise MalformedRequest('The table request is malformed.')
+            raise MalformedRequestError('The table request is malformed.')
         node = child
     return node
 
@@ -1049,10 +1049,10 @@ def _assign(node: _Tree, path: list[str], value: object) -> None:
     if last == '':  # key[]: append
         appended = node.setdefault('', list[object]())
         if not _is_list(appended):  # a field was put under this append first (key[][part])
-            raise MalformedRequest('The table request is malformed.')
+            raise MalformedRequestError('The table request is malformed.')
         appended.append(value)
     elif last in node:
-        raise MalformedRequest('The table request is malformed.')
+        raise MalformedRequestError('The table request is malformed.')
     else:
         node[last] = value
 
@@ -1074,24 +1074,24 @@ def _lists(node: object) -> object:
 
 def _appended(mapping: _Tree) -> list[object] | None:
     """The list a ``key[]`` holder stands for, with its values read in turn, or None for a holder that has no ``''``
-    key. Raises ``MalformedRequest`` for ``key[]`` beside ``key[part]``, and for a ``key[][part]`` (a field under an
-    append, which nothing sends)."""
+    key. Raises ``MalformedRequestError`` for ``key[]`` beside ``key[part]``, and for a ``key[][part]`` (a field under
+    an append, which nothing sends)."""
     if '' in mapping and len(mapping) > 1:  # key[] beside key[part]: an append and a field under one parent
-        raise MalformedRequest('The table request is malformed.')
+        raise MalformedRequestError('The table request is malformed.')
     if set(mapping) == {''}:
         held = mapping['']
         if not _is_list(held):  # key[][part]: a field under an append, which nothing sends
-            raise MalformedRequest('The table request is malformed.')
+            raise MalformedRequestError('The table request is malformed.')
         return [_lists(value) for value in held]
     return None
 
 
 def _indexed(converted: _Tree) -> object:
     """``converted`` as a list in index order when its keys are the indexes 0..n-1; otherwise as it is. Raises
-    ``MalformedRequest`` for indexes with a gap."""
+    ``MalformedRequestError`` for indexes with a gap."""
     if converted and all(_index(key) for key in converted):
         indexes = sorted(int(key) for key in converted)
         if indexes != list(range(len(indexes))):
-            raise MalformedRequest('The table request is malformed.')
+            raise MalformedRequestError('The table request is malformed.')
         return [converted[str(index)] for index in indexes]
     return converted

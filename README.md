@@ -146,9 +146,9 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]). The rules below are
   it as HTTP 200. It is found before the page is queried: on OpenSearch a page beyond the result window, and on
   every backend a request for all rows, runs the counts first, one or two.
 - The page length has a ceiling of 1000 rows by default (`MAX_PAGE_LENGTH`). A request for more is refused:
-  `parse_request` raises `MalformedRequest`, and the FastAPI dependency `DataTablesParams` answers 422. `parse_request`
-  takes another limit as `max_length`, and `datatables_request_parser(max_length=...)` returns a FastAPI dependency
-  with another ([page length][usage-length]). All rows
+  `parse_request` raises `MalformedRequestError`, and the FastAPI dependency `DataTablesParams` answers 422.
+  `parse_request` takes another limit as `max_length`, and `datatables_request_parser(max_length=...)` returns a FastAPI
+  dependency with another ([page length][usage-length]). All rows
   (`length` -1, which DataTables sends with paging off and for an "All" menu entry) are answered when at most that
   many match, and otherwise refused with `page_out_of_range`, never cut short: turn paging on, or raise `max_length`.
 - The library sets no timeout, and with FastAPI on uvicorn a client that leaves does not stop its query. Bound a slow
@@ -348,7 +348,7 @@ The library does not change how a database compares values. Each rule below is s
 - [Errors][rules-errors]: a user's mistake comes back as a response with one of eight stable codes (the list is
   closed) and a text that says how to fix it; any other failure raises.
 - [Requests][rules-requests]: bounded in length, lists, tree depth and conditions; a request the library cannot read
-  raises `MalformedRequest`, answered 422 by the FastAPI dependency.
+  raises `MalformedRequestError`, answered 422 by the FastAPI dependency.
 - [OpenSearch][rules-opensearch] and [SQL][rules-sql]: the unique key, the document id, last pages, analysed text.
 
 **Exceptions to "no surprise", each with its reason in the rules:**

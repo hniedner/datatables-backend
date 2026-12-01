@@ -1,4 +1,4 @@
-"""Property tests: whatever a client sends, ``parse_request`` returns or raises ``MalformedRequest`` (PRD-P12), the
+"""Property tests: whatever a client sends, ``parse_request`` returns or raises ``MalformedRequestError`` (PRD-P12), the
 message of a refusal quotes nothing the client sent, and a request that parses is answered or refused with a stable
 code, never with another exception.
 
@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
-from datatables_backend import MalformedRequest
+from datatables_backend import MalformedRequestError
 from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
@@ -306,7 +306,7 @@ def parsed_or_refused(data: Any) -> DTParams | None:
     """The request's parameters, or None for a refusal that quotes nothing marked."""
     try:
         return parse_request(data)
-    except MalformedRequest as refused:
+    except MalformedRequestError as refused:
         assert MARK not in str(refused)
         assert MARK not in getattr(refused, 'event', '')
         assert MARK.lower() not in str(refused).lower(), 'a refusal quotes what the client sent, lower-cased'
@@ -461,7 +461,7 @@ def forms_of(body: dict[str, Any]) -> list[Any]:
 def outcome(data: Any) -> tuple[Any, ...]:
     try:
         return ('read', parse_request(data))
-    except MalformedRequest as refused:
+    except MalformedRequestError as refused:
         return ('refused', str(refused), refused.parameter, refused.draw)
 
 

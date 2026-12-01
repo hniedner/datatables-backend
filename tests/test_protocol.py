@@ -15,12 +15,12 @@ from datatables_backend import DTColumn
 from datatables_backend import DTOrder
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
-from datatables_backend import MalformedRequest
+from datatables_backend import MalformedRequestError
 from datatables_backend import PaneLists
 from datatables_backend import PaneOption
 from datatables_backend import Search
 from datatables_backend import parse_request
-from datatables_backend.protocol import InvalidFilter
+from datatables_backend.protocol import InvalidFilterError
 
 from .conftest import BRACKETED
 from .conftest import logged_text
@@ -131,7 +131,7 @@ def test_a_searchbuilder_tree_keeps_groups_and_criteria_apart():
     ],
 )
 def test_a_malformed_request_names_the_parameter(body: dict[str, Any], message: str):
-    with pytest.raises(MalformedRequest, match=message):
+    with pytest.raises(MalformedRequestError, match=message):
         parse_request(body)
 
 
@@ -166,7 +166,7 @@ def test_an_integer_that_is_not_a_whole_number_in_digits_is_malformed(place: str
     build, parameter = INTEGER_PLACES[place]
     body = build(value)
     for encoded in [body] + ([as_pairs(body)] if isinstance(value, str) else []):
-        with pytest.raises(MalformedRequest) as refused:
+        with pytest.raises(MalformedRequestError) as refused:
             parse_request(encoded)
         assert refused.value.parameter == parameter
 
@@ -200,7 +200,7 @@ def test_a_boolean_that_is_not_true_or_false_is_malformed(place: str, value: Any
     build, parameter = BOOLEAN_PLACES[place]
     body = build(value)
     for encoded in [body] + ([as_pairs(body)] if isinstance(value, str) else []):
-        with pytest.raises(MalformedRequest) as refused:
+        with pytest.raises(MalformedRequestError) as refused:
             parse_request(encoded)
         assert refused.value.parameter == parameter
 
@@ -223,7 +223,7 @@ def test_an_integer_data_is_the_text_of_the_integer():
 
 @pytest.mark.parametrize('data', [True, 1.5, ['a']], ids=repr)
 def test_a_data_that_is_no_text_integer_object_or_null_is_malformed(data: Any):
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request({'draw': 1, 'columns': [{'data': data}]})
     assert refused.value.parameter == 'columns'
 
@@ -314,7 +314,7 @@ def test_a_searchbuilder_criterion_with_value1_and_value2_is_read_as_without_the
 def test_a_malformed_request_says_what_to_send_and_never_shows_the_value(body: dict[str, Any], message: str):
     """SPEC-P12.2, the rule that an error says how to fix it: the parameter, what it must be, and the field inside
     it where that is one of the protocol's own (never a key or a value of the client)."""
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request(body)
     assert str(refused.value) == message
 
@@ -323,7 +323,7 @@ def test_a_malformed_request_says_what_to_send_and_never_shows_the_value(body: d
 def test_an_order_on_a_column_the_request_does_not_hold_is_malformed(index: int):
     """SPEC-O1.1, SPEC-P12.1: only an integration bug sends one, so it is not answered as the user's mistake. The
     request holds one column, index 0."""
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request({'draw': 1, 'columns': [{'data': 'a'}], 'order': [{'column': index, 'dir': 'asc'}]})
     assert str(refused.value) == ("Invalid order parameter: column must be the index of one of the request's columns.")
 
@@ -332,7 +332,7 @@ def test_an_order_on_a_column_the_request_does_not_hold_is_malformed(index: int)
 def test_a_top_level_value_that_is_neither_an_object_nor_pairs_is_malformed(request_data: Any):
     """SPEC-P6.1: a decoded JSON list of objects or of numbers, or a bare number, is refused as a request, not left to
     fail with whatever error reading it as pairs gives."""
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request(request_data)
 
 
@@ -351,7 +351,7 @@ def deeply_nested_json() -> dict[str, Any]:
 def test_a_request_nested_deeper_than_it_can_be_walked_is_malformed(request_data: Any):
     """PRD-P6, SPEC-F38.4: it is refused like any other structure that cannot be read, with its draw, and never
     surfaces as a `RecursionError`."""
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request(request_data)
     assert refused.value.draw == 9
 
@@ -371,7 +371,7 @@ def test_a_request_nested_deeper_than_it_can_be_walked_is_malformed(request_data
     ],
 )
 def test_a_malformed_request_carries_the_draw_it_could_read(request_data: Any, draw: int | None):
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request(request_data)
     assert refused.value.draw == draw
 
@@ -379,21 +379,21 @@ def test_a_malformed_request_carries_the_draw_it_could_read(request_data: Any, d
 def test_a_key_that_is_no_text_is_refused():
     """PRD-P6: a pair whose key is no text is refused, where a text key that is not the request's own is left out.
     Catches a key read as its text form, which is left out and lets the rest of the request through."""
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request([('draw', '1'), (1, 'x')])  # pyright: ignore[reportArgumentType]  # what the test sends
 
 
 def test_an_item_of_three_is_no_pair_and_is_refused():
     """PRD-P6: a list of key-value pairs holds pairs only. Catches an item of more than two read as a pair, which fails
     to unpack instead of being refused."""
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request([('draw', '1', 'x')])  # pyright: ignore[reportArgumentType]  # what the test sends
 
 
 def test_a_tuple_value_is_the_wrong_type_and_not_a_list_of_values():
     """PRD-P6: only a list holds several values of one flat key. Catches a tuple read as a list, whose single item
     would then be a valid ``start``."""
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request({'draw': '1', 'columns[0][data]': 'a', 'start': ('5',)})  # pyright: ignore[reportArgumentType]
 
 
@@ -427,7 +427,7 @@ def test_a_malformed_request_is_logged_exactly_once(caplog: pytest.LogCaptureFix
     """SPEC-E13.1: one WARNING per refusal, under the event of its case. Every refusal is logged in one place; a
     field's refusal and the two checks of `DTParams` take their event from different tables, so these three stand
     for all of them."""
-    with caplog.at_level(logging.DEBUG), pytest.raises(MalformedRequest):
+    with caplog.at_level(logging.DEBUG), pytest.raises(MalformedRequestError):
         parse_request(request_data)
     assert warnings(caplog) == [event]
 
@@ -435,7 +435,7 @@ def test_a_malformed_request_is_logged_exactly_once(caplog: pytest.LogCaptureFix
 @pytest.mark.parametrize('key', ['columns[0][searchable]', 'columns.0.searchable'])
 def test_a_refused_value_names_the_parameter_and_never_the_key_or_the_value(caplog: pytest.LogCaptureFixture, key: str):
     """SPEC-P12.1, SPEC-E10.1: the path below the parameter is the client's own key when it sends dotted keys."""
-    with caplog.at_level(logging.DEBUG), pytest.raises(MalformedRequest) as refused:
+    with caplog.at_level(logging.DEBUG), pytest.raises(MalformedRequestError) as refused:
         parse_request([('draw', '1'), (key, 'MARKER_V')])
     # The message names the protocol's own field, from a table of ours; the log record names none
     assert str(refused.value) == 'Invalid columns parameter: searchable must be true or false.'
@@ -446,7 +446,7 @@ def test_a_refused_value_names_the_parameter_and_never_the_key_or_the_value(capl
 
 
 def test_a_refusal_never_quotes_the_value():
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request({'start': 'secret-value'})
     assert 'secret-value' not in str(refused.value)
 
@@ -458,7 +458,7 @@ def test_a_refusal_never_quotes_the_value():
 )
 def test_text_no_driver_can_encode_is_refused(body: dict[str, Any]):
     """SPEC-P11.1: a lone surrogate, in the global search and in a column's `data`."""
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request(body)
 
 
@@ -470,7 +470,7 @@ def test_text_no_driver_can_encode_is_refused(body: dict[str, Any]):
 def test_a_null_criterion_with_a_value_that_is_not_text_is_malformed(value: Any):
     """SPEC-F36.3: `null` reads no value, but a value that is no text is no SearchBuilder request."""
     tree = {'logic': 'AND', 'criteria': [{'condition': 'null', 'origData': 'a', 'value': value}]}
-    with pytest.raises(MalformedRequest, match='searchBuilder'):
+    with pytest.raises(MalformedRequestError, match='searchBuilder'):
         parse_request({'columns': [{'data': 'a'}], 'searchBuilder': tree})
 
 
@@ -488,7 +488,7 @@ def test_a_null_criterion_with_a_value_that_is_not_text_is_malformed(value: Any)
 )
 def test_a_lone_surrogate_in_a_filter_value_is_malformed(body: dict[str, Any]):
     """SPEC-P11.3: every place a client's text reaches a database, not only the global search."""
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request(body)
 
 
@@ -502,17 +502,17 @@ def test_a_valid_surrogate_pair_is_the_one_character_it_writes():
 def test_the_log_line_of_a_refused_length_holds_none_of_its_digits(caplog: pytest.LogCaptureFixture):
     """SPEC-E10.2: the number the client sent is the client's text, so the line names the parameter and not the
     number."""
-    with caplog.at_level(logging.DEBUG), pytest.raises(MalformedRequest):
+    with caplog.at_level(logging.DEBUG), pytest.raises(MalformedRequestError):
         parse_request({'draw': 2, 'length': 123456})
     assert warnings(caplog) == ['datatables_length_refused']
     assert '123456' not in logged_text(caplog)
 
 
 def test_a_structural_error_and_a_user_error_are_not_one_kind():
-    """SPEC-E6.3: code that catches `MalformedRequest` to answer 422 must not catch the user errors the library
+    """SPEC-E6.3: code that catches `MalformedRequestError` to answer 422 must not catch the user errors the library
     answers itself, nor the other way round."""
-    assert not issubclass(MalformedRequest, InvalidFilter)
-    assert not issubclass(InvalidFilter, MalformedRequest)
+    assert not issubclass(MalformedRequestError, InvalidFilterError)
+    assert not issubclass(InvalidFilterError, MalformedRequestError)
 
 
 @pytest.mark.parametrize(
@@ -526,13 +526,13 @@ def test_a_structural_error_and_a_user_error_are_not_one_kind():
 )
 def test_a_flat_key_given_twice_is_refused(request_data: Any):
     """SPEC-P6.2: the dotted and the bracketed spelling are one key, so two values for it are refused."""
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request(request_data)
 
 
 def test_flat_indexes_with_a_gap_are_refused():
     """SPEC-P6.2: `columns[0]` and `columns[2]` with no `columns[1]`."""
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request({'columns[0][data]': 'a', 'columns[2][data]': 'b'})
 
 
@@ -643,13 +643,13 @@ def test_empty_lists_of_fixed_and_grouped_searches_are_no_search():
 @pytest.mark.parametrize('place', SEARCH_PLACES)
 def test_a_function_term_is_refused_naming_where_it_was_set(place: str, encoding: str):
     """SPEC-F46.10: a function arrives as the text `function` (decision 018) and cannot run on the server; it is
-    `MalformedRequest`, not a search for that word. The message is the same whatever was sent."""
+    `MalformedRequestError`, not a search for that word. The message is the same whatever was sent."""
     encoded = (
         _search_set(place, 'function')
         if encoding == 'json'
         else [*as_pairs(_items()), *_search_form(place, 'function')]
     )
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request(encoded)
     parameter = SEARCH_PLACES[place]
     assert refused.value.parameter == parameter
@@ -665,7 +665,7 @@ def test_a_term_that_is_not_text_is_refused(place: str, term: Any):
     """SPEC-F46.10: DataTables always sends text (decision 018), so another type is an integration bug; a number is not
     searched as its digits. The spec words the message for `search`; for a column's term this reads it as
     `Invalid columns parameter: ...`, as the other two refusals of a column's term are."""
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request(_search_set(place, term))
     parameter = SEARCH_PLACES[place]
     assert refused.value.parameter == parameter
@@ -684,7 +684,7 @@ def test_a_group_over_a_column_the_request_does_not_have_is_refused(place: str, 
         if encoding == 'json'
         else [*as_pairs(_items()), *_search_form(place, 'red', columns=columns)]
     )
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request(encoded)
     assert refused.value.parameter == 'search'
     assert str(refused.value) == (
@@ -697,7 +697,7 @@ def test_a_grouped_search_under_a_column_is_refused(place: str):
     """SPEC-F46.10: DataTables sends grouped searches under `search` only (decision 018); one under a column would be
     a filter nobody reads, so it is refused rather than dropped."""
     entry = {'columns': [1], 'term': 'red', **({'name': 'g'} if place == 'groupsFixed' else {})}
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request(_items(colour={place: [entry]}))
     assert refused.value.parameter == 'columns'
     assert str(refused.value) == (
@@ -708,10 +708,10 @@ def test_a_grouped_search_under_a_column_is_refused(place: str):
 
 @pytest.mark.parametrize('place', SEARCH_PLACES)
 def test_a_list_of_fixed_or_grouped_searches_holds_at_most_64(place: str):
-    """SPEC-F46.10: 64 entries parse and 65 are `MalformedRequest`, in each of the four lists; the reason names no
+    """SPEC-F46.10: 64 entries parse and 65 are `MalformedRequestError`, in each of the four lists; the reason names no
     term (the 65 entries hold a sentinel)."""
     parse_request(_search_set(place, 'red', count=64))
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request(_search_set(place, 'sentinel-term', count=65))
     parameter = SEARCH_PLACES[place]
     assert refused.value.parameter == parameter
@@ -742,12 +742,12 @@ def test_a_list_of_fixed_or_grouped_searches_holds_at_most_64(place: str):
 )
 def test_a_protocol_key_of_unknown_shape_is_refused(key: str):
     """SPEC-P7.1: each key alone over keys it cannot collide with, so only the shape rule can refuse it."""
-    with pytest.raises(MalformedRequest, match=r'^Invalid (columns|search|order) parameter\.$'):
+    with pytest.raises(MalformedRequestError, match=r'^Invalid (columns|search|order) parameter\.$'):
         parse_request([('draw', '1'), (key, 'x')])
 
 
 def test_a_refused_key_shape_names_the_parameter_and_never_the_key(caplog: pytest.LogCaptureFixture):
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request([*BRACKETED, ('columns[0][name]secret', 'x')])
     assert str(refused.value) == 'Invalid columns parameter.'
     assert 'secret' not in str(refused.value)
@@ -757,7 +757,7 @@ def test_a_refused_key_shape_names_the_parameter_and_never_the_key(caplog: pytes
 @pytest.mark.parametrize(('key', 'digit'), [('columns[\u00b2][data]', '\u00b2'), ('columns.\u0660.data', '\u0660')])
 def test_a_non_ascii_digit_index_is_refused_without_quoting_it(key: str, digit: str):
     """SPEC-P7.1: superscript two and ARABIC-INDIC DIGIT ZERO are Unicode digits, not indexes."""
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request([(key, 'a')])
     assert digit not in str(refused.value)
 
@@ -772,7 +772,7 @@ def test_a_non_ascii_digit_index_is_refused_without_quoting_it(key: str, digit: 
 )
 def test_an_index_with_a_leading_zero_is_refused(pairs: list[tuple[str, str]]):
     """SPEC-P7.1: `columns[01]` where a lenient parser would read column 1."""
-    with pytest.raises(MalformedRequest, match='columns'):
+    with pytest.raises(MalformedRequestError, match='columns'):
         parse_request(pairs)
 
 
@@ -830,7 +830,7 @@ def test_a_searchpanes_option_that_is_neither_true_nor_false_is_malformed(
 ):
     """SPEC-F47.9: SearchPanes sends `true` or `false` (decision 020); reading anything else as false would answer a
     mode the client may have asked for, and `viewCount`, though not read, is checked as the other two."""
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request(request_)
 
 
@@ -853,7 +853,7 @@ def test_a_searchpanes_last_that_is_not_text_is_malformed_and_names_it(last: Any
     is no text cannot be matched to a pane key, and dropping it silently would count with a selection the client
     left out. A form's `searchPanesLast=team`, the only form SearchPanes sends, parses."""
     parse_request([*BRACKETED, ('searchPanesLast', 'team')])
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request({'columns': [{'data': 'team'}], 'searchPanesLast': last})
     assert refused.value.parameter == 'searchPanesLast'
     assert 'searchPanesLast' in str(refused.value)
@@ -884,8 +884,8 @@ def test_idle_searchpanes_and_columncontrol_parameters_are_accepted():
 
 
 def test_an_index_too_long_for_a_number_is_refused():
-    """SPEC-P7.1: a `MalformedRequest`, not a `ValueError` from converting the index."""
-    with pytest.raises(MalformedRequest, match='columns'):
+    """SPEC-P7.1: a `MalformedRequestError`, not a `ValueError` from converting the index."""
+    with pytest.raises(MalformedRequestError, match='columns'):
         parse_request([(f'columns[{"1" * 5000}][data]', 'a')])
 
 
@@ -906,7 +906,7 @@ def test_a_multi_dict_keeps_every_value_of_a_repeated_key():
     criterion = builder.criteria[0]
     assert isinstance(criterion, BuilderCriterion)
     assert criterion.value == ['1', '9']
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request(ImmutableMultiDict([('search[value]', 'a'), ('search[value]', 'b')]))
 
 
@@ -923,7 +923,7 @@ def test_a_multi_dict_keeps_every_value_of_a_repeated_key():
     ],
 )
 def test_a_searchbuilder_part_of_the_wrong_kind_is_refused(request_data: Any):
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request(request_data)
 
 
@@ -931,7 +931,7 @@ def test_a_searchbuilder_part_of_the_wrong_kind_is_refused(request_data: Any):
 @pytest.mark.parametrize('field_first', [True, False])
 def test_a_field_and_a_value_under_one_append_are_refused_in_either_order(key: str, field_first: bool):
     pairs = [(f'{key}[][x]', '1'), (f'{key}[]', '2')]
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request(pairs if field_first else pairs[::-1])
 
 
@@ -940,7 +940,7 @@ def test_a_value_and_a_field_under_one_key_are_refused_in_either_order(value_fir
     """PRD-P6: keys that collide are refused wherever they stand. Catches a field read under a part that
     already holds a value and let through, which makes the refusal depend on the order of the keys."""
     pairs = [('draw', '1'), ('start', '0'), ('start[x]', '2')]
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request(pairs if value_first else [pairs[0], pairs[2], pairs[1]])
 
 
@@ -1032,7 +1032,7 @@ def test_a_columncontrol_logic_outside_the_set_is_refused_with_the_fix_and_none_
     sent is in it (PRD-E4)."""
     body = _with_columncontrol({'search': {'value': value, 'logic': logic, 'type': 'text'}})
     for encoded in (body, as_pairs(body)):
-        with pytest.raises(MalformedRequest) as refused:
+        with pytest.raises(MalformedRequestError) as refused:
             parse_request(encoded)
         assert str(refused.value) == _LOGIC_REFUSAL
         assert refused.value.parameter == 'columns'
@@ -1050,7 +1050,7 @@ def test_a_columncontrol_value_with_no_logic_is_refused_not_dropped(search: dict
     answer; read as idle it would drop a filter with no sign."""
     body = _with_columncontrol({'search': search})
     for encoded in (body, as_pairs(body)):
-        with pytest.raises(MalformedRequest) as refused:
+        with pytest.raises(MalformedRequestError) as refused:
             parse_request(encoded)
         assert str(refused.value) == _NO_LOGIC_REFUSAL
         assert refused.value.parameter == 'columns'
@@ -1082,7 +1082,7 @@ _LIST_KEY_REFUSAL = (
 def test_a_columncontrol_list_key_that_is_not_an_index_is_refused(key: str):
     """SPEC-P5.9: the object's keys are the client's indexes (`0`, or at most nine digits without a leading zero, as
     everywhere in a request), so any other key is no list the client sent, a negative one included."""
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request(_with_columncontrol({'list': {'0': 'a', key: 'b'}}))
     assert str(refused.value) == _LIST_KEY_REFUSAL
 
@@ -1090,7 +1090,7 @@ def test_a_columncontrol_list_key_that_is_not_an_index_is_refused(key: str):
 @pytest.mark.parametrize('scalar', ['x', 5, True, None], ids=repr)
 def test_a_columncontrol_list_that_is_neither_an_array_nor_an_object_is_refused(scalar: Any):
     """SPEC-P5.9: the client sends an object, and `[list]=x` in a form is text."""
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request(_with_columncontrol({'list': scalar}))
     assert str(refused.value) == _LIST_KEY_REFUSAL
 
@@ -1098,7 +1098,7 @@ def test_a_columncontrol_list_that_is_neither_an_array_nor_an_object_is_refused(
 @pytest.mark.parametrize('entry', [True, None, 1.5, {}], ids=repr)
 def test_a_columncontrol_list_entry_that_is_not_text_or_a_whole_number_is_refused(entry: Any):
     """SPEC-P5.6: a JSON boolean, null, fraction or object is no option value the library can match."""
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request(_with_columncontrol({'list': {'0': entry}}))
     assert str(refused.value) == _LIST_REFUSAL
 
@@ -1126,7 +1126,7 @@ def test_a_columncontrol_date_comparison_with_a_mask_coarser_than_a_day_is_refus
     the idle search, which would refuse every request of such a table, or the two that ignore the mask."""
     body = _with_columncontrol({'search': {'value': 'SENTINEL-VALUE', 'logic': logic, 'type': 'date', 'mask': mask}})
     for encoded in (body, as_pairs(body)):
-        with pytest.raises(MalformedRequest) as refused:
+        with pytest.raises(MalformedRequestError) as refused:
             parse_request(encoded)
         message = str(refused.value)
         assert message.startswith('Invalid columns parameter: ')
@@ -1162,7 +1162,7 @@ def test_a_searchbuilder_node_that_is_both_a_group_and_a_criterion_is_malformed(
     `test_a_searchbuilder_tree_keeps_groups_and_criteria_apart`."""
     node = {group_key: GROUP_KEYS[group_key], criterion_key: CRITERION_KEYS[criterion_key]}
     tree = node if place == 'top level' else {'logic': 'AND', 'criteria': [node]}
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request({'columns': [{'data': 'leak_column'}], 'searchBuilder': tree})
     message = str(refused.value)
     assert 'group' in message
@@ -1174,7 +1174,7 @@ def test_a_searchbuilder_node_that_is_both_a_group_and_a_criterion_is_malformed(
 def test_a_searchbuilder_group_logic_refusal_keeps_its_own_message():
     """SPEC-P6.6: `logic` is also ColumnControl's field, so a refusal text keyed on the field name alone would change
     this one."""
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request({'searchBuilder': {'logic': 'XOR', 'criteria': []}})
     assert str(refused.value) == 'Invalid searchBuilder parameter.'
 
@@ -1213,7 +1213,7 @@ def test_a_finished_searchbuilder_criterion_of_the_array_type_is_refused_with_th
     the `red` nor the `colour` the client sent."""
     criterion = {'condition': condition, 'origData': 'colour', 'data': 'colour', 'type': 'array', 'value': value}
     body = {'columns': [{'data': 'colour'}], 'searchBuilder': _array_tree(criterion, place)}
-    with pytest.raises(MalformedRequest, match='searchBuilder') as refused:
+    with pytest.raises(MalformedRequestError, match='searchBuilder') as refused:
         parse_request(body if encoding == 'json' else as_pairs(body))
     assert str(refused.value) == ARRAY_REFUSAL
 
@@ -1221,7 +1221,7 @@ def test_a_finished_searchbuilder_criterion_of_the_array_type_is_refused_with_th
 def test_a_without_condition_on_a_string_column_is_refused_but_not_as_an_array():
     """SPEC-P5.10, SPEC-P6.4: `without` stays refused for any type; the array text is for the array type."""
     criterion = {'condition': 'without', 'origData': 'colour', 'type': 'string', 'value': ['red']}
-    with pytest.raises(MalformedRequest, match='searchBuilder') as refused:
+    with pytest.raises(MalformedRequestError, match='searchBuilder') as refused:
         parse_request({'columns': [{'data': 'colour'}], 'searchBuilder': _array_tree(criterion, 'top level')})
     assert str(refused.value) != ARRAY_REFUSAL
 
@@ -1294,18 +1294,18 @@ def test_every_dump_of_an_answer_is_what_to_dict_gives_and_validates_back(answer
 
 def test_an_empty_list_for_a_single_value_key_is_refused():
     """A form decoder may give a key no value as an empty list; dropping the key would drop the filter."""
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request({**dict(BRACKETED), 'search[value]': []})
 
 
 def test_a_searchpanes_pane_that_is_not_an_object_or_list_is_refused():
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request({'searchPanes': {'team': 0}})
     assert str(refused.value) == 'Invalid searchPanes parameter.'
 
 
 def test_an_append_beside_a_field_is_refused():
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request([('columns[0][data]', 'a'), ('columns[0][]', 'x')])
 
 
@@ -1314,7 +1314,7 @@ def test_a_key_repeated_in_a_multi_dict_is_refused():
     from starlette.datastructures import ImmutableMultiDict
 
     duplicated: ImmutableMultiDict[str, str] = ImmutableMultiDict([('draw', '1'), ('start', '0'), ('start', '5')])
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request(duplicated)
 
 
@@ -1347,7 +1347,7 @@ def test_an_empty_list_for_an_append_key_is_accepted():
 def test_a_request_that_is_not_a_datatables_request_is_refused(request_data: Any):
     """SPEC-P6.3: a flat value that is a dict, or a key that is not text; SPEC-P19.1: an empty request and DataTables
     1.9's."""
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request(request_data)
 
 
@@ -1379,7 +1379,7 @@ def test_a_repeated_multi_values_key_adds_its_values():
     ]
     assert parse_request(pairs).columns[0].search.multi_values == ['red', 'blue']
     assert parse_request(ImmutableMultiDict(pairs)).columns[0].search.multi_values == ['red', 'blue']
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request([('columns[0][data]', 'a'), ('columns[][data]', 'x')])
 
 
@@ -1420,7 +1420,7 @@ def test_a_request_cannot_raise_its_own_ceiling(sent: Any):
     as_pairs = isinstance(sent, list)
     assert parse_request(sent, max_length=10).max_length == 10
     longer = [*sent, ('length', '11')] if as_pairs else {**sent, 'length': 11}
-    with pytest.raises(MalformedRequest):
+    with pytest.raises(MalformedRequestError):
         parse_request(longer, max_length=10)
 
 
@@ -1434,14 +1434,14 @@ def test_two_requests_are_equal_only_when_read_with_the_same_maximum():
 @pytest.mark.parametrize('length', [0, -2, 1001])
 def test_a_length_outside_one_to_the_default_limit_is_refused(length: int):
     """SPEC-P13.1: without a `max_length`, the limit is 1000; 0 and -2 are no page length and no "All"."""
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request({'length': length})
     assert refused.value.parameter == 'length'
 
 
 def test_a_length_over_the_limit_is_refused_with_the_limit():
     """SPEC-P13.1: the message tells the integrator the number its `lengthMenu` must stay within, the caller's own."""
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request({'length': 51}, max_length=50)
     assert (refused.value.parameter, str(refused.value)) == (
         'length',
@@ -1460,7 +1460,7 @@ def test_a_max_length_that_is_no_whole_number_of_at_least_one_raises_as_the_serv
     every page, `True` every page over one row) and never logged as one."""
     with pytest.raises(error, match=r'^max_length must be a whole number of at least 1') as raised:
         parse_request({'length': 10}, max_length=max_length)
-    assert not isinstance(raised.value, MalformedRequest)
+    assert not isinstance(raised.value, MalformedRequestError)
     assert not caplog.records
 
 
@@ -1512,7 +1512,7 @@ def test_a_dtparams_validated_without_parse_request_refuses_an_order_outside_its
 )
 def test_of_two_malformed_parameters_the_earlier_check_is_named(body: dict[str, Any], parameter: str):
     """SPEC-P12.3: a field's own refusal first, then an order index outside the columns, then the page length."""
-    with pytest.raises(MalformedRequest) as refused:
+    with pytest.raises(MalformedRequestError) as refused:
         parse_request(body)
     assert refused.value.parameter == parameter
 

@@ -5,8 +5,8 @@
 mistake (`Refusal`). Where the requirements leave an answer open it must not guess: it would raise a marked gap,
 reported in #205. No rule needs one today, since every gap met so far is decided; a gap found later is added back as a
 marked `SpecGap` exception. A request it was not written for (a number with a fraction on an integer column, for one)
-raises `OutOfScope`. It is test code: nothing in `src` imports it. What it covers, and what it leaves out, is listed in
-`tests/test_reference_properties.py`.
+raises `OutOfScopeError`. It is test code: nothing in `src` imports it. What it covers, and what it leaves out, is
+listed in `tests/test_reference_properties.py`.
 
 By default every answer is the SQL one on SQLite: number and date columns are searched as their text (PRD-F23), case
 folds for ASCII letters only (PRD-F9), a stored `''` is empty on a string column (PRD-F26), an exact match keeps
@@ -116,7 +116,7 @@ class Engine:
     like_ignores_trailing_blanks: bool = False
     #: PRD-O6: text order is the database's collation, given as a sort key of a text value; equal keys tie, and the
     #: unique key then breaks the tie (PRD-O3). None: the order is not known, and ordering by text raises
-    #: `OutOfScope`.
+    #: `OutOfScopeError`.
     order_key: Callable[[str], Any] | None = code_points
     #: PRD-F25 and PRD section 5, how a number is compared with a `decimal` column: `exact`, a decimal comparison
     #: (PostgreSQL, MySQL, MariaDB, SQL Server, `docs/decisions/010-decimal-numbers.md`); `sqlite`, the cell as SQLite
@@ -134,11 +134,11 @@ class Engine:
 SQLITE = Engine()
 
 
-class OutOfScope(AssertionError):
+class OutOfScopeError(AssertionError):
     """A request the evaluator was not written for: the generator must not send it."""
 
 
-class _Refused(Exception):
+class _RefusedError(Exception):
     """A mistake found while a value is read: its step in PRD-E3's order and its code. Step 3 is split as PRD-E3 says:
     `>` the maximum date of PRD-F24, or a number with more digits after the point than PRD-F25 allows, is 3; a
     number the column's own type does not take (an SQL integer column's range, PRD-F25) is 3.5, after every mistake of
@@ -174,19 +174,19 @@ def _number(text: str) -> int:
     if _WHOLE.fullmatch(written):
         number = int(written)
         if not -(2**63) <= number < 2**63:
-            raise _Refused(3.5, 'invalid_number')
+            raise _RefusedError(3.5, 'invalid_number')
         return number
     if _NUMBER.fullmatch(written):
         _finite(written)
-        raise OutOfScope('a number with a fraction or an exponent on an integer column')
-    raise _Refused(2, 'invalid_number')
+        raise OutOfScopeError('a number with a fraction or an exponent on an integer column')
+    raise _RefusedError(2, 'invalid_number')
 
 
 def _finite(written: str) -> None:
     """PRD-F25: a number is finite when a floating-point number holds it, so `1e400` is refused, at step 2
     (PRD-E3: a value its column cannot read)."""
     if float(written) in (float('inf'), float('-inf')):
-        raise _Refused(2, 'invalid_number')
+        raise _RefusedError(2, 'invalid_number')
 
 
 #: PRD-F25: the most digits after the point a number may have (PostgreSQL's limit)
@@ -206,7 +206,7 @@ def _decimal_reader(engine: 'Engine') -> Callable[[str], int | Decimal]:
     def read(text: str) -> int | Decimal:
         written = text.strip()
         if not _NUMBER.fullmatch(written):
-            raise _Refused(2, 'invalid_number')
+            raise _RefusedError(2, 'invalid_number')
         _finite(written)
         number, fraction = _decimal_value(written)
         _digit_limits(number, fraction, engine)
@@ -222,7 +222,7 @@ def _decimal_value(written: str) -> tuple[Decimal, int]:
     try:
         sign, digits, exponent = Decimal(written).as_tuple()
     except InvalidOperation:
-        raise OutOfScope('a number a Decimal cannot read') from None
+        raise OutOfScopeError('a number a Decimal cannot read') from None
     assert isinstance(exponent, int)
     while exponent < 0 and len(digits) > 1 and digits[-1] == 0:  # a fraction's trailing zeros dropped, no rounding
         digits, exponent = digits[:-1], exponent + 1
@@ -236,11 +236,11 @@ def _digit_limits(number: Decimal, fraction: int, engine: 'Engine') -> None:
     in all (a fraction's trailing zeros not counted, as `_decimal_value` counts ``fraction``, nor the zero before the
     point of a number below one) is the column's own mistake, step 3.5."""
     if fraction > _FRACTION_DIGITS:
-        raise _Refused(3, 'invalid_number')
+        raise _RefusedError(3, 'invalid_number')
     if engine.decimal_digits is not None:
         whole = abs(int(number))
         if len(str(whole)) * (whole != 0) + fraction > engine.decimal_digits:
-            raise _Refused(3.5, 'invalid_number')
+            raise _RefusedError(3.5, 'invalid_number')
 
 
 def _day(text: str) -> date:
@@ -248,14 +248,14 @@ def _day(text: str) -> date:
     must exist and is ignored; white space around is ignored."""
     found = _DAY.fullmatch(text.strip())
     if not found:
-        raise _Refused(2, 'invalid_date')
+        raise _RefusedError(2, 'invalid_date')
     year, month, day, hour, minute, second = found.groups()
     if hour is not None and (int(hour) > 23 or int(minute) > 59 or (second is not None and int(second) > 59)):
-        raise _Refused(2, 'invalid_date')
+        raise _RefusedError(2, 'invalid_date')
     try:
         return date(int(year), int(month), int(day))
     except ValueError:
-        raise _Refused(2, 'invalid_date') from None
+        raise _RefusedError(2, 'invalid_date') from None
 
 
 def _after(text: str) -> date:
@@ -263,7 +263,7 @@ def _after(text: str) -> date:
     PRD-E3). Every other condition takes the last day."""
     day = _day(text)
     if day == date.max:
-        raise _Refused(3, 'invalid_date')
+        raise _RefusedError(3, 'invalid_date')
     return day
 
 
@@ -281,7 +281,7 @@ def _span(text: str) -> tuple[date, date]:
         else:
             first = last = _day(written)
     except (ValueError, OverflowError):
-        raise _Refused(2, 'invalid_date') from None
+        raise _RefusedError(2, 'invalid_date') from None
     return first, last
 
 
@@ -293,7 +293,7 @@ def _boolean(text: str) -> bool:
         return True
     if written in ('false', '0'):
         return False
-    raise _Refused(4, _INVALID_FILTER)
+    raise _RefusedError(4, _INVALID_FILTER)
 
 
 # -- text: folding, the cell's text, emptiness (PRD-F9, PRD-F23, PRD-F26) ---
@@ -605,7 +605,7 @@ class _Reading:
     def read(self, reader: Callable[[str], Any], text: str) -> Any:
         try:
             return reader(text)
-        except _Refused as mistake:
+        except _RefusedError as mistake:
             self.refuse(mistake.step, mistake.code)
             return _NO_VALUE
 
@@ -947,7 +947,7 @@ def _order_key(value: Any, engine: Engine) -> Any:
     if not isinstance(value, str):
         return value
     if engine.order_key is None:
-        raise OutOfScope('an order by text where the collation is not known')
+        raise OutOfScopeError('an order by text where the collation is not known')
     return engine.order_key(value)
 
 

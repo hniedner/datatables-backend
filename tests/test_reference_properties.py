@@ -125,8 +125,8 @@ Generator restrictions, each with its reason:
   finds a row holding zero on MySQL and MariaDB"). `0.` and 38 or 39 ones are sent (SQL Server's bound), which compare
   with every cell of `m` as their double does; `1e-16384` is refused at step 3 (PRD-F25, PRD-E3). `1.0e-16383` is
   within the limit and is sent only where the evaluator models the engine (see `DECIMAL_BOUNDS`).
-- No exponent beyond what a `Decimal` holds: the evaluator does not read one (it raises `OutOfScope`, unless the number
-  is not zero and the exponent positive, which is not finite and step 2).
+- No exponent beyond what a `Decimal` holds: the evaluator does not read one (it raises `OutOfScopeError`, unless the
+  number is not zero and the exponent positive, which is not finite and step 2).
 - A request column's `name` is always empty, so its name is its `data` (PRD-P15), and an order entry sends no `name`:
   those readings are `parse_request`'s, which the parse properties and the hand-written tests cover.
 - ColumnControl's search is always sent with `type` `text`: the date control is answered as its text form (PRD-F45),

@@ -95,7 +95,7 @@ Source: the docstring of `RowHooks`.
 
 ## Page length
 
-A request for more rows than `max_length` is refused as a malformed request (`MalformedRequest`, 422 in the FastAPI
+A request for more rows than `max_length` is refused as a malformed request (`MalformedRequestError`, 422 in the FastAPI
 dependency). The default is 1000. Set it where the request is parsed:
 
 ```python

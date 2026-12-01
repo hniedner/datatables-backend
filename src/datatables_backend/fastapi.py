@@ -27,7 +27,7 @@ from .cache import check_at_least_one
 from .protocol import MAX_PAGE_LENGTH
 from .protocol import DTParams
 from .protocol import DTResponse
-from .protocol import MalformedRequest
+from .protocol import MalformedRequestError
 from .protocol import parse_request
 
 __all__ = [
@@ -83,7 +83,7 @@ async def _parsed(request: Request, max_length: int) -> DTParams:
         return parse_request(await _data(request), max_length=max_length)
     except ClientDisconnect:  # an ordinary event (a page left, a proxy timed out), nobody is there to read an error
         raise HTTPException(status_code=400, detail=_DISCONNECTED) from None
-    except MalformedRequest as exc:
+    except MalformedRequestError as exc:
         raise _unprocessable(exc) from None
     except (ValueError, RecursionError):  # not UTF-8, or too many fields; the parser's message would quote the body
         raise HTTPException(status_code=422, detail=DataTablesMalformedRequestDetail(message=_MALFORMED)) from None
@@ -99,7 +99,7 @@ async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, 
     return data if data is not None else await _form(request, body)
 
 
-def _unprocessable(exc: MalformedRequest) -> HTTPException:
+def _unprocessable(exc: MalformedRequestError) -> HTTPException:
     """The 422 for a request the library could not read: its message, which may name a parameter and never a value, and
     the request's own ``draw`` when it could be read."""
     detail: DataTablesMalformedRequestDetail = {'message': str(exc)}

@@ -29,7 +29,7 @@ from .protocol import ErrorCode
 from .protocol import FixedSearch
 from .protocol import GroupedSearch
 from .protocol import ListOption
-from .protocol import MalformedRequest
+from .protocol import MalformedRequestError
 from .protocol import PaneLists
 from .protocol import PaneModes
 from .protocol import PaneOption
@@ -62,7 +62,7 @@ __all__ = [
     'FixedSearch',
     'GroupedSearch',
     'ListOption',
-    'MalformedRequest',
+    'MalformedRequestError',
     'OptionsCache',
     'PaneLists',
     'PaneModes',

@@ -121,7 +121,7 @@ An unknown field under a request parameter is ignored, except as PRD-P5 says.
 
 #### PRD-P5
 
-A filter the library does not answer raises `MalformedRequest` (PRD-E6) unless it is empty or idle: a
+A filter the library does not answer raises `MalformedRequestError` (PRD-E6) unless it is empty or idle: a
 `columns[i][columnControl]` shape PRD-F45 does not answer; a fixed or grouped search PRD-F46 does not answer; a SearchBuilder criterion of
 SearchBuilder's `array` type (PRD-D7), which is idle only while unfinished (PRD-F30).
 
@@ -140,7 +140,7 @@ keys, keys that collide or leave a gap in an index, an `order` index outside the
 SearchBuilder condition outside the 16 the protocol model knows, such as its array condition `without` on a criterion
 whose `type` is not `array` (PRD-P5 refuses one that is; a missing or empty condition, or the text `undefined`, is
 none: the criterion is unfinished, PRD-F30), a SearchBuilder node that holds both a group's keys and a criterion's)
-raises `MalformedRequest`.
+raises `MalformedRequestError`.
 
 - **Reason:** A structural error is an integration bug, not something the user can change.
 - **Priority:** must
@@ -149,7 +149,7 @@ raises `MalformedRequest`.
 
 A flat key whose first segment is a request parameter must be `[part]` and `.part` segments, a bracket segment holding
 no `.`, an index being `0` or ASCII digits not starting with 0, at most 9 digits, and `[]` appending a value, never a
-field; any other shape raises `MalformedRequest`. The 9-digit rule bounds the indexes in keys; numeric values are
+field; any other shape raises `MalformedRequestError`. The 9-digit rule bounds the indexes in keys; numeric values are
 bounded by PRD-P10.
 
 - **Reason:** A key the parser cannot read must not be half-read; Unicode, leading-zero and over-long indexes once
@@ -158,9 +158,9 @@ bounded by PRD-P10.
 
 #### PRD-P8
 
-A paging number or an order index that is not an integer raises `MalformedRequest`; a JSON `true` or `false` is not an
-integer. An integer is a JSON integer or ASCII digits with an optional minus; a number with a fraction (even a zero one)
-and text with a space, a plus sign, an exponent or non-ASCII digits are not.
+A paging number or an order index that is not an integer raises `MalformedRequestError`; a JSON `true` or `false` is not
+an integer. An integer is a JSON integer or ASCII digits with an optional minus; a number with a fraction (even a zero
+one) and text with a space, a plus sign, an exponent or non-ASCII digits are not.
 
 - **Reason:** Paging must be exact; a boolean read as 1 or 0 would page or sort as nobody asked. DataTables writes
   `String(n)` and `String(bool)` in a form, and JSON numbers and booleans under `submitAs: 'json'` (READ, 3.1.5,
@@ -169,7 +169,7 @@ and text with a space, a plus sign, an exponent or non-ASCII digits are not.
 
 #### PRD-P9
 
-A negative `start` or `draw` raises `MalformedRequest`; a `draw` of 0 is accepted.
+A negative `start` or `draw` raises `MalformedRequestError`; a `draw` of 0 is accepted.
 
 - **Reason:** No page lies before the first, and no client counts its draws below zero: DataTables starts its counter
   at 0 and sends 1 first (READ, 3.1.6 dataTables.mjs:12214, :5607; 2.3.8 :12216, :4279).
@@ -178,7 +178,7 @@ A negative `start` or `draw` raises `MalformedRequest`; a `draw` of 0 is accepte
 #### PRD-P10
 
 The numeric values are bounded: `start` is accepted up to 2^53-1, and `draw` and `order[i][column]` up to 2^31-1; a
-larger value raises `MalformedRequest`. The indexes in flat keys are bounded by PRD-P7.
+larger value raises `MalformedRequestError`. The indexes in flat keys are bounded by PRD-P7.
 
 - **Reason:** DataTables sends `start` as a JavaScript number (READ, 3.1.6 dataTables.mjs:5658), exact up to 2^53-1;
   the other numbers never need more.
@@ -186,15 +186,15 @@ larger value raises `MalformedRequest`. The indexes in flat keys are bounded by 
 
 #### PRD-P11
 
-Text in a request parameter that JSON cannot encode (a lone surrogate) raises `MalformedRequest`.
+Text in a request parameter that JSON cannot encode (a lone surrogate) raises `MalformedRequestError`.
 
 - **Reason:** No database driver can encode it.
 - **Priority:** must
 
 #### PRD-P12
 
-A `MalformedRequest` message names the request parameter and never the client's key or value; an `order` index outside
-the request's columns (PRD-O1) names `order`.
+A `MalformedRequestError` message names the request parameter and never the client's key or value; an `order` index
+outside the request's columns (PRD-O1) names `order`.
 
 - **Reason:** Client text in messages invites injection into logs and pages.
 - **Priority:** must
@@ -202,13 +202,13 @@ the request's columns (PRD-O1) names `order`.
 #### PRD-P13
 
 `length` is between 1 and a configured maximum (default 1000), or `-1` for all rows; any other value raises
-`MalformedRequest`. All rows are answered with every row from `start` when `recordsFiltered` minus `start` is at most
-the maximum the request was read with, and otherwise refused with `page_out_of_range` and the real counts (PRD-C12);
-they are never cut short. A `DTParams` validated without `parse_request` is held by Pydantic's own validation to the
-default maximum, for a page and for all rows alike, and so is the `model_dump()` of one read with another maximum,
-validated anew; one that `parse_request` read keeps its length and its maximum when it is validated again. A key of
-the request never sets the maximum. A configured maximum that is no whole number of at least 1 raises `TypeError` or
-`ValueError` before the request is read. The FastAPI dependency `DataTablesParams` reads with the default
+`MalformedRequestError`. All rows are answered with every row from `start` when `recordsFiltered` minus `start` is at
+most the maximum the request was read with, and otherwise refused with `page_out_of_range` and the real counts
+(PRD-C12); they are never cut short. A `DTParams` validated without `parse_request` is held by Pydantic's own validation
+to the default maximum, for a page and for all rows alike, and so is the `model_dump()` of one read with another
+maximum, validated anew; one that `parse_request` read keeps its length and its maximum when it is validated again. A
+key of the request never sets the maximum. A configured maximum that is no whole number of at least 1 raises `TypeError`
+or `ValueError` before the request is read. The FastAPI dependency `DataTablesParams` reads with the default
 maximum, and `datatables_request_parser(max_length=...)` returns one that reads with another.
 
 - **Reason:** An unbounded page is the first way a table query goes wrong; DataTables' default length menu tops at
@@ -222,7 +222,7 @@ maximum, and `datatables_request_parser(max_length=...)` returns one that reads 
 #### PRD-P14
 
 The strings `"true"` and `"false"` read as booleans. So does a JSON boolean; any other value (other text such as `True`,
-`yes` or `1`, or a JSON number) raises `MalformedRequest`.
+`yes` or `1`, or a JSON number) raises `MalformedRequestError`.
 
 - **Reason:** Form and query encodings carry only strings. DataTables writes exactly `String(bool)` and, under
   `submitAs: 'json'`, JSON booleans (READ, 3.1.5, dataTables.mjs:884-890); a lax reader would read a loose spelling as
@@ -267,7 +267,7 @@ A column's `data` may be an object (DataTables' orthogonal data); the column's i
 #### PRD-P19
 
 A request holding no request parameter at all (an empty request, or DataTables 1.9's `sEcho`/`sSearch`/`iDisplayStart`
-form) raises `MalformedRequest`; it is never answered as an empty request.
+form) raises `MalformedRequestError`; it is never answered as an empty request.
 
 - **Reason:** An unread request answered unfiltered with `draw` 0 is dropped silently by DataTables.
 - **Priority:** must
@@ -1122,11 +1122,11 @@ field the client sends is ignored. A list is an object keyed by index, or a list
 its text, and answers as `multi_values` does (PRD-F38 bounds it), but for its empty entry `''`, which on OpenSearch
 also finds, on a string column with a keyword field, the value `''`, as the empty entry of the list the library sends
 does (PRD-R8). A search whose value is empty and whose logic is
-neither `empty` nor `notEmpty` is idle, and so is an empty list: they add nothing. Five shapes raise `MalformedRequest`
-(PRD-P5, PRD-E6) with a message that names ColumnControl and what to change, and holds none of what the client sent
-(PRD-E4, PRD-E10): a logic outside the set; a value with no logic; a date comparison with any other mask; a list entry
-that is neither text nor a whole number; and a list that is neither an array nor an object keyed by whole-number
-indexes.
+neither `empty` nor `notEmpty` is idle, and so is an empty list: they add nothing. Five shapes raise
+`MalformedRequestError` (PRD-P5, PRD-E6) with a message that names ColumnControl and what to change, and holds none of
+what the client sent (PRD-E4, PRD-E10): a logic outside the set; a value with no logic; a date comparison with any other
+mask; a list entry that is neither text nor a whole number; and a list that is neither an array nor an object keyed by
+whole-number indexes.
 
 - **Reason:** The owner's decisions of 2026-11-23 and 2026-11-24 (#106): a table that offers ColumnControl's filters
   gets them answered, where PRD-P5 alone refused every active one with a 422 that named neither ColumnControl nor the
@@ -1152,8 +1152,8 @@ is, over only the request columns its `columns` lists, each once. Every rule of 
 did not declare, or declares unsearchable, is refused with `invalid_filter`, as a column search on it is (PRD-F41); a
 column the request marks unsearchable is searched, since the server decides. A group none of whose columns can be
 searched for text is refused with `invalid_filter`, as such a global search is. A search's `name` is not read. Four
-shapes raise `MalformedRequest` (PRD-E6): a term that is not text or is the text `function`, a group's column that is
-not the index of a request column, more than 64 entries in one of these lists, and a grouped search under a column,
+shapes raise `MalformedRequestError` (PRD-E6): a term that is not text or is the text `function`, a group's column that
+is not the index of a request column, more than 64 entries in one of these lists, and a grouped search under a column,
 where DataTables never sends one.
 
 - **Reason:** DataTables' client narrows the rows by each fixed and each multi-column search in turn, each over its
@@ -1198,8 +1198,8 @@ rows found, a name that matches no pane holding a value leaves nothing out, and 
 
 #### PRD-O1
 
-An order on an index outside the request's columns raises `MalformedRequest` (PRD-P6): only an integration bug sends
-one. A `DTParams` validated without `parse_request` refuses such an index with Pydantic's `ValidationError`. For a
+An order on an index outside the request's columns raises `MalformedRequestError` (PRD-P6): only an integration bug
+sends one. A `DTParams` validated without `parse_request` refuses such an index with Pydantic's `ValidationError`. For a
 column in the request, the request's `orderable` and the server's declaration decide together: request orderable and
 server unorderable, the order is refused (PRD-E1); request unorderable and server orderable, the order is answered;
 both unorderable, the entry is skipped. An entry the request marks unorderable on an undeclared name is skipped, not
@@ -1587,8 +1587,8 @@ catches.
 
 #### PRD-E6
 
-A structural error raises `MalformedRequest`, never `invalid_filter`. `MalformedRequest` carries the request's `draw`
-when it parsed as a valid integer, and none otherwise (PRD-A10).
+A structural error raises `MalformedRequestError`, never `invalid_filter`. `MalformedRequestError` carries the request's
+`draw` when it parsed as a valid integer, and none otherwise (PRD-A10).
 
 - **Reason:** One the integrator fixes, the other the user.
 - **Priority:** must
@@ -1643,11 +1643,11 @@ Logging uses the standard `logging` module under the logger `datatables_backend`
 
 #### PRD-E13
 
-Each refusal, a `MalformedRequest` raised or a user error answered (PRD-E1), logs exactly one WARNING with a fixed event
-name per case, holding no client text and only server-declared names (PRD-E10, PRD-E11). A skip the requirements allow
-logs nothing: an idle column or filter (PRD-P5), a column the global search leaves out (PRD-F32, PRD-F41, PRD-F44), an
-order entry skipped (PRD-O1, PRD-O8), a nameless column (PRD-P21). No answer is partial: a request is answered in full
-or refused.
+Each refusal, a `MalformedRequestError` raised or a user error answered (PRD-E1), logs exactly one WARNING with a fixed
+event name per case, holding no client text and only server-declared names (PRD-E10, PRD-E11). A skip the requirements
+allow logs nothing: an idle column or filter (PRD-P5), a column the global search leaves out (PRD-F32, PRD-F41,
+PRD-F44), an order entry skipped (PRD-O1, PRD-O8), a nameless column (PRD-P21). No answer is partial: a request is
+answered in full or refused.
 
 - **Reason:** An operator sees every refusal once and can count them by event; an allowed skip is normal traffic
   (DataTables sends its default order and idle searches on every request), and logging it would bury the refusals.
@@ -1875,7 +1875,7 @@ leaves the dependency; it is no 422, since a disconnect is neither the integrato
 
 #### PRD-A10
 
-The FastAPI dependency answers 422 on `MalformedRequest`. The body carries `draw` whenever `draw` parsed as a valid
+The FastAPI dependency answers 422 on `MalformedRequestError`. The body carries `draw` whenever `draw` parsed as a valid
 integer (PRD-P10), and leaves it out when `draw` itself is the malformed part.
 
 - **Reason:** The structural/user split of PRD-E6; a client that matches answers by `draw` can still match a 422.
@@ -2373,7 +2373,7 @@ published; the closed milestones `M1` to `M7` grouped earlier work. The first re
   declares a unique key (PRD-D11); an order on analysed-only text is refused instead of dropped, or skipped when the
   request marks it unorderable (PRD-O5); an order the request marks unorderable is answered or skipped instead of
   refused, and skipped even on an undeclared name, so DataTables' default order never fails a first request
-  (PRD-O1); an order index outside the request's columns raises `MalformedRequest` instead of `invalid_filter`
+  (PRD-O1); an order index outside the request's columns raises `MalformedRequestError` instead of `invalid_filter`
   (PRD-O1, PRD-P6); text order is stated as the database's (PRD-O6).
 - Paging: `start` up to 2^53-1, and `draw` refused above 2^31-1, which draft 1 stated but its code did not check
   (PRD-P10); OpenSearch pages near the end served by reverse sort, middle pages refused
@@ -2436,13 +2436,13 @@ published; the closed milestones `M1` to `M7` grouped earlier work. The first re
 | R1 unanswered filters refused unless empty or idle | PRD-P5 |
 | R1 malformed: no DataTables parameter, non-text flat key, object value among flat keys | PRD-P19, P6 |
 | R1 typed models | PRD-P17 |
-| R1 `MalformedRequest`, message names the parameter | PRD-P6, P12 |
+| R1 `MalformedRequestError`, message names the parameter | PRD-P6, P12 |
 | R1 malformed: wrong structure, non-integer paging, negative start, length, numbers above 2^31-1, lone surrogates | PRD-P6, P8, P9, P13, P10 (start raised to 2^53-1), P11 |
 | R1 "true"/"false", name falls back to data | PRD-P14, P15 |
 | R2 column declaration and its parts | PRD-D1 to D5, D9 |
 | R2 undeclared names refused; declared type decides; SQL inference | PRD-D6, D7, D8 |
 | R2 value types (a boolean column read as text) | PRD-D3, D8 (boolean added), F43, F44 |
-| R3 order index refused / unorderable | PRD-P16 (index authority), PRD-O1 (changed: draft 1 refused an order the request marks unorderable, and answered an index outside the columns with `invalid_filter`, now `MalformedRequest`) |
+| R3 order index refused / unorderable | PRD-P16 (index authority), PRD-O1 (changed: draft 1 refused an order the request marks unorderable, and answered an index outside the columns with `invalid_filter`, now `MalformedRequestError`) |
 | R3 SQL tie-breaker on the primary key | PRD-O3 (now direction-following), O4, D11 |
 | R3 OpenSearch keyword sort; analysed text dropped with a warning | PRD-O7, PRD-O5 (now refused, or skipped when the request also marks it unorderable), PRD-D13 |
 | R4 global search, column searches, "contains" | PRD-F1 to F3 (changed), F9, F12, F13, F11 |

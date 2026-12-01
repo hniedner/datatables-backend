@@ -121,7 +121,7 @@ from .opensearch import IndexColumn  # loads no OpenSearch client library
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
-from .protocol import InvalidFilter
+from .protocol import InvalidFilterError
 from .protocol import PaneLists
 from .protocol import SchemaError
 from .rows import RowHooks
@@ -279,7 +279,7 @@ class SQLTable:
         lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
             statements = self._statements(params, dialect, scope, lists)
-        except InvalidFilter as found:
+        except InvalidFilterError as found:
             plain = self._plain(lists.columns(refused=True), scope, dialect)
             return await self._with_lists(refused(params, found), source, lists, plain, {})
         total, filtered = await self._counts(source, statements)
@@ -304,7 +304,7 @@ class SQLTable:
         lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
             statements = self._statements(params, dialect, scope, lists)
-        except InvalidFilter as found:
+        except InvalidFilterError as found:
             plain = self._plain(lists.columns(refused=True), scope, dialect)
             return self._with_lists_sync(refused(params, found), source, lists, plain, {})
         total, filtered = self._counts_sync(source, statements)
@@ -321,7 +321,7 @@ class SQLTable:
         """Every statement of the request, built before any runs: a bad filter never leaves a half-run query.
 
         Raises:
-            InvalidFilter: the one of the user's mistakes that decides the answer, from the plan or from the
+            InvalidFilterError: the one of the user's mistakes that decides the answer, from the plan or from the
                 conditions built here. It is raised in one place, once every condition is built.
         """
         mistakes = Mistakes()
@@ -895,7 +895,7 @@ def _condition(node: Filter, column: _Expr, dialect: Dialect) -> ColumnElement[b
     not a runtime miss.
 
     Raises:
-        InvalidFilter: a number of the condition is one the column cannot be compared with (``_number``).
+        InvalidFilterError: a number of the condition is one the column cannot be compared with (``_number``).
     """
     match node:
         case Not() | Empty():
