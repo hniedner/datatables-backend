@@ -55,9 +55,9 @@ or an OpenSearch setting has an entry below.
 - **Example:** a `real` holding 123456789, stored as 123456792: psycopg shows 123456790, and the search `123456790`
   does not find the row; `123456792` does.
 - **How it is known:** 1234567 written as `1.234567e+06` is measured; the size from which an exponent is written, a
-  million, is INFERRED from a `real`'s six digits of precision. The example is INFERRED, not run: the binary value is IEEE 754 single precision's nearest to 123456789; the
-  shortest form is what PostgreSQL 12 and later write for a `real`
-  (https://www.postgresql.org/docs/current/datatype-numeric.html); the widening to `double precision` is the
+  million, is INFERRED from a `real`'s six digits of precision. The example is INFERRED, not run: the binary value is
+  IEEE 754 single precision's nearest to 123456789; the shortest form is what PostgreSQL 12 and later write for a
+  `real` (https://www.postgresql.org/docs/current/datatype-numeric.html); the widening to `double precision` is the
   library's (`_number_text_postgresql` in `src/datatables_backend/sqlalchemy.py`,
   `docs/decisions/006-number-search-text.md`).
 - **Requirement:** PRD-F23.
