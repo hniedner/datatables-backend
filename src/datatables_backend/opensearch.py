@@ -52,6 +52,8 @@ from ._plan import check_max_options
 from ._plan import check_name
 from ._plan import check_options
 from ._plan import check_type
+from ._plan import counted_columns
+from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
 from ._plan import kept_list
@@ -136,6 +138,8 @@ _MAX_RESULT_WINDOW = 10_000
 #: The document's own id: a metadata field, read from the hit (never from ``_source``). OpenSearch deprecates sorting
 #: on it (field data), so a column for it is neither orderable nor a key, and it has no text to search
 _DOCUMENT_ID = '_id'
+#: The aggregation of the counts search that holds the selection of the pane changed last (PRD-R8)
+_SELECTED = 'selected'
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -277,6 +281,11 @@ class _Request:
     #: filter and the scope
     lists: tuple[tuple[str, Column], ...] = ()
     list_query: _Query = field(default_factory=dict)
+    #: The counts of PRD-R8 are asked for and can differ from the totals
+    counts_asked: bool = False
+    #: The pane ``searchPanesLast`` names, by key, the clause of its selection, which its own list's counts leave out,
+    #: and the search's query without it; None when it names no pane holding a value
+    last_pane: tuple[str, _Query, _Query] | None = None
 
     @property
     def filtered_count(self) -> _CountBody:
@@ -592,7 +601,11 @@ class SearchTable:
             else ''
         )
         lists = tuple(listed_columns(params, self.columns).items())
-        return _Request(search, count if request.filtered else None, counted, flipped, key, lists, count['query'])
+        asked = counts_asked(params, filtered=request.filtered)
+        last_pane = _last_pane(request, must, len(limits) + len(request.global_searches))
+        return _Request(
+            search, count if request.filtered else None, counted, flipped, key, lists, count['query'], asked, last_pane
+        )
 
     def _list_body(self, lists: Sequence[tuple[str, Column]], query: _Query) -> _ListBody:
         """One search of the option lists under ``query``, the base filter and the scope (PRD-R8): for each listed
@@ -600,14 +613,37 @@ class SearchTable:
         one, and a ``filter`` aggregation of the documents its empty option selects (PRD-F47)."""
         aggs: dict[str, _Query] = {}
         for index, (_, column) in enumerate(lists):
-            string = _type_of(column) == 'string'
-            field = cast('str', _keyword(column)) if string else column.source  # a listed string has a keyword field
-            empty: list[_Query] = [_compile(Empty(column, _type_of(column)))]
-            if string:
-                empty.append({'term': {field: ''}})
-            aggs[f'values{index}'] = {'terms': {'field': field, 'size': self.max_options + 1}}
-            aggs[f'empty{index}'] = {'filter': _any(empty) if len(empty) > 1 else empty[0]}
+            aggs |= self._column_aggs(index, column)
         return {'query': query, 'size': 0, 'aggs': aggs}
+
+    def _column_aggs(self, index: int, column: Column) -> dict[str, _Query]:
+        """A listed column's two aggregations: a ``terms`` aggregation of its values, one more bucket than
+        ``max_options``, and a ``filter`` aggregation of the documents its empty option selects (PRD-F47)."""
+        string = _type_of(column) == 'string'
+        field = cast('str', _keyword(column)) if string else column.source  # a listed string has a keyword field
+        empty: list[_Query] = [_compile(Empty(column, _type_of(column)))]
+        if string:
+            empty.append({'term': {field: ''}})
+        return {
+            f'values{index}': {'terms': {'field': field, 'size': self.max_options + 1}},
+            f'empty{index}': {'filter': _any(empty) if len(empty) > 1 else empty[0]},
+        }
+
+    def _counts_body(self, counted: Sequence[tuple[str, Column]], request: _Request) -> _ListBody:
+        """One search of the counts of PRD-R8 for the ``counted`` columns. Its query is the whole request's, but for
+        the selection of the pane ``searchPanesLast`` names when that pane is counted: its aggregations are at the top,
+        and one ``filter`` aggregation of its selection wraps every other column's, so the selection is held once."""
+        last = request.last_pane
+        if last is None or last[0] not in {key for key, _ in counted}:
+            return self._list_body(counted, request.search['query'])
+        key, selection, without = last
+        aggs: dict[str, _Query] = {}
+        others: dict[str, _Query] = {}
+        for index, (each, column) in enumerate(counted):
+            (aggs if each == key else others).update(self._column_aggs(index, column))
+        if others:
+            aggs[_SELECTED] = {'filter': selection, 'aggs': others}
+        return {'query': without, 'size': 0, 'aggs': aggs}
 
     # -- running ----------------------------------------------------------------------------------------------------
 
@@ -697,7 +733,13 @@ class SearchTable:
         if missing:
             body = self._list_body(missing, request.list_query)
             kept |= self._lists(client.search(index=self.index, body=body), missing, request.list_query)
-        response.searchPanes = option_lists({key: kept[key] for key, _ in request.lists})
+        listed = {key: kept[key] for key, _ in request.lists}
+        counted = self._to_count(request, listed)
+        if counted:
+            answer = client.search(index=self.index, body=self._counts_body(counted, request))
+            response.searchPanes = option_lists(listed, self._counts(answer, counted))
+        else:
+            response.searchPanes = option_lists(listed)
         return response
 
     async def _with_lists_async(self, response: DTResponse, request: _Request, client: _AsyncClient) -> DTResponse:
@@ -708,8 +750,34 @@ class SearchTable:
         if missing:
             body = self._list_body(missing, request.list_query)
             kept |= self._lists(await client.search(index=self.index, body=body), missing, request.list_query)
-        response.searchPanes = option_lists({key: kept[key] for key, _ in request.lists})
+        listed = {key: kept[key] for key, _ in request.lists}
+        counted = self._to_count(request, listed)
+        if counted:
+            answer = await client.search(index=self.index, body=self._counts_body(counted, request))
+            response.searchPanes = option_lists(listed, self._counts(answer, counted))
+        else:
+            response.searchPanes = option_lists(listed)
         return response
+
+    def _to_count(self, request: _Request, listed: Mapping[str, KeptList]) -> list[tuple[str, Column]]:
+        """The listed columns whose counts are read: none unless the request asks for counts (PRD-R8)."""
+        keys = set(counted_columns(listed, asked=request.counts_asked))
+        return [(key, column) for key, column in request.lists if key in keys]
+
+    def _counts(self, answer: Mapping[str, object], counted: Sequence[tuple[str, Column]]) -> dict[str, KeptList]:
+        """The counts of the counts search's ``answer``, by key, as ``_lists`` reads a list; never cached. A column
+        whose counts are over the cap gets no list."""
+        if partial_answer(answer, index=self.index):
+            raise PartialResultError(f'The option counts of {self.index} did not cover every shard.')
+        top = cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
+        inner = cast('Mapping[str, Mapping[str, object]]', top.get(_SELECTED, {}))
+        counts: dict[str, KeptList] = {}
+        for index, (key, column) in enumerate(counted):
+            aggregations = top if f'values{index}' in top else inner
+            terms = cast('_Terms', aggregations[f'values{index}'])
+            empty = int(cast('int', aggregations[f'empty{index}']['doc_count']))
+            counts[key] = kept_list(column, self._counted(column, terms, empty), self.max_options)
+        return counts
 
     def _cached(self, request: _Request) -> tuple[dict[str, KeptList], list[tuple[str, Column]]]:
         """The request's lists the options cache holds, by key, and the others, which are searched for."""
@@ -779,6 +847,18 @@ class SearchTable:
             column.name: hit.get(_DOCUMENT_ID) if column.source == _DOCUMENT_ID else _get(source, column.source)
             for column in self.columns
         }
+
+
+def _last_pane(request: Plan, must: Sequence[_Query], first: int) -> tuple[str, _Query, _Query] | None:
+    """The pane ``searchPanesLast`` names: its key, the clause of its selection and the query of ``must`` without it.
+    ``must`` holds the column searches' clauses in the plan's order from index ``first``; it is built whole, as every
+    mistake was raised before."""
+    if request.last_pane is None:
+        return None
+    key, node = request.last_pane
+    at = first + next(index for index, each in enumerate(request.column_searches) if each is node)
+    without = [*must[:at], *must[at + 1 :]]
+    return key, must[at], {'bool': {'must': without}} if without else {'match_all': {}}
 
 
 def _lower_bound(answer: Mapping[str, object]) -> bool:

@@ -54,14 +54,18 @@ from .conftest import server_examples
 from .reference_evaluator import Declared
 from .reference_evaluator import Engine
 from .reference_evaluator import evaluate
+from .test_reference_properties import PANE_SELECTABLE
 from .test_reference_properties import STRINGS
 from .test_reference_properties import TYPED_EXAMPLES
 from .test_reference_properties import answer_of
 from .test_reference_properties import cases
+from .test_reference_properties import counting_requests
 from .test_reference_properties import engine_for
 from .test_reference_properties import events
+from .test_reference_properties import options_find_their_counts
 from .test_reference_properties import options_find_their_totals
 from .test_reference_properties import pinned
+from .test_reference_properties import selected_instead
 
 pytestmark = opensearch_live()
 
@@ -259,3 +263,23 @@ def test_every_listed_option_finds_exactly_its_total_on_opensearch(leg: Leg, row
         ('s', 'n', 'b'),
         lambda name, value: PANE_TABLE.fetch_sync(pane_request(searchPanes={name: [value]}), leg.client),
     )
+
+
+@server_examples(100)
+@given(pane_rows(), counting_requests({name: PANE_SELECTABLE[name] for name in ('s', 'n', 'b')}))
+def test_every_count_finds_its_rows_when_its_pane_selects_it_on_opensearch(
+    leg: Leg, rows: list[dict[str, Any]], body: dict[str, Any]
+):
+    """SPEC-R8.15 on the cluster: the counts search (SPEC-R8.16) and the selection agree, for the pane changed last
+    and every pane without a selection. Catches a counts query that is not the whole request without the last pane's
+    selection, a `filter` aggregation that wraps the last pane's own aggregations, and buckets attached to the wrong
+    entries. `fetch` answers the same counts as `fetch_sync`."""
+    load(leg, rows)
+    answer = PANE_TABLE.fetch_sync(pane_request(**body), leg.client)
+    options_find_their_counts(
+        answer,
+        body,
+        lambda name, value: PANE_TABLE.fetch_sync(pane_request(**selected_instead(body, name, value)), leg.client),
+    )
+    fetched = leg.runner.run(PANE_TABLE.fetch(pane_request(**body), leg.async_client))
+    assert fetched.searchPanes == answer.searchPanes

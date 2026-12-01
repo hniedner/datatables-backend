@@ -52,8 +52,9 @@ The sources are DataTables 3.1.6 and 2.3.8, SearchBuilder 2.1.1 and 1.8.4, Searc
 | SearchBuilder: array conditions | Refused once finished, with the fix: give the column the `searchBuilderType` of its declared type; an unfinished one adds nothing | PRD-P5, PRD-D7, PRD-F30, section 3 |
 | SearchBuilder: `searchBuilder.options` in the answer, the `=` select lists | Added by the app (docs/usage.md, "SearchBuilder options from the data"); without them `=` and `!=` take typed text, which is answered | PRD-R5, decision 017 |
 | SearchPanes: `searchPanes[col][i]` | Answered: the values of a pane joined by OR, compared as the database compares them, panes by AND | PRD-F47, PRD-F38 |
-| SearchPanes: `searchPanes_null`, `searchPanesLast` | Not read: the value decides | PRD-F47, PRD-P3 |
-| SearchPanes: `searchPanes_options` | Asks for the option lists; `cascadePanes` or `viewTotal` set is refused (*open*, #342) | PRD-F47, PRD-P5 |
+| SearchPanes: `searchPanes_null` | Not read: the value decides | PRD-F47 |
+| SearchPanes: `searchPanesLast` | Read as text: names the pane whose own selection its list's counts leave out; never changes the rows | PRD-F47, PRD-R8 |
+| SearchPanes: `searchPanes_options` | Asks for the option lists; `cascadePanes` or `viewTotal` set also asks for the counts under the whole request | PRD-F47, PRD-R8, decision 022 |
 | SearchPanes: `searchPanes.options` in the answer | Produced for the columns declared `options=True`, whole or not at all; the label HTML-escaped | PRD-R8, decision 020 |
 | ColumnControl: text, number and date searches | Answered; a date by whole day, and a `mask` without the year, month or day refused | PRD-F45, PRD-F21 |
 | ColumnControl: the list (`searchList`) | Answered as a list of values | PRD-F45, PRD-F38 |

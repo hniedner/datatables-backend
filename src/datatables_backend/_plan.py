@@ -450,6 +450,9 @@ class Plan:
     column_searches: tuple[Filter | Group, ...]
     search_builder: Filter | Group | None
     order: tuple[Order, ...]
+    #: The pane ``searchPanesLast`` names, by its key, and its selection, which is also one of ``column_searches``:
+    #: its own list's counts leave it out (PRD-R8). None when it names no pane holding a value
+    last_pane: tuple[str, Filter | Group] | None = None
 
     @property
     def filtered(self) -> bool:
@@ -631,14 +634,17 @@ def plan(
     global_searches = _global_searches(params, declared, describe, mistakes)
     column_searches, listed, searched = _column_searches(params, declared, describe, mistakes)
     by_origin = _by_origin(params, declared)
-    column_searches += _pane_selections(params, by_origin, describe, mistakes, (listed, searched))
+    selections = _pane_selections(params, by_origin, describe, mistakes, (listed, searched))
+    column_searches += selections.values()
+    last = params.searchPanesLast
+    last_pane = (last, selections[last]) if last is not None and last in selections else None
     search_builder = None
     if params.searchBuilder:
         with mistakes.part():
             _within_the_bounds(params.searchBuilder)  # before `_node` recurses into it
             search_builder = _node(params.searchBuilder, by_origin, describe, mistakes)
     _too_many_conditions([*global_searches, *column_searches, search_builder], mistakes)
-    return Plan(global_searches, tuple(column_searches), search_builder, tuple(order))
+    return Plan(global_searches, tuple(column_searches), search_builder, tuple(order), last_pane)
 
 
 def _resolved(requested: DTColumn, declared: Mapping[str, Column]) -> str:
@@ -725,18 +731,18 @@ def _pane_selections(
     describe: Callable[[Column], Capabilities],
     mistakes: Mistakes,
     held: tuple[int, int],
-) -> list[Filter | Group]:
-    """The filters of SearchPanes' panes that hold a value, each the list of its values (PRD-F47), after the column
-    searches in PRD-E3's order. ``declared`` names the columns by a request column's ``data`` as for an ``origData``
-    (PRD-D6). A pane counts as a list and as one of the column searches PRD-F38 bounds; ``held`` is the values the
-    column searches list and the column searches there are."""
+) -> dict[str, Filter | Group]:
+    """The filters of SearchPanes' panes that hold a value, by pane key, each the list of its values (PRD-F47), after
+    the column searches in PRD-E3's order. ``declared`` names the columns by a request column's ``data`` as for an
+    ``origData`` (PRD-D6). A pane counts as a list and as one of the column searches PRD-F38 bounds; ``held`` is the
+    values the column searches list and the column searches there are."""
     listed, searched = held
     panes = [(key, values) for key, values in params.searchPanes.items() if values]
     if searched + len(panes) > MAX_COLUMN_SEARCHES:
         with mistakes.part():
             raise mistake('datatables_too_many_column_searches', TOO_MANY_COLUMN_SEARCHES)
-        return []
-    selections: list[Filter | Group] = []
+        return {}
+    selections: dict[str, Filter | Group] = {}
     for key, values in panes:
         with mistakes.part():
             column = declared.get(key)
@@ -744,7 +750,7 @@ def _pane_selections(
             _no_control_character(texts, column)
             _within_the_length(texts, column, search=False)
             listed = _within_the_list_size(len(values), column, listed)
-            selections.append(_pane(values, _filterable(_lookup(declared, key, FILTER_NOT_OFFERED)), describe))
+            selections[key] = _pane(values, _filterable(_lookup(declared, key, FILTER_NOT_OFFERED)), describe)
     return selections
 
 
@@ -1911,19 +1917,40 @@ def kept_list(column: Column, found: Counted, max_options: int) -> KeptList:
     return KeptList(tuple(listed))
 
 
-def option_lists(kept: Mapping[str, KeptList]) -> PaneLists | None:
-    """The answer's option lists, by key, from each column's ``kept`` list; None when no column has one."""
-    lists = {
-        key: [_option(value, total) for value, total in found.entries]
-        for key, found in kept.items()
-        if found.entries is not None
-    }
+def option_lists(kept: Mapping[str, KeptList], counted: Mapping[str, KeptList] | None = None) -> PaneLists | None:
+    """The answer's option lists, by key, from each column's ``kept`` list; None when no column has one. A column in
+    ``counted`` takes each entry's ``count`` from it, 0 for a value it does not hold, and a value only it holds is left
+    out; one whose counts were over the cap gets no list (PRD-R8). A column not in it has ``count`` equal to
+    ``total``."""
+    lists: dict[str, list[PaneOption]] = {}
+    for key, found in kept.items():
+        if found.entries is None:
+            continue
+        if counted is None or key not in counted:
+            lists[key] = [_option(value, total, total) for value, total in found.entries]
+            continue
+        counts = counted[key].entries
+        if counts is not None:
+            by_value = dict(counts)
+            lists[key] = [_option(value, total, by_value.get(value, 0)) for value, total in found.entries]
     return PaneLists(options=lists) if lists else None
 
 
-def _option(value: str | None, total: int) -> PaneOption:
+def _option(value: str | None, total: int, count: int) -> PaneOption:
     label = '' if value is None else html.escape(value, quote=True)
-    return PaneOption(label=label, value=value, total=total, count=total)
+    return PaneOption(label=label, value=value, total=total, count=count)
+
+
+def counts_asked(params: DTParams, *, filtered: bool) -> bool:
+    """Whether the request asks for counts that can differ from the totals: it sets ``cascade`` or ``viewTotal`` and
+    filters something (PRD-R8)."""
+    modes = params.searchPanes_options
+    return modes is not None and modes.counted and filtered
+
+
+def counted_columns(kept: Mapping[str, KeptList], *, asked: bool) -> list[str]:
+    """The keys of the listed columns to count when the counts are ``asked`` for: those that have a list (PRD-R8)."""
+    return [key for key, found in kept.items() if found.entries is not None] if asked else []
 
 
 def _value_text(value: object) -> str:

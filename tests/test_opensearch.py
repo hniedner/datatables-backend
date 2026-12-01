@@ -4148,8 +4148,9 @@ ITEM_EMPTY = {'colour': 0, 'price': 1, 'active': 1, 'note': 2}
 
 class PanesClient(Client):
     """`Client`, and a search that asks for aggregations is answered from ``buckets`` (by a `terms` aggregation's
-    field) and ``empty`` (by the column whose field another aggregation names), under ``list_shards``; the
-    aggregations' names are the library's own and are not pinned."""
+    field) and ``empty`` (by the column whose field another aggregation names), under ``list_shards``; an aggregation
+    that holds aggregations (a `filter` wrapping others, SPEC-R8.16) has each answered within it. The aggregations'
+    names are the library's own and are not pinned."""
 
     def __init__(
         self,
@@ -4173,9 +4174,21 @@ class PanesClient(Client):
         if not aggregations:
             return super().search(index=index, body=body)
         self.searches.append(body)
+        total = {'value': 4, 'relation': 'eq'}
+        return {
+            'timed_out': False,
+            '_shards': self.list_shards,
+            'hits': {'total': total, 'max_score': None, 'hits': []},
+            'aggregations': self.answered(aggregations),
+        }
+
+    def answered(self, aggregations: Mapping[str, Any]) -> dict[str, Any]:
         answered: dict[str, Any] = {}
         for name, aggregation in aggregations.items():
-            if 'terms' in aggregation:
+            inner = aggregation.get('aggs', aggregation.get('aggregations'))
+            if inner:
+                answered[name] = {'doc_count': 0, **self.answered(inner)}
+            elif 'terms' in aggregation:
                 field = aggregation['terms']['field']
                 answered[name] = {
                     'doc_count_error_upper_bound': self.error_bound,
@@ -4186,13 +4199,7 @@ class PanesClient(Client):
                 text = json.dumps(aggregation)
                 [column] = [column for column in self.empty if f'"{column}' in text]
                 answered[name] = {'doc_count': self.empty[column]}
-        total = {'value': 4, 'relation': 'eq'}
-        return {
-            'timed_out': False,
-            '_shards': self.list_shards,
-            'hits': {'total': total, 'max_score': None, 'hits': []},
-            'aggregations': answered,
-        }
+        return answered
 
 
 class AsyncPanesClient(PanesClient):
@@ -4700,3 +4707,266 @@ def test_a_list_search_that_missed_a_shard_keeps_nothing():
         lists_searched(table, PanesClient(list_shards={'total': 2, 'successful': 1, 'failed': 1}))
     _, searched = lists_searched(table, PanesClient())
     assert len(searched) == 1
+
+
+# -- SearchPanes' cascade and view-total counts (PRD-R8) ---
+
+#: SearchPanes' `searchPanes_options` in its cascade mode (decision 022)
+PANE_CASCADE: dict[str, Any] = {'searchPanes_options': {'cascade': True, 'viewCount': True, 'viewTotal': False}}
+
+
+class SequencedPanesClient(Client):
+    """`Client`, and each search that asks for aggregations is answered by the next of ``answers`` in turn: the
+    lists' search, then the counts'. A search with aggregations beyond the answers fails the test."""
+
+    def __init__(self, *answers: PanesClient, **options: Any):
+        super().__init__(**options)
+        self.answers = list(answers)
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        if not body.get('aggs', body.get('aggregations')):
+            return super().search(index=index, body=body)
+        self.searches.append(body)
+        assert self.answers, 'a search with aggregations beyond those the test answers'
+        return self.answers.pop(0).search(index=index, body=body)
+
+
+class AsyncSequencedPanesClient(SequencedPanesClient):
+    async def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return SequencedPanesClient.search(self, index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return SequencedPanesClient.count(self, index=index, body=body)
+
+
+def aggregations_of(body: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The aggregations of a search, or those an aggregation holds."""
+    return body.get('aggs', body.get('aggregations', {}))
+
+
+def counted_entries(response: DTResponse) -> dict[str, dict[str | None, tuple[int, int]]]:
+    """Each list's (`total`, `count`) by value, None the empty entry."""
+    return {
+        name: {entry['value']: (entry['total'], entry['count']) for entry in entries}
+        for name, entries in pane_lists(response).items()
+    }
+
+
+#: SPEC-R8.11's request (`active` `true`, changed last) with a global search and a second pane, `colour` `red`
+ACTIVE_CHANGED_LAST: dict[str, Any] = {
+    'search': {'value': 'apple'},
+    'searchPanes': {'active': ['true'], 'colour': ['red']},
+    'searchPanesLast': 'active',
+}
+#: A counts search's answer: row 1 under the request (`active` counted without its own selection: rows 1 and 4)
+COUNT_BUCKETS: dict[str, list[dict[str, Any]]] = {
+    'colour.keyword': [bucket('red')],
+    'price': [bucket(7)],
+    'active': [bucket(True, 2)],
+    'note.keyword': [],
+}
+COUNT_EMPTY = {'colour': 0, 'price': 0, 'active': 0, 'note': 1}
+#: The lists of the answer to ACTIVE_CHANGED_LAST: the totals of ITEM_BUCKETS, the counts of COUNT_BUCKETS; a value
+#: with no bucket counts 0
+ACTIVE_CHANGED_LAST_COUNTS: dict[str, dict[str | None, tuple[int, int]]] = {
+    'colour': {'RED': (1, 0), 'blue': (1, 0), 'red': (1, 1), 'reddish': (1, 0)},
+    'price': {'7': (1, 1), '8': (1, 0), '17': (1, 0), None: (1, 0)},
+    'active': {'false': (1, 0), 'true': (2, 2), None: (1, 0)},
+    'note': {'5" pipe': (1, 0), 'x_y': (1, 0), None: (2, 1)},
+}
+
+
+def assert_counts_search_holds_the_last_selection_once(client: SequencedPanesClient) -> None:
+    """SPEC-R8.16's shape for ACTIVE_CHANGED_LAST under PANE_SCOPE: the counts are the last search, of `size` 0, after
+    the lists'; its query is the request's without `active`'s selection; `active`'s `terms` and empty-entry
+    aggregations are at the top beside one `filter` aggregation, which holds `active`'s selection and every other
+    listed column's aggregations, each `terms` aggregation as the lists' (SPEC-R8.10)."""
+    without_last = Client()
+    others = {**ACTIVE_CHANGED_LAST, 'searchPanes': {'colour': ['red']}}
+    del others['searchPanesLast']
+    panes_table.fetch_sync(request(*PANE_NAMES, **others), without_last, scope=PANE_SCOPE)
+    [selection] = pane_clauses({'active': ['true']})
+    _, counts = list_searches(client)
+    assert client.searches[-1] is counts
+    assert counts['size'] == 0
+    assert counts['query'] == without_last.searches[0]['query']
+    top = aggregations_of(counts)
+    [wrapper] = [aggregation for aggregation in top.values() if aggregations_of(aggregation)]
+    assert wrapper['filter'] == selection
+    assert (terms_of(counts), len(top)) == ({('active', 1001)}, 3)
+    assert terms_of(wrapper) == {('colour.keyword', 1001), ('price', 1001), ('note.keyword', 1001)}
+    assert len(aggregations_of(wrapper)) == 6
+
+
+def test_the_counts_search_holds_the_last_panes_selection_once_in_a_filter_aggregation():
+    """SPEC-R8.16, SPEC-R8.11: the selection of the pane changed last is left out of its own counts only, so it
+    wraps the others' aggregations once instead of being copied into each (a selection of 256 values per column would
+    count against PRD-C17's clauses). Catches the selection kept in the query (`active` would count only `true`), left
+    out of every column, wrapped around `active` itself, or counts read from the lists' search; the answer's buckets
+    are attached to the cached or searched lists' entries, a value with no bucket counting 0."""
+    client = SequencedPanesClient(PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY))
+    params = request(*PANE_NAMES, **ACTIVE_CHANGED_LAST, **PANE_CASCADE)
+    response = panes_table.fetch_sync(params, client, scope=PANE_SCOPE)
+    assert_counts_search_holds_the_last_selection_once(client)
+    assert counted_entries(response) == ACTIVE_CHANGED_LAST_COUNTS
+
+
+async def test_the_async_fetch_sends_the_counts_search_too():
+    """SPEC-R8.16 through `fetch`, which sends its searches by its own lines."""
+    client = AsyncSequencedPanesClient(PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY))
+    params = request(*PANE_NAMES, **ACTIVE_CHANGED_LAST, **PANE_CASCADE)
+    response = await panes_table.fetch(params, client, scope=PANE_SCOPE)
+    assert_counts_search_holds_the_last_selection_once(client)
+    assert counted_entries(response) == ACTIVE_CHANGED_LAST_COUNTS
+
+
+def test_the_last_panes_selection_is_left_out_behind_a_column_search_and_another_pane():
+    """SPEC-R8.16: the selection left out is the last pane's wherever it sits among the clauses: here behind a column
+    search, a ColumnControl search and the pane `colour`. Dropping the clause at the wrong place would drop a column
+    search, or `colour`'s selection, from the counts instead."""
+    searches: dict[str, Any] = {
+        'column_search': {'name': {'value': 'apple'}},
+        'flags': {'note': {'columnControl': {'search': {'value': 'pipe', 'logic': 'contains', 'type': 'text'}}}},
+    }
+    panes = {'colour': ['red'], 'active': ['true']}
+    client = SequencedPanesClient(PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY))
+    params = request(*PANE_NAMES, **searches, searchPanes=panes, searchPanesLast='active', **PANE_CASCADE)
+    response = panes_table.fetch_sync(params, client, scope=PANE_SCOPE)
+    assert response.error is None, response.error
+    without_last = Client()
+    panes_table.fetch_sync(
+        request(*PANE_NAMES, **searches, searchPanes={'colour': ['red']}), without_last, scope=PANE_SCOPE
+    )
+    [selection] = pane_clauses({'active': ['true']})
+    _, counts = list_searches(client)
+    assert counts['query'] == without_last.searches[0]['query']
+    [wrapper] = [aggregation for aggregation in aggregations_of(counts).values() if aggregations_of(aggregation)]
+    assert wrapper['filter'] == selection
+
+
+def test_a_last_pane_that_is_the_only_filter_counts_its_own_list_under_every_document():
+    """SPEC-R8.16: with the last pane's selection the only clause, on a table with no base filter and no scope, the
+    counts query left is `match_all`; keeping the selection there would count `active` `true` alone in its own
+    list."""
+    table = SearchTable('docs', PANE_COLUMNS, unique_key='id')
+    client = SequencedPanesClient(PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY))
+    params = request(*PANE_NAMES, searchPanes={'active': ['true']}, searchPanesLast='active', **PANE_CASCADE)
+    assert table.fetch_sync(params, client).error is None
+    _, counts = list_searches(client)
+    assert counts['query'] == {'match_all': {}}
+
+
+@pytest.mark.parametrize(
+    'last',
+    [
+        {},
+        {'searchPanesLast': 'nope'},
+        {'searchPanesLast': 'made', 'searchPanes': {'colour': ['red'], 'made': ['2024-03-05']}},
+    ],
+    ids=['absent', 'no-such-pane', 'pane-with-no-list'],
+)
+def test_with_no_last_pane_to_leave_out_every_columns_counts_are_at_the_top_under_the_whole_request(
+    last: dict[str, Any],
+):
+    """SPEC-R8.16: with nothing to leave out, the counts search is the whole request's query with every listed
+    column's aggregations at the top, as the lists' search has them: a `filter` aggregation here would be a selection
+    left out that the request did not name (a pane with no list, `made`, is no listed column)."""
+    body = {'search': {'value': 'apple'}, 'searchPanes': {'colour': ['red']}, **last}
+    client = SequencedPanesClient(PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY))
+    response = panes_table.fetch_sync(request(*PANE_NAMES, **body, **PANE_CASCADE), client)
+    assert response.error is None, response.error
+    page = client.searches[0]
+    lists, counts = list_searches(client)
+    assert counts['size'] == 0
+    assert counts['query'] == page['query']
+    assert terms_of(counts) == terms_of(lists)
+    assert not [aggregation for aggregation in aggregations_of(counts).values() if aggregations_of(aggregation)]
+    assert len(aggregations_of(counts)) == 8
+
+
+def test_opensearch_counts_are_one_more_search_only_when_they_can_differ_from_the_totals():
+    """SPEC-R8.14: a request in cascade mode that filters nothing, and a filtered one in the default mode, send the
+    lists' search alone and answer `count` equal to `total`; a filtered one in cascade mode sends the counts as one
+    more search after it. Catches counts searched on every request, never, or before the lists."""
+    for body, modes in (({}, PANE_CASCADE), ({'search': {'value': 'apple'}}, PANE_OPTIONS)):
+        client = SequencedPanesClient(PanesClient())
+        response = panes_table.fetch_sync(request(*PANE_NAMES, **body, **modes), client)
+        assert len(list_searches(client)) == 1
+        assert all(
+            total == count for entries in counted_entries(response).values() for total, count in entries.values()
+        )
+    client = SequencedPanesClient(PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY))
+    response = panes_table.fetch_sync(request(*PANE_NAMES, search={'value': 'apple'}, **PANE_CASCADE), client)
+    lists, counts = list_searches(client)
+    assert client.searches[-1] is counts
+    assert (terms_of(lists), counts['size']) == (terms_of(counts), 0)
+    assert counted_entries(response)['colour']['red'] == (1, 1)
+
+
+@pytest.mark.parametrize(
+    'answer',
+    [
+        {'error_bound': 1},
+        {'list_shards': {'total': 2, 'successful': 1, 'failed': 1}},
+        {'list_shards': None},
+    ],
+    ids=['error-bound', 'failed-shard', 'unreadable-shards'],
+)
+def test_counts_not_known_to_be_whole_raise(answer: dict[str, Any]):
+    """SPEC-R8.16, PRD-E9: a count that may be wrong, or that misses a shard, would hide an option SearchPanes should
+    show (cascade hides a count of 0), with no sign."""
+    client = SequencedPanesClient(PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY, **answer))
+    with pytest.raises(PartialResultError):
+        panes_table.fetch_sync(request(*PANE_NAMES, search={'value': 'apple'}, **PANE_CASCADE), client)
+
+
+def test_a_column_over_the_cap_gets_no_list_and_is_not_counted(caplog: pytest.LogCaptureFixture):
+    """SPEC-R8.16: a column over `max_options` in the lists' search gets no list, so the counts search does not
+    aggregate it (work for nothing shown); one whose counts come back over the cap (a cached list older than its
+    column) gets no list either, with the WARNING, rather than a list cut to the cap."""
+    capped = cached_panes_table(None, max_options=3)
+    over = PanesClient(other={'colour.keyword': 1})
+    client = SequencedPanesClient(over, PanesClient(COUNT_BUCKETS, COUNT_EMPTY))
+    with caplog.at_level(logging.WARNING, logger='datatables_backend'):
+        response = capped.fetch_sync(request(*PANE_NAMES, search={'value': 'apple'}, **PANE_CASCADE), client)
+    assert set(pane_lists(response)) == {'active'}
+    _, counts = list_searches(client)
+    assert terms_of(counts) == {('active', 4)}
+    within = {**ITEM_BUCKETS, 'colour.keyword': ITEM_BUCKETS['colour.keyword'][:3]}
+    beyond = {**COUNT_BUCKETS, 'colour.keyword': ITEM_BUCKETS['colour.keyword']}
+    client = SequencedPanesClient(PanesClient(within), PanesClient(beyond, COUNT_EMPTY))
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger='datatables_backend'):
+        response = capped.fetch_sync(request(*PANE_NAMES, search={'value': 'apple'}, **PANE_CASCADE), client)
+    assert set(pane_lists(response)) == {'active'}
+    assert [record.msg for record in caplog.records] == ['datatables_too_many_options']
+
+
+def test_counts_on_opensearch_are_searched_on_every_request_and_attached_to_a_cached_list():
+    """SPEC-C19.9: counts depend on the request, so they are never cached: the second request sends the counts search
+    again and no lists' search. Its buckets hold `teal`, which the cached list lacks, so `teal` is not listed, and
+    `red` counts 2 while its cached `total` says 1. A request with `cascade` that filters nothing sends no search with
+    aggregations and answers the cached totals as counts."""
+    table = cached_panes_table(OptionsCache(ttl=60))
+    newer = {
+        'colour.keyword': [bucket('red', 2), bucket('RED'), bucket('teal')],
+        'active': [bucket(True, 4), bucket(False)],
+    }
+    client = SequencedPanesClient(
+        PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY), PanesClient(newer, {'colour': 0, 'active': 1})
+    )
+    params = request(*PANE_NAMES, searchPanes={'active': ['true']}, searchPanesLast='active', **PANE_CASCADE)
+    table.fetch_sync(params, client)
+    assert len(list_searches(client)) == 2
+    second = table.fetch_sync(params, client)
+    assert len(list_searches(client)) == 3
+    assert counted_entries(second) == {
+        'colour': {'RED': (1, 1), 'blue': (1, 0), 'red': (1, 2), 'reddish': (1, 0)},
+        'active': {'false': (1, 1), 'true': (2, 4), None: (1, 1)},
+    }
+    unfiltered = table.fetch_sync(request(*PANE_NAMES, **PANE_CASCADE), client)
+    assert len(list_searches(client)) == 3
+    assert counted_entries(unfiltered) == {
+        'colour': {'RED': (1, 1), 'blue': (1, 1), 'red': (1, 1), 'reddish': (1, 1)},
+        'active': {'false': (1, 1), 'true': (2, 2), None: (1, 1)},
+    }

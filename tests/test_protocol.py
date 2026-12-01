@@ -551,7 +551,6 @@ def test_keys_a_real_client_adds_are_ignored():
         ('_[x]', '1'),
         ('myApp.x', '1'),
         ('myAppKey', 'x'),
-        ('searchPanesLast', 'x'),
         ('status', 'open'),
         ('filter[owner]', 'me'),
         ('app.key', 'x'),
@@ -564,7 +563,7 @@ def test_keys_a_real_client_adds_are_ignored():
 def test_an_app_key_beside_a_json_body_is_ignored():
     """SPEC-P3.1: in a JSON body too."""
     body = {'draw': 1, 'columns': [{'data': 'name'}], 'search': {'value': 'ann'}}
-    extras = {'filter[owner]': 'me', 'app.key': 'x', '_': '1', 'myAppKey': 'x', 'searchPanesLast': 'x'}
+    extras = {'filter[owner]': 'me', 'app.key': 'x', '_': '1', 'myAppKey': 'x'}
     assert parse_request({**body, **extras}) == parse_request(body)
 
 
@@ -777,25 +776,6 @@ def test_an_index_with_a_leading_zero_is_refused(pairs: list[tuple[str, str]]):
         parse_request(pairs)
 
 
-@pytest.mark.parametrize(
-    'asked',
-    [
-        [('searchPanes_options[cascade]', 'true')],
-        [('searchPanes_options[viewTotal]', 'true')],
-        {'searchPanes_options': {'cascade': True}},
-    ],
-    ids=['cascade', 'view-total', 'json-cascade'],
-)
-def test_searchpanes_cascade_and_view_total_are_refused(asked: list[tuple[str, str]] | dict[str, Any]):
-    """SPEC-P5.2: both modes read a second count per option, which is not specified (PRD-P5); answering them with the
-    default mode's lists would show counts the client did not ask for, with no sign."""
-    request = [*BRACKETED, *asked] if isinstance(asked, list) else {'columns': [{'data': 'a'}], **asked}
-    with pytest.raises(MalformedRequest) as refused:
-        parse_request(request)
-    assert refused.value.parameter == 'searchPanes_options'
-    assert 'searchPanes_options' in str(refused.value)
-
-
 #: The options SearchPanes sends on every request (decision 020), as a form and as JSON booleans
 DEFAULT_OPTIONS_FORM = [
     ('searchPanes_options[cascade]', 'false'),
@@ -813,13 +793,26 @@ DEFAULT_OPTIONS_JSON = {'searchPanes_options': {'cascade': False, 'viewCount': T
         [*BRACKETED, ('searchPanes[team][0]', 'red'), ('searchPanes_null[team][0]', 'false')],
         {'columns': [{'data': 'team'}], 'searchPanes': {'team': []}},
         {'columns': [{'data': 'team'}], 'searchPanes': {'team': {}}, 'searchPanes_null': {'team': {}}},
+        [*BRACKETED, ('searchPanes_options[cascade]', 'true')],
+        [*BRACKETED, ('searchPanes_options[viewTotal]', 'true')],
+        {'columns': [{'data': 'team'}], 'searchPanes_options': {'cascade': True}},
     ],
-    ids=['default-options-form', 'default-options-json', 'selection', 'empty-pane-list', 'empty-pane-object'],
+    ids=[
+        'default-options-form',
+        'default-options-json',
+        'selection',
+        'empty-pane-list',
+        'empty-pane-object',
+        'cascade',
+        'view-total',
+        'json-cascade',
+    ],
 )
-def test_what_searchpanes_sends_in_its_default_mode_parses(request_: list[tuple[str, str]] | dict[str, Any]):
-    """SPEC-P5.2: the defaults SearchPanes sends on every request, a selection with its `searchPanes_null` flag, and
-    an empty pane. Refusing the defaults would refuse every request of a table with SearchPanes; refusing a selection
-    is what the library did before PRD-F47."""
+def test_what_searchpanes_sends_in_each_of_its_modes_parses(request_: list[tuple[str, str]] | dict[str, Any]):
+    """SPEC-P5.2: the defaults SearchPanes sends on every request, a selection with its `searchPanes_null` flag, an
+    empty pane, and the cascade and view-total modes, whose counts PRD-R8 answers. Refusing the defaults would refuse
+    every request of a table with SearchPanes; refusing a selection is what the library did before PRD-F47, and
+    refusing a mode what it did before #342."""
     parse_request(request_)
 
 
@@ -841,14 +834,33 @@ def test_a_searchpanes_option_that_is_neither_true_nor_false_is_malformed(
         parse_request(request_)
 
 
-def test_searchpanes_null_and_searchpanes_last_are_not_read():
+def test_searchpanes_null_is_not_read():
     """SPEC-F47.9: the flag is also true for a JSON `0` or `false` (decision 020), so the value decides, never the
     flag; a request with the flag and no selection is the base request. Reading it as an empty-option selection would
     filter the table with nothing selected."""
-    flagged = [('searchPanes_null[team][0]', 'true'), ('searchPanesLast', 'team')]
+    flagged = [('searchPanes_null[team][0]', 'true')]
     assert parse_request(BRACKETED + flagged) == parse_request(BRACKETED)
     body = {'columns': [{'data': 'team'}]}
     assert parse_request({**body, 'searchPanes_null': {'team': {'0': True}}}) == parse_request(body)
+
+
+@pytest.mark.parametrize('last', [3, ['team']], ids=['number', 'list'])
+def test_a_searchpanes_last_that_is_not_text_is_malformed_and_names_it(last: Any):
+    """SPEC-F47.9: `searchPanesLast` decides which selection a count leaves out (PRD-R8), so it is read: a name that
+    is no text cannot be matched to a pane key, and dropping it silently would count with a selection the client
+    left out. A form's `searchPanesLast=team`, the only form SearchPanes sends, parses."""
+    parse_request([*BRACKETED, ('searchPanesLast', 'team')])
+    with pytest.raises(MalformedRequest) as refused:
+        parse_request({'columns': [{'data': 'team'}], 'searchPanesLast': last})
+    assert refused.value.parameter == 'searchPanesLast'
+    assert 'searchPanesLast' in str(refused.value)
+
+
+def test_a_json_null_searchpanes_last_is_absent():
+    """SPEC-F47.9: a JSON `null` names no pane, so it leaves nothing out, as no `searchPanesLast` does; refusing it
+    would fail a client that clears the key by nulling it."""
+    body = {'columns': [{'data': 'team'}], 'searchPanes': {'team': ['a']}}
+    assert parse_request({**body, 'searchPanesLast': None}) == parse_request(body)
 
 
 def test_idle_searchpanes_and_columncontrol_parameters_are_accepted():

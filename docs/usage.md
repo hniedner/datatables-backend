@@ -509,8 +509,23 @@ new DataTable('#tickets', {
   and keeps `value` as stored: a value `a<b` shows as `a<b`, and selecting it sends `a<b`. A client that renders the
   label as text would show `a&lt;b`; have it show `value`, and its own empty message for `null`. A list you add
   yourself is yours to escape.
-- **Not answered yet.** `cascadePanes` and `viewTotal` are refused with 422 until #342. DataTables 2 sends no JSON
-  body of its own, and an `ajax.data` that returns a string breaks SearchPanes, as it breaks ColumnControl; send the
+- **Cascade and view total.** With `cascadePanes` or `viewTotal` SearchPanes rebuilds every pane from each answer
+  and reads each entry's `count` beside its `total`. `count` is the entry's rows under the whole request: the base
+  filter, the scope, the global, column, SearchBuilder and ColumnControl searches and the panes, except that the pane
+  changed last (`searchPanesLast`) leaves out its own selection in its own list, so another of its values can still be
+  added. That is what SearchPanes shows when it counts the rows itself ([decision
+  022](decisions/022-searchpanes-cascade-and-view-total.md)); SpryMedia's Editor library counts under the panes'
+  selections only. Counts are read on each filtered draw and never cached; a draw that filters nothing reads none, as
+  `count` then equals `total`. On SQL a filtered draw reads each list with its counts in one statement, the grouping
+  over every row joined to the grouping under the request, so the database matches them under its own collation;
+  MEASURED on SQLite with 1 million rows and an index on the column, that statement took 43 ms against 44 ms for the
+  list alone. So with `options_cache` on, a filtered draw in these modes still reads the list (every row, or every
+  index entry, of the column), and puts it in the cache, unless the cache holds the column as over `max_options`, which
+  is then neither read nor counted; a draw that filters nothing answers the cached list, so the
+  totals shown can change between the two within `ttl`. On OpenSearch the counts are one more search after the lists',
+  attached to the cached list: a value it lacks is not counted, and a `count` can exceed its `total`.
+- **The JSON pitfall.** DataTables 2 sends no JSON body of its own, and an `ajax.data` that returns a string breaks
+  SearchPanes, as it breaks ColumnControl; send the
   default form, or use DataTables 3's `submitAs: 'json'`.
 
 A list of your own, for a column you do not declare `options=True`, goes into the dumped answer, beside the library's

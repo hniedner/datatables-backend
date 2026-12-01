@@ -22,11 +22,15 @@ and the versioning policy is in the README.
   per column, scope and base filter; at most `max_values` listed values (100,000 by default), the oldest lists dropped
   first. A column over `max_options` is cached too, so its WARNING is logged once per TTL. Off unless given; any
   other object raises `TypeError`. New public name: `OptionsCache`.
+- SearchPanes' `cascadePanes` and `viewTotal` are answered: each entry's `count` is its rows under the whole request,
+  the pane named by `searchPanesLast` leaving out its own selection in its own list, as SearchPanes counts them itself.
+  Counts are read on each filtered draw and never cached. `searchPanesLast` is now read; one that is not text is
+  refused with 422 naming it.
 
 ### Changed
 
-- `searchPanes_options` is read: `cascadePanes` or `viewTotal` set is refused with 422 (`MalformedRequest`) naming
-  `searchPanes_options`, where it was ignored. `searchPanes_null` is no longer checked for a selection; it is not read.
+- `searchPanes_options` is read, where it was ignored: a value of `cascade`, `viewCount` or `viewTotal` other than
+  `true` or `false` is refused with 422 (`MalformedRequest`) naming `searchPanes_options`. `searchPanes_null` is no longer checked for a selection; it is not read.
 - `DTResponse.to_dict()` keeps a `None` inside `searchPanes` (the empty entry's `value`), leaving out only unset
   `error`, `errorCode` and `searchPanes`. A route that returns the `DTResponse` model itself now sends
   `"searchPanes": null` beside the unset `error` and `errorCode` it already sent.

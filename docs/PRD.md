@@ -67,9 +67,6 @@ What exists (READ, researched 2026-11-19):
   which it does not create, and would not be portable across SQLite, PostgreSQL, SQL Server, MySQL and OpenSearch.
 - Creating database extensions or collations (e.g. `unaccent`, ICU collations). An app that wants them declares a
   column as an expression (PRD-D10).
-- SearchPanes' cascade and view-total modes (`cascadePanes`, `viewTotal`). A request that asks for one is refused
-  (PRD-P5) until their counts are specified; the default mode is answered (PRD-F47, PRD-R8).
-  ColumnControl's filters are answered (PRD-F45), and so are DataTables' fixed and grouped searches (PRD-F46).
 - SearchBuilder's array conditions (on columns of array values). Only string, number, date and boolean conditions are
   answered (PRD-F27); a finished array criterion is refused (PRD-P5). An array column has no portable form: SQLite,
   MySQL and SQL Server have no array type, and their JSON functions differ. A refusal keeps real arrays free to add
@@ -109,11 +106,10 @@ Flat keys are read in bracket notation (`columns[0][search][value]`), dotted not
 #### PRD-P3
 
 A top-level key that is not a request parameter is ignored, in every form: in a JSON body, and as a flat key whose first
-segment is not a request parameter (DataTables' cache-buster `_`, SearchPanes' `searchPanesLast`, an app's own
-`ajax.data` keys).
+segment is not a request parameter (DataTables' cache-buster `_`, an app's own `ajax.data` keys).
 
 - **Reason:** DataTables appends `_` to every request under its default `cache: false` (READ, its 3.1.5 `queryParams`);
-  SearchPanes sends `searchPanesLast` with a selection (RUN, decision 020); apps add their own keys.
+  apps add their own keys.
 - **Priority:** must
 
 #### PRD-P4
@@ -126,15 +122,12 @@ An unknown field under a request parameter is ignored, except as PRD-P5 says.
 #### PRD-P5
 
 A filter the library does not answer raises `MalformedRequest` (PRD-E6) unless it is empty or idle: a
-`searchPanes_options` that asks for `cascade` or `viewTotal` (PRD-F47); a `columns[i][columnControl]`
-shape PRD-F45 does not answer; a fixed or grouped search PRD-F46 does not answer; a SearchBuilder criterion of
+`columns[i][columnControl]` shape PRD-F45 does not answer; a fixed or grouped search PRD-F46 does not answer; a SearchBuilder criterion of
 SearchBuilder's `array` type (PRD-D7), which is idle only while unfinished (PRD-F30).
 
 - **Reason:** DataTables omits empty arrays (READ, its 3.1.5 serializer), and ColumnControl sends an idle search on
   every request, counting it active only with a value or the `empty` and `notEmpty` logics (READ, ColumnControl
-  2.1.3); dropping an active filter would answer fewer filters than asked, with no sign. SearchPanes' cascade and
-  view-total modes read a second count per option, under the whole request, which is not yet specified; SearchPanes
-  sends the three options on every request (RUN, decision 020). The refusal of an array
+  2.1.3); dropping an active filter would answer fewer filters than asked, with no sign. The refusal of an array
   criterion names SearchBuilder's array type and the fix: give the column the `searchBuilderType` of the type the
   server declares for it, or remove the condition.
 - **Priority:** must
@@ -1173,9 +1166,11 @@ number column as a list value is (PRD-F25); on a boolean column as PRD-F43 says 
 date column as a day (PRD-F21), so a column that holds a time matches by its day. No case folding is added
 (PRD-D21). `''` and `null` select the empty option: on SQL the rows PRD-F26 calls empty; on OpenSearch a missing field
 or, on a string column, the value `''`. Each value is bounded as any value the client sends (PRD-F14, PRD-F15), and a
-pane's values count as a list (PRD-F38) and as conditions (PRD-C17). `searchPanes_null` and `searchPanesLast` are not
-read. `searchPanes_options` is: `cascade` or `viewTotal` set raises `MalformedRequest` (PRD-P5); `viewCount` is not
-read; a value of the three that is neither `true` nor `false`, as text or a JSON boolean, is malformed (PRD-P6).
+pane's values count as a list (PRD-F38) and as conditions (PRD-C17). `searchPanes_null` is not read.
+`searchPanes_options` is: `cascade` or `viewTotal` set asks for the counts of PRD-R8; `viewCount` is not read; a value
+of the three that is neither `true` nor `false`, as text or a JSON boolean, is malformed (PRD-P6). `searchPanesLast`
+names the pane changed last, matched as text to the request's pane keys; it decides only those counts and never the
+rows found, a name that matches no pane holding a value leaves nothing out, and one that is not text is malformed.
 
 - **Reason:** SearchPanes sends a pane's selected values keyed by the column's `data`, and the empty option and the text
   `''` alike in a form body; its `searchPanes_null` flag is also true for a JSON `0` or `false`, so the value decides,
@@ -1478,7 +1473,12 @@ statements with their bound values, on OpenSearch the index, the base filter, th
 So two scopes, two base filters or two columns never share a list, by PRD-C15's rule. A column with more entries than
 `max_options` is kept as such: it is not read again, and its WARNING is logged when it is read, once per TTL. A cached
 list can be up to the TTL old: a value can be listed that no row holds any more, and an entry's `total` can differ from
-the rows its selection finds. A list ends by its TTL, by `clear()`, or by being the oldest when the cache is full, and
+the rows its selection finds. The counts of PRD-R8's cascade and view-total modes are read fresh. On SQL a request in
+those modes that filters reads its lists with them and puts the lists in the cache, unless the cache holds a column as
+over `max_options`, while one that filters nothing answers the cached lists, so within a TTL the totals shown can
+change between the two. On OpenSearch the counts are attached to the cached list, so an entry's `count` can exceed its
+`total`, and a value the cached list lacks is not counted; on a request that filters nothing they are the cached
+totals, as old as those. A list ends by its TTL, by `clear()`, or by being the oldest when the cache is full, and
 the library registers no global hooks (PRD-C16). The bound defaults to 100,000 listed values (an entry counts one, a
 column over `max_options` or with no entry one), about 15 MB for values of 40 characters and 37 MB at 255; a list of
 more than the bound is not kept, and a bound below 1 is refused when the cache is built.
@@ -1715,7 +1715,15 @@ A request asks for them when it holds `searchPanes_options`, which SearchPanes s
 `searchPanes.options`, keyed by the `data` of each request column whose declared column (PRD-P15) has `options=True`.
 An entry is `{label, value, total, count}`: `value` is the value's text (a number in plain notation without trailing
 zeros, a boolean `true` or `false`); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`); `total` is the rows
-that hold the value under the base filter and the scope, and `count` equals `total`. The rows PRD-F47's empty option
+that hold the value under the base filter and the scope. `count` equals `total` unless `searchPanes_options` sets
+`cascade` or `viewTotal` (PRD-F47); then it is the rows that hold the value under the whole request, every filter
+included, except that in the list of the pane `searchPanesLast` names that pane's own selection is left out. When the
+request filters nothing, `count` equals `total` and no count is read. Counts are read on each request that filters
+and never cached, and an entry no row under the request holds has `count` 0. On SQL the list is read with its counts,
+the two groupings joined on the value so that the database compares them, whatever spelling a collation names a group
+by. On OpenSearch the counts are attached to the list's entries: a value the list does not hold (a list from an
+options cache, PRD-C19) is not counted, and a column whose counts hold more values than `max_options` gets no list, as
+when its list does. The rows PRD-F47's empty option
 finds are one entry `{label: '', value: null}`, listed when there are any. Entries are in ascending order of the value
 (numbers as numbers, text by code point), the empty entry last. Selecting an entry finds exactly its `total` rows,
 unless PRD-F14 or PRD-F15 refuses its value or the list comes from an options cache (PRD-C19). A column with more
@@ -1734,7 +1742,12 @@ itself is the app's, and the library does not escape it.
   list read from the data must not carry stored text into the page as markup, while `value` stays the stored text so a
   selection finds it. A cut list would offer some values and hide others with no sign. Floats, dates and other types
   are refused until equality and grouping are shown to agree on them (a PostgreSQL `real` need not equal the number
-  its shortest text names: INFERRED from docs/databases.md, "A `real` of a million or more"). The owner's decisions of 2026-11-30 (#320, #340).
+  its shortest text names: INFERRED from docs/databases.md, "A `real` of a million or more"). In the cascade and
+  view-total modes SearchPanes rebuilds every pane from each answer's lists and reads `count` (READ, SearchPanes
+  3.0.1); counting under the whole request, the pane changed last leaving out its own selection, shows what SearchPanes
+  shows when it counts the rows itself, at every step run (RUN on DataTables 3.1.6 and 2.3.8, decision 022), where
+  SpryMedia's own server counts under the panes' selections only (section 5). The owner's decisions of 2026-11-30
+  (#320, #340); the counts agreed with the advisor 2026-11-30 (#342).
 - **Priority:** should
 
 ### 4.8 API (A)
@@ -2057,6 +2070,13 @@ decides. Each difference is stated here; every other answer is the same.
   cell's filter value exactly, case included (READ, SearchPanes 3.0.1 `_search`, :1569-1577).
   - **Between:** Server and SearchPanes' client
   - **Requirement:** PRD-F47, PRD-R8
+- In SearchPanes' cascade and view-total modes, an option's `count` is the rows under the whole request, the global,
+  column, SearchBuilder and ColumnControl searches included, the pane changed last leaving out its own selection.
+  SpryMedia's own server library counts under the panes' selections only, so its counts ignore a global search
+  (READ, Editor-PHP `SearchPaneOptions::exec`); the count here is what SearchPanes shows when it counts the rows
+  itself (RUN, decision 022).
+  - **Between:** Server and SpryMedia's server library (Editor)
+  - **Requirement:** PRD-R8
 - Accent folding is the database's; DataTables' client folds accents by default, as does SvelteDT's local source.
   - **Between:** Server, and DataTables' client and SvelteDT's local source
   - **Requirement:** PRD-F10

@@ -13,15 +13,15 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   from it (`String(n)`, `true`/`false`, `null` as empty), parses to equal `DTParams`, and nothing in it is refused.
 - **SPEC-P2.1** [core] `columns[0][search][value]`, `columns[0].search.value`, `columns.0.search.value` and
   `columns[0].search[value]` parse to the same request.
-- **SPEC-P3.1** [core] The base request plus `_`, `searchPanesLast` and `myAppKey` (flat and in a JSON body) parses
+- **SPEC-P3.1** [core] The base request plus `_` and `myAppKey` (flat and in a JSON body) parses
   to the same request as without them.
 - **SPEC-P3.2** [core] A flat key `_[x]` or `myApp.x` is ignored, though its shape is not a request parameter's.
 - **SPEC-P4.1** [core] Unknown fields `columns[0][foo]` and `search[smart]` are ignored; the request parses as
   without them.
 - **SPEC-P4.2** [core] A SearchBuilder criterion with `value1` and `value2` beside `value` parses to the same
   request as without them.
-- **SPEC-P5.2** [core] `searchPanes_options[cascade]=true`, `searchPanes_options[viewTotal]=true`, and JSON
-  `{"searchPanes_options": {"cascade": true}}` → `MalformedRequest` naming `searchPanes_options`; the defaults SearchPanes
+- **SPEC-P5.2** [core] `searchPanes_options[cascade]=true`, `searchPanes_options[viewTotal]=true`, JSON
+  `{"searchPanes_options": {"cascade": true}}`, the defaults SearchPanes
   sends (`cascade` `false`, `viewCount` `true`, `viewTotal` `false`, as text and as JSON booleans), a selection
   `searchPanes[colour][0]=red` with its `searchPanes_null[colour][0]=false`, and empty panes (JSON `{"colour": []}`,
   `{"colour": {}}`) parse.

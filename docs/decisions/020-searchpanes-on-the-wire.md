@@ -101,7 +101,8 @@ true` and shows only the options whose `count` is above 0, the pill showing `cou
 
 - #339: a selection is read per pane from `searchPanes[<data>]`; its values are text (a form body) or JSON values
   (a JSON body). `''` and `null` mean the empty option, which finds the rows PRD-F26 calls empty. The flag
-  `searchPanes_null` and `searchPanesLast` are not read. A JSON number or boolean value comes only from a list the app
+  `searchPanes_null` and `searchPanesLast` are not read (`searchPanesLast` is read from #342: decision 022). A JSON
+  number or boolean value comes only from a list the app
   built itself (the library sends text); it is read by the column's declared type like the text. An empty pane object
   selects nothing.
 - #340: NULL and `''` are one option, the empty option, sent as `{label: '', value: null}` so the page shows its own

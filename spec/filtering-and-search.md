@@ -689,5 +689,8 @@ The request columns are the base request's, so a group's index `1` is `name`, `2
   64 and a pane → `invalid_filter`; a pane value that makes the request's 961st condition → `request_too_large`;
   a value of 256 code points → `value_too_long`; a value holding a tab → `invalid_character`.
 - **SPEC-F47.9** [core] `searchPanes_options[viewCount]=maybe`, and a JSON `{"searchPanes_options": {"cascade": 1}}`,
-  → `MalformedRequest`; `searchPanes_null` and `searchPanesLast` are not read: a request with
-  `searchPanes_null[colour][0]=true` and no selection answers as the base request.
+  → `MalformedRequest`; `searchPanes_null` is not read: a request with
+  `searchPanes_null[colour][0]=true` and no selection answers as the base request. `searchPanesLast=colour` parses, a
+  JSON `{"searchPanesLast": null}` parses as without it, and JSON `{"searchPanesLast": 3}` and `{"searchPanesLast": ["colour"]}` → `MalformedRequest` naming `searchPanesLast`; [all] a
+  `searchPanesLast` never changes the rows: with a pane `colour` `red` it answers rows 1 whatever it names (where case
+  is told apart).
