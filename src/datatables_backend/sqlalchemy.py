@@ -87,6 +87,7 @@ from ._plan import check_declaration
 from ._plan import check_max_options
 from ._plan import check_name
 from ._plan import check_options
+from ._plan import check_searchbuilder_options
 from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
@@ -201,6 +202,9 @@ class SQLTable:
             at least 1.
         options_cache: Keeps each option list for its TTL, so it is read once per TTL instead of on every request
             that asks for lists (PRD-C19); an ``OptionsCache``, else ``TypeError``.
+        searchbuilder_options: Whether every answer that is not refused carries SearchBuilder's option lists
+            (PRD-R8): set it when the page's SearchBuilder offers only columns declared ``options=True`` and dates.
+            Raises ``TypeError`` unless a bool.
     """
 
     source: FromClause
@@ -221,8 +225,10 @@ class SQLTable:
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_options: int = 1000,
         options_cache: OptionsCache | None = None,
+        searchbuilder_options: bool = False,
     ) -> None:
         self.options_cache: OptionsCache | None = check_options_cache(options_cache)
+        self.searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
         self.source = source
         self.columns = tuple(columns)
         _check_columns(self.columns)

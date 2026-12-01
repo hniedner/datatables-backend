@@ -51,6 +51,7 @@ from ._plan import check_hook
 from ._plan import check_max_options
 from ._plan import check_name
 from ._plan import check_options
+from ._plan import check_searchbuilder_options
 from ._plan import check_type
 from ._plan import counted_columns
 from ._plan import counts_asked
@@ -319,6 +320,9 @@ class SearchTable:
             at least 1.
         options_cache: Keeps each option list for its TTL, so it is searched for once per TTL instead of on every
             request that asks for lists (PRD-C19); an ``OptionsCache``, else ``TypeError``. One cache per cluster.
+        searchbuilder_options: Whether every answer that is not refused carries SearchBuilder's option lists
+            (PRD-R8): set it when the page's SearchBuilder offers only columns declared ``options=True`` and dates.
+            Raises ``TypeError`` unless a bool.
     """
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
@@ -333,8 +337,10 @@ class SearchTable:
         max_result_window: int = _MAX_RESULT_WINDOW,
         max_options: int = 1000,
         options_cache: OptionsCache | None = None,
+        searchbuilder_options: bool = False,
     ) -> None:
         self.options_cache: OptionsCache | None = check_options_cache(options_cache)
+        self.searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
         self.index: str = index
         self.columns: tuple[Column, ...] = tuple(_held(column) for column in columns)
         self.base_filter: dict[str, object] | None = dict(base_filter) if base_filter else None

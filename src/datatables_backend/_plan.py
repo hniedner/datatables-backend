@@ -1861,6 +1861,16 @@ def check_max_options(max_options: object) -> int:
     return max_options
 
 
+def check_searchbuilder_options(searchbuilder_options: object) -> bool:
+    """``searchbuilder_options``, a bool: a setting of the server, raised when the table is built."""
+    if not isinstance(searchbuilder_options, bool):
+        raise TypeError(
+            f'searchbuilder_options must be True or False, not {searchbuilder_options!r}: pass True when the '
+            "page's SearchBuilder offers only columns declared options=True and dates."
+        )
+    return searchbuilder_options
+
+
 def check_options(
     columns: Sequence[Column], describe: Callable[[Column], Capabilities], unlistable: Callable[[Column], str | None]
 ) -> None:

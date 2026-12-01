@@ -15,11 +15,13 @@ from .columns import Column
 from .columns import ColumnType
 from .protocol import MAX_PAGE_LENGTH
 from .protocol import USER_ERROR_CODES
+from .protocol import BuilderLists
 from .protocol import DTColumn
 from .protocol import DTOrder
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import ErrorCode
+from .protocol import ListOption
 from .protocol import MalformedRequest
 from .protocol import PaneLists
 from .protocol import PaneOption
@@ -38,6 +40,7 @@ __all__ = [
     'USER_ERROR_CODES',
     'AsyncTable',
     'AsyncTotalStore',
+    'BuilderLists',
     'Column',
     'ColumnType',
     'DTColumn',
@@ -45,6 +48,7 @@ __all__ = [
     'DTParams',
     'DTResponse',
     'ErrorCode',
+    'ListOption',
     'MalformedRequest',
     'OptionsCache',
     'PaneLists',

@@ -12,10 +12,12 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
 - **SPEC-R4.1** [all] With a row-data hook returning `{"pk": id}`, row 1 carries `DT_RowData` `{"pk": 1}`; without
   the hook no row has `DT_RowData`.
 - **SPEC-R5.1** [core] `DTResponse.model_fields` holds exactly `draw`, `recordsTotal`, `recordsFiltered`, `data`,
-  `error`, `errorCode` and `searchPanes`.
+  `error`, `errorCode`, `searchPanes`, `columnControl` and `searchBuilder`.
 - **SPEC-R5.2** [all] `to_dict()` of a successful answer gives exactly the keys `draw`, `recordsTotal`,
   `recordsFiltered`, `data`; of an answered user error, those plus exactly `error` and `errorCode`; of an answer
-  with option lists (`SPEC-R8.1`), those plus exactly `searchPanes`, whose only key is `options`.
+  with SearchPanes lists (`SPEC-R8.1`), those plus exactly `searchPanes` and `columnControl`, the first of whose only
+  key is `options`; of one with SearchBuilder lists (`SPEC-R8.21`), those plus exactly `columnControl` and
+  `searchBuilder`, whose only key is `options`.
 - **SPEC-R5.3** [core] An answer built with an argument it does not have (`error_code='query_failed'`,
   `records_total=9`) raises `ValidationError` naming that argument, where the answer is built.
 - **SPEC-R6.1** [all] `draw` 41 in the request → `draw` 41 in the answer, for rows and for a user error alike.
@@ -40,17 +42,19 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
 - **SPEC-R8.5** [all] For every entry of a list, a request selecting its `value` (`null` for the empty entry) answers
   `recordsFiltered` equal to its `total`, and on a column that holds one value per row the totals add up to
   `recordsTotal` (a property over generated rows, on every backend).
-- **SPEC-R8.6** [all] No lists: without `searchPanes_options`, or with no request column resolving to an `options`
-  column, the answer has no `searchPanes` key. Keyed by `data`: request column 2 sent as `data` `tint` and `name`
-  `colour` → the list is `searchPanes.options.tint`. A declared `options` column the request does not list has no
-  entry.
+- **SPEC-R8.6** [all] No SearchPanes lists: without `searchPanes_options`, or with no request column resolving to an
+  `options` column, the answer has no `searchPanes` key. Keyed by `data`: request column 2 sent as `data` `tint` and
+  `name` `colour` → the list is `searchPanes.options.tint`. A declared `options` column the request does not list has
+  no entry.
 - **SPEC-R8.7** [all] With `max_options=3`, `colour` (4 entries) has no entry and one WARNING
   `datatables_too_many_options` names `colour` and `max_options`, while `active` (3 entries) is listed; with only
   `colour` declared `options=True`, the answer has no `searchPanes` key. With `max_options=4` `colour` is listed.
   `max_options=0` raises `ValueError`, and `'5'` and `True` raise `TypeError`, when the table is built.
-- **SPEC-R8.8** [all] Recording: with `searchPanes_options`, a request refused with `invalid_filter` and one refused with
-  `page_out_of_range` carry no `searchPanes` and run no list query; an answered one runs its list queries after the
-  page's.
+- **SPEC-R8.8** [all] Recording: with `searchPanes_options` (`cascade` set) and `searchbuilder_options=True`, a request
+  refused with `invalid_filter` and one refused with `page_out_of_range` carry no `searchPanes` and no `searchBuilder`
+  and read no count of PRD-R8; they carry `columnControl` (`SPEC-R8.20`). An answered one runs its list queries after
+  the page's, and a refused one after the refusal: the one refused with `invalid_filter` runs only the list reads of
+  `SPEC-R8.10` ([SQL] two statements per listed column).
 - **SPEC-R8.9** [all] `options=True` raises `SchemaError` naming the column when the table is built: on a column
   declared `searchable=False`, on `secret` (a hook), on `made` (a date); [SQL] on a `Float` column, a `JSON` column, an
   expression without a SQL type, and an `Integer` column declared `string`; [OS] on a `text` column, on `_id`, and on
@@ -100,3 +104,33 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
   `RED` (row 2, `active` false), with `cascade`, a pane `active` and `searchPanesLast=active`: `colour` is one entry of
   `total` 2 and `count` 1, whether the pane selects `true` or `false`, whichever spelling the database names the group
   by.
+- **SPEC-R8.18** [all] ColumnControl's lists, on the base request with `colour`, `active` and `note` declared
+  `options=True` and no `searchPanes_options`: `columnControl.colour` is `RED`, `blue`, `red`, `reddish` (where case is
+  told apart), each `{label, value}` with `label` equal to `value`; `active` → `false`, `true`, then `{label: '',
+  value: ''}`; `note` → `5" pipe` with `label` `5&quot; pipe`, `x_y`, then `{label: '', value: ''}`; no `searchPanes`
+  and no `searchBuilder` key. With `searchPanes_options` as well, `searchPanes.options` is `SPEC-R8.1`'s and
+  `columnControl` is the same as without it. Ticking each entry's `value` in a ColumnControl list on its column
+  (`columns[i][columnControl][list]`) answers `recordsFiltered` equal to that entry's `total` in `searchPanes.options`
+  (a property over generated rows, on every backend).
+- **SPEC-R8.19** [all] ColumnControl's keys, with `colour` declared `options=True`: request column 2 sent as `data`
+  `colour` and `name` `shade` → `columnControl.shade`; sent as `data` `tint` and `name` `colour` →
+  `columnControl.colour`; sent as `data` `colour` and an empty `name` → `columnControl.colour`. With `note` declared
+  `options=True` too, two request columns named `x`, the first sent as `data` `note` and the second as `data`
+  `colour`, → `columnControl.x` is `note`'s list. With no request column resolving to an `options` column the answer has no `columnControl` key;
+  with `max_options=3` and only `colour` declared `options=True`, `columnControl` is `{}` and the WARNING
+  `datatables_too_many_options` is logged once.
+- **SPEC-R8.20** [all] A refused answer carries ColumnControl's lists: with `colour` declared `options=True`, a request
+  refused with `invalid_filter` (a SearchBuilder criterion `price` `=` `abc`) and one refused with
+  `page_out_of_range` carry `error`, `errorCode` and `columnControl.colour` as in `SPEC-R8.18`, read under the base
+  filter and the scope (with a scope keeping `price` above 7, `blue` and `reddish`). Recording, with an
+  `OptionsCache` holding the list, the one refused with `invalid_filter` runs nothing.
+- **SPEC-R8.21** [all] SearchBuilder's lists: with `searchbuilder_options=True` and `colour`, `active` and `note`
+  declared `options=True`, on the base request: `searchBuilder.options` is keyed by `data` (request column 2 sent as
+  `data` `tint` and `name` `colour` → `searchBuilder.options.tint`); `colour` → `SPEC-R8.18`'s entries; `active` →
+  `false`, `true`; `note` → `5" pipe` (`label` `5&quot; pipe`), `x_y`, with no empty entry. The criterion `=` with an
+  entry's `value` answers `recordsFiltered` equal to its `total` in `searchPanes.options`. With `max_options=3`,
+  `colour` has no entry and `active` and `note` are listed. Without `searchbuilder_options` (the default `False`) the
+  answer has no `searchBuilder` key; `searchbuilder_options='yes'` or `1` raises `TypeError` when the table is built.
+- **SPEC-R8.22** [all] Recording: one read per listed column feeds every key. With `searchPanes_options` (the defaults)
+  and `searchbuilder_options=True`, an answered request reads `SPEC-R8.10`'s lists once ([SQL] two statements per
+  listed column; [OS] one search), and with an `OptionsCache` holding them, none.

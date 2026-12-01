@@ -624,6 +624,21 @@ class PaneLists(_Model):
     options: dict[str, list[PaneOption]] = {}
 
 
+class ListOption(_Model):
+    """One entry of a ColumnControl or SearchBuilder option list (PRD-R8): a distinct value of the column, with no
+    counts, which neither client reads. ``value`` is the value's text; ``label`` is that text HTML-escaped. The empty
+    entry of a ColumnControl list is ``{label: '', value: ''}``."""
+
+    label: str
+    value: str
+
+
+class BuilderLists(_Model):
+    """SearchBuilder's option lists, keyed by the ``data`` of each request column that has one (PRD-R8)."""
+
+    options: dict[str, list[ListOption]] = {}
+
+
 class DTResponse(_Model):
     """The answer DataTables expects. ``errorCode`` says which kind of failure ``error`` reports.
 
@@ -652,8 +667,12 @@ class DTResponse(_Model):
     data: list[dict[str, Any]] = []  # pyright: ignore[reportExplicitAny]  # an app's own rows, as above
     error: str | None = None
     errorCode: ErrorCode | Literal['query_failed'] | None = None
-    #: The option lists the request asks for (PRD-R8); left out of ``to_dict`` when there are none
+    #: The option lists the request asks for (PRD-R8); each is left out of ``to_dict`` when there are none
     searchPanes: PaneLists | None = None
+    #: ColumnControl's option lists, keyed by the request column's ``name``, else its ``data`` (PRD-R8)
+    columnControl: dict[str, list[ListOption]] | None = None
+    #: SearchBuilder's option lists, when the table is built with ``searchbuilder_options=True`` (PRD-R8)
+    searchBuilder: BuilderLists | None = None
 
     @classmethod
     def query_failed(cls, draw: int, message: str = 'The table query failed.') -> DTResponse:
@@ -661,13 +680,13 @@ class DTResponse(_Model):
         return cls(draw=draw, error=message, errorCode='query_failed')
 
     def to_dict(self) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny]  # its rows are `data`'s, read as `Any`
-        """The JSON object DataTables reads; unset ``error``, ``errorCode`` and ``searchPanes`` are left out. A value
+        """The JSON object DataTables reads; unset ``error``, ``errorCode`` and option lists are left out. A value
         ``None`` inside them stays: the empty entry of an option list has the ``value`` ``null``."""
         return self.model_dump(exclude={name for name in _UNSET_LEFT_OUT if getattr(self, name) is None})
 
 
 #: The fields of an answer ``to_dict`` leaves out when they are unset
-_UNSET_LEFT_OUT = ('error', 'errorCode', 'searchPanes')
+_UNSET_LEFT_OUT = ('error', 'errorCode', 'searchPanes', 'columnControl', 'searchBuilder')
 
 
 class MalformedRequest(ValueError):

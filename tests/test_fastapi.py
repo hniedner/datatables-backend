@@ -305,6 +305,8 @@ def test_a_user_error_over_sql_answers_http_200_with_the_whole_body(session: Ses
         'error': body['error'],
         'errorCode': 'invalid_number',
         'searchPanes': None,  # a route that returns the model, not `to_dict()`, sends unset fields as null (PRD-R5)
+        'columnControl': None,
+        'searchBuilder': None,
     }
 
 
@@ -429,6 +431,8 @@ def test_the_documented_answer_is_the_response_with_its_error_code():
         'error',
         'errorCode',
         'searchPanes',
+        'columnControl',
+        'searchBuilder',
     }
     assert conforms({'detail': _DISCONNECTED_TEXT}, documented_body('400'))
     assert set(DOCUMENT['components']['schemas']) == {
@@ -436,6 +440,8 @@ def test_the_documented_answer_is_the_response_with_its_error_code():
         'ErrorCode',
         'PaneLists',
         'PaneOption',
+        'BuilderLists',
+        'ListOption',
         'DataTablesDisconnected',
         'DataTablesMalformedRequest',
         'DataTablesMalformedRequestDetail',

@@ -1501,6 +1501,8 @@ def test_a_response_holds_exactly_the_fields_datatables_and_the_error_use():
         'error',
         'errorCode',
         'searchPanes',
+        'columnControl',
+        'searchBuilder',
     ]
 
 

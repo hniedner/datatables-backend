@@ -1489,8 +1489,8 @@ column over `max_options` or with no entry one), about 15 MB for values of 40 ch
 more than the bound is not kept, and a bound below 1 is refused when the cache is built.
 
 - **Reason:** A list that fits under `max_options` reads every row of the column, or every entry of its index, on each
-  request that asks for lists, which SearchPanes sends on every draw, while its default mode shows the first answer's
-  lists only. Measured on SQL, that is 3 to 70 times the rest of an unfiltered draw, and an index does not make it
+  request that asks for lists, which is every draw (SearchPanes asks on every one, ColumnControl's are on every
+  answer), while SearchPanes' default mode shows the first answer's lists only. Measured on SQL, that is 3 to 70 times the rest of an unfiltered draw, and an index does not make it
   cheap (`docs/decisions/021-the-cost-of-the-option-lists.md`). It is off unless given, as `total_cache` is, since a
   cached list can be stale. Only the in-process class is accepted: a cached list holds stored values, and no store protocol
   is added until an application asks for one (adding it later widens the accepted type, which breaks no caller).
@@ -1687,8 +1687,8 @@ An optional hook adds `DT_RowData` to a row.
 `DTResponse` has exactly `draw`, `recordsTotal`, `recordsFiltered` and `data`, plus `error` and `errorCode` when set,
 and the option lists the request asks for.
 
-The option lists are under `searchPanes` (PRD-R8); `to_dict()` leaves it out when there are none, as it leaves out an
-unset `error` and `errorCode`.
+The option lists are under `searchPanes`, `columnControl` and `searchBuilder` (PRD-R8); `to_dict()` leaves out each
+that has none, as it leaves out an unset `error` and `errorCode`.
 
 - **Reason:** DataTables' response, extended by the error code and by the lists its extensions read; an unused field
   invites drift.
@@ -1734,7 +1734,19 @@ finds are one entry `{label: '', value: null}`, listed when there are any. Entri
 unless PRD-F14 or PRD-F15 refuses its value or the list comes from an options cache (PRD-C19). A column with more
 entries than the table's `max_options` (default 1000) gets no list, and the library logs the WARNING
 `datatables_too_many_options` naming the column and `max_options` when it reads the column; a list is never cut. A
-refused answer, `page_out_of_range` included, carries no lists, and the lists are read after the page.
+refused answer, `page_out_of_range` included, carries no SearchPanes or SearchBuilder lists, and the lists are read
+after the page, or after the refusal.
+ColumnControl sends no sign that a column has a list, so every request is taken to ask for its lists: every answer
+`fetch` returns, a refused one included, carries `columnControl` when a request column's declared column has
+`options=True`, keyed by that request column's non-empty `name`, else its `data`, the first request column of a key
+winning; on a refused answer only these lists are read, without counts. With the table's `searchbuilder_options=True`,
+which says that the page's SearchBuilder offers only listed and date columns, every answer that is not refused carries
+`searchBuilder.options`, keyed by `data` as SearchPanes' lists are. Their entries are `{label, value}` (`ListOption`),
+with `label` and `value` as in a SearchPanes entry and no counts, which neither client reads. ColumnControl's empty
+entry is `{label: '', value: ''}`, which it sends back as the empty text PRD-F45 reads as empty; SearchBuilder's lists
+have no empty entry, as its own `null` condition selects those rows. A column over `max_options` has no entry under
+either key: ColumnControl then hides its list, and SearchBuilder fails on the client when a criterion moves to it from
+a listed column (decision 017).
 `options=True` is accepted on SQL for a column whose SQL type is a string type, an `Enum`, an integer type, a
 `Numeric` that is no float, or a `Boolean`, declared as that kind, and on OpenSearch for a string column with a keyword
 field, a whole-number field (`long`, `integer`, `short`, `byte`) and a boolean; on any other column, an unsearchable
@@ -1751,8 +1763,13 @@ itself is the app's, and the library does not escape it.
   view-total modes SearchPanes rebuilds every pane from each answer's lists and reads `count` (READ, SearchPanes
   3.0.1); counting under the whole request, the pane changed last leaving out its own selection, shows what SearchPanes
   shows when it counts the rows itself, at every step run (RUN on DataTables 3.1.6 and 2.3.8, decision 022), where
-  SpryMedia's own server counts under the panes' selections only (section 5). The owner's decisions of 2026-11-30
-  (#320, #340); the counts agreed with the advisor 2026-11-30 (#342).
+  SpryMedia's own server counts under the panes' selections only (section 5). ColumnControl reloads its list from
+  every answer, matched by `name`, then `data`: an answer without the key, an error answer included, empties the list
+  and drops the user's ticks from the next request, and a key with no entry for the column hides the list (RUN on
+  DataTables 3.1.6 and 2.3.8, decision 023). SearchBuilder decides between a select and a text box once per
+  criterion and kind, so a list for one column and none for the next breaks it, and only the app knows which columns
+  its builder offers (RUN, decision 017). The owner's decisions of 2026-11-30 (#320, #340, #343); the counts agreed
+  with the advisor 2026-11-30 (#342).
 - **Priority:** should
 
 ### 4.8 API (A)

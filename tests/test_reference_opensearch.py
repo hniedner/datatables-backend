@@ -62,6 +62,8 @@ from .test_reference_properties import cases
 from .test_reference_properties import counting_requests
 from .test_reference_properties import engine_for
 from .test_reference_properties import events
+from .test_reference_properties import extension_options_find_their_rows
+from .test_reference_properties import extension_selection
 from .test_reference_properties import options_find_their_counts
 from .test_reference_properties import options_find_their_totals
 from .test_reference_properties import pinned
@@ -227,6 +229,18 @@ PANE_TABLE = SearchTable(
     ],
     unique_key='id',
 )
+#: `PANE_TABLE` with SearchBuilder's lists on (SPEC-R8.21)
+PANE_BUILDER_TABLE = SearchTable(
+    INDEX,
+    [
+        IndexColumn('id', type='number', number='long'),
+        IndexColumn('s', text='keyword', options=True),
+        IndexColumn('n', type='number', number='long', options=True),
+        Column('b', type='boolean', options=True),
+    ],
+    unique_key='id',
+    searchbuilder_options=True,
+)
 #: `''`, a blank and a missing field (one empty option on OpenSearch: PRD-F47), values that differ only by case or by
 #: a trailing space, and markup
 PANE_STRINGS = ['', ' ', 'a', 'a ', 'A', 'red', 'Red', 'RED', 'reddish', '<b>&', 'x_y', '5" pipe']
@@ -283,3 +297,23 @@ def test_every_count_finds_its_rows_when_its_pane_selects_it_on_opensearch(
     )
     fetched = leg.runner.run(PANE_TABLE.fetch(pane_request(**body), leg.async_client))
     assert fetched.searchPanes == answer.searchPanes
+
+
+@server_examples(100)
+@given(pane_rows())
+def test_every_column_control_and_searchbuilder_option_finds_its_rows_on_opensearch(
+    leg: Leg, rows: list[dict[str, Any]]
+):
+    """SPEC-R8.18, SPEC-R8.21 on the cluster: ColumnControl's and SearchBuilder's lists hold SearchPanes' values from
+    the one list search, and each value sent back through ColumnControl's list or SearchBuilder's `=` finds its
+    documents. Catches a `''` bucket listed beside the empty entry, and a boolean's key `1` sent back as a value
+    neither reads."""
+    load(leg, rows)
+    names = ('id', 's', 'n', 'b')
+    answer = PANE_BUILDER_TABLE.fetch_sync(pane_request(searchPanes_options={'viewCount': True}), leg.client)
+    extension_options_find_their_rows(
+        answer,
+        lambda name, value, extension: PANE_BUILDER_TABLE.fetch_sync(
+            parse_request(extension_selection(names, name, value, extension)), leg.client
+        ),
+    )
