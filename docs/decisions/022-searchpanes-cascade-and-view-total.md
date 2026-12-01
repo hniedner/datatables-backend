@@ -117,10 +117,11 @@ collation decides as it does for the selection. It rests on a derived column kee
 
 On PostgreSQL and MySQL the joined form costs what the list alone costs [MEASURED 2026-12-01 for #354, on decision
 021's VM, servers and settings with CI's images by digest, decision 021's table with an index on `city` and on
-`amount`, the same request, median of 5 warm runs, SQLAlchemy 2.1.9 with psycopg 3.3.9 and PyMySQL 2.2.8, the
-library at `159bbe7`, `bench354.py` below]:
+`amount`, `city` listed alone (unfiltered for the list alone; for the joined run a pane `amount` = 31 changed last,
+as above), median of 5 warm runs, SQLAlchemy 2.1.9 with psycopg 3.3.9 and PyMySQL 1.2.4, the library at `159bbe7`,
+`bench354.py` below]:
 
-| Engine | Rows | `city`'s list alone | `city`'s list with its counts (joined) | The grouping under the request alone, by hand |
+| Engine | Rows | `city`'s list alone | `city`'s list with its counts (joined) | The grouped and the empty count under the request alone, by hand |
 | --- | --- | --- | --- | --- |
 | PostgreSQL 18 | 1 million | 32.7 ms | 32.2 ms | 0.8 ms |
 | PostgreSQL 18 | 10 million | 351 ms | 353 ms | 1.0 ms |
