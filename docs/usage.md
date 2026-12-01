@@ -547,7 +547,8 @@ shows, or, with no `options`, the list the answer carries. Every answer carries 
 column whose declared column has `options=True`, keyed by the request column's `name`, else its `data`: each distinct
 value as `{label, value}` under the table's `base_filter` and the request's `scope`, the label HTML-escaped as in a
 SearchPanes entry, and the rows with no value as `{label: '', value: ''}`, which ColumnControl shows as "Empty" and
-sends back as the empty text the library reads as empty (PRD-F45). A refused answer carries them too: ColumnControl
+sends back as `''`: it finds the rows without a value, on OpenSearch a stored `''` included, as the entry counts them
+(PRD-F45). A refused answer carries them too: ColumnControl
 reloads its list from every answer, and an answer without the key empties the list and drops the user's ticks from the
 next request ([decision 023](decisions/023-columncontrol-and-searchbuilder-lists.md)). A column over `max_options` has
 no entry, so its list is hidden. Each column is read once per answer for every key that lists it, and an

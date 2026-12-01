@@ -1561,7 +1561,7 @@ def _one_of(node: AnyOneOf) -> _Query:
     column = node.column
     missing = [_compile(Empty(column, node.type))] if node.empty else []
     if isinstance(node, TextOneOf) and node.blank and (whole := _keyword(column)) is not None:
-        missing.append({'term': {whole: ''}})  # a pane's empty option, which a form body sends as `''` too (PRD-F47)
+        missing.append({'term': {whole: ''}})  # a pane's empty option or a ColumnControl list's (PRD-F47, PRD-F45)
     if node.type == 'date':  # each day as the range `=` gives it
         days = [_compile(Days(column, *day_bounds(day))) for day in node.values]
         return _any([*days, *missing])

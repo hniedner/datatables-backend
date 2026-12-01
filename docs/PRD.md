@@ -1116,7 +1116,9 @@ whole days as PRD-F21 does, and a value PRD-F21 cannot read as a day, one with a
 `invalid_date`. `type` is read only to find the date control (`date`), whose `mask` is read: a date comparison (a value
 with any logic but `empty` and `notEmpty`) is answered when its mask is empty or holds `YYYY`, `MM` and `DD`. Any other
 field the client sends is ignored. A list is an object keyed by index, or a list, of text or whole numbers, each read as
-its text, and answers as `multi_values` does (PRD-F38 bounds it). A search whose value is empty and whose logic is
+its text, and answers as `multi_values` does (PRD-F38 bounds it), but for its empty entry `''`, which on OpenSearch
+also finds, on a string column with a keyword field, the value `''`, as the empty entry of the list the library sends
+does (PRD-R8). A search whose value is empty and whose logic is
 neither `empty` nor `notEmpty` is idle, and so is an empty list: they add nothing. Five shapes raise `MalformedRequest`
 (PRD-P5, PRD-E6) with a message that names ColumnControl and what to change, and holds none of what the client sent
 (PRD-E4, PRD-E10): a logic outside the set; a value with no logic; a date comparison with any other mask; a list entry
@@ -1129,7 +1131,10 @@ indexes.
   2026-11-29 (#323): the default date control is a text input that sends what the user typed, so a value it cannot read
   is the user's mistake, a zone included; a mask without the year, month or day makes the client compare months, years
   or days of any year, which a comparison of days would answer differently, and the integrator sets it. The wire form is
-  recorded in `docs/decisions/007-columncontrol-wire-form.md`.
+  recorded in `docs/decisions/007-columncontrol-wire-form.md`. The list's empty entry: the list the library sends
+  reads the missing field and the stored `''` into one entry, `''`, so ticking it finds both, agreed with the advisor
+  2026-11-30 (#343); ColumnControl's `empty` logic, SearchBuilder's `null` and a client's own `multi_values` stay
+  PRD-F26's.
 - **Priority:** should
 
 #### PRD-F46
@@ -1744,7 +1749,7 @@ winning; on a refused answer only these lists are read, without counts. With the
 which says that the page's SearchBuilder offers only listed and date columns, every answer that is not refused carries
 `searchBuilder.options`, keyed by `data` as SearchPanes' lists are. Their entries are `{label, value}` (`ListOption`),
 with `label` and `value` as in a SearchPanes entry and no counts, which neither client reads. ColumnControl's empty
-entry is `{label: '', value: ''}`, which it sends back as the empty text PRD-F45 reads as empty; SearchBuilder's lists
+entry is `{label: '', value: ''}`, which it sends back as the empty entry PRD-F45 reads; SearchBuilder's lists
 have no empty entry, as its own `null` condition selects those rows. A column over `max_options` has no entry under
 either key: ColumnControl then hides its list, and SearchBuilder fails on the client when a criterion moves to it from
 a listed column (decision 017).

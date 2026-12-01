@@ -3327,10 +3327,21 @@ def test_columncontrol_date_control_value_that_is_no_day_is_invalid_date_with_no
 def test_a_columncontrol_list_sends_what_the_same_multi_values_send():
     """SPEC-F45.5: the list is the exact values of `multi_values` (PRD-F20), on text, on numbers and on days, and the
     empty entry means empty."""
-    for column, values in (('title', ['Apple pie', '']), ('pages', ['12', '30']), ('created', ['2026-07-15'])):
+    for column, values in (('title', ['Apple pie']), ('pages', ['12', '30']), ('created', ['2026-07-15'])):
         expected = _clauses(column_search={column: {'multi_values': values}})
         assert expected != []
         assert _clauses(flags=columncontrol_list(column, values)) == expected
+
+
+def test_a_columncontrol_lists_empty_entry_also_finds_a_stored_empty_text_on_opensearch():
+    """SPEC-F45.18: the empty entry of a ColumnControl list on a string column with a keyword field stands for the
+    missing field and a stored `''` alike, as the list the library sends counts them (PRD-R8), so it also sends a term
+    on `''`; a client's own `multi_values` `['']` stays the missing field only (SPEC-F20.2). Catches the list's Empty
+    entry finding none of the documents with `''` it lists, and the rule leaking into `multi_values`."""
+    listed = json.dumps(_clauses(flags=columncontrol_list('title', ['Apple pie', ''])))
+    own = json.dumps(_clauses(column_search={'title': {'multi_values': ['Apple pie', '']}}))
+    blank = json.dumps({'term': {'title.keyword': ''}})
+    assert (blank in listed, blank in own) == (True, False)
 
 
 def test_the_filters_of_one_column_are_three_clauses_and_none_replaces_another():

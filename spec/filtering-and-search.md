@@ -616,6 +616,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 
 The request columns are the base request's, so a group's index `1` is `name`, `2` `colour` and `7` `note`.
 
+- **SPEC-F45.18** [OS] A ColumnControl list `Apple pie`, `''` on `title` sends a term on `''` on its keyword field
+  beside the missing field; the same `multi_values` send none (`SPEC-F20.2`).
 - **SPEC-F46.1** [core] A `search[fixed]` entry, a `columns[2][search][fixed]` entry, a `search[groups]` entry with
   `columns` `1`, `7` and a `search[groupsFixed]` entry, as a JSON object and as the form DataTables writes
   (`search[fixed][0][name]=f&search[fixed][0][term]=red`, `search[groups][0][columns][]=1`), parse to equal

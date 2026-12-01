@@ -332,8 +332,9 @@ class OneOf:
 
 @dataclass(frozen=True)
 class TextOneOf(OneOf):
-    """``blank`` says the empty entry also matches the value ``''`` where PRD-F26's "empty" does not already: on
-    OpenSearch, for a SearchPanes selection, whose empty option a form body cannot tell from ``''`` (PRD-F47)."""
+    """``blank`` says the empty entry also matches the value ``''`` where PRD-F26's "empty" does not already, on
+    OpenSearch: for a SearchPanes selection, whose empty option a form body cannot tell from ``''`` (PRD-F47), and for
+    a ColumnControl list, whose empty entry stands for both (PRD-F45)."""
 
     values: tuple[object, ...]
     empty: bool = False
@@ -1072,6 +1073,11 @@ class _FixedTerm(Search):
     page's author."""
 
 
+class _ControlList(Search):
+    """A ColumnControl list (PRD-F45), searched as ``multi_values`` are, but for its empty entry, which also matches a
+    stored ``''`` where PRD-F26's "empty" does not already."""
+
+
 #: The name a ColumnControl criterion carries for a column that has none. A criterion with no column adds nothing
 #: (PRD-F30), which an active filter must not; no declared column is called this, so ``_criterion`` refuses it as an
 #: undeclared name, after the checks of step 1 (PRD-E3).
@@ -1135,7 +1141,7 @@ def _control_entries(requested: DTColumn, declared: Mapping[str, Column]) -> lis
         criterion = SearchCriterion.model_construct(condition=condition, origData=named, value=[control.search.value])
         held.append((key, criterion))
     if control.list:
-        held.append((key, Search(multi_values=control.list)))
+        held.append((key, _ControlList(multi_values=control.list)))
     return held
 
 
@@ -1698,7 +1704,9 @@ def _column_search(search: Search, column: Column, able: Capabilities) -> Filter
     _refuse_text_and_list(search, column)
     if not (search.multi_values or search.regex):
         return _plain_text_search(search, column, able)
-    return _one_of_node(_list_texts(search, column), column, able)
+    node = _one_of_node(_list_texts(search, column), column, able)
+    blank = isinstance(search, _ControlList) and isinstance(node, TextOneOf)
+    return replace(node, blank=node.empty) if blank else node
 
 
 def _refuse_text_and_list(search: Search, column: Column) -> None:

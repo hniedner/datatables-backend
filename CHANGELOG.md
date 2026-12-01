@@ -32,6 +32,9 @@ and the versioning policy is in the README.
   that is not refused carries `searchBuilder.options` keyed by `data`, the same lists without the empty entry. One
   read per column feeds every key. A column over `max_options` has no entry. New public names: `ListOption`,
   `BuilderLists`, `DTResponse.columnControl`, `DTResponse.searchBuilder`.
+- On OpenSearch the empty entry `''` of a ColumnControl list also finds a stored `''` on a string column with a keyword
+  field, as the list's Empty entry counts it; it finds more rows than before, never fewer. A client's own
+  `multi_values` `['']`, ColumnControl's `empty` logic and SearchBuilder's `null` still find the missing field only.
 
 ### Changed
 
