@@ -746,12 +746,12 @@ Search text holds at most 255 code points and 16 words; longer text is refused w
 words with `too_many_words`. Words are counted after PRD-F4's split: a quoted phrase is one word, and a token that
 reduces to the empty word (a lone `"`, `"""`, `!""`, `""`, a bare `!`, or a `!` word that PRD-F35 drops) is not counted
 and adds nothing. The 16-word cap is lifted only where PRD-D12 and PRD-D17 say. The 255-code-point bound is the bound of
-every value the client sends, measured on the text as sent, before trimming and before a hook: a column search, each
-entry of a `multi_values` list, each alternative of a categorical filter (PRD-F16), after unescaping and not the raw
-pattern, and each value a SearchBuilder condition reads (PRD-F36), a number or a date as well, after PRD-F27 reads its
-HTML escapes back. A value no condition
-reads, a surplus value or that of `null`, is not measured. The 16-word cap applies to text that is split into words, not
-to a list, a SearchBuilder value, or a value read as one number, date or boolean.
+every value the client sends, measured on the text as sent (a SearchBuilder value as PRD-F27 reads it), before
+trimming and before a hook: a column search, each entry of a `multi_values` list, each alternative of a categorical
+filter (PRD-F16), after unescaping and not the raw pattern, and each value a SearchBuilder condition reads (PRD-F36), a
+number or a date as well. A value no condition reads, a surplus value or that of `null`, is not measured. The 16-word
+cap applies to text that is split into words, not to a list, a SearchBuilder value, or a value read as one number, date
+or boolean.
 
 - **Reason:** Each word adds a condition per searchable column. DataTables sets no bound on its search box (READ, 3.1.6
   dataTables.mjs:12071-12073), so the server sets one; 255 code points keeps the case-folding `regexp` of PRD-F9
@@ -930,8 +930,8 @@ so `&amp;lt;` is the text `&lt;`; a value that holds one of the four as text is 
 
 - **Reason:** Typed comparisons and range filters for any DataTables 2.x client; a wrong condition is a user mistake
   (draft 2's PRD-F29, merged here). SearchBuilder 2 (DataTables 3) HTML-escapes those four characters in every value
-  it sends, typed or picked from a list, where SearchBuilder 1 (DataTables 2) sends the text itself (RUN on both,
-  decision 017): read as sent, `= AT&T` from DataTables 3 found no row.
+  it sends, typed or picked from a list, where SearchBuilder 1 (DataTables 2) turns them into characters itself (RUN
+  on both, decision 017): read as sent, `= AT&T` from DataTables 3 found no row.
 - **Priority:** must
 
 #### PRD-F28
@@ -2190,12 +2190,12 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** SQLite, PostgreSQL, MySQL, MariaDB and SQL Server
   - **Requirement:** PRD-F23
 - SearchBuilder's values are read with their HTML escapes turned back (PRD-F27), as DataTables 3's SearchBuilder 2
-  sends them. DataTables 2's SearchBuilder 1, and any other client, sends the text itself, so a value that holds
-  `&amp;`, `&lt;`, `&gt;` or `&quot;` as text is read as `&`, `<`, `>` or `"`. On both, SearchBuilder strips
-  diacritics from a value typed into its text box (`Müller` arrives as `Muller`) and not from one picked from a list;
-  the server cannot restore them, so a typed value matches only where the database ignores accents. A page that sets
-  `DataTable.util.diacritics((s) => s)` sends them, and turns off DataTables' accent folding in its client-side
-  searches on that page (RUN on both, decision 017).
+  sends them. DataTables 2's SearchBuilder 1 turns them into characters itself, so a value that still holds `&amp;`,
+  `&lt;`, `&gt;` or `&quot;` (a typed `&amp;amp;` there, or a value from another client) is read as `&`, `<`, `>` or
+  `"`. On both, SearchBuilder strips diacritics from a value typed into its text box (`Müller` arrives as `Muller`)
+  and not from one picked from a list; the server cannot restore them, so a typed value matches only where the
+  database ignores accents. A page that sets `DataTable.util.diacritics((s) => s)` sends them, and turns off
+  DataTables' accent folding in its client-side searches on that page (RUN on both, decision 017).
   - **Between:** Server and DataTables' client-side SearchBuilder
   - **Requirement:** PRD-F27
 - DataTables' client-side SearchBuilder reads an empty number as 0 (`+''`), so there NULL fails `!= 0` and `!between`

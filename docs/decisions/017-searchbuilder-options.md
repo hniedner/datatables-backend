@@ -89,8 +89,8 @@ Run on 2026-11-30 with the same packages and jsdom, by `run343sb.cjs` (at the en
 
 - SearchBuilder 2.1.1 HTML-escapes `&`, `<`, `>` and `"` in every value it sends: `Criteria.inputValueSelect` (:1505)
   and `Criteria.inputValueInput` (:1524) both call DataTables' `util.escapeHtml`. SearchBuilder 1.8.4's
-  `Criteria._escapeHTML` (:189) turns the same four entities back into characters, so DataTables 2 sends the text
-  itself [READ]. H1's rows made the client type the column `html`, H2's `string`; the value sent was the same.
+  `Criteria._escapeHTML` (:189) turns the same four entities back into characters, so DataTables 2 sends them as
+  characters [READ]. H1's rows made the client type the column `html`, H2's `string`; the value sent was the same.
 - Both strip diacritics from a typed value (`inputValueInput` maps it through `DataTable.util.diacritics`), not from a
   picked one [READ, and T1]. `DataTable.util.diacritics(fn)` replaces DataTables' normaliser for the page, so T2 keeps
   them; it also changes DataTables' own client-side searching on that page [READ, 3.1.6 `filterCreateSearch`].
