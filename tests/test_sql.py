@@ -6522,7 +6522,11 @@ def test_a_numeric_column_holding_infinity_or_nan_lists_them_as_text_and_refuses
     nan = ['NaN'] if dialect == 'postgresql' else []  # SQLite stores a NaN as NULL
     tiny = ['0.000000000001'] if dialect == 'postgresql' or not asdecimal else []
     stored = ['Infinity', '1.5', '-Infinity', '-2', *nan, *tiny]
-    session.execute(numbers.insert(), [{'id': row, 'n': Decimal(value)} for row, value in enumerate(stored, 1)])
+    if dialect == 'postgresql':  # psycopg2 writes every non-finite Decimal as NaN: the database reads the text instead
+        written = [{'id': row, 'n': value} for row, value in enumerate(stored, 1)]
+        session.execute(text('INSERT INTO dtb_test_tags (id, n) VALUES (:id, CAST(:n AS NUMERIC))'), written)
+    else:
+        session.execute(numbers.insert(), [{'id': row, 'n': Decimal(value)} for row, value in enumerate(stored, 1)])
     table = SQLTable(numbers, [Column('id'), Column('n', options=True)])
     ordered = ['-Infinity', '-2', *tiny, '1.5', 'Infinity', *nan]
     assert listed(table.fetch_sync(request('id', 'n', **PANE_OPTIONS), session))['n'] == [
