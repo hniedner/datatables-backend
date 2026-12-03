@@ -498,7 +498,7 @@ owner can still push a tag by hand, and the job then finds it and does nothing.
 - **Cost:** one workflow, one script, one zizmor ignore (`dangerous-triggers`, section 5), and `actions: write` on one
   job.
 
-## 13. The step to 1.0 is declared (proposed 2026-12-02; the owner approves it in its pull request)
+## 13. The step to 1.0 is declared (owner, 2026-12-03, following the advisor; #383)
 
 At 0.x no commit makes git-cliff compute 1.0.0: `feat` and `fix` give a patch and a break a minor (section 9, item 2),
 and on 0.9.1 with only `test:` commits since it answered "nothing to bump" (RUN 2026-12-02). So `check_release.py`
