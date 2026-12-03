@@ -122,7 +122,8 @@ may add features and never breaks, and a minor release may break. That sentence 
 this draft does not edit the README.
 
 `perf` is not a type here: a performance change adopters should get is a `fix:`. A runtime floor raised in
-`pyproject.toml` is a `fix:` or `feat:` (or `!`), not `build:`; Dependabot's `build(deps)` touches only `uv.lock` and
+`pyproject.toml` is a `fix:` or `feat:` (or `!`), not `build:`, and from 1.0 a `feat:` (or `!`), never a `fix:`, as
+the README's status section lets only a minor release raise one; Dependabot's `build(deps)` touches only `uv.lock` and
 releases nothing.
 
 **Costs of git-cliff:** one dependency (`git-cliff`, in a `release` group, not in `dev`); one `cliff.toml`; a test in

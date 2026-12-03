@@ -7,8 +7,8 @@ test fails when what the helper sends and that file differ; here the copy is che
 new pin is a deliberate change: copy the file at the new commit and update `REQUESTS_PIN`.
 
 `fixtures/sveltedt/answers.json` is what this library answers: every state, and one request for each user-error code
-and one refused with 422, on the table below. SvelteDT copies it at a release tag and reads each answer with its answer
-mapper (its #327). The same file must come out of SQLite here and out of OpenSearch in the live job, so a change of an
+and one refused with 422, on the table below. SvelteDT copies it at a pinned commit of this repository and reads each
+answer with its answer mapper (its #327). The same file must come out of SQLite here and out of OpenSearch in the live job, so a change of an
 answer on either backend fails. After a deliberate change of an answer, rewrite the file with
 `DTB_WRITE_ANSWERS=1 uv run pytest tests/test_sveltedt_fixtures.py` and review its diff as a change of the wire.
 """
