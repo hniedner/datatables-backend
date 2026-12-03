@@ -5467,6 +5467,7 @@ async def test_the_async_fetch_counts_a_cached_total_once_between_two_requests_w
     assert (ran_first, ran_second) == (3, 2)  # total, filtered count, page; then the last two
 
 
+@pytest.mark.usefixtures('no_full_collection')
 def test_the_cached_total_is_counted_again_after_the_ttl(session: Session):
     """SPEC-C14.2: a row inserted at once is not seen; a request after the TTL (0.3 s, waited out) counts again."""
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=0.3))
@@ -5502,6 +5503,7 @@ def test_a_full_cache_drops_the_oldest_total_and_a_read_does_not_make_one_newer(
     assert answers == [(1, 3), (2, 3), (3, 3), (2, 2), (1, 3), (3, 2)]
 
 
+@pytest.mark.usefixtures('no_full_collection')
 def test_a_total_counted_again_after_its_expiry_is_the_newest(session: Session):
     """SPEC-C14.5: both totals expire; the first is counted again and so is newer than the second, which the third
     then drops. Breaks if a total stored again keeps its old place (the third would drop the one just counted)."""
@@ -6811,7 +6813,7 @@ async def test_the_async_fetch_answers_a_cached_option_list_without_reading_the_
     assert [len(read) for _, read in answers] == [4, 0, 0]
 
 
-@pytest.mark.usefixtures('item_rows')
+@pytest.mark.usefixtures('item_rows', 'no_full_collection')
 def test_a_cached_option_list_is_read_again_after_the_ttl(session: Session):
     """SPEC-C19.2: a row of the new colour `teal` is not listed at once (the list is up to the TTL old, PRD-C19); a
     request after the TTL (0.3 s, waited out) reads the column again and lists it. Catches a list that never expires,

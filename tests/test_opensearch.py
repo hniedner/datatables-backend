@@ -4896,6 +4896,7 @@ async def test_the_async_fetch_answers_a_cached_option_list_on_opensearch_withou
     assert [sent for _, sent in answers] == [1, 1, 1]
 
 
+@pytest.mark.usefixtures('no_full_collection')
 def test_a_cached_option_list_on_opensearch_is_read_again_after_the_ttl():
     """SPEC-C19.2: a document of the new colour `teal` is not listed at once; a request after the TTL (0.3 s, waited
     out) searches again and lists it. Catches a list that never expires, and one not cached at all."""
