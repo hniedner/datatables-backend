@@ -7,6 +7,10 @@ and the versioning policy is in the README.
 
 ### Fixed
 
+- The 422 for a SearchBuilder criterion whose `data` is no text says `data must be text.`; it gave the rule of a
+  column's `data` (text, a whole number, an object or null), which a criterion does not take.
+- The README and `docs/usage.md` say that reading a form body needs `python-multipart` (the `fastapi` extra installs
+  it), while a GET or a JSON body does not.
 - SearchPanes on a column whose `data` holds a dot (`user.name`, nested-object rows) or is a number (array rows)
   works with a form body: `searchPanes[user.name][0]=...` and `searchPanes[1][0]=...` were refused with a 422 (or
   read as a list with a gap), so such a pane could not filter. A JSON body worked.
@@ -15,7 +19,6 @@ and the versioning policy is in the README.
 - A SearchPanes or SearchBuilder list is keyed by the first request column of its `data`, as a selection is: with two
   request columns sharing a `data`, the first without `options=True` and a later one with, the key got the later
   column's list while a selection filtered the first column; it now gets no list.
-
 - On SQL, a column whose type is a `TypeDecorator` over another `TypeDecorator` is compared as the type it stores,
   as one under a single decorator always was: an undeclared one over an integer refused `>` as a text column, and a
   declared one was compared without its integer range or boolean form. No table that builds today is refused.
@@ -24,7 +27,6 @@ and the versioning policy is in the README.
   there such a search found no date. The text is the same `YYYY-MM-DD` on the drivers CI runs.
 - `SQLTable` given a mapped class or a `select()` raises a `TypeError` naming the fix (`Model.__table__`,
   `select(...).subquery()`) when it is built, where it raised a bare `AttributeError`.
-
 - On SQL, the option list of an `Enum` column that stores its members' values (`values_callable`) offers the stored
   text: an `Enum` storing `low` for `LOW` listed `LOW`, whose selection found no row, and now lists `low`.
 - On SQL, a `Numeric` column holding `NaN`, `Infinity` or `-Infinity` (PostgreSQL's `numeric`; SQLite stores an

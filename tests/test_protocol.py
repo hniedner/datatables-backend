@@ -309,6 +309,10 @@ def test_a_searchbuilder_criterion_with_value1_and_value2_is_read_as_without_the
             {'columns': [{'data': True}]},
             'Invalid columns parameter: data must be text, a whole number, an object or null.',
         ),
+        (  # a criterion's `data` takes text only: the column's rule would tell the integrator to send a number
+            {'searchBuilder': {'criteria': [{'condition': '=', 'origData': 'a', 'data': 5, 'value': ['x']}]}},
+            'Invalid searchBuilder parameter: data must be text.',
+        ),
         ({'columns': 'name'}, 'Invalid columns parameter.'),
     ],
 )
