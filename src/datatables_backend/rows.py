@@ -17,7 +17,8 @@ class RowHooks:
 
     Args:
         shape: Returns the row the client receives, for example ``lambda row: Model(**row).model_dump(mode='json')``.
-        row_id: Returns the row's ``DT_RowId`` (the ``id`` of its ``<tr>``); a falsy result adds nothing.
+        row_id: Returns the row's ``DT_RowId`` (the ``id`` of its ``<tr>``); ``None`` or ``''`` adds nothing, and
+            ``0`` is an id.
         row_data: Returns the row's ``DT_RowData`` (jQuery ``data()`` on its ``<tr>``); a falsy result adds nothing.
     """
 
@@ -27,7 +28,7 @@ class RowHooks:
 
     def apply(self, row: Row) -> Row:
         shaped = self.shape(row) if self.shape else row
-        if self.row_id and (row_id := self.row_id(shaped)):
+        if self.row_id and (row_id := self.row_id(shaped)) is not None and row_id != '':  # 0 is an id (PRD-R3)
             shaped['DT_RowId'] = row_id
         if self.row_data and (row_data := self.row_data(shaped)):
             shaped['DT_RowData'] = row_data

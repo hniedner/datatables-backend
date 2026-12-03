@@ -388,6 +388,13 @@ def test_the_row_id_hook_adds_dt_rowid_and_without_it_no_row_has_one(session: Se
     assert all('DT_RowId' not in row for row in table.fetch_sync(request(*ALL), session).data)
 
 
+def test_a_row_id_of_0_is_kept_and_none_or_empty_adds_none(session: Session):
+    """SPEC-R3.2: an integer key starts at 0 in many tables; a test of truth drops that row's id, and only that one."""
+    hooked = SQLTable(people, COLUMNS, row_hooks=RowHooks(row_id=lambda row: [0, False, None, '', 'e'][row['id'] - 1]))
+    rows = hooked.fetch_sync(request(*ALL), session).data
+    assert [row.get('DT_RowId', 'none') for row in rows] == [0, False, 'none', 'none', 'e']
+
+
 def test_the_row_data_hook_adds_dt_rowdata_and_without_it_no_row_has_any(session: Session):
     """SPEC-R4.1: a hook returning `{"pk": id}` gives each row its `DT_RowData`; the plain table adds none."""
     hooked = SQLTable(people, COLUMNS, row_hooks=RowHooks(row_data=lambda row: {'pk': row['id']}))

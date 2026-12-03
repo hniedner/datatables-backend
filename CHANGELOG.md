@@ -12,6 +12,8 @@ and the versioning policy is in the README.
   statement ran.
 - `total_cache=TotalCache` (the class, not an instance) is refused with a `TypeError` naming the fix when the table is
   built, where every request failed.
+- A `row_id` hook's `0` (or another false value but `None` and `''`) is the row's `DT_RowId`, where that row got
+  none: a table whose integer key starts at 0 lost the id of its first row.
 
 ## [0.9.1] - 2026-12-01
 
