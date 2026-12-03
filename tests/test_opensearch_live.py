@@ -1620,6 +1620,7 @@ def added_document(client: OpenSearch, **fields: Any) -> Iterator[None]:
         client.indices.refresh(index=INDEX)
 
 
+@pytest.mark.usefixtures('no_full_collection')
 def test_the_cached_total_is_counted_again_after_the_ttl(client: OpenSearch):
     """SPEC-C14.2: a document added at once is not seen; a request after the TTL (0.3 s, waited out) counts again."""
     cached = SearchTable(INDEX, COLUMNS, unique_key='id', total_cache=TotalCache(ttl=0.3))

@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from datetime import UTC
 from datetime import date
 from datetime import datetime
+import gc
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -220,6 +221,20 @@ def session(database: tuple[str, str]) -> Iterator[Session]:
     with Session(engine) as session:
         yield session
     engine.dispose()
+
+
+@pytest.fixture
+def no_full_collection() -> Iterator[None]:
+    """No garbage collection while a test with a 0.3 s TTL runs, which expects a read a few milliseconds after a store
+    to find the entry. A full collection of the suite's garbage took 0.23 to 0.26 s on a laptop and runs slower on CI;
+    one between the store and that read expires the entry (the likely cause of two failures of the same test on CI's
+    psycopg2 leg). Collected once before the test instead."""
+    gc.collect()
+    gc.disable()
+    try:
+        yield
+    finally:
+        gc.enable()
 
 
 @pytest.fixture
