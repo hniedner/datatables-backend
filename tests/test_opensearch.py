@@ -4528,7 +4528,8 @@ def count_holders(aggregations: dict[str, Any], where: str) -> list[dict[str, An
 def test_the_empty_option_of_a_string_column_is_a_missing_field_or_the_empty_string():
     """SPEC-F47.5, SPEC-R8.10: a form body sends the empty option and `''` alike (decision 020), so both the selection
     and the list's empty entry find a missing field or `''` on the keyword field; one without the `''` term would
-    count and find fewer rows than the other."""
+    count and find fewer rows than the other. A number column's empty entry is a missing field only: a `''` term on
+    a number field fails the whole search."""
     client = PanesClient()
     panes_table.fetch_sync(request(*PANE_NAMES, searchPanes={'note': ['']}, **PANE_OPTIONS), client)
     blank = {'term': {'note.keyword': ''}}
@@ -4536,6 +4537,9 @@ def test_the_empty_option_of_a_string_column_is_a_missing_field_or_the_empty_str
     assert blank in json_items(page['query'])
     aggregations = lists.get('aggs', lists.get('aggregations', {}))
     assert any(blank in json_items(spec) and 'exists' in json.dumps(spec) for spec in aggregations.values())
+    price = [spec for spec in aggregations.values() if {'exists': {'field': 'price'}} in json_items(spec)]
+    assert price, "the number column's empty entry is not counted"
+    assert {'term': {'price': ''}} not in json_items(price)
 
 
 def json_items(node: Any) -> list[Any]:
