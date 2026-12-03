@@ -58,7 +58,10 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
 - **SPEC-R8.7** [all] With `max_options=3`, `colour` (4 entries) has no entry and one WARNING
   `datatables_too_many_options` names `colour` and `max_options`, while `active` (3 entries) is listed; with only
   `colour` declared `options=True`, the answer has no `searchPanes` key. With `max_options=4` `colour` is listed.
-  `max_options=0` raises `ValueError`, and `'5'` and `True` raise `TypeError`, when the table is built.
+  `max_options=0` raises `ValueError`, and `'5'` and `True` raise `TypeError`, when the table is built. [SQL]
+  Recording: `colour` over `max_options=3` runs only its grouped statement, not the count of its empty rows, with or
+  without the counts of `cascade`; `active` (2 values and the empty entry) under `max_options=2` runs both and has no
+  entry.
 - **SPEC-R8.8** [all] Recording: with `searchPanes_options` (`cascade` set) and `searchbuilder_options=True`, a request
   refused with `invalid_filter` and one refused with `page_out_of_range` carry no `searchPanes` and no `searchBuilder`
   and read no count of PRD-R8; they carry `columnControl` (`SPEC-R8.20`). An answered one runs its list queries after
@@ -145,3 +148,26 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
 - **SPEC-R8.22** [all] Recording: one read per listed column feeds every key. With `searchPanes_options` (the defaults)
   and `searchbuilder_options=True`, an answered request reads `SPEC-R8.10`'s lists once ([SQL] two statements per
   listed column; [OS] one search), and with an `OptionsCache` holding them, none.
+- **SPEC-R8.23** [SQL] An `Enum` column storing its members' values (`values_callable`: `LOW` stored as `low`,
+  `HIGH` as `high`), declared `options=True`: its list is `high`, `low`, and selecting `low` answers its row; read
+  with the counts of `cascade`, the same values.
+- **SPEC-R8.24** [SQL] A `Numeric` column holding `Infinity`, `1.5`, `-Infinity`, `-2` and, on PostgreSQL, `NaN`
+  (SQLite stores a NaN as NULL; MySQL, MariaDB and SQL Server hold none of them): its list is `-Infinity`, `-2`,
+  `1.5`, `Infinity`, `NaN`, with or without the counts of `cascade`; selecting `1.5` answers its row, and selecting
+  `-Infinity`, `Infinity` or `NaN` is refused with `invalid_number`. The same with `Numeric(asdecimal=False)`, whose
+  `1e-12` is listed as `0.000000000001` between `-2` and `1.5` and selecting it answers its row (as on PostgreSQL with
+  either).
+- **SPEC-R8.25** [all] With `cascade` and `searchPanesLast` naming a column by a `data` that holds a dot or is a whole
+  number (`SPEC-P7.3`), as a form: with `Column('user.name', field='team', options=True)` and `active` listed, panes
+  `user.name` `red` and `active` `true`, and `searchPanesLast=user.name`, the list `user.name` counts without its own
+  selection and `active` with it, as the same request on a column declared `team` does; [OS] the counts search is
+  that request's, whose query leaves out `user.name`'s selection and holds it once in the `filter` aggregation
+  (`SPEC-R8.16`). The same with `Column('1', field='team', options=True)` and `searchPanes[1]`.
+- **SPEC-R8.26** [all] Two request columns sharing one `data` (`tint`), the first of a declared column without
+  `options` and the second of one with: the pane `tint` has no list, as it names the first column (`SPEC-F47.11`), so
+  the answer has no `searchPanes` key; with `options` on the first, `tint` lists the first. With
+  `searchbuilder_options=True` the same holds for `searchBuilder.options.tint`.
+- **SPEC-R8.27** [all] Two panes keyed by `data` `tone` and `shade`, request columns whose `name` is `colour`, are
+  of the one declared column `colour` (`SPEC-P15.2`): each carries that column's list. With `cascade`, `tone`
+  `reddish` and `blue`, `shade` `blue` and `searchPanesLast=shade`, the pane `shade` counts `reddish` and `blue` (its
+  own selection left out) and `tone` counts only `blue` (both selections); without counts each count is its total.

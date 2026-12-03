@@ -208,7 +208,9 @@ async def users_table_route(params: DataTablesParams, session: SessionDep) -> di
 The two OpenAPI arguments are optional: they put the request, the answer and the 422 into the app's OpenAPI document,
 which shows neither otherwise ([what they describe][usage-openapi]).
 
-On the page, DataTables' default POST (a form) is read as it comes. The client sets neither `data` nor `contentType`:
+On the page, DataTables' default POST (a form) is read as it comes. Reading a form needs `python-multipart`, which the
+`fastapi` extra installs; with FastAPI installed on its own, a form POST fails with a 500 while a GET or a JSON body
+works. The client sets neither `data` nor `contentType`:
 
 ```js
 DataTable.ext.errMode = (settings, techNote, message) => console.warn(message); // no alert(); the page shows the error

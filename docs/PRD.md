@@ -149,11 +149,15 @@ raises `MalformedRequestError`.
 
 A flat key whose first segment is a request parameter must be `[part]` and `.part` segments, a bracket segment holding
 no `.`, an index being `0` or ASCII digits not starting with 0, at most 9 digits, and `[]` appending a value, never a
-field; any other shape raises `MalformedRequestError`. The 9-digit rule bounds the indexes in keys; numeric values are
-bounded by PRD-P10.
+field, except the first segment under `searchPanes`, which is a column's `data` as sent (PRD-F47); any other shape
+raises `MalformedRequestError`. The 9-digit rule bounds the indexes in keys; numeric values are bounded by PRD-P10. The
+`data` segment may hold dots and be a number (`searchPanes[user.name][0]`, `searchPanes[1][0]`), stays a key as in a
+JSON body, and may not hold `[` or `]`, which cannot be told from the key's own; the index rules apply below it.
 
 - **Reason:** A key the parser cannot read must not be half-read; Unicode, leading-zero and over-long indexes once
-  crashed the parser (MEASURED).
+  crashed the parser (MEASURED). SearchPanes keys a selection by the column's `data` as it is, so a nested-object
+  column sends `searchPanes[user.name][0]` and an array-row column `searchPanes[1][0]` (RUN on DataTables 3.1.6 and
+  2.3.8, decision 020).
 - **Priority:** must
 
 #### PRD-P8
@@ -274,9 +278,12 @@ form) raises `MalformedRequestError`; it is never answered as an empty request.
 
 #### PRD-P20
 
-An integer `columns[i][data]` is read as its decimal text.
+An integer `columns[i][data]` is read as its decimal text. So is an integer where another parameter names a column's
+`data`: a SearchBuilder criterion's `origData` and `searchPanesLast`; a boolean or a fraction there is refused.
 
-- **Reason:** DataTables defaults `data` to the column index, an integer.
+- **Reason:** DataTables defaults `data` to the column index, an integer. SearchBuilder and SearchPanes send those
+  names as text (RUN, decisions 017 and 020); a client that builds its own request may send the number, and one rule
+  for a column's `data` wherever it is named leaves no spelling that finds a column in one place and not another.
 - **Priority:** must
 
 #### PRD-P21
@@ -1614,10 +1621,15 @@ user error.
 #### PRD-E9
 
 An OpenSearch answer that does not cover every shard, or whose shard information cannot be read, raises
-`PartialResultError`. An answer whose shards are all present but that timed out is partial too. A total taken from a
-partial answer is never kept in the total cache.
+`PartialResultError`. An answer whose shards are all present but that timed out is partial too, and so is one of a
+cross-cluster search that skipped a remote cluster (`_clusters.skipped` above 0), whose shards no count of `_shards`
+holds. A total taken from a partial answer is never kept in the total cache. An answer with no shard at all, none failed
+and no cluster skipped (a pattern that matches no index) covers every shard there is: it is the empty table, with
+empty option lists, and each such answer logs the WARNING `opensearch_answer_no_shard` naming the index.
 
-- **Reason:** A partial answer is never shown as complete.
+- **Reason:** A partial answer is never shown as complete. A table on a pattern answers before the pattern's first
+  index exists, which OpenSearch answers with no shard and no aggregations (RUN on 3.10.0, #393); the warning keeps a
+  mistyped pattern from passing unseen, and `check_mapping` names it at start-up.
 - **Priority:** must
 
 #### PRD-E10
@@ -1734,9 +1746,12 @@ For a column declared with `options`, the answer to a request that asks for them
 number of rows that hold it, under the table's base filter and the request's scope; a list is sent whole or not at all.
 
 A request asks for them when it holds `searchPanes_options`, which SearchPanes sends on every request. The lists are
-`searchPanes.options`, keyed by the `data` of each request column whose declared column (PRD-P15) has `options=True`.
+`searchPanes.options`, keyed by the `data` of each request column whose declared column (PRD-P15) has `options=True`,
+a `data` naming its column as PRD-F47 says: the first request column of that `data` decides, and a later one with
+`options=True` does not list it.
 An entry is `{label, value, total, count}`: `value` is the value's text (a number in plain notation without trailing
-zeros, a boolean `true` or `false`); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`); `total` is the rows
+zeros, a NaN or an infinity `NaN`, `Infinity` or `-Infinity`, a boolean `true` or `false`, an `Enum`'s stored text,
+not a member's name); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`); `total` is the rows
 that hold the value under the base filter and the scope. `count` equals `total` unless `searchPanes_options` sets
 `cascade` or `viewTotal` (PRD-F47); then it is the rows that hold the value under the whole request, every filter
 included, except that in the list of the pane `searchPanesLast` names that pane's own selection is left out. When the
@@ -1747,8 +1762,9 @@ by. On OpenSearch the counts are attached to the list's entries: a value the lis
 options cache, PRD-C19) is not counted, and a column whose counts hold more values than `max_options` gets no list, as
 when its list does. The rows PRD-F47's empty option
 finds are one entry `{label: '', value: null}`, listed when there are any. Entries are in ascending order of the value
-(numbers as numbers, text by code point), the empty entry last. Selecting an entry finds exactly its `total` rows,
-unless PRD-F14 or PRD-F15 refuses its value or the list comes from an options cache (PRD-C19). A column with more
+(numbers as numbers, `-Infinity` first and `NaN` last, as PostgreSQL orders them; text by code point), the empty entry
+last. Selecting an entry finds exactly its `total` rows, unless PRD-F14 or PRD-F15 refuses its value, PRD-F25 refuses
+it as a NaN or an infinity (`invalid_number`), or the list comes from an options cache (PRD-C19). A column with more
 entries than the table's `max_options` (default 1000) gets no list, and the library logs the WARNING
 `datatables_too_many_options` naming the column and `max_options` when it reads the column; a list is never cut. A
 refused answer, `page_out_of_range` included, carries no SearchPanes or SearchBuilder lists, and the lists are read
@@ -1838,7 +1854,8 @@ The page query is built entirely before anything runs, apart from the count of P
 #### PRD-A7
 
 SQL: the table takes a SQLAlchemy `FromClause` (a table, join or subquery) and accepts an `AsyncSession` or
-`AsyncConnection` (async) and a `Session` or `Connection` (sync).
+`AsyncConnection` (async) and a `Session` or `Connection` (sync). Any other source, a mapped class or a `select()`
+among them, raises `TypeError` naming the fix when the table is built.
 
 - **Reason:** What SQLAlchemy apps hold.
 - **Priority:** must

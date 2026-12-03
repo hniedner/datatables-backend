@@ -141,6 +141,17 @@ def _data(value: object) -> object:
     return '' if value is None or isinstance(value, Mapping) else value
 
 
+def _data_named(value: object) -> object:
+    """A column's ``data`` where another parameter names it (``origData``, ``searchPanesLast``): a whole number as its
+    decimal text, as ``columns[i][data]`` reads it (PRD-P20). Anything else stays as sent, so a boolean or a fraction
+    is refused as no text."""
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) else value
+
+
+#: Text naming a column's ``data``, a whole number read as its decimal text
+_DataName = Annotated[str, BeforeValidator(_data_named)]
+
+
 class _Model(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra='ignore')
 
@@ -292,19 +303,26 @@ class ColumnControlSearch(_Model):
         return self
 
 
+def _indexed_entries(value: object) -> list[object] | None:
+    """The entries of an array, or of an object keyed by index (``{"0": "a"}``, its JSON form) in index order; None for
+    anything else. The object is sorted by its keys and never built by index, so a key of nine digits costs no more
+    than one digit; a gap is closed up."""
+    if _is_list(value):
+        return value
+    if not isinstance(value, Mapping):
+        return None
+    fields = cast('Mapping[object, object]', value)  # `isinstance` leaves its keys and values unknown
+    if not all(isinstance(key, str) and _index(key) for key in fields):
+        return None
+    return [fields[key] for key in sorted(cast('Iterable[str]', fields), key=int)]  # every key is text, checked
+
+
 def _entries(value: object) -> list[str]:
     """A ColumnControl list as the client sends it, an object keyed by index (``{"0": "a"}``), or as an array: the
-    entries as text, in index order. The object is sorted by its keys and never built by index, so a key of nine digits
-    costs no more than one digit; a gap is closed up. An entry is text or a whole number, which reads as its text, since
-    the client does not coerce an option's value."""
-    if isinstance(value, Mapping):
-        fields = cast('Mapping[object, object]', value)  # `isinstance` leaves its keys and values unknown
-        if not all(isinstance(key, str) and _index(key) for key in fields):
-            raise _refusal('columncontrol_list')
-        entries = [fields[key] for key in sorted(cast('Iterable[str]', fields), key=int)]  # every key is text, checked
-    elif _is_list(value):
-        entries = value
-    else:
+    entries as text, in index order (``_indexed_entries``). An entry is text or a whole number, which reads as its
+    text, since the client does not coerce an option's value."""
+    entries = _indexed_entries(value)
+    if entries is None:
         raise _refusal('columncontrol_list')
     if any(isinstance(entry, bool) or not isinstance(entry, (str, int)) for entry in entries):
         raise _refusal('columncontrol_entry')
@@ -344,7 +362,7 @@ class DTColumn(_Model):
     def key(self) -> str:
         """The request's own name for the column: ``name``, else ``data``. The plan resolves the column against the
         declared columns (PRD-P15), so this is not always the declared column's name."""
-        return self.name or self.data or ''
+        return self.name or self.data
 
 
 class DTOrder(_Model):
@@ -372,7 +390,7 @@ def _finished(fields: Mapping[object, object]) -> bool:
     missing, and the field's own check reports it."""
     condition = _no_condition(fields.get('condition'))
     values = fields.get('value', [])
-    if not isinstance(condition, str) or not fields.get('origData') or not _is_list(values):
+    if not isinstance(condition, str) or fields.get('origData') in (None, '') or not _is_list(values):
         return False
     needed = values_taken(condition)
     return sum(1 for value in values[:needed] if value) >= needed
@@ -404,7 +422,7 @@ class BuilderCriterion(_Model):
     condition that takes one."""
 
     condition: Annotated[Condition | None, BeforeValidator(_no_condition)] = None
-    origData: str = ''
+    origData: _DataName = ''
     data: str = ''
     type: str = ''
     #: Each value with SearchBuilder 2's HTML escapes read back (PRD-F27), before PRD-F14 measures it
@@ -463,14 +481,8 @@ def _pane_values(pane: object) -> list[str | None]:
     """A SearchPanes pane as the client sends it, an array or an object keyed by index (``{"0": "a"}``, its JSON form):
     the selected values in index order, each as text, ``None`` for JSON ``null`` (the empty option). A JSON number or
     boolean reads as its JSON text, as the column's declared type then reads it (PRD-F47)."""
-    if isinstance(pane, Mapping):
-        fields = cast('Mapping[object, object]', pane)  # `isinstance` leaves its keys and values unknown
-        if not all(isinstance(key, str) and _index(key) for key in fields):
-            raise ValueError('a pane that is neither an array nor an object keyed by index')
-        entries = [fields[key] for key in sorted(cast('Iterable[str]', fields), key=int)]  # every key is text, checked
-    elif _is_list(pane):
-        entries = pane
-    else:
+    entries = _indexed_entries(pane)
+    if entries is None:
         raise ValueError('a pane that is neither an array nor an object keyed by index')
     return [_pane_text(entry) for entry in entries]
 
@@ -492,26 +504,14 @@ def _panes(value: object) -> dict[str, list[str | None]]:
     return {str(key): _pane_values(pane) for key, pane in fields.items()}
 
 
-def _flag(value: object) -> bool:
-    """A SearchPanes option: ``true`` or ``false``, as text (a form body) or a JSON boolean."""
-    if isinstance(value, bool):
-        return value
-    if value in ('true', 'false'):
-        return value == 'true'
-    raise ValueError('an option that is neither true nor false')
-
-
-_Flag = Annotated[bool, BeforeValidator(_flag)]
-
-
 class PaneModes(_Model):
     """``searchPanes_options``, which SearchPanes sends on every request: a request that holds it asks for the option
     lists (PRD-R8). ``cascade`` and ``viewTotal`` also ask for each option's ``count`` under the whole request;
     ``viewCount`` changes nothing the server sends."""
 
-    cascade: _Flag = False
-    viewCount: _Flag = True
-    viewTotal: _Flag = False
+    cascade: _Boolean = False
+    viewCount: _Boolean = True
+    viewTotal: _Boolean = False
 
     @property
     def counted(self) -> bool:
@@ -550,7 +550,7 @@ class DTParams(_Model):
     searchPanes_options: PaneModes | None = None
     #: The pane SearchPanes changed last, by its key in ``searchPanes``: its own selection is left out of its counts
     #: (PRD-F47, PRD-R8)
-    searchPanesLast: str | None = None
+    searchPanesLast: _DataName | None = None
     #: The largest ``length`` the request was read with, which ``fetch`` holds a request for all rows to (PRD-P13)
     _max_length: int = PrivateAttr(default=MAX_PAGE_LENGTH)
 
@@ -740,8 +740,11 @@ _MAX_INDEX_DIGITS = 9
 #: A key and a value: an item of a list of pairs
 _PAIR = 2
 _HEAD = re.compile(r'[^.\[\]]*')
-_KEY = re.compile(r'[^.\[\]]+(?:\[[^.\[\]]*\]|\.[^.\[\]]+)*')
+#: The segments after a request key's head: `[part]` and `.part`, a bracket segment holding no `.` (PRD-P7)
+_SEGMENTS = re.compile(r'(?:\[[^.\[\]]*\]|\.[^.\[\]]+)*')
 _PART = re.compile(r'\[([^.\[\]]*)\]|\.([^.\[\]]+)')
+#: The one request parameter whose first segment is a column's `data` as sent, dots and digits included (PRD-P7)
+_KEYED_BY_DATA = 'searchPanes'
 
 #: What a caller hands ``parse_request``: its keys and values are whatever the caller passes, not only text
 #: (SPEC-P6.3). A multi-dict of form fields is a ``Mapping`` too.
@@ -788,14 +791,15 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
     cache-buster ``_`` or an app's own ``ajax.data`` keys, is ignored, so an app key must not begin
     with one of those names followed by ``.`` or ``[``. A request key must be ``[part]`` and ``.part`` segments, a
     bracket segment holding no ``.``; an index is ``0`` or at most 9 ASCII digits without a leading zero, and ``[]``
-    appends a value, never a field.
+    appends a value, never a field. The first segment under ``searchPanes`` is a column's ``data`` as sent, dots and
+    digits included (``searchPanes[user.name][0]``, ``searchPanes[1][0]``), but no ``[`` or ``]`` (PRD-P7).
 
     SearchPanes' selections are read (PRD-F47): ``searchPanes[<data>]`` as values, an array or an object keyed by index,
     of text, numbers, booleans or ``null``; ``searchPanes_null`` is ignored like any other key, as the value
     decides, and ``searchPanes_options`` asks for the option lists (PRD-R8), with ``cascade`` or ``viewTotal`` also
     for the counts under the whole request, which leave out the selection of the pane ``searchPanesLast`` names in its
-    own list. An option that is neither ``true`` nor ``false``, and a ``searchPanesLast`` that is not text, are
-    refused.
+    own list. An option that is neither ``true`` nor ``false``, and a ``searchPanesLast`` that is neither text nor a
+    whole number (read as its decimal text, as ``origData`` and ``columns[i][data]`` are, PRD-P20), are refused.
 
     DataTables' fixed and grouped searches are read (PRD-F46): ``search[fixed]`` and ``columns[i][search][fixed]`` as
     terms, ``search[groups]`` and ``search[groupsFixed]`` as terms over request column indexes. A term ``function``
@@ -858,6 +862,8 @@ _FIELDS = {
     'data': 'data must be text, a whole number, an object or null.',
     'term': 'term must be text.',
 }
+#: The same under ``searchBuilder``, whose criterion's ``data`` takes text only, not a column's other forms
+_CRITERION_FIELDS = {**_FIELDS, 'data': 'data must be text.'}
 
 
 def _what_to_send(error: ErrorDetails) -> str | None:
@@ -872,7 +878,8 @@ def _what_to_send(error: ErrorDetails) -> str | None:
             every = '-1 for all rows, or ' if where[0] == 'length' else ''
             return f'send {every}a whole number from {low} to {high}.'
         return 'send a whole number, as DataTables does.'
-    return _FIELDS.get(where[-1]) if where and isinstance(where[-1], str) else None
+    fields = _CRITERION_FIELDS if where and where[0] == 'searchBuilder' else _FIELDS
+    return fields.get(where[-1]) if where and isinstance(where[-1], str) else None
 
 
 def _parse(data: _Request, max_length: int) -> DTParams:
@@ -979,10 +986,23 @@ def _path(key: str) -> list[str] | None:
     head = _head(key)
     if head not in DTParams.model_fields:
         return None
-    if not _KEY.fullmatch(key):
+    data, rest = _data_segment(head, key[len(head) :])
+    if not _SEGMENTS.fullmatch(rest):
         raise _malformed(head)
-    parts = cast('list[tuple[str, str]]', _PART.findall(key, len(head)))  # `findall` is typed `list[Any]`: two groups
-    return [head, *(dotted or bracketed for bracketed, dotted in parts)]
+    parts = cast('list[tuple[str, str]]', _PART.findall(rest))  # `findall` is typed `list[Any]`: two groups
+    return [head, *data, *(dotted or bracketed for bracketed, dotted in parts)]
+
+
+def _data_segment(head: str, rest: str) -> tuple[list[str], str]:
+    """The first segment of a ``searchPanes`` key, a column's ``data`` as sent (``user.name``, ``0``), and the rest of
+    the key; for any other key no segment and all of it. A ``[`` or ``]`` cannot be told from the key's own brackets,
+    so a ``data`` holding one is refused."""
+    if head != _KEYED_BY_DATA or not rest.startswith('['):
+        return [], rest
+    end = rest.find(']')
+    if end < 0 or '[' in rest[1:end]:
+        raise _malformed(head)
+    return [rest[1:end]], rest[end + 1 :]
 
 
 def _unflatten(data: _Request) -> _Tree:
@@ -993,7 +1013,9 @@ def _unflatten(data: _Request) -> _Tree:
     root: _Tree = {}
     for key, raw in _items_of(data):
         _add(root, key, raw)
-    return cast('_Tree', _lists(root))  # the keys of root are request parameters, never indexes: `_lists` leaves a dict
+    # The keys of root are request parameters, never indexes; those of `searchPanes` are columns' `data`, which stay
+    # keys even when every one is a number, as they are under a JSON body
+    return {key: _keyed(value) if key == _KEYED_BY_DATA else _lists(value) for key, value in root.items()}
 
 
 def _items_of(data: _Request) -> Iterable[tuple[object, object]]:
@@ -1013,7 +1035,7 @@ def _add(root: _Tree, key: object, raw: object) -> None:
     left out. Raises ``MalformedRequestError`` for a key that is no text, and as ``_path``, ``_values_of`` and
     ``_assign`` do."""
     if not isinstance(key, str):
-        raise MalformedRequestError('The table request is malformed.')
+        raise _malformed()
     path = _path(key)
     if path is None:
         return
@@ -1038,7 +1060,7 @@ def _descend(node: _Tree, path: list[str]) -> _Tree:
     for part in path:
         child = node.setdefault(part, dict[str, object]())
         if not _is_tree(child):
-            raise MalformedRequestError('The table request is malformed.')
+            raise _malformed()
         node = child
     return node
 
@@ -1049,10 +1071,10 @@ def _assign(node: _Tree, path: list[str], value: object) -> None:
     if last == '':  # key[]: append
         appended = node.setdefault('', list[object]())
         if not _is_list(appended):  # a field was put under this append first (key[][part])
-            raise MalformedRequestError('The table request is malformed.')
+            raise _malformed()
         appended.append(value)
     elif last in node:
-        raise MalformedRequestError('The table request is malformed.')
+        raise _malformed()
     else:
         node[last] = value
 
@@ -1072,16 +1094,23 @@ def _lists(node: object) -> object:
     return _indexed({key: _lists(value) for key, value in node.items()})
 
 
+def _keyed(node: object) -> object:
+    """``_lists`` of a node whose own keys are names, never indexes: only the levels below it become lists."""
+    if not _is_tree(node) or _appended(node) is not None:
+        return _lists(node)
+    return {key: _lists(value) for key, value in node.items()}
+
+
 def _appended(mapping: _Tree) -> list[object] | None:
     """The list a ``key[]`` holder stands for, with its values read in turn, or None for a holder that has no ``''``
     key. Raises ``MalformedRequestError`` for ``key[]`` beside ``key[part]``, and for a ``key[][part]`` (a field under
     an append, which nothing sends)."""
     if '' in mapping and len(mapping) > 1:  # key[] beside key[part]: an append and a field under one parent
-        raise MalformedRequestError('The table request is malformed.')
+        raise _malformed()
     if set(mapping) == {''}:
         held = mapping['']
         if not _is_list(held):  # key[][part]: a field under an append, which nothing sends
-            raise MalformedRequestError('The table request is malformed.')
+            raise _malformed()
         return [_lists(value) for value in held]
     return None
 
@@ -1092,6 +1121,6 @@ def _indexed(converted: _Tree) -> object:
     if converted and all(_index(key) for key in converted):
         indexes = sorted(int(key) for key in converted)
         if indexes != list(range(len(indexes))):
-            raise MalformedRequestError('The table request is malformed.')
+            raise _malformed()
         return [converted[str(index)] for index in indexes]
     return converted

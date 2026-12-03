@@ -11,6 +11,7 @@ from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Mapping
 from collections.abc import Sequence
+from collections.abc import Sized
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import date
@@ -68,6 +69,7 @@ from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
+from ._plan import MAX_OPTIONS
 from ._plan import AnyEquals
 from ._plan import AnyOneOf
 from ._plan import Bound
@@ -96,6 +98,7 @@ from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
 from ._plan import extension_lists
+from ._plan import filter_needs
 from ._plan import kept_list
 from ._plan import listing
 from ._plan import mistake
@@ -105,17 +108,16 @@ from ._plan import refused
 from ._plan import too_many_rows
 from ._plan import without_trailing_zeros
 from .cache import AsyncTotalStore
+from .cache import AsyncWaits
 from .cache import KeptList
 from .cache import OptionsCache
+from .cache import SyncWaits
 from .cache import TotalStore
 from .cache import check_options_cache
 from .cache import check_total_cache
+from .cache import drive
 from .cache import key_digest
-from .cache import read_total
-from .cache import read_total_async
 from .cache import require_sync_store
-from .cache import write_total
-from .cache import write_total_async
 from .columns import Column  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
 from .opensearch import IndexColumn  # loads no OpenSearch client library
 from .protocol import ALL_ROWS
@@ -129,9 +131,11 @@ from .rows import check_row_hooks
 
 # Annotations only; the asyncio ones need greenlet, which a sync-only install may not have
 if TYPE_CHECKING:
+    from sqlalchemy.engine import Result
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.compiler import SQLCompiler
+    from sqlalchemy.sql.selectable import TypedReturnsRows
 
     from .columns import ColumnType
 
@@ -155,6 +159,8 @@ type _Grouped = Select[object, int]
 type _Listed = tuple[Column, Select[int], _Grouped]
 #: The same with a second count per row, the rows under the request (PRD-R8)
 type _Counts = tuple[Column, Select[int, int], Select[object, int, int]]
+#: A list's key in the options cache and the list the cache holds there, if any (``_held``)
+type _Held = tuple[str, KeptList | None]
 #: A number as a column compares it (``_number``): a Python value, or a bound parameter that carries its own type
 type _Compared = int | float | Decimal | _Expr
 
@@ -163,8 +169,6 @@ _MSSQL_DECIMAL_DIGITS = 38
 #: The size from which PostgreSQL writes a `real` with an exponent: 1234567 as 1.234567e+06 is measured, the size
 #: itself is INFERRED from its six digits of precision
 _EXPONENT_FROM = 1_000_000
-#: The bounds of a range, lower and upper: a range with both of them set has two conditions
-_BOTH_BOUNDS = 2
 #: The databases that order NULL as the lowest value themselves. MySQL and SQL Server take no NULLS FIRST or NULLS
 #: LAST; every other database is told where NULL goes
 _NULL_IS_LOWEST = frozenset({'mysql', 'mariadb', 'mssql', 'sqlite'})
@@ -180,16 +184,39 @@ class _Statements:
     #: A request for all rows: its filtered count decides whether every row is answered (PRD-P13), so it is never read
     #: from the cache
     all_rows: bool
-    #: For each key of an option list the request asks for (PRD-R8): its column, the count of its empty rows, and its
-    #: other values grouped with their rows, at most one more than the table's ``max_options``
-    lists: dict[str, _Listed]
-    #: The same two statements for each list with a second count, the rows under the whole request (the pane
-    #: ``searchPanesLast`` names leaving out its own selection in its own list): the totals and the counts of PRD-R8
-    #: in one statement, so an entry's count is its own group's whatever spelling a collation groups by. Read only
-    #: when the request asks for counts
+    #: For each key of a SearchPanes list the request asks for (PRD-R8): its column and ``_list``'s two statements of
+    #: its list, each with a second count, the rows under the whole request (the pane ``searchPanesLast`` names
+    #: leaving out its own selection in its own list): the totals and the counts of PRD-R8 in one statement, so an
+    #: entry's count is its own group's whatever spelling a collation groups by. Read only when the request asks for
+    #: counts
     counts: dict[str, _Counts]
     #: The statements of the own list of each column whose list the answer carries (PRD-R8), by the column's name
     plain: dict[str, _Listed]
+
+
+class _SyncSQL(SyncWaits):
+    """``fetch_sync``'s handle in the one flow: each statement runs at once."""
+
+    def __init__(self, source: _SyncSource) -> None:
+        self.source: _SyncSource = source
+
+    async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
+        return self.source.execute(statement)
+
+
+class _AsyncSQL(AsyncWaits):
+    """``fetch``'s handle in the one flow: each statement is awaited."""
+
+    def __init__(self, source: _AsyncSource) -> None:
+        self.source: _AsyncSource = source
+
+    async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
+        return await self.source.execute(statement)
+
+
+#: The handle a flow runs its statements and reads its stores through; ``source`` is the caller's own, which the
+#: cache keys and the dialect are read from
+type _Waits = _SyncSQL | _AsyncSQL
 
 
 class SQLTable:
@@ -237,13 +264,13 @@ class SQLTable:
         base_filter: SQLColumnExpression[bool] | TextClause | None = None,
         row_hooks: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
-        max_options: int = 1000,
+        max_options: int = MAX_OPTIONS,
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
     ) -> None:
         self.options_cache: OptionsCache | None = check_options_cache(options_cache)
         self.searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
-        self.source = source
+        self.source = _check_source(source)
         self.columns = tuple(columns)
         _check_columns(self.columns)
         self.base_filter = _check_base_filter(base_filter)
@@ -275,20 +302,7 @@ class SQLTable:
         at most the ``max_length`` it was read with, and otherwise refused with ``page_out_of_range`` and the counts,
         which alone run before it (PRD-C11).
         """
-        dialect = _dialect(source, self.source)
-        lists = listing(params, self.columns, builder=self.searchbuilder_options)
-        try:
-            statements = self._statements(params, dialect, scope, lists)
-        except InvalidFilterError as found:
-            plain = self._plain(lists.columns(refused=True), scope, dialect)
-            return await self._with_lists(refused(params, found), source, lists, plain, {})
-        total, filtered = await self._counts(source, statements)
-        if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
-            return await self._with_lists(refusal, source, lists, statements.plain, {})
-        result = await source.execute(statements.page)
-        response = self._response(params, total, filtered, result.mappings().all())
-        response.searchPanes, kept = await self._option_lists(params, source, statements)
-        return await self._with_lists(response, source, lists, statements.plain, kept)
+        return await self._fetch(params, _AsyncSQL(source), scope)
 
     def fetch_sync(
         self, params: DTParams, source: _SyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
@@ -300,20 +314,24 @@ class SQLTable:
         """
         if self.total_cache is not None:
             require_sync_store(self.total_cache)
-        dialect = _dialect(source, self.source)
+        return drive(self._fetch(params, _SyncSQL(source), scope))
+
+    async def _fetch(self, params: DTParams, waits: _Waits, scope: _Limit | None) -> DTResponse:
+        """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``."""
+        dialect = _dialect(waits.source, self.source)
         lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
             statements = self._statements(params, dialect, scope, lists)
         except InvalidFilterError as found:
             plain = self._plain(lists.columns(refused=True), scope, dialect)
-            return self._with_lists_sync(refused(params, found), source, lists, plain, {})
-        total, filtered = self._counts_sync(source, statements)
+            return await self._with_lists(refused(params, found), waits, lists, plain, {})
+        total, filtered = await self._counts(waits, statements)
         if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
-            return self._with_lists_sync(refusal, source, lists, statements.plain, {})
-        rows = source.execute(statements.page).mappings().all()
-        response = self._response(params, total, filtered, rows)
-        response.searchPanes, kept = self._option_lists_sync(params, source, statements)
-        return self._with_lists_sync(response, source, lists, statements.plain, kept)
+            return await self._with_lists(refusal, waits, lists, statements.plain, {})
+        result = await waits.execute(statements.page)
+        response = self._response(params, total, filtered, result.mappings().all())
+        response.searchPanes, kept = await self._option_lists(params, waits, statements, lists.panes)
+        return await self._with_lists(response, waits, lists, statements.plain, kept)
 
     # -- building ---------------------------------------------------------------------------------------------------
 
@@ -343,7 +361,6 @@ class SQLTable:
         all_rows = params.length == ALL_ROWS
         length = params.max_length if all_rows else params.length
         page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(length)
-        panes = {key: (column, *self._list(column, limits, dialect)) for key, column in lists.panes.items()}
         last_key, last = request.last_pane or (None, None)
         without_last = [condition for node, condition in built if node is not last]
         counts = {
@@ -357,7 +374,6 @@ class SQLTable:
             page,
             unfiltered=not conditions,
             all_rows=all_rows,
-            lists=panes,
             counts=counts,
             plain=plain,
         )
@@ -380,12 +396,13 @@ class SQLTable:
         selection uses keeps the two equal also where a PAD SPACE collation finds ``' '`` equal to ``''``."""
         expr = self._sql(column)
         empty = _empty(expr, self._type_of(column), dialect)
+        value = _as_stored(expr)
         counted = select(func.count()).select_from(self.source).where(*limits, empty)
         grouped = (
-            select(expr, func.count())
+            select(value, func.count())
             .select_from(self.source)
             .where(*limits, not_(empty))
-            .group_by(expr)
+            .group_by(value)
             .limit(self.max_options + 1)
         )
         return counted, grouped
@@ -403,11 +420,12 @@ class SQLTable:
         case, accents or trailing spaces names each group by, and each grouping can be served by an index."""
         expr = self._sql(column)
         empty = _empty(expr, self._type_of(column), dialect)
+        value = _as_stored(expr)
         source = self.source
-        totals = select(expr.label('value'), func.count().label('rows')).select_from(source)
-        totals = totals.where(*limits, not_(empty)).group_by(expr).subquery()
-        under = select(expr.label('value'), func.count().label('rows')).select_from(source)
-        under = under.where(*limits, *conditions, not_(empty)).group_by(expr).subquery()
+        totals = select(value.label('value'), func.count().label('rows')).select_from(source)
+        totals = totals.where(*limits, not_(empty)).group_by(value).subquery()
+        under = select(value.label('value'), func.count().label('rows')).select_from(source)
+        under = under.where(*limits, *conditions, not_(empty)).group_by(value).subquery()
         grouped = (
             select(totals.c.value, totals.c.rows, func.coalesce(under.c.rows, 0))
             .select_from(totals.outerjoin(under, totals.c.value == under.c.value))
@@ -419,8 +437,13 @@ class SQLTable:
         )
         return counted, grouped
 
-    def _counted(self, values: Sequence[tuple[object, int]], empty: int) -> Counted:
-        return Counted(values, empty, over=len(values) > self.max_options)
+    def _over(self, column: Column, groups: Sized) -> KeptList | None:
+        """No list, with its WARNING, for a column whose grouped values alone are over the cap, or None: counting its
+        empty rows, a full scan where the column has no index (decision 021), could not give it one. With exactly
+        ``max_options`` values the empty entry decides, so they are counted."""
+        if len(groups) <= self.max_options:
+            return None
+        return kept_list(column, Counted((), 0, over=True), self.max_options)
 
     def _unlistable(self, column: Column) -> str | None:
         """Why the column's values cannot be listed and selected, or None when they can: its stored SQL type must be
@@ -447,14 +470,12 @@ class SQLTable:
         """Every SQL column can be sorted by unless it is declared not to, and searched as text (PRD-F23) unless it
         is a boolean, whose text is nothing a user reads in the cell. Every SQL column holds a whole value to match."""
         kind = self._type_of(column)
-        return Capabilities(
-            kind, column.orderable is not False, searched=kind != 'boolean', value_search=False, whole_string=True
-        )
+        return Capabilities(kind, column.orderable is not False, searched=kind != 'boolean', whole_string=True)
 
     def _type_of(self, column: Column) -> ColumnType:
         if column.type is not None:
             return column.type
-        sql_type = _sql_type(self._sql(column))
+        sql_type = _stored_type(self._sql(column))
         if isinstance(sql_type, Boolean):  # SQL Server's BIT too; a reflected MySQL TINYINT(1) is an Integer
             return 'boolean'
         if isinstance(sql_type, Integer | Numeric | Float):
@@ -469,11 +490,7 @@ class SQLTable:
         """The request's conditions, each with the node of the plan it was built from. One that holds a mistake (a
         number the column cannot hold) is left out, and the mistake kept in ``mistakes``."""
         conditions: list[tuple[Filter | Group, ColumnElement[bool]]] = []
-        filters: list[Filter | Group] = list(request.global_searches)
-        filters.extend(request.column_searches)
-        if request.search_builder is not None:
-            filters.append(request.search_builder)
-        for node in filters:
+        for node in request.filters:
             built = self._compile(node, dialect, mistakes)
             if built is not None:
                 conditions.append((node, built))
@@ -533,28 +550,21 @@ class SQLTable:
             key += f' {compiled} {values!r}'
         return key_digest(key)
 
-    async def _kept(
-        self, source: _AsyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
-    ) -> KeptList:
-        """A column's option list: from the options cache, else read (and then kept)."""
-        cache = self.options_cache
-        key = self._total_key(source, empty, grouped) if cache is not None else ''
-        if cache is not None and (kept := cache.get(key)) is not None:
-            return kept
-        kept = await self._read(source, column, empty, grouped)
-        if cache is not None:
-            cache.put(key, kept)
-        return kept
+    async def _kept(self, waits: _Waits, listed: _Listed, held: _Held) -> KeptList:
+        """A column's option list: the one the options cache ``held`` (``_held``), else read and then kept."""
+        key, kept = held
+        return kept if kept is not None else self._keep(key, await self._read(waits, *listed))
 
-    async def _read(
-        self, source: _AsyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
-    ) -> KeptList:
-        """A column's values with their rows, read by its two statements; no list when they are over the cap."""
-        values = [(value, rows) for value, rows in await source.execute(grouped)]
-        return kept_list(column, self._counted(values, (await source.execute(empty)).scalar_one()), self.max_options)
+    async def _read(self, waits: _Waits, column: Column, empty: Select[int], grouped: Select[object, int]) -> KeptList:
+        """A column's values with their rows, read by its two statements, the second only when the first is within the
+        cap; no list when they are over it."""
+        values = [(value, rows) for value, rows in await waits.execute(grouped)]
+        if (over := self._over(column, values)) is not None:
+            return over
+        return kept_list(column, Counted(values, (await waits.execute(empty)).scalar_one()), self.max_options)
 
     async def _option_lists(
-        self, params: DTParams, source: _AsyncSource, statements: _Statements
+        self, params: DTParams, waits: _Waits, statements: _Statements, panes: Mapping[str, Column]
     ) -> tuple[PaneLists | None, dict[str, KeptList]]:
         """The answer's SearchPanes lists (PRD-R8), and each column's list they read, by its name: each from the
         options cache or read, or, when the request asks for counts, read with them in one statement, unless the cache
@@ -562,31 +572,20 @@ class SQLTable:
         asked = counts_asked(params, filtered=not statements.unfiltered)
         kept: dict[str, KeptList] = {}
         counted: dict[str, KeptList] = {}
-        for key, listed in statements.lists.items():
-            if asked and not self._known_over(source, *listed):
-                kept[key], counted[key] = await self._read_counted(source, listed, statements.counts[key])
+        for key, column in panes.items():
+            listed = statements.plain[column.name]
+            held = self._held(waits.source, listed)
+            if asked and not _over(held):
+                found, counted[key] = await self._read_counted(waits, statements.counts[key])
+                kept[column.name] = self._keep(held[0], found)
             else:
-                kept[key] = await self._kept(source, *listed)
-        return option_lists(kept, counted), _by_column(statements, kept)
-
-    def _option_lists_sync(
-        self, params: DTParams, source: _SyncSource, statements: _Statements
-    ) -> tuple[PaneLists | None, dict[str, KeptList]]:
-        """``_option_lists`` on a sync source."""
-        asked = counts_asked(params, filtered=not statements.unfiltered)
-        kept: dict[str, KeptList] = {}
-        counted: dict[str, KeptList] = {}
-        for key, listed in statements.lists.items():
-            if asked and not self._known_over(source, *listed):
-                kept[key], counted[key] = self._read_counted_sync(source, listed, statements.counts[key])
-            else:
-                kept[key] = self._kept_sync(source, *listed)
-        return option_lists(kept, counted), _by_column(statements, kept)
+                kept[column.name] = await self._kept(waits, listed, held)
+        return option_lists(panes, kept, counted), kept
 
     async def _with_lists(
         self,
         response: DTResponse,
-        source: _AsyncSource,
+        waits: _Waits,
         lists: Listing,
         plain: Mapping[str, _Listed],
         kept: dict[str, KeptList],
@@ -595,47 +594,28 @@ class SQLTable:
         lists SearchPanes' read, else from the options cache or read by its ``plain`` statements."""
         for column in lists.columns(refused=response.errorCode is not None):
             if column.name not in kept:
-                kept[column.name] = await self._kept(source, *plain[column.name])
+                listed = plain[column.name]
+                kept[column.name] = await self._kept(waits, listed, self._held(waits.source, listed))
         return extension_lists(response, lists, kept)
 
-    def _with_lists_sync(
-        self,
-        response: DTResponse,
-        source: _SyncSource,
-        lists: Listing,
-        plain: Mapping[str, _Listed],
-        kept: dict[str, KeptList],
-    ) -> DTResponse:
-        """``_with_lists`` on a sync source."""
-        for column in lists.columns(refused=response.errorCode is not None):
-            if column.name not in kept:
-                kept[column.name] = self._kept_sync(source, *plain[column.name])
-        return extension_lists(response, lists, kept)
-
-    def _known_over(self, source: _AsyncSource | _SyncSource, _: Column, empty: Select[int], grouped: _Grouped) -> bool:
-        """Whether the options cache holds the column's list as over the cap, so it is neither read nor counted."""
+    def _held(self, source: _AsyncSource | _SyncSource, listed: _Listed) -> _Held:
+        """The options cache's key of a column's list, its two plain statements as this database runs them
+        (``_total_key``), and the list the cache holds under it; ``('', None)`` without a cache."""
         cache = self.options_cache
         if cache is None:
-            return False
-        kept = cache.get(self._total_key(source, empty, grouped))
-        return kept is not None and kept.entries is None
+            return '', None
+        key = self._total_key(source, listed[1], listed[2])
+        return key, cache.get(key)
 
-    async def _read_counted(self, source: _AsyncSource, listed: _Listed, counts: _Counts) -> tuple[KeptList, KeptList]:
-        """A column's list and its counts under the request, read in one statement (PRD-R8); the list replaces the one
-        the options cache holds."""
+    async def _read_counted(self, waits: _Waits, counts: _Counts) -> tuple[KeptList, KeptList]:
+        """A column's list and its counts under the request, read in one statement (PRD-R8); the caller keeps the list
+        in the options cache in place of the one it holds."""
         column, empty, grouped = counts
-        rows = [tuple(row) for row in await source.execute(grouped)]
-        both = self._both(column, rows, tuple((await source.execute(empty)).one()))
-        self._keep(source, listed, both[0])
-        return both
-
-    def _read_counted_sync(self, source: _SyncSource, listed: _Listed, counts: _Counts) -> tuple[KeptList, KeptList]:
-        """``_read_counted`` on a sync source."""
-        column, empty, grouped = counts
-        rows = [tuple(row) for row in source.execute(grouped)]
-        both = self._both(column, rows, tuple(source.execute(empty).one()))
-        self._keep(source, listed, both[0])
-        return both
+        rows = [tuple(row) for row in await waits.execute(grouped)]
+        over = self._over(column, rows)
+        if over is not None:
+            return over, over
+        return self._both(column, rows, tuple((await waits.execute(empty)).one()))
 
     def _both(
         self, column: Column, rows: Sequence[tuple[object, ...]], empty: tuple[object, ...]
@@ -643,66 +623,34 @@ class SQLTable:
         """The list and the counts of one read: each group's value with its total, and with its count. A column over the
         cap gets no list and so no counts, and its WARNING once."""
         totals = kept_list(
-            column, self._counted([(row[0], _whole(row[1])) for row in rows], _whole(empty[0])), self.max_options
+            column, Counted([(row[0], _whole(row[1])) for row in rows], _whole(empty[0])), self.max_options
         )
         if totals.entries is None:  # over the cap: no list, so nothing is counted
             return totals, totals
         counts = Counted([(row[0], _whole(row[2])) for row in rows], _whole(empty[1]))
         return totals, kept_list(column, counts, self.max_options)
 
-    def _keep(self, source: _AsyncSource | _SyncSource, listed: _Listed, kept: KeptList) -> None:
+    def _keep(self, key: str, kept: KeptList) -> KeptList:
+        """``kept``, put in the options cache under ``key`` (``_held``) where there is one."""
         if self.options_cache is not None:
-            self.options_cache.put(self._total_key(source, listed[1], listed[2]), kept)
-
-    def _kept_sync(
-        self, source: _SyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
-    ) -> KeptList:
-        """``_kept`` on a sync source."""
-        cache = self.options_cache
-        key = self._total_key(source, empty, grouped) if cache is not None else ''
-        if cache is not None and (kept := cache.get(key)) is not None:
-            return kept
-        kept = self._read_sync(source, column, empty, grouped)
-        if cache is not None:
-            cache.put(key, kept)
+            self.options_cache.put(key, kept)
         return kept
 
-    def _read_sync(
-        self, source: _SyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
-    ) -> KeptList:
-        """``_read`` on a sync source."""
-        values = [(value, rows) for value, rows in source.execute(grouped)]
-        return kept_list(column, self._counted(values, source.execute(empty).scalar_one()), self.max_options)
-
-    async def _counts(self, source: _AsyncSource, statements: _Statements) -> tuple[int, int]:
+    async def _counts(self, waits: _Waits, statements: _Statements) -> tuple[int, int]:
         """``recordsTotal`` and ``recordsFiltered``: the total from the store, else counted (and then stored); the
         filtered count is the total when nothing filters (PRD-C8). All rows of an unfiltered request are counted
         afresh, as their count decides the answer."""
         store = self.total_cache
-        key = self._total_key(source, statements.total) if store is not None else ''
+        key = self._total_key(waits.source, statements.total) if store is not None else ''
         fresh = statements.unfiltered and statements.all_rows
-        total = await read_total_async(store, key) if store is not None and not fresh else None
+        total = await waits.read_total(store, key) if store is not None and not fresh else None
         if total is None:
-            total = (await source.execute(statements.total)).scalar_one()
+            total = (await waits.execute(statements.total)).scalar_one()
             if store is not None:
-                await write_total_async(store, key, total)
+                await waits.write_total(store, key, total)
         if statements.unfiltered:
             return total, total
-        return total, (await source.execute(statements.filtered)).scalar_one()
-
-    def _counts_sync(self, source: _SyncSource, statements: _Statements) -> tuple[int, int]:
-        """``_counts`` on a sync source."""
-        store = self.total_cache
-        key = self._total_key(source, statements.total) if store is not None else ''
-        fresh = statements.unfiltered and statements.all_rows
-        total = read_total(store, key) if store is not None and not fresh else None
-        if total is None:
-            total = source.execute(statements.total).scalar_one()
-            if store is not None:
-                write_total(store, key, total)
-        if statements.unfiltered:
-            return total, total
-        return total, source.execute(statements.filtered).scalar_one()
+        return total, (await waits.execute(statements.filtered)).scalar_one()
 
     def _response(self, params: DTParams, total: int, filtered: int, rows: Sequence[RowMapping]) -> DTResponse:
         return DTResponse(
@@ -735,13 +683,26 @@ def _bind(source: _AsyncSource | _SyncSource, table: FromClause) -> Engine | Con
     return get_bind(clause=table) if get_bind else cast('Connection | AsyncConnection', source)
 
 
-def _by_column(statements: _Statements, kept: Mapping[str, KeptList]) -> dict[str, KeptList]:
-    """The SearchPanes lists ``kept``, by key, as each column's list by its name."""
-    return {statements.lists[key][0].name: found for key, found in kept.items()}
+def _over(held: _Held) -> bool:
+    """Whether the options cache holds the column's list as over the cap, so it is neither read nor counted."""
+    return held[1] is not None and held[1].entries is None
 
 
 def _dialect(source: _AsyncSource | _SyncSource, table: FromClause) -> Dialect:
     return _bind(source, table).dialect
+
+
+def _check_source(source: object) -> FromClause:
+    """``source``, a table, a join or a subquery (PRD-A7). A mapped class or a ``select()`` would raise SQLAlchemy's
+    bare ``AttributeError`` at its first use, which names neither the argument nor the fix, so it is refused here."""
+    if isinstance(source, FromClause):
+        return source
+    given = f'the class {source.__name__}' if isinstance(source, type) else type(source).__name__
+    name = source.__name__ if isinstance(source, type) else 'Model'
+    raise TypeError(
+        f'source must be a table, a join or a subquery, not {given}: pass a mapped class as {name}.__table__ and a '
+        'select() as select(...).subquery().'
+    )
 
 
 def _check_base_filter(base_filter: object) -> _Limit | None:
@@ -829,6 +790,13 @@ def _stored_type(column: _Expr) -> TypeEngine[object]:
     return stored
 
 
+def _as_stored(column: _Expr) -> _Expr:
+    """The column as its option list reads it: an ``Enum`` as the text it stores, which a selection is compared with
+    (PRD-F47), not as the member SQLAlchemy makes of it, whose name need not be that text (``values_callable``). The
+    SQL is the same."""
+    return type_coerce(column, String()) if isinstance(_stored_type(column), Enum) else column
+
+
 _CAST = ' to compare it as it is stored, or give the column (or its expression, by a cast) a {declared} type'
 # What each kind of stored type is refused as: the type it fits, the declarations it refuses and the other fix.
 _MISFITS: tuple[tuple[type | tuple[type, ...], ColumnType, frozenset[ColumnType], str], ...] = (
@@ -872,14 +840,6 @@ def _check_declared_types(columns: Sequence[Column], source: FromClause) -> None
 def _name(sql_type: TypeEngine[object]) -> str:
     """The SQL type's name, as the integrator wrote it: an ``Interval`` compiles to ``DATETIME`` by default."""
     return 'INTERVAL' if isinstance(sql_type, Interval) else str(sql_type)
-
-
-def _sql_type(column: _Expr) -> TypeEngine[object]:
-    """The column's SQL type, seen through a ``TypeDecorator`` to the type it stores, but an ``Interval``'s, which is
-    no date (``_stored_type``)."""
-    if isinstance(column.type, Interval):
-        return column.type
-    return getattr(column.type, 'impl_instance', column.type)
 
 
 def _is_text(column: _Expr) -> bool:
@@ -946,7 +906,7 @@ def _values_condition(node: AnyEquals | AnyOneOf, column: _Expr, dialect: Dialec
 
 def _contains_condition(node: Contains, column: _Expr) -> ColumnElement[bool]:
     pattern = f'%{_escape_like(node.value)}%'
-    sql_type = _sql_type(column)
+    sql_type = _stored_type(column)
     if isinstance(sql_type, Date | DateTime):
         return _day_text(_utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
     return _text(column).ilike(pattern, escape='\\')
@@ -1020,7 +980,7 @@ def _left_out(column: _Expr, value: object) -> bool:
     """Whether ``value`` is a number with a fraction on an integer column (also under a ``TypeDecorator``), which no
     row equals: ``=`` matches nothing and a list leaves it out. Sent, it would be rounded on the way: PostgreSQL's cast
     to INTEGER makes 31.4 31, and a float makes 8.0000000000000000001 8."""
-    return isinstance(_sql_type(column), Integer) and isinstance(value, Decimal) and _fraction(value)
+    return isinstance(_stored_type(column), Integer) and isinstance(value, Decimal) and _fraction(value)
 
 
 def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool) -> _Compared:
@@ -1043,12 +1003,8 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
 
     The reason names ``declared`` and the bounds, which are the column's, not the user's; ``listed`` says the value is
     one of several (a list, or the two of a ``between``), as for ``parse_number``."""
-    sql_type = _sql_type(column)
-    needed = (
-        f'Each value in the filter on "{declared.name}" must be a number'
-        if listed
-        else f'The filter on "{declared.name}" needs a number'
-    )
+    sql_type = _stored_type(column)
+    needed = filter_needs(declared, 'number', listed=listed)
     if isinstance(sql_type, Integer):
         return _integer(column, value, needed, declared)
     if not (isinstance(sql_type, Numeric) and not isinstance(sql_type, Float)):  # a Float is a Numeric to SQLAlchemy
@@ -1064,7 +1020,7 @@ def _integer(column: _Expr, value: int | Decimal, needed: str, declared: Column)
     if _fraction(value):
         return literal(float(value), Float())
     number = int(value)  # 8.0 is the whole number 8
-    low, high = _integer_range(_sql_type(column))
+    low, high = _integer_range(_stored_type(column))
     if not low <= number <= high:
         raise mistake('datatables_number_out_of_range', f'{needed} between {low} and {high}.', declared)
     return number
@@ -1121,7 +1077,7 @@ def _digits(value: int | Decimal) -> int:
 def _boolean(column: _Expr, value: bool) -> bool | int:
     """``value`` as the column holds it: 1 or 0 for a number column declared boolean (a MySQL ``TINYINT(1)``), which
     PostgreSQL does not compare with a boolean."""
-    return value if isinstance(_sql_type(column), Boolean) else int(value)
+    return value if isinstance(_stored_type(column), Boolean) else int(value)
 
 
 def _empty(column: _Expr, declared: ColumnType, dialect: Dialect) -> ColumnElement[bool]:
@@ -1168,7 +1124,7 @@ def _all_of(column: _Expr, parts: list[ColumnElement[bool]]) -> ColumnElement[bo
     every row with a value."""
     if not parts:
         return column.is_not(None)
-    return and_(*parts) if len(parts) == _BOTH_BOUNDS else parts[0]
+    return and_(*parts)  # one part compiles as that part alone
 
 
 def _folds(declared: Column, column: _Expr) -> bool:
@@ -1189,7 +1145,7 @@ def _text(column: _Expr) -> ColumnElement[str]:
     ``_number_text``, so that no database writes it with fewer digits than the table shows (PRD-F23)."""
     if _is_text(column) and not isinstance(column.type, Enum):
         return cast('ColumnElement[str]', column)  # its type's Python type is str or a subclass (`_is_text`)
-    if isinstance(_sql_type(column), Float):
+    if isinstance(_stored_type(column), Float):
         return _number_text(column)
     return sql_cast(column, String)
 
@@ -1203,7 +1159,7 @@ def _days(column: _Expr, start: date | None, end: date | None) -> ColumnElement[
     """The column's day lies from ``start``, included, up to ``end``, not included, either of them open, whether it
     holds dates or datetimes: a datetime is compared with the midnight that begins the day, in UTC where the column
     carries a zone."""
-    sql_type = _sql_type(column)
+    sql_type = _stored_type(column)
 
     def at(day: date) -> date | datetime:
         if not isinstance(sql_type, DateTime):
@@ -1234,7 +1190,7 @@ def _one_of(node: AnyOneOf, column: _Expr, values: Sequence[object], dialect: Di
 
 def _value_parts(node: AnyOneOf, column: _Expr, values: Sequence[object]) -> list[ColumnElement[bool]]:
     """The conditions of a list's values, none for a list of an empty entry alone."""
-    if node.type == 'date' and not isinstance(_sql_type(column), Date):
+    if node.type == 'date' and not isinstance(_stored_type(column), Date):
         return [_days(column, *day_bounds(day)) for day in node.values]
     if node.type == 'number' and values:
         return [_numbers_in(node, column, values)]
@@ -1326,7 +1282,10 @@ def _day_text_postgresql(element: _day_text, compiler: SQLCompiler, **kw: object
 @compiles(_day_text, 'mysql')
 @compiles(_day_text, 'mariadb')
 def _day_text_mysql(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
-    return f"DATE_FORMAT({compiler.process(element.clauses, **kw)}, '%%Y-%%m-%%d')"
+    """The first ten characters of the value's text, which MySQL and MariaDB write as ``YYYY-MM-DD ...`` for a date,
+    a ``DATETIME`` and a ``TIMESTAMP`` (in the session's zone). No ``DATE_FORMAT``: its ``%`` is written ``%%`` for a
+    driver with ``%s`` placeholders, and a driver with ``?`` ones sends it doubled, which reads as literal text."""
+    return f'LEFT(CAST({compiler.process(element.clauses, **kw)} AS CHAR), 10)'
 
 
 class _number_text(FunctionElement[str]):  # noqa: N801

@@ -694,10 +694,7 @@ def _global(params: DTParams, declared: Mapping[str, Declared], reading: _Readin
     columns = _global_columns(params, declared, reading.engine)
     if not positive and not negated:
         return None
-    if search.regex:
-        reading.refuse()
-        return None
-    if not columns:
+    if search.regex or not columns:
         reading.refuse()
         return None
     return _global_match(columns, declared, reading.engine, positive, negated)

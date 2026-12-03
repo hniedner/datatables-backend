@@ -141,6 +141,33 @@ saved state match their entries against `filter`, the value (:2774-2776, :3057-3
 `preSelect` names the stored value, unescaped. The pane sorts by `label`, so an escaped label sorts by its escaped
 text: only labels holding `&`, `<`, `>`, `"` or `'` can move.
 
+## A dotted or numeric `data` (2026-12-03, #390)
+
+Run on 2026-12-03 with the packages and jsdom above, on both majors, before the parser read such a key (#390) [RUN].
+The harness below with its `CASES` replaced by two tables, each answered with the same `searchPanes.options` on every
+request and clicked `Name: ann`, then `Status: open`:
+
+- nested-object rows `{user: {name: 'ann'}, status: 'open'}` (three rows), columns `{data: 'user.name'}` and
+  `{data: 'status'}`, options keyed `user.name` (P), or nested as `{user: {name: [...]}}` (P2);
+- array rows `['ann', 'open']` (three rows), columns `{data: 0}` and `{data: 1}`, options keyed `0` and `1` (Q);
+- P and Q again with `submitAs: 'json'` (DataTables 3 only; DataTables 2 stops there, as at case M).
+
+| Case | `columns[i][data]` sent | Selection sent | `searchPanesLast` | Panes |
+| --- | --- | --- | --- | --- |
+| P | `user.name`, `status` | `searchPanes[user.name][0]=ann`, then `searchPanes[status][0]=open` too | `user.name`, then `status` | both listed |
+| P2 | as P | `searchPanes[status][0]=open` only | `status` | Name "No data available in table" |
+| Q | `0`, `1` | `searchPanes[0][0]=ann`, then `searchPanes[1][0]=open` too | `0`, then `1` | both listed |
+| P, JSON | `"user.name"`, `"status"` | `{"user.name": {"0": "ann"}, "status": {}}` | `"user.name"` | both listed |
+| Q, JSON | `0`, `1` (JSON numbers) | `{"0": {"0": "ann"}, "1": {}}` | `"0"`, then `"1"` (text) | both listed |
+
+- The first segment under `searchPanes` is the column's `data` as it is, a dot or a number included, and the answer's
+  list is read by that flat text: a nested key is not found (P2). `searchPanes_null` carries the same key.
+- `searchPanesLast` is text in a JSON body too, though `columns[i].data` is a JSON number there: SearchPanes itself
+  never sends it as a number.
+- What follows (owner-approved PRD-P7 first sentence, 2026-12-03): the parser reads that segment as a key, as a JSON
+  body holds it, not as a path or an index (PRD-P7); a whole number naming a column in `searchPanesLast` or `origData`
+  is read as its text, for a client that builds its own request (PRD-P20).
+
 ## The harness
 
 `node run338.cjs <jsdom package dir> <datatables.net package dir> <datatables.net-select package dir>

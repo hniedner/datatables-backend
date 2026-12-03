@@ -14,7 +14,6 @@ from collections.abc import Awaitable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
-from dataclasses import field
 from dataclasses import replace
 from decimal import Decimal
 import json
@@ -28,6 +27,7 @@ from typing import assert_never
 from typing import cast
 from typing import get_args
 
+from ._plan import MAX_OPTIONS
 from ._plan import AnyEquals
 from ._plan import AnyOneOf
 from ._plan import Capabilities
@@ -51,10 +51,10 @@ from ._plan import check_flags
 from ._plan import check_hook
 from ._plan import check_max_options
 from ._plan import check_name
+from ._plan import check_one_of
 from ._plan import check_options
 from ._plan import check_searchbuilder_options
 from ._plan import check_type
-from ._plan import counted_columns
 from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
@@ -68,18 +68,17 @@ from ._plan import refused
 from ._plan import refused_with_counts
 from ._plan import too_many_rows
 from .cache import AsyncTotalStore
+from .cache import AsyncWaits
 from .cache import KeptList
 from .cache import OptionsCache
+from .cache import SyncWaits
 from .cache import TotalStore
 from .cache import check_at_least_one
 from .cache import check_options_cache
 from .cache import check_total_cache
+from .cache import drive
 from .cache import key_digest
-from .cache import read_total
-from .cache import read_total_async
 from .cache import require_sync_store
-from .cache import write_total
-from .cache import write_total_async
 from .columns import Column
 from .columns import ColumnType
 from .protocol import ALL_ROWS
@@ -231,6 +230,36 @@ class _AsyncMappingClient(Protocol):
     def field_caps(self, *, index: str, params: Mapping[str, str]) -> Awaitable[Mapping[str, object]]: ...
 
 
+class _SyncOS(SyncWaits):
+    """``fetch_sync``'s client in the one flow: each call answers at once."""
+
+    def __init__(self, client: _SyncClient) -> None:
+        self.client: _SyncClient = client
+
+    async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
+        return self.client.search(index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
+        return self.client.count(index=index, body=body)
+
+
+class _AsyncOS(AsyncWaits):
+    """``fetch``'s client in the one flow: each call is awaited."""
+
+    def __init__(self, client: _AsyncClient) -> None:
+        self.client: _AsyncClient = client
+
+    async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
+        return await self.client.search(index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
+        return await self.client.count(index=index, body=body)
+
+
+#: The client a flow sends its calls and reads its stores through
+type _Waits = _SyncOS | _AsyncOS
+
+
 #: A query, a clause of one or a sort entry, as the request body carries it; its values are not looked into, so
 #: ``object`` is enough
 type _Query = dict[str, object]
@@ -282,22 +311,20 @@ class _Request:
     count: _CountBody | None  # None: nothing filters, so the filtered count is the total
     #: The counts run first (PRD-C11): the page is past the result window, or all rows (`length` -1) are asked for,
     #: which the filtered count sizes
-    counted: bool = False
-    flipped: list[_Query] = field(default_factory=list)  # the sort of a reversed page (PRD-C10), if counted
+    counted: bool
+    flipped: list[_Query]  # the sort of a reversed page (PRD-C10), if counted
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
     #: async requests of one table run half way together. Empty when the table has no cache.
-    key: str = ''
-    #: The SearchPanes lists the request asks for, by the key each goes under
-    lists: tuple[tuple[str, Column], ...] = ()
+    key: str
     #: Every list the answer carries (PRD-R8)
-    listing: Listing = field(default_factory=lambda: Listing({}, {}, {}))
+    listing: Listing
     #: The query every list is read under: the base filter and the scope
-    list_query: _Query = field(default_factory=dict)
+    list_query: _Query
     #: The counts of PRD-R8 are asked for and can differ from the totals
-    counts_asked: bool = False
+    counts_asked: bool
     #: The pane ``searchPanesLast`` names, by key, the clause of its selection, which its own list's counts leave out,
     #: and the search's query without it; None when it names no pane holding a value
-    last_pane: tuple[str, _Query, _Query] | None = None
+    last_pane: tuple[str, _Query, _Query] | None
 
     @property
     def filtered_count(self) -> _CountBody:
@@ -348,7 +375,7 @@ class SearchTable:
         row_hooks: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_result_window: int = _MAX_RESULT_WINDOW,
-        max_options: int = 1000,
+        max_options: int = MAX_OPTIONS,
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
     ) -> None:
@@ -409,41 +436,42 @@ class SearchTable:
         counts. Any other failure raises, a partial
         answer as ``PartialResultError``.
         """
+        return await self._fetch(params, _AsyncOS(client), scope)
+
+    async def _fetch(self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None) -> DTResponse:
+        """``fetch`` and ``fetch_sync``, written once: each call to the cluster goes through ``waits``."""
         lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
             request = self._request(params, scope, lists)
         except InvalidFilterError as found:
-            query = self._limits_query(scope)
-            kept = await self._read_async(lists.columns(refused=True), query, client)
+            kept = await self._read(lists.columns(refused=True), self._limits_query(scope), waits)
             return extension_lists(refused(params, found), lists, kept)
         if request.counted:
-            return await self._fetch_counted(params, request, client)
-        return await self._fetch_within(params, request, client)
+            return await self._fetch_counted(params, request, waits)
+        return await self._fetch_within(params, request, waits)
 
-    async def _fetch_counted(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
+    async def _fetch_counted(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """A page the counts decide: the filtered count runs first, and the total's when ``_total`` needs one
         (PRD-C11). Then comes the search they size (``_counted_page``) or, when there is none, its answer."""
-        filtered = self._count(await client.count(index=self.index, body=request.filtered_count))
-        total = await self._total_async(client, request, filtered)
+        filtered = self._count(await waits.count(index=self.index, body=request.filtered_count))
+        total = await self._total(waits, request, filtered)
         page = self._counted_page(params, request, total, filtered)
         if isinstance(page, DTResponse):
-            return await self._with_lists_async(page, request, client)
+            return await self._with_lists(page, request, waits)
         body, reverse = page
-        answer = await client.search(index=self.index, body=body)
+        answer = await waits.search(index=self.index, body=body)
         _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
-        return await self._with_lists_async(
-            self._response(params, answer, total, filtered, reverse=reverse), request, client
-        )
+        return await self._with_lists(self._response(params, answer, total, filtered, reverse=reverse), request, waits)
 
-    async def _fetch_within(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
+    async def _fetch_within(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """A page within the window: the search first; then a count of its query when the search's total is only a
         lower bound; then the total (``_total``)."""
-        answer = await client.search(index=self.index, body=request.search)
+        answer = await waits.search(index=self.index, body=request.search)
         filtered = self._filtered(answer)
         if _lower_bound(answer):
-            filtered = self._count(await client.count(index=self.index, body=request.filtered_count))
-        total = await self._total_async(client, request, filtered)
-        return await self._with_lists_async(self._response(params, answer, total, filtered), request, client)
+            filtered = self._count(await waits.count(index=self.index, body=request.filtered_count))
+        total = await self._total(waits, request, filtered)
+        return await self._with_lists(self._response(params, answer, total, filtered), request, waits)
 
     def fetch_sync(
         self, params: DTParams, client: _SyncClient, /, *, scope: Mapping[str, object] | None = None
@@ -455,36 +483,7 @@ class SearchTable:
         """
         if self.total_cache is not None:
             require_sync_store(self.total_cache)
-        lists = listing(params, self.columns, builder=self.searchbuilder_options)
-        try:
-            request = self._request(params, scope, lists)
-        except InvalidFilterError as found:
-            kept = self._read(lists.columns(refused=True), self._limits_query(scope), client)
-            return extension_lists(refused(params, found), lists, kept)
-        if request.counted:
-            return self._fetch_counted_sync(params, request, client)
-        return self._fetch_within_sync(params, request, client)
-
-    def _fetch_counted_sync(self, params: DTParams, request: _Request, client: _SyncClient) -> DTResponse:
-        """``_fetch_counted`` on a sync client."""
-        filtered = self._count(client.count(index=self.index, body=request.filtered_count))
-        total = self._total(client, request, filtered)
-        page = self._counted_page(params, request, total, filtered)
-        if isinstance(page, DTResponse):
-            return self._with_lists(page, request, client)
-        body, reverse = page
-        answer = client.search(index=self.index, body=body)
-        _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
-        return self._with_lists(self._response(params, answer, total, filtered, reverse=reverse), request, client)
-
-    def _fetch_within_sync(self, params: DTParams, request: _Request, client: _SyncClient) -> DTResponse:
-        """``_fetch_within`` on a sync client."""
-        answer = client.search(index=self.index, body=request.search)
-        filtered = self._filtered(answer)
-        if _lower_bound(answer):
-            filtered = self._count(client.count(index=self.index, body=request.filtered_count))
-        total = self._total(client, request, filtered)
-        return self._with_lists(self._response(params, answer, total, filtered), request, client)
+        return drive(self._fetch(params, _SyncOS(client), scope))
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 
@@ -540,10 +539,7 @@ class SearchTable:
         """The fields the check asks about, as ``_field_caps`` takes them: each checked column's field and the
         keyword sub-field of a ``text+keyword`` one."""
         fields = [
-            field
-            for column in self._checked()
-            for field in (column.source, _keyword(column) if _type_of(column) == 'string' else None)
-            if field is not None
+            field for column in self._checked() for field in (column.source, _keyword(column)) if field is not None
         ]
         return ','.join(dict.fromkeys(fields))
 
@@ -598,19 +594,16 @@ class SearchTable:
         mistakes = Mistakes()
         request = plan(params, self.columns, _describe, mistakes)
         limits = self._limits(scope)
-        must: list[_Query] = list(limits)
-        must.extend(_compile(search) for search in request.global_searches)
-        for column_search in request.column_searches:
-            with mistakes.part():
-                must.append(_compile(column_search))
-        if request.search_builder is not None:
+        clauses: list[tuple[Filter | Group, _Query]] = []
+        for node in request.filters:
             with mistakes.part():  # a number the field refuses (step 3) waits for the plan's own, earlier mistakes
-                must.append(_compile(request.search_builder))
+                clauses.append((node, _compile(node)))
         mistakes.raise_first()
+        must = [*limits, *(clause for _, clause in clauses)]
         # The last step of PRD-E3, so any other mistake won
         counted = params.length == ALL_ROWS or params.start + params.length > self.max_result_window
         search: _SearchBody = {
-            'query': {'bool': {'must': must}} if must else {'match_all': {}},
+            'query': _all(must),
             'from': params.start,
             'size': params.length,  # all rows: `_counted_page` sets it from the filtered count
             'track_total_hits': True,
@@ -618,7 +611,7 @@ class SearchTable:
             '_source': [column.source for column in self.columns if column.source != _DOCUMENT_ID],
             'sort': _sort(request, self.unique_key),
         }
-        count: _CountBody = {'query': {'bool': {'must': limits}} if limits else {'match_all': {}}}
+        count: _CountBody = {'query': _all(limits)}
         flipped = _sort(request, self.unique_key, flip=True) if counted else []
         key = (
             key_digest(f'{self.index} {json.dumps(limits, sort_keys=True, default=str)}')
@@ -626,10 +619,19 @@ class SearchTable:
             else ''
         )
         asked = counts_asked(params, filtered=request.filtered)
-        last_pane = _last_pane(request, must, len(limits) + len(request.global_searches))
-        panes = tuple(lists.panes.items())
+        last_pane = _last_pane(request, limits, clauses)
         filtered = count if request.filtered else None
-        return _Request(search, filtered, counted, flipped, key, panes, lists, count['query'], asked, last_pane)
+        return _Request(
+            search=search,
+            count=filtered,
+            counted=counted,
+            flipped=flipped,
+            key=key,
+            listing=lists,
+            list_query=count['query'],
+            counts_asked=asked,
+            last_pane=last_pane,
+        )
 
     def _limits(self, scope: Mapping[str, object] | None) -> list[_Query]:
         """The base filter and the scope, which limit every count; an empty mapping is no clause, which OpenSearch would
@@ -638,8 +640,7 @@ class SearchTable:
 
     def _limits_query(self, scope: Mapping[str, object] | None) -> _Query:
         """The query of the base filter and the scope, the one option lists are read under (PRD-R8)."""
-        limits = self._limits(scope)
-        return {'bool': {'must': limits}} if limits else {'match_all': {}}
+        return _all(self._limits(scope))
 
     def _list_body(self, lists: Sequence[tuple[str, Column]], query: _Query) -> _ListBody:
         """One search of the option lists under ``query``, the base filter and the scope (PRD-R8): for each listed
@@ -653,11 +654,8 @@ class SearchTable:
     def _column_aggs(self, index: int, column: Column) -> dict[str, _Query]:
         """A listed column's two aggregations: a ``terms`` aggregation of its values, one more bucket than
         ``max_options``, and a ``filter`` aggregation of the documents its empty option selects (PRD-F47)."""
-        string = _type_of(column) == 'string'
-        field = cast('str', _keyword(column)) if string else column.source  # a listed string has a keyword field
-        empty: list[_Query] = [_compile(Empty(column, _type_of(column)))]
-        if string:
-            empty.append({'term': {field: ''}})
+        field = cast('str', _keyword(column))  # a listed string has a keyword field; any other column, its own
+        empty = _empty_option(column, blank=_type_of(column) == 'string')
         return {
             f'values{index}': {'terms': {'field': field, 'size': self.max_options + 1}},
             f'empty{index}': {'filter': _any(empty) if len(empty) > 1 else empty[0]},
@@ -689,31 +687,19 @@ class SearchTable:
         # answer a bare number
         return int(total['value'] if isinstance(total, Mapping) else total)
 
-    def _total(self, client: _SyncClient, request: _Request, filtered: int) -> int:
+    async def _total(self, waits: _Waits, request: _Request, filtered: int) -> int:
         """``recordsTotal``: ``filtered`` when the request filters nothing, else the store's, else a count of the
-        limits. A total the store does not already hold is written to it; a stored one is returned as it is."""
+        limits. Every total not read from the store is written to it: the page's on each request that filters
+        nothing, and a count's."""
         if request.count is None:
             total = filtered
         else:
-            cached = read_total(self.total_cache, request.key) if self.total_cache is not None else None
+            cached = await waits.read_total(self.total_cache, request.key) if self.total_cache is not None else None
             if cached is not None:
                 return cached
-            total = self._count(client.count(index=self.index, body=request.count))
+            total = self._count(await waits.count(index=self.index, body=request.count))
         if self.total_cache is not None:
-            write_total(self.total_cache, request.key, total)
-        return total
-
-    async def _total_async(self, client: _AsyncClient, request: _Request, filtered: int) -> int:
-        """``_total`` for ``fetch``: it awaits the client, and the store when that is async."""
-        if request.count is None:
-            total = filtered
-        else:
-            cached = await read_total_async(self.total_cache, request.key) if self.total_cache is not None else None
-            if cached is not None:
-                return cached
-            total = self._count(await client.count(index=self.index, body=request.count))
-        if self.total_cache is not None:
-            await write_total_async(self.total_cache, request.key, total)
+            await waits.write_total(self.total_cache, request.key, total)
         return total
 
     def _count(self, answer: Mapping[str, object]) -> int:
@@ -758,68 +744,48 @@ class SearchTable:
         )
         return refused_with_counts(params, beyond, total, filtered)
 
-    def _with_lists(self, response: DTResponse, request: _Request, client: _SyncClient) -> DTResponse:
+    async def _with_lists(self, response: DTResponse, request: _Request, waits: _Waits) -> DTResponse:
         """``response`` with the option lists it carries (PRD-R8), read after the page; a refusal carries only
         ColumnControl's. A list the options cache holds is not searched for (PRD-C19)."""
         lists = request.listing.columns(refused=response.errorCode is not None)
-        kept = self._read(lists, request.list_query, client)
-        if request.lists and response.errorCode is None:
-            listed = {key: kept[column.name] for key, column in request.lists}
-            counted = self._to_count(request, listed)
+        kept = await self._read(lists, request.list_query, waits)
+        panes = request.listing.panes
+        if panes and response.errorCode is None:
+            counted = self._to_count(request, kept)
+            counts: dict[str, KeptList] = {}
             if counted:
-                answer = client.search(index=self.index, body=self._counts_body(counted, request))
-                response.searchPanes = option_lists(listed, self._counts(answer, counted))
-            else:
-                response.searchPanes = option_lists(listed)
+                answer = await waits.search(index=self.index, body=self._counts_body(counted, request))
+                counts = self._counts(answer, counted)
+            response.searchPanes = option_lists(panes, kept, counts)
         return extension_lists(response, request.listing, kept)
 
-    async def _with_lists_async(self, response: DTResponse, request: _Request, client: _AsyncClient) -> DTResponse:
-        """``_with_lists`` on an async client."""
-        lists = request.listing.columns(refused=response.errorCode is not None)
-        kept = await self._read_async(lists, request.list_query, client)
-        if request.lists and response.errorCode is None:
-            listed = {key: kept[column.name] for key, column in request.lists}
-            counted = self._to_count(request, listed)
-            if counted:
-                answer = await client.search(index=self.index, body=self._counts_body(counted, request))
-                response.searchPanes = option_lists(listed, self._counts(answer, counted))
-            else:
-                response.searchPanes = option_lists(listed)
-        return extension_lists(response, request.listing, kept)
-
-    def _read(self, columns: Sequence[Column], query: _Query, client: _SyncClient) -> dict[str, KeptList]:
+    async def _read(self, columns: Sequence[Column], query: _Query, waits: _Waits) -> dict[str, KeptList]:
         """Each column's list under ``query``, by its name: from the options cache, else in one search."""
         kept, missing = self._cached(columns, query)
         if missing:
-            kept |= self._lists(client.search(index=self.index, body=self._list_body(missing, query)), missing, query)
-        return kept
-
-    async def _read_async(self, columns: Sequence[Column], query: _Query, client: _AsyncClient) -> dict[str, KeptList]:
-        """``_read`` on an async client."""
-        kept, missing = self._cached(columns, query)
-        if missing:
             body = self._list_body(missing, query)
-            kept |= self._lists(await client.search(index=self.index, body=body), missing, query)
+            kept |= self._lists(await waits.search(index=self.index, body=body), missing, query)
         return kept
 
-    def _to_count(self, request: _Request, listed: Mapping[str, KeptList]) -> list[tuple[str, Column]]:
-        """The listed columns whose counts are read: none unless the request asks for counts (PRD-R8)."""
-        keys = set(counted_columns(listed, asked=request.counts_asked))
-        return [(key, column) for key, column in request.lists if key in keys]
+    def _to_count(self, request: _Request, kept: Mapping[str, KeptList]) -> list[tuple[str, Column]]:
+        """The SearchPanes lists whose counts are read, by key: those whose column has a list in ``kept``, by its name,
+        and none unless the request asks for counts (PRD-R8)."""
+        if not request.counts_asked:
+            return []
+        return [(key, column) for key, column in request.listing.panes.items() if kept[column.name].entries is not None]
 
     def _counts(self, answer: Mapping[str, object], counted: Sequence[tuple[str, Column]]) -> dict[str, KeptList]:
         """The counts of the counts search's ``answer``, by key, as ``_lists`` reads a list; never cached. A column
         whose counts are over the cap gets no list."""
         if partial_answer(answer, index=self.index):
             raise PartialResultError(f'The option counts of {self.index} did not cover every shard.')
-        top = cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
+        top = _aggregations(answer)
+        if top is None:
+            return {key: KeptList(()) for key, _ in counted}
         inner = cast('Mapping[str, Mapping[str, object]]', top.get(_SELECTED, {}))
         counts: dict[str, KeptList] = {}
         for index, (key, column) in enumerate(counted):
-            aggregations = top if f'values{index}' in top else inner
-            terms = cast('_Terms', aggregations[f'values{index}'])
-            empty = int(cast('int', aggregations[f'empty{index}']['doc_count']))
-            counts[key] = kept_list(column, self._counted(column, terms, empty), self.max_options)
+            counts[key] = self._read_list(top if f'values{index}' in top else inner, index, column)
         return counts
 
     def _cached(self, columns: Sequence[Column], query: _Query) -> tuple[dict[str, KeptList], list[tuple[str, Column]]]:
@@ -847,18 +813,22 @@ class SearchTable:
     ) -> dict[str, KeptList]:
         """The option lists of the list search's ``answer``, by key, each kept in the options cache. Raises
         ``PartialResultError`` for an answer not known to cover every shard; an aggregation or a count missing from it
-        raises ``KeyError``, never reads as none."""
+        raises ``KeyError``, never reads as none, unless the answer has no shard at all, where every list is empty."""
         if partial_answer(answer, index=self.index):
             raise PartialResultError(f'The option lists of {self.index} did not cover every shard.')
-        aggregations = cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
+        aggregations = _aggregations(answer)
         kept: dict[str, KeptList] = {}
         for index, (key, column) in enumerate(lists):
-            terms = cast('_Terms', aggregations[f'values{index}'])
-            empty = int(cast('int', aggregations[f'empty{index}']['doc_count']))
-            kept[key] = kept_list(column, self._counted(column, terms, empty), self.max_options)
+            kept[key] = KeptList(()) if aggregations is None else self._read_list(aggregations, index, column)
             if self.options_cache is not None:
                 self.options_cache.put(self._list_key(column, query), kept[key])
         return kept
+
+    def _read_list(self, aggregations: Mapping[str, Mapping[str, object]], index: int, column: Column) -> KeptList:
+        """The list of the ``index``-th column of a list search from its ``aggregations``."""
+        terms = cast('_Terms', aggregations[f'values{index}'])
+        empty = int(cast('int', aggregations[f'empty{index}']['doc_count']))
+        return kept_list(column, self._counted(column, terms, empty), self.max_options)
 
     def _counted(self, column: Column, terms: _Terms, empty: int) -> Counted:
         """One column's values from its ``terms`` aggregation. The list is over the bound when a value was left out
@@ -893,16 +863,16 @@ class SearchTable:
         }
 
 
-def _last_pane(request: Plan, must: Sequence[_Query], first: int) -> tuple[str, _Query, _Query] | None:
-    """The pane ``searchPanesLast`` names: its key, the clause of its selection and the query of ``must`` without it.
-    ``must`` holds the column searches' clauses in the plan's order from index ``first``; it is built whole, as every
-    mistake was raised before."""
+def _last_pane(
+    request: Plan, limits: Sequence[_Query], clauses: Sequence[tuple[Filter | Group, _Query]]
+) -> tuple[str, _Query, _Query] | None:
+    """The pane ``searchPanesLast`` names: its key, the clause of its selection and the search's query without it,
+    ``limits`` and the other ``clauses``, each with the plan's node it was built from."""
     if request.last_pane is None:
         return None
     key, node = request.last_pane
-    at = first + next(index for index, each in enumerate(request.column_searches) if each is node)
-    without = [*must[:at], *must[at + 1 :]]
-    return key, must[at], {'bool': {'must': without}} if without else {'match_all': {}}
+    selection = next(clause for each, clause in clauses if each is node)
+    return key, selection, _all([*limits, *(clause for each, clause in clauses if each is not node)])
 
 
 def _lower_bound(answer: Mapping[str, object]) -> bool:
@@ -919,13 +889,8 @@ def _check_kinds(column: Column) -> None:
     are the server's, never the client's."""
     if not isinstance(column, IndexColumn):
         return
-    kinds = (('text', column.text, _TEXT_KINDS), ('number', column.number, _NUMBER_KINDS))
-    for field_name, written, accepted in kinds:
-        if written is not None and written not in accepted:  # None: not declared
-            raise SchemaError(
-                f'The column "{column.name}" declares {field_name}={written!r}, which is not a kind. Declare one of '
-                f'{", ".join(accepted)}.'
-            )
+    check_one_of(column, 'text', column.text, _TEXT_KINDS, 'kind')
+    check_one_of(column, 'number', column.number, _NUMBER_KINDS, 'kind')
 
 
 def _check_scaling_factor(column: Column) -> None:
@@ -1201,7 +1166,7 @@ def _index_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     if not column.searchable:
         return None
     string = _type_of(column) == 'string'
-    read = [column.source, *([sub] if string and (sub := _keyword(column)) else [])]
+    read = [column.source, *([sub] if (sub := _keyword(column)) else [])]
     for name in dict.fromkeys(read):
         if not all(_searched(entry, string=string) for entry in _types(fields, name).values()):
             return (
@@ -1218,7 +1183,7 @@ def _sort_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | No
     even for an ascending order."""
     if not (key or _describe(column).orderable):
         return None
-    field = (_keyword(column) if _type_of(column) == 'string' else None) or column.source
+    field = _keyword(column) or column.source
     types = _types(fields, field)
     fix = _steps(['orderable'] if _describe(column).orderable else [], key=key)
     if 'wildcard' in types:
@@ -1237,7 +1202,7 @@ def _list_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     2026-11-30)."""
     if not column.options:
         return None
-    field = (_keyword(column) if _type_of(column) == 'string' else None) or column.source
+    field = _keyword(column) or column.source
     types = _types(fields, field)
     if 'wildcard' in types:
         return (
@@ -1287,7 +1252,10 @@ def _kind(column: Column) -> TextKind:
 
 
 def _keyword(column: Column) -> str | None:
-    """The field that holds the whole string (for exact matches, wildcards and sorting); None for analysed text."""
+    """The field that holds the whole value (for exact matches, wildcards and sorting): a column's own field, or a
+    string's keyword field; None for a string that is analysed text only."""
+    if _type_of(column) != 'string':
+        return column.source
     match _kind(column):
         case 'keyword':
             return column.source
@@ -1300,7 +1268,7 @@ def _keyword(column: Column) -> str | None:
 def _sortable(column: Column) -> bool:
     """Whether the index holds something to sort the column by: not for a string that is analysed text only, on
     which OpenSearch refuses the whole search."""
-    return _type_of(column) != 'string' or _keyword(column) is not None
+    return _keyword(column) is not None
 
 
 def _describe(column: Column) -> Capabilities:
@@ -1311,7 +1279,12 @@ def _describe(column: Column) -> Capabilities:
     PRD-D20)."""
     kind = _type_of(column)
     orderable = _sortable(column) if column.orderable is None else column.orderable
-    return Capabilities(kind, orderable, searched=kind == 'string', value_search=True, whole_string=_sortable(column))
+    return Capabilities(kind, orderable, searched=kind == 'string', whole_string=_sortable(column))
+
+
+def _all(clauses: Sequence[_Query]) -> _Query:
+    """Every clause; with none, a query that matches every document."""
+    return {'bool': {'must': list(clauses)}} if clauses else {'match_all': {}}
 
 
 def _any(clauses: list[_Query]) -> _Query:
@@ -1573,18 +1546,26 @@ def _json(value: object) -> object:
     return float(value) or 0  # a falsy float is 0.0 or -0.0
 
 
+def _empty_option(column: Column, *, blank: bool) -> list[_Query]:
+    """The clauses of a list's empty entry: a document without the field, and with ``blank`` one whose whole string
+    is ``''`` too, where the column has a keyword field to hold it."""
+    clauses = [_compile(Empty(column, _type_of(column)))]
+    if blank and (whole := _keyword(column)) is not None:
+        clauses.append({'term': {whole: ''}})
+    return clauses
+
+
 def _one_of(node: AnyOneOf) -> _Query:
     """A list of exact values, and the documents without the field where the list holds an empty entry (PRD-F17,
     PRD-F20), which is never one of the values sent."""
     column = node.column
-    missing = [_compile(Empty(column, node.type))] if node.empty else []
-    if isinstance(node, TextOneOf) and node.blank and (whole := _keyword(column)) is not None:
-        missing.append({'term': {whole: ''}})  # a pane's empty option or a ColumnControl list's (PRD-F47, PRD-F45)
+    # `blank`: a pane's empty option or a ColumnControl list's (PRD-F47, PRD-F45), never set without `empty`
+    missing = _empty_option(column, blank=isinstance(node, TextOneOf) and node.blank) if node.empty else []
     if node.type == 'date':  # each day as the range `=` gives it
         days = [_compile(Days(column, *day_bounds(day))) for day in node.values]
         return _any([*days, *missing])
     # The plan lets no list of values through on analysed text (PRD-D19), only an all-empty one, which names no field
-    field = _keyword(column) if node.type == 'string' else column.source
+    field = _keyword(column)
     if field is not None and node.type == 'string' and _folds(column):
         # A terms query takes no case_insensitive, so a list of strings is one term query for each value
         return _any([*(_term(column, field, str(value)) for value in node.values), *missing])
@@ -1606,15 +1587,11 @@ def _sort(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list
     its least value ascending and its greatest descending, so a flipped entry names the ``mode`` of the direction it
     flips, or it would not reverse the order it flips."""
     descending = bool(request.order) and request.order[0].descending
-    entries = [(item.column, item.type, item.descending) for item in request.order]
-    entries += [
-        (column, _type_of(column), descending)
-        for column in key
-        if all(column is not item.column for item in request.order)
-    ]
+    entries = [(item.column, item.descending) for item in request.order]
+    entries += [(column, descending) for column in key if all(column is not item.column for item in request.order)]
     sort: list[_Query] = []
-    for column, kind, original in entries:
-        name = (_keyword(column) if kind == 'string' else None) or column.source
+    for column, original in entries:
+        name = _keyword(column) or column.source
         reverse = original != flip
         placed = {'order': 'desc', 'missing': '_last'} if reverse else {'order': 'asc', 'missing': '_first'}
         if flip:
@@ -1644,13 +1621,25 @@ def _whole_number(value: object, minimum: int) -> int | None:
     return value if type(value) is int and value >= minimum else None
 
 
+def _aggregations(answer: Mapping[str, object]) -> Mapping[str, Mapping[str, object]] | None:
+    """The aggregations of a complete answer; None for one with no shard (a pattern that matches no index), which holds
+    none (RUN on OpenSearch 3.10.0), so every list it reads is empty. Any other answer without them raises
+    ``KeyError``, never reads as no lists."""
+    if cast('Mapping[str, object]', answer['_shards'])['total'] == 0:
+        return None
+    return cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
+
+
 def partial_answer(answer: object, *, index: str) -> bool:
     """Whether a search or count answer is not known to cover every shard, and so must not be shown as complete.
 
-    Returns True for an unverifiable answer as well as a partial one. Partial: a shard failed or the search timed out
-    (OpenSearch answers 200 with the shards that did answer). Unverifiable: ``_shards`` or its counts, or
-    ``timed_out``, are missing or of the wrong type, or the answer is not a mapping. It logs at ERROR when it returns
-    True, with counts and names, never values. It is meant for the answers of ``search`` and ``count``.
+    Returns True for an unverifiable answer as well as a partial one. Partial: a shard failed, the search timed out
+    (OpenSearch answers 200 with the shards that did answer), or a remote cluster was skipped (``_clusters.skipped``,
+    with ``skip_unavailable``). Unverifiable: ``_shards`` or its counts, or ``timed_out``, are missing or of the wrong
+    type, or the answer is not a mapping. It logs at ERROR when it returns True, with counts and names, never values.
+    An answer with no shard at all (a pattern that matches no index) covers every shard there is: it returns False
+    and logs one WARNING, ``opensearch_answer_no_shard``, naming the index. It is meant for the answers of ``search``
+    and ``count``.
     """
     if not isinstance(answer, Mapping):
         log.error('opensearch_answer_unverifiable', extra={'index': index, 'unreadable': ['answer']})
@@ -1658,29 +1647,53 @@ def partial_answer(answer: object, *, index: str) -> bool:
     fields = cast('Mapping[str, object]', answer)
     shards = fields.get('_shards')
     shard_fields: Mapping[str, object] = cast('Mapping[str, object]', shards) if isinstance(shards, Mapping) else {}
-    total = _whole_number(shard_fields.get('total'), 1)
-    successful = _whole_number(shard_fields.get('successful'), 0)
-    failed = _whole_number(shard_fields.get('failed'), 0)
-    timed_out = fields.get('timed_out')
-    # A shard may be missing from the answer without being counted as failed
-    missing = total is not None and successful is not None and successful < total
-    if failed or missing or timed_out is True:
-        log.error(
-            'opensearch_answer_partial',
-            extra={
-                'index': index,
-                'timed_out': timed_out is True,
-                'shards_total': total,
-                'shards_successful': successful,
-                'shards_failed': failed,
-            },
-        )
+    counts = {name: _whole_number(shard_fields.get(name), 0) for name in ('total', 'successful', 'failed')}
+    if _partial(fields, counts, index):
         return True
-    counts = (('_shards.total', total), ('_shards.successful', successful), ('_shards.failed', failed))
-    unreadable = ['_shards'] if not isinstance(shards, Mapping) else [name for name, value in counts if value is None]
-    if 'timed_out' in fields and not isinstance(timed_out, bool):
-        unreadable.append('timed_out')
-    if unreadable:
+    if unreadable := _unread(fields, counts):
         log.error('opensearch_answer_unverifiable', extra={'index': index, 'unreadable': unreadable})
         return True
+    if counts['total'] == 0:
+        log.warning('opensearch_answer_no_shard', extra={'index': index})
     return False
+
+
+def _partial(fields: Mapping[str, object], counts: Mapping[str, int | None], index: str) -> bool:
+    """Whether the answer says it is partial (``partial_answer``), logged at ERROR when it is."""
+    total, successful, failed = counts['total'], counts['successful'], counts['failed']
+    # A shard may be missing from the answer without being counted as failed
+    missing = total is not None and successful is not None and successful < total
+    timed_out = fields.get('timed_out') is True
+    if not (failed or missing or timed_out or _skipped_clusters(fields)):
+        return False
+    log.error(
+        'opensearch_answer_partial',
+        extra={
+            'index': index,
+            'timed_out': timed_out,
+            'shards_total': total,
+            'shards_successful': successful,
+            'shards_failed': failed,
+        },
+    )
+    return True
+
+
+def _skipped_clusters(fields: Mapping[str, object]) -> bool:
+    """Whether a cross-cluster search skipped a remote cluster, whose shards are then in no count of ``_shards``."""
+    clusters = fields.get('_clusters')
+    if not isinstance(clusters, Mapping):
+        return False
+    skipped = cast('Mapping[str, object]', clusters).get('skipped')
+    return type(skipped) is int and skipped > 0
+
+
+def _unread(fields: Mapping[str, object], counts: Mapping[str, int | None]) -> list[str]:
+    """What of the answer could not be read, by its path: ``_shards`` or its counts, and ``timed_out``."""
+    if isinstance(fields.get('_shards'), Mapping):
+        unreadable = [f'_shards.{name}' for name, value in counts.items() if value is None]
+    else:
+        unreadable = ['_shards']
+    if 'timed_out' in fields and not isinstance(fields['timed_out'], bool):
+        unreadable.append('timed_out')
+    return unreadable

@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from datetime import UTC
 from datetime import date
 from datetime import datetime
+import gc
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -223,6 +224,20 @@ def session(database: tuple[str, str]) -> Iterator[Session]:
 
 
 @pytest.fixture
+def no_full_collection() -> Iterator[None]:
+    """No garbage collection while a test with a 0.3 s TTL runs, which expects a read a few milliseconds after a store
+    to find the entry. A full collection of the suite's garbage took 0.23 to 0.26 s on a laptop and runs slower on CI;
+    one between the store and that read expires the entry (the likely cause of two failures of the same test on CI's
+    psycopg2 leg). Collected once before the test instead."""
+    gc.collect()
+    gc.disable()
+    try:
+        yield
+    finally:
+        gc.enable()
+
+
+@pytest.fixture
 async def async_session(database: tuple[str, str]) -> AsyncIterator[AsyncSession]:
     engine = async_engine(database[1])
     async with AsyncSession(engine) as session:
@@ -281,6 +296,15 @@ def request(
         for name in names
     ]
     return parse_request({'draw': 1, 'start': 0, 'length': 10, 'columns': columns, **body})
+
+
+def form_request(datas: tuple[str, ...], *pairs: tuple[str, str]) -> DTParams:
+    """A form body as DataTables posts it: one searchable column per ``data`` in ``datas`` (text, as a form carries an
+    integer `data` too), with ``pairs`` added: ``searchPanes[user.name][0]=ann`` and the like."""
+    form = [('draw', '1'), ('start', '0'), ('length', '10')]
+    for index, data in enumerate(datas):
+        form += [(f'columns[{index}][data]', data), (f'columns[{index}][searchable]', 'true')]
+    return parse_request([*form, *pairs])
 
 
 #: PRD-E2's list, closed: the only codes a user error is answered with

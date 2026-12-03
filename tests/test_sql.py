@@ -12,6 +12,7 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from decimal import Decimal
+import enum
 import logging
 import math
 import os
@@ -56,6 +57,7 @@ from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects import sqlite
+from sqlalchemy.dialects.mysql import mariadbconnector
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
@@ -99,6 +101,7 @@ from .conftest import columncontrol_list
 from .conftest import criterion
 from .conftest import exact_values
 from .conftest import flat
+from .conftest import form_request
 from .conftest import labelled
 from .conftest import nested
 from .conftest import people
@@ -265,6 +268,28 @@ async def test_the_async_fetch_answers_like_the_sync_one(session: Session, async
     assert (await table.fetch(params, async_session)) == table.fetch_sync(params, session)
 
 
+@pytest.mark.usefixtures('item_rows')
+async def test_fetch_sync_answers_on_the_session_an_async_sessions_run_sync_hands_over(
+    session: Session, async_session: AsyncSession
+):
+    """`AsyncSession.run_sync` hands its function a sync `Session` whose every statement switches to a greenlet that
+    awaits the async driver: `fetch_sync` on it answers as on a plain `Session`, with both caches, the counts and the
+    option lists read."""
+    session.commit()  # the async session reads the rows too
+
+    def cached() -> SQLTable:
+        return item_table(
+            options=('colour', 'active'), total_cache=TotalCache(ttl=60), options_cache=OptionsCache(ttl=60)
+        )
+
+    params = item_request(searchPanes={'active': ['true']}, searchPanesLast='active', **CASCADE)
+    expected = cached().fetch_sync(params, session)
+    assert expected.searchPanes is not None
+    table = cached()
+    for _ in range(2):  # the second draw is served by the caches
+        assert await async_session.run_sync(lambda sync: table.fetch_sync(params, sync)) == expected
+
+
 async def test_an_async_connection_works_too(async_session: AsyncSession):
     connection = await async_session.connection()
     assert ids(await table.fetch(request(*ALL), connection)) == [1, 2, 3, 4, 5]
@@ -324,6 +349,30 @@ def test_a_base_filter_that_is_no_condition_fails_when_the_table_is_built(given:
     runs it, so the mistake would reach a user; found at start-up, naming the fix."""
     with pytest.raises(TypeError, match=r'base_filter.*sqlalchemy\.text'):
         SQLTable(people, COLUMNS, base_filter=given)
+
+
+class _Mapped(DeclarativeBase):
+    pass
+
+
+class MappedPerson(_Mapped):
+    """A mapped class over `dtb_test_people`, which an app may pass where the table belongs."""
+
+    __tablename__ = people.name
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+
+@pytest.mark.parametrize(
+    ('given', 'fix'),
+    [(MappedPerson, r'MappedPerson\.__table__'), (select(people), r'\.subquery\(\)')],
+    ids=['mapped-class', 'select'],
+)
+def test_a_source_that_is_no_table_join_or_subquery_fails_when_the_table_is_built_naming_the_fix(given: Any, fix: str):
+    """SPEC-A7.2: a mapped class or a `select()` as the source raised SQLAlchemy's bare `AttributeError` ("has no
+    attribute 'columns'"), which names neither the argument nor the fix; it is a `TypeError` naming `source` and how to
+    pass a table (`Model.__table__`) or a subquery (`select(...).subquery()`)."""
+    with pytest.raises(TypeError, match=rf'source.*{fix}'):
+        SQLTable(given, [Column('id')])
 
 
 def test_sql_text_and_a_mapped_attribute_are_conditions_of_the_whole_answer(session: Session):
@@ -1667,7 +1716,8 @@ def test_a_mysql_timestamp_is_read_through_the_session_time_zone(session: Sessio
     """SPEC-F21.12 (PRD-F21): a TIMESTAMP is stored as UTC and read back in the session's `time_zone`, and the library
     adds no conversion, so `=` finds it by the day of that zone. 23:30 UTC on the 15th, written in a UTC session, is
     01:30 on the 16th in a session at +02:00, which the 16th finds and the 15th does not; back in UTC the 15th finds
-    it. The zone is set on this session's own connection and restored."""
+    it. A free-text search reads the day text in the same zone (SPEC-F23.2), which catches a day text that leaves the
+    session's zone. The zone is set on this session's own connection and restored."""
     dialect = session.get_bind().dialect.name
     if dialect not in ('mysql', 'mariadb'):
         pytest.skip('SPEC-F21.12 is about a MySQL or MariaDB TIMESTAMP, which no other engine has')
@@ -1684,10 +1734,15 @@ def test_a_mysql_timestamp_is_read_through_the_session_time_zone(session: Sessio
         def found(day: str) -> list[Any]:
             return ids(table.fetch_sync(request('id', 'at', **criterion('at', '=', day)), session))
 
+        def searched(day: str) -> list[Any]:  # the day text of a free-text search (SPEC-F23.2)
+            return ids(table.fetch_sync(request('id', 'at', column_search={'at': {'value': day}}), session))
+
         session.execute(text("SET time_zone = '+02:00'"))
         assert (found('2026-07-16'), found('2026-07-15')) == ([1], [])
+        assert (searched('2026-07-16'), searched('07-15')) == ([1], [])
         session.execute(text("SET time_zone = '+00:00'"))
         assert (found('2026-07-15'), found('2026-07-16')) == ([1], [])
+        assert (searched('2026-07-15'), searched('07-16')) == ([1], [])
     finally:
         session.execute(text('SET time_zone = :zone'), {'zone': original})
 
@@ -3553,6 +3608,18 @@ def test_the_38_digits_of_sql_server_are_counted_as_it_counts_them(value: str, s
         assert all(isinstance(kind, Numeric) and (kind.precision, kind.scale) == (None, None) for kind in source.types)
 
 
+def test_the_mysql_day_text_holds_no_percent_sign_a_driver_could_leave_doubled():
+    """SPEC-F23.2: SQLAlchemy writes `%` as `%%` for MySQL, which a `%s` driver turns back into `%` and a `?` driver
+    (`mariadb+mariadbconnector`) sends as it is, where `DATE_FORMAT` reads `%%Y-%%m-%%d` as that literal text: a search
+    over a date column would then find no date. No CI leg runs such a driver, so the day text compiled for it is
+    checked: it holds no `%` at all, and the MySQL and MariaDB legs show it finds the days."""
+    table = SQLTable(people, [Column('id'), Column('born')])
+    source: Any = Compiling(mariadbconnector.dialect())
+    assert table.fetch_sync(request('id', 'born', column_search={'born': {'value': '2024'}}), source).error is None
+    assert source.statements
+    assert not [statement for statement in source.statements if '%' in statement]
+
+
 def integer_numbers() -> SQLTable:
     numbers = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('i', Integer))
     return SQLTable(numbers, [Column('id'), Column('i')])
@@ -3609,15 +3676,25 @@ class CountedBig(TypeDecorator[int]):
     cache_ok = True
 
 
-def test_an_integer_type_under_a_type_decorator_keeps_its_range(session: Session):
-    """SPEC-F25.2: a `TypeDecorator` over a `BigInteger` holds 64 bits, so `= 2^40` is answered and `= 2^63` is refused
-    with the 64-bit bounds. It catches the range read from the decorator itself, which is no `BigInteger` and so
-    gets the 32-bit default."""
-    numbers = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('b', CountedBig))
+class CountedBigTwice(TypeDecorator[int]):
+    """A type of the app's own over `CountedBig`: the `BigInteger` it stores is two steps away."""
+
+    impl = CountedBig
+    cache_ok = True
+
+
+@pytest.mark.parametrize('decorated', [CountedBig, CountedBigTwice], ids=['one-decorator', 'two-decorators'])
+def test_an_integer_type_under_a_type_decorator_keeps_its_range(session: Session, decorated: type[TypeDecorator[int]]):
+    """SPEC-F25.2: a `TypeDecorator` over a `BigInteger` holds 64 bits, so `= 2^40` and `> 2^39` are answered and
+    `= 2^63` is refused with the 64-bit bounds, however many decorators stand between the column and what it stores.
+    It catches the range read from the decorator itself, which is no `BigInteger` and so gets the 32-bit default, and
+    a decorator over a decorator read as text, which refuses `>`."""
+    numbers = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('b', decorated))
     numbers.create(session.connection())
     session.execute(numbers.insert(), [{'id': 1, 'b': 2**40}])
     table = SQLTable(numbers, [Column('id'), Column('b')])
     assert ids(table.fetch_sync(request('id', 'b', **criterion('b', '=', str(2**40))), session)) == [1]
+    assert ids(table.fetch_sync(request('id', 'b', **criterion('b', '>', str(2**39))), session)) == [1]
     beyond = table.fetch_sync(request('id', 'b', **criterion('b', '=', str(2**63))), session)
     assert f'between {-(2**63)} and {2**63 - 1}' in refused(beyond, 'invalid_number')
 
@@ -5390,6 +5467,7 @@ async def test_the_async_fetch_counts_a_cached_total_once_between_two_requests_w
     assert (ran_first, ran_second) == (3, 2)  # total, filtered count, page; then the last two
 
 
+@pytest.mark.usefixtures('no_full_collection')
 def test_the_cached_total_is_counted_again_after_the_ttl(session: Session):
     """SPEC-C14.2: a row inserted at once is not seen; a request after the TTL (0.3 s, waited out) counts again."""
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=0.3))
@@ -5425,6 +5503,7 @@ def test_a_full_cache_drops_the_oldest_total_and_a_read_does_not_make_one_newer(
     assert answers == [(1, 3), (2, 3), (3, 3), (2, 2), (1, 3), (3, 2)]
 
 
+@pytest.mark.usefixtures('no_full_collection')
 def test_a_total_counted_again_after_its_expiry_is_the_newest(session: Session):
     """SPEC-C14.5: both totals expire; the first is counted again and so is newer than the second, which the third
     then drops. Breaks if a total stored again keeps its old place (the third would drop the one just counted)."""
@@ -6446,6 +6525,102 @@ def test_a_column_over_max_options_gets_no_list_and_one_warning(session: Session
     assert len(listed(roomy.fetch_sync(item_request(**PANE_OPTIONS), session))['colour']) == 4
 
 
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize('counted', [False, True], ids=['lists', 'counts'])
+async def test_a_column_whose_values_alone_are_over_the_cap_does_not_count_its_empty_rows(
+    session: Session, async_session: AsyncSession, counted: bool
+):
+    """SPEC-R8.7: `colour`'s grouped statement finds 4 values, over `max_options=3`, so the column gets no list
+    whatever its empty rows number; counting them anyway is a full scan where the column has no index (decision 021).
+    `active` holds exactly 2 values under `max_options=2`: its empty rows decide, so they are counted, and its empty
+    entry makes a third entry, over the cap. The same with the counts of `cascade`, read for a filtered request, and
+    through `fetch` as through `fetch_sync`."""
+    if case_folded_by_collation(session):  # `red` and `RED` are one entry: a fourth value keeps `colour` over the cap
+        session.execute(people.insert(), [{'id': 15, 'team': 'green', 'secret': 's'}])
+    session.commit()
+    modes = CASCADE if counted else PANE_OPTIONS
+    for name, max_options, statements in (('colour', 3, 1), ('active', 2, 2)):
+        table = item_table(options=(name,), max_options=max_options)
+        answered, read = lists_read(session, table, modes=modes, search={'value': 'apple'})
+        assert (answered.searchPanes, len(read)) == (None, statements), name
+        answered, read = await async_lists_read(async_session, table, modes=modes, search={'value': 'apple'})
+        assert (answered.searchPanes, len(read)) == (None, statements), name
+
+
+class StoredLevel(enum.Enum):
+    """An enum stored by its members' values, SQLAlchemy's `values_callable`: `LOW` is stored as `low`."""
+
+    LOW = 'low'
+    HIGH = 'high'
+
+
+def test_an_enum_column_storing_member_values_lists_and_selects_the_stored_text(session: Session):
+    """SPEC-R8.23, PRD-R8: a selection is compared as sent with the stored text (PRD-F47), so the list must offer the
+    stored `low`, not the member's name `LOW`, which finds no row (and on a native PostgreSQL enum is no label); the
+    list read with the counts of `cascade` too."""
+    levels = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn(
+            'level',
+            Enum(StoredLevel, values_callable=lambda kind: [member.value for member in kind], native_enum=False),
+        ),
+    )
+    levels.create(session.connection())
+    session.execute(levels.insert(), [{'id': 1, 'level': StoredLevel.LOW}, {'id': 2, 'level': StoredLevel.HIGH}])
+    table = SQLTable(levels, [Column('id'), Column('level', options=True)])
+    lists = listed(table.fetch_sync(request('id', 'level', **PANE_OPTIONS), session))
+    assert lists['level'] == [option('high'), option('low')]
+    chosen = table.fetch_sync(request('id', 'level', searchPanes={'level': ['low']}, **CASCADE), session)
+    assert ids(chosen) == [1]
+    assert [(entry['value'], entry['count']) for entry in listed(chosen)['level']] == [('high', 0), ('low', 1)]
+
+
+@pytest.mark.parametrize('asdecimal', [True, False], ids=['decimal', 'float'])
+def test_a_numeric_column_holding_infinity_or_nan_lists_them_as_text_and_refuses_their_selection(
+    session: Session, asdecimal: bool
+):
+    """SPEC-R8.24, PRD-R8: PostgreSQL's `numeric` holds `NaN`, `Infinity` and `-Infinity` and SQLite stores an
+    infinity; listing one raised (no plain notation, no order with a NaN), so the column had no list on any request,
+    with or without counts. Each is listed as its text in PostgreSQL's order, and selecting one is refused as `=` on
+    it is (PRD-F25), while a finite entry still selects its row. A `Numeric(asdecimal=False)` hands back floats, which
+    listed `-2.0` and `inf`: it is listed as the same column holding decimals, and its `1e-12` as written in plain
+    notation, not cut to the 10 places SQLite's decimals keep (so it is left out of the decimal case there)."""
+    dialect = session.get_bind().dialect.name
+    if dialect not in ('sqlite', 'postgresql'):
+        pytest.skip('SPEC-R8.24 is about NaN and infinity, which a MySQL, MariaDB or SQL Server DECIMAL cannot hold')
+    numbers = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('n', Numeric(asdecimal=asdecimal)),
+    )
+    numbers.create(session.connection())
+    nan = ['NaN'] if dialect == 'postgresql' else []  # SQLite stores a NaN as NULL
+    tiny = ['0.000000000001'] if dialect == 'postgresql' or not asdecimal else []
+    stored = ['Infinity', '1.5', '-Infinity', '-2', *nan, *tiny]
+    if dialect == 'postgresql':  # psycopg2 writes every non-finite Decimal as NaN: the database reads the text instead
+        written = [{'id': row, 'n': value} for row, value in enumerate(stored, 1)]
+        session.execute(text('INSERT INTO dtb_test_tags (id, n) VALUES (:id, CAST(:n AS NUMERIC))'), written)
+    else:
+        session.execute(numbers.insert(), [{'id': row, 'n': Decimal(value)} for row, value in enumerate(stored, 1)])
+    table = SQLTable(numbers, [Column('id'), Column('n', options=True)])
+    ordered = ['-Infinity', '-2', *tiny, '1.5', 'Infinity', *nan]
+    assert listed(table.fetch_sync(request('id', 'n', **PANE_OPTIONS), session))['n'] == [
+        option(value) for value in ordered
+    ]
+    chosen = table.fetch_sync(request('id', 'n', searchPanes={'n': ['1.5']}, **CASCADE), session)
+    assert ids(chosen) == [2]
+    assert {entry['value']: entry['count'] for entry in listed(chosen)['n']} == {
+        value: int(value == '1.5') for value in ordered
+    }
+    for value in tiny:
+        assert ids(table.fetch_sync(request('id', 'n', searchPanes={'n': [value]}), session)) == [len(stored)]
+    for special in (value for value in ordered if not Decimal(value).is_finite()):
+        refused(table.fetch_sync(request('id', 'n', searchPanes={'n': [special]}), session), 'invalid_number')
+
+
 @pytest.mark.parametrize(
     ('max_options', 'error'), [(0, ValueError), ('5', TypeError), (True, TypeError)], ids=['zero', 'text', 'bool']
 )
@@ -6638,7 +6813,7 @@ async def test_the_async_fetch_answers_a_cached_option_list_without_reading_the_
     assert [len(read) for _, read in answers] == [4, 0, 0]
 
 
-@pytest.mark.usefixtures('item_rows')
+@pytest.mark.usefixtures('item_rows', 'no_full_collection')
 def test_a_cached_option_list_is_read_again_after_the_ttl(session: Session):
     """SPEC-C19.2: a row of the new colour `teal` is not listed at once (the list is up to the TTL old, PRD-C19); a
     request after the TTL (0.3 s, waited out) reads the column again and lists it. Catches a list that never expires,
@@ -6701,7 +6876,7 @@ def test_a_cached_column_over_max_options_is_not_read_again_and_warns_once_per_t
         second, second_read = lists_read(session, table)
     assert (warned, logged(caplog)) == (['datatables_too_many_options'], [])
     assert (set(listed(first)), set(listed(second))) == ({'active'}, {'active'})
-    assert (len(first_read), second_read) == (4, [])
+    assert (len(first_read), second_read) == (3, [])  # `colour` one statement (SPEC-R8.7), `active` two
 
 
 @pytest.mark.usefixtures('item_rows')
@@ -6814,7 +6989,7 @@ def test_tables_with_different_max_options_keep_their_own_lists(session: Session
     whole = lists_read(session, item_table(options=('colour',), options_cache=cache))
     assert capped[0].searchPanes is None
     assert len(listed(whole[0])['colour']) == 4
-    assert [len(read) for _, read in (capped, whole)] == [2, 2]
+    assert [len(read) for _, read in (capped, whole)] == [1, 2]  # over the cap: no empty count (SPEC-R8.7)
 
 
 # -- SearchPanes' cascade and view-total counts (PRD-R8) ---
@@ -6994,6 +7169,193 @@ def test_a_last_pane_with_no_list_leaves_nothing_out(session: Session):
         'active': {'false': (1, 0), 'true': (2, 1), None: (1, 0)},
     }
     assert item_ids(response) == [1]
+
+
+# -- SearchPanes keyed by a `data` that holds a dot or is a whole number (nested-object and array rows) ---
+
+#: (declared columns, request `data` of each column, (pane key, selected value), first column's values answered): the
+#: request column of each `data` is the declared column of that name (SPEC-P20.2), whose `field` is a real column
+DATA_KEYED_SELECTIONS = [
+    pytest.param(
+        [Column('id'), Column('user.name', field='name')], ('id', 'user.name'), ('user.name', 'Bob'), [2], id='dotted'
+    ),
+    pytest.param(
+        [Column('0', field='id', type='number'), Column('1', field='team')], ('0', '1'), ('1', 'blue'), [2, 5],
+        id='integer-text',
+    ),
+    pytest.param(
+        [Column('0', field='id', type='number'), Column('1', field='team')], ('0', '1'), ('0', '3'), [3],
+        id='integer-number',
+    ),
+]  # fmt: skip
+
+
+def data_keyed_requests(datas: tuple[str, ...], selection: tuple[str, str]) -> list[DTParams]:
+    """The selection as the form DataTables posts it (with `searchPanes_null` and `searchPanesLast`, as captured) and
+    as its JSON spelling."""
+    pane, value = selection
+    form = form_request(
+        datas, (f'searchPanes[{pane}][0]', value), (f'searchPanes_null[{pane}][0]', 'false'), ('searchPanesLast', pane)
+    )
+    return [form, request(*datas, searchPanes={pane: {'0': value}}, searchPanesLast=pane)]
+
+
+@pytest.mark.parametrize(('columns', 'datas', 'selection', 'expected'), DATA_KEYED_SELECTIONS)
+def test_a_selection_keyed_by_a_dotted_or_integer_data_finds_its_rows_as_a_form_and_as_json(
+    session: Session, columns: list[Column], datas: tuple[str, ...], selection: tuple[str, str], expected: list[Any]
+):
+    """SPEC-F47.10: a table whose rows are nested objects (`data: 'user.name'`) or arrays (`data: 1`) filters by
+    SearchPanes' selection; before, the form that DataTables posts for it was a 422 (#390). A JSON body answers the
+    same rows, so a form that parses but is read as another key does not pass."""
+    keyed = SQLTable(people, columns)
+    for params in data_keyed_requests(datas, selection):
+        response = keyed.fetch_sync(params, session)
+        assert response.error is None, response.error
+        assert [row[datas[0]] for row in response.data] == expected
+
+
+@pytest.mark.parametrize(('columns', 'datas', 'selection', 'expected'), DATA_KEYED_SELECTIONS)
+async def test_the_async_fetch_finds_the_rows_of_a_selection_keyed_by_a_dotted_or_integer_data_too(
+    async_session: AsyncSession,
+    columns: list[Column],
+    datas: tuple[str, ...],
+    selection: tuple[str, str],
+    expected: list[Any],
+):
+    """SPEC-F47.10 through `fetch`, which builds its query by its own lines."""
+    keyed = SQLTable(people, columns)
+    for params in data_keyed_requests(datas, selection):
+        response = await keyed.fetch(params, async_session)
+        assert response.error is None, response.error
+        assert [row[datas[0]] for row in response.data] == expected
+
+
+@pytest.mark.parametrize(
+    ('id_data', 'team_data', 'active_data'), [('id', 'user.name', 'active'), ('0', '1', '2')], ids=['dotted', 'integer']
+)
+def test_a_last_pane_keyed_by_a_dotted_or_integer_data_leaves_out_its_own_selection_in_its_list(
+    session: Session, id_data: str, team_data: str, active_data: str
+):
+    """SPEC-R8.25: SearchPanes' cascade names the pane changed last by that `data` in `searchPanesLast`, so the counts
+    of its list do not hold its own selection. Compared with the same request on columns whose `data` is plain
+    (`team`, `active`), whose rows are checked by SPEC-R8.13: a pane key that is read as no pane leaves the list
+    counting its own selection. The integer case keys both panes by a whole number, as an array-row table sends
+    them: an integer key beside a text key already parses."""
+    plain = SQLTable(people, [Column('id'), Column('team', options=True), Column('active', options=True)])
+    keyed = SQLTable(
+        people,
+        [
+            Column(id_data, field='id'),
+            Column(team_data, field='team', options=True),
+            Column(active_data, field='active', options=True),
+        ],
+    )
+    cascade = [
+        ('searchPanes_options[cascade]', 'true'),
+        ('searchPanes_options[viewCount]', 'true'),
+        ('searchPanes_options[viewTotal]', 'false'),
+    ]
+    form = form_request(
+        (id_data, team_data, active_data),
+        (f'searchPanes[{team_data}][0]', 'red'),
+        (f'searchPanes[{active_data}][0]', 'true'),
+        ('searchPanesLast', team_data),
+        *cascade,
+    )
+    panes = {'team': ['red'], 'active': ['true']}
+    names = ('id', 'team', 'active')
+    last = request(*names, searchPanes=panes, searchPanesLast='team', **CASCADE)
+    expected = listed(plain.fetch_sync(last, session))
+    unlast = listed(plain.fetch_sync(request(*names, searchPanes=panes, **CASCADE), session))
+    assert expected['team'] != unlast['team']  # the comparison can tell the last pane from the others
+    got = listed(keyed.fetch_sync(form, session))
+    assert (got[team_data], got[active_data]) == (expected['team'], expected['active'])
+
+
+def tinted(*, first_lists: bool, **settings: Any) -> SQLTable:
+    """`team` and `name` are the declared columns of two request columns sent with the one `data` `tint`; ``settings``
+    are `SQLTable`'s own."""
+    columns = [Column('id'), Column('team', options=first_lists), Column('name', options=True)]
+    return SQLTable(people, columns, **settings)
+
+
+TINTS: dict[str, Any] = {
+    'columns': [
+        {'data': 'id', 'name': '', 'searchable': True},
+        {'data': 'tint', 'name': 'team', 'searchable': True},
+        {'data': 'tint', 'name': 'name', 'searchable': True},
+    ],
+}
+
+
+@pytest.mark.parametrize('first_lists', [False, True], ids=['first-without-options', 'first-with-options'])
+def test_a_pane_names_the_first_request_column_of_its_data_for_its_selection_and_for_its_list(
+    session: Session, first_lists: bool
+):
+    """SPEC-F47.11, SPEC-R8.26: the selection filters the first request column sharing the `data` (`team`: rows 1 and
+    3), and the list must be that column's, never the second's (`name`, whose options the first lacks): else the pane
+    offers `Ann`, `Bob`, ... and selecting one of them filters `team` and finds nothing. With options on the first
+    column the pane lists its values. SearchBuilder's list, keyed by `data` as a criterion's `origData` names its
+    column (PRD-D6), follows the same rule."""
+    keyed = tinted(first_lists=first_lists, searchbuilder_options=True)
+    params = parse_request(
+        {'draw': 1, 'start': 0, 'length': 10, **TINTS, 'searchPanes': {'tint': ['red']}, **PANE_OPTIONS}
+    )
+    response = keyed.fetch_sync(params, session)
+    assert response.error is None, response.error
+    assert [row['id'] for row in response.data] == [1, 3]
+    if first_lists:
+        assert [entry['value'] for entry in listed(response)['tint']] == ['blue', 'green', 'red']
+        assert response.searchBuilder is not None
+        assert [entry.value for entry in response.searchBuilder.options['tint']] == ['blue', 'green', 'red']
+    else:
+        assert (response.searchPanes, response.searchBuilder) == (None, None)
+
+
+#: SPEC-R8.27's request columns: `tone` and `shade` are both the declared `colour`, by their `name`, and neither
+#: `data` is the column's name
+SHADED: list[dict[str, Any]] = [
+    {'data': data, 'name': name, 'searchable': True}
+    for data, name in [('id', ''), ('tone', 'colour'), ('shade', 'colour'), ('active', '')]
+]
+#: SPEC-R8.27's lists with `cascade`: only `blue` (row 3) is under both selections; `shade`, changed last, counts
+#: under `tone`'s selection alone (rows 2 and 3)
+SHADED_COUNTS: dict[str, Counts] = {
+    'tone': {'RED': (1, 0), 'blue': (1, 1), 'red': (1, 0), 'reddish': (1, 0)},
+    'shade': {'RED': (1, 0), 'blue': (1, 1), 'red': (1, 0), 'reddish': (1, 1)},
+    'active': {'false': (1, 0), 'true': (2, 0), None: (1, 1)},
+}
+
+
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize('counted', [True, False], ids=['cascade', 'no-counts'])
+async def test_two_panes_of_one_column_each_carry_its_list_with_their_own_counts(
+    session: Session, async_session: AsyncSession, *, counted: bool
+):
+    """SPEC-R8.27, through `fetch_sync` and `fetch`: a pane's list is read for its declared column and its counts for
+    its own key. A list kept or looked up by the pane's key, or counts by the column's name, would fail, leave the
+    counts equal to the totals, or give both panes the same counts."""
+    session.commit()  # the async session reads the rows too
+    params = parse_request(
+        {
+            'draw': 1,
+            'start': 0,
+            'length': 10,
+            'columns': SHADED,
+            'searchPanes': {'tone': ['reddish', 'blue'], 'shade': ['blue']},
+            'searchPanesLast': 'shade',
+            **(CASCADE if counted else PANE_OPTIONS),
+        }
+    )
+    folded = case_folded_by_collation(session)
+    expected = {key: case_folded(counts) if folded else counts for key, counts in SHADED_COUNTS.items()}
+    if not counted:
+        expected = {
+            key: {value: (total, total) for value, (total, _) in counts.items()} for key, counts in expected.items()
+        }
+    for response in (counted_items.fetch_sync(params, session), await counted_items.fetch(params, async_session)):
+        assert counts_of(response, folded) == expected
+        assert item_ids(response) == [3]
 
 
 #: A SQLite table whose `colour` ignores case, as MySQL's and SQL Server's default collations do
@@ -7273,6 +7635,29 @@ def test_a_refused_request_answers_column_controls_lists_from_the_options_cache_
         mistake = table.fetch_sync(item_request(searchPanes={'nope': ['x']}), session)
     finally:
         event.remove(session.get_bind(), 'before_cursor_execute', listen)
+    refused(mistake)
+    assert column_control(mistake) == column_control(first)
+    assert [statement for statement in sent if 'dtb_test_people' in statement] == []
+
+
+async def test_the_async_fetch_answers_a_refusals_column_control_lists_from_the_options_cache(
+    async_session: AsyncSession,
+):
+    """SPEC-R8.20, PRD-C19 through `fetch`, which reads ColumnControl's lists by its own lines: a list the options cache
+    holds is not read again for a refusal."""
+    await async_session.execute(people.insert(), ITEM_ROWS)
+    table = item_table(options=('colour',), options_cache=OptionsCache(ttl=60))
+    first = await table.fetch(item_request(), async_session)
+    sent: list[str] = []
+
+    def listen(*args: Any) -> None:
+        sent.append(args[2])
+
+    event.listen(async_session.get_bind(), 'before_cursor_execute', listen)
+    try:
+        mistake = await table.fetch(item_request(searchPanes={'nope': ['x']}), async_session)
+    finally:
+        event.remove(async_session.get_bind(), 'before_cursor_execute', listen)
     refused(mistake)
     assert column_control(mistake) == column_control(first)
     assert [statement for statement in sent if 'dtb_test_people' in statement] == []

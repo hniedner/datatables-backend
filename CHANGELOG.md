@@ -8,7 +8,7 @@ and the versioning policy is in the README.
 ## [1.0.0] - 2026-12-29
 
 This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and
-the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.2, only
+the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.3, only
 its version number. Since 0.9.1 the requests that SvelteDT's connection helper sends are read and answered in CI, and
 SvelteDT's own tests read those answers; this was the last gate before 1.0.
 
@@ -32,6 +32,62 @@ change it to `~=1.0`.
 - Tests that read the request fixtures of SvelteDT's connection helper, in every form it sends, and answer each on
   SQLite and OpenSearch against a checked-in answer set that SvelteDT's tests read at a pinned commit of this
   repository.
+
+## [0.9.3] - 2026-12-03
+
+This release fixes mistakes found by a second review of the whole code before 1.0. SearchPanes works with a form body
+on a column whose `data` holds a dot or is a number, an OpenSearch table on an index pattern that matches no index yet
+answers the empty table, and the SQL option lists of an `Enum` that stores its values and of a `Numeric` holding `NaN`
+or an infinity work. The internals were simplified with no change in behaviour. 1.0.0 is planned with the same code.
+
+**Upgrade impact:** no change to your code is needed. A few answers that were wrong change, as a patch release may:
+an OpenSearch answer that skipped a remote cluster now raises `PartialResultError`, where it was answered as complete;
+an `Enum` column that stores its members' values lists the stored text; a `Numeric(asdecimal=False)` column lists `-2`
+where it listed `-2.0`; on MariaDB through the `mariadbconnector` driver, a free-text search finds dates, where it
+found none; a column under nested `TypeDecorator`s refuses a number outside its integer range with
+`datatables_number_out_of_range` and compares a boolean as it stores it, as one under a single decorator does; and with
+two request columns sharing a `data`, the first decides whether that key gets a list. `SQLTable` given a mapped class
+or a `select()` raises `TypeError` when it is built, where it raised `AttributeError`.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Fixed
+
+- On OpenSearch, a table on a pattern that matches no index yet (`logs-*` before its first index) answers the empty
+  table, with empty option lists, and logs the WARNING `opensearch_answer_no_shard` naming the index per answer;
+  every request raised `PartialResultError` before, as an answer with no shard was taken for unverifiable.
+- On OpenSearch, an answer of a cross-cluster search that skipped a remote cluster (`_clusters.skipped`, with
+  `skip_unavailable`) raises `PartialResultError`; it was answered as complete without that cluster's documents.
+- The 422 for a SearchBuilder criterion whose `data` is no text says `data must be text.`; it gave the rule of a
+  column's `data` (text, a whole number, an object or null), which a criterion does not take.
+- The README and `docs/usage.md` say that reading a form body needs `python-multipart` (the `fastapi` extra installs
+  it), while a GET or a JSON body does not.
+- SearchPanes on a column whose `data` holds a dot (`user.name`, nested-object rows) or is a number (array rows)
+  works with a form body: `searchPanes[user.name][0]=...` and `searchPanes[1][0]=...` were refused with a 422 (or
+  read as a list with a gap), so such a pane could not filter. A JSON body worked.
+- A whole number in a SearchBuilder criterion's `origData` or in `searchPanesLast` is read as its text, as
+  `columns[i][data]` is, where it was refused with a 422. DataTables' own extensions send text there.
+- A SearchPanes or SearchBuilder list is keyed by the first request column of its `data`, as a selection is: with two
+  request columns sharing a `data`, the first without `options=True` and a later one with, the key got the later
+  column's list while a selection filtered the first column; it now gets no list.
+- On SQL, a column whose type is a `TypeDecorator` over another `TypeDecorator` is compared as the type it stores,
+  as one under a single decorator always was: an undeclared one over an integer refused `>` as a text column, and a
+  declared one was compared without its integer range or boolean form. No table that builds today is refused.
+- On MySQL and MariaDB, a free-text search over a date column reads the day text as `LEFT(CAST(x AS CHAR), 10)`
+  instead of `DATE_FORMAT`, whose `%` signs a driver with `?` placeholders (`mariadb+mariadbconnector`) sent doubled:
+  there such a search found no date. The text is the same `YYYY-MM-DD` on the drivers CI runs.
+- `SQLTable` given a mapped class or a `select()` raises a `TypeError` naming the fix (`Model.__table__`,
+  `select(...).subquery()`) when it is built, where it raised a bare `AttributeError`.
+- On SQL, the option list of an `Enum` column that stores its members' values (`values_callable`) offers the stored
+  text: an `Enum` storing `low` for `LOW` listed `LOW`, whose selection found no row, and now lists `low`.
+- On SQL, a `Numeric` column holding `NaN`, `Infinity` or `-Infinity` (PostgreSQL's `numeric`; SQLite stores an
+  infinity) gets its option list, those values as `NaN`, `Infinity` and `-Infinity`, ordered as PostgreSQL orders
+  them; every request that read its list raised before. Selecting one is refused with `invalid_number`, as a search
+  for it is.
+- On SQL, a `Numeric(asdecimal=False)` column's option list holds its numbers in plain notation (`-2`, `Infinity`),
+  where it listed the floats the column hands back (`-2.0`, `inf`).
+- On SQL, a column whose values alone are over `max_options` no longer counts its empty rows, a full scan where the
+  column has no index; it still gets no list and the same WARNING.
 
 ## [0.9.2] - 2026-12-03
 
@@ -841,6 +897,7 @@ What it does: see [0.1.0].
 
 [Unreleased]: https://github.com/hniedner/datatables-backend/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/hniedner/datatables-backend/releases/tag/v1.0.0
+[0.9.3]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.3
 [0.9.2]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.2
 [0.9.1]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.1
 [0.9.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.0

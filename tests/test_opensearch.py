@@ -46,6 +46,7 @@ from .conftest import columncontrol_list
 from .conftest import criterion
 from .conftest import exact_values
 from .conftest import flat
+from .conftest import form_request
 from .conftest import labelled
 from .conftest import logged_text
 from .conftest import nested
@@ -210,6 +211,9 @@ NOT_COVERED = [
     {'_shards': {'total': 2, 'successful': 2}},  # no failed count: cannot be checked
     {'_shards': {'total': 2, 'failed': 0}},  # nor without the count of those that answered
     {'_shards': None},
+    {'_clusters': {'total': 2, 'successful': 1, 'skipped': 1}},  # SPEC-E9.6: a remote cluster skipped
+    # SPEC-E9.6: no shard, because the one cluster that holds the indices was skipped, not because none match
+    {'_shards': {'total': 0, 'successful': 0, 'skipped': 0, 'failed': 0}, '_clusters': {'total': 1, 'skipped': 1}},
 ]
 
 
@@ -226,6 +230,72 @@ async def test_the_async_fetch_raises_on_an_answer_not_known_to_cover_every_shar
     request filters nothing, so the search's own count is the total, and a partial one must not become the answer."""
     with pytest.raises(PartialResultError):
         await table.fetch(request(*NAMES), AsyncClient(**answer))
+
+
+#: A pattern that matches no index, as OpenSearch 3.10.0 answers it (RUN 2026-12-03): no shard, none failed, and no
+#: `aggregations` key at all, the list and counts searches' included
+NO_SHARD = {'total': 0, 'successful': 0, 'skipped': 0, 'failed': 0}
+
+
+class NoIndexClient(Client):
+    """Answers every search and count as OpenSearch answers a pattern that matches no index."""
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        self.searches.append(body)
+        return {'took': 0, 'timed_out': False, '_shards': NO_SHARD, 'hits': {'total': {'value': 0, 'relation': 'eq'},
+                'max_score': 0.0, 'hits': []}}  # fmt: skip
+
+    def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        self.counts.append(body)
+        return {'count': 0, '_shards': NO_SHARD}
+
+
+class AsyncNoIndexClient(NoIndexClient):
+    async def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return NoIndexClient.search(self, index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return NoIndexClient.count(self, index=index, body=body)
+
+
+@pytest.mark.parametrize('through', ['sync', 'async'])
+async def test_a_pattern_that_matches_no_index_is_answered_as_the_empty_table_with_a_warning_per_answer(
+    caplog: pytest.LogCaptureFixture, through: str
+):
+    """SPEC-E9.6, PRD-E9: an answer with no shard at all covers every shard there is (a table on `logs-*` before its
+    first index): it was taken for unverifiable and every request raised. It answers no row, `recordsTotal` 0, and
+    every option list empty, the counts of `cascade` included, as the answers hold no `aggregations`; each such
+    answer logs one WARNING naming the index, so a mistyped pattern does not pass unseen."""
+    body = {'searchPanes': {'colour': ['red']}, 'searchPanesLast': 'colour', **PANE_CASCADE}
+    params = request(*PANE_NAMES, search={'value': 'MARKER_SEARCH'}, **body)
+    with caplog.at_level(logging.DEBUG):
+        if through == 'async':
+            async_client = AsyncNoIndexClient()
+            client: NoIndexClient = async_client
+            response = await panes_table.fetch(params, async_client)
+        else:
+            client = NoIndexClient()
+            response = panes_table.fetch_sync(params, client)
+    assert response.error is None, response.error
+    assert (response.recordsTotal, response.recordsFiltered, response.data) == (0, 0, [])
+    assert response.searchPanes is not None
+    assert response.searchPanes.options == {'colour': [], 'price': [], 'active': [], 'note': []}
+    records = logged(caplog)
+    assert {(record.levelname, record.msg, record.__dict__['index']) for record in records} == {
+        ('WARNING', 'opensearch_answer_no_shard', 'docs')
+    }
+    assert len(records) == len(client.searches) + len(client.counts)
+    assert 'MARKER' not in repr([vars(record) for record in records])
+
+
+def test_a_cross_cluster_answer_that_skipped_no_cluster_is_answered(caplog: pytest.LogCaptureFixture):
+    """SPEC-E9.6: a cross-cluster search that skipped no cluster carries `_clusters` with `skipped` 0, and it is
+    complete; read as partial, every request on a cross-cluster index would raise."""
+    client = Client(hits=[{'_source': {'id': 'a'}}], _clusters={'total': 2, 'successful': 2, 'skipped': 0})
+    with caplog.at_level(logging.DEBUG):
+        response = table.fetch_sync(request(*NAMES), client)
+    assert [row['id'] for row in response.data] == ['a']
+    assert logged(caplog) == []
 
 
 def test_a_partial_count_raises_too():
@@ -269,6 +339,14 @@ def test_a_page_beyond_the_result_window_asks_for_the_count_and_never_for_a_page
         (
             table,
             NAMES,
+            {'searchPanes': {'body': ['a']}},  # a pane selects exact values too
+            'invalid_filter',
+            'The column "body" can be searched only for text it contains, not for a list of exact values. Type the '
+            'text to search for instead.',
+        ),
+        (
+            table,
+            NAMES,
             {'column_search': {'pages': {'multi_values': ['7', 'x']}}},  # the list is read where the body is built
             'invalid_number',
             'Each value in the filter on "pages" must be a number, written like 42 or -3.5.',
@@ -302,7 +380,14 @@ def test_a_page_beyond_the_result_window_asks_for_the_count_and_never_for_a_page
             'so fewer rows match.',
         ),
     ],
-    ids=['exact-values-on-analysed-text', 'list-on-a-number-column', 'one-value', 'no-text-column', 'page'],
+    ids=[
+        'exact-values-on-analysed-text',
+        'pane-on-analysed-text',
+        'list-on-a-number-column',
+        'one-value',
+        'no-text-column',
+        'page',
+    ],
 )
 def test_a_user_error_found_while_the_body_is_built_says_what_is_wrong_and_what_to_do(
     searched: SearchTable, names: tuple[str, ...], body: dict[str, Any], code: str, text: str
@@ -3682,7 +3767,7 @@ def test_a_number_that_is_not_finite_comes_before_the_last_day():
 def test_a_single_value_column_search_reads_the_16383_digit_limit_by_the_value(value: str, answered: bool):
     """SPEC-F25.16: the value of a column search on a number column goes through its own branch of the plan, not through
     a filter's. On SQL a number column's text is searched by words, so that branch is OpenSearch's alone
-    (`value_search`) and has no SQL twin. It catches that branch not reading the number, or reading it without the
+    (a number column it does not search for text) and has no SQL twin. It catches that branch not reading the number, or reading it without the
     limit, so that `1e-16384` reaches the server, and one that reads the limit from the spelling and refuses
     `1.0e-16383`."""
     client = Client()
@@ -4417,6 +4502,20 @@ def test_a_list_answer_missing_a_count_raises(missing: str, where: str):
         panes_table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), Dropping())
 
 
+def test_a_list_answer_with_shards_and_no_aggregations_raises():
+    """SPEC-R8.10, SPEC-E9.6: only an answer with no shard holds no aggregations (a pattern that matches no index);
+    from one that covered shards (a proxy, another engine) a missing `aggregations` must not read as empty lists."""
+
+    class Stripped(PanesClient):
+        def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+            return {
+                key: value for key, value in super().search(index=index, body=body).items() if key != 'aggregations'
+            }
+
+    with pytest.raises(KeyError):
+        panes_table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), Stripped())
+
+
 def count_holders(aggregations: dict[str, Any], where: str) -> list[dict[str, Any]]:
     """The parts of a list search's aggregations that hold counts: the `terms` aggregations, their buckets, or the
     empty entries' filter aggregations (the ones without buckets)."""
@@ -4429,7 +4528,8 @@ def count_holders(aggregations: dict[str, Any], where: str) -> list[dict[str, An
 def test_the_empty_option_of_a_string_column_is_a_missing_field_or_the_empty_string():
     """SPEC-F47.5, SPEC-R8.10: a form body sends the empty option and `''` alike (decision 020), so both the selection
     and the list's empty entry find a missing field or `''` on the keyword field; one without the `''` term would
-    count and find fewer rows than the other."""
+    count and find fewer rows than the other. A number column's empty entry is a missing field only: `''` is no
+    number."""
     client = PanesClient()
     panes_table.fetch_sync(request(*PANE_NAMES, searchPanes={'note': ['']}, **PANE_OPTIONS), client)
     blank = {'term': {'note.keyword': ''}}
@@ -4437,6 +4537,9 @@ def test_the_empty_option_of_a_string_column_is_a_missing_field_or_the_empty_str
     assert blank in json_items(page['query'])
     aggregations = lists.get('aggs', lists.get('aggregations', {}))
     assert any(blank in json_items(spec) and 'exists' in json.dumps(spec) for spec in aggregations.values())
+    price = [spec for spec in aggregations.values() if {'exists': {'field': 'price'}} in json_items(spec)]
+    assert price, "the number column's empty entry is not counted"
+    assert {'term': {'price': ''}} not in json_items(price)
 
 
 def json_items(node: Any) -> list[Any]:
@@ -4578,6 +4681,163 @@ def test_a_pane_names_the_request_column_by_its_data_on_opensearch():
     assert pane_clauses({'tint': ['blue']}, flags=tint) == pane_clauses({'colour': ['blue']})
 
 
+#: The `docs` index of the tests below, published only (what `query` reads) and with no ``scope``
+PUBLISHED_ONLY = {'term': {'published': True}}
+
+
+def docs_table(
+    id_data: str = 'id', colour_data: str = 'colour', active_data: str = 'active', *, options: bool = True
+) -> SearchTable:
+    """The columns `id`, `colour` and `active` of the index, each declared under the `data` a request names it by
+    (``'user.name'`` for nested-object rows, ``'0'``, ``'1'`` and ``'2'`` for array rows)."""
+    return SearchTable(
+        'docs',
+        [
+            IndexColumn(id_data, field='id', text='keyword'),
+            IndexColumn(colour_data, field='colour', options=options),
+            Column(active_data, field='active', type='boolean', options=options),
+        ],
+        unique_key=id_data,
+        base_filter=PUBLISHED_ONLY,
+    )
+
+
+def selection_clauses(table: SearchTable, params: DTParams) -> list[dict[str, Any]]:
+    client = PanesClient()
+    response = table.fetch_sync(params, client)
+    assert response.error is None, response.error
+    return query(client)
+
+
+@pytest.mark.parametrize(('id_data', 'colour_data'), [('id', 'user.name'), ('0', '1')], ids=['dotted', 'integer'])
+def test_a_selection_keyed_by_a_dotted_or_integer_data_sends_the_clause_of_the_plain_column_on_opensearch(
+    id_data: str, colour_data: str
+):
+    """SPEC-F47.10: the form DataTables posts for a table of nested-object (`user.name`) or array (`1`) rows reaches the
+    query as the selection on the column's field, the clause the plain `colour` makes; before, it was a 422 (#390).
+    The JSON spelling sends the same, so a form read as another key does not pass; the live tests check its rows."""
+    expected = selection_clauses(docs_table(), request('id', 'colour', searchPanes={'colour': ['blue']}))
+    assert expected != []
+    keyed = docs_table(id_data, colour_data)
+    form = form_request(
+        (id_data, colour_data),
+        (f'searchPanes[{colour_data}][0]', 'blue'),
+        (f'searchPanes_null[{colour_data}][0]', 'false'),
+        ('searchPanesLast', colour_data),
+    )
+    as_json = request(id_data, colour_data, searchPanes={colour_data: {'0': 'blue'}}, searchPanesLast=colour_data)
+    for params in (form, as_json):
+        assert selection_clauses(keyed, params) == expected
+
+
+def counts_search(table: SearchTable, params: DTParams) -> Mapping[str, Any]:
+    """The counts search (SPEC-R8.16) a cascade request sends, answered as SPEC-R8.11's."""
+    client = SequencedPanesClient(PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY))
+    response = table.fetch_sync(params, client)
+    assert response.error is None, response.error
+    _, counts = list_searches(client)
+    return counts
+
+
+@pytest.mark.parametrize(
+    ('id_data', 'colour_data', 'active_data'),
+    [('id', 'user.name', 'active'), ('0', '1', '2')],
+    ids=['dotted', 'integer'],
+)
+def test_a_last_pane_keyed_by_a_dotted_or_integer_data_is_left_out_of_the_counts_query_on_opensearch(
+    id_data: str, colour_data: str, active_data: str
+):
+    """SPEC-R8.25, SPEC-R8.16: the counts search of a cascade request whose `searchPanesLast` names the pane by a dotted
+    or integer `data` is the plain column's: the pane's selection is out of the query and held once in the `filter`
+    aggregation. A key that names no pane leaves it in the query, so the pane counts only its own selection. The integer
+    case keys both panes by a whole number, as an array-row table sends them: an integer key beside a text key
+    already parses."""
+    panes = {'colour': ['red'], 'active': ['true']}
+    plain = request('id', 'colour', 'active', searchPanes=panes, searchPanesLast='colour', **PANE_CASCADE)
+    expected = counts_search(docs_table(), plain)
+    [wrapper] = [aggregation for aggregation in aggregations_of(expected).values() if aggregations_of(aggregation)]
+    assert wrapper['filter'] != {}  # the comparison is with a search that left the last selection out
+    form = form_request(
+        (id_data, colour_data, active_data),
+        (f'searchPanes[{colour_data}][0]', 'red'),
+        (f'searchPanes[{active_data}][0]', 'true'),
+        ('searchPanesLast', colour_data),
+        ('searchPanes_options[cascade]', 'true'),
+        ('searchPanes_options[viewCount]', 'true'),
+        ('searchPanes_options[viewTotal]', 'false'),
+    )
+    assert counts_search(docs_table(id_data, colour_data, active_data), form) == expected
+
+
+@pytest.mark.parametrize('first_lists', [False, True], ids=['first-without-options', 'first-with-options'])
+def test_a_pane_names_the_first_request_column_of_its_data_for_its_selection_and_its_list_on_opensearch(
+    first_lists: bool,
+):
+    """SPEC-F47.11, SPEC-R8.26: two request columns sent with the one `data` `tint`, named `colour` and `note`: the
+    selection is on `colour`'s field (the first), and the pane `tint` lists `colour` when it has options and nothing
+    when only `note` has: the list of the second column would offer values that the selection, on `colour`, never
+    finds."""
+    table = SearchTable(
+        'docs',
+        [
+            IndexColumn('id', text='keyword'),
+            IndexColumn('colour', options=first_lists),
+            IndexColumn('note', options=True),
+        ],
+        unique_key='id',
+        base_filter=PUBLISHED_ONLY,
+    )
+    columns = [
+        {'data': 'id', 'name': '', 'searchable': True},
+        {'data': 'tint', 'name': 'colour', 'searchable': True},
+        {'data': 'tint', 'name': 'note', 'searchable': True},
+    ]
+    params = parse_request(
+        {'draw': 1, 'start': 0, 'length': 10, 'columns': columns, 'searchPanes': {'tint': ['red']}, **PANE_OPTIONS}
+    )
+    client = PanesClient()
+    response = table.fetch_sync(params, client)
+    assert response.error is None, response.error
+    assert query(client) == [{'terms': {'colour.keyword': ['red']}}]
+    if first_lists:
+        assert {entry['value'] for entry in pane_lists(response)['tint']} == {'red', 'blue', 'RED', 'reddish'}
+    else:
+        assert response.searchPanes is None
+
+
+def test_two_panes_of_one_column_each_carry_its_list_with_their_own_counts_on_opensearch():
+    """SPEC-R8.27, SPEC-R8.16: `tone` and `shade` are panes of the one declared `colour`, each with its list and
+    counts; the counts search leaves out the selection of `shade`, changed last, and holds it once in the `filter`
+    aggregation around the other panes' aggregations, under the query of the request without it. A list looked up by
+    the pane's key would fail; leaving out the selection of the wrong pane, or every selection on its field, would put
+    `tone`'s two values in the `filter` or drop them from the query."""
+    columns = [
+        {'data': data, 'name': name, 'searchable': True}
+        for data, name in [('id', ''), ('tone', 'colour'), ('shade', 'colour'), ('active', '')]
+    ]
+
+    def shaded(panes: dict[str, list[str]], **body: Any) -> DTParams:
+        return parse_request({'draw': 1, 'start': 0, 'length': 10, 'columns': columns, 'searchPanes': panes, **body})
+
+    params = shaded({'tone': ['reddish', 'blue'], 'shade': ['blue']}, searchPanesLast='shade', **PANE_CASCADE)
+    counts = PanesClient({'colour.keyword': [bucket('blue')], 'active': []}, {'colour': 0, 'active': 1})
+    client = SequencedPanesClient(PanesClient(), counts)
+    response = panes_table.fetch_sync(params, client)
+    colour = {'RED': (1, 0), 'blue': (1, 1), 'red': (1, 0), 'reddish': (1, 0)}
+    active = {'false': (1, 0), 'true': (2, 0), None: (1, 1)}
+    assert counted_entries(response) == {'tone': colour, 'shade': colour, 'active': active}
+    _, search = list_searches(client)
+    [wrapper] = [aggregation for aggregation in aggregations_of(search).values() if aggregations_of(aggregation)]
+    assert wrapper['filter'] == {'terms': {'colour.keyword': ['blue']}}
+    assert (terms_of(search), terms_of(wrapper)) == (
+        {('colour.keyword', 1001)},
+        {('colour.keyword', 1001), ('active', 1001)},
+    )
+    tone_only = PanesClient()
+    panes_table.fetch_sync(shaded({'tone': ['reddish', 'blue']}), tone_only)
+    assert search['query'] == tone_only.searches[0]['query']
+
+
 # -- the options cache (PRD-C19) ---
 
 PUBLISHED = {'term': {'published': True}}
@@ -4636,6 +4896,7 @@ async def test_the_async_fetch_answers_a_cached_option_list_on_opensearch_withou
     assert [sent for _, sent in answers] == [1, 1, 1]
 
 
+@pytest.mark.usefixtures('no_full_collection')
 def test_a_cached_option_list_on_opensearch_is_read_again_after_the_ttl():
     """SPEC-C19.2: a document of the new colour `teal` is not listed at once; a request after the TTL (0.3 s, waited
     out) searches again and lists it. Catches a list that never expires, and one not cached at all."""

@@ -250,6 +250,14 @@ date or boolean column, only one without doc values either). A `wildcard` field 
 ([databases.md][databases-wildcard]). An index pattern that matches no index raises `SchemaError` too. The check
 returns `True` when everything fits.
 
+A table on a pattern that matches no index yet, such as `logs-*` before its first index, answers every request as an
+empty table: OpenSearch answers its searches and counts with no shard and no aggregations (RUN on 3.10.0), and an
+answer with no shard covers every shard there is (PRD-E9). Each such answer logs one WARNING on the
+`datatables_backend` logger, `opensearch_answer_no_shard`, naming the index, since a mistyped pattern answers the same
+way; the check above is what tells the two apart at start-up. Where the security plugin's `do_not_fail_on_forbidden`
+is on, a user who may read none of the matching indices is answered the same way, so the table is empty for that user
+(INFERRED from the plugin's documentation, not run).
+
 [databases-wildcard]: databases.md#a-wildcard-field-sorts-wrongly-and-a-string-field-that-is-not-indexed-finds-no-substring
 
 The check needs the privilege `indices:data/read/field_caps`. The `read` action group has it and the `search` group
@@ -310,7 +318,10 @@ On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={
 The FastAPI dependency reads the request from the body when there is one, and from the query string when there is
 none; it never merges the two (DataTables adds a cache-buster `_` to the query of every request, POST included). A
 body that is a JSON object is read as JSON whatever its Content-Type; any other body is read as a form. DataTables'
-default POST is a form, so `ajax: { url, type: 'POST' }` needs nothing more, as the README shows. To send JSON instead:
+default POST is a form, so `ajax: { url, type: 'POST' }` needs nothing more, as the README shows, given
+`python-multipart`, which the `fastapi` extra installs: Starlette reads every body sent with a form media type
+through it, a urlencoded one too, and without it such a POST is a 500. A GET and a JSON body do not need it. To send
+JSON instead:
 
 ```js
 ajax: { url: '/users/table', type: 'POST', submitAs: 'json' },

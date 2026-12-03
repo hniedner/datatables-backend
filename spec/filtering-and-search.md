@@ -272,7 +272,9 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   not row 2 (both ends are whole days); `!between` of the same keeps row 2 and every row without an `at`.
 - **SPEC-F21.12** [MySQL, MariaDB] Given a `TIMESTAMP` column holding 23:30 UTC on 2026-07-15, written in a session at
   `+00:00`: in a session at `+02:00`, where it reads as 01:30 on the 16th, SearchBuilder `=` `2026-07-16` → that row
-  and `=` `2026-07-15` → none; back in a session at `+00:00`, `=` `2026-07-15` → that row and `=` `2026-07-16` → none.
+  and `=` `2026-07-15` → none, and a column search `2026-07-16` → that row and `07-15` → none; back in a session at
+  `+00:00`, `=` `2026-07-15` → that row and `=` `2026-07-16` → none, and a column search `2026-07-15` → that row and
+  `07-16` → none.
 - **SPEC-F22.1** [all] SearchBuilder `contains` on `made`: `2024` → rows 1, 2; `2024-03` → rows 1; `2024-03-05` →
   rows 1; `!contains` `2024` → rows 3, 4.
 - **SPEC-F22.2** [all] SearchBuilder `contains` on `made` with `2024-3`, `24` or `2024-03-5` → errorCode
@@ -285,7 +287,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F23.1** [SQL] Global search `17` → rows 2; column search `7` on `price` → rows 1, 2.
 - **SPEC-F23.2** [SQL] Column search `2024-12` on `made` → rows 2; `03-05` → rows 1 (date text is `YYYY-MM-DD`). A
   search on a date-time column reads its day text, not its time: given a value `2026-07-15 23:59`, a column search for
-  `07-15` finds it, and a column search or the global search for `23:59` does not find it.
+  `07-15` finds it, and a column search or the global search for `23:59` does not find it. Compiled for
+  `mariadb+mariadbconnector` (`?` placeholders), the statements of a column search on `made` hold no `%`.
 - **SPEC-F23.3** [SQL] Global search `2023` → rows 4 (the `made` and `at` text).
 - **SPEC-F23.4** [SQL] Given a double-precision column, a single-precision column and a `Numeric(10, 2)` column, each
   holding 17, 12.5, 1234567 and -3.25: a column search `7` → the rows of 17 and 1234567; `12.5` → the row of 12.5;
@@ -306,7 +309,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `The filter on "price" needs one number, written like 42 or -3.5.`
 - **SPEC-F25.2** [SQL] On `price` (a `BigInteger`), `=` `9223372036854775808` → errorCode `invalid_number`;
   `9223372036854775807` is answered. With `price` redeclared as a `SmallInteger`, `=` `32768` → `invalid_number`;
-  redeclared as a `TypeDecorator` over a `BigInteger`, `=` `1099511627776` (2^40) is answered.
+  redeclared as a `TypeDecorator` over a `BigInteger`, or as a `TypeDecorator` over that one, `=` `1099511627776`
+  (2^40) and `>` `549755813888` (2^39) are answered and `=` 2^63 is refused with the 64-bit bounds.
   Given a row whose `price` is -9223372036854775807: `=` `-9223372036854775807` → that row (a whole number is
   compared as the integer written, not as a float, which would hold -9223372036854775808).
 - **SPEC-F25.3** [all] SearchBuilder `=` on `price` reads `+7`, `7.`, `.7E+1` and `7` with white space around it as
@@ -381,7 +385,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `0e-16384` is answered. [PostgreSQL] The number reaches the database with its sign and its digits, its fraction's
   trailing zeros left out: `-1.0e-16383` is bound as `-1E-16383` (checked against a compiling source of `n`, a
   `Numeric(20, 2)`), and a number of 31 significant digits is bound with all 31 (`Decimal.normalize` would round it to
-  28). [OpenSearch] A single-value column search (`value_search`) reads the same limit: `1.0e-16383` is answered and
+  28). [OpenSearch] A single-value column search reads the same limit: `1.0e-16383` is answered and
   `1e-16384` → `invalid_number`; the `=` cases above rest on the one `parse_number`, which the SQL tests check.
 - **SPEC-F26.1** [SQL] SearchBuilder `null` on `note` → rows 1, 2; `!null` → rows 3, 4.
 - **SPEC-F26.2** [OS] SearchBuilder `null` on `note` → rows 1 (a stored `''` is not missing); `!null` → rows 2, 3, 4.
@@ -707,6 +711,15 @@ The request columns are the base request's, so a group's index `1` is `name`, `2
 - **SPEC-F47.9** [core] `searchPanes_options[viewCount]=maybe`, and a JSON `{"searchPanes_options": {"cascade": 1}}`,
   → `MalformedRequestError`; `searchPanes_null` is not read, and `DTParams` has no field for it: a request with
   `searchPanes_null[colour][0]=true` and no selection answers as the base request. `searchPanesLast=colour` parses, a
-  JSON `{"searchPanesLast": null}` parses as without it, and JSON `{"searchPanesLast": 3}` and `{"searchPanesLast":
-  ["colour"]}` → `MalformedRequestError` naming `searchPanesLast`; [all] a `searchPanesLast` never changes the rows:
+  JSON `{"searchPanesLast": null}` parses as without it, and JSON `{"searchPanesLast": true}` and `{"searchPanesLast":
+  ["colour"]}` → `MalformedRequestError` naming `searchPanesLast` (a whole number is a column's number,
+  `SPEC-P20.3`); [all] a `searchPanesLast` never changes the rows:
   with a pane `colour` `red` it answers rows 1 whatever it names (where case is told apart).
+- **SPEC-F47.10** [all] A form selection keyed by a column's `data` that holds a dot or is a whole number finds its
+  rows (`SPEC-P7.3`): with `Column('user.name', field='name')` and request column 1 of `data` `user.name`,
+  `searchPanes[user.name][0]=Bob` → rows 2; with `Column('1', field='team')` and `data` `1`, `searchPanes[1][0]=blue`
+  → rows 2, 5; with `Column('0', field='id', type='number')` and `data` `0`, `searchPanes[0][0]=3` → rows 3; each as
+  the JSON spelling `{"user.name": {"0": "Bob"}}` too, and through `fetch` as through `fetch_sync`.
+- **SPEC-F47.11** [all] Two request columns sharing one `data` (`tint`) with different `name`s: a pane `tint` names the
+  first of them, as a column search by `data` does (PRD-P15): with the first `team` and the second `name`,
+  `searchPanes[tint][0]=red` → rows 1, 3 on `team`; `SPEC-R8.26` says what its list is.
