@@ -8,22 +8,26 @@ and the versioning policy is in the README.
 ## [0.9.4] - 2026-12-03
 
 This release fixes one mistake left from the review of the whole code before 1.0: on OpenSearch, a `search_value`
-hook that returns no string is compared the same way by `=` and by a list. 1.0.0 is planned with the same code.
+hook that returns something other than a string is compared the same way by `=` and by a list. 1.0.0 is planned with
+the same code.
 
 **Upgrade impact:** no change to your code is needed. On OpenSearch, `=`, `!=`, a column search and the global search
-on a column whose `search_value` hook returns no string now send the hook's result as its JSON value, where they sent
-its Python text; that corrects a wrong answer (a hook returning `True` found nothing), as a patch release may. A hook
-that returns a string, and every SQL query, send what they sent before.
+on a column whose `search_value` hook returns something other than a string now send the hook's result as its JSON
+value, where they sent its Python text; that corrects a wrong answer (a hook returning `True` found nothing), as a
+patch release may. A hook that returns a string, and every SQL query, send what they sent before. A hook returning a
+`Decimal` or a `datetime` is now sent by `=` as a list already sent it: a `Decimal` as a JSON number (`Decimal('5')`
+as `5.0`) and a `datetime` in ISO form with a `T`, where `=` sent `5` and a space; check such a hook against what its
+field holds.
 
 **Security:** none; this release fixes no known vulnerability.
 
 ### Fixed
 
-- On OpenSearch, a `search_value` hook that returns no string (a bool, a number) is sent as its JSON value by
-  SearchBuilder's `=` and `!=`, a column search and the global search, as a list already sent it and as SQL binds it.
-  They sent its Python text: a hook returning `True` searched `True`, which a keyword field holding `true` does not
-  hold, so `=` found nothing where a list of the same value found the row. A number is read by a keyword field as its
-  text, so a hook returning `5` or `1.5` finds the same rows as before.
+- On OpenSearch, a `search_value` hook that returns something other than a string (a bool, a number) is sent as its
+  JSON value by SearchBuilder's `=` and `!=`, a column search and the global search, as a list already sent it and as
+  SQL binds it. They sent its Python text: a hook returning `True` searched `True`, which a keyword field holding
+  `true` does not hold, so `=` found nothing where a list of the same value found the row. A number is read by a
+  keyword field as its text, so a hook returning the `int` `5` or the `float` `1.5` finds the same rows as before.
 
 ## [0.9.3] - 2026-12-03
 
