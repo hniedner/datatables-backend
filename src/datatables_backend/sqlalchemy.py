@@ -11,6 +11,7 @@ from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Mapping
 from collections.abc import Sequence
+from collections.abc import Sized
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import date
@@ -380,12 +381,13 @@ class SQLTable:
         selection uses keeps the two equal also where a PAD SPACE collation finds ``' '`` equal to ``''``."""
         expr = self._sql(column)
         empty = _empty(expr, self._type_of(column), dialect)
+        value = _as_stored(expr)
         counted = select(func.count()).select_from(self.source).where(*limits, empty)
         grouped = (
-            select(expr, func.count())
+            select(value, func.count())
             .select_from(self.source)
             .where(*limits, not_(empty))
-            .group_by(expr)
+            .group_by(value)
             .limit(self.max_options + 1)
         )
         return counted, grouped
@@ -403,11 +405,12 @@ class SQLTable:
         case, accents or trailing spaces names each group by, and each grouping can be served by an index."""
         expr = self._sql(column)
         empty = _empty(expr, self._type_of(column), dialect)
+        value = _as_stored(expr)
         source = self.source
-        totals = select(expr.label('value'), func.count().label('rows')).select_from(source)
-        totals = totals.where(*limits, not_(empty)).group_by(expr).subquery()
-        under = select(expr.label('value'), func.count().label('rows')).select_from(source)
-        under = under.where(*limits, *conditions, not_(empty)).group_by(expr).subquery()
+        totals = select(value.label('value'), func.count().label('rows')).select_from(source)
+        totals = totals.where(*limits, not_(empty)).group_by(value).subquery()
+        under = select(value.label('value'), func.count().label('rows')).select_from(source)
+        under = under.where(*limits, *conditions, not_(empty)).group_by(value).subquery()
         grouped = (
             select(totals.c.value, totals.c.rows, func.coalesce(under.c.rows, 0))
             .select_from(totals.outerjoin(under, totals.c.value == under.c.value))
@@ -419,8 +422,13 @@ class SQLTable:
         )
         return counted, grouped
 
-    def _counted(self, values: Sequence[tuple[object, int]], empty: int) -> Counted:
-        return Counted(values, empty, over=len(values) > self.max_options)
+    def _over(self, column: Column, groups: Sized) -> KeptList | None:
+        """No list, with its WARNING, for a column whose grouped values alone are over the cap, or None: counting its
+        empty rows, a full scan where the column has no index (decision 021), could not give it one. With exactly
+        ``max_options`` values the empty entry decides, so they are counted."""
+        if len(groups) <= self.max_options:
+            return None
+        return kept_list(column, Counted((), 0, over=True), self.max_options)
 
     def _unlistable(self, column: Column) -> str | None:
         """Why the column's values cannot be listed and selected, or None when they can: its stored SQL type must be
@@ -549,9 +557,12 @@ class SQLTable:
     async def _read(
         self, source: _AsyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
     ) -> KeptList:
-        """A column's values with their rows, read by its two statements; no list when they are over the cap."""
+        """A column's values with their rows, read by its two statements, the second only when the first is within the
+        cap; no list when they are over it."""
         values = [(value, rows) for value, rows in await source.execute(grouped)]
-        return kept_list(column, self._counted(values, (await source.execute(empty)).scalar_one()), self.max_options)
+        if (over := self._over(column, values)) is not None:
+            return over
+        return kept_list(column, Counted(values, (await source.execute(empty)).scalar_one()), self.max_options)
 
     async def _option_lists(
         self, params: DTParams, source: _AsyncSource, statements: _Statements
@@ -625,7 +636,10 @@ class SQLTable:
         the options cache holds."""
         column, empty, grouped = counts
         rows = [tuple(row) for row in await source.execute(grouped)]
-        both = self._both(column, rows, tuple((await source.execute(empty)).one()))
+        over = self._over(column, rows)
+        both = (
+            (over, over) if over is not None else self._both(column, rows, tuple((await source.execute(empty)).one()))
+        )
         self._keep(source, listed, both[0])
         return both
 
@@ -633,7 +647,8 @@ class SQLTable:
         """``_read_counted`` on a sync source."""
         column, empty, grouped = counts
         rows = [tuple(row) for row in source.execute(grouped)]
-        both = self._both(column, rows, tuple(source.execute(empty).one()))
+        over = self._over(column, rows)
+        both = (over, over) if over is not None else self._both(column, rows, tuple(source.execute(empty).one()))
         self._keep(source, listed, both[0])
         return both
 
@@ -643,7 +658,7 @@ class SQLTable:
         """The list and the counts of one read: each group's value with its total, and with its count. A column over the
         cap gets no list and so no counts, and its WARNING once."""
         totals = kept_list(
-            column, self._counted([(row[0], _whole(row[1])) for row in rows], _whole(empty[0])), self.max_options
+            column, Counted([(row[0], _whole(row[1])) for row in rows], _whole(empty[0])), self.max_options
         )
         if totals.entries is None:  # over the cap: no list, so nothing is counted
             return totals, totals
@@ -672,7 +687,9 @@ class SQLTable:
     ) -> KeptList:
         """``_read`` on a sync source."""
         values = [(value, rows) for value, rows in source.execute(grouped)]
-        return kept_list(column, self._counted(values, source.execute(empty).scalar_one()), self.max_options)
+        if (over := self._over(column, values)) is not None:
+            return over
+        return kept_list(column, Counted(values, source.execute(empty).scalar_one()), self.max_options)
 
     async def _counts(self, source: _AsyncSource, statements: _Statements) -> tuple[int, int]:
         """``recordsTotal`` and ``recordsFiltered``: the total from the store, else counted (and then stored); the
@@ -827,6 +844,13 @@ def _stored_type(column: _Expr) -> TypeEngine[object]:
     while isinstance(stored, TypeDecorator) and not isinstance(stored, Interval):
         stored = stored.impl_instance
     return stored
+
+
+def _as_stored(column: _Expr) -> _Expr:
+    """The column as its option list reads it: an ``Enum`` as the text it stores, which a selection is compared with
+    (PRD-F47), not as the member SQLAlchemy makes of it, whose name need not be that text (``values_callable``). The
+    SQL is the same."""
+    return type_coerce(column, String()) if isinstance(_stored_type(column), Enum) else column
 
 
 _CAST = ' to compare it as it is stored, or give the column (or its expression, by a cast) a {declared} type'

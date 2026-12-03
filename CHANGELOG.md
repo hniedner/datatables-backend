@@ -5,6 +5,19 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Fixed
+
+- On SQL, the option list of an `Enum` column that stores its members' values (`values_callable`) offers the stored
+  text: an `Enum` storing `low` for `LOW` listed `LOW`, whose selection found no row, and now lists `low`.
+- On SQL, a `Numeric` column holding `NaN`, `Infinity` or `-Infinity` (PostgreSQL's `numeric`; SQLite stores an
+  infinity) gets its option list, those values as `NaN`, `Infinity` and `-Infinity`, ordered as PostgreSQL orders
+  them; every request that read its list raised before. Selecting one is refused with `invalid_number`, as a search
+  for it is.
+- On SQL, a `Numeric(asdecimal=False)` column's option list holds its numbers in plain notation (`-2`, `Infinity`),
+  where it listed the floats the column hands back (`-2.0`, `inf`).
+- On SQL, a column whose values alone are over `max_options` no longer counts its empty rows, a full scan where the
+  column has no index; it still gets no list and the same WARNING.
+
 ## [0.9.2] - 2026-12-03
 
 This release fixes three mistakes found by a review of the whole code before 1.0. The SQL backend works with a session
