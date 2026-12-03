@@ -51,6 +51,7 @@ from ._plan import check_flags
 from ._plan import check_hook
 from ._plan import check_max_options
 from ._plan import check_name
+from ._plan import check_one_of
 from ._plan import check_options
 from ._plan import check_searchbuilder_options
 from ._plan import check_type
@@ -888,13 +889,8 @@ def _check_kinds(column: Column) -> None:
     are the server's, never the client's."""
     if not isinstance(column, IndexColumn):
         return
-    kinds = (('text', column.text, _TEXT_KINDS), ('number', column.number, _NUMBER_KINDS))
-    for field_name, written, accepted in kinds:
-        if written is not None and written not in accepted:  # None: not declared
-            raise SchemaError(
-                f'The column "{column.name}" declares {field_name}={written!r}, which is not a kind. Declare one of '
-                f'{", ".join(accepted)}.'
-            )
+    check_one_of(column, 'text', column.text, _TEXT_KINDS, 'kind')
+    check_one_of(column, 'number', column.number, _NUMBER_KINDS, 'kind')
 
 
 def _check_scaling_factor(column: Column) -> None:
