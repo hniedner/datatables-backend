@@ -812,7 +812,9 @@ class SearchTable:
         whose counts are over the cap gets no list."""
         if partial_answer(answer, index=self.index):
             raise PartialResultError(f'The option counts of {self.index} did not cover every shard.')
-        top = cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
+        top = _aggregations(answer)
+        if top is None:
+            return {key: KeptList(()) for key, _ in counted}
         inner = cast('Mapping[str, Mapping[str, object]]', top.get(_SELECTED, {}))
         counts: dict[str, KeptList] = {}
         for index, (key, column) in enumerate(counted):
@@ -847,18 +849,22 @@ class SearchTable:
     ) -> dict[str, KeptList]:
         """The option lists of the list search's ``answer``, by key, each kept in the options cache. Raises
         ``PartialResultError`` for an answer not known to cover every shard; an aggregation or a count missing from it
-        raises ``KeyError``, never reads as none."""
+        raises ``KeyError``, never reads as none, unless the answer has no shard at all, where every list is empty."""
         if partial_answer(answer, index=self.index):
             raise PartialResultError(f'The option lists of {self.index} did not cover every shard.')
-        aggregations = cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
+        aggregations = _aggregations(answer)
         kept: dict[str, KeptList] = {}
         for index, (key, column) in enumerate(lists):
-            terms = cast('_Terms', aggregations[f'values{index}'])
-            empty = int(cast('int', aggregations[f'empty{index}']['doc_count']))
-            kept[key] = kept_list(column, self._counted(column, terms, empty), self.max_options)
+            kept[key] = KeptList(()) if aggregations is None else self._read_list(aggregations, index, column)
             if self.options_cache is not None:
                 self.options_cache.put(self._list_key(column, query), kept[key])
         return kept
+
+    def _read_list(self, aggregations: Mapping[str, Mapping[str, object]], index: int, column: Column) -> KeptList:
+        """The list of the ``index``-th column of a list search from its ``aggregations``."""
+        terms = cast('_Terms', aggregations[f'values{index}'])
+        empty = int(cast('int', aggregations[f'empty{index}']['doc_count']))
+        return kept_list(column, self._counted(column, terms, empty), self.max_options)
 
     def _counted(self, column: Column, terms: _Terms, empty: int) -> Counted:
         """One column's values from its ``terms`` aggregation. The list is over the bound when a value was left out
@@ -1644,13 +1650,25 @@ def _whole_number(value: object, minimum: int) -> int | None:
     return value if type(value) is int and value >= minimum else None
 
 
+def _aggregations(answer: Mapping[str, object]) -> Mapping[str, Mapping[str, object]] | None:
+    """The aggregations of a complete answer; None for one with no shard (a pattern that matches no index), which holds
+    none (RUN on OpenSearch 3.10.0), so every list it reads is empty. Any other answer without them raises
+    ``KeyError``, never reads as no lists."""
+    if cast('Mapping[str, object]', answer['_shards'])['total'] == 0:
+        return None
+    return cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
+
+
 def partial_answer(answer: object, *, index: str) -> bool:
     """Whether a search or count answer is not known to cover every shard, and so must not be shown as complete.
 
-    Returns True for an unverifiable answer as well as a partial one. Partial: a shard failed or the search timed out
-    (OpenSearch answers 200 with the shards that did answer). Unverifiable: ``_shards`` or its counts, or
-    ``timed_out``, are missing or of the wrong type, or the answer is not a mapping. It logs at ERROR when it returns
-    True, with counts and names, never values. It is meant for the answers of ``search`` and ``count``.
+    Returns True for an unverifiable answer as well as a partial one. Partial: a shard failed, the search timed out
+    (OpenSearch answers 200 with the shards that did answer), or a remote cluster was skipped (``_clusters.skipped``,
+    with ``skip_unavailable``). Unverifiable: ``_shards`` or its counts, or ``timed_out``, are missing or of the wrong
+    type, or the answer is not a mapping. It logs at ERROR when it returns True, with counts and names, never values.
+    An answer with no shard at all (a pattern that matches no index) covers every shard there is: it returns False
+    and logs one WARNING, ``opensearch_answer_no_shard``, naming the index. It is meant for the answers of ``search``
+    and ``count``.
     """
     if not isinstance(answer, Mapping):
         log.error('opensearch_answer_unverifiable', extra={'index': index, 'unreadable': ['answer']})
@@ -1658,29 +1676,53 @@ def partial_answer(answer: object, *, index: str) -> bool:
     fields = cast('Mapping[str, object]', answer)
     shards = fields.get('_shards')
     shard_fields: Mapping[str, object] = cast('Mapping[str, object]', shards) if isinstance(shards, Mapping) else {}
-    total = _whole_number(shard_fields.get('total'), 1)
-    successful = _whole_number(shard_fields.get('successful'), 0)
-    failed = _whole_number(shard_fields.get('failed'), 0)
-    timed_out = fields.get('timed_out')
-    # A shard may be missing from the answer without being counted as failed
-    missing = total is not None and successful is not None and successful < total
-    if failed or missing or timed_out is True:
-        log.error(
-            'opensearch_answer_partial',
-            extra={
-                'index': index,
-                'timed_out': timed_out is True,
-                'shards_total': total,
-                'shards_successful': successful,
-                'shards_failed': failed,
-            },
-        )
+    counts = {name: _whole_number(shard_fields.get(name), 0) for name in ('total', 'successful', 'failed')}
+    if _partial(fields, counts, index):
         return True
-    counts = (('_shards.total', total), ('_shards.successful', successful), ('_shards.failed', failed))
-    unreadable = ['_shards'] if not isinstance(shards, Mapping) else [name for name, value in counts if value is None]
-    if 'timed_out' in fields and not isinstance(timed_out, bool):
-        unreadable.append('timed_out')
-    if unreadable:
+    if unreadable := _unread(fields, counts):
         log.error('opensearch_answer_unverifiable', extra={'index': index, 'unreadable': unreadable})
         return True
+    if counts['total'] == 0:
+        log.warning('opensearch_answer_no_shard', extra={'index': index})
     return False
+
+
+def _partial(fields: Mapping[str, object], counts: Mapping[str, int | None], index: str) -> bool:
+    """Whether the answer says it is partial (``partial_answer``), logged at ERROR when it is."""
+    total, successful, failed = counts['total'], counts['successful'], counts['failed']
+    # A shard may be missing from the answer without being counted as failed
+    missing = total is not None and successful is not None and successful < total
+    timed_out = fields.get('timed_out') is True
+    if not (failed or missing or timed_out or _skipped_clusters(fields)):
+        return False
+    log.error(
+        'opensearch_answer_partial',
+        extra={
+            'index': index,
+            'timed_out': timed_out,
+            'shards_total': total,
+            'shards_successful': successful,
+            'shards_failed': failed,
+        },
+    )
+    return True
+
+
+def _skipped_clusters(fields: Mapping[str, object]) -> bool:
+    """Whether a cross-cluster search skipped a remote cluster, whose shards are then in no count of ``_shards``."""
+    clusters = fields.get('_clusters')
+    if not isinstance(clusters, Mapping):
+        return False
+    skipped = cast('Mapping[str, object]', clusters).get('skipped')
+    return type(skipped) is int and skipped > 0
+
+
+def _unread(fields: Mapping[str, object], counts: Mapping[str, int | None]) -> list[str]:
+    """What of the answer could not be read, by its path: ``_shards`` or its counts, and ``timed_out``."""
+    if isinstance(fields.get('_shards'), Mapping):
+        unreadable = [f'_shards.{name}' for name, value in counts.items() if value is None]
+    else:
+        unreadable = ['_shards']
+    if 'timed_out' in fields and not isinstance(fields['timed_out'], bool):
+        unreadable.append('timed_out')
+    return unreadable
