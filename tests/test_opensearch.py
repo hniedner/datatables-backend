@@ -339,6 +339,14 @@ def test_a_page_beyond_the_result_window_asks_for_the_count_and_never_for_a_page
         (
             table,
             NAMES,
+            {'searchPanes': {'body': ['a']}},  # a pane selects exact values too
+            'invalid_filter',
+            'The column "body" can be searched only for text it contains, not for a list of exact values. Type the '
+            'text to search for instead.',
+        ),
+        (
+            table,
+            NAMES,
             {'column_search': {'pages': {'multi_values': ['7', 'x']}}},  # the list is read where the body is built
             'invalid_number',
             'Each value in the filter on "pages" must be a number, written like 42 or -3.5.',
@@ -372,7 +380,14 @@ def test_a_page_beyond_the_result_window_asks_for_the_count_and_never_for_a_page
             'so fewer rows match.',
         ),
     ],
-    ids=['exact-values-on-analysed-text', 'list-on-a-number-column', 'one-value', 'no-text-column', 'page'],
+    ids=[
+        'exact-values-on-analysed-text',
+        'pane-on-analysed-text',
+        'list-on-a-number-column',
+        'one-value',
+        'no-text-column',
+        'page',
+    ],
 )
 def test_a_user_error_found_while_the_body_is_built_says_what_is_wrong_and_what_to_do(
     searched: SearchTable, names: tuple[str, ...], body: dict[str, Any], code: str, text: str
