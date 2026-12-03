@@ -1,9 +1,10 @@
 """SvelteDT's connection helper's request examples read as the spec states them (#48, partial).
 
 Source: SvelteDT spec/connection.md, CONN-02 and CONN-06 (the base request), CONN-07, CONN-09, CONN-10 and CONN-12,
-at commit 980e65e (text unchanged since a6917bb; 1c61e47 is identical); re-pin deliberately. The rows are copied here as literals, since CI has no SvelteDT checkout. The gate of #48, every request the helper
-sends read alike in its three forms and answered, is tests/test_sveltedt_fixtures.py, over the helper's own fixture
-file; this module keeps the spec's rows that file does not hold.
+at commit 980e65e (text unchanged since a6917bb; 1c61e47 is identical); re-pin deliberately. The rows are copied here
+as literals, since CI has no SvelteDT checkout. The gate of #48, every request the helper sends read alike in its three
+forms and answered, is tests/test_sveltedt_fixtures.py, over the helper's own fixture file; this module keeps the
+spec's rows that file does not hold.
 
 The spec's map M is three columns, `{ data: 'name', name: 'n' }`, `{ data: 'code', name: 'c' }` and
 `{ data: 'status', name: 's' }`: the server matches a column by its `name` when it has one, so a table for this helper

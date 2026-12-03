@@ -40,6 +40,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from datatables_backend import USER_ERROR_CODES
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
@@ -65,14 +66,14 @@ ANSWERS_FILE = FIXTURES / 'answers.json'
 STATES: list[dict[str, Any]] = json.loads(REQUESTS_FILE.read_text(encoding='utf-8'))['states']
 
 # One row for each value a state selects, and decoys: `axb` for the categorical `a.b`, and `Beta Gamma` beside `Beta`.
-# `s` holds both kinds of empty (`''` and none) for the empty option. Two rows share the code `k06`, which the second
-# key of the two-key sort orders against the tie-break of the one-key sort. Ids are text so both backends order them
-# alike.
+# Two rows have no `s`, for the empty option; none stores `''`, which is empty on SQL and a value on OpenSearch
+# (PRD-F26), so the two would answer it apart. Two rows share the code `k06`, which the second key of the two-key sort
+# orders against the tie-break of the one-key sort. Ids are text so both backends order them alike.
 ROWS: list[dict[str, Any]] = [
     {'id': 'r01', 'name': 'Beta', 'code': 'k01', 'status': 'active', 'day': '2024-01-05', 'pages': 10},
     {'id': 'r02', 'name': 'Alpha', 'code': 'k06', 'status': 'inactive', 'day': '2024-02-10', 'pages': 20},
     {'id': 'r03', 'name': 'Gamma', 'code': 'k03', 'status': 'a|b', 'day': '2024-03-15', 'pages': 30},
-    {'id': 'r04', 'name': 'Zoë', 'code': 'a+b&c=d%', 'status': '', 'day': '2024-04-20', 'pages': 40},
+    {'id': 'r04', 'name': 'Zoë', 'code': 'a+b&c=d%', 'status': None, 'day': '2024-04-20', 'pages': 40},
     {'id': 'r05', 'name': 'Delta', 'code': 'k05', 'status': None, 'day': '2024-05-25', 'pages': 50},
     {'id': 'r06', 'name': 'Beta Gamma', 'code': 'k06', 'status': ' x  y ', 'day': '2024-06-30', 'pages': 60},
     {'id': 'r07', 'name': 'Epsilon', 'code': 'k07', 'status': 'a.b', 'day': '2024-07-04', 'pages': 70},
@@ -319,6 +320,8 @@ def test_sql_gives_the_checked_in_answers(sqlite: Backend):
     answers = json.loads(ANSWERS_FILE.read_text(encoding='utf-8'))
     codes = [entry['body'].get('errorCode') for entry in answers['refusals']]
     assert codes == [name for name, _, _ in REFUSALS[:-1]] + [None]
+    assert set(codes[:-1]) == USER_ERROR_CODES  # a code added to the library needs a refusal here
+    assert not any('errorCode' in entry['body'] for entry in answers['answers'])  # every state is answered
     for entry in answers['answers'] + answers['refusals'][:-1]:
         assert entry['status'] == 200
         assert {'draw', 'recordsTotal', 'recordsFiltered', 'data'} <= entry['body'].keys()
