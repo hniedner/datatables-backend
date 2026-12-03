@@ -274,6 +274,24 @@ def test_a_sync_connection_works_too(session: Session):
     assert ids(table.fetch_sync(request(*ALL), session.connection())) == [1, 2, 3, 4, 5]
 
 
+def test_a_session_that_binds_each_table_works_too(database: tuple[str, str]):
+    """A session with no default bind finds its engine by the table (`Session(binds=...)`, as an app with several
+    databases has it): asked without the table, SQLAlchemy raises UnboundExecutionError before any statement runs."""
+    engine = create_engine(database[0])
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60), options_cache=OptionsCache(ttl=60))
+    with Session(binds={people: engine}) as bound:
+        assert ids(cached.fetch_sync(request(*ALL), bound)) == [1, 2, 3, 4, 5]
+    engine.dispose()
+
+
+async def test_an_async_session_that_binds_each_table_works_too(database: tuple[str, str]):
+    engine = async_engine(database[1])
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    async with AsyncSession(binds={people: engine}) as bound:
+        assert ids(await cached.fetch(request(*ALL), bound)) == [1, 2, 3, 4, 5]
+    await engine.dispose()
+
+
 def test_the_base_filter_limits_the_total_too(session: Session):
     """SPEC-C1.1: a base filter limits the total. SPEC-C1.2: a search narrows the filtered count, not the total.
     SPEC-F31.1: with no search the rows are the base filter's, and both counts are its."""
@@ -571,11 +589,13 @@ def test_fetch_sync_with_a_store_returning_awaitables_raises(session: Session):
         cached.fetch_sync(request(*ALL), session)
 
 
-@pytest.mark.parametrize('given', [object(), {}, OptionsCache()], ids=['plain-object', 'dict', 'options-cache'])
+@pytest.mark.parametrize(
+    'given', [object(), {}, OptionsCache(), TotalCache], ids=['plain-object', 'dict', 'options-cache', 'the-class']
+)
 def test_a_total_cache_without_get_and_put_fails_when_the_table_is_built(given: Any):
     """SPEC-C18.5: an object without `get` and `put` would fail only at the first request that counts, a `dict` (it
-    has `get`) only when a total is put, and an `OptionsCache` (whose `get` and `put` keep lists) at its first hit;
-    found at start-up, naming the argument."""
+    has `get`) only when a total is put, an `OptionsCache` (whose `get` and `put` keep lists) at its first hit, and the
+    class `TotalCache` (its methods unbound) at every request; found at start-up, naming the argument."""
     with pytest.raises(TypeError, match='total_cache'):
         SQLTable(people, COLUMNS, total_cache=given)
 

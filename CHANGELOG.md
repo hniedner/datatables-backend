@@ -5,6 +5,14 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Fixed
+
+- `SQLTable` works with a session that binds each table to its own engine (`Session(binds={...})` or the same on an
+  `AsyncSession`), as an application with several databases has it; it raised `UnboundExecutionError` before any
+  statement ran.
+- `total_cache=TotalCache` (the class, not an instance) is refused with a `TypeError` naming the fix when the table is
+  built, where every request failed.
+
 ## [0.9.1] - 2026-12-01
 
 This release marks the library as beta: 0.9.0 is the last break planned before 1.0. The docs gain a route for a
