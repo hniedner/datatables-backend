@@ -14,7 +14,6 @@ from collections.abc import Awaitable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
-from dataclasses import field
 from dataclasses import replace
 from decimal import Decimal
 import json
@@ -282,22 +281,22 @@ class _Request:
     count: _CountBody | None  # None: nothing filters, so the filtered count is the total
     #: The counts run first (PRD-C11): the page is past the result window, or all rows (`length` -1) are asked for,
     #: which the filtered count sizes
-    counted: bool = False
-    flipped: list[_Query] = field(default_factory=list)  # the sort of a reversed page (PRD-C10), if counted
+    counted: bool
+    flipped: list[_Query]  # the sort of a reversed page (PRD-C10), if counted
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
     #: async requests of one table run half way together. Empty when the table has no cache.
-    key: str = ''
+    key: str
     #: The SearchPanes lists the request asks for, by the key each goes under
-    lists: tuple[tuple[str, Column], ...] = ()
+    lists: tuple[tuple[str, Column], ...]
     #: Every list the answer carries (PRD-R8)
-    listing: Listing = field(default_factory=lambda: Listing({}, {}, {}))
+    listing: Listing
     #: The query every list is read under: the base filter and the scope
-    list_query: _Query = field(default_factory=dict)
+    list_query: _Query
     #: The counts of PRD-R8 are asked for and can differ from the totals
-    counts_asked: bool = False
+    counts_asked: bool
     #: The pane ``searchPanesLast`` names, by key, the clause of its selection, which its own list's counts leave out,
     #: and the search's query without it; None when it names no pane holding a value
-    last_pane: tuple[str, _Query, _Query] | None = None
+    last_pane: tuple[str, _Query, _Query] | None
 
     @property
     def filtered_count(self) -> _CountBody:
@@ -540,10 +539,7 @@ class SearchTable:
         """The fields the check asks about, as ``_field_caps`` takes them: each checked column's field and the
         keyword sub-field of a ``text+keyword`` one."""
         fields = [
-            field
-            for column in self._checked()
-            for field in (column.source, _keyword(column) if _type_of(column) == 'string' else None)
-            if field is not None
+            field for column in self._checked() for field in (column.source, _keyword(column)) if field is not None
         ]
         return ','.join(dict.fromkeys(fields))
 
@@ -610,7 +606,7 @@ class SearchTable:
         # The last step of PRD-E3, so any other mistake won
         counted = params.length == ALL_ROWS or params.start + params.length > self.max_result_window
         search: _SearchBody = {
-            'query': {'bool': {'must': must}} if must else {'match_all': {}},
+            'query': _all(must),
             'from': params.start,
             'size': params.length,  # all rows: `_counted_page` sets it from the filtered count
             'track_total_hits': True,
@@ -618,7 +614,7 @@ class SearchTable:
             '_source': [column.source for column in self.columns if column.source != _DOCUMENT_ID],
             'sort': _sort(request, self.unique_key),
         }
-        count: _CountBody = {'query': {'bool': {'must': limits}} if limits else {'match_all': {}}}
+        count: _CountBody = {'query': _all(limits)}
         flipped = _sort(request, self.unique_key, flip=True) if counted else []
         key = (
             key_digest(f'{self.index} {json.dumps(limits, sort_keys=True, default=str)}')
@@ -629,7 +625,18 @@ class SearchTable:
         last_pane = _last_pane(request, must, len(limits) + len(request.global_searches))
         panes = tuple(lists.panes.items())
         filtered = count if request.filtered else None
-        return _Request(search, filtered, counted, flipped, key, panes, lists, count['query'], asked, last_pane)
+        return _Request(
+            search=search,
+            count=filtered,
+            counted=counted,
+            flipped=flipped,
+            key=key,
+            lists=panes,
+            listing=lists,
+            list_query=count['query'],
+            counts_asked=asked,
+            last_pane=last_pane,
+        )
 
     def _limits(self, scope: Mapping[str, object] | None) -> list[_Query]:
         """The base filter and the scope, which limit every count; an empty mapping is no clause, which OpenSearch would
@@ -638,8 +645,7 @@ class SearchTable:
 
     def _limits_query(self, scope: Mapping[str, object] | None) -> _Query:
         """The query of the base filter and the scope, the one option lists are read under (PRD-R8)."""
-        limits = self._limits(scope)
-        return {'bool': {'must': limits}} if limits else {'match_all': {}}
+        return _all(self._limits(scope))
 
     def _list_body(self, lists: Sequence[tuple[str, Column]], query: _Query) -> _ListBody:
         """One search of the option lists under ``query``, the base filter and the scope (PRD-R8): for each listed
@@ -653,11 +659,8 @@ class SearchTable:
     def _column_aggs(self, index: int, column: Column) -> dict[str, _Query]:
         """A listed column's two aggregations: a ``terms`` aggregation of its values, one more bucket than
         ``max_options``, and a ``filter`` aggregation of the documents its empty option selects (PRD-F47)."""
-        string = _type_of(column) == 'string'
-        field = cast('str', _keyword(column)) if string else column.source  # a listed string has a keyword field
-        empty: list[_Query] = [_compile(Empty(column, _type_of(column)))]
-        if string:
-            empty.append({'term': {field: ''}})
+        field = cast('str', _keyword(column))  # a listed string has a keyword field; any other column, its own
+        empty = _empty_option(column, blank=_type_of(column) == 'string')
         return {
             f'values{index}': {'terms': {'field': field, 'size': self.max_options + 1}},
             f'empty{index}': {'filter': _any(empty) if len(empty) > 1 else empty[0]},
@@ -691,7 +694,8 @@ class SearchTable:
 
     def _total(self, client: _SyncClient, request: _Request, filtered: int) -> int:
         """``recordsTotal``: ``filtered`` when the request filters nothing, else the store's, else a count of the
-        limits. A total the store does not already hold is written to it; a stored one is returned as it is."""
+        limits. Every total not read from the store is written to it: the page's on each request that filters
+        nothing, and a count's."""
         if request.count is None:
             total = filtered
         else:
@@ -766,11 +770,11 @@ class SearchTable:
         if request.lists and response.errorCode is None:
             listed = {key: kept[column.name] for key, column in request.lists}
             counted = self._to_count(request, listed)
+            counts: dict[str, KeptList] = {}
             if counted:
                 answer = client.search(index=self.index, body=self._counts_body(counted, request))
-                response.searchPanes = option_lists(listed, self._counts(answer, counted))
-            else:
-                response.searchPanes = option_lists(listed)
+                counts = self._counts(answer, counted)
+            response.searchPanes = option_lists(listed, counts)
         return extension_lists(response, request.listing, kept)
 
     async def _with_lists_async(self, response: DTResponse, request: _Request, client: _AsyncClient) -> DTResponse:
@@ -780,11 +784,11 @@ class SearchTable:
         if request.lists and response.errorCode is None:
             listed = {key: kept[column.name] for key, column in request.lists}
             counted = self._to_count(request, listed)
+            counts: dict[str, KeptList] = {}
             if counted:
                 answer = await client.search(index=self.index, body=self._counts_body(counted, request))
-                response.searchPanes = option_lists(listed, self._counts(answer, counted))
-            else:
-                response.searchPanes = option_lists(listed)
+                counts = self._counts(answer, counted)
+            response.searchPanes = option_lists(listed, counts)
         return extension_lists(response, request.listing, kept)
 
     def _read(self, columns: Sequence[Column], query: _Query, client: _SyncClient) -> dict[str, KeptList]:
@@ -820,10 +824,7 @@ class SearchTable:
         inner = cast('Mapping[str, Mapping[str, object]]', top.get(_SELECTED, {}))
         counts: dict[str, KeptList] = {}
         for index, (key, column) in enumerate(counted):
-            aggregations = top if f'values{index}' in top else inner
-            terms = cast('_Terms', aggregations[f'values{index}'])
-            empty = int(cast('int', aggregations[f'empty{index}']['doc_count']))
-            counts[key] = kept_list(column, self._counted(column, terms, empty), self.max_options)
+            counts[key] = self._read_list(top if f'values{index}' in top else inner, index, column)
         return counts
 
     def _cached(self, columns: Sequence[Column], query: _Query) -> tuple[dict[str, KeptList], list[tuple[str, Column]]]:
@@ -910,7 +911,7 @@ def _last_pane(request: Plan, must: Sequence[_Query], first: int) -> tuple[str, 
     key, node = request.last_pane
     at = first + next(index for index, each in enumerate(request.column_searches) if each is node)
     without = [*must[:at], *must[at + 1 :]]
-    return key, must[at], {'bool': {'must': without}} if without else {'match_all': {}}
+    return key, must[at], _all(without)
 
 
 def _lower_bound(answer: Mapping[str, object]) -> bool:
@@ -1209,7 +1210,7 @@ def _index_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     if not column.searchable:
         return None
     string = _type_of(column) == 'string'
-    read = [column.source, *([sub] if string and (sub := _keyword(column)) else [])]
+    read = [column.source, *([sub] if (sub := _keyword(column)) else [])]
     for name in dict.fromkeys(read):
         if not all(_searched(entry, string=string) for entry in _types(fields, name).values()):
             return (
@@ -1226,7 +1227,7 @@ def _sort_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | No
     even for an ascending order."""
     if not (key or _describe(column).orderable):
         return None
-    field = (_keyword(column) if _type_of(column) == 'string' else None) or column.source
+    field = _keyword(column) or column.source
     types = _types(fields, field)
     fix = _steps(['orderable'] if _describe(column).orderable else [], key=key)
     if 'wildcard' in types:
@@ -1245,7 +1246,7 @@ def _list_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     2026-11-30)."""
     if not column.options:
         return None
-    field = (_keyword(column) if _type_of(column) == 'string' else None) or column.source
+    field = _keyword(column) or column.source
     types = _types(fields, field)
     if 'wildcard' in types:
         return (
@@ -1295,7 +1296,10 @@ def _kind(column: Column) -> TextKind:
 
 
 def _keyword(column: Column) -> str | None:
-    """The field that holds the whole string (for exact matches, wildcards and sorting); None for analysed text."""
+    """The field that holds the whole value (for exact matches, wildcards and sorting): a column's own field, or a
+    string's keyword field; None for a string that is analysed text only."""
+    if _type_of(column) != 'string':
+        return column.source
     match _kind(column):
         case 'keyword':
             return column.source
@@ -1308,7 +1312,7 @@ def _keyword(column: Column) -> str | None:
 def _sortable(column: Column) -> bool:
     """Whether the index holds something to sort the column by: not for a string that is analysed text only, on
     which OpenSearch refuses the whole search."""
-    return _type_of(column) != 'string' or _keyword(column) is not None
+    return _keyword(column) is not None
 
 
 def _describe(column: Column) -> Capabilities:
@@ -1320,6 +1324,11 @@ def _describe(column: Column) -> Capabilities:
     kind = _type_of(column)
     orderable = _sortable(column) if column.orderable is None else column.orderable
     return Capabilities(kind, orderable, searched=kind == 'string', whole_string=_sortable(column))
+
+
+def _all(clauses: Sequence[_Query]) -> _Query:
+    """Every clause; with none, a query that matches every document."""
+    return {'bool': {'must': list(clauses)}} if clauses else {'match_all': {}}
 
 
 def _any(clauses: list[_Query]) -> _Query:
@@ -1581,18 +1590,26 @@ def _json(value: object) -> object:
     return float(value) or 0  # a falsy float is 0.0 or -0.0
 
 
+def _empty_option(column: Column, *, blank: bool) -> list[_Query]:
+    """The clauses of a list's empty entry: a document without the field, and with ``blank`` one whose whole string
+    is ``''`` too, where the column has a keyword field to hold it."""
+    clauses = [_compile(Empty(column, _type_of(column)))]
+    if blank and (whole := _keyword(column)) is not None:
+        clauses.append({'term': {whole: ''}})
+    return clauses
+
+
 def _one_of(node: AnyOneOf) -> _Query:
     """A list of exact values, and the documents without the field where the list holds an empty entry (PRD-F17,
     PRD-F20), which is never one of the values sent."""
     column = node.column
-    missing = [_compile(Empty(column, node.type))] if node.empty else []
-    if isinstance(node, TextOneOf) and node.blank and (whole := _keyword(column)) is not None:
-        missing.append({'term': {whole: ''}})  # a pane's empty option or a ColumnControl list's (PRD-F47, PRD-F45)
+    # `blank`: a pane's empty option or a ColumnControl list's (PRD-F47, PRD-F45), never set without `empty`
+    missing = _empty_option(column, blank=isinstance(node, TextOneOf) and node.blank) if node.empty else []
     if node.type == 'date':  # each day as the range `=` gives it
         days = [_compile(Days(column, *day_bounds(day))) for day in node.values]
         return _any([*days, *missing])
     # The plan lets no list of values through on analysed text (PRD-D19), only an all-empty one, which names no field
-    field = _keyword(column) if node.type == 'string' else column.source
+    field = _keyword(column)
     if field is not None and node.type == 'string' and _folds(column):
         # A terms query takes no case_insensitive, so a list of strings is one term query for each value
         return _any([*(_term(column, field, str(value)) for value in node.values), *missing])
@@ -1614,15 +1631,11 @@ def _sort(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list
     its least value ascending and its greatest descending, so a flipped entry names the ``mode`` of the direction it
     flips, or it would not reverse the order it flips."""
     descending = bool(request.order) and request.order[0].descending
-    entries = [(item.column, _type_of(item.column), item.descending) for item in request.order]
-    entries += [
-        (column, _type_of(column), descending)
-        for column in key
-        if all(column is not item.column for item in request.order)
-    ]
+    entries = [(item.column, item.descending) for item in request.order]
+    entries += [(column, descending) for column in key if all(column is not item.column for item in request.order)]
     sort: list[_Query] = []
-    for column, kind, original in entries:
-        name = (_keyword(column) if kind == 'string' else None) or column.source
+    for column, original in entries:
+        name = _keyword(column) or column.source
         reverse = original != flip
         placed = {'order': 'desc', 'missing': '_last'} if reverse else {'order': 'asc', 'missing': '_first'}
         if flip:
