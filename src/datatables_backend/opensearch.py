@@ -286,8 +286,6 @@ class _Request:
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
     #: async requests of one table run half way together. Empty when the table has no cache.
     key: str
-    #: The SearchPanes lists the request asks for, by the key each goes under
-    lists: tuple[tuple[str, Column], ...]
     #: Every list the answer carries (PRD-R8)
     listing: Listing
     #: The query every list is read under: the base filter and the scope
@@ -594,15 +592,12 @@ class SearchTable:
         mistakes = Mistakes()
         request = plan(params, self.columns, _describe, mistakes)
         limits = self._limits(scope)
-        must: list[_Query] = list(limits)
-        must.extend(_compile(search) for search in request.global_searches)
-        for column_search in request.column_searches:
-            with mistakes.part():
-                must.append(_compile(column_search))
-        if request.search_builder is not None:
+        clauses: list[tuple[Filter | Group, _Query]] = []
+        for node in request.filters:
             with mistakes.part():  # a number the field refuses (step 3) waits for the plan's own, earlier mistakes
-                must.append(_compile(request.search_builder))
+                clauses.append((node, _compile(node)))
         mistakes.raise_first()
+        must = [*limits, *(clause for _, clause in clauses)]
         # The last step of PRD-E3, so any other mistake won
         counted = params.length == ALL_ROWS or params.start + params.length > self.max_result_window
         search: _SearchBody = {
@@ -622,8 +617,7 @@ class SearchTable:
             else ''
         )
         asked = counts_asked(params, filtered=request.filtered)
-        last_pane = _last_pane(request, must, len(limits) + len(request.global_searches))
-        panes = tuple(lists.panes.items())
+        last_pane = _last_pane(request, limits, clauses)
         filtered = count if request.filtered else None
         return _Request(
             search=search,
@@ -631,7 +625,6 @@ class SearchTable:
             counted=counted,
             flipped=flipped,
             key=key,
-            lists=panes,
             listing=lists,
             list_query=count['query'],
             counts_asked=asked,
@@ -767,28 +760,28 @@ class SearchTable:
         ColumnControl's. A list the options cache holds is not searched for (PRD-C19)."""
         lists = request.listing.columns(refused=response.errorCode is not None)
         kept = self._read(lists, request.list_query, client)
-        if request.lists and response.errorCode is None:
-            listed = {key: kept[column.name] for key, column in request.lists}
-            counted = self._to_count(request, listed)
+        panes = request.listing.panes
+        if panes and response.errorCode is None:
+            counted = self._to_count(request, kept)
             counts: dict[str, KeptList] = {}
             if counted:
                 answer = client.search(index=self.index, body=self._counts_body(counted, request))
                 counts = self._counts(answer, counted)
-            response.searchPanes = option_lists(listed, counts)
+            response.searchPanes = option_lists(panes, kept, counts)
         return extension_lists(response, request.listing, kept)
 
     async def _with_lists_async(self, response: DTResponse, request: _Request, client: _AsyncClient) -> DTResponse:
         """``_with_lists`` on an async client."""
         lists = request.listing.columns(refused=response.errorCode is not None)
         kept = await self._read_async(lists, request.list_query, client)
-        if request.lists and response.errorCode is None:
-            listed = {key: kept[column.name] for key, column in request.lists}
-            counted = self._to_count(request, listed)
+        panes = request.listing.panes
+        if panes and response.errorCode is None:
+            counted = self._to_count(request, kept)
             counts: dict[str, KeptList] = {}
             if counted:
                 answer = await client.search(index=self.index, body=self._counts_body(counted, request))
                 counts = self._counts(answer, counted)
-            response.searchPanes = option_lists(listed, counts)
+            response.searchPanes = option_lists(panes, kept, counts)
         return extension_lists(response, request.listing, kept)
 
     def _read(self, columns: Sequence[Column], query: _Query, client: _SyncClient) -> dict[str, KeptList]:
@@ -806,12 +799,12 @@ class SearchTable:
             kept |= self._lists(await client.search(index=self.index, body=body), missing, query)
         return kept
 
-    def _to_count(self, request: _Request, listed: Mapping[str, KeptList]) -> list[tuple[str, Column]]:
-        """The listed columns whose counts are read: those that have a list, and none unless the request asks for
-        counts (PRD-R8)."""
+    def _to_count(self, request: _Request, kept: Mapping[str, KeptList]) -> list[tuple[str, Column]]:
+        """The SearchPanes lists whose counts are read, by key: those whose column has a list in ``kept``, by its name,
+        and none unless the request asks for counts (PRD-R8)."""
         if not request.counts_asked:
             return []
-        return [(key, column) for key, column in request.lists if key in listed and listed[key].entries is not None]
+        return [(key, column) for key, column in request.listing.panes.items() if kept[column.name].entries is not None]
 
     def _counts(self, answer: Mapping[str, object], counted: Sequence[tuple[str, Column]]) -> dict[str, KeptList]:
         """The counts of the counts search's ``answer``, by key, as ``_lists`` reads a list; never cached. A column
@@ -902,16 +895,16 @@ class SearchTable:
         }
 
 
-def _last_pane(request: Plan, must: Sequence[_Query], first: int) -> tuple[str, _Query, _Query] | None:
-    """The pane ``searchPanesLast`` names: its key, the clause of its selection and the query of ``must`` without it.
-    ``must`` holds the column searches' clauses in the plan's order from index ``first``; it is built whole, as every
-    mistake was raised before."""
+def _last_pane(
+    request: Plan, limits: Sequence[_Query], clauses: Sequence[tuple[Filter | Group, _Query]]
+) -> tuple[str, _Query, _Query] | None:
+    """The pane ``searchPanesLast`` names: its key, the clause of its selection and the search's query without it,
+    ``limits`` and the other ``clauses``, each with the plan's node it was built from."""
     if request.last_pane is None:
         return None
     key, node = request.last_pane
-    at = first + next(index for index, each in enumerate(request.column_searches) if each is node)
-    without = [*must[:at], *must[at + 1 :]]
-    return key, must[at], _all(without)
+    selection = next(clause for each, clause in clauses if each is node)
+    return key, selection, _all([*limits, *(clause for each, clause in clauses if each is not node)])
 
 
 def _lower_bound(answer: Mapping[str, object]) -> bool:

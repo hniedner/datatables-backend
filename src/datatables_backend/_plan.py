@@ -438,18 +438,17 @@ class Plan:
     column searches with their fixed ones (PRD-F2), whose words are nodes of their own, and the SearchBuilder tree, all
     joined by AND."""
 
-    global_searches: tuple[Filter | Group, ...]
-    column_searches: tuple[Filter | Group, ...]
-    search_builder: Filter | Group | None
+    #: The global searches, then the column searches, then the SearchBuilder tree, each a filter of its own
+    filters: tuple[Filter | Group, ...]
     order: tuple[Order, ...]
-    #: The pane ``searchPanesLast`` names, by its key, and its selection, which is also one of ``column_searches``:
-    #: its own list's counts leave it out (PRD-R8). None when it names no pane holding a value
+    #: The pane ``searchPanesLast`` names, by its key, and its selection, which is also one of ``filters``: its own
+    #: list's counts leave it out (PRD-R8). None when it names no pane holding a value
     last_pane: tuple[str, Filter | Group] | None
 
     @property
     def filtered(self) -> bool:
         """Whether the request narrows the rows beyond the table's base filter."""
-        return bool(self.global_searches or self.column_searches or self.search_builder)
+        return bool(self.filters)
 
 
 def check_type(column: Column) -> None:
@@ -637,9 +636,7 @@ def plan(
             search_builder = _node(params.searchBuilder, by_origin, describe, mistakes)
     _too_many_conditions([*global_searches, *column_searches, search_builder], mistakes)
     return Plan(
-        global_searches=global_searches,
-        column_searches=tuple(column_searches),
-        search_builder=search_builder,
+        filters=(*global_searches, *column_searches, *([search_builder] if search_builder is not None else [])),
         order=tuple(order),
         last_pane=last_pane,
     )
@@ -1947,16 +1944,19 @@ def kept_list(column: Column, found: Counted, max_options: int) -> KeptList:
     return KeptList(tuple(listed))
 
 
-def option_lists(kept: Mapping[str, KeptList], counted: Mapping[str, KeptList] | None = None) -> PaneLists | None:
-    """The answer's option lists, by key, from each column's ``kept`` list; None when no column has one. A column in
-    ``counted`` takes each entry's ``count`` from it, 0 for a value it does not hold, and a value only it holds is left
-    out; one whose counts were over the cap gets no list (PRD-R8). A column not in it has ``count`` equal to
-    ``total``."""
+def option_lists(
+    panes: Mapping[str, Column], kept: Mapping[str, KeptList], counted: Mapping[str, KeptList]
+) -> PaneLists | None:
+    """SearchPanes' option lists, each by the key of ``panes`` it goes under, from its column's list in ``kept``, by
+    the column's name; None when no column has one. A key in ``counted`` takes each entry's ``count`` from it, 0 for a
+    value it does not hold, and a value only it holds is left out; one whose counts were over the cap gets no list
+    (PRD-R8). A key not in it has ``count`` equal to ``total``."""
     lists: dict[str, list[PaneOption]] = {}
-    for key, found in kept.items():
+    for key, column in panes.items():
+        found = kept[column.name]
         if found.entries is None:
             continue
-        if counted is None or key not in counted:
+        if key not in counted:
             lists[key] = [_option(value, total, total) for value, total in found.entries]
             continue
         counts = counted[key].entries

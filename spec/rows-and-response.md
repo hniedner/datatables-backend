@@ -167,3 +167,7 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
   `options` and the second of one with: the pane `tint` has no list, as it names the first column (`SPEC-F47.11`), so
   the answer has no `searchPanes` key; with `options` on the first, `tint` lists the first. With
   `searchbuilder_options=True` the same holds for `searchBuilder.options.tint`.
+- **SPEC-R8.27** [all] Two panes keyed by `data` `tone` and `shade`, request columns whose `name` is `colour`, are
+  of the one declared column `colour` (`SPEC-P15.2`): each carries that column's list. With `cascade`, `tone`
+  `reddish` and `blue`, `shade` `blue` and `searchPanesLast=shade`, the pane `shade` counts `reddish` and `blue` (its
+  own selection left out) and `tone` counts only `blue` (both selections); without counts each count is its total.
