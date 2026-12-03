@@ -88,7 +88,8 @@ users = SQLTable(
 )
 ```
 
-- `shape` runs first; `row_id` and `row_data` read the shaped row. A falsy `row_id` or `row_data` adds nothing.
+- `shape` runs first; `row_id` and `row_data` read the shaped row. A `row_id` of `None` or `''` adds nothing (`0` is
+  an id), and so does a `row_data` of `None` or `{}`.
 - All three are optional.
 
 Source: the docstring of `RowHooks`.
