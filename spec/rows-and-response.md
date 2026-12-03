@@ -157,3 +157,12 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
   `-Infinity`, `Infinity` or `NaN` is refused with `invalid_number`. The same with `Numeric(asdecimal=False)`, whose
   `1e-12` is listed as `0.000000000001` between `-2` and `1.5` and selecting it answers its row (as on PostgreSQL with
   either).
+- **SPEC-R8.25** [all] With `cascade` and `searchPanesLast` naming a column by a `data` that holds a dot or is a whole
+  number (`SPEC-P7.3`), as a form: with `Column('user.name', field='team', options=True)` and `active` listed, panes
+  `user.name` `red` and `active` `true`, and `searchPanesLast=user.name`, the list `user.name` counts without its own
+  selection and `active` with it, as the same request on a column declared `team` does; [OS] the counts search is
+  that request's, whose query leaves out `user.name`'s selection and holds it once in the `filter` aggregation
+  (`SPEC-R8.16`). The same with `Column('1', field='team', options=True)` and `searchPanes[1]`.
+- **SPEC-R8.26** [all] Two request columns sharing one `data` (`tint`), the first of a declared column without
+  `options` and the second of one with: the pane `tint` has no list, as it names the first column (`SPEC-F47.11`), so
+  the answer has no `searchPanes` key; with `options` on the first, `tint` lists the first.

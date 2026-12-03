@@ -46,6 +46,7 @@ from .conftest import columncontrol_list
 from .conftest import criterion
 from .conftest import exact_values
 from .conftest import flat
+from .conftest import form_request
 from .conftest import labelled
 from .conftest import logged_text
 from .conftest import nested
@@ -4576,6 +4577,130 @@ def test_a_pane_names_the_request_column_by_its_data_on_opensearch():
     """SPEC-F47.3: the pane `tint` is the request column whose `data` is `tint` and whose `name` is `colour`."""
     tint = {'colour': {'data': 'tint', 'name': 'colour'}}
     assert pane_clauses({'tint': ['blue']}, flags=tint) == pane_clauses({'colour': ['blue']})
+
+
+#: The `docs` index of the tests below, published only (what `query` reads) and with no ``scope``
+PUBLISHED_ONLY = {'term': {'published': True}}
+
+
+def docs_table(
+    id_data: str = 'id', colour_data: str = 'colour', active_data: str = 'active', *, options: bool = True
+) -> SearchTable:
+    """The columns `id`, `colour` and `active` of the index, each declared under the `data` a request names it by
+    (``'user.name'`` for nested-object rows, ``'0'``, ``'1'`` and ``'2'`` for array rows)."""
+    return SearchTable(
+        'docs',
+        [
+            IndexColumn(id_data, field='id', text='keyword'),
+            IndexColumn(colour_data, field='colour', options=options),
+            Column(active_data, field='active', type='boolean', options=options),
+        ],
+        unique_key=id_data,
+        base_filter=PUBLISHED_ONLY,
+    )
+
+
+def selection_clauses(table: SearchTable, params: DTParams) -> list[dict[str, Any]]:
+    client = PanesClient()
+    response = table.fetch_sync(params, client)
+    assert response.error is None, response.error
+    return query(client)
+
+
+@pytest.mark.parametrize(('id_data', 'colour_data'), [('id', 'user.name'), ('0', '1')], ids=['dotted', 'integer'])
+def test_a_selection_keyed_by_a_dotted_or_integer_data_sends_the_clause_of_the_plain_column_on_opensearch(
+    id_data: str, colour_data: str
+):
+    """SPEC-F47.10: the form DataTables posts for a table of nested-object (`user.name`) or array (`1`) rows reaches the
+    query as the selection on the column's field, the clause the plain `colour` makes; before, it was a 422 (#390).
+    The JSON spelling sends the same, so a form read as another key does not pass; the live tests check its rows."""
+    expected = selection_clauses(docs_table(), request('id', 'colour', searchPanes={'colour': ['blue']}))
+    assert expected != []
+    keyed = docs_table(id_data, colour_data)
+    form = form_request(
+        (id_data, colour_data),
+        (f'searchPanes[{colour_data}][0]', 'blue'),
+        (f'searchPanes_null[{colour_data}][0]', 'false'),
+        ('searchPanesLast', colour_data),
+    )
+    as_json = request(id_data, colour_data, searchPanes={colour_data: {'0': 'blue'}}, searchPanesLast=colour_data)
+    for params in (form, as_json):
+        assert selection_clauses(keyed, params) == expected
+
+
+def counts_search(table: SearchTable, params: DTParams) -> Mapping[str, Any]:
+    """The counts search (SPEC-R8.16) a cascade request sends, answered as SPEC-R8.11's."""
+    client = SequencedPanesClient(PanesClient(), PanesClient(COUNT_BUCKETS, COUNT_EMPTY))
+    response = table.fetch_sync(params, client)
+    assert response.error is None, response.error
+    _, counts = list_searches(client)
+    return counts
+
+
+@pytest.mark.parametrize(
+    ('id_data', 'colour_data', 'active_data'),
+    [('id', 'user.name', 'active'), ('0', '1', '2')],
+    ids=['dotted', 'integer'],
+)
+def test_a_last_pane_keyed_by_a_dotted_or_integer_data_is_left_out_of_the_counts_query_on_opensearch(
+    id_data: str, colour_data: str, active_data: str
+):
+    """SPEC-R8.25, SPEC-R8.16: the counts search of a cascade request whose `searchPanesLast` names the pane by a dotted
+    or integer `data` is the plain column's: the pane's selection is out of the query and held once in the `filter`
+    aggregation. A key that names no pane leaves it in the query, so the pane counts only its own selection. The integer
+    case keys both panes by a whole number, as an array-row table sends them: an integer key beside a text key
+    already parses."""
+    panes = {'colour': ['red'], 'active': ['true']}
+    plain = request('id', 'colour', 'active', searchPanes=panes, searchPanesLast='colour', **PANE_CASCADE)
+    expected = counts_search(docs_table(), plain)
+    [wrapper] = [aggregation for aggregation in aggregations_of(expected).values() if aggregations_of(aggregation)]
+    assert wrapper['filter'] != {}  # the comparison is with a search that left the last selection out
+    form = form_request(
+        (id_data, colour_data, active_data),
+        (f'searchPanes[{colour_data}][0]', 'red'),
+        (f'searchPanes[{active_data}][0]', 'true'),
+        ('searchPanesLast', colour_data),
+        ('searchPanes_options[cascade]', 'true'),
+        ('searchPanes_options[viewCount]', 'true'),
+        ('searchPanes_options[viewTotal]', 'false'),
+    )
+    assert counts_search(docs_table(id_data, colour_data, active_data), form) == expected
+
+
+@pytest.mark.parametrize('first_lists', [False, True], ids=['first-without-options', 'first-with-options'])
+def test_a_pane_names_the_first_request_column_of_its_data_for_its_selection_and_its_list_on_opensearch(
+    first_lists: bool,
+):
+    """SPEC-F47.11, SPEC-R8.26: two request columns sent with the one `data` `tint`, named `colour` and `note`: the
+    selection is on `colour`'s field (the first), and the pane `tint` lists `colour` when it has options and nothing
+    when only `note` has: the list of the second column would offer values that the selection, on `colour`, never
+    finds."""
+    table = SearchTable(
+        'docs',
+        [
+            IndexColumn('id', text='keyword'),
+            IndexColumn('colour', options=first_lists),
+            IndexColumn('note', options=True),
+        ],
+        unique_key='id',
+        base_filter=PUBLISHED_ONLY,
+    )
+    columns = [
+        {'data': 'id', 'name': '', 'searchable': True},
+        {'data': 'tint', 'name': 'colour', 'searchable': True},
+        {'data': 'tint', 'name': 'note', 'searchable': True},
+    ]
+    params = parse_request(
+        {'draw': 1, 'start': 0, 'length': 10, 'columns': columns, 'searchPanes': {'tint': ['red']}, **PANE_OPTIONS}
+    )
+    client = PanesClient()
+    response = table.fetch_sync(params, client)
+    assert response.error is None, response.error
+    assert query(client) == [{'terms': {'colour.keyword': ['red']}}]
+    if first_lists:
+        assert {entry['value'] for entry in pane_lists(response)['tint']} == {'red', 'blue', 'RED', 'reddish'}
+    else:
+        assert response.searchPanes is None
 
 
 # -- the options cache (PRD-C19) ---

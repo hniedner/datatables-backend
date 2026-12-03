@@ -23,6 +23,7 @@ from datatables_backend import parse_request
 from datatables_backend.protocol import InvalidFilterError
 
 from .conftest import BRACKETED
+from .conftest import form_request
 from .conftest import logged_text
 from .conftest import reshaped
 
@@ -847,11 +848,11 @@ def test_searchpanes_null_is_not_read():
     assert 'searchPanes_null' not in parsed.model_dump()
 
 
-@pytest.mark.parametrize('last', [3, ['team']], ids=['number', 'list'])
+@pytest.mark.parametrize('last', [True, ['team']], ids=['boolean', 'list'])
 def test_a_searchpanes_last_that_is_not_text_is_malformed_and_names_it(last: Any):
     """SPEC-F47.9: `searchPanesLast` decides which selection a count leaves out (PRD-R8), so it is read: a name that
-    is no text cannot be matched to a pane key, and dropping it silently would count with a selection the client
-    left out. A form's `searchPanesLast=team`, the only form SearchPanes sends, parses."""
+    is no text or whole number cannot be matched to a pane key, and dropping it silently would count with a selection
+    the client left out. A form's `searchPanesLast=team`, the only form SearchPanes sends, parses."""
     parse_request([*BRACKETED, ('searchPanesLast', 'team')])
     with pytest.raises(MalformedRequestError) as refused:
         parse_request({'columns': [{'data': 'team'}], 'searchPanesLast': last})
@@ -864,6 +865,102 @@ def test_a_json_null_searchpanes_last_is_absent():
     would fail a client that clears the key by nulling it."""
     body = {'columns': [{'data': 'team'}], 'searchPanes': {'team': ['a']}}
     assert parse_request({**body, 'searchPanesLast': None}) == parse_request(body)
+
+
+#: A column's `data` as a pane key, and the columns a request holds for it: dotted for nested-object rows, whole
+#: numbers for array rows (decision 020's harness; DataTables 2 and 3, SearchPanes 2 and 3)
+PANE_DATAS = [
+    pytest.param(('user.name',), 'user.name', id='dotted'),
+    pytest.param(('0', '1'), '1', id='integer'),
+    pytest.param(('0', '1'), '0', id='integer-zero'),
+]
+
+
+def json_columns(datas: tuple[str, ...]) -> list[dict[str, Any]]:
+    """The columns of a DataTables 3 JSON body: an integer `data` is a JSON number."""
+    return [{'data': int(data) if data.isdigit() else data} for data in datas]
+
+
+@pytest.mark.parametrize(('datas', 'pane'), PANE_DATAS)
+@pytest.mark.parametrize('level', ['[0]', '[]'], ids=['indexed', 'appended'])
+def test_a_form_selection_keyed_by_a_dotted_or_integer_data_is_the_selection_its_json_spelling_is(
+    datas: tuple[str, ...], pane: str, level: str
+):
+    """SPEC-P7.3: the first segment under `searchPanes` is a column's `data` as sent, so the form
+    DataTables posts for `data: 'user.name'` or `data: 1` (with `searchPanes_null` and `searchPanesLast`, as captured)
+    parses. Refused (the keys of PRD-P7 read as a path), the table with SearchPanes on such a column is dead on a
+    form body, and an integer key read as an index builds a list with a gap or one that is no object."""
+    form = form_request(
+        datas,
+        (f'searchPanes[{pane}]{level}', 'ann'),
+        (f'searchPanes_null[{pane}]{level}', 'false'),
+        ('searchPanesLast', pane),
+    )
+    for selection in ({'0': 'ann'}, ['ann']):
+        body = {'columns': json_columns(datas), 'searchPanes': {pane: selection}, 'searchPanesLast': pane}
+        assert form == parse_request(body)
+    assert form.searchPanes == {pane: ['ann']}
+    assert form.searchPanesLast == pane
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        'searchPanes[a[b]][0]',
+        'searchPanes[a]b][0]',
+        'searchPanes[user.name][01]',
+        'searchPanes[user.name][1234567890]',
+        'searchPanes[user.name][1]',
+        'searchPanes[user.name][a.b]',
+        'searchPanes[1][01]',
+        'searchPanes[1][1]',
+        'searchPanes_options[a.b]',
+        'columns[0][user.name]',
+        'order[0][user.name]',
+        'searchBuilder[criteria][0][user.name]',
+    ],
+)
+def test_only_the_first_segment_under_searchpanes_is_read_as_a_data_the_rest_keeps_its_shape_rules(key: str):
+    """SPEC-P7.3: a `[` or `]` inside the data segment, the index rules (no leading zero, nine digits, no gap) below
+    it and every other key keep PRD-P7's refusal; reading the whole key leniently would half-read what it cannot. The
+    accepted key is parsed first, so a request refused for its dotted data alone does not pass this test."""
+    parse_request([('columns[0][data]', 'user.name'), ('searchPanes[user.name][0]', 'ann')])
+    with pytest.raises(MalformedRequestError):
+        parse_request([('columns[0][data]', 'user.name'), (key, 'x')])
+
+
+def builder_criterion(orig_data: Any) -> dict[str, Any]:
+    return {
+        'searchBuilder': {
+            'logic': 'AND',
+            'criteria': [{'condition': '=', 'origData': orig_data, 'type': 'string', 'value': ['a']}],
+        }
+    }
+
+
+def test_a_whole_number_naming_a_column_is_read_as_its_text_in_origdata_and_searchpanes_last():
+    """SPEC-P20.3: `columns[i][data]` reads an integer as its text (SPEC-P20.1), so a client that builds its own
+    request and names an array-row column by its number in `origData` or `searchPanesLast` means that column; refused,
+    it gets a 422 for a request with the same meaning as `columns[i][data]`."""
+    columns = {'columns': [{'data': 0}, {'data': 1}]}
+    assert parse_request({**columns, **builder_criterion(1)}) == parse_request({**columns, **builder_criterion('1')})
+    assert parse_request({**columns, 'searchPanesLast': 1}) == parse_request({**columns, 'searchPanesLast': '1'})
+    assert parse_request({**columns, 'searchPanesLast': 1}).searchPanesLast == '1'
+
+
+@pytest.mark.parametrize('value', [True, False, 1.5], ids=repr)
+def test_a_boolean_or_fraction_naming_a_column_in_origdata_and_searchpanes_last_is_malformed(value: Any):
+    """SPEC-P20.3: only a whole number is a column's number; a boolean would read as 1 or 0 and a fraction as no
+    column, so each is refused and names its parameter. The whole number alongside parses, so a blanket refusal does
+    not pass."""
+    columns = {'columns': [{'data': 0}, {'data': 1}]}
+    parse_request({**columns, **builder_criterion(1), 'searchPanesLast': 1})
+    with pytest.raises(MalformedRequestError) as in_builder:
+        parse_request({**columns, **builder_criterion(value)})
+    assert in_builder.value.parameter == 'searchBuilder'
+    with pytest.raises(MalformedRequestError) as in_last:
+        parse_request({**columns, 'searchPanesLast': value})
+    assert in_last.value.parameter == 'searchPanesLast'
 
 
 def test_idle_searchpanes_and_columncontrol_parameters_are_accepted():

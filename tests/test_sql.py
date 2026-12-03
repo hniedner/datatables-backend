@@ -100,6 +100,7 @@ from .conftest import columncontrol_list
 from .conftest import criterion
 from .conftest import exact_values
 from .conftest import flat
+from .conftest import form_request
 from .conftest import labelled
 from .conftest import nested
 from .conftest import people
@@ -7091,6 +7092,142 @@ def test_a_last_pane_with_no_list_leaves_nothing_out(session: Session):
         'active': {'false': (1, 0), 'true': (2, 1), None: (1, 0)},
     }
     assert item_ids(response) == [1]
+
+
+# -- SearchPanes keyed by a `data` that holds a dot or is a whole number (nested-object and array rows) ---
+
+#: (declared columns, request `data` of each column, (pane key, selected value), first column's values answered): the
+#: request column of each `data` is the declared column of that name (SPEC-P20.2), whose `field` is a real column
+DATA_KEYED_SELECTIONS = [
+    pytest.param(
+        [Column('id'), Column('user.name', field='name')], ('id', 'user.name'), ('user.name', 'Bob'), [2], id='dotted'
+    ),
+    pytest.param(
+        [Column('0', field='id', type='number'), Column('1', field='team')], ('0', '1'), ('1', 'blue'), [2, 5],
+        id='integer-text',
+    ),
+    pytest.param(
+        [Column('0', field='id', type='number'), Column('1', field='team')], ('0', '1'), ('0', '3'), [3],
+        id='integer-number',
+    ),
+]  # fmt: skip
+
+
+def data_keyed_requests(datas: tuple[str, ...], selection: tuple[str, str]) -> list[DTParams]:
+    """The selection as the form DataTables posts it (with `searchPanes_null` and `searchPanesLast`, as captured) and
+    as its JSON spelling."""
+    pane, value = selection
+    form = form_request(
+        datas, (f'searchPanes[{pane}][0]', value), (f'searchPanes_null[{pane}][0]', 'false'), ('searchPanesLast', pane)
+    )
+    return [form, request(*datas, searchPanes={pane: {'0': value}}, searchPanesLast=pane)]
+
+
+@pytest.mark.parametrize(('columns', 'datas', 'selection', 'expected'), DATA_KEYED_SELECTIONS)
+def test_a_selection_keyed_by_a_dotted_or_integer_data_finds_its_rows_as_a_form_and_as_json(
+    session: Session, columns: list[Column], datas: tuple[str, ...], selection: tuple[str, str], expected: list[Any]
+):
+    """SPEC-F47.10: a table whose rows are nested objects (`data: 'user.name'`) or arrays (`data: 1`) filters by
+    SearchPanes' selection; before, the form that DataTables posts for it was a 422 (#390). A JSON body answers the
+    same rows, so a form that parses but is read as another key does not pass."""
+    keyed = SQLTable(people, columns)
+    for params in data_keyed_requests(datas, selection):
+        response = keyed.fetch_sync(params, session)
+        assert response.error is None, response.error
+        assert [row[datas[0]] for row in response.data] == expected
+
+
+@pytest.mark.parametrize(('columns', 'datas', 'selection', 'expected'), DATA_KEYED_SELECTIONS)
+async def test_the_async_fetch_finds_the_rows_of_a_selection_keyed_by_a_dotted_or_integer_data_too(
+    async_session: AsyncSession,
+    columns: list[Column],
+    datas: tuple[str, ...],
+    selection: tuple[str, str],
+    expected: list[Any],
+):
+    """SPEC-F47.10 through `fetch`, which builds its query by its own lines."""
+    keyed = SQLTable(people, columns)
+    for params in data_keyed_requests(datas, selection):
+        response = await keyed.fetch(params, async_session)
+        assert response.error is None, response.error
+        assert [row[datas[0]] for row in response.data] == expected
+
+
+@pytest.mark.parametrize(
+    ('id_data', 'team_data', 'active_data'), [('id', 'user.name', 'active'), ('0', '1', '2')], ids=['dotted', 'integer']
+)
+def test_a_last_pane_keyed_by_a_dotted_or_integer_data_leaves_out_its_own_selection_in_its_list(
+    session: Session, id_data: str, team_data: str, active_data: str
+):
+    """SPEC-R8.25: SearchPanes' cascade names the pane changed last by that `data` in `searchPanesLast`, so the counts
+    of its list do not hold its own selection. Compared with the same request on columns whose `data` is plain
+    (`team`, `active`), whose rows are checked by SPEC-R8.13: a pane key that is read as no pane leaves the list
+    counting its own selection. The integer case keys both panes by a whole number, as an array-row table sends
+    them: an integer key beside a text key already parses."""
+    plain = SQLTable(people, [Column('id'), Column('team', options=True), Column('active', options=True)])
+    keyed = SQLTable(
+        people,
+        [
+            Column(id_data, field='id'),
+            Column(team_data, field='team', options=True),
+            Column(active_data, field='active', options=True),
+        ],
+    )
+    cascade = [
+        ('searchPanes_options[cascade]', 'true'),
+        ('searchPanes_options[viewCount]', 'true'),
+        ('searchPanes_options[viewTotal]', 'false'),
+    ]
+    form = form_request(
+        (id_data, team_data, active_data),
+        (f'searchPanes[{team_data}][0]', 'red'),
+        (f'searchPanes[{active_data}][0]', 'true'),
+        ('searchPanesLast', team_data),
+        *cascade,
+    )
+    panes = {'team': ['red'], 'active': ['true']}
+    names = ('id', 'team', 'active')
+    last = request(*names, searchPanes=panes, searchPanesLast='team', **CASCADE)
+    expected = listed(plain.fetch_sync(last, session))
+    unlast = listed(plain.fetch_sync(request(*names, searchPanes=panes, **CASCADE), session))
+    assert expected['team'] != unlast['team']  # the comparison can tell the last pane from the others
+    got = listed(keyed.fetch_sync(form, session))
+    assert (got[team_data], got[active_data]) == (expected['team'], expected['active'])
+
+
+def tinted(*, first_lists: bool) -> SQLTable:
+    """`team` and `name` are the declared columns of two request columns sent with the one `data` `tint`."""
+    return SQLTable(people, [Column('id'), Column('team', options=first_lists), Column('name', options=True)])
+
+
+TINTS: dict[str, Any] = {
+    'columns': [
+        {'data': 'id', 'name': '', 'searchable': True},
+        {'data': 'tint', 'name': 'team', 'searchable': True},
+        {'data': 'tint', 'name': 'name', 'searchable': True},
+    ],
+}
+
+
+@pytest.mark.parametrize('first_lists', [False, True], ids=['first-without-options', 'first-with-options'])
+def test_a_pane_names_the_first_request_column_of_its_data_for_its_selection_and_for_its_list(
+    session: Session, first_lists: bool
+):
+    """SPEC-F47.11, SPEC-R8.26: the selection filters the first request column sharing the `data` (`team`: rows 1 and
+    3), and the list must be that column's, never the second's (`name`, whose options the first lacks): else the pane
+    offers `Ann`, `Bob`, ... and selecting one of them filters `team` and finds nothing. With options on the first
+    column the pane lists its values."""
+    keyed = tinted(first_lists=first_lists)
+    params = parse_request(
+        {'draw': 1, 'start': 0, 'length': 10, **TINTS, 'searchPanes': {'tint': ['red']}, **PANE_OPTIONS}
+    )
+    response = keyed.fetch_sync(params, session)
+    assert response.error is None, response.error
+    assert [row['id'] for row in response.data] == [1, 3]
+    if first_lists:
+        assert [entry['value'] for entry in listed(response)['tint']] == ['blue', 'green', 'red']
+    else:
+        assert response.searchPanes is None
 
 
 #: A SQLite table whose `colour` ignores case, as MySQL's and SQL Server's default collations do

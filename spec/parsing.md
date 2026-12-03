@@ -94,6 +94,15 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   `columns[0.x][data]`, `columns[0]x` and `columns[0][data][]x`.
 - **SPEC-P7.2** [core] `columns[0][search][multi_values][]` repeated appends its values; `columns[][data]` (`[]` in
   place of an index) → `MalformedRequestError`.
+- **SPEC-P7.3** [core] The first segment under `searchPanes` is a column's `data` as sent (PRD-F47): with
+  `columns[0][data]` `user.name`, `searchPanes[user.name][0]=ann` and `searchPanes[user.name][]=ann` parse, and so do
+  `searchPanes[1][0]=ann` and `searchPanes[0][]=ann` with columns of `data` `0` and `1`, each with
+  `searchPanes_null[...]` and `searchPanesLast` as SearchPanes sends them, to what the JSON spelling parses to
+  (`{"user.name": {"0": "ann"}}` or `{"user.name": ["ann"]}`). A `[` or `]` inside that segment
+  (`searchPanes[a[b]][0]`, `searchPanes[a]b][0]`) → `MalformedRequestError`; below it a leading zero (`[01]`), ten
+  digits and a gap (`[1]` with no `[0]`), and a dotted level (`[a.b]`), are refused as before, and so is a dotted or
+  numeric segment under any other key (`searchPanes_options[a.b]`, `columns[0][user.name]`, `order[0][user.name]`,
+  `searchBuilder[criteria][0][user.name]`).
 - **SPEC-P8.1** [core] `draw`, `start`, `length` and `order[0][column]` as the form text `1.0`, ` 1`, `+1`, `1e0`, `abc`
   or empty, or as `U+0661` (an Arabic-Indic digit one), as the JSON number `1.0` or `1.5`, → `MalformedRequestError`
   naming that parameter.
@@ -191,6 +200,10 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
 - **SPEC-P20.1** [core] `columns[0][data]` as the JSON integer 0 parses to a column whose `data` is `"0"`.
 - **SPEC-P20.2** [all] With `Column('0', field='id', type='number')` declared and `columns[0][data]` the JSON
   integer 0: a column search `3` on it → rows 3.
+- **SPEC-P20.3** [core] A JSON whole number as a SearchBuilder criterion's `origData` and as `searchPanesLast` is read
+  as its decimal text, as `columns[i][data]` is: `"origData": 1` parses as `"1"` and `"searchPanesLast": 1` as `"1"`;
+  a boolean (`true`, `false`) and a fraction (`1.5`) there → `MalformedRequestError` naming `searchBuilder` or
+  `searchPanesLast`.
 - **SPEC-P21.1** [all] A nameless column (`data` null, empty `name`) first, with DataTables' default order on column
   0 and a global search `red` → rows 1, 2, 4, no error.
 - **SPEC-P21.2** [all] A column with `data` `function` and an empty `name` is nameless: an order on it is skipped
