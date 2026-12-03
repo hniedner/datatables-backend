@@ -12,6 +12,16 @@ from typing import Protocol
 from typing import cast
 
 
+def _live[T](entries: dict[str, tuple[T, float]], lock: threading.Lock, key: str, ttl: float) -> T | None:
+    """What ``entries`` keeps under ``key``, or None if it keeps nothing there or kept it ``ttl`` seconds ago or
+    more."""
+    with lock:
+        entry = entries.get(key)
+    if entry is None or time.monotonic() - entry[1] >= ttl:
+        return None
+    return entry[0]
+
+
 class TotalStore(Protocol):
     """Where a table keeps ``recordsTotal``: any object with these two methods. ``TotalCache`` is the in-process one.
 
@@ -93,11 +103,7 @@ class TotalCache:
         self._lock: threading.Lock = threading.Lock()
 
     def get(self, key: str) -> int | None:
-        with self._lock:
-            entry = self._entries.get(key)
-        if entry is None or time.monotonic() - entry[1] >= self.ttl:
-            return None
-        return entry[0]
+        return _live(self._entries, self._lock, key, self.ttl)
 
     def put(self, key: str, total: int) -> None:
         with self._lock:
@@ -170,11 +176,7 @@ class OptionsCache:
 
     def get(self, key: str) -> KeptList | None:
         """The list kept under ``key``, or None if there is none (or it has ended). For the tables' own use."""
-        with self._lock:
-            entry = self._entries.get(key)
-        if entry is None or time.monotonic() - entry[1] >= self.ttl:
-            return None
-        return entry[0]
+        return _live(self._entries, self._lock, key, self.ttl)
 
     def put(self, key: str, kept: KeptList) -> None:
         """Keep ``kept`` under ``key``, the newest list. For the tables' own use."""
