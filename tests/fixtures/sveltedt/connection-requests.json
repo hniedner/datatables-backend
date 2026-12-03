@@ -1,0 +1,2137 @@
+{
+  "statement": "CONN-37",
+  "columns": [
+    {
+      "data": "name",
+      "name": "n",
+      "id": "name"
+    },
+    {
+      "data": "code",
+      "name": "c",
+      "id": "code"
+    },
+    {
+      "data": "status",
+      "name": "s",
+      "id": "status"
+    },
+    {
+      "data": "note",
+      "searchable": false,
+      "orderable": false
+    }
+  ],
+  "states": [
+    {
+      "name": "first page",
+      "query": {
+        "sort": [
+          {
+            "id": "name",
+            "direction": "asc"
+          }
+        ],
+        "filters": {},
+        "search": "",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", ""],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", ""],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", ""],
+          ["columns[2][search][regex]", "false"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "0"],
+          ["order[0][dir]", "asc"],
+          ["order[0][name]", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=asc&order%5B0%5D%5Bname%5D=n"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", ""],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", ""],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", ""],
+          ["columns[2].search.regex", "false"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "0"],
+          ["order[0].dir", "asc"],
+          ["order[0].name", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=&columns%5B2%5D.search.regex=false&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=0&order%5B0%5D.dir=asc&order%5B0%5D.name=n"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a later page and another page size",
+      "query": {
+        "sort": [
+          {
+            "id": "name",
+            "direction": "asc"
+          }
+        ],
+        "filters": {},
+        "search": "",
+        "offset": 50,
+        "limit": 25
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "50"],
+          ["length", "25"],
+          ["search[value]", ""],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", ""],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", ""],
+          ["columns[2][search][regex]", "false"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "0"],
+          ["order[0][dir]", "asc"],
+          ["order[0][name]", "n"]
+        ],
+        "body": "draw=1&start=50&length=25&search%5Bvalue%5D=&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=asc&order%5B0%5D%5Bname%5D=n"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "50"],
+          ["length", "25"],
+          ["search.value", ""],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", ""],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", ""],
+          ["columns[2].search.regex", "false"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "0"],
+          ["order[0].dir", "asc"],
+          ["order[0].name", "n"]
+        ],
+        "body": "draw=1&start=50&length=25&search.value=&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=&columns%5B2%5D.search.regex=false&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=0&order%5B0%5D.dir=asc&order%5B0%5D.name=n"
+      },
+      "json": {
+        "draw": 1,
+        "start": 50,
+        "length": 25,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a sort",
+      "query": {
+        "sort": [
+          {
+            "id": "code",
+            "direction": "desc"
+          }
+        ],
+        "filters": {},
+        "search": "",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", ""],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", ""],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", ""],
+          ["columns[2][search][regex]", "false"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "1"],
+          ["order[0][dir]", "desc"],
+          ["order[0][name]", "c"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=1&order%5B0%5D%5Bdir%5D=desc&order%5B0%5D%5Bname%5D=c"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", ""],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", ""],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", ""],
+          ["columns[2].search.regex", "false"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "1"],
+          ["order[0].dir", "desc"],
+          ["order[0].name", "c"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=&columns%5B2%5D.search.regex=false&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=1&order%5B0%5D.dir=desc&order%5B0%5D.name=c"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 1,
+            "dir": "desc",
+            "name": "c"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a two-key sort",
+      "query": {
+        "sort": [
+          {
+            "id": "code",
+            "direction": "desc"
+          },
+          {
+            "id": "name",
+            "direction": "asc"
+          }
+        ],
+        "filters": {},
+        "search": "",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", ""],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", ""],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", ""],
+          ["columns[2][search][regex]", "false"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "1"],
+          ["order[0][dir]", "desc"],
+          ["order[0][name]", "c"],
+          ["order[1][column]", "0"],
+          ["order[1][dir]", "asc"],
+          ["order[1][name]", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=1&order%5B0%5D%5Bdir%5D=desc&order%5B0%5D%5Bname%5D=c&order%5B1%5D%5Bcolumn%5D=0&order%5B1%5D%5Bdir%5D=asc&order%5B1%5D%5Bname%5D=n"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", ""],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", ""],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", ""],
+          ["columns[2].search.regex", "false"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "1"],
+          ["order[0].dir", "desc"],
+          ["order[0].name", "c"],
+          ["order[1].column", "0"],
+          ["order[1].dir", "asc"],
+          ["order[1].name", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=&columns%5B2%5D.search.regex=false&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=1&order%5B0%5D.dir=desc&order%5B0%5D.name=c&order%5B1%5D.column=0&order%5B1%5D.dir=asc&order%5B1%5D.name=n"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 1,
+            "dir": "desc",
+            "name": "c"
+          },
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no sort",
+      "query": {
+        "sort": [],
+        "filters": {},
+        "search": "",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", ""],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", ""],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", ""],
+          ["columns[2][search][regex]", "false"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", ""],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", ""],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", ""],
+          ["columns[2].search.regex", "false"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=&columns%5B2%5D.search.regex=false&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": []
+      }
+    },
+    {
+      "name": "a column text filter",
+      "query": {
+        "sort": [
+          {
+            "id": "name",
+            "direction": "asc"
+          }
+        ],
+        "filters": {
+          "name": {
+            "kind": "text",
+            "text": "Beta"
+          }
+        },
+        "search": "",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", ""],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", "Beta"],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", ""],
+          ["columns[2][search][regex]", "false"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "0"],
+          ["order[0][dir]", "asc"],
+          ["order[0][name]", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=Beta&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=asc&order%5B0%5D%5Bname%5D=n"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", ""],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", "Beta"],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", ""],
+          ["columns[2].search.regex", "false"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "0"],
+          ["order[0].dir", "asc"],
+          ["order[0].name", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=Beta&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=&columns%5B2%5D.search.regex=false&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=0&order%5B0%5D.dir=asc&order%5B0%5D.name=n"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "Beta",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a categorical filter",
+      "query": {
+        "sort": [
+          {
+            "id": "name",
+            "direction": "asc"
+          }
+        ],
+        "filters": {
+          "status": {
+            "kind": "categorical",
+            "selected": ["active", "inactive"]
+          }
+        },
+        "search": "",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", ""],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", ""],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", "^(active|inactive)$"],
+          ["columns[2][search][regex]", "true"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "0"],
+          ["order[0][dir]", "asc"],
+          ["order[0][name]", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=%5E%28active%7Cinactive%29%24&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=true&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=asc&order%5B0%5D%5Bname%5D=n"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", ""],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", ""],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", "^(active|inactive)$"],
+          ["columns[2].search.regex", "true"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "0"],
+          ["order[0].dir", "asc"],
+          ["order[0].name", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=%5E%28active%7Cinactive%29%24&columns%5B2%5D.search.regex=true&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=0&order%5B0%5D.dir=asc&order%5B0%5D.name=n"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "^(active|inactive)$",
+              "regex": true
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a categorical value holding |",
+      "query": {
+        "sort": [
+          {
+            "id": "name",
+            "direction": "asc"
+          }
+        ],
+        "filters": {
+          "status": {
+            "kind": "categorical",
+            "selected": [
+              "a|b"
+            ]
+          }
+        },
+        "search": "",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", ""],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", ""],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", "^(a\\|b)$"],
+          ["columns[2][search][regex]", "true"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "0"],
+          ["order[0][dir]", "asc"],
+          ["order[0][name]", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=%5E%28a%5C%7Cb%29%24&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=true&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=asc&order%5B0%5D%5Bname%5D=n"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", ""],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", ""],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", "^(a\\|b)$"],
+          ["columns[2].search.regex", "true"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "0"],
+          ["order[0].dir", "asc"],
+          ["order[0].name", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=%5E%28a%5C%7Cb%29%24&columns%5B2%5D.search.regex=true&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=0&order%5B0%5D.dir=asc&order%5B0%5D.name=n"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "^(a\\|b)$",
+              "regex": true
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "categorical values with escaped characters",
+      "query": {
+        "sort": [
+          {
+            "id": "name",
+            "direction": "asc"
+          }
+        ],
+        "filters": {
+          "status": {
+            "kind": "categorical",
+            "selected": [
+              "a.b",
+              "x-(1)",
+              "*+?[]{}\\$^"
+            ]
+          }
+        },
+        "search": "",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", ""],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", ""],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", "^(a\\.b|x\\-\\(1\\)|\\*\\+\\?\\[\\]\\{\\}\\\\\\$\\^)$"],
+          ["columns[2][search][regex]", "true"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "0"],
+          ["order[0][dir]", "asc"],
+          ["order[0][name]", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=%5E%28a%5C.b%7Cx%5C-%5C%281%5C%29%7C%5C*%5C%2B%5C%3F%5C%5B%5C%5D%5C%7B%5C%7D%5C%5C%5C%24%5C%5E%29%24&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=true&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=asc&order%5B0%5D%5Bname%5D=n"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", ""],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", ""],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", "^(a\\.b|x\\-\\(1\\)|\\*\\+\\?\\[\\]\\{\\}\\\\\\$\\^)$"],
+          ["columns[2].search.regex", "true"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "0"],
+          ["order[0].dir", "asc"],
+          ["order[0].name", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=%5E%28a%5C.b%7Cx%5C-%5C%281%5C%29%7C%5C*%5C%2B%5C%3F%5C%5B%5C%5D%5C%7B%5C%7D%5C%5C%5C%24%5C%5E%29%24&columns%5B2%5D.search.regex=true&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=0&order%5B0%5D.dir=asc&order%5B0%5D.name=n"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "^(a\\.b|x\\-\\(1\\)|\\*\\+\\?\\[\\]\\{\\}\\\\\\$\\^)$",
+              "regex": true
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "the empty option alone",
+      "query": {
+        "sort": [
+          {
+            "id": "name",
+            "direction": "asc"
+          }
+        ],
+        "filters": {
+          "status": {
+            "kind": "categorical",
+            "selected": [
+              ""
+            ]
+          }
+        },
+        "search": "",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", ""],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", ""],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", "^()$"],
+          ["columns[2][search][regex]", "true"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "0"],
+          ["order[0][dir]", "asc"],
+          ["order[0][name]", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=%5E%28%29%24&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=true&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=asc&order%5B0%5D%5Bname%5D=n"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", ""],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", ""],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", "^()$"],
+          ["columns[2].search.regex", "true"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "0"],
+          ["order[0].dir", "asc"],
+          ["order[0].name", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=%5E%28%29%24&columns%5B2%5D.search.regex=true&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=0&order%5B0%5D.dir=asc&order%5B0%5D.name=n"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "^()$",
+              "regex": true
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "the empty option with a value",
+      "query": {
+        "sort": [
+          {
+            "id": "name",
+            "direction": "asc"
+          }
+        ],
+        "filters": {
+          "status": {
+            "kind": "categorical",
+            "selected": ["active", ""]
+          }
+        },
+        "search": "",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", ""],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", ""],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", "^(active|)$"],
+          ["columns[2][search][regex]", "true"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "0"],
+          ["order[0][dir]", "asc"],
+          ["order[0][name]", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=%5E%28active%7C%29%24&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=true&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=asc&order%5B0%5D%5Bname%5D=n"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", ""],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", ""],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", "^(active|)$"],
+          ["columns[2].search.regex", "true"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "0"],
+          ["order[0].dir", "asc"],
+          ["order[0].name", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=%5E%28active%7C%29%24&columns%5B2%5D.search.regex=true&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=0&order%5B0%5D.dir=asc&order%5B0%5D.name=n"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "^(active|)$",
+              "regex": true
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a global search",
+      "query": {
+        "sort": [
+          {
+            "id": "name",
+            "direction": "asc"
+          }
+        ],
+        "filters": {},
+        "search": "beta",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", "beta"],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", ""],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", ""],
+          ["columns[2][search][regex]", "false"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "0"],
+          ["order[0][dir]", "asc"],
+          ["order[0][name]", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=beta&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=asc&order%5B0%5D%5Bname%5D=n"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", "beta"],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", ""],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", ""],
+          ["columns[2].search.regex", "false"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "0"],
+          ["order[0].dir", "asc"],
+          ["order[0].name", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=beta&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=&columns%5B2%5D.search.regex=false&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=0&order%5B0%5D.dir=asc&order%5B0%5D.name=n"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "beta",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "white space kept",
+      "query": {
+        "sort": [
+          {
+            "id": "name",
+            "direction": "asc"
+          }
+        ],
+        "filters": {
+          "name": {
+            "kind": "text",
+            "text": "  Beta  Gamma "
+          },
+          "status": {
+            "kind": "categorical",
+            "selected": [
+              " x  y "
+            ]
+          }
+        },
+        "search": " a b ",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", " a b "],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", "  Beta  Gamma "],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", "^( x  y )$"],
+          ["columns[2][search][regex]", "true"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "0"],
+          ["order[0][dir]", "asc"],
+          ["order[0][name]", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=+a+b+&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=++Beta++Gamma+&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=%5E%28+x++y+%29%24&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=true&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=asc&order%5B0%5D%5Bname%5D=n"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", " a b "],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", "  Beta  Gamma "],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", "^( x  y )$"],
+          ["columns[2].search.regex", "true"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "0"],
+          ["order[0].dir", "asc"],
+          ["order[0].name", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=+a+b+&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=++Beta++Gamma+&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=%5E%28+x++y+%29%24&columns%5B2%5D.search.regex=true&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=0&order%5B0%5D.dir=asc&order%5B0%5D.name=n"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": " a b ",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "  Beta  Gamma ",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "^( x  y )$",
+              "regex": true
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "characters form encoding changes",
+      "query": {
+        "sort": [
+          {
+            "id": "name",
+            "direction": "asc"
+          }
+        ],
+        "filters": {
+          "name": {
+            "kind": "text",
+            "text": "Zoë"
+          }
+        },
+        "search": "a+b&c=d%",
+        "offset": 0,
+        "limit": 10
+      },
+      "bracketed": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search[value]", "a+b&c=d%"],
+          ["search[regex]", "false"],
+          ["columns[0][data]", "name"],
+          ["columns[0][name]", "n"],
+          ["columns[0][searchable]", "true"],
+          ["columns[0][orderable]", "true"],
+          ["columns[0][search][value]", "Zoë"],
+          ["columns[0][search][regex]", "false"],
+          ["columns[1][data]", "code"],
+          ["columns[1][name]", "c"],
+          ["columns[1][searchable]", "true"],
+          ["columns[1][orderable]", "true"],
+          ["columns[1][search][value]", ""],
+          ["columns[1][search][regex]", "false"],
+          ["columns[2][data]", "status"],
+          ["columns[2][name]", "s"],
+          ["columns[2][searchable]", "true"],
+          ["columns[2][orderable]", "true"],
+          ["columns[2][search][value]", ""],
+          ["columns[2][search][regex]", "false"],
+          ["columns[3][data]", "note"],
+          ["columns[3][name]", ""],
+          ["columns[3][searchable]", "false"],
+          ["columns[3][orderable]", "false"],
+          ["columns[3][search][value]", ""],
+          ["columns[3][search][regex]", "false"],
+          ["order[0][column]", "0"],
+          ["order[0][dir]", "asc"],
+          ["order[0][name]", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search%5Bvalue%5D=a%2Bb%26c%3Dd%25&search%5Bregex%5D=false&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=n&columns%5B0%5D%5Bsearchable%5D=true&columns%5B0%5D%5Borderable%5D=true&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=Zo%C3%AB&columns%5B0%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B1%5D%5Bdata%5D=code&columns%5B1%5D%5Bname%5D=c&columns%5B1%5D%5Bsearchable%5D=true&columns%5B1%5D%5Borderable%5D=true&columns%5B1%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B1%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B2%5D%5Bdata%5D=status&columns%5B2%5D%5Bname%5D=s&columns%5B2%5D%5Bsearchable%5D=true&columns%5B2%5D%5Borderable%5D=true&columns%5B2%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B2%5D%5Bsearch%5D%5Bregex%5D=false&columns%5B3%5D%5Bdata%5D=note&columns%5B3%5D%5Bname%5D=&columns%5B3%5D%5Bsearchable%5D=false&columns%5B3%5D%5Borderable%5D=false&columns%5B3%5D%5Bsearch%5D%5Bvalue%5D=&columns%5B3%5D%5Bsearch%5D%5Bregex%5D=false&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=asc&order%5B0%5D%5Bname%5D=n"
+      },
+      "dotted": {
+        "pairs": [
+          ["draw", "1"],
+          ["start", "0"],
+          ["length", "10"],
+          ["search.value", "a+b&c=d%"],
+          ["search.regex", "false"],
+          ["columns[0].data", "name"],
+          ["columns[0].name", "n"],
+          ["columns[0].searchable", "true"],
+          ["columns[0].orderable", "true"],
+          ["columns[0].search.value", "Zoë"],
+          ["columns[0].search.regex", "false"],
+          ["columns[1].data", "code"],
+          ["columns[1].name", "c"],
+          ["columns[1].searchable", "true"],
+          ["columns[1].orderable", "true"],
+          ["columns[1].search.value", ""],
+          ["columns[1].search.regex", "false"],
+          ["columns[2].data", "status"],
+          ["columns[2].name", "s"],
+          ["columns[2].searchable", "true"],
+          ["columns[2].orderable", "true"],
+          ["columns[2].search.value", ""],
+          ["columns[2].search.regex", "false"],
+          ["columns[3].data", "note"],
+          ["columns[3].name", ""],
+          ["columns[3].searchable", "false"],
+          ["columns[3].orderable", "false"],
+          ["columns[3].search.value", ""],
+          ["columns[3].search.regex", "false"],
+          ["order[0].column", "0"],
+          ["order[0].dir", "asc"],
+          ["order[0].name", "n"]
+        ],
+        "body": "draw=1&start=0&length=10&search.value=a%2Bb%26c%3Dd%25&search.regex=false&columns%5B0%5D.data=name&columns%5B0%5D.name=n&columns%5B0%5D.searchable=true&columns%5B0%5D.orderable=true&columns%5B0%5D.search.value=Zo%C3%AB&columns%5B0%5D.search.regex=false&columns%5B1%5D.data=code&columns%5B1%5D.name=c&columns%5B1%5D.searchable=true&columns%5B1%5D.orderable=true&columns%5B1%5D.search.value=&columns%5B1%5D.search.regex=false&columns%5B2%5D.data=status&columns%5B2%5D.name=s&columns%5B2%5D.searchable=true&columns%5B2%5D.orderable=true&columns%5B2%5D.search.value=&columns%5B2%5D.search.regex=false&columns%5B3%5D.data=note&columns%5B3%5D.name=&columns%5B3%5D.searchable=false&columns%5B3%5D.orderable=false&columns%5B3%5D.search.value=&columns%5B3%5D.search.regex=false&order%5B0%5D.column=0&order%5B0%5D.dir=asc&order%5B0%5D.name=n"
+      },
+      "json": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "a+b&c=d%",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "Zoë",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    }
+  ]
+}

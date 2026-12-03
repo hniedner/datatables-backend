@@ -1,0 +1,2111 @@
+{
+  "about": "datatables-backend's answers to SvelteDT's request fixtures (datatables-backend#48): each state of the requests file answered, then one request for each user-error code and one refused with 422. The routes are described in `routes`; each answer is the HTTP status and the JSON body the route sent.",
+  "requests": {
+    "repository": "hniedner/sveltedt",
+    "commit": "003742d0980d49cd6b67f8c9677a5f582cab5557",
+    "path": "test/fixtures/connection-requests.json",
+    "sha256": "5ad2a40b42ac92d4bab125c163194ac2b5a4205603bb6b9562f7944e36008ed3"
+  },
+  "routes": {
+    "items": "the table id, n, c, s, d, p over `rows`",
+    "few": "the same table, its pages held to 3 rows (datatables_request_parser(max_length=3))",
+    "wide": "a table of the 61 columns w0 to w60, each reading the name"
+  },
+  "rows": [
+    {
+      "id": "r01",
+      "name": "Beta",
+      "code": "k01",
+      "status": "active",
+      "day": "2024-01-05",
+      "pages": 10
+    },
+    {
+      "id": "r02",
+      "name": "Alpha",
+      "code": "k06",
+      "status": "inactive",
+      "day": "2024-02-10",
+      "pages": 20
+    },
+    {
+      "id": "r03",
+      "name": "Gamma",
+      "code": "k03",
+      "status": "a|b",
+      "day": "2024-03-15",
+      "pages": 30
+    },
+    {
+      "id": "r04",
+      "name": "Zoë",
+      "code": "a+b&c=d%",
+      "status": null,
+      "day": "2024-04-20",
+      "pages": 40
+    },
+    {
+      "id": "r05",
+      "name": "Delta",
+      "code": "k05",
+      "status": null,
+      "day": "2024-05-25",
+      "pages": 50
+    },
+    {
+      "id": "r06",
+      "name": "Beta Gamma",
+      "code": "k06",
+      "status": " x  y ",
+      "day": "2024-06-30",
+      "pages": 60
+    },
+    {
+      "id": "r07",
+      "name": "Epsilon",
+      "code": "k07",
+      "status": "a.b",
+      "day": "2024-07-04",
+      "pages": 70
+    },
+    {
+      "id": "r08",
+      "name": "Eta",
+      "code": "k08",
+      "status": "*+?[]{}\\$^",
+      "day": "2024-08-08",
+      "pages": 80
+    },
+    {
+      "id": "r09",
+      "name": "Theta",
+      "code": "k09",
+      "status": "axb",
+      "day": "2024-09-12",
+      "pages": 90
+    },
+    {
+      "id": "r10",
+      "name": "Iota",
+      "code": "k10",
+      "status": "x-(1)",
+      "day": "2024-10-16",
+      "pages": 100
+    }
+  ],
+  "answers": [
+    {
+      "state": "first page",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 10,
+        "data": [
+          {
+            "id": "r02",
+            "n": "Alpha",
+            "c": "k06",
+            "s": "inactive",
+            "d": "2024-02-10",
+            "p": 20
+          },
+          {
+            "id": "r01",
+            "n": "Beta",
+            "c": "k01",
+            "s": "active",
+            "d": "2024-01-05",
+            "p": 10
+          },
+          {
+            "id": "r06",
+            "n": "Beta Gamma",
+            "c": "k06",
+            "s": " x  y ",
+            "d": "2024-06-30",
+            "p": 60
+          },
+          {
+            "id": "r05",
+            "n": "Delta",
+            "c": "k05",
+            "s": null,
+            "d": "2024-05-25",
+            "p": 50
+          },
+          {
+            "id": "r07",
+            "n": "Epsilon",
+            "c": "k07",
+            "s": "a.b",
+            "d": "2024-07-04",
+            "p": 70
+          },
+          {
+            "id": "r08",
+            "n": "Eta",
+            "c": "k08",
+            "s": "*+?[]{}\\$^",
+            "d": "2024-08-08",
+            "p": 80
+          },
+          {
+            "id": "r03",
+            "n": "Gamma",
+            "c": "k03",
+            "s": "a|b",
+            "d": "2024-03-15",
+            "p": 30
+          },
+          {
+            "id": "r10",
+            "n": "Iota",
+            "c": "k10",
+            "s": "x-(1)",
+            "d": "2024-10-16",
+            "p": 100
+          },
+          {
+            "id": "r09",
+            "n": "Theta",
+            "c": "k09",
+            "s": "axb",
+            "d": "2024-09-12",
+            "p": 90
+          },
+          {
+            "id": "r04",
+            "n": "Zoë",
+            "c": "a+b&c=d%",
+            "s": null,
+            "d": "2024-04-20",
+            "p": 40
+          }
+        ]
+      }
+    },
+    {
+      "state": "a later page and another page size",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 10,
+        "data": []
+      }
+    },
+    {
+      "state": "a sort",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 10,
+        "data": [
+          {
+            "id": "r10",
+            "n": "Iota",
+            "c": "k10",
+            "s": "x-(1)",
+            "d": "2024-10-16",
+            "p": 100
+          },
+          {
+            "id": "r09",
+            "n": "Theta",
+            "c": "k09",
+            "s": "axb",
+            "d": "2024-09-12",
+            "p": 90
+          },
+          {
+            "id": "r08",
+            "n": "Eta",
+            "c": "k08",
+            "s": "*+?[]{}\\$^",
+            "d": "2024-08-08",
+            "p": 80
+          },
+          {
+            "id": "r07",
+            "n": "Epsilon",
+            "c": "k07",
+            "s": "a.b",
+            "d": "2024-07-04",
+            "p": 70
+          },
+          {
+            "id": "r06",
+            "n": "Beta Gamma",
+            "c": "k06",
+            "s": " x  y ",
+            "d": "2024-06-30",
+            "p": 60
+          },
+          {
+            "id": "r02",
+            "n": "Alpha",
+            "c": "k06",
+            "s": "inactive",
+            "d": "2024-02-10",
+            "p": 20
+          },
+          {
+            "id": "r05",
+            "n": "Delta",
+            "c": "k05",
+            "s": null,
+            "d": "2024-05-25",
+            "p": 50
+          },
+          {
+            "id": "r03",
+            "n": "Gamma",
+            "c": "k03",
+            "s": "a|b",
+            "d": "2024-03-15",
+            "p": 30
+          },
+          {
+            "id": "r01",
+            "n": "Beta",
+            "c": "k01",
+            "s": "active",
+            "d": "2024-01-05",
+            "p": 10
+          },
+          {
+            "id": "r04",
+            "n": "Zoë",
+            "c": "a+b&c=d%",
+            "s": null,
+            "d": "2024-04-20",
+            "p": 40
+          }
+        ]
+      }
+    },
+    {
+      "state": "a two-key sort",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 10,
+        "data": [
+          {
+            "id": "r10",
+            "n": "Iota",
+            "c": "k10",
+            "s": "x-(1)",
+            "d": "2024-10-16",
+            "p": 100
+          },
+          {
+            "id": "r09",
+            "n": "Theta",
+            "c": "k09",
+            "s": "axb",
+            "d": "2024-09-12",
+            "p": 90
+          },
+          {
+            "id": "r08",
+            "n": "Eta",
+            "c": "k08",
+            "s": "*+?[]{}\\$^",
+            "d": "2024-08-08",
+            "p": 80
+          },
+          {
+            "id": "r07",
+            "n": "Epsilon",
+            "c": "k07",
+            "s": "a.b",
+            "d": "2024-07-04",
+            "p": 70
+          },
+          {
+            "id": "r02",
+            "n": "Alpha",
+            "c": "k06",
+            "s": "inactive",
+            "d": "2024-02-10",
+            "p": 20
+          },
+          {
+            "id": "r06",
+            "n": "Beta Gamma",
+            "c": "k06",
+            "s": " x  y ",
+            "d": "2024-06-30",
+            "p": 60
+          },
+          {
+            "id": "r05",
+            "n": "Delta",
+            "c": "k05",
+            "s": null,
+            "d": "2024-05-25",
+            "p": 50
+          },
+          {
+            "id": "r03",
+            "n": "Gamma",
+            "c": "k03",
+            "s": "a|b",
+            "d": "2024-03-15",
+            "p": 30
+          },
+          {
+            "id": "r01",
+            "n": "Beta",
+            "c": "k01",
+            "s": "active",
+            "d": "2024-01-05",
+            "p": 10
+          },
+          {
+            "id": "r04",
+            "n": "Zoë",
+            "c": "a+b&c=d%",
+            "s": null,
+            "d": "2024-04-20",
+            "p": 40
+          }
+        ]
+      }
+    },
+    {
+      "state": "no sort",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 10,
+        "data": [
+          {
+            "id": "r01",
+            "n": "Beta",
+            "c": "k01",
+            "s": "active",
+            "d": "2024-01-05",
+            "p": 10
+          },
+          {
+            "id": "r02",
+            "n": "Alpha",
+            "c": "k06",
+            "s": "inactive",
+            "d": "2024-02-10",
+            "p": 20
+          },
+          {
+            "id": "r03",
+            "n": "Gamma",
+            "c": "k03",
+            "s": "a|b",
+            "d": "2024-03-15",
+            "p": 30
+          },
+          {
+            "id": "r04",
+            "n": "Zoë",
+            "c": "a+b&c=d%",
+            "s": null,
+            "d": "2024-04-20",
+            "p": 40
+          },
+          {
+            "id": "r05",
+            "n": "Delta",
+            "c": "k05",
+            "s": null,
+            "d": "2024-05-25",
+            "p": 50
+          },
+          {
+            "id": "r06",
+            "n": "Beta Gamma",
+            "c": "k06",
+            "s": " x  y ",
+            "d": "2024-06-30",
+            "p": 60
+          },
+          {
+            "id": "r07",
+            "n": "Epsilon",
+            "c": "k07",
+            "s": "a.b",
+            "d": "2024-07-04",
+            "p": 70
+          },
+          {
+            "id": "r08",
+            "n": "Eta",
+            "c": "k08",
+            "s": "*+?[]{}\\$^",
+            "d": "2024-08-08",
+            "p": 80
+          },
+          {
+            "id": "r09",
+            "n": "Theta",
+            "c": "k09",
+            "s": "axb",
+            "d": "2024-09-12",
+            "p": 90
+          },
+          {
+            "id": "r10",
+            "n": "Iota",
+            "c": "k10",
+            "s": "x-(1)",
+            "d": "2024-10-16",
+            "p": 100
+          }
+        ]
+      }
+    },
+    {
+      "state": "a column text filter",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 2,
+        "data": [
+          {
+            "id": "r01",
+            "n": "Beta",
+            "c": "k01",
+            "s": "active",
+            "d": "2024-01-05",
+            "p": 10
+          },
+          {
+            "id": "r06",
+            "n": "Beta Gamma",
+            "c": "k06",
+            "s": " x  y ",
+            "d": "2024-06-30",
+            "p": 60
+          }
+        ]
+      }
+    },
+    {
+      "state": "a categorical filter",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 2,
+        "data": [
+          {
+            "id": "r02",
+            "n": "Alpha",
+            "c": "k06",
+            "s": "inactive",
+            "d": "2024-02-10",
+            "p": 20
+          },
+          {
+            "id": "r01",
+            "n": "Beta",
+            "c": "k01",
+            "s": "active",
+            "d": "2024-01-05",
+            "p": 10
+          }
+        ]
+      }
+    },
+    {
+      "state": "a categorical value holding |",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 1,
+        "data": [
+          {
+            "id": "r03",
+            "n": "Gamma",
+            "c": "k03",
+            "s": "a|b",
+            "d": "2024-03-15",
+            "p": 30
+          }
+        ]
+      }
+    },
+    {
+      "state": "categorical values with escaped characters",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 3,
+        "data": [
+          {
+            "id": "r07",
+            "n": "Epsilon",
+            "c": "k07",
+            "s": "a.b",
+            "d": "2024-07-04",
+            "p": 70
+          },
+          {
+            "id": "r08",
+            "n": "Eta",
+            "c": "k08",
+            "s": "*+?[]{}\\$^",
+            "d": "2024-08-08",
+            "p": 80
+          },
+          {
+            "id": "r10",
+            "n": "Iota",
+            "c": "k10",
+            "s": "x-(1)",
+            "d": "2024-10-16",
+            "p": 100
+          }
+        ]
+      }
+    },
+    {
+      "state": "the empty option alone",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 2,
+        "data": [
+          {
+            "id": "r05",
+            "n": "Delta",
+            "c": "k05",
+            "s": null,
+            "d": "2024-05-25",
+            "p": 50
+          },
+          {
+            "id": "r04",
+            "n": "Zoë",
+            "c": "a+b&c=d%",
+            "s": null,
+            "d": "2024-04-20",
+            "p": 40
+          }
+        ]
+      }
+    },
+    {
+      "state": "the empty option with a value",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 3,
+        "data": [
+          {
+            "id": "r01",
+            "n": "Beta",
+            "c": "k01",
+            "s": "active",
+            "d": "2024-01-05",
+            "p": 10
+          },
+          {
+            "id": "r05",
+            "n": "Delta",
+            "c": "k05",
+            "s": null,
+            "d": "2024-05-25",
+            "p": 50
+          },
+          {
+            "id": "r04",
+            "n": "Zoë",
+            "c": "a+b&c=d%",
+            "s": null,
+            "d": "2024-04-20",
+            "p": 40
+          }
+        ]
+      }
+    },
+    {
+      "state": "a global search",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 2,
+        "data": [
+          {
+            "id": "r01",
+            "n": "Beta",
+            "c": "k01",
+            "s": "active",
+            "d": "2024-01-05",
+            "p": 10
+          },
+          {
+            "id": "r06",
+            "n": "Beta Gamma",
+            "c": "k06",
+            "s": " x  y ",
+            "d": "2024-06-30",
+            "p": 60
+          }
+        ]
+      }
+    },
+    {
+      "state": "white space kept",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 1,
+        "data": [
+          {
+            "id": "r06",
+            "n": "Beta Gamma",
+            "c": "k06",
+            "s": " x  y ",
+            "d": "2024-06-30",
+            "p": 60
+          }
+        ]
+      }
+    },
+    {
+      "state": "characters form encoding changes",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 1,
+        "data": [
+          {
+            "id": "r04",
+            "n": "Zoë",
+            "c": "a+b&c=d%",
+            "s": null,
+            "d": "2024-04-20",
+            "p": 40
+          }
+        ]
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "refusal": "invalid_filter",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 0,
+        "recordsFiltered": 0,
+        "data": [],
+        "error": "The filter on \"s\" does not take regular expressions. Remove these characters and search for plain text: . * + ? [ ] { } ( ) ^ $ | \\",
+        "errorCode": "invalid_filter"
+      },
+      "request": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "^(a|b",
+              "regex": true
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "d",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "p",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "refusal": "invalid_character",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 0,
+        "recordsFiltered": 0,
+        "data": [],
+        "error": "The search box holds an invisible control character, such as a tab. Delete its text and type it again.",
+        "errorCode": "invalid_character"
+      },
+      "request": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "a\u0001b",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "d",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "p",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "refusal": "value_too_long",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 0,
+        "recordsFiltered": 0,
+        "data": [],
+        "error": "The search text holds more than 255 characters. Shorten it to at most 255.",
+        "errorCode": "value_too_long"
+      },
+      "request": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "d",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "p",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "refusal": "too_many_words",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 0,
+        "recordsFiltered": 0,
+        "data": [],
+        "error": "The search text holds more than 16 words. Search for at most 16 words.",
+        "errorCode": "too_many_words"
+      },
+      "request": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "a b c d e f g h i j k l m n o p q",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "d",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "p",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "refusal": "request_too_large",
+      "route": "wide",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 0,
+        "recordsFiltered": 0,
+        "data": [],
+        "error": "The request is too large: it holds more than 960 conditions (each search word counts once per column searched, each selected value and each range once). Search for fewer words, search fewer columns, or select fewer values.",
+        "errorCode": "request_too_large"
+      },
+      "request": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "w0",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w1",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w2",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w3",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w4",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w5",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w6",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w7",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w8",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w9",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w10",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w11",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w12",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w13",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w14",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w15",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w16",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w17",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w18",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w19",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w20",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w21",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w22",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w23",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w24",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w25",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w26",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w27",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w28",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w29",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w30",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w31",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w32",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w33",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w34",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w35",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w36",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w37",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w38",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w39",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w40",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w41",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w42",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w43",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w44",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w45",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w46",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w47",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w48",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w49",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w50",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w51",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w52",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w53",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w54",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w55",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w56",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w57",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w58",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w59",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "w60",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "refusal": "invalid_date",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 0,
+        "recordsFiltered": 0,
+        "data": [],
+        "error": "The filter on \"d\" needs a date that exists, written as YYYY-MM-DD, like 2024-03-05.",
+        "errorCode": "invalid_date"
+      },
+      "request": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "d",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "p",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ],
+        "searchBuilder": {
+          "logic": "AND",
+          "criteria": [
+            {
+              "condition": "=",
+              "data": "d",
+              "origData": "d",
+              "type": "string",
+              "value": [
+                "2024-02-30"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "refusal": "invalid_number",
+      "route": "items",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 0,
+        "recordsFiltered": 0,
+        "data": [],
+        "error": "The filter on \"p\" needs one number, written like 42 or -3.5.",
+        "errorCode": "invalid_number"
+      },
+      "request": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "d",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "p",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ],
+        "searchBuilder": {
+          "logic": "AND",
+          "criteria": [
+            {
+              "condition": "=",
+              "data": "p",
+              "origData": "p",
+              "type": "string",
+              "value": [
+                "ten"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "refusal": "page_out_of_range",
+      "route": "few",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 10,
+        "data": [],
+        "error": "This table shows all its rows only when at most 3 match. Narrow the search so fewer rows match.",
+        "errorCode": "page_out_of_range"
+      },
+      "request": {
+        "draw": 1,
+        "start": 0,
+        "length": -1,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "d",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "p",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "refusal": "malformed (422)",
+      "route": "items",
+      "status": 422,
+      "body": {
+        "detail": {
+          "message": "Invalid start parameter: send a whole number, as DataTables does.",
+          "draw": 1
+        }
+      },
+      "request": {
+        "draw": 1,
+        "start": "first",
+        "length": 10,
+        "search": {
+          "value": "",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "d",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "p",
+            "name": "",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    }
+  ]
+}
