@@ -149,11 +149,15 @@ raises `MalformedRequestError`.
 
 A flat key whose first segment is a request parameter must be `[part]` and `.part` segments, a bracket segment holding
 no `.`, an index being `0` or ASCII digits not starting with 0, at most 9 digits, and `[]` appending a value, never a
-field; any other shape raises `MalformedRequestError`. The 9-digit rule bounds the indexes in keys; numeric values are
-bounded by PRD-P10.
+field, except the first segment under `searchPanes`, which is a column's `data` as sent (PRD-F47); any other shape
+raises `MalformedRequestError`. The 9-digit rule bounds the indexes in keys; numeric values are bounded by PRD-P10. The
+`data` segment may hold dots and be a number (`searchPanes[user.name][0]`, `searchPanes[1][0]`), stays a key as in a
+JSON body, and may not hold `[` or `]`, which cannot be told from the key's own; the index rules apply below it.
 
 - **Reason:** A key the parser cannot read must not be half-read; Unicode, leading-zero and over-long indexes once
-  crashed the parser (MEASURED).
+  crashed the parser (MEASURED). SearchPanes keys a selection by the column's `data` as it is, so a nested-object
+  column sends `searchPanes[user.name][0]` and an array-row column `searchPanes[1][0]` (RUN on DataTables 3.1.6 and
+  2.3.8, decision 020).
 - **Priority:** must
 
 #### PRD-P8
@@ -274,9 +278,12 @@ form) raises `MalformedRequestError`; it is never answered as an empty request.
 
 #### PRD-P20
 
-An integer `columns[i][data]` is read as its decimal text.
+An integer `columns[i][data]` is read as its decimal text. So is an integer where another parameter names a column's
+`data`: a SearchBuilder criterion's `origData` and `searchPanesLast`; a boolean or a fraction there is refused.
 
-- **Reason:** DataTables defaults `data` to the column index, an integer.
+- **Reason:** DataTables defaults `data` to the column index, an integer. SearchBuilder and SearchPanes send those
+  names as text (RUN, decisions 017 and 020); a client that builds its own request may send the number, and one rule
+  for a column's `data` wherever it is named leaves no spelling that finds a column in one place and not another.
 - **Priority:** must
 
 #### PRD-P21
@@ -1734,7 +1741,9 @@ For a column declared with `options`, the answer to a request that asks for them
 number of rows that hold it, under the table's base filter and the request's scope; a list is sent whole or not at all.
 
 A request asks for them when it holds `searchPanes_options`, which SearchPanes sends on every request. The lists are
-`searchPanes.options`, keyed by the `data` of each request column whose declared column (PRD-P15) has `options=True`.
+`searchPanes.options`, keyed by the `data` of each request column whose declared column (PRD-P15) has `options=True`,
+a `data` naming its column as PRD-F47 says: the first request column of that `data` decides, and a later one with
+`options=True` does not list it.
 An entry is `{label, value, total, count}`: `value` is the value's text (a number in plain notation without trailing
 zeros, a NaN or an infinity `NaN`, `Infinity` or `-Infinity`, a boolean `true` or `false`, an `Enum`'s stored text,
 not a member's name); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`); `total` is the rows

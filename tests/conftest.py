@@ -283,6 +283,15 @@ def request(
     return parse_request({'draw': 1, 'start': 0, 'length': 10, 'columns': columns, **body})
 
 
+def form_request(datas: tuple[str, ...], *pairs: tuple[str, str]) -> DTParams:
+    """A form body as DataTables posts it: one searchable column per ``data`` in ``datas`` (text, as a form carries an
+    integer `data` too), with ``pairs`` added: ``searchPanes[user.name][0]=ann`` and the like."""
+    form = [('draw', '1'), ('start', '0'), ('length', '10')]
+    for index, data in enumerate(datas):
+        form += [(f'columns[{index}][data]', data), (f'columns[{index}][searchable]', 'true')]
+    return parse_request([*form, *pairs])
+
+
 #: PRD-E2's list, closed: the only codes a user error is answered with
 ERROR_CODES = frozenset(
     {

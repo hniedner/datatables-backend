@@ -711,6 +711,15 @@ The request columns are the base request's, so a group's index `1` is `name`, `2
 - **SPEC-F47.9** [core] `searchPanes_options[viewCount]=maybe`, and a JSON `{"searchPanes_options": {"cascade": 1}}`,
   → `MalformedRequestError`; `searchPanes_null` is not read, and `DTParams` has no field for it: a request with
   `searchPanes_null[colour][0]=true` and no selection answers as the base request. `searchPanesLast=colour` parses, a
-  JSON `{"searchPanesLast": null}` parses as without it, and JSON `{"searchPanesLast": 3}` and `{"searchPanesLast":
-  ["colour"]}` → `MalformedRequestError` naming `searchPanesLast`; [all] a `searchPanesLast` never changes the rows:
+  JSON `{"searchPanesLast": null}` parses as without it, and JSON `{"searchPanesLast": true}` and `{"searchPanesLast":
+  ["colour"]}` → `MalformedRequestError` naming `searchPanesLast` (a whole number is a column's number,
+  `SPEC-P20.3`); [all] a `searchPanesLast` never changes the rows:
   with a pane `colour` `red` it answers rows 1 whatever it names (where case is told apart).
+- **SPEC-F47.10** [all] A form selection keyed by a column's `data` that holds a dot or is a whole number finds its
+  rows (`SPEC-P7.3`): with `Column('user.name', field='name')` and request column 1 of `data` `user.name`,
+  `searchPanes[user.name][0]=Bob` → rows 2; with `Column('1', field='team')` and `data` `1`, `searchPanes[1][0]=blue`
+  → rows 2, 5; with `Column('0', field='id', type='number')` and `data` `0`, `searchPanes[0][0]=3` → rows 3; each as
+  the JSON spelling `{"user.name": {"0": "Bob"}}` too, and through `fetch` as through `fetch_sync`.
+- **SPEC-F47.11** [all] Two request columns sharing one `data` (`tint`) with different `name`s: a pane `tint` names the
+  first of them, as a column search by `data` does (PRD-P15): with the first `team` and the second `name`,
+  `searchPanes[tint][0]=red` → rows 1, 3 on `team`; `SPEC-R8.26` says what its list is.
