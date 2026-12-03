@@ -480,6 +480,9 @@ reaches such a column, so the hook would never run.
 
 A categorical filter or `multi_values` list on a hooked column transforms each value and matches by equality.
 
+The hook's result reaches the query as it is, in a list as in every other equality on the column: SQL binds it, and
+OpenSearch sends it as its JSON value, so the hook returns a value as the field holds it.
+
 - **Reason:** Each value is stored transformed.
 - **Priority:** must
 

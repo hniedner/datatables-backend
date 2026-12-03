@@ -137,6 +137,9 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
 - **SPEC-D14.1** [all] Declaring a hook on a number, date or boolean column → `SchemaError` at construction.
 - **SPEC-D15.1** [all] `multi_values` `["Alpha", "Beta"]` and categorical `^(Alpha|Beta)$` on `secret` → rows 1, 2;
   the hook is called once per value.
+- **SPEC-D15.2** [OS] A hook that returns no string (`5`, `True`, `1.5`): SearchBuilder `=`, a column search, the
+  global search and `multi_values` each send that value as JSON (`5`, `true`, `1.5`), as SQL binds it; on a keyword
+  field holding `5`, `true` and `1.5`, `=` and a list find the same row.
 - **SPEC-D16.1** [all] Given rows 5 (`secret` NULL or missing) and 6 (`secret` `''`): `multi_values` `[""]` on
   `secret` → rows 5, 6 on SQL, rows 5 on OS (PRD-F26); the hook is not called for the empty value.
 - **SPEC-D17.1** [all] Column search on `secret` with `Alpha`, ` Alpha `, and `"Alpha"`: `Alpha` and ` Alpha ` → rows

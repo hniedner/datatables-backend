@@ -8,7 +8,7 @@ and the versioning policy is in the README.
 ## [1.0.0] - 2026-12-29
 
 This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and
-the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.3, only
+the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.4, only
 its version number. Since 0.9.1 the requests that SvelteDT's connection helper sends are read and answered in CI, and
 SvelteDT's own tests read those answers; this was the last gate before 1.0.
 
@@ -32,6 +32,30 @@ change it to `~=1.0`.
 - Tests that read the request fixtures of SvelteDT's connection helper, in every form it sends, and answer each on
   SQLite and OpenSearch against a checked-in answer set that SvelteDT's tests read at a pinned commit of this
   repository.
+
+## [0.9.4] - 2026-12-03
+
+This release fixes one mistake left from the review of the whole code before 1.0: on OpenSearch, a `search_value`
+hook that returns something other than a string is compared the same way by `=` and by a list. 1.0.0 is planned with
+the same code.
+
+**Upgrade impact:** no change to your code is needed. On OpenSearch, `=`, `!=`, a column search and the global search
+on a column whose `search_value` hook returns something other than a string now send the hook's result as its JSON
+value, where they sent its Python text; that corrects a wrong answer (a hook returning `True` found nothing), as a
+patch release may. A hook that returns a string, and every SQL query, send what they sent before. A hook returning a
+`Decimal` or a `datetime` is now sent by `=` as a list already sent it: a `Decimal` as a JSON number (`Decimal('5')`
+as `5.0`) and a `datetime` in ISO form with a `T`, where `=` sent `5` and a space; check such a hook against what its
+field holds.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Fixed
+
+- On OpenSearch, a `search_value` hook that returns something other than a string (a bool, a number) is sent as its
+  JSON value by SearchBuilder's `=` and `!=`, a column search and the global search, as a list already sent it and as
+  SQL binds it. They sent its Python text: a hook returning `True` searched `True`, which a keyword field holding
+  `true` does not hold, so `=` found nothing where a list of the same value found the row. A number is read by a
+  keyword field as its text, so a hook returning the `int` `5` or the `float` `1.5` finds the same rows as before.
 
 ## [0.9.3] - 2026-12-03
 
@@ -897,6 +921,7 @@ What it does: see [0.1.0].
 
 [Unreleased]: https://github.com/hniedner/datatables-backend/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/hniedner/datatables-backend/releases/tag/v1.0.0
+[0.9.4]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.4
 [0.9.3]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.3
 [0.9.2]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.2
 [0.9.1]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.1

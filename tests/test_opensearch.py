@@ -9,6 +9,7 @@ from collections.abc import Callable
 from collections.abc import Mapping
 import copy
 from dataclasses import replace
+from decimal import Decimal
 import json
 import logging
 import math
@@ -932,6 +933,31 @@ def test_an_exact_match_on_a_column_the_library_does_not_fold_is_sent_plain(unfo
         [{'term': {'secret.keyword': 'A'}}],
         [{'terms': {'secret.keyword': ['A', 'B']}}],
     ]
+
+
+@pytest.mark.parametrize(
+    ('result', 'sent'),
+    [(True, True), (5, 5), (1.5, 1.5), (Decimal('1.50'), 1.5)],
+    ids=['bool', 'int', 'float', 'decimal'],
+)
+def test_a_hook_result_that_is_no_string_is_sent_as_it_is_by_every_exact_match(result: object, sent: object):
+    """SPEC-D15.2: SearchBuilder's `=`, a column search, the global search and a list each send the hook's result as
+    the JSON value it is, as the SQL backend binds it, a `Decimal` as a plain JSON number (SPEC-A8.1). `=` sent its
+    Python text: `True` for a bool, which a keyword field holding JSON `true` indexes as `true`, so `=` found nothing
+    where the list found the row."""
+    hooked = SearchTable(
+        'docs',
+        [IndexColumn('id', text='keyword', searchable=False), Column('secret', search_value=lambda _: result)],
+        unique_key='id',
+    )
+    client = Client()
+    hooked.fetch_sync(request('id', 'secret', **criterion('secret', '=', 'x')), client)
+    hooked.fetch_sync(request('id', 'secret', column_search={'secret': {'value': 'x'}}), client)
+    hooked.fetch_sync(request('id', 'secret', search={'value': 'x'}), client)
+    hooked.fetch_sync(request('id', 'secret', column_search={'secret': {'multi_values': ['x']}}), client)
+    term = [{'term': {'secret.keyword': sent}}]
+    musts = [search['query']['bool']['must'] for search in client.searches]
+    assert json.loads(json.dumps(musts)) == [term, term, term, [{'terms': {'secret.keyword': [sent]}}]]
 
 
 @pytest.mark.parametrize(
