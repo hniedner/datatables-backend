@@ -105,7 +105,8 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   (SQL: the filtered count and the page), and both answer `recordsTotal` 4.
 - **SPEC-C14.2** [all] With a `TotalCache` of TTL 0.3 seconds and a global search `red` (so the total is a count of
   its own, PRD-C8): the first request answers `recordsTotal` 4; a request made right after inserting row 5 still
-  answers 4; after the test waits 0.35 seconds, past the TTL, the next request counts again and answers 5.
+  answers 4; after the test waits 0.35 seconds, past the TTL, the next request counts again and answers 5. On a
+  live cluster the TTL is 2 seconds and the wait 2.05, as the TTL spans indexing and refreshing the document.
 - **SPEC-C14.3** [OS] Recording: with a `TotalCache`, an unfiltered request (whose search count is the total, PRD-C8)
   fills the cache: a global search right after it runs no total count, and answers that `recordsTotal`.
 - **SPEC-C14.4** [SQL] Given 5 rows with `id` 1 to 5: three tables over the same source whose base filters are
