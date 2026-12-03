@@ -348,3 +348,40 @@ def test_a_pull_request_with_an_unreadable_version_fails(
         release_commit(repo, '0.1.1')
         assert run(repo, monkeypatch, 'pr', 'HEAD~1') == 1
     assert 'cannot read __version__' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('message', ['docs: x', 'fix: x'], ids=['nothing to bump', 'a fix'])
+@pytest.mark.parametrize('mode', ['release', 'tag at HEAD', 'pr'])
+def test_1_0_0_after_a_0_x_release_is_declared_not_computed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, message: str
+) -> None:
+    """At 0.x no commit makes git-cliff compute 1.0.0 (a break gives a minor), so comparing with it refuses the step
+    to 1.0 for good; the pull request and the tag run must both take it, or one is green and the other refuses."""
+    if mode == 'pr':
+        repo = make(tmp_path, 'v0.9.1', message, version='0.9.1')
+        release_commit(repo, '1.0.0')
+        assert run(repo, monkeypatch, 'pr', 'HEAD~1') == 0
+    else:
+        repo = make(tmp_path, 'v0.9.1', message, *(['TAG:v1.0.0'] if mode == 'tag at HEAD' else []), version='1.0.0')
+        assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1')) == 0
+
+
+@pytest.mark.parametrize(
+    ('tag', 'version'),
+    [('v1.1.0', '1.0.0'), ('v0.9.1', '2.0.0'), ('v0.9.1', '1.1.0')],
+    ids=['after 1.x', '2.0.0', '1.1.0'],
+)
+def test_only_1_0_0_and_only_from_0_x_skips_git_cliff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tag: str, version: str
+) -> None:
+    """The step to 1.0 is the one version nobody computes: a wider rule would let any major or minor through
+    unchecked, and 1.0.0 after a 1.x release would go backwards."""
+    repo = make(tmp_path, tag, 'fix: x', version=version)
+    assert run(repo, monkeypatch, 'release', pypi(tmp_path, tag[1:])) == 1
+
+
+@pytest.mark.parametrize('text', ['# Changelog\n', f'# Changelog\n\n## [1.0.0]\n\n{SHAPE}'], ids=['missing', 'undated'])
+def test_1_0_0_still_needs_its_changelog_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    """Skipping git-cliff for 1.0.0 skips nothing else."""
+    repo = make(tmp_path, 'v0.9.1', 'docs: x', version='1.0.0', changelog=text)
+    assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1')) == 1

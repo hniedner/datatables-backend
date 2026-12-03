@@ -113,7 +113,7 @@ annotated `v0.1.0` and then one commit; `git-cliff --config cliff.toml --bumped-
 
 So a plain `feat:` bumps only a patch, and a breaking change at 0.x a minor, as documented. From 1.0 the same file
 gives the usual rule without any change: after an annotated `v1.0.0`, `feat: another option` gave `v1.1.0` and
-`fix!: a changed default` gave `v2.0.0` (RUN). Whether and when to go to 1.0 is a decision for then.
+`fix!: a changed default` gave `v2.0.0` (RUN). Whether and when to go to 1.0 is a decision for then (section 13).
 
 **Recommendation: the recommended rule.** The README says a 0.x minor may break the Python API (READ, `README.md:18-19`).
 Under this rule a patch never breaks, so an adopter's `~=0.2.0` takes features and fixes and never a break, and a minor
@@ -497,6 +497,16 @@ owner can still push a tag by hand, and the job then finds it and does nothing.
   needs "Actions" write for this.
 - **Cost:** one workflow, one script, one zizmor ignore (`dangerous-triggers`, section 5), and `actions: write` on one
   job.
+
+## 13. The step to 1.0 is declared (proposed 2026-12-02; the owner approves it in its pull request)
+
+At 0.x no commit makes git-cliff compute 1.0.0: `feat` and `fix` give a patch and a break a minor (section 9, item 2),
+and on 0.9.1 with only `test:` commits since it answered "nothing to bump" (RUN 2026-12-02). So `check_release.py`
+skips the comparison with git-cliff for the version 1.0.0 alone, while every final tag is 0.x (a tag `v1.0.0` at HEAD
+is the tag run's own); every other check stands, and in both modes. Any other version, 2.0.0 or 1.1.0 included, is
+still git-cliff's. **Reason:** going to 1.0 is a statement about stability that no commit type expresses, and
+releasing a higher version than the commits ask for breaks nobody, where a lower one would. From 1.0 the bump rule of
+section 1 holds unchanged.
 
 ## Observed after the token switch
 
