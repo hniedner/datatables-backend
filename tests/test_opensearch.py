@@ -288,6 +288,16 @@ async def test_a_pattern_that_matches_no_index_is_answered_as_the_empty_table_wi
     assert 'MARKER' not in repr([vars(record) for record in records])
 
 
+def test_a_cross_cluster_answer_that_skipped_no_cluster_is_answered(caplog: pytest.LogCaptureFixture):
+    """SPEC-E9.6: a cross-cluster search that skipped no cluster carries `_clusters` with `skipped` 0, and it is
+    complete; read as partial, every request on a cross-cluster index would raise."""
+    client = Client(hits=[{'_source': {'id': 'a'}}], _clusters={'total': 2, 'successful': 2, 'skipped': 0})
+    with caplog.at_level(logging.DEBUG):
+        response = table.fetch_sync(request(*NAMES), client)
+    assert [row['id'] for row in response.data] == ['a']
+    assert logged(caplog) == []
+
+
 def test_a_partial_count_raises_too():
     """SPEC-E9.3."""
     client = Client()
@@ -4475,6 +4485,20 @@ def test_a_list_answer_missing_a_count_raises(missing: str, where: str):
 
     with pytest.raises(KeyError):
         panes_table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), Dropping())
+
+
+def test_a_list_answer_with_shards_and_no_aggregations_raises():
+    """SPEC-R8.10, SPEC-E9.6: only an answer with no shard holds no aggregations (a pattern that matches no index);
+    from one that covered shards (a proxy, another engine) a missing `aggregations` must not read as empty lists."""
+
+    class Stripped(PanesClient):
+        def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+            return {
+                key: value for key, value in super().search(index=index, body=body).items() if key != 'aggregations'
+            }
+
+    with pytest.raises(KeyError):
+        panes_table.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), Stripped())
 
 
 def count_holders(aggregations: dict[str, Any], where: str) -> list[dict[str, Any]]:
