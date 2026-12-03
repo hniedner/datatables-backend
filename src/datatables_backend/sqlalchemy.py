@@ -183,8 +183,8 @@ class _Statements:
     #: A request for all rows: its filtered count decides whether every row is answered (PRD-P13), so it is never read
     #: from the cache
     all_rows: bool
-    #: For each key of a SearchPanes list the request asks for (PRD-R8): its column and its list's two statements
-    #: (``_list``), each with a second count, the rows under the whole request (the pane ``searchPanesLast`` names
+    #: For each key of a SearchPanes list the request asks for (PRD-R8): its column and ``_list``'s two statements of
+    #: its list, each with a second count, the rows under the whole request (the pane ``searchPanesLast`` names
     #: leaving out its own selection in its own list): the totals and the counts of PRD-R8 in one statement, so an
     #: entry's count is its own group's whatever spelling a collation groups by. Read only when the request asks for
     #: counts

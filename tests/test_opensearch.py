@@ -4805,6 +4805,41 @@ def test_a_pane_names_the_first_request_column_of_its_data_for_its_selection_and
         assert response.searchPanes is None
 
 
+def test_two_panes_of_one_column_each_carry_its_list_with_their_own_counts_on_opensearch():
+    """SPEC-R8.27, SPEC-R8.16: `tone` and `shade` are panes of the one declared `colour`, each with its list and
+    counts; the counts search leaves out the selection of `shade`, changed last, and holds it once in the `filter`
+    aggregation around the other panes' aggregations. A list looked up by the pane's key would fail, and the selection
+    of the wrong pane left out would put `tone`'s two values in the `filter`."""
+    columns = [
+        {'data': data, 'name': name, 'searchable': True}
+        for data, name in [('id', ''), ('tone', 'colour'), ('shade', 'colour'), ('active', '')]
+    ]
+    params = parse_request(
+        {
+            'draw': 1,
+            'start': 0,
+            'length': 10,
+            'columns': columns,
+            'searchPanes': {'tone': ['reddish', 'blue'], 'shade': ['blue']},
+            'searchPanesLast': 'shade',
+            **PANE_CASCADE,
+        }
+    )
+    counts = PanesClient({'colour.keyword': [bucket('blue')], 'active': []}, {'colour': 0, 'active': 1})
+    client = SequencedPanesClient(PanesClient(), counts)
+    response = panes_table.fetch_sync(params, client)
+    colour = {'RED': (1, 0), 'blue': (1, 1), 'red': (1, 0), 'reddish': (1, 0)}
+    active = {'false': (1, 0), 'true': (2, 0), None: (1, 1)}
+    assert counted_entries(response) == {'tone': colour, 'shade': colour, 'active': active}
+    _, search = list_searches(client)
+    [wrapper] = [aggregation for aggregation in aggregations_of(search).values() if aggregations_of(aggregation)]
+    assert wrapper['filter'] == {'terms': {'colour.keyword': ['blue']}}
+    assert (terms_of(search), terms_of(wrapper)) == (
+        {('colour.keyword', 1001)},
+        {('colour.keyword', 1001), ('active', 1001)},
+    )
+
+
 # -- the options cache (PRD-C19) ---
 
 PUBLISHED = {'term': {'published': True}}

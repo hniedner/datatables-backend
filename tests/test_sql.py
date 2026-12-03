@@ -7288,6 +7288,52 @@ def test_a_pane_names_the_first_request_column_of_its_data_for_its_selection_and
         assert (response.searchPanes, response.searchBuilder) == (None, None)
 
 
+#: SPEC-R8.27's request columns: `tone` and `shade` are both the declared `colour`, by their `name`, and neither
+#: `data` is the column's name
+SHADED: list[dict[str, Any]] = [
+    {'data': data, 'name': name, 'searchable': True}
+    for data, name in [('id', ''), ('tone', 'colour'), ('shade', 'colour'), ('active', '')]
+]
+#: SPEC-R8.27's lists with `cascade`: only `blue` (row 3) is under both selections; `shade`, changed last, counts
+#: under `tone`'s selection alone (rows 2 and 3)
+SHADED_COUNTS: dict[str, Counts] = {
+    'tone': {'RED': (1, 0), 'blue': (1, 1), 'red': (1, 0), 'reddish': (1, 0)},
+    'shade': {'RED': (1, 0), 'blue': (1, 1), 'red': (1, 0), 'reddish': (1, 1)},
+    'active': {'false': (1, 0), 'true': (2, 0), None: (1, 1)},
+}
+
+
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize('counted', [True, False], ids=['cascade', 'no-counts'])
+async def test_two_panes_of_one_column_each_carry_its_list_with_their_own_counts(
+    session: Session, async_session: AsyncSession, *, counted: bool
+):
+    """SPEC-R8.27, through `fetch_sync` and `fetch`: a pane's list is read for its declared column and its counts for
+    its own key. A list kept or looked up by the pane's key, or counts by the column's name, would fail, leave the
+    counts equal to the totals, or give both panes the same counts."""
+    session.commit()  # the async session reads the rows too
+    params = parse_request(
+        {
+            'draw': 1,
+            'start': 0,
+            'length': 10,
+            'columns': SHADED,
+            'searchPanes': {'tone': ['reddish', 'blue'], 'shade': ['blue']},
+            'searchPanesLast': 'shade',
+            **(CASCADE if counted else PANE_OPTIONS),
+        }
+    )
+    folded = case_folded_by_collation(session)
+    expected = {key: case_folded(counts) if folded else counts for key, counts in SHADED_COUNTS.items()}
+    if not counted:
+        expected = {
+            key: {value: (total, total) for value, (total, _) in counts.items()} for key, counts in expected.items()
+        }
+    for response in (counted_items.fetch_sync(params, session), await counted_items.fetch(params, async_session)):
+        assert counts_of(response, folded) == expected
+        assert item_ids(response) == [3]
+
+
 #: A SQLite table whose `colour` ignores case, as MySQL's and SQL Server's default collations do
 nocase_tints = Table(
     'dtb_test_nocase_tints',
