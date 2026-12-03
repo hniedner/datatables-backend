@@ -4808,23 +4808,18 @@ def test_a_pane_names_the_first_request_column_of_its_data_for_its_selection_and
 def test_two_panes_of_one_column_each_carry_its_list_with_their_own_counts_on_opensearch():
     """SPEC-R8.27, SPEC-R8.16: `tone` and `shade` are panes of the one declared `colour`, each with its list and
     counts; the counts search leaves out the selection of `shade`, changed last, and holds it once in the `filter`
-    aggregation around the other panes' aggregations. A list looked up by the pane's key would fail, and the selection
-    of the wrong pane left out would put `tone`'s two values in the `filter`."""
+    aggregation around the other panes' aggregations, under the query of the request without it. A list looked up by
+    the pane's key would fail; leaving out the selection of the wrong pane, or every selection on its field, would put
+    `tone`'s two values in the `filter` or drop them from the query."""
     columns = [
         {'data': data, 'name': name, 'searchable': True}
         for data, name in [('id', ''), ('tone', 'colour'), ('shade', 'colour'), ('active', '')]
     ]
-    params = parse_request(
-        {
-            'draw': 1,
-            'start': 0,
-            'length': 10,
-            'columns': columns,
-            'searchPanes': {'tone': ['reddish', 'blue'], 'shade': ['blue']},
-            'searchPanesLast': 'shade',
-            **PANE_CASCADE,
-        }
-    )
+
+    def shaded(panes: dict[str, list[str]], **body: Any) -> DTParams:
+        return parse_request({'draw': 1, 'start': 0, 'length': 10, 'columns': columns, 'searchPanes': panes, **body})
+
+    params = shaded({'tone': ['reddish', 'blue'], 'shade': ['blue']}, searchPanesLast='shade', **PANE_CASCADE)
     counts = PanesClient({'colour.keyword': [bucket('blue')], 'active': []}, {'colour': 0, 'active': 1})
     client = SequencedPanesClient(PanesClient(), counts)
     response = panes_table.fetch_sync(params, client)
@@ -4838,6 +4833,9 @@ def test_two_panes_of_one_column_each_carry_its_list_with_their_own_counts_on_op
         {('colour.keyword', 1001)},
         {('colour.keyword', 1001), ('active', 1001)},
     )
+    tone_only = PanesClient()
+    panes_table.fetch_sync(shaded({'tone': ['reddish', 'blue']}), tone_only)
+    assert search['query'] == tone_only.searches[0]['query']
 
 
 # -- the options cache (PRD-C19) ---
