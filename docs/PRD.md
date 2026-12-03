@@ -1840,7 +1840,8 @@ The page query is built entirely before anything runs, apart from the count of P
 #### PRD-A7
 
 SQL: the table takes a SQLAlchemy `FromClause` (a table, join or subquery) and accepts an `AsyncSession` or
-`AsyncConnection` (async) and a `Session` or `Connection` (sync).
+`AsyncConnection` (async) and a `Session` or `Connection` (sync). Any other source, a mapped class or a `select()`
+among them, raises `TypeError` naming the fix when the table is built.
 
 - **Reason:** What SQLAlchemy apps hold.
 - **Priority:** must

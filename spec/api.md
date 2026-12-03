@@ -24,6 +24,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   `Column('name', field='items_name')`, ...) and `stock_id` declared as the key, answers two rows carrying `id` 1
   and 3; a table over the subquery of `items` where `price > 7` answers rows
   2, 3.
+- **SPEC-A7.2** [SQL] A mapped class or a `select()` as the source raises `TypeError` when the table is built, naming
+  `source` and the fix: `MappedPerson.__table__` for the class, `.subquery()` for the `select()`.
 - **SPEC-A8.1** [OS] Every body a recording client receives is a plain `dict` of JSON values. [review] No query DSL
   is imported: no `opensearchpy.helpers` query or search classes, no `opensearch_dsl`.
 - **SPEC-A9.1** [FastAPI] A POST whose form body is the base request with `draw` 5, and whose query string holds
