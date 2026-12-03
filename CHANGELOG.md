@@ -11,9 +11,9 @@ This release fixes three mistakes found by a review of the whole code before 1.0
 that binds each table to its own engine, a row whose id is 0 gets its `DT_RowId`, and a table given the class
 `TotalCache` instead of an instance is refused when it is built. 1.0.0 is planned with the same code.
 
-**Upgrade impact:** none in the Python API. On the wire, a row whose `row_id` hook returns `0` (or `False`) now
-carries `DT_RowId`, where it carried none; that corrects a wrong answer, as a patch release may. A table built with
-`total_cache=TotalCache`, the class, now raises when it is built, where every request failed.
+**Upgrade impact:** no change to your code is needed. On the wire, a row whose `row_id` hook returns `0` (or
+`False`) now carries `DT_RowId`, where it carried none; that corrects a wrong answer, as a patch release may. A table
+built with `total_cache=TotalCache`, the class, now raises when it is built, where every request failed.
 
 **Security:** none; this release fixes no known vulnerability.
 
