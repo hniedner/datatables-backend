@@ -5,6 +5,18 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-03
+
+This release fixes one mistake left from the review of the whole code before 1.0: on OpenSearch, a `search_value`
+hook that returns no string is compared the same way by `=` and by a list. 1.0.0 is planned with the same code.
+
+**Upgrade impact:** no change to your code is needed. On OpenSearch, `=`, `!=`, a column search and the global search
+on a column whose `search_value` hook returns no string now send the hook's result as its JSON value, where they sent
+its Python text; that corrects a wrong answer (a hook returning `True` found nothing), as a patch release may. A hook
+that returns a string, and every SQL query, send what they sent before.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Fixed
 
 - On OpenSearch, a `search_value` hook that returns no string (a bool, a number) is sent as its JSON value by
@@ -875,7 +887,8 @@ The first release, a release candidate: install it with `pip install --pre datat
 
 What it does: see [0.1.0].
 
-[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.9.4...HEAD
+[0.9.4]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.4
 [0.9.3]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.3
 [0.9.2]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.2
 [0.9.1]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.1
