@@ -7,6 +7,15 @@ and the versioning policy is in the README.
 
 ### Fixed
 
+- On SQL, a column whose type is a `TypeDecorator` over another `TypeDecorator` is compared as the type it stores,
+  as one under a single decorator always was: an undeclared one over an integer refused `>` as a text column, and a
+  declared one was compared without its integer range or boolean form. No table that builds today is refused.
+- On MySQL and MariaDB, a free-text search over a date column reads the day text as `LEFT(CAST(x AS CHAR), 10)`
+  instead of `DATE_FORMAT`, whose `%` signs a driver with `?` placeholders (`mariadb+mariadbconnector`) sent doubled:
+  there such a search found no date. The text is the same `YYYY-MM-DD` on the drivers CI runs.
+- `SQLTable` given a mapped class or a `select()` raises a `TypeError` naming the fix (`Model.__table__`,
+  `select(...).subquery()`) when it is built, where it raised a bare `AttributeError`.
+
 - On SQL, the option list of an `Enum` column that stores its members' values (`values_callable`) offers the stored
   text: an `Enum` storing `low` for `LOW` listed `LOW`, whose selection found no row, and now lists `low`.
 - On SQL, a `Numeric` column holding `NaN`, `Infinity` or `-Infinity` (PostgreSQL's `numeric`; SQLite stores an
