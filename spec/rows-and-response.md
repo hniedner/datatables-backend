@@ -154,4 +154,4 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
 - **SPEC-R8.24** [SQL] A `Numeric` column holding `Infinity`, `1.5`, `-Infinity`, `-2` and, on PostgreSQL, `NaN`
   (SQLite stores a NaN as NULL; MySQL, MariaDB and SQL Server hold none of them): its list is `-Infinity`, `-2`,
   `1.5`, `Infinity`, `NaN`, with or without the counts of `cascade`; selecting `1.5` answers its row, and selecting
-  `-Infinity`, `Infinity` or `NaN` is refused with `invalid_number`.
+  `-Infinity`, `Infinity` or `NaN` is refused with `invalid_number`. The same with `Numeric(asdecimal=False)`.

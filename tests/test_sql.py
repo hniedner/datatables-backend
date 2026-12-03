@@ -6499,11 +6499,15 @@ def test_an_enum_column_storing_member_values_lists_and_selects_the_stored_text(
     assert [(entry['value'], entry['count']) for entry in listed(chosen)['level']] == [('high', 0), ('low', 1)]
 
 
-def test_a_numeric_column_holding_infinity_or_nan_lists_them_as_text_and_refuses_their_selection(session: Session):
+@pytest.mark.parametrize('asdecimal', [True, False], ids=['decimal', 'float'])
+def test_a_numeric_column_holding_infinity_or_nan_lists_them_as_text_and_refuses_their_selection(
+    session: Session, asdecimal: bool
+):
     """SPEC-R8.24, PRD-R8: PostgreSQL's `numeric` holds `NaN`, `Infinity` and `-Infinity` and SQLite stores an
     infinity; listing one raised (no plain notation, no order with a NaN), so the column had no list on any request,
     with or without counts. Each is listed as its text in PostgreSQL's order, and selecting one is refused as `=` on
-    it is (PRD-F25), while a finite entry still selects its row."""
+    it is (PRD-F25), while a finite entry still selects its row. A `Numeric(asdecimal=False)` hands back floats, which
+    listed `-2.0` and `inf`: it is listed as the same column holding decimals."""
     dialect = session.get_bind().dialect.name
     if dialect not in ('sqlite', 'postgresql'):
         pytest.skip('SPEC-R8.24 is about NaN and infinity, which a MySQL, MariaDB or SQL Server DECIMAL cannot hold')
@@ -6511,7 +6515,7 @@ def test_a_numeric_column_holding_infinity_or_nan_lists_them_as_text_and_refuses
         'dtb_test_tags',
         MetaData(),
         SQLColumn('id', Integer, primary_key=True, autoincrement=False),
-        SQLColumn('n', Numeric()),
+        SQLColumn('n', Numeric(asdecimal=asdecimal)),
     )
     numbers.create(session.connection())
     stored = [

@@ -847,10 +847,18 @@ def _stored_type(column: _Expr) -> TypeEngine[object]:
 
 
 def _as_stored(column: _Expr) -> _Expr:
-    """The column as its option list reads it: an ``Enum`` as the text it stores, which a selection is compared with
-    (PRD-F47), not as the member SQLAlchemy makes of it, whose name need not be that text (``values_callable``). The
-    SQL is the same."""
-    return type_coerce(column, String()) if isinstance(_stored_type(column), Enum) else column
+    """The column as its option list reads it, the SQL unchanged: an ``Enum`` as the text it stores, which a selection
+    is compared with (PRD-F47), not as the member SQLAlchemy makes of it, whose name need not be that text
+    (``values_callable``); a ``Numeric(asdecimal=False)`` as decimals, which a float would round and write as ``7.0``
+    or ``inf``."""
+    stored = _stored_type(column)
+    if isinstance(stored, Enum):
+        return type_coerce(column, String())
+    if isinstance(stored, Numeric) and not stored.asdecimal:
+        return type_coerce(
+            column, Numeric(stored.precision, stored.scale, decimal_return_scale=stored.decimal_return_scale)
+        )
+    return column
 
 
 _CAST = ' to compare it as it is stored, or give the column (or its expression, by a cast) a {declared} type'
