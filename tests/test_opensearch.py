@@ -3752,7 +3752,7 @@ def test_a_number_that_is_not_finite_comes_before_the_last_day():
 def test_a_single_value_column_search_reads_the_16383_digit_limit_by_the_value(value: str, answered: bool):
     """SPEC-F25.16: the value of a column search on a number column goes through its own branch of the plan, not through
     a filter's. On SQL a number column's text is searched by words, so that branch is OpenSearch's alone
-    (`value_search`) and has no SQL twin. It catches that branch not reading the number, or reading it without the
+    (a number column it does not search for text) and has no SQL twin. It catches that branch not reading the number, or reading it without the
     limit, so that `1e-16384` reaches the server, and one that reads the limit from the spelling and refuses
     `1.0e-16383`."""
     client = Client()

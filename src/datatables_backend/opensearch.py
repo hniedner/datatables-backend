@@ -28,6 +28,7 @@ from typing import assert_never
 from typing import cast
 from typing import get_args
 
+from ._plan import MAX_OPTIONS
 from ._plan import AnyEquals
 from ._plan import AnyOneOf
 from ._plan import Capabilities
@@ -54,7 +55,6 @@ from ._plan import check_name
 from ._plan import check_options
 from ._plan import check_searchbuilder_options
 from ._plan import check_type
-from ._plan import counted_columns
 from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
@@ -348,7 +348,7 @@ class SearchTable:
         row_hooks: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
         max_result_window: int = _MAX_RESULT_WINDOW,
-        max_options: int = 1000,
+        max_options: int = MAX_OPTIONS,
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
     ) -> None:
@@ -803,9 +803,11 @@ class SearchTable:
         return kept
 
     def _to_count(self, request: _Request, listed: Mapping[str, KeptList]) -> list[tuple[str, Column]]:
-        """The listed columns whose counts are read: none unless the request asks for counts (PRD-R8)."""
-        keys = set(counted_columns(listed, asked=request.counts_asked))
-        return [(key, column) for key, column in request.lists if key in keys]
+        """The listed columns whose counts are read: those that have a list, and none unless the request asks for
+        counts (PRD-R8)."""
+        if not request.counts_asked:
+            return []
+        return [(key, column) for key, column in request.lists if key in listed and listed[key].entries is not None]
 
     def _counts(self, answer: Mapping[str, object], counted: Sequence[tuple[str, Column]]) -> dict[str, KeptList]:
         """The counts of the counts search's ``answer``, by key, as ``_lists`` reads a list; never cached. A column
@@ -1317,7 +1319,7 @@ def _describe(column: Column) -> Capabilities:
     PRD-D20)."""
     kind = _type_of(column)
     orderable = _sortable(column) if column.orderable is None else column.orderable
-    return Capabilities(kind, orderable, searched=kind == 'string', value_search=True, whole_string=_sortable(column))
+    return Capabilities(kind, orderable, searched=kind == 'string', whole_string=_sortable(column))
 
 
 def _any(clauses: list[_Query]) -> _Query:
@@ -1612,7 +1614,7 @@ def _sort(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list
     its least value ascending and its greatest descending, so a flipped entry names the ``mode`` of the direction it
     flips, or it would not reverse the order it flips."""
     descending = bool(request.order) and request.order[0].descending
-    entries = [(item.column, item.type, item.descending) for item in request.order]
+    entries = [(item.column, _type_of(item.column), item.descending) for item in request.order]
     entries += [
         (column, _type_of(column), descending)
         for column in key

@@ -385,7 +385,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `0e-16384` is answered. [PostgreSQL] The number reaches the database with its sign and its digits, its fraction's
   trailing zeros left out: `-1.0e-16383` is bound as `-1E-16383` (checked against a compiling source of `n`, a
   `Numeric(20, 2)`), and a number of 31 significant digits is bound with all 31 (`Decimal.normalize` would round it to
-  28). [OpenSearch] A single-value column search (`value_search`) reads the same limit: `1.0e-16383` is answered and
+  28). [OpenSearch] A single-value column search reads the same limit: `1.0e-16383` is answered and
   `1e-16384` → `invalid_number`; the `=` cases above rest on the one `parse_number`, which the SQL tests check.
 - **SPEC-F26.1** [SQL] SearchBuilder `null` on `note` → rows 1, 2; `!null` → rows 3, 4.
 - **SPEC-F26.2** [OS] SearchBuilder `null` on `note` → rows 1 (a stored `''` is not missing); `!null` → rows 2, 3, 4.
