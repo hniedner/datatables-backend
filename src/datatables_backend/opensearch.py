@@ -67,18 +67,17 @@ from ._plan import refused
 from ._plan import refused_with_counts
 from ._plan import too_many_rows
 from .cache import AsyncTotalStore
+from .cache import AsyncWaits
 from .cache import KeptList
 from .cache import OptionsCache
+from .cache import SyncWaits
 from .cache import TotalStore
 from .cache import check_at_least_one
 from .cache import check_options_cache
 from .cache import check_total_cache
+from .cache import drive
 from .cache import key_digest
-from .cache import read_total
-from .cache import read_total_async
 from .cache import require_sync_store
-from .cache import write_total
-from .cache import write_total_async
 from .columns import Column
 from .columns import ColumnType
 from .protocol import ALL_ROWS
@@ -228,6 +227,36 @@ class _SyncMappingClient(Protocol):
 
 class _AsyncMappingClient(Protocol):
     def field_caps(self, *, index: str, params: Mapping[str, str]) -> Awaitable[Mapping[str, object]]: ...
+
+
+class _SyncOS(SyncWaits):
+    """``fetch_sync``'s client in the one flow: each call answers at once."""
+
+    def __init__(self, client: _SyncClient) -> None:
+        self.client: _SyncClient = client
+
+    async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
+        return self.client.search(index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
+        return self.client.count(index=index, body=body)
+
+
+class _AsyncOS(AsyncWaits):
+    """``fetch``'s client in the one flow: each call is awaited."""
+
+    def __init__(self, client: _AsyncClient) -> None:
+        self.client: _AsyncClient = client
+
+    async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
+        return await self.client.search(index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
+        return await self.client.count(index=index, body=body)
+
+
+#: The client a flow sends its calls and reads its stores through
+type _Waits = _SyncOS | _AsyncOS
 
 
 #: A query, a clause of one or a sort entry, as the request body carries it; its values are not looked into, so
@@ -406,41 +435,42 @@ class SearchTable:
         counts. Any other failure raises, a partial
         answer as ``PartialResultError``.
         """
+        return await self._fetch(params, _AsyncOS(client), scope)
+
+    async def _fetch(self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None) -> DTResponse:
+        """``fetch`` and ``fetch_sync``, written once: each call to the cluster goes through ``waits``."""
         lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
             request = self._request(params, scope, lists)
         except InvalidFilterError as found:
-            query = self._limits_query(scope)
-            kept = await self._read_async(lists.columns(refused=True), query, client)
+            kept = await self._read(lists.columns(refused=True), self._limits_query(scope), waits)
             return extension_lists(refused(params, found), lists, kept)
         if request.counted:
-            return await self._fetch_counted(params, request, client)
-        return await self._fetch_within(params, request, client)
+            return await self._fetch_counted(params, request, waits)
+        return await self._fetch_within(params, request, waits)
 
-    async def _fetch_counted(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
+    async def _fetch_counted(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """A page the counts decide: the filtered count runs first, and the total's when ``_total`` needs one
         (PRD-C11). Then comes the search they size (``_counted_page``) or, when there is none, its answer."""
-        filtered = self._count(await client.count(index=self.index, body=request.filtered_count))
-        total = await self._total_async(client, request, filtered)
+        filtered = self._count(await waits.count(index=self.index, body=request.filtered_count))
+        total = await self._total(waits, request, filtered)
         page = self._counted_page(params, request, total, filtered)
         if isinstance(page, DTResponse):
-            return await self._with_lists_async(page, request, client)
+            return await self._with_lists(page, request, waits)
         body, reverse = page
-        answer = await client.search(index=self.index, body=body)
+        answer = await waits.search(index=self.index, body=body)
         _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
-        return await self._with_lists_async(
-            self._response(params, answer, total, filtered, reverse=reverse), request, client
-        )
+        return await self._with_lists(self._response(params, answer, total, filtered, reverse=reverse), request, waits)
 
-    async def _fetch_within(self, params: DTParams, request: _Request, client: _AsyncClient) -> DTResponse:
+    async def _fetch_within(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """A page within the window: the search first; then a count of its query when the search's total is only a
         lower bound; then the total (``_total``)."""
-        answer = await client.search(index=self.index, body=request.search)
+        answer = await waits.search(index=self.index, body=request.search)
         filtered = self._filtered(answer)
         if _lower_bound(answer):
-            filtered = self._count(await client.count(index=self.index, body=request.filtered_count))
-        total = await self._total_async(client, request, filtered)
-        return await self._with_lists_async(self._response(params, answer, total, filtered), request, client)
+            filtered = self._count(await waits.count(index=self.index, body=request.filtered_count))
+        total = await self._total(waits, request, filtered)
+        return await self._with_lists(self._response(params, answer, total, filtered), request, waits)
 
     def fetch_sync(
         self, params: DTParams, client: _SyncClient, /, *, scope: Mapping[str, object] | None = None
@@ -452,36 +482,7 @@ class SearchTable:
         """
         if self.total_cache is not None:
             require_sync_store(self.total_cache)
-        lists = listing(params, self.columns, builder=self.searchbuilder_options)
-        try:
-            request = self._request(params, scope, lists)
-        except InvalidFilterError as found:
-            kept = self._read(lists.columns(refused=True), self._limits_query(scope), client)
-            return extension_lists(refused(params, found), lists, kept)
-        if request.counted:
-            return self._fetch_counted_sync(params, request, client)
-        return self._fetch_within_sync(params, request, client)
-
-    def _fetch_counted_sync(self, params: DTParams, request: _Request, client: _SyncClient) -> DTResponse:
-        """``_fetch_counted`` on a sync client."""
-        filtered = self._count(client.count(index=self.index, body=request.filtered_count))
-        total = self._total(client, request, filtered)
-        page = self._counted_page(params, request, total, filtered)
-        if isinstance(page, DTResponse):
-            return self._with_lists(page, request, client)
-        body, reverse = page
-        answer = client.search(index=self.index, body=body)
-        _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
-        return self._with_lists(self._response(params, answer, total, filtered, reverse=reverse), request, client)
-
-    def _fetch_within_sync(self, params: DTParams, request: _Request, client: _SyncClient) -> DTResponse:
-        """``_fetch_within`` on a sync client."""
-        answer = client.search(index=self.index, body=request.search)
-        filtered = self._filtered(answer)
-        if _lower_bound(answer):
-            filtered = self._count(client.count(index=self.index, body=request.filtered_count))
-        total = self._total(client, request, filtered)
-        return self._with_lists(self._response(params, answer, total, filtered), request, client)
+        return drive(self._fetch(params, _SyncOS(client), scope))
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 
@@ -685,32 +686,19 @@ class SearchTable:
         # answer a bare number
         return int(total['value'] if isinstance(total, Mapping) else total)
 
-    def _total(self, client: _SyncClient, request: _Request, filtered: int) -> int:
+    async def _total(self, waits: _Waits, request: _Request, filtered: int) -> int:
         """``recordsTotal``: ``filtered`` when the request filters nothing, else the store's, else a count of the
         limits. Every total not read from the store is written to it: the page's on each request that filters
         nothing, and a count's."""
         if request.count is None:
             total = filtered
         else:
-            cached = read_total(self.total_cache, request.key) if self.total_cache is not None else None
+            cached = await waits.read_total(self.total_cache, request.key) if self.total_cache is not None else None
             if cached is not None:
                 return cached
-            total = self._count(client.count(index=self.index, body=request.count))
+            total = self._count(await waits.count(index=self.index, body=request.count))
         if self.total_cache is not None:
-            write_total(self.total_cache, request.key, total)
-        return total
-
-    async def _total_async(self, client: _AsyncClient, request: _Request, filtered: int) -> int:
-        """``_total`` for ``fetch``: it awaits the client, and the store when that is async."""
-        if request.count is None:
-            total = filtered
-        else:
-            cached = await read_total_async(self.total_cache, request.key) if self.total_cache is not None else None
-            if cached is not None:
-                return cached
-            total = self._count(await client.count(index=self.index, body=request.count))
-        if self.total_cache is not None:
-            await write_total_async(self.total_cache, request.key, total)
+            await waits.write_total(self.total_cache, request.key, total)
         return total
 
     def _count(self, answer: Mapping[str, object]) -> int:
@@ -755,48 +743,27 @@ class SearchTable:
         )
         return refused_with_counts(params, beyond, total, filtered)
 
-    def _with_lists(self, response: DTResponse, request: _Request, client: _SyncClient) -> DTResponse:
+    async def _with_lists(self, response: DTResponse, request: _Request, waits: _Waits) -> DTResponse:
         """``response`` with the option lists it carries (PRD-R8), read after the page; a refusal carries only
         ColumnControl's. A list the options cache holds is not searched for (PRD-C19)."""
         lists = request.listing.columns(refused=response.errorCode is not None)
-        kept = self._read(lists, request.list_query, client)
+        kept = await self._read(lists, request.list_query, waits)
         panes = request.listing.panes
         if panes and response.errorCode is None:
             counted = self._to_count(request, kept)
             counts: dict[str, KeptList] = {}
             if counted:
-                answer = client.search(index=self.index, body=self._counts_body(counted, request))
+                answer = await waits.search(index=self.index, body=self._counts_body(counted, request))
                 counts = self._counts(answer, counted)
             response.searchPanes = option_lists(panes, kept, counts)
         return extension_lists(response, request.listing, kept)
 
-    async def _with_lists_async(self, response: DTResponse, request: _Request, client: _AsyncClient) -> DTResponse:
-        """``_with_lists`` on an async client."""
-        lists = request.listing.columns(refused=response.errorCode is not None)
-        kept = await self._read_async(lists, request.list_query, client)
-        panes = request.listing.panes
-        if panes and response.errorCode is None:
-            counted = self._to_count(request, kept)
-            counts: dict[str, KeptList] = {}
-            if counted:
-                answer = await client.search(index=self.index, body=self._counts_body(counted, request))
-                counts = self._counts(answer, counted)
-            response.searchPanes = option_lists(panes, kept, counts)
-        return extension_lists(response, request.listing, kept)
-
-    def _read(self, columns: Sequence[Column], query: _Query, client: _SyncClient) -> dict[str, KeptList]:
+    async def _read(self, columns: Sequence[Column], query: _Query, waits: _Waits) -> dict[str, KeptList]:
         """Each column's list under ``query``, by its name: from the options cache, else in one search."""
         kept, missing = self._cached(columns, query)
         if missing:
-            kept |= self._lists(client.search(index=self.index, body=self._list_body(missing, query)), missing, query)
-        return kept
-
-    async def _read_async(self, columns: Sequence[Column], query: _Query, client: _AsyncClient) -> dict[str, KeptList]:
-        """``_read`` on an async client."""
-        kept, missing = self._cached(columns, query)
-        if missing:
             body = self._list_body(missing, query)
-            kept |= self._lists(await client.search(index=self.index, body=body), missing, query)
+            kept |= self._lists(await waits.search(index=self.index, body=body), missing, query)
         return kept
 
     def _to_count(self, request: _Request, kept: Mapping[str, KeptList]) -> list[tuple[str, Column]]:

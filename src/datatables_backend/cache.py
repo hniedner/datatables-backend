@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable
+from collections.abc import Coroutine
 from dataclasses import dataclass
 import hashlib
 import inspect
@@ -283,20 +284,47 @@ def _sync_result[T](result: T | Awaitable[T]) -> T:
     return result
 
 
-def read_total(store: TotalStore | AsyncTotalStore, key: str) -> int | None:
-    return _sync_result(store.get(key))
+class SyncWaits:
+    """What a table's one ``async def`` flow awaits, on a sync handle: each answer at once, so ``drive`` runs the flow
+    to its end without an event loop. A backend's sync adapter adds its own calls. A store that answers with an
+    awaitable is refused with ``TypeError`` at the call (``AsyncTotalStore``)."""
+
+    async def read_total(self, store: TotalStore | AsyncTotalStore, key: str) -> int | None:
+        return _sync_result(store.get(key))
+
+    async def write_total(self, store: TotalStore | AsyncTotalStore, key: str, total: int) -> None:
+        _sync_result(store.put(key, total))
 
 
-def write_total(store: TotalStore | AsyncTotalStore, key: str, total: int) -> None:
-    _sync_result(store.put(key, total))
+class AsyncWaits:
+    """What a table's one ``async def`` flow awaits, on an async handle: a store's answer is awaited when it is an
+    awaitable. A backend's async adapter adds its own calls."""
+
+    async def read_total(self, store: TotalStore | AsyncTotalStore, key: str) -> int | None:
+        result = store.get(key)
+        return await result if inspect.isawaitable(result) else result
+
+    async def write_total(self, store: TotalStore | AsyncTotalStore, key: str, total: int) -> None:
+        result = store.put(key, total)
+        if inspect.isawaitable(result):
+            await result
 
 
-async def read_total_async(store: TotalStore | AsyncTotalStore, key: str) -> int | None:
-    result = store.get(key)
-    return await result if inspect.isawaitable(result) else result
+def drive[T](flow: Coroutine[object, object, T]) -> T:
+    """The result of ``flow``, run on a ``SyncWaits`` adapter, whose awaits all answer at once.
 
+    Raises:
+        RuntimeError: ``flow`` suspended, which only an awaitable outside the adapter does: a bug, not the caller's.
+    """
+    result: list[T] = []
 
-async def write_total_async(store: TotalStore | AsyncTotalStore, key: str, total: int) -> None:
-    result = store.put(key, total)
-    if inspect.isawaitable(result):
-        await result
+    async def kept() -> None:
+        result.append(await flow)
+
+    step = kept()
+    try:
+        step.send(None)
+    except StopIteration:
+        return result[0]
+    step.close()
+    raise RuntimeError('A sync fetch awaited something that is not answered at once.')
