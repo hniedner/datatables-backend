@@ -108,17 +108,16 @@ from ._plan import refused
 from ._plan import too_many_rows
 from ._plan import without_trailing_zeros
 from .cache import AsyncTotalStore
+from .cache import AsyncWaits
 from .cache import KeptList
 from .cache import OptionsCache
+from .cache import SyncWaits
 from .cache import TotalStore
 from .cache import check_options_cache
 from .cache import check_total_cache
+from .cache import drive
 from .cache import key_digest
-from .cache import read_total
-from .cache import read_total_async
 from .cache import require_sync_store
-from .cache import write_total
-from .cache import write_total_async
 from .columns import Column  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
 from .opensearch import IndexColumn  # loads no OpenSearch client library
 from .protocol import ALL_ROWS
@@ -132,9 +131,11 @@ from .rows import check_row_hooks
 
 # Annotations only; the asyncio ones need greenlet, which a sync-only install may not have
 if TYPE_CHECKING:
+    from sqlalchemy.engine import Result
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.compiler import SQLCompiler
+    from sqlalchemy.sql.selectable import TypedReturnsRows
 
     from .columns import ColumnType
 
@@ -191,6 +192,31 @@ class _Statements:
     counts: dict[str, _Counts]
     #: The statements of the own list of each column whose list the answer carries (PRD-R8), by the column's name
     plain: dict[str, _Listed]
+
+
+class _SyncSQL(SyncWaits):
+    """``fetch_sync``'s handle in the one flow: each statement runs at once."""
+
+    def __init__(self, source: _SyncSource) -> None:
+        self.source: _SyncSource = source
+
+    async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
+        return self.source.execute(statement)
+
+
+class _AsyncSQL(AsyncWaits):
+    """``fetch``'s handle in the one flow: each statement is awaited."""
+
+    def __init__(self, source: _AsyncSource) -> None:
+        self.source: _AsyncSource = source
+
+    async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
+        return await self.source.execute(statement)
+
+
+#: The handle a flow runs its statements and reads its stores through; ``source`` is the caller's own, which the
+#: cache keys and the dialect are read from
+type _Waits = _SyncSQL | _AsyncSQL
 
 
 class SQLTable:
@@ -276,20 +302,7 @@ class SQLTable:
         at most the ``max_length`` it was read with, and otherwise refused with ``page_out_of_range`` and the counts,
         which alone run before it (PRD-C11).
         """
-        dialect = _dialect(source, self.source)
-        lists = listing(params, self.columns, builder=self.searchbuilder_options)
-        try:
-            statements = self._statements(params, dialect, scope, lists)
-        except InvalidFilterError as found:
-            plain = self._plain(lists.columns(refused=True), scope, dialect)
-            return await self._with_lists(refused(params, found), source, lists, plain, {})
-        total, filtered = await self._counts(source, statements)
-        if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
-            return await self._with_lists(refusal, source, lists, statements.plain, {})
-        result = await source.execute(statements.page)
-        response = self._response(params, total, filtered, result.mappings().all())
-        response.searchPanes, kept = await self._option_lists(params, source, statements, lists.panes)
-        return await self._with_lists(response, source, lists, statements.plain, kept)
+        return await self._fetch(params, _AsyncSQL(source), scope)
 
     def fetch_sync(
         self, params: DTParams, source: _SyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
@@ -301,20 +314,24 @@ class SQLTable:
         """
         if self.total_cache is not None:
             require_sync_store(self.total_cache)
-        dialect = _dialect(source, self.source)
+        return drive(self._fetch(params, _SyncSQL(source), scope))
+
+    async def _fetch(self, params: DTParams, waits: _Waits, scope: _Limit | None) -> DTResponse:
+        """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``."""
+        dialect = _dialect(waits.source, self.source)
         lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
             statements = self._statements(params, dialect, scope, lists)
         except InvalidFilterError as found:
             plain = self._plain(lists.columns(refused=True), scope, dialect)
-            return self._with_lists_sync(refused(params, found), source, lists, plain, {})
-        total, filtered = self._counts_sync(source, statements)
+            return await self._with_lists(refused(params, found), waits, lists, plain, {})
+        total, filtered = await self._counts(waits, statements)
         if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
-            return self._with_lists_sync(refusal, source, lists, statements.plain, {})
-        rows = source.execute(statements.page).mappings().all()
-        response = self._response(params, total, filtered, rows)
-        response.searchPanes, kept = self._option_lists_sync(params, source, statements, lists.panes)
-        return self._with_lists_sync(response, source, lists, statements.plain, kept)
+            return await self._with_lists(refusal, waits, lists, statements.plain, {})
+        result = await waits.execute(statements.page)
+        response = self._response(params, total, filtered, result.mappings().all())
+        response.searchPanes, kept = await self._option_lists(params, waits, statements, lists.panes)
+        return await self._with_lists(response, waits, lists, statements.plain, kept)
 
     # -- building ---------------------------------------------------------------------------------------------------
 
@@ -533,23 +550,21 @@ class SQLTable:
             key += f' {compiled} {values!r}'
         return key_digest(key)
 
-    async def _kept(self, source: _AsyncSource, listed: _Listed, held: _Held) -> KeptList:
+    async def _kept(self, waits: _Waits, listed: _Listed, held: _Held) -> KeptList:
         """A column's option list: the one the options cache ``held`` (``_held``), else read and then kept."""
         key, kept = held
-        return kept if kept is not None else self._keep(key, await self._read(source, *listed))
+        return kept if kept is not None else self._keep(key, await self._read(waits, *listed))
 
-    async def _read(
-        self, source: _AsyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
-    ) -> KeptList:
+    async def _read(self, waits: _Waits, column: Column, empty: Select[int], grouped: Select[object, int]) -> KeptList:
         """A column's values with their rows, read by its two statements, the second only when the first is within the
         cap; no list when they are over it."""
-        values = [(value, rows) for value, rows in await source.execute(grouped)]
+        values = [(value, rows) for value, rows in await waits.execute(grouped)]
         if (over := self._over(column, values)) is not None:
             return over
-        return kept_list(column, Counted(values, (await source.execute(empty)).scalar_one()), self.max_options)
+        return kept_list(column, Counted(values, (await waits.execute(empty)).scalar_one()), self.max_options)
 
     async def _option_lists(
-        self, params: DTParams, source: _AsyncSource, statements: _Statements, panes: Mapping[str, Column]
+        self, params: DTParams, waits: _Waits, statements: _Statements, panes: Mapping[str, Column]
     ) -> tuple[PaneLists | None, dict[str, KeptList]]:
         """The answer's SearchPanes lists (PRD-R8), and each column's list they read, by its name: each from the
         options cache or read, or, when the request asks for counts, read with them in one statement, unless the cache
@@ -559,35 +574,18 @@ class SQLTable:
         counted: dict[str, KeptList] = {}
         for key, column in panes.items():
             listed = statements.plain[column.name]
-            held = self._held(source, listed)
+            held = self._held(waits.source, listed)
             if asked and not _over(held):
-                found, counted[key] = await self._read_counted(source, statements.counts[key])
+                found, counted[key] = await self._read_counted(waits, statements.counts[key])
                 kept[column.name] = self._keep(held[0], found)
             else:
-                kept[column.name] = await self._kept(source, listed, held)
-        return option_lists(panes, kept, counted), kept
-
-    def _option_lists_sync(
-        self, params: DTParams, source: _SyncSource, statements: _Statements, panes: Mapping[str, Column]
-    ) -> tuple[PaneLists | None, dict[str, KeptList]]:
-        """``_option_lists`` on a sync source."""
-        asked = counts_asked(params, filtered=not statements.unfiltered)
-        kept: dict[str, KeptList] = {}
-        counted: dict[str, KeptList] = {}
-        for key, column in panes.items():
-            listed = statements.plain[column.name]
-            held = self._held(source, listed)
-            if asked and not _over(held):
-                found, counted[key] = self._read_counted_sync(source, statements.counts[key])
-                kept[column.name] = self._keep(held[0], found)
-            else:
-                kept[column.name] = self._kept_sync(source, listed, held)
+                kept[column.name] = await self._kept(waits, listed, held)
         return option_lists(panes, kept, counted), kept
 
     async def _with_lists(
         self,
         response: DTResponse,
-        source: _AsyncSource,
+        waits: _Waits,
         lists: Listing,
         plain: Mapping[str, _Listed],
         kept: dict[str, KeptList],
@@ -597,22 +595,7 @@ class SQLTable:
         for column in lists.columns(refused=response.errorCode is not None):
             if column.name not in kept:
                 listed = plain[column.name]
-                kept[column.name] = await self._kept(source, listed, self._held(source, listed))
-        return extension_lists(response, lists, kept)
-
-    def _with_lists_sync(
-        self,
-        response: DTResponse,
-        source: _SyncSource,
-        lists: Listing,
-        plain: Mapping[str, _Listed],
-        kept: dict[str, KeptList],
-    ) -> DTResponse:
-        """``_with_lists`` on a sync source."""
-        for column in lists.columns(refused=response.errorCode is not None):
-            if column.name not in kept:
-                listed = plain[column.name]
-                kept[column.name] = self._kept_sync(source, listed, self._held(source, listed))
+                kept[column.name] = await self._kept(waits, listed, self._held(waits.source, listed))
         return extension_lists(response, lists, kept)
 
     def _held(self, source: _AsyncSource | _SyncSource, listed: _Listed) -> _Held:
@@ -624,24 +607,15 @@ class SQLTable:
         key = self._total_key(source, listed[1], listed[2])
         return key, cache.get(key)
 
-    async def _read_counted(self, source: _AsyncSource, counts: _Counts) -> tuple[KeptList, KeptList]:
+    async def _read_counted(self, waits: _Waits, counts: _Counts) -> tuple[KeptList, KeptList]:
         """A column's list and its counts under the request, read in one statement (PRD-R8); the caller keeps the list
         in the options cache in place of the one it holds."""
         column, empty, grouped = counts
-        rows = [tuple(row) for row in await source.execute(grouped)]
+        rows = [tuple(row) for row in await waits.execute(grouped)]
         over = self._over(column, rows)
         if over is not None:
             return over, over
-        return self._both(column, rows, tuple((await source.execute(empty)).one()))
-
-    def _read_counted_sync(self, source: _SyncSource, counts: _Counts) -> tuple[KeptList, KeptList]:
-        """``_read_counted`` on a sync source."""
-        column, empty, grouped = counts
-        rows = [tuple(row) for row in source.execute(grouped)]
-        over = self._over(column, rows)
-        if over is not None:
-            return over, over
-        return self._both(column, rows, tuple(source.execute(empty).one()))
+        return self._both(column, rows, tuple((await waits.execute(empty)).one()))
 
     def _both(
         self, column: Column, rows: Sequence[tuple[object, ...]], empty: tuple[object, ...]
@@ -662,49 +636,21 @@ class SQLTable:
             self.options_cache.put(key, kept)
         return kept
 
-    def _kept_sync(self, source: _SyncSource, listed: _Listed, held: _Held) -> KeptList:
-        """``_kept`` on a sync source."""
-        key, kept = held
-        return kept if kept is not None else self._keep(key, self._read_sync(source, *listed))
-
-    def _read_sync(
-        self, source: _SyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
-    ) -> KeptList:
-        """``_read`` on a sync source."""
-        values = [(value, rows) for value, rows in source.execute(grouped)]
-        if (over := self._over(column, values)) is not None:
-            return over
-        return kept_list(column, Counted(values, source.execute(empty).scalar_one()), self.max_options)
-
-    async def _counts(self, source: _AsyncSource, statements: _Statements) -> tuple[int, int]:
+    async def _counts(self, waits: _Waits, statements: _Statements) -> tuple[int, int]:
         """``recordsTotal`` and ``recordsFiltered``: the total from the store, else counted (and then stored); the
         filtered count is the total when nothing filters (PRD-C8). All rows of an unfiltered request are counted
         afresh, as their count decides the answer."""
         store = self.total_cache
-        key = self._total_key(source, statements.total) if store is not None else ''
+        key = self._total_key(waits.source, statements.total) if store is not None else ''
         fresh = statements.unfiltered and statements.all_rows
-        total = await read_total_async(store, key) if store is not None and not fresh else None
+        total = await waits.read_total(store, key) if store is not None and not fresh else None
         if total is None:
-            total = (await source.execute(statements.total)).scalar_one()
+            total = (await waits.execute(statements.total)).scalar_one()
             if store is not None:
-                await write_total_async(store, key, total)
+                await waits.write_total(store, key, total)
         if statements.unfiltered:
             return total, total
-        return total, (await source.execute(statements.filtered)).scalar_one()
-
-    def _counts_sync(self, source: _SyncSource, statements: _Statements) -> tuple[int, int]:
-        """``_counts`` on a sync source."""
-        store = self.total_cache
-        key = self._total_key(source, statements.total) if store is not None else ''
-        fresh = statements.unfiltered and statements.all_rows
-        total = read_total(store, key) if store is not None and not fresh else None
-        if total is None:
-            total = source.execute(statements.total).scalar_one()
-            if store is not None:
-                write_total(store, key, total)
-        if statements.unfiltered:
-            return total, total
-        return total, source.execute(statements.filtered).scalar_one()
+        return total, (await waits.execute(statements.filtered)).scalar_one()
 
     def _response(self, params: DTParams, total: int, filtered: int, rows: Sequence[RowMapping]) -> DTResponse:
         return DTResponse(
