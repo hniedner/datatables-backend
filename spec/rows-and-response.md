@@ -11,6 +11,8 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
   `row_hooks` and `RowHooks` when the table is built.
 - **SPEC-R3.1** [all] With a row-id hook returning `row_<id>`, row 1 carries `DT_RowId` `row_1`; without the hook no
   row has `DT_RowId`.
+- **SPEC-R3.2** [all] A row-id hook's `0` is the row's `DT_RowId`, as is `False`; its `None` or `''` adds no
+  `DT_RowId`.
 - **SPEC-R4.1** [all] With a row-data hook returning `{"pk": id}`, row 1 carries `DT_RowData` `{"pk": 1}`; without
   the hook no row has `DT_RowData`.
 - **SPEC-R5.1** [core] `DTResponse.model_fields` holds exactly `draw`, `recordsTotal`, `recordsFiltered`, `data`,

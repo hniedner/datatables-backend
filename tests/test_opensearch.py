@@ -2141,6 +2141,14 @@ def test_the_row_id_hook_adds_dt_rowid_and_without_it_no_row_has_one():
     assert all('DT_RowId' not in row for row in table.fetch_sync(request(*NAMES), Client(hits=HITS)).data)
 
 
+def test_a_row_id_of_0_is_kept_and_none_or_empty_adds_none():
+    """SPEC-R3.2: an integer key starts at 0 in many indices; a test of truth drops that row's id, and only that one."""
+    ids_by_doc = {'a': 0, 'b': None}
+    hooked = SearchTable('docs', COLUMNS, unique_key='id', row_hooks=RowHooks(row_id=lambda row: ids_by_doc[row['id']]))
+    rows = hooked.fetch_sync(request(*NAMES), Client(hits=HITS)).data
+    assert [row.get('DT_RowId', 'none') for row in rows] == [0, 'none']
+
+
 def test_the_row_data_hook_adds_dt_rowdata_and_without_it_no_row_has_any():
     """SPEC-R4.1: a hook returning `{"pk": id}` gives each row its `DT_RowData`; the plain table adds none."""
     hooked = SearchTable('docs', COLUMNS, unique_key='id', row_hooks=RowHooks(row_data=lambda row: {'pk': row['id']}))

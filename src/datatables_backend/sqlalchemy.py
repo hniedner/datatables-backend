@@ -275,7 +275,7 @@ class SQLTable:
         at most the ``max_length`` it was read with, and otherwise refused with ``page_out_of_range`` and the counts,
         which alone run before it (PRD-C11).
         """
-        dialect = _dialect(source)
+        dialect = _dialect(source, self.source)
         lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
             statements = self._statements(params, dialect, scope, lists)
@@ -300,7 +300,7 @@ class SQLTable:
         """
         if self.total_cache is not None:
             require_sync_store(self.total_cache)
-        dialect = _dialect(source)
+        dialect = _dialect(source, self.source)
         lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
             statements = self._statements(params, dialect, scope, lists)
@@ -525,7 +525,7 @@ class SQLTable:
         """The database (its URL without the password) and the statements as this database runs them, with every
         bound value of the source, the base filter and the request's scope: two scopes that differ only in a value
         never share a total, nor a list (PRD-C15, PRD-C19)."""
-        bind = _bind(source)
+        bind = _bind(source, self.source)
         key = bind.engine.url.render_as_string(hide_password=True)
         for statement in statements:
             compiled = statement.compile(dialect=bind.dialect)
@@ -726,12 +726,13 @@ def _escape_like(value: str) -> str:
     return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_').replace('[', '\\[')
 
 
-def _bind(source: _AsyncSource | _SyncSource) -> Engine | Connection | AsyncConnection:
-    """The engine or connection behind a session, or the connection itself."""
+def _bind(source: _AsyncSource | _SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:
+    """The engine or connection behind a session for ``table`` (a session may bind each table to its own engine), or
+    the connection itself."""
     get_bind = getattr(source, 'get_bind', None)  # a Session or an AsyncSession
     # A source without `get_bind` is one of the two connections; AsyncConnection is imported for the checker only, so
     # no isinstance can tell it
-    return get_bind() if get_bind else cast('Connection | AsyncConnection', source)
+    return get_bind(clause=table) if get_bind else cast('Connection | AsyncConnection', source)
 
 
 def _by_column(statements: _Statements, kept: Mapping[str, KeptList]) -> dict[str, KeptList]:
@@ -739,8 +740,8 @@ def _by_column(statements: _Statements, kept: Mapping[str, KeptList]) -> dict[st
     return {statements.lists[key][0].name: found for key, found in kept.items()}
 
 
-def _dialect(source: _AsyncSource | _SyncSource) -> Dialect:
-    return _bind(source).dialect
+def _dialect(source: _AsyncSource | _SyncSource, table: FromClause) -> Dialect:
+    return _bind(source, table).dialect
 
 
 def _check_base_filter(base_filter: object) -> _Limit | None:

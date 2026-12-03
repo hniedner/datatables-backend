@@ -143,7 +143,7 @@ class OptionsCache:
     It holds at most ``max_values`` listed values in all (an entry counts one, a column over ``max_options`` or with no
     entry one; 100,000 by default, about 15 MB for values of 40 characters and 37 MB at 255). A list stored when it is
     full drops the lists stored longest ago until the rest fit; a list of more than ``max_values`` entries is not kept,
-    and drops nothing. A read changes nothing.
+    and drops only the older list of its own key. A read changes nothing.
 
     The constructor, ``clear``, ``ttl`` and ``max_values`` are the API. ``get``, ``put`` and ``KeptList`` serve the
     tables and may change in any release. There is no store protocol for the lists; one is designed when an
@@ -222,11 +222,16 @@ def check_ttl(ttl: object) -> float:
 
 
 def check_total_cache(total_cache: object) -> TotalStore | AsyncTotalStore | None:
-    """``total_cache`` as a table keeps it; an ``OptionsCache`` (its ``get`` and ``put`` read lists, not totals) and
-    an object without a callable ``get`` and ``put`` raise ``TypeError``."""
+    """``total_cache`` as a table keeps it; an ``OptionsCache`` (its ``get`` and ``put`` read lists, not totals), a
+    class (its methods are unbound) and an object without a callable ``get`` and ``put`` raise ``TypeError``."""
     if isinstance(total_cache, OptionsCache):
         raise TypeError(
             'total_cache must keep totals, not option lists: pass TotalCache(ttl=...), not an OptionsCache.'
+        )
+    if isinstance(total_cache, type):
+        raise TypeError(
+            f'total_cache must be an instance, not the class {total_cache.__name__}: pass TotalCache(ttl=...), '
+            'or an instance of your own store.'
         )
     if total_cache is None or all(callable(getattr(total_cache, method, None)) for method in ('get', 'put')):
         return cast('TotalStore | AsyncTotalStore | None', total_cache)

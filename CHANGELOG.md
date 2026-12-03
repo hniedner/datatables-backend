@@ -8,7 +8,7 @@ and the versioning policy is in the README.
 ## [1.0.0] - 2026-12-29
 
 This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and
-the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.1, only
+the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.2, only
 its version number. Since 0.9.1 the requests that SvelteDT's connection helper sends are read and answered in CI, and
 SvelteDT's own tests read those answers; this was the last gate before 1.0.
 
@@ -32,6 +32,28 @@ change it to `~=1.0`.
 - Tests that read the request fixtures of SvelteDT's connection helper, in every form it sends, and answer each on
   SQLite and OpenSearch against a checked-in answer set that SvelteDT's tests read at a pinned commit of this
   repository.
+
+## [0.9.2] - 2026-12-03
+
+This release fixes three mistakes found by a review of the whole code before 1.0. The SQL backend works with a session
+that binds each table to its own engine, a row whose id is 0 gets its `DT_RowId`, and a table given the class
+`TotalCache` instead of an instance is refused when it is built. 1.0.0 is planned with the same code.
+
+**Upgrade impact:** no change to your code is needed. On the wire, a row whose `row_id` hook returns `0` (or
+`False`) now carries `DT_RowId`, where it carried none; that corrects a wrong answer, as a patch release may. A table
+built with `total_cache=TotalCache`, the class, now raises when it is built, where every request failed.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Fixed
+
+- `SQLTable` works with a session that binds each table to its own engine (`Session(binds={...})` or the same on an
+  `AsyncSession`), as an application with several databases has it; it raised `UnboundExecutionError` before any
+  statement ran.
+- `total_cache=TotalCache` (the class, not an instance) is refused with a `TypeError` naming the fix when the table is
+  built, where every request failed.
+- A `row_id` hook's `0` (or another false value but `None` and `''`) is the row's `DT_RowId`, where that row got
+  none: a table whose integer key starts at 0 lost the id of its first row.
 
 ## [0.9.1] - 2026-12-01
 
@@ -819,6 +841,7 @@ What it does: see [0.1.0].
 
 [Unreleased]: https://github.com/hniedner/datatables-backend/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/hniedner/datatables-backend/releases/tag/v1.0.0
+[0.9.2]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.2
 [0.9.1]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.1
 [0.9.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.0
 [0.8.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.8.0

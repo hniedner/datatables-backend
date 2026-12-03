@@ -1685,9 +1685,10 @@ The hooks are given as a `RowHooks` in `row_hooks`; any other object but `None` 
 
 #### PRD-R3
 
-An optional hook adds `DT_RowId` to a row.
+An optional hook adds `DT_RowId` to a row. A result of `None` or `''` adds none; any other, `0` included, is the
+row's id.
 
-- **Reason:** DataTables' row id.
+- **Reason:** DataTables' row id. An integer key often starts at 0, and that row needs its id as much as any.
 - **Priority:** must
 
 #### PRD-R4
