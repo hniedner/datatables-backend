@@ -873,6 +873,8 @@ _FIELDS = {
     'data': 'data must be text, a whole number, an object or null.',
     'term': 'term must be text.',
 }
+#: The same under ``searchBuilder``, whose criterion's ``data`` takes text only, not a column's other forms
+_CRITERION_FIELDS = {**_FIELDS, 'data': 'data must be text.'}
 
 
 def _what_to_send(error: ErrorDetails) -> str | None:
@@ -887,7 +889,8 @@ def _what_to_send(error: ErrorDetails) -> str | None:
             every = '-1 for all rows, or ' if where[0] == 'length' else ''
             return f'send {every}a whole number from {low} to {high}.'
         return 'send a whole number, as DataTables does.'
-    return _FIELDS.get(where[-1]) if where and isinstance(where[-1], str) else None
+    fields = _CRITERION_FIELDS if where and where[0] == 'searchBuilder' else _FIELDS
+    return fields.get(where[-1]) if where and isinstance(where[-1], str) else None
 
 
 def _parse(data: _Request, max_length: int) -> DTParams:

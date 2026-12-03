@@ -310,7 +310,9 @@ On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={
 The FastAPI dependency reads the request from the body when there is one, and from the query string when there is
 none; it never merges the two (DataTables adds a cache-buster `_` to the query of every request, POST included). A
 body that is a JSON object is read as JSON whatever its Content-Type; any other body is read as a form. DataTables'
-default POST is a form, so `ajax: { url, type: 'POST' }` needs nothing more, as the README shows. To send JSON instead:
+default POST is a form, so `ajax: { url, type: 'POST' }` needs nothing more, as the README shows, given
+`python-multipart`, which the `fastapi` extra installs: Starlette reads every form body through it, a urlencoded one
+too, and without it a form POST is a 500. A GET and a JSON body do not need it. To send JSON instead:
 
 ```js
 ajax: { url: '/users/table', type: 'POST', submitAs: 'json' },

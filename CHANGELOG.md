@@ -7,6 +7,11 @@ and the versioning policy is in the README.
 
 ### Fixed
 
+- The 422 for a SearchBuilder criterion whose `data` is no text says `data must be text.`; it gave the rule of a
+  column's `data` (text, a whole number, an object or null), which a criterion does not take.
+- The README and `docs/usage.md` say where a form POST meets it that reading a form needs `python-multipart` (the
+  `fastapi` extra installs it), while a GET or a JSON body does not.
+
 - SearchPanes on a column whose `data` holds a dot (`user.name`, nested-object rows) or is a number (array rows)
   works with a form body: `searchPanes[user.name][0]=...` and `searchPanes[1][0]=...` were refused with a 422 (or
   read as a list with a gap), so such a pane could not filter. A JSON body worked.

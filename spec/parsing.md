@@ -127,7 +127,8 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   parameter and says what to send: `Invalid draw parameter: send a whole number, as DataTables does.`, `Invalid start
   parameter: send a whole number from 0 to 9007199254740991.`, `Invalid columns parameter: searchable must be true or
   false.` (`orderable`, `regex`, and for `data` text, a whole number, an object or null), `Invalid order parameter:
-  dir must be asc or desc.`; an order index outside the columns says it must name one of the request's columns. A
+  dir must be asc or desc.`; a SearchBuilder criterion's `data` that is no text says `Invalid searchBuilder parameter:
+  data must be text.`; an order index outside the columns says it must name one of the request's columns. A
   field is named only from the protocol's own, never a client's key, and the value is never shown.
 - **SPEC-P12.3** [core] Of two refusals in one request, `parse_request` names the earlier check's parameter: a
   field's own refusal (`columns[0][searchable]` `yes`) before an `order` index outside the columns and before `length`
