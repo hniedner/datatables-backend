@@ -124,7 +124,7 @@ it, as far as that is known when the mistake is found. A text is changed only to
 - **SPEC-E4.22** [all] SearchBuilder `=` `yes` on `active` →
   `The filter on "active" needs true or false (1 or 0 also work).`
 - **SPEC-E4.23** [OS] With `note` declared as analysed text without a keyword field, a column search on `note` with
-  `multi_values` `["a"]` →
+  `multi_values` `["a"]`, or a SearchPanes selection of `a` on it, →
   `The column "note" can be searched only for text it contains, not for a list of exact values. Type the text to search for instead.`
 - **SPEC-E4.24** [OS] With `max_result_window` 3, `start` 4 and `length` 3 → `page_out_of_range` with
   `This table can be paged through its first 3 rows only. Go back to an earlier page, or narrow the search so fewer rows match.`

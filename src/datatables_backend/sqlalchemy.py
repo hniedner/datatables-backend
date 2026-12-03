@@ -69,6 +69,7 @@ from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
+from ._plan import MAX_OPTIONS
 from ._plan import AnyEquals
 from ._plan import AnyOneOf
 from ._plan import Bound
@@ -97,6 +98,7 @@ from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
 from ._plan import extension_lists
+from ._plan import filter_needs
 from ._plan import kept_list
 from ._plan import listing
 from ._plan import mistake
@@ -238,7 +240,7 @@ class SQLTable:
         base_filter: SQLColumnExpression[bool] | TextClause | None = None,
         row_hooks: RowHooks | None = None,
         total_cache: TotalStore | AsyncTotalStore | None = None,
-        max_options: int = 1000,
+        max_options: int = MAX_OPTIONS,
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
     ) -> None:
@@ -455,9 +457,7 @@ class SQLTable:
         """Every SQL column can be sorted by unless it is declared not to, and searched as text (PRD-F23) unless it
         is a boolean, whose text is nothing a user reads in the cell. Every SQL column holds a whole value to match."""
         kind = self._type_of(column)
-        return Capabilities(
-            kind, column.orderable is not False, searched=kind != 'boolean', value_search=False, whole_string=True
-        )
+        return Capabilities(kind, column.orderable is not False, searched=kind != 'boolean', whole_string=True)
 
     def _type_of(self, column: Column) -> ColumnType:
         if column.type is not None:
@@ -1073,11 +1073,7 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
     The reason names ``declared`` and the bounds, which are the column's, not the user's; ``listed`` says the value is
     one of several (a list, or the two of a ``between``), as for ``parse_number``."""
     sql_type = _stored_type(column)
-    needed = (
-        f'Each value in the filter on "{declared.name}" must be a number'
-        if listed
-        else f'The filter on "{declared.name}" needs a number'
-    )
+    needed = filter_needs(declared, 'number', listed=listed)
     if isinstance(sql_type, Integer):
         return _integer(column, value, needed, declared)
     if not (isinstance(sql_type, Numeric) and not isinstance(sql_type, Float)):  # a Float is a Numeric to SQLAlchemy

@@ -339,6 +339,14 @@ def test_a_page_beyond_the_result_window_asks_for_the_count_and_never_for_a_page
         (
             table,
             NAMES,
+            {'searchPanes': {'body': ['a']}},  # a pane selects exact values too
+            'invalid_filter',
+            'The column "body" can be searched only for text it contains, not for a list of exact values. Type the '
+            'text to search for instead.',
+        ),
+        (
+            table,
+            NAMES,
             {'column_search': {'pages': {'multi_values': ['7', 'x']}}},  # the list is read where the body is built
             'invalid_number',
             'Each value in the filter on "pages" must be a number, written like 42 or -3.5.',
@@ -372,7 +380,14 @@ def test_a_page_beyond_the_result_window_asks_for_the_count_and_never_for_a_page
             'so fewer rows match.',
         ),
     ],
-    ids=['exact-values-on-analysed-text', 'list-on-a-number-column', 'one-value', 'no-text-column', 'page'],
+    ids=[
+        'exact-values-on-analysed-text',
+        'pane-on-analysed-text',
+        'list-on-a-number-column',
+        'one-value',
+        'no-text-column',
+        'page',
+    ],
 )
 def test_a_user_error_found_while_the_body_is_built_says_what_is_wrong_and_what_to_do(
     searched: SearchTable, names: tuple[str, ...], body: dict[str, Any], code: str, text: str
@@ -3752,7 +3767,7 @@ def test_a_number_that_is_not_finite_comes_before_the_last_day():
 def test_a_single_value_column_search_reads_the_16383_digit_limit_by_the_value(value: str, answered: bool):
     """SPEC-F25.16: the value of a column search on a number column goes through its own branch of the plan, not through
     a filter's. On SQL a number column's text is searched by words, so that branch is OpenSearch's alone
-    (`value_search`) and has no SQL twin. It catches that branch not reading the number, or reading it without the
+    (a number column it does not search for text) and has no SQL twin. It catches that branch not reading the number, or reading it without the
     limit, so that `1e-16384` reaches the server, and one that reads the limit from the spelling and refuses
     `1.0e-16383`."""
     client = Client()
