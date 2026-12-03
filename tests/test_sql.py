@@ -57,6 +57,7 @@ from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects import sqlite
+from sqlalchemy.dialects.mysql import mariadbconnector
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
@@ -326,6 +327,30 @@ def test_a_base_filter_that_is_no_condition_fails_when_the_table_is_built(given:
     runs it, so the mistake would reach a user; found at start-up, naming the fix."""
     with pytest.raises(TypeError, match=r'base_filter.*sqlalchemy\.text'):
         SQLTable(people, COLUMNS, base_filter=given)
+
+
+class _Mapped(DeclarativeBase):
+    pass
+
+
+class MappedPerson(_Mapped):
+    """A mapped class over `dtb_test_people`, which an app may pass where the table belongs."""
+
+    __tablename__ = people.name
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+
+@pytest.mark.parametrize(
+    ('given', 'fix'),
+    [(MappedPerson, r'MappedPerson\.__table__'), (select(people), r'\.subquery\(\)')],
+    ids=['mapped-class', 'select'],
+)
+def test_a_source_that_is_no_table_join_or_subquery_fails_when_the_table_is_built_naming_the_fix(given: Any, fix: str):
+    """SPEC-A7.2: a mapped class or a `select()` as the source raised SQLAlchemy's bare `AttributeError` ("has no
+    attribute 'columns'"), which names neither the argument nor the fix; it is a `TypeError` naming `source` and how to
+    pass a table (`Model.__table__`) or a subquery (`select(...).subquery()`)."""
+    with pytest.raises(TypeError, match=rf'source.*{fix}'):
+        SQLTable(given, [Column('id')])
 
 
 def test_sql_text_and_a_mapped_attribute_are_conditions_of_the_whole_answer(session: Session):
@@ -1669,7 +1694,8 @@ def test_a_mysql_timestamp_is_read_through_the_session_time_zone(session: Sessio
     """SPEC-F21.12 (PRD-F21): a TIMESTAMP is stored as UTC and read back in the session's `time_zone`, and the library
     adds no conversion, so `=` finds it by the day of that zone. 23:30 UTC on the 15th, written in a UTC session, is
     01:30 on the 16th in a session at +02:00, which the 16th finds and the 15th does not; back in UTC the 15th finds
-    it. The zone is set on this session's own connection and restored."""
+    it. A free-text search reads the day text in the same zone (SPEC-F23.2), which catches a day text that leaves the
+    session's zone. The zone is set on this session's own connection and restored."""
     dialect = session.get_bind().dialect.name
     if dialect not in ('mysql', 'mariadb'):
         pytest.skip('SPEC-F21.12 is about a MySQL or MariaDB TIMESTAMP, which no other engine has')
@@ -1686,10 +1712,15 @@ def test_a_mysql_timestamp_is_read_through_the_session_time_zone(session: Sessio
         def found(day: str) -> list[Any]:
             return ids(table.fetch_sync(request('id', 'at', **criterion('at', '=', day)), session))
 
+        def searched(day: str) -> list[Any]:  # the day text of a free-text search (SPEC-F23.2)
+            return ids(table.fetch_sync(request('id', 'at', column_search={'at': {'value': day}}), session))
+
         session.execute(text("SET time_zone = '+02:00'"))
         assert (found('2026-07-16'), found('2026-07-15')) == ([1], [])
+        assert (searched('2026-07-16'), searched('07-15')) == ([1], [])
         session.execute(text("SET time_zone = '+00:00'"))
         assert (found('2026-07-15'), found('2026-07-16')) == ([1], [])
+        assert (searched('2026-07-15'), searched('07-16')) == ([1], [])
     finally:
         session.execute(text('SET time_zone = :zone'), {'zone': original})
 
@@ -3555,6 +3586,18 @@ def test_the_38_digits_of_sql_server_are_counted_as_it_counts_them(value: str, s
         assert all(isinstance(kind, Numeric) and (kind.precision, kind.scale) == (None, None) for kind in source.types)
 
 
+def test_the_mysql_day_text_holds_no_percent_sign_a_driver_could_leave_doubled():
+    """SPEC-F23.2: SQLAlchemy writes `%` as `%%` for MySQL, which a `%s` driver turns back into `%` and a `?` driver
+    (`mariadb+mariadbconnector`) sends as it is, where `DATE_FORMAT` reads `%%Y-%%m-%%d` as that literal text: a search
+    over a date column would then find no date. No CI leg runs such a driver, so the day text compiled for it is
+    checked: it holds no `%` at all, and the MySQL and MariaDB legs show it finds the days."""
+    table = SQLTable(people, [Column('id'), Column('born')])
+    source: Any = Compiling(mariadbconnector.dialect())
+    assert table.fetch_sync(request('id', 'born', column_search={'born': {'value': '2024'}}), source).error is None
+    assert source.statements
+    assert not [statement for statement in source.statements if '%' in statement]
+
+
 def integer_numbers() -> SQLTable:
     numbers = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('i', Integer))
     return SQLTable(numbers, [Column('id'), Column('i')])
@@ -3611,15 +3654,25 @@ class CountedBig(TypeDecorator[int]):
     cache_ok = True
 
 
-def test_an_integer_type_under_a_type_decorator_keeps_its_range(session: Session):
-    """SPEC-F25.2: a `TypeDecorator` over a `BigInteger` holds 64 bits, so `= 2^40` is answered and `= 2^63` is refused
-    with the 64-bit bounds. It catches the range read from the decorator itself, which is no `BigInteger` and so
-    gets the 32-bit default."""
-    numbers = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('b', CountedBig))
+class CountedBigTwice(TypeDecorator[int]):
+    """A type of the app's own over `CountedBig`: the `BigInteger` it stores is two steps away."""
+
+    impl = CountedBig
+    cache_ok = True
+
+
+@pytest.mark.parametrize('decorated', [CountedBig, CountedBigTwice], ids=['one-decorator', 'two-decorators'])
+def test_an_integer_type_under_a_type_decorator_keeps_its_range(session: Session, decorated: type[TypeDecorator[int]]):
+    """SPEC-F25.2: a `TypeDecorator` over a `BigInteger` holds 64 bits, so `= 2^40` and `> 2^39` are answered and
+    `= 2^63` is refused with the 64-bit bounds, however many decorators stand between the column and what it stores.
+    It catches the range read from the decorator itself, which is no `BigInteger` and so gets the 32-bit default, and
+    a decorator over a decorator read as text, which refuses `>`."""
+    numbers = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('b', decorated))
     numbers.create(session.connection())
     session.execute(numbers.insert(), [{'id': 1, 'b': 2**40}])
     table = SQLTable(numbers, [Column('id'), Column('b')])
     assert ids(table.fetch_sync(request('id', 'b', **criterion('b', '=', str(2**40))), session)) == [1]
+    assert ids(table.fetch_sync(request('id', 'b', **criterion('b', '>', str(2**39))), session)) == [1]
     beyond = table.fetch_sync(request('id', 'b', **criterion('b', '=', str(2**63))), session)
     assert f'between {-(2**63)} and {2**63 - 1}' in refused(beyond, 'invalid_number')
 

@@ -244,7 +244,7 @@ class SQLTable:
     ) -> None:
         self.options_cache: OptionsCache | None = check_options_cache(options_cache)
         self.searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
-        self.source = source
+        self.source = _check_source(source)
         self.columns = tuple(columns)
         _check_columns(self.columns)
         self.base_filter = _check_base_filter(base_filter)
@@ -462,7 +462,7 @@ class SQLTable:
     def _type_of(self, column: Column) -> ColumnType:
         if column.type is not None:
             return column.type
-        sql_type = _sql_type(self._sql(column))
+        sql_type = _stored_type(self._sql(column))
         if isinstance(sql_type, Boolean):  # SQL Server's BIT too; a reflected MySQL TINYINT(1) is an Integer
             return 'boolean'
         if isinstance(sql_type, Integer | Numeric | Float):
@@ -761,6 +761,19 @@ def _dialect(source: _AsyncSource | _SyncSource, table: FromClause) -> Dialect:
     return _bind(source, table).dialect
 
 
+def _check_source(source: object) -> FromClause:
+    """``source``, a table, a join or a subquery (PRD-A7). A mapped class or a ``select()`` would raise SQLAlchemy's
+    bare ``AttributeError`` at its first use, which names neither the argument nor the fix, so it is refused here."""
+    if isinstance(source, FromClause):
+        return source
+    given = f'the class {source.__name__}' if isinstance(source, type) else type(source).__name__
+    name = source.__name__ if isinstance(source, type) else 'Model'
+    raise TypeError(
+        f'source must be a table, a join or a subquery, not {given}: pass a mapped class as {name}.__table__ and a '
+        'select() as select(...).subquery().'
+    )
+
+
 def _check_base_filter(base_filter: object) -> _Limit | None:
     """``base_filter``, a SQL expression (SQL text in ``text()`` too) or None. SQLAlchemy refuses plain text, a table
     or a ``select()`` only when a statement runs it, which is a user's request, so they are refused here."""
@@ -898,14 +911,6 @@ def _name(sql_type: TypeEngine[object]) -> str:
     return 'INTERVAL' if isinstance(sql_type, Interval) else str(sql_type)
 
 
-def _sql_type(column: _Expr) -> TypeEngine[object]:
-    """The column's SQL type, seen through a ``TypeDecorator`` to the type it stores, but an ``Interval``'s, which is
-    no date (``_stored_type``)."""
-    if isinstance(column.type, Interval):
-        return column.type
-    return getattr(column.type, 'impl_instance', column.type)
-
-
 def _is_text(column: _Expr) -> bool:
     """Whether the column holds text. A ``TypeDecorator`` without ``python_type`` is not assumed to."""
     try:
@@ -970,7 +975,7 @@ def _values_condition(node: AnyEquals | AnyOneOf, column: _Expr, dialect: Dialec
 
 def _contains_condition(node: Contains, column: _Expr) -> ColumnElement[bool]:
     pattern = f'%{_escape_like(node.value)}%'
-    sql_type = _sql_type(column)
+    sql_type = _stored_type(column)
     if isinstance(sql_type, Date | DateTime):
         return _day_text(_utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
     return _text(column).ilike(pattern, escape='\\')
@@ -1044,7 +1049,7 @@ def _left_out(column: _Expr, value: object) -> bool:
     """Whether ``value`` is a number with a fraction on an integer column (also under a ``TypeDecorator``), which no
     row equals: ``=`` matches nothing and a list leaves it out. Sent, it would be rounded on the way: PostgreSQL's cast
     to INTEGER makes 31.4 31, and a float makes 8.0000000000000000001 8."""
-    return isinstance(_sql_type(column), Integer) and isinstance(value, Decimal) and _fraction(value)
+    return isinstance(_stored_type(column), Integer) and isinstance(value, Decimal) and _fraction(value)
 
 
 def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool) -> _Compared:
@@ -1067,7 +1072,7 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
 
     The reason names ``declared`` and the bounds, which are the column's, not the user's; ``listed`` says the value is
     one of several (a list, or the two of a ``between``), as for ``parse_number``."""
-    sql_type = _sql_type(column)
+    sql_type = _stored_type(column)
     needed = (
         f'Each value in the filter on "{declared.name}" must be a number'
         if listed
@@ -1088,7 +1093,7 @@ def _integer(column: _Expr, value: int | Decimal, needed: str, declared: Column)
     if _fraction(value):
         return literal(float(value), Float())
     number = int(value)  # 8.0 is the whole number 8
-    low, high = _integer_range(_sql_type(column))
+    low, high = _integer_range(_stored_type(column))
     if not low <= number <= high:
         raise mistake('datatables_number_out_of_range', f'{needed} between {low} and {high}.', declared)
     return number
@@ -1145,7 +1150,7 @@ def _digits(value: int | Decimal) -> int:
 def _boolean(column: _Expr, value: bool) -> bool | int:
     """``value`` as the column holds it: 1 or 0 for a number column declared boolean (a MySQL ``TINYINT(1)``), which
     PostgreSQL does not compare with a boolean."""
-    return value if isinstance(_sql_type(column), Boolean) else int(value)
+    return value if isinstance(_stored_type(column), Boolean) else int(value)
 
 
 def _empty(column: _Expr, declared: ColumnType, dialect: Dialect) -> ColumnElement[bool]:
@@ -1213,7 +1218,7 @@ def _text(column: _Expr) -> ColumnElement[str]:
     ``_number_text``, so that no database writes it with fewer digits than the table shows (PRD-F23)."""
     if _is_text(column) and not isinstance(column.type, Enum):
         return cast('ColumnElement[str]', column)  # its type's Python type is str or a subclass (`_is_text`)
-    if isinstance(_sql_type(column), Float):
+    if isinstance(_stored_type(column), Float):
         return _number_text(column)
     return sql_cast(column, String)
 
@@ -1227,7 +1232,7 @@ def _days(column: _Expr, start: date | None, end: date | None) -> ColumnElement[
     """The column's day lies from ``start``, included, up to ``end``, not included, either of them open, whether it
     holds dates or datetimes: a datetime is compared with the midnight that begins the day, in UTC where the column
     carries a zone."""
-    sql_type = _sql_type(column)
+    sql_type = _stored_type(column)
 
     def at(day: date) -> date | datetime:
         if not isinstance(sql_type, DateTime):
@@ -1258,7 +1263,7 @@ def _one_of(node: AnyOneOf, column: _Expr, values: Sequence[object], dialect: Di
 
 def _value_parts(node: AnyOneOf, column: _Expr, values: Sequence[object]) -> list[ColumnElement[bool]]:
     """The conditions of a list's values, none for a list of an empty entry alone."""
-    if node.type == 'date' and not isinstance(_sql_type(column), Date):
+    if node.type == 'date' and not isinstance(_stored_type(column), Date):
         return [_days(column, *day_bounds(day)) for day in node.values]
     if node.type == 'number' and values:
         return [_numbers_in(node, column, values)]
@@ -1350,7 +1355,10 @@ def _day_text_postgresql(element: _day_text, compiler: SQLCompiler, **kw: object
 @compiles(_day_text, 'mysql')
 @compiles(_day_text, 'mariadb')
 def _day_text_mysql(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
-    return f"DATE_FORMAT({compiler.process(element.clauses, **kw)}, '%%Y-%%m-%%d')"
+    """The first ten characters of the value's text, which MySQL and MariaDB write as ``YYYY-MM-DD ...`` for a date,
+    a ``DATETIME`` and a ``TIMESTAMP`` (in the session's zone). No ``DATE_FORMAT``: its ``%`` is written ``%%`` for a
+    driver with ``%s`` placeholders, and a driver with ``?`` ones sends it doubled, which reads as literal text."""
+    return f'LEFT(CAST({compiler.process(element.clauses, **kw)} AS CHAR), 10)'
 
 
 class _number_text(FunctionElement[str]):  # noqa: N801
