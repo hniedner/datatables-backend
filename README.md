@@ -303,17 +303,18 @@ and a hand check for each page.
 The library is read-only and framework-agnostic: FastAPI has an adapter, and a route in any other framework calls
 `parse_request` and `fetch` itself ([a route without FastAPI][usage-no-fastapi]).
 
-Other backends are not a supported extension point before 1.0: a backend outside this repository would have to import
-the plan's nodes (`datatables_backend._plan`), which are private and still change. That may open later.
+Other backends are not a supported extension point: a backend outside this repository would have to import the plan's
+nodes (`datatables_backend._plan`), which are private and may change in any release.
 
-> Status: 0.9.1, beta (PyPI classifier "Development Status :: 4 - Beta"). Before 1.0, a patch release (0.x.y) may add
-> features and never breaks; a minor release (0.x) may break the Python API and lists each such change in
-> [CHANGELOG.md][changelog], so `~=0.9.0` takes every feature and fix and no break. The same holds on the wire: a patch
-> release may answer a request that an earlier one refused, and nothing else changes, except that a patch release may
-> refuse a request to close a security hole, and that a patch release may correct an answer that was wrong, or refuse a
-> number that the database or the library cannot represent, and its notes say so; what an accepted request means, the
-> shape of the answer and the set of error codes change only in a minor release whose notes say so. 0.9.0 is the last
-> break planned before 1.0: one that a bug or a security hole forces would come in a minor release whose notes say so.
+> Status: 1.0.0, stable (PyPI classifier "Development Status :: 5 - Production/Stable"). Releases follow semantic
+> versioning: a patch release (1.x.y) only fixes, a minor release (1.x.0) may add features and never breaks, and a
+> major release may break the Python API and lists each such change in [CHANGELOG.md][changelog], so an application
+> can pin `~=1.0` to take every feature and fix and no break. A minor release may raise the minimum version of Python or
+> of a dependency, and its notes say so. The same holds on the wire: a minor release may answer a request that an
+> earlier one refused; what an accepted request means, the shape of the answer and the set of error codes change only
+> in a major release whose notes say so. Two exceptions, each stated in the notes of the release that makes it: a patch
+> or minor release may refuse a request to close a security hole; and it may correct an answer that was wrong, or
+> refuse a number that the database or the library cannot represent, since such an answer was never promised.
 > See [docs/PRD.md][prd] for the scope and design.
 
 If you need a SQL backend with editing (DataTables Editor), use SpryMedia's own
