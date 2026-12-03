@@ -158,6 +158,8 @@ type _Grouped = Select[object, int]
 type _Listed = tuple[Column, Select[int], _Grouped]
 #: The same with a second count per row, the rows under the request (PRD-R8)
 type _Counts = tuple[Column, Select[int, int], Select[object, int, int]]
+#: A list's key in the options cache and the list the cache holds there, if any (``_held``)
+type _Held = tuple[str, KeptList | None]
 #: A number as a column compares it (``_number``): a Python value, or a bound parameter that carries its own type
 type _Compared = int | float | Decimal | _Expr
 
@@ -166,8 +168,6 @@ _MSSQL_DECIMAL_DIGITS = 38
 #: The size from which PostgreSQL writes a `real` with an exponent: 1234567 as 1.234567e+06 is measured, the size
 #: itself is INFERRED from its six digits of precision
 _EXPONENT_FROM = 1_000_000
-#: The bounds of a range, lower and upper: a range with both of them set has two conditions
-_BOTH_BOUNDS = 2
 #: The databases that order NULL as the lowest value themselves. MySQL and SQL Server take no NULLS FIRST or NULLS
 #: LAST; every other database is told where NULL goes
 _NULL_IS_LOWEST = frozenset({'mysql', 'mariadb', 'mssql', 'sqlite'})
@@ -541,18 +541,10 @@ class SQLTable:
             key += f' {compiled} {values!r}'
         return key_digest(key)
 
-    async def _kept(
-        self, source: _AsyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
-    ) -> KeptList:
-        """A column's option list: from the options cache, else read (and then kept)."""
-        cache = self.options_cache
-        key = self._total_key(source, empty, grouped) if cache is not None else ''
-        if cache is not None and (kept := cache.get(key)) is not None:
-            return kept
-        kept = await self._read(source, column, empty, grouped)
-        if cache is not None:
-            cache.put(key, kept)
-        return kept
+    async def _kept(self, source: _AsyncSource, listed: _Listed, held: _Held) -> KeptList:
+        """A column's option list: the one the options cache ``held`` (``_held``), else read and then kept."""
+        key, kept = held
+        return kept if kept is not None else self._keep(key, await self._read(source, *listed))
 
     async def _read(
         self, source: _AsyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
@@ -574,10 +566,12 @@ class SQLTable:
         kept: dict[str, KeptList] = {}
         counted: dict[str, KeptList] = {}
         for key, listed in statements.lists.items():
-            if asked and not self._known_over(source, *listed):
-                kept[key], counted[key] = await self._read_counted(source, listed, statements.counts[key])
+            held = self._held(source, listed)
+            if asked and not _over(held):
+                found, counted[key] = await self._read_counted(source, statements.counts[key])
+                kept[key] = self._keep(held[0], found)
             else:
-                kept[key] = await self._kept(source, *listed)
+                kept[key] = await self._kept(source, listed, held)
         return option_lists(kept, counted), _by_column(statements, kept)
 
     def _option_lists_sync(
@@ -588,10 +582,12 @@ class SQLTable:
         kept: dict[str, KeptList] = {}
         counted: dict[str, KeptList] = {}
         for key, listed in statements.lists.items():
-            if asked and not self._known_over(source, *listed):
-                kept[key], counted[key] = self._read_counted_sync(source, listed, statements.counts[key])
+            held = self._held(source, listed)
+            if asked and not _over(held):
+                found, counted[key] = self._read_counted_sync(source, statements.counts[key])
+                kept[key] = self._keep(held[0], found)
             else:
-                kept[key] = self._kept_sync(source, *listed)
+                kept[key] = self._kept_sync(source, listed, held)
         return option_lists(kept, counted), _by_column(statements, kept)
 
     async def _with_lists(
@@ -606,7 +602,8 @@ class SQLTable:
         lists SearchPanes' read, else from the options cache or read by its ``plain`` statements."""
         for column in lists.columns(refused=response.errorCode is not None):
             if column.name not in kept:
-                kept[column.name] = await self._kept(source, *plain[column.name])
+                listed = plain[column.name]
+                kept[column.name] = await self._kept(source, listed, self._held(source, listed))
         return extension_lists(response, lists, kept)
 
     def _with_lists_sync(
@@ -620,37 +617,37 @@ class SQLTable:
         """``_with_lists`` on a sync source."""
         for column in lists.columns(refused=response.errorCode is not None):
             if column.name not in kept:
-                kept[column.name] = self._kept_sync(source, *plain[column.name])
+                listed = plain[column.name]
+                kept[column.name] = self._kept_sync(source, listed, self._held(source, listed))
         return extension_lists(response, lists, kept)
 
-    def _known_over(self, source: _AsyncSource | _SyncSource, _: Column, empty: Select[int], grouped: _Grouped) -> bool:
-        """Whether the options cache holds the column's list as over the cap, so it is neither read nor counted."""
+    def _held(self, source: _AsyncSource | _SyncSource, listed: _Listed) -> _Held:
+        """The options cache's key of a column's list, its two plain statements as this database runs them
+        (``_total_key``), and the list the cache holds under it; ``('', None)`` without a cache."""
         cache = self.options_cache
         if cache is None:
-            return False
-        kept = cache.get(self._total_key(source, empty, grouped))
-        return kept is not None and kept.entries is None
+            return '', None
+        key = self._total_key(source, listed[1], listed[2])
+        return key, cache.get(key)
 
-    async def _read_counted(self, source: _AsyncSource, listed: _Listed, counts: _Counts) -> tuple[KeptList, KeptList]:
-        """A column's list and its counts under the request, read in one statement (PRD-R8); the list replaces the one
-        the options cache holds."""
+    async def _read_counted(self, source: _AsyncSource, counts: _Counts) -> tuple[KeptList, KeptList]:
+        """A column's list and its counts under the request, read in one statement (PRD-R8); the caller keeps the list
+        in the options cache in place of the one it holds."""
         column, empty, grouped = counts
         rows = [tuple(row) for row in await source.execute(grouped)]
         over = self._over(column, rows)
-        both = (
-            (over, over) if over is not None else self._both(column, rows, tuple((await source.execute(empty)).one()))
-        )
-        self._keep(source, listed, both[0])
-        return both
+        if over is not None:
+            return over, over
+        return self._both(column, rows, tuple((await source.execute(empty)).one()))
 
-    def _read_counted_sync(self, source: _SyncSource, listed: _Listed, counts: _Counts) -> tuple[KeptList, KeptList]:
+    def _read_counted_sync(self, source: _SyncSource, counts: _Counts) -> tuple[KeptList, KeptList]:
         """``_read_counted`` on a sync source."""
         column, empty, grouped = counts
         rows = [tuple(row) for row in source.execute(grouped)]
         over = self._over(column, rows)
-        both = (over, over) if over is not None else self._both(column, rows, tuple(source.execute(empty).one()))
-        self._keep(source, listed, both[0])
-        return both
+        if over is not None:
+            return over, over
+        return self._both(column, rows, tuple(source.execute(empty).one()))
 
     def _both(
         self, column: Column, rows: Sequence[tuple[object, ...]], empty: tuple[object, ...]
@@ -665,22 +662,16 @@ class SQLTable:
         counts = Counted([(row[0], _whole(row[2])) for row in rows], _whole(empty[1]))
         return totals, kept_list(column, counts, self.max_options)
 
-    def _keep(self, source: _AsyncSource | _SyncSource, listed: _Listed, kept: KeptList) -> None:
+    def _keep(self, key: str, kept: KeptList) -> KeptList:
+        """``kept``, put in the options cache under ``key`` (``_held``) where there is one."""
         if self.options_cache is not None:
-            self.options_cache.put(self._total_key(source, listed[1], listed[2]), kept)
-
-    def _kept_sync(
-        self, source: _SyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
-    ) -> KeptList:
-        """``_kept`` on a sync source."""
-        cache = self.options_cache
-        key = self._total_key(source, empty, grouped) if cache is not None else ''
-        if cache is not None and (kept := cache.get(key)) is not None:
-            return kept
-        kept = self._read_sync(source, column, empty, grouped)
-        if cache is not None:
-            cache.put(key, kept)
+            self.options_cache.put(key, kept)
         return kept
+
+    def _kept_sync(self, source: _SyncSource, listed: _Listed, held: _Held) -> KeptList:
+        """``_kept`` on a sync source."""
+        key, kept = held
+        return kept if kept is not None else self._keep(key, self._read_sync(source, *listed))
 
     def _read_sync(
         self, source: _SyncSource, column: Column, empty: Select[int], grouped: Select[object, int]
@@ -750,6 +741,11 @@ def _bind(source: _AsyncSource | _SyncSource, table: FromClause) -> Engine | Con
     # A source without `get_bind` is one of the two connections; AsyncConnection is imported for the checker only, so
     # no isinstance can tell it
     return get_bind(clause=table) if get_bind else cast('Connection | AsyncConnection', source)
+
+
+def _over(held: _Held) -> bool:
+    """Whether the options cache holds the column's list as over the cap, so it is neither read nor counted."""
+    return held[1] is not None and held[1].entries is None
 
 
 def _by_column(statements: _Statements, kept: Mapping[str, KeptList]) -> dict[str, KeptList]:
@@ -1193,7 +1189,7 @@ def _all_of(column: _Expr, parts: list[ColumnElement[bool]]) -> ColumnElement[bo
     every row with a value."""
     if not parts:
         return column.is_not(None)
-    return and_(*parts) if len(parts) == _BOTH_BOUNDS else parts[0]
+    return and_(*parts)  # one part compiles as that part alone
 
 
 def _folds(declared: Column, column: _Expr) -> bool:
