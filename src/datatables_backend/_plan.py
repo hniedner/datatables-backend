@@ -1924,22 +1924,23 @@ def listing(params: DTParams, columns: Sequence[Column], *, builder: bool) -> Li
     """The option lists of the request: SearchPanes' when it holds ``searchPanes_options``, ColumnControl's always, as
     its requests do not say which columns have one, and SearchBuilder's when the table is built with ``builder``."""
     declared = {column.name: column for column in columns}
-    listed = [
-        (requested, column)
-        for requested in params.columns
-        if (column := declared.get(_resolved(requested, declared))) is not None and column.options
-    ]
-    by_data = _first_of_each_key((requested.data, column) for requested, column in listed)
-    controls = _first_of_each_key((requested.name or requested.data, column) for requested, column in listed)
+    resolved = [(requested, declared.get(_resolved(requested, declared))) for requested in params.columns]
+    by_data = _listed((requested.data, column) for requested, column in resolved)
+    # ColumnControl's search is its request column's own, named by no key: the first listed column of a key wins
+    listed = [(requested, column) for requested, column in resolved if column is not None and column.options]
+    controls = _listed((requested.name or requested.data, column) for requested, column in listed)
     return Listing(by_data if params.searchPanes_options is not None else {}, controls, by_data if builder else {})
 
 
-def _first_of_each_key(keyed: Iterable[tuple[str, Column]]) -> dict[str, Column]:
-    found: dict[str, Column] = {}
+def _listed(keyed: Iterable[tuple[str, Column | None]]) -> dict[str, Column]:
+    """Each key's first column, listed only when it is declared with ``options=True``: a later column of the key is
+    never listed in its place. A pane's or a criterion's ``data`` names the first request column of that ``data``
+    (PRD-F47, PRD-D6), so its list is that column's or none."""
+    found: dict[str, Column | None] = {}
     for key, column in keyed:
         if key and key not in found:
             found[key] = column
-    return found
+    return {key: column for key, column in found.items() if column is not None and column.options}
 
 
 def extension_lists(response: DTResponse, listing: Listing, kept: Mapping[str, KeptList]) -> DTResponse:

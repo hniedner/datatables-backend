@@ -897,7 +897,7 @@ def test_a_form_selection_keyed_by_a_dotted_or_integer_data_is_the_selection_its
         ('searchPanesLast', pane),
     )
     for selection in ({'0': 'ann'}, ['ann']):
-        body = {'columns': json_columns(datas), 'searchPanes': {pane: selection}, 'searchPanesLast': pane}
+        body = {'draw': 1, 'columns': json_columns(datas), 'searchPanes': {pane: selection}, 'searchPanesLast': pane}
         assert form == parse_request(body)
     assert form.searchPanes == {pane: ['ann']}
     assert form.searchPanesLast == pane

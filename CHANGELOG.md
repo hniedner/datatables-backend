@@ -7,6 +7,15 @@ and the versioning policy is in the README.
 
 ### Fixed
 
+- SearchPanes on a column whose `data` holds a dot (`user.name`, nested-object rows) or is a number (array rows)
+  works with a form body: `searchPanes[user.name][0]=...` and `searchPanes[1][0]=...` were refused with a 422 (or
+  read as a list with a gap), so such a pane could not filter. A JSON body worked.
+- A whole number in a SearchBuilder criterion's `origData` or in `searchPanesLast` is read as its text, as
+  `columns[i][data]` is, where it was refused with a 422. DataTables' own extensions send text there.
+- A SearchPanes or SearchBuilder list is keyed by the first request column of its `data`, as a selection is: with two
+  request columns sharing a `data`, the first without `options=True` and a later one with, the key got the later
+  column's list while a selection filtered the first column; it now gets no list.
+
 - On SQL, a column whose type is a `TypeDecorator` over another `TypeDecorator` is compared as the type it stores,
   as one under a single decorator always was: an undeclared one over an integer refused `>` as a text column, and a
   declared one was compared without its integer range or boolean form. No table that builds today is refused.
