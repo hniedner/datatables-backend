@@ -1,4 +1,5 @@
-"""Check that a release's version is git-cliff's for the commit and has a dated CHANGELOG section (decision 009).
+"""Check that a release's version is git-cliff's for the commit (1.0.0 after 0.x is declared, decision 009
+section 13) and has a dated CHANGELOG section (decision 009).
 
 Run from the top of a checkout with full history and tags, by the environment that holds git-cliff
 (``uv run --frozen --only-group release python scripts/check_release.py ...``). Standard library, git and git-cliff.
@@ -83,10 +84,9 @@ def findings(version: str) -> list[str]:
 
 
 def is_first_major(version: str) -> bool:
-    """1.0.0 while every final tag is 0.x (or is v1.0.0 at HEAD): the step to 1.0 is declared, not computed, since at
-    0.x git-cliff gives a break a minor (decision 009, section 13)."""
-    at_head = git('tag', '--points-at', 'HEAD').split()
-    finals = [t for t in git('tag', '--list').split() if FINAL_TAG.match(t) and t not in at_head]
+    """1.0.0 while every final tag but v1.0.0 is 0.x: the step to 1.0 is declared, not computed, since at 0.x
+    git-cliff gives a break a minor (decision 009, section 13). A tag v1.0.0 elsewhere is refused as burnt."""
+    finals = [t for t in git('tag', '--list').split() if FINAL_TAG.match(t) and t != 'v1.0.0']
     return version == '1.0.0' and all(t.startswith('v0.') for t in finals)
 
 

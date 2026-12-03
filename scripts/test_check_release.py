@@ -1,4 +1,5 @@
-"""check_release.py: a release's version is git-cliff's for the commit and has a dated CHANGELOG section (decision 009).
+"""check_release.py: a release's version is git-cliff's for the commit (1.0.0 after 0.x is declared) and has a
+dated CHANGELOG section (decision 009).
 
 Each test builds a scratch repository (the helper of test_cliff_config.py) holding the three files the script reads,
 and calls the script's `main` the way the workflows do. The cliff.toml in the repository is the real one.
@@ -367,21 +368,39 @@ def test_1_0_0_after_a_0_x_release_is_declared_not_computed(
 
 
 @pytest.mark.parametrize(
-    ('tag', 'version'),
-    [('v1.1.0', '1.0.0'), ('v0.9.1', '2.0.0'), ('v0.9.1', '1.1.0')],
-    ids=['after 1.x', '2.0.0', '1.1.0'],
+    ('messages', 'version'),
+    [
+        (('fix: a', 'TAG:v1.1.0', 'fix: x'), '1.0.0'),
+        (('fix: x', 'TAG:v1.1.0'), '1.0.0'),
+        (('fix: x',), '2.0.0'),
+        (('fix: x',), '1.1.0'),
+        (('fix: x',), '1.0.0rc1'),
+    ],
+    ids=['after a 1.x tag', 'on a 1.x tag at HEAD', '2.0.0', '1.1.0', 'a pre-release of 1.0.0'],
 )
 def test_only_1_0_0_and_only_from_0_x_skips_git_cliff(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tag: str, version: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, messages: tuple[str, ...], version: str
 ) -> None:
-    """The step to 1.0 is the one version nobody computes: a wider rule would let any major or minor through
-    unchecked, and 1.0.0 after a 1.x release would go backwards."""
-    repo = make(tmp_path, tag, 'fix: x', version=version)
-    assert run(repo, monkeypatch, 'release', pypi(tmp_path, tag[1:])) == 1
+    """The step to 1.0 is the one version nobody computes: a wider rule would let any major, minor or pre-release
+    through unchecked, and 1.0.0 beside a 1.x release (one 0.x tag is not enough) would go backwards."""
+    repo = make(tmp_path, 'v0.9.1', *messages, version=version)
+    assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1')) == 1
 
 
-@pytest.mark.parametrize('text', ['# Changelog\n', f'# Changelog\n\n## [1.0.0]\n\n{SHAPE}'], ids=['missing', 'undated'])
-def test_1_0_0_still_needs_its_changelog_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+def test_a_pre_release_tag_of_1_0_0_does_not_block_1_0_0(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tag v1.0.0rc1 is not a final release: counting it as one would refuse the 1.0.0 that follows it."""
+    repo = make(tmp_path, 'v0.9.1', 'fix: x', 'TAG:v1.0.0rc1', version='1.0.0')
+    assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1', '1.0.0rc1')) == 0
+
+
+@pytest.mark.parametrize(
+    'files',
+    [{'changelog': '# Changelog\n'}, {'changelog': f'# Changelog\n\n## [1.0.0]\n\n{SHAPE}'}, {'cliff': None}],
+    ids=['no CHANGELOG section', 'undated section', 'no cliff.toml'],
+)
+def test_1_0_0_still_needs_its_changelog_section_and_cliff_toml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str | None]
+) -> None:
     """Skipping git-cliff for 1.0.0 skips nothing else."""
-    repo = make(tmp_path, 'v0.9.1', 'docs: x', version='1.0.0', changelog=text)
+    repo = make(tmp_path, 'v0.9.1', 'docs: x', version='1.0.0', **files)
     assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1')) == 1

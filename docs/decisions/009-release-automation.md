@@ -502,11 +502,12 @@ owner can still push a tag by hand, and the job then finds it and does nothing.
 
 At 0.x no commit makes git-cliff compute 1.0.0: `feat` and `fix` give a patch and a break a minor (section 9, item 2),
 and on 0.9.1 with only `test:` commits since it answered "nothing to bump" (RUN 2026-12-02). So `check_release.py`
-skips the comparison with git-cliff for the version 1.0.0 alone, while every final tag is 0.x (a tag `v1.0.0` at HEAD
-is the tag run's own); every other check stands, and in both modes. Any other version, 2.0.0 or 1.1.0 included, is
-still git-cliff's. **Reason:** going to 1.0 is a statement about stability that no commit type expresses, and
-releasing a higher version than the commits ask for breaks nobody, where a lower one would. From 1.0 the bump rule of
-section 1 holds unchanged.
+skips the comparison with git-cliff for the version 1.0.0 alone, while every final tag other than `v1.0.0` is 0.x (a
+`v1.0.0` on another commit is refused as burnt); every other check stands, and in both modes. Any other version,
+2.0.0 or 1.1.0 included, is still git-cliff's, and so is a pre-release of 1.0.0: an rc of 1.0 is refused. That is a
+stated limit: no rc has been cut since tags became automatic, and the rehearsal tries a release first. **Reason:**
+going to 1.0 is a statement about stability that no commit type expresses, and releasing a higher version than the
+commits ask for breaks nobody, where a lower one would. From 1.0 the bump rule of section 1 holds unchanged.
 
 ## Observed after the token switch
 
