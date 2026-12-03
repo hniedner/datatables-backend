@@ -13,8 +13,8 @@ and the versioning policy is in the README.
   infinity) gets its option list, those values as `NaN`, `Infinity` and `-Infinity`, ordered as PostgreSQL orders
   them; every request that read its list raised before. Selecting one is refused with `invalid_number`, as a search
   for it is.
-- On SQL, a `Numeric(asdecimal=False)` column's option list holds its numbers in plain notation, as any `Numeric`'s
-  does: it listed the floats the column hands back (`-2.0`, `inf`).
+- On SQL, a `Numeric(asdecimal=False)` column's option list holds its numbers in plain notation (`-2`, `Infinity`),
+  where it listed the floats the column hands back (`-2.0`, `inf`).
 - On SQL, a column whose values alone are over `max_options` no longer counts its empty rows, a full scan where the
   column has no index; it still gets no list and the same WARNING.
 

@@ -1983,7 +1983,8 @@ class Counted:
 def kept_list(column: Column, found: Counted, max_options: int) -> KeptList:
     """A column's list from what was ``found``, in the answer's order: its values by ``_order``, then the empty entry.
     A column with more than ``max_options`` entries gets none, with one WARNING, logged here as the column is read."""
-    entries = [(_value_text(value), total) for value, total in sorted(found.values, key=lambda item: _order(item[0]))]
+    values = sorted(((_exact(value), total) for value, total in found.values), key=lambda item: _order(item[0]))
+    entries = [(_value_text(value), total) for value, total in values]
     listed: list[tuple[str | None, int]] = [*entries, *([(None, found.empty)] if found.empty else [])]
     if found.over or len(listed) > max_options:
         log.warning('datatables_too_many_options', extra={'column': column.name, 'max_options': max_options})
@@ -2025,6 +2026,12 @@ def counts_asked(params: DTParams, *, filtered: bool) -> bool:
 def counted_columns(kept: Mapping[str, KeptList], *, asked: bool) -> list[str]:
     """The keys of the listed columns to count when the counts are ``asked`` for: those that have a list (PRD-R8)."""
     return [key for key, found in kept.items() if found.entries is not None] if asked else []
+
+
+def _exact(value: object) -> object:
+    """A float, which a SQL ``Numeric(asdecimal=False)`` hands back, as the decimal its shortest text names, so it is
+    listed and ordered as a decimal is (``-2``, not ``-2.0``; ``Infinity``, not ``inf``); any other value as it is."""
+    return Decimal(repr(value)) if isinstance(value, float) else value
 
 
 def _value_text(value: object) -> str:

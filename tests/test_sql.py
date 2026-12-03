@@ -6507,7 +6507,8 @@ def test_a_numeric_column_holding_infinity_or_nan_lists_them_as_text_and_refuses
     infinity; listing one raised (no plain notation, no order with a NaN), so the column had no list on any request,
     with or without counts. Each is listed as its text in PostgreSQL's order, and selecting one is refused as `=` on
     it is (PRD-F25), while a finite entry still selects its row. A `Numeric(asdecimal=False)` hands back floats, which
-    listed `-2.0` and `inf`: it is listed as the same column holding decimals."""
+    listed `-2.0` and `inf`: it is listed as the same column holding decimals, and its `1e-12` as written in plain
+    notation, not cut to the 10 places SQLite's decimals keep (so it is left out of the decimal case there)."""
     dialect = session.get_bind().dialect.name
     if dialect not in ('sqlite', 'postgresql'):
         pytest.skip('SPEC-R8.24 is about NaN and infinity, which a MySQL, MariaDB or SQL Server DECIMAL cannot hold')
@@ -6518,16 +6519,12 @@ def test_a_numeric_column_holding_infinity_or_nan_lists_them_as_text_and_refuses
         SQLColumn('n', Numeric(asdecimal=asdecimal)),
     )
     numbers.create(session.connection())
-    stored = [
-        'Infinity',
-        '1.5',
-        '-Infinity',
-        '-2',
-        *(['NaN'] if dialect == 'postgresql' else []),
-    ]  # SQLite: NaN is NULL
+    nan = ['NaN'] if dialect == 'postgresql' else []  # SQLite stores a NaN as NULL
+    tiny = ['0.000000000001'] if dialect == 'postgresql' or not asdecimal else []
+    stored = ['Infinity', '1.5', '-Infinity', '-2', *nan, *tiny]
     session.execute(numbers.insert(), [{'id': row, 'n': Decimal(value)} for row, value in enumerate(stored, 1)])
     table = SQLTable(numbers, [Column('id'), Column('n', options=True)])
-    ordered = ['-Infinity', '-2', '1.5', 'Infinity', *(['NaN'] if dialect == 'postgresql' else [])]
+    ordered = ['-Infinity', '-2', *tiny, '1.5', 'Infinity', *nan]
     assert listed(table.fetch_sync(request('id', 'n', **PANE_OPTIONS), session))['n'] == [
         option(value) for value in ordered
     ]
@@ -6536,7 +6533,9 @@ def test_a_numeric_column_holding_infinity_or_nan_lists_them_as_text_and_refuses
     assert {entry['value']: entry['count'] for entry in listed(chosen)['n']} == {
         value: int(value == '1.5') for value in ordered
     }
-    for special in (value for value in ordered if value not in ('-2', '1.5')):
+    for value in tiny:
+        assert ids(table.fetch_sync(request('id', 'n', searchPanes={'n': [value]}), session)) == [len(stored)]
+    for special in (value for value in ordered if not Decimal(value).is_finite()):
         refused(table.fetch_sync(request('id', 'n', searchPanes={'n': [special]}), session), 'invalid_number')
 
 
