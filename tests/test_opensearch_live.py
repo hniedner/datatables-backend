@@ -1084,6 +1084,32 @@ def test_a_plain_column_on_a_keyword_field_finds_nothing_and_the_check_names_the
     assert '"pages"' in text and 'number="integer"' in text
 
 
+#: A pattern that matches no index of the cluster, as `logs-*` does before its first index exists
+NO_INDEX = 'dtb-test-none-*'
+nothing = SearchTable(
+    NO_INDEX, [IndexColumn('id', text='keyword'), IndexColumn('title', options=True)], unique_key='id'
+)
+
+
+async def test_a_pattern_that_matches_no_index_is_the_empty_table_and_the_check_says_so(
+    client: OpenSearch, async_client: AsyncOpenSearch
+):
+    """SPEC-E9.6 on a real server: a search, a count and a search with aggregations on a pattern that matches no index
+    answer no shard and, the last, no `aggregations` (RUN on 3.10.0 and 2.19.7). The table is empty, its list empty,
+    the counts of `cascade` too; through `fetch` as through `fetch_sync`. The start-up check is what tells a mistyped
+    pattern: it says that no index matches it (PRD-D8)."""
+    panes = {'searchPanes': {'title': ['x']}, 'searchPanes_options': {'cascade': True}}
+    params = request('id', 'title', search={'value': 'apple'}, **panes)
+    for response in (nothing.fetch_sync(params, client), await nothing.fetch(params, async_client)):
+        assert response.error is None, response.error
+        assert (response.recordsTotal, response.recordsFiltered, response.data) == (0, 0, [])
+        assert response.searchPanes is not None
+        assert response.searchPanes.options == {'title': []}
+    with pytest.raises(SchemaError) as raised:
+        nothing.check_mapping_sync(client)
+    assert str(raised.value).startswith(f'No index matches "{NO_INDEX}"')
+
+
 async def test_the_async_check_reads_the_live_mapping(async_client: AsyncOpenSearch):
     """SPEC-D8.4 on a real server, through `AsyncOpenSearch`."""
     assert await table.check_mapping(async_client) is True

@@ -7,6 +7,12 @@ and the versioning policy is in the README.
 
 ### Fixed
 
+- On OpenSearch, a table on a pattern that matches no index yet (`logs-*` before its first index) answers the empty
+  table, with empty option lists, and logs the WARNING `opensearch_answer_no_shard` naming the index per answer;
+  every request raised `PartialResultError` before, as an answer with no shard was taken for unverifiable.
+- On OpenSearch, an answer of a cross-cluster search that skipped a remote cluster (`_clusters.skipped`, with
+  `skip_unavailable`) raises `PartialResultError`; it was answered as complete without that cluster's documents.
+
 - The 422 for a SearchBuilder criterion whose `data` is no text says `data must be text.`; it gave the rule of a
   column's `data` (text, a whole number, an object or null), which a criterion does not take.
 - The README and `docs/usage.md` say that reading a form body needs `python-multipart` (the `fastapi` extra installs

@@ -1621,10 +1621,15 @@ user error.
 #### PRD-E9
 
 An OpenSearch answer that does not cover every shard, or whose shard information cannot be read, raises
-`PartialResultError`. An answer whose shards are all present but that timed out is partial too. A total taken from a
-partial answer is never kept in the total cache.
+`PartialResultError`. An answer whose shards are all present but that timed out is partial too, and so is one of a
+cross-cluster search that skipped a remote cluster (`_clusters.skipped` above 0), whose shards no count of `_shards`
+holds. A total taken from a partial answer is never kept in the total cache. An answer with no shard at all, none failed
+and no cluster skipped (a pattern that matches no index) covers every shard there is: it is the empty table, with
+empty option lists, and each such answer logs the WARNING `opensearch_answer_no_shard` naming the index.
 
-- **Reason:** A partial answer is never shown as complete.
+- **Reason:** A partial answer is never shown as complete. A table on a pattern answers before the pattern's first
+  index exists, which OpenSearch answers with no shard and no aggregations (RUN on 3.10.0, #393); the warning keeps a
+  mistyped pattern from passing unseen, and `check_mapping` names it at start-up.
 - **Priority:** must
 
 #### PRD-E10

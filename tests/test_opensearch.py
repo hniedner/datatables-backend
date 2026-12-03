@@ -211,6 +211,9 @@ NOT_COVERED = [
     {'_shards': {'total': 2, 'successful': 2}},  # no failed count: cannot be checked
     {'_shards': {'total': 2, 'failed': 0}},  # nor without the count of those that answered
     {'_shards': None},
+    {'_clusters': {'total': 2, 'successful': 1, 'skipped': 1}},  # SPEC-E9.6: a remote cluster skipped
+    # SPEC-E9.6: no shard, because the one cluster that holds the indices was skipped, not because none match
+    {'_shards': {'total': 0, 'successful': 0, 'skipped': 0, 'failed': 0}, '_clusters': {'total': 1, 'skipped': 1}},
 ]
 
 
@@ -227,6 +230,62 @@ async def test_the_async_fetch_raises_on_an_answer_not_known_to_cover_every_shar
     request filters nothing, so the search's own count is the total, and a partial one must not become the answer."""
     with pytest.raises(PartialResultError):
         await table.fetch(request(*NAMES), AsyncClient(**answer))
+
+
+#: A pattern that matches no index, as OpenSearch 3.10.0 answers it (RUN 2026-12-03): no shard, none failed, and no
+#: `aggregations` key at all, the list and counts searches' included
+NO_SHARD = {'total': 0, 'successful': 0, 'skipped': 0, 'failed': 0}
+
+
+class NoIndexClient(Client):
+    """Answers every search and count as OpenSearch answers a pattern that matches no index."""
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        self.searches.append(body)
+        return {'took': 0, 'timed_out': False, '_shards': NO_SHARD, 'hits': {'total': {'value': 0, 'relation': 'eq'},
+                'max_score': 0.0, 'hits': []}}  # fmt: skip
+
+    def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        self.counts.append(body)
+        return {'count': 0, '_shards': NO_SHARD}
+
+
+class AsyncNoIndexClient(NoIndexClient):
+    async def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return NoIndexClient.search(self, index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return NoIndexClient.count(self, index=index, body=body)
+
+
+@pytest.mark.parametrize('through', ['sync', 'async'])
+async def test_a_pattern_that_matches_no_index_is_answered_as_the_empty_table_with_a_warning_per_answer(
+    caplog: pytest.LogCaptureFixture, through: str
+):
+    """SPEC-E9.6, PRD-E9: an answer with no shard at all covers every shard there is (a table on `logs-*` before its
+    first index): it was taken for unverifiable and every request raised. It answers no row, `recordsTotal` 0, and
+    every option list empty, the counts of `cascade` included, as the answers hold no `aggregations`; each such
+    answer logs one WARNING naming the index, so a mistyped pattern does not pass unseen."""
+    body = {'searchPanes': {'colour': ['red']}, 'searchPanesLast': 'colour', **PANE_CASCADE}
+    params = request(*PANE_NAMES, search={'value': 'MARKER_SEARCH'}, **body)
+    with caplog.at_level(logging.DEBUG):
+        if through == 'async':
+            async_client = AsyncNoIndexClient()
+            client: NoIndexClient = async_client
+            response = await panes_table.fetch(params, async_client)
+        else:
+            client = NoIndexClient()
+            response = panes_table.fetch_sync(params, client)
+    assert response.error is None, response.error
+    assert (response.recordsTotal, response.recordsFiltered, response.data) == (0, 0, [])
+    assert response.searchPanes is not None
+    assert response.searchPanes.options == {'colour': [], 'price': [], 'active': [], 'note': []}
+    records = logged(caplog)
+    assert {(record.levelname, record.msg, record.__dict__['index']) for record in records} == {
+        ('WARNING', 'opensearch_answer_no_shard', 'docs')
+    }
+    assert len(records) == len(client.searches) + len(client.counts)
+    assert 'MARKER' not in repr([vars(record) for record in records])
 
 
 def test_a_partial_count_raises_too():
