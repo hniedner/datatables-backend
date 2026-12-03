@@ -8,9 +8,9 @@ and the versioning policy is in the README.
 ## [1.0.0] - 2026-12-29
 
 This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and
-the answers on the wire break only in a major release. Nothing in the code changes from 0.9.1. Since 0.9.1 the
-requests that SvelteDT's connection helper sends are read and answered in CI, and SvelteDT's own tests read those
-answers; this was the last gate before 1.0.
+the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.1, only
+its version number. Since 0.9.1 the requests that SvelteDT's connection helper sends are read and answered in CI, and
+SvelteDT's own tests read those answers; this was the last gate before 1.0.
 
 **Upgrade impact:** none; nothing in the Python API or on the wire changes. A pin like `~=0.9.0` does not take 1.0.0:
 change it to `~=1.0`.
@@ -30,7 +30,8 @@ change it to `~=1.0`.
 ### Added
 
 - Tests that read the request fixtures of SvelteDT's connection helper, in every form it sends, and answer each on
-  SQLite and OpenSearch against a checked-in answer set that SvelteDT's tests read at a pinned commit.
+  SQLite and OpenSearch against a checked-in answer set that SvelteDT's tests read at a pinned commit of this
+  repository.
 
 ## [0.9.1] - 2026-12-01
 
