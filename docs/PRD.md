@@ -1736,7 +1736,8 @@ number of rows that hold it, under the table's base filter and the request's sco
 A request asks for them when it holds `searchPanes_options`, which SearchPanes sends on every request. The lists are
 `searchPanes.options`, keyed by the `data` of each request column whose declared column (PRD-P15) has `options=True`.
 An entry is `{label, value, total, count}`: `value` is the value's text (a number in plain notation without trailing
-zeros, a boolean `true` or `false`); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`); `total` is the rows
+zeros, a NaN or an infinity `NaN`, `Infinity` or `-Infinity`, a boolean `true` or `false`, an `Enum`'s stored text,
+not a member's name); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`); `total` is the rows
 that hold the value under the base filter and the scope. `count` equals `total` unless `searchPanes_options` sets
 `cascade` or `viewTotal` (PRD-F47); then it is the rows that hold the value under the whole request, every filter
 included, except that in the list of the pane `searchPanesLast` names that pane's own selection is left out. When the
@@ -1747,8 +1748,9 @@ by. On OpenSearch the counts are attached to the list's entries: a value the lis
 options cache, PRD-C19) is not counted, and a column whose counts hold more values than `max_options` gets no list, as
 when its list does. The rows PRD-F47's empty option
 finds are one entry `{label: '', value: null}`, listed when there are any. Entries are in ascending order of the value
-(numbers as numbers, text by code point), the empty entry last. Selecting an entry finds exactly its `total` rows,
-unless PRD-F14 or PRD-F15 refuses its value or the list comes from an options cache (PRD-C19). A column with more
+(numbers as numbers, `-Infinity` first and `NaN` last, as PostgreSQL orders them; text by code point), the empty entry
+last. Selecting an entry finds exactly its `total` rows, unless PRD-F14 or PRD-F15 refuses its value, PRD-F25 refuses
+it as a NaN or an infinity (`invalid_number`), or the list comes from an options cache (PRD-C19). A column with more
 entries than the table's `max_options` (default 1000) gets no list, and the library logs the WARNING
 `datatables_too_many_options` naming the column and `max_options` when it reads the column; a list is never cut. A
 refused answer, `page_out_of_range` included, carries no SearchPanes or SearchBuilder lists, and the lists are read

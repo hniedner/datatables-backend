@@ -12,6 +12,7 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from decimal import Decimal
+import enum
 import logging
 import math
 import os
@@ -6446,6 +6447,95 @@ def test_a_column_over_max_options_gets_no_list_and_one_warning(session: Session
     assert len(listed(roomy.fetch_sync(item_request(**PANE_OPTIONS), session))['colour']) == 4
 
 
+@pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize('counted', [False, True], ids=['lists', 'counts'])
+async def test_a_column_whose_values_alone_are_over_the_cap_does_not_count_its_empty_rows(
+    session: Session, async_session: AsyncSession, counted: bool
+):
+    """SPEC-R8.7: `colour`'s grouped statement finds 4 values, over `max_options=3`, so the column gets no list
+    whatever its empty rows number; counting them anyway is a full scan where the column has no index (decision 021).
+    `active` holds exactly 2 values under `max_options=2`: its empty rows decide, so they are counted, and its empty
+    entry makes a third entry, over the cap. The same with the counts of `cascade`, read for a filtered request, and
+    through `fetch` as through `fetch_sync`."""
+    if case_folded_by_collation(session):  # `red` and `RED` are one entry: a fourth value keeps `colour` over the cap
+        session.execute(people.insert(), [{'id': 15, 'team': 'green', 'secret': 's'}])
+    session.commit()
+    modes = CASCADE if counted else PANE_OPTIONS
+    for name, max_options, statements in (('colour', 3, 1), ('active', 2, 2)):
+        table = item_table(options=(name,), max_options=max_options)
+        answered, read = lists_read(session, table, modes=modes, search={'value': 'apple'})
+        assert (answered.searchPanes, len(read)) == (None, statements), name
+        answered, read = await async_lists_read(async_session, table, modes=modes, search={'value': 'apple'})
+        assert (answered.searchPanes, len(read)) == (None, statements), name
+
+
+class StoredLevel(enum.Enum):
+    """An enum stored by its members' values, SQLAlchemy's `values_callable`: `LOW` is stored as `low`."""
+
+    LOW = 'low'
+    HIGH = 'high'
+
+
+def test_an_enum_column_storing_member_values_lists_and_selects_the_stored_text(session: Session):
+    """SPEC-R8.23, PRD-R8: a selection is compared as sent with the stored text (PRD-F47), so the list must offer the
+    stored `low`, not the member's name `LOW`, which finds no row (and on a native PostgreSQL enum is no label); the
+    list read with the counts of `cascade` too."""
+    levels = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn(
+            'level',
+            Enum(StoredLevel, values_callable=lambda kind: [member.value for member in kind], native_enum=False),
+        ),
+    )
+    levels.create(session.connection())
+    session.execute(levels.insert(), [{'id': 1, 'level': StoredLevel.LOW}, {'id': 2, 'level': StoredLevel.HIGH}])
+    table = SQLTable(levels, [Column('id'), Column('level', options=True)])
+    lists = listed(table.fetch_sync(request('id', 'level', **PANE_OPTIONS), session))
+    assert lists['level'] == [option('high'), option('low')]
+    chosen = table.fetch_sync(request('id', 'level', searchPanes={'level': ['low']}, **CASCADE), session)
+    assert ids(chosen) == [1]
+    assert [(entry['value'], entry['count']) for entry in listed(chosen)['level']] == [('high', 0), ('low', 1)]
+
+
+def test_a_numeric_column_holding_infinity_or_nan_lists_them_as_text_and_refuses_their_selection(session: Session):
+    """SPEC-R8.24, PRD-R8: PostgreSQL's `numeric` holds `NaN`, `Infinity` and `-Infinity` and SQLite stores an
+    infinity; listing one raised (no plain notation, no order with a NaN), so the column had no list on any request,
+    with or without counts. Each is listed as its text in PostgreSQL's order, and selecting one is refused as `=` on
+    it is (PRD-F25), while a finite entry still selects its row."""
+    dialect = session.get_bind().dialect.name
+    if dialect not in ('sqlite', 'postgresql'):
+        pytest.skip('SPEC-R8.24 is about NaN and infinity, which a MySQL, MariaDB or SQL Server DECIMAL cannot hold')
+    numbers = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('n', Numeric()),
+    )
+    numbers.create(session.connection())
+    stored = [
+        'Infinity',
+        '1.5',
+        '-Infinity',
+        '-2',
+        *(['NaN'] if dialect == 'postgresql' else []),
+    ]  # SQLite: NaN is NULL
+    session.execute(numbers.insert(), [{'id': row, 'n': Decimal(value)} for row, value in enumerate(stored, 1)])
+    table = SQLTable(numbers, [Column('id'), Column('n', options=True)])
+    ordered = ['-Infinity', '-2', '1.5', 'Infinity', *(['NaN'] if dialect == 'postgresql' else [])]
+    assert listed(table.fetch_sync(request('id', 'n', **PANE_OPTIONS), session))['n'] == [
+        option(value) for value in ordered
+    ]
+    chosen = table.fetch_sync(request('id', 'n', searchPanes={'n': ['1.5']}, **CASCADE), session)
+    assert ids(chosen) == [2]
+    assert {entry['value']: entry['count'] for entry in listed(chosen)['n']} == {
+        value: int(value == '1.5') for value in ordered
+    }
+    for special in (value for value in ordered if value not in ('-2', '1.5')):
+        refused(table.fetch_sync(request('id', 'n', searchPanes={'n': [special]}), session), 'invalid_number')
+
+
 @pytest.mark.parametrize(
     ('max_options', 'error'), [(0, ValueError), ('5', TypeError), (True, TypeError)], ids=['zero', 'text', 'bool']
 )
@@ -6701,7 +6791,7 @@ def test_a_cached_column_over_max_options_is_not_read_again_and_warns_once_per_t
         second, second_read = lists_read(session, table)
     assert (warned, logged(caplog)) == (['datatables_too_many_options'], [])
     assert (set(listed(first)), set(listed(second))) == ({'active'}, {'active'})
-    assert (len(first_read), second_read) == (4, [])
+    assert (len(first_read), second_read) == (3, [])  # `colour` one statement (SPEC-R8.7), `active` two
 
 
 @pytest.mark.usefixtures('item_rows')
@@ -6814,7 +6904,7 @@ def test_tables_with_different_max_options_keep_their_own_lists(session: Session
     whole = lists_read(session, item_table(options=('colour',), options_cache=cache))
     assert capped[0].searchPanes is None
     assert len(listed(whole[0])['colour']) == 4
-    assert [len(read) for _, read in (capped, whole)] == [2, 2]
+    assert [len(read) for _, read in (capped, whole)] == [1, 2]  # over the cap: no empty count (SPEC-R8.7)
 
 
 # -- SearchPanes' cascade and view-total counts (PRD-R8) ---

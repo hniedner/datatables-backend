@@ -19,7 +19,6 @@ from datetime import time
 from datetime import timedelta
 from decimal import Decimal
 from decimal import InvalidOperation
-from enum import Enum
 from functools import partial
 import html
 import logging
@@ -2033,20 +2032,19 @@ def _value_text(value: object) -> str:
     match value:
         case bool():
             return 'true' if value else 'false'
-        case Enum():
-            return value.name
-        case Decimal():
+        case Decimal() if value.is_finite():
             return format(without_trailing_zeros(value), 'f')
-        case _:
+        case _:  # a PostgreSQL `numeric` NaN or infinity as `NaN`, `Infinity`, `-Infinity`
             return str(value)
 
 
-def _order(value: object) -> tuple[int, object]:
-    """The order of a column's values: numbers as numbers (a boolean false first), text by code point."""
+def _order(value: object) -> tuple[int, bool, object]:
+    """The order of a column's values: numbers as numbers (a boolean false first; a NaN, which compares with no
+    number, last, as PostgreSQL orders it), text by code point."""
     match value:
-        case Enum():
-            return (1, value.name)
         case str():
-            return (1, value)
+            return (1, False, value)
+        case Decimal() if value.is_nan():
+            return (0, True, None)
         case _:
-            return (0, value)
+            return (0, False, value)
