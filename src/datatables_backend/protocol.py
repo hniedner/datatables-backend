@@ -303,19 +303,26 @@ class ColumnControlSearch(_Model):
         return self
 
 
+def _indexed_entries(value: object) -> list[object] | None:
+    """The entries of an array, or of an object keyed by index (``{"0": "a"}``, its JSON form) in index order; None for
+    anything else. The object is sorted by its keys and never built by index, so a key of nine digits costs no more
+    than one digit; a gap is closed up."""
+    if _is_list(value):
+        return value
+    if not isinstance(value, Mapping):
+        return None
+    fields = cast('Mapping[object, object]', value)  # `isinstance` leaves its keys and values unknown
+    if not all(isinstance(key, str) and _index(key) for key in fields):
+        return None
+    return [fields[key] for key in sorted(cast('Iterable[str]', fields), key=int)]  # every key is text, checked
+
+
 def _entries(value: object) -> list[str]:
     """A ColumnControl list as the client sends it, an object keyed by index (``{"0": "a"}``), or as an array: the
-    entries as text, in index order. The object is sorted by its keys and never built by index, so a key of nine digits
-    costs no more than one digit; a gap is closed up. An entry is text or a whole number, which reads as its text, since
-    the client does not coerce an option's value."""
-    if isinstance(value, Mapping):
-        fields = cast('Mapping[object, object]', value)  # `isinstance` leaves its keys and values unknown
-        if not all(isinstance(key, str) and _index(key) for key in fields):
-            raise _refusal('columncontrol_list')
-        entries = [fields[key] for key in sorted(cast('Iterable[str]', fields), key=int)]  # every key is text, checked
-    elif _is_list(value):
-        entries = value
-    else:
+    entries as text, in index order (``_indexed_entries``). An entry is text or a whole number, which reads as its
+    text, since the client does not coerce an option's value."""
+    entries = _indexed_entries(value)
+    if entries is None:
         raise _refusal('columncontrol_list')
     if any(isinstance(entry, bool) or not isinstance(entry, (str, int)) for entry in entries):
         raise _refusal('columncontrol_entry')
@@ -355,7 +362,7 @@ class DTColumn(_Model):
     def key(self) -> str:
         """The request's own name for the column: ``name``, else ``data``. The plan resolves the column against the
         declared columns (PRD-P15), so this is not always the declared column's name."""
-        return self.name or self.data or ''
+        return self.name or self.data
 
 
 class DTOrder(_Model):
@@ -474,14 +481,8 @@ def _pane_values(pane: object) -> list[str | None]:
     """A SearchPanes pane as the client sends it, an array or an object keyed by index (``{"0": "a"}``, its JSON form):
     the selected values in index order, each as text, ``None`` for JSON ``null`` (the empty option). A JSON number or
     boolean reads as its JSON text, as the column's declared type then reads it (PRD-F47)."""
-    if isinstance(pane, Mapping):
-        fields = cast('Mapping[object, object]', pane)  # `isinstance` leaves its keys and values unknown
-        if not all(isinstance(key, str) and _index(key) for key in fields):
-            raise ValueError('a pane that is neither an array nor an object keyed by index')
-        entries = [fields[key] for key in sorted(cast('Iterable[str]', fields), key=int)]  # every key is text, checked
-    elif _is_list(pane):
-        entries = pane
-    else:
+    entries = _indexed_entries(pane)
+    if entries is None:
         raise ValueError('a pane that is neither an array nor an object keyed by index')
     return [_pane_text(entry) for entry in entries]
 
@@ -503,26 +504,14 @@ def _panes(value: object) -> dict[str, list[str | None]]:
     return {str(key): _pane_values(pane) for key, pane in fields.items()}
 
 
-def _flag(value: object) -> bool:
-    """A SearchPanes option: ``true`` or ``false``, as text (a form body) or a JSON boolean."""
-    if isinstance(value, bool):
-        return value
-    if value in ('true', 'false'):
-        return value == 'true'
-    raise ValueError('an option that is neither true nor false')
-
-
-_Flag = Annotated[bool, BeforeValidator(_flag)]
-
-
 class PaneModes(_Model):
     """``searchPanes_options``, which SearchPanes sends on every request: a request that holds it asks for the option
     lists (PRD-R8). ``cascade`` and ``viewTotal`` also ask for each option's ``count`` under the whole request;
     ``viewCount`` changes nothing the server sends."""
 
-    cascade: _Flag = False
-    viewCount: _Flag = True
-    viewTotal: _Flag = False
+    cascade: _Boolean = False
+    viewCount: _Boolean = True
+    viewTotal: _Boolean = False
 
     @property
     def counted(self) -> bool:
@@ -1046,7 +1035,7 @@ def _add(root: _Tree, key: object, raw: object) -> None:
     left out. Raises ``MalformedRequestError`` for a key that is no text, and as ``_path``, ``_values_of`` and
     ``_assign`` do."""
     if not isinstance(key, str):
-        raise MalformedRequestError('The table request is malformed.')
+        raise _malformed()
     path = _path(key)
     if path is None:
         return
@@ -1071,7 +1060,7 @@ def _descend(node: _Tree, path: list[str]) -> _Tree:
     for part in path:
         child = node.setdefault(part, dict[str, object]())
         if not _is_tree(child):
-            raise MalformedRequestError('The table request is malformed.')
+            raise _malformed()
         node = child
     return node
 
@@ -1082,10 +1071,10 @@ def _assign(node: _Tree, path: list[str], value: object) -> None:
     if last == '':  # key[]: append
         appended = node.setdefault('', list[object]())
         if not _is_list(appended):  # a field was put under this append first (key[][part])
-            raise MalformedRequestError('The table request is malformed.')
+            raise _malformed()
         appended.append(value)
     elif last in node:
-        raise MalformedRequestError('The table request is malformed.')
+        raise _malformed()
     else:
         node[last] = value
 
@@ -1117,11 +1106,11 @@ def _appended(mapping: _Tree) -> list[object] | None:
     key. Raises ``MalformedRequestError`` for ``key[]`` beside ``key[part]``, and for a ``key[][part]`` (a field under
     an append, which nothing sends)."""
     if '' in mapping and len(mapping) > 1:  # key[] beside key[part]: an append and a field under one parent
-        raise MalformedRequestError('The table request is malformed.')
+        raise _malformed()
     if set(mapping) == {''}:
         held = mapping['']
         if not _is_list(held):  # key[][part]: a field under an append, which nothing sends
-            raise MalformedRequestError('The table request is malformed.')
+            raise _malformed()
         return [_lists(value) for value in held]
     return None
 
@@ -1132,6 +1121,6 @@ def _indexed(converted: _Tree) -> object:
     if converted and all(_index(key) for key in converted):
         indexes = sorted(int(key) for key in converted)
         if indexes != list(range(len(indexes))):
-            raise MalformedRequestError('The table request is malformed.')
+            raise _malformed()
         return [converted[str(index)] for index in indexes]
     return converted
