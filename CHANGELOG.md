@@ -15,9 +15,11 @@ or an infinity work. The internals were simplified with no change in behaviour. 
 **Upgrade impact:** no change to your code is needed. A few answers that were wrong change, as a patch release may:
 an OpenSearch answer that skipped a remote cluster now raises `PartialResultError`, where it was answered as complete;
 an `Enum` column that stores its members' values lists the stored text; a `Numeric(asdecimal=False)` column lists `-2`
-where it listed `-2.0`; and with two request columns sharing a `data`, the first decides whether that key gets a
-list. `SQLTable` given a mapped class or a `select()` raises `TypeError` when it is built, where it raised
-`AttributeError`.
+where it listed `-2.0`; on MariaDB through the `mariadbconnector` driver, a free-text search finds dates, where it
+found none; a column under nested `TypeDecorator`s refuses a number outside its integer range with
+`datatables_number_out_of_range` and compares a boolean as it stores it, as one under a single decorator does; and with
+two request columns sharing a `data`, the first decides whether that key gets a list. `SQLTable` given a mapped class
+or a `select()` raises `TypeError` when it is built, where it raised `AttributeError`.
 
 **Security:** none; this release fixes no known vulnerability.
 
