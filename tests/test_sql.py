@@ -268,6 +268,28 @@ async def test_the_async_fetch_answers_like_the_sync_one(session: Session, async
     assert (await table.fetch(params, async_session)) == table.fetch_sync(params, session)
 
 
+@pytest.mark.usefixtures('item_rows')
+async def test_fetch_sync_answers_on_the_session_an_async_sessions_run_sync_hands_over(
+    session: Session, async_session: AsyncSession
+):
+    """`AsyncSession.run_sync` hands its function a sync `Session` whose every statement switches to a greenlet that
+    awaits the async driver: `fetch_sync` on it answers as on a plain `Session`, with both caches, the counts and the
+    option lists read."""
+    session.commit()  # the async session reads the rows too
+
+    def cached() -> SQLTable:
+        return item_table(
+            options=('colour', 'active'), total_cache=TotalCache(ttl=60), options_cache=OptionsCache(ttl=60)
+        )
+
+    params = item_request(searchPanes={'active': ['true']}, searchPanesLast='active', **CASCADE)
+    expected = cached().fetch_sync(params, session)
+    assert expected.searchPanes is not None
+    table = cached()
+    for _ in range(2):  # the second draw is served by the caches
+        assert await async_session.run_sync(lambda sync: table.fetch_sync(params, sync)) == expected
+
+
 async def test_an_async_connection_works_too(async_session: AsyncSession):
     connection = await async_session.connection()
     assert ids(await table.fetch(request(*ALL), connection)) == [1, 2, 3, 4, 5]
