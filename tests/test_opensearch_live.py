@@ -170,12 +170,15 @@ PHRASE_TEXTS = {'p1': 'a', 'p2': 'b', 'p3': 'a-b', 'p4': 'b a', 'p5': 'a b'}
 # A field stored as a hook would store it (`enc:` and the text), for the table `hooked` below: the whole value, a
 # superset of it, a padded one, one in other letters, and p5 without it
 SECRETS = {'p1': 'enc:Alpha', 'p2': 'enc:Alphabet', 'p3': 'enc: Alpha ', 'p4': 'enc:alpha'}
+# A keyword field that a hook returning no string searches: the text `5`, JSON `true` and the text `1.5`
+CODED = {'p1': '5', 'p2': True, 'p3': '1.5'}
 PHRASE_MAPPING = {
     'properties': {
         'id': {'type': 'keyword'},
         'only_text': {'type': 'text'},
         'both': KEYWORD_TEXT,
         'secret': KEYWORD_TEXT,
+        'coded': {'type': 'keyword'},
     }
 }
 phrases = SearchTable(PHRASE_INDEX, [IndexColumn('id', text='keyword'), IndexColumn('only_text', text='text'),
@@ -212,7 +215,13 @@ def client() -> Iterator[OpenSearch]:
         client.index(
             index=PHRASE_INDEX,
             id=key,
-            body={'id': key, 'only_text': text, 'both': text, **({'secret': SECRETS[key]} if key in SECRETS else {})},
+            body={
+                'id': key,
+                'only_text': text,
+                'both': text,
+                **({'secret': SECRETS[key]} if key in SECRETS else {}),
+                **({'coded': CODED[key]} if key in CODED else {}),
+            },
         )
     lines_mapping = {'properties': {'id': {'type': 'keyword'}, 'secret': KEYWORD_TEXT}}
     client.indices.create(index=LINES_INDEX, body={'mappings': lines_mapping, 'settings': SETTINGS})
@@ -693,6 +702,27 @@ def test_the_global_search_on_a_hooked_column_matches_the_whole_stored_value(
     `enc:Alphabet` (p2) nor the padded `enc: Alpha ` (p3), where a wildcard finds them, and `alpha` finds `enc:alpha`
     (p4) only. The `id` column, searched as text beside it, holds none of these words."""
     assert found(hooked.fetch_sync(request('id', 'secret', search={'value': text}), client)) == expected
+
+
+@pytest.mark.parametrize(
+    ('hook', 'expected'),
+    [(lambda _: 5, ['p1']), (lambda _: True, ['p2']), (lambda _: 1.5, ['p3'])],
+    ids=['int', 'bool', 'float'],
+)
+def test_a_hook_result_that_is_no_string_finds_the_same_rows_by_equality_and_in_a_list(
+    client: OpenSearch, hook: Callable[[str], object], expected: list[str]
+):
+    """SPEC-D15.2 on a real server: the hook's result is sent as the JSON value it is, and a keyword field reads the
+    number 5 as the text `5`, `true` as the JSON `true` it holds, and 1.5 as `1.5`. `=` sent the Python text, whose
+    `True` found nothing where the list found the row."""
+    coded = SearchTable(
+        PHRASE_INDEX,
+        [IndexColumn('id', text='keyword'), IndexColumn('coded', text='keyword', search_value=hook)],
+        unique_key='id',
+    )
+    equal = coded.fetch_sync(request('id', 'coded', **criterion('coded', '=', 'x')), client)
+    listed = coded.fetch_sync(request('id', 'coded', column_search={'coded': {'multi_values': ['x']}}), client)
+    assert found(equal) == found(listed) == expected
 
 
 @pytest.mark.parametrize(

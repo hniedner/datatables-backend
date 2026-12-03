@@ -5,6 +5,14 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Fixed
+
+- On OpenSearch, a `search_value` hook that returns no string (a bool, a number) is sent as its JSON value by
+  SearchBuilder's `=` and `!=`, a column search and the global search, as a list already sent it and as SQL binds it.
+  They sent its Python text: a hook returning `True` searched `True`, which a keyword field holding `true` does not
+  hold, so `=` found nothing where a list of the same value found the row. A number is read by a keyword field as its
+  text, so a hook returning `5` or `1.5` finds the same rows as before.
+
 ## [0.9.3] - 2026-12-03
 
 This release fixes mistakes found by a second review of the whole code before 1.0. SearchPanes works with a form body

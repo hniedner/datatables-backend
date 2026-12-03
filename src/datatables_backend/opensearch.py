@@ -1442,6 +1442,8 @@ def _values_clause(node: AnyEquals | AnyOneOf) -> _Query:
     match node:
         case Equals() if node.type != 'string':
             return {'term': {column.source: _number(column, node.value)}}
+        case Equals() if column.search_value is not None:  # the hook's result as it is, as a list sends it (PRD-D15)
+            return {'term': {cast('str', _keyword(column)): _json(node.value)}}
         case Equals():  # the plan lets no analysed-only text through to a match that needs the whole string (PRD-D19)
             return _term(column, cast('str', _keyword(column)), str(node.value))
         case OneOf():
