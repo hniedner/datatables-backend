@@ -5,6 +5,22 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-03
+
+This release fixes mistakes found by a second review of the whole code before 1.0. SearchPanes works with a form body
+on a column whose `data` holds a dot or is a number, an OpenSearch table on an index pattern that matches no index yet
+answers the empty table, and the SQL option lists of an `Enum` that stores its values and of a `Numeric` holding `NaN`
+or an infinity work. The internals were simplified with no change in behaviour. 1.0.0 is planned with the same code.
+
+**Upgrade impact:** no change to your code is needed. A few answers that were wrong change, as a patch release may:
+an OpenSearch answer that skipped a remote cluster now raises `PartialResultError`, where it was answered as complete;
+an `Enum` column that stores its members' values lists the stored text; a `Numeric(asdecimal=False)` column lists `-2`
+where it listed `-2.0`; and with two request columns sharing a `data`, the first decides whether that key gets a
+list. `SQLTable` given a mapped class or a `select()` raises `TypeError` when it is built, where it raised
+`AttributeError`.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Fixed
 
 - On OpenSearch, a table on a pattern that matches no index yet (`logs-*` before its first index) answers the empty
@@ -849,7 +865,8 @@ The first release, a release candidate: install it with `pip install --pre datat
 
 What it does: see [0.1.0].
 
-[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.3
 [0.9.2]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.2
 [0.9.1]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.1
 [0.9.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.0
