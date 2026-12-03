@@ -456,9 +456,15 @@ def check_type(column: Column) -> None:
     table would build and then fail on a filter. The message names the column, the type written and the accepted ones;
     the name and the value are the server's, never the client's."""
     accepted = get_args(cast('object', ColumnType.__value__))  # typeshed types TypeAliasType.__value__ as Any
-    if column.type is not None and column.type not in accepted:
+    check_one_of(column, 'type', column.type, accepted, 'type')
+
+
+def check_one_of(column: Column, field_name: str, written: str | None, accepted: tuple[str, ...], noun: str) -> None:
+    """Raise ``SchemaError`` for a ``Literal`` field written as none of ``accepted`` (``None``: not declared), naming
+    the column, what was written and the accepted values, each a ``noun``."""
+    if written is not None and written not in accepted:
         raise SchemaError(
-            f'The column "{column.name}" declares type={column.type!r}, which is not a type. Declare one of '
+            f'The column "{column.name}" declares {field_name}={written!r}, which is not a {noun}. Declare one of '
             f'{", ".join(accepted)}.'
         )
 
