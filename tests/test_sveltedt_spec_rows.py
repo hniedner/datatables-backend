@@ -1,11 +1,9 @@
 """SvelteDT's connection helper's request examples read as the spec states them (#48, partial).
 
-Source: SvelteDT spec/connection.md, CONN-02, CONN-04, CONN-05, CONN-06, CONN-07, CONN-09, CONN-10 and CONN-12, at
-commit 980e65e (text unchanged since a6917bb; 1c61e47 is identical); re-pin deliberately. CONN-04's server side is the
-bracketed pairs of the first test (`true`, `false` and decimal text read as the JSON form's booleans and numbers).
-The rows are copied here as literals, since CI has no SvelteDT checkout. This is not release criterion 4:
-those are recordings of real backends (SvelteDT's PRD-W11), which do not exist yet. It pins what its spec already says
-the helper sends, so a disagreement shows before the recordings do.
+Source: SvelteDT spec/connection.md, CONN-02 and CONN-06 (the base request), CONN-07, CONN-09, CONN-10 and CONN-12,
+at commit 980e65e (text unchanged since a6917bb; 1c61e47 is identical); re-pin deliberately. The rows are copied here as literals, since CI has no SvelteDT checkout. The gate of #48, every request the helper
+sends read alike in its three forms and answered, is tests/test_sveltedt_fixtures.py, over the helper's own fixture
+file; this module keeps the spec's rows that file does not hold.
 
 The spec's map M is three columns, `{ data: 'name', name: 'n' }`, `{ data: 'code', name: 'c' }` and
 `{ data: 'status', name: 's' }`: the server matches a column by its `name` when it has one, so a table for this helper
@@ -16,7 +14,6 @@ test_sql.py, and CONN-13 to 16 say when the helper sends a request and what it h
 """
 
 import json
-import re
 from typing import Any
 
 import pytest
@@ -30,8 +27,6 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from datatables_backend import Column
-from datatables_backend import DTOrder
-from datatables_backend import Search
 from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
@@ -70,31 +65,6 @@ Q0_JSON: dict[str, Any] = {
     ],
     'order': [{'column': 0, 'dir': 'asc', 'name': 'n'}],
 }  # fmt: skip
-
-
-def dotted(key: str) -> str:
-    """CONN-05: list indexes stay in brackets and object keys are joined with a dot."""
-    return re.sub(r'\[([a-z_]+)\]', r'.\1', key)
-
-
-def test_the_helpers_base_request_reads_alike_in_the_bracketed_dotted_and_json_forms():
-    """CONN-02, CONN-05, CONN-06: the 26 pairs, the same pairs under the dotted keys of CONN-05's table, and the JSON
-    object are one request, and it names its columns by `name`, not by `data`."""
-    assert len(Q0_BRACKETED) == 26
-    assert [dotted(key) for key in ('columns[0][data]', 'columns[0][search][value]', 'order[0][column]')] == [
-        'columns[0].data',
-        'columns[0].search.value',
-        'order[0].column',
-    ]
-    assert [dotted(key) for key in ('search[value]', 'draw')] == ['search.value', 'draw']  # CONN-05's table
-    from_brackets = parse_request(Q0_BRACKETED)
-    from_dots = parse_request([(dotted(key), value) for key, value in Q0_BRACKETED])
-    assert from_brackets == from_dots == parse_request(Q0_JSON) == parse_request(json.loads(json.dumps(Q0_JSON)))
-    assert [column.key for column in from_brackets.columns] == ['n', 'c', 's']
-    assert [column.data for column in from_brackets.columns] == ['name', 'code', 'status']
-    assert from_brackets.order == [DTOrder(column=0, dir='asc')]
-    assert (from_brackets.draw, from_brackets.start, from_brackets.length) == (1, 0, 10)
-    assert from_brackets.search == Search(value='', regex=False)
 
 
 metadata = MetaData()
