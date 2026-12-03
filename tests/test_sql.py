@@ -7570,6 +7570,29 @@ def test_a_refused_request_answers_column_controls_lists_from_the_options_cache_
     assert [statement for statement in sent if 'dtb_test_people' in statement] == []
 
 
+async def test_the_async_fetch_answers_a_refusals_column_control_lists_from_the_options_cache(
+    async_session: AsyncSession,
+):
+    """SPEC-R8.20, PRD-C19 through `fetch`, which reads ColumnControl's lists by its own lines: a list the options cache
+    holds is not read again for a refusal."""
+    await async_session.execute(people.insert(), ITEM_ROWS)
+    table = item_table(options=('colour',), options_cache=OptionsCache(ttl=60))
+    first = await table.fetch(item_request(), async_session)
+    sent: list[str] = []
+
+    def listen(*args: Any) -> None:
+        sent.append(args[2])
+
+    event.listen(async_session.get_bind(), 'before_cursor_execute', listen)
+    try:
+        mistake = await table.fetch(item_request(searchPanes={'nope': ['x']}), async_session)
+    finally:
+        event.remove(async_session.get_bind(), 'before_cursor_execute', listen)
+    refused(mistake)
+    assert column_control(mistake) == column_control(first)
+    assert [statement for statement in sent if 'dtb_test_people' in statement] == []
+
+
 @pytest.mark.usefixtures('item_rows')
 def test_searchbuilder_lists_come_with_searchbuilder_options_keyed_by_data_without_an_empty_entry(
     session: Session,
