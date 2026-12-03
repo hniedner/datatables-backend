@@ -7248,9 +7248,11 @@ def test_a_last_pane_keyed_by_a_dotted_or_integer_data_leaves_out_its_own_select
     assert (got[team_data], got[active_data]) == (expected['team'], expected['active'])
 
 
-def tinted(*, first_lists: bool) -> SQLTable:
-    """`team` and `name` are the declared columns of two request columns sent with the one `data` `tint`."""
-    return SQLTable(people, [Column('id'), Column('team', options=first_lists), Column('name', options=True)])
+def tinted(*, first_lists: bool, **settings: Any) -> SQLTable:
+    """`team` and `name` are the declared columns of two request columns sent with the one `data` `tint`; ``settings``
+    are `SQLTable`'s own."""
+    columns = [Column('id'), Column('team', options=first_lists), Column('name', options=True)]
+    return SQLTable(people, columns, **settings)
 
 
 TINTS: dict[str, Any] = {
@@ -7269,8 +7271,9 @@ def test_a_pane_names_the_first_request_column_of_its_data_for_its_selection_and
     """SPEC-F47.11, SPEC-R8.26: the selection filters the first request column sharing the `data` (`team`: rows 1 and
     3), and the list must be that column's, never the second's (`name`, whose options the first lacks): else the pane
     offers `Ann`, `Bob`, ... and selecting one of them filters `team` and finds nothing. With options on the first
-    column the pane lists its values."""
-    keyed = tinted(first_lists=first_lists)
+    column the pane lists its values. SearchBuilder's list, keyed by `data` as a criterion's `origData` names its
+    column (PRD-D6), follows the same rule."""
+    keyed = tinted(first_lists=first_lists, searchbuilder_options=True)
     params = parse_request(
         {'draw': 1, 'start': 0, 'length': 10, **TINTS, 'searchPanes': {'tint': ['red']}, **PANE_OPTIONS}
     )
@@ -7279,8 +7282,10 @@ def test_a_pane_names_the_first_request_column_of_its_data_for_its_selection_and
     assert [row['id'] for row in response.data] == [1, 3]
     if first_lists:
         assert [entry['value'] for entry in listed(response)['tint']] == ['blue', 'green', 'red']
+        assert response.searchBuilder is not None
+        assert [entry.value for entry in response.searchBuilder.options['tint']] == ['blue', 'green', 'red']
     else:
-        assert response.searchPanes is None
+        assert (response.searchPanes, response.searchBuilder) == (None, None)
 
 
 #: A SQLite table whose `colour` ignores case, as MySQL's and SQL Server's default collations do

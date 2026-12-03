@@ -203,7 +203,8 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
 - **SPEC-P20.3** [core] A JSON whole number as a SearchBuilder criterion's `origData` and as `searchPanesLast` is read
   as its decimal text, as `columns[i][data]` is: `"origData": 1` parses as `"1"` and `"searchPanesLast": 1` as `"1"`;
   a boolean (`true`, `false`) and a fraction (`1.5`) there → `MalformedRequestError` naming `searchBuilder` or
-  `searchPanesLast`.
+  `searchPanesLast`. A finished criterion of the `array` type whose `origData` is `0` or `"0"` is refused as
+  `SPEC-P5.10` says.
 - **SPEC-P21.1** [all] A nameless column (`data` null, empty `name`) first, with DataTables' default order on column
   0 and a global search `red` → rows 1, 2, 4, no error.
 - **SPEC-P21.2** [all] A column with `data` `function` and an empty `name` is nameless: an order on it is skipped

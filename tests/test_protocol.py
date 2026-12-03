@@ -1315,6 +1315,17 @@ def test_a_finished_searchbuilder_criterion_of_the_array_type_is_refused_with_th
     assert str(refused.value) == ARRAY_REFUSAL
 
 
+def test_an_array_criterion_on_the_column_whose_data_is_the_number_0_is_refused_too():
+    """SPEC-P20.3, SPEC-P5.10: an `origData` of the JSON number 0 names column `0` (array rows), as `"0"` does; read as
+    no column, the finished criterion would pass for unfinished and be answered as a plain `=` instead of refused."""
+    for named in (0, '0'):
+        criterion = {'condition': '=', 'origData': named, 'type': 'array', 'value': ['red']}
+        body = {'columns': [{'data': 0}], 'searchBuilder': _array_tree(criterion, 'top level')}
+        with pytest.raises(MalformedRequestError, match='searchBuilder') as refused:
+            parse_request(body)
+        assert str(refused.value) == ARRAY_REFUSAL
+
+
 def test_a_without_condition_on_a_string_column_is_refused_but_not_as_an_array():
     """SPEC-P5.10, SPEC-P6.4: `without` stays refused for any type; the array text is for the array type."""
     criterion = {'condition': 'without', 'origData': 'colour', 'type': 'string', 'value': ['red']}

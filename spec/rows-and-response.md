@@ -165,4 +165,5 @@ Statements for PRD section 4.7. Form, tags, answers and the `items` fixture: see
   (`SPEC-R8.16`). The same with `Column('1', field='team', options=True)` and `searchPanes[1]`.
 - **SPEC-R8.26** [all] Two request columns sharing one `data` (`tint`), the first of a declared column without
   `options` and the second of one with: the pane `tint` has no list, as it names the first column (`SPEC-F47.11`), so
-  the answer has no `searchPanes` key; with `options` on the first, `tint` lists the first.
+  the answer has no `searchPanes` key; with `options` on the first, `tint` lists the first. With
+  `searchbuilder_options=True` the same holds for `searchBuilder.options.tint`.
