@@ -5,7 +5,7 @@ The core needs only Pydantic. The backends are imported from their own modules, 
 imported; ``[opensearch]`` installs one) and ``datatables_backend.fastapi`` (``[fastapi]``).
 """
 
-__version__ = '0.9.2'
+__version__ = '0.9.3'
 
 from .cache import AsyncTotalStore
 from .cache import OptionsCache
