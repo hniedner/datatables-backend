@@ -201,9 +201,9 @@ it, as far as that is known when the mistake is found. A text is changed only to
   its number.
 - **SPEC-E9.6** [OS] A search answer with `_clusters.skipped` 1 → `PartialResultError` raised, every shard of
   `_shards` successful or none; one with `_clusters.skipped` 0 is answered, with no log record. A list answer that
-  covered shards and holds no `aggregations` raises `KeyError`. Recording: every search and count answered as a pattern that matches no index is
-  (`_shards` total, successful, skipped and failed 0, `timed_out` false, no `aggregations`), a request with a global
-  search, a pane and `cascade` → no row, `recordsTotal` 0, `recordsFiltered` 0, every listed column's list empty, and
+  covered shards and holds no `aggregations` raises `KeyError`. Recording: every search and count answered as a
+  pattern that matches no index is (`_shards` total, successful, skipped and failed 0, `timed_out` false, no
+  `aggregations`), a request with a global search, a pane and `cascade` → no row, `recordsTotal` 0, `recordsFiltered` 0, every listed column's list empty, and
   one WARNING `opensearch_answer_no_shard` naming the index per answer, none holding the search text; through `fetch`
   as through `fetch_sync`. Live: a table on `dtb-test-none-*` answers the same, and `check_mapping` raises
   `SchemaError` saying that no index matches it.
