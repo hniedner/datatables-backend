@@ -13,10 +13,13 @@ to a form of more than 1,000 fields, SQL exact matches on a non-text column decl
 code.
 
 **Upgrade impact:** no change to your code is needed. Requests that failed are answered, as a patch release may: a SQL
-exact match on a number, boolean, date, time or interval column declared `type='string'`, a PostgreSQL exact match on
-an `Enum` with a value that is none of its labels, and an OpenSearch order on a field that some indices of the pattern
-do not map (with the two limits its entry below names). A form of more than 1,000 fields is answered with the dependency's HTTP 422, where Starlette answered 400
-(or, with starlette 0.40, read it whole). A form under the form Content-Type that is not UTF-8 is refused with 422,
+exact match on a number, boolean, date, time or interval column declared `type='string'` (PostgreSQL raised for every
+value, SQL Server for one that is not a number), a PostgreSQL exact match on an `Enum` with a value that is none of its
+labels, and an OpenSearch order on a field that some indices of the pattern do not map (with the two limits its entry
+below names). That SQL match now compares the column's text on every engine, which also corrects answers: SQLite,
+MySQL and SQL Server compared the value as a number, so `01` found a stored 1 and no longer does, and MySQL found the
+rows holding 0 for `abc`. A form of more than 1,000 fields is answered with the dependency's HTTP 422,
+where Starlette answered 400 (or, for a form under the form Content-Type with starlette 0.40, read it whole). A form under the form Content-Type that is not UTF-8 is refused with 422,
 where Starlette read it as Latin-1; DataTables sends every form as UTF-8. `check_mapping` raises `SchemaError` for an
 index of the pattern that does not map the unique key, a table that already failed every request.
 
