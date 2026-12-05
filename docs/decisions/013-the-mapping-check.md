@@ -43,7 +43,8 @@ about. The document id is never asked about. For each checked column:
 
 A field that is not mapped in any index is an error. A field mapped as two types across the indices of an alias or
 a pattern is an error that names each type and its indices. A field mapped in some indices and absent from others fits:
-a document without it just does not match. A field an order or the key sorts by must be aggregatable (doc values)
+a document without it just does not match, and sorts as having no value (#418, below); the field the key sorts by is
+the exception and an error naming those indices. A field an order or the key sorts by must be aggregatable (doc values)
 and not `wildcard`. A field a filter of a string column reads must be searchable (indexed); one a filter of a number,
 date or boolean column reads must be searchable or aggregatable (#314, below).
 A pattern that matches no index is an error. A type no column type reads (`ip`, `geo_point`, ...) is reported with
@@ -71,7 +72,8 @@ runs it.
 - **A `.keyword` sub-field** is its own entry: `title` is `text` and `title.keyword` is `keyword`. A `keyword` field
   has no `.keyword` entry.
 - **Unmapped.** On one index, an unmapped field is absent from `fields`, even with `include_unmapped=true`. Over
-  several indices, a field mapped in some gets an extra `unmapped` entry with the indices that lack it.
+  several indices, a field mapped in some gets an extra `unmapped` entry with the indices that lack it, only when the
+  call asks `include_unmapped=true` (MEASURED by CI on 3.10.0 and 2.19.7 on 2026-12-05, #418); the check asks it.
 - **Conflicts.** Over an alias and a pattern, a field with two types gets one entry per type, each with `indices`. A
   field with one type has no `indices` key.
 - **Doc values and index.** `doc_values: false` gives `aggregatable: false`, and `index: false` gives
@@ -135,3 +137,28 @@ opensearch-project/OpenSearch#22992, open on 2026-11-30, with an open fix in #23
 values (`aggregatable: false`), which a `terms` aggregation cannot read. Neither was run here; SPEC-D8.10 pins the
 report through a recorded `_field_caps` answer. When #22992 is fixed in a release, run a list on a `wildcard` field
 and drop that report if the counts are right.
+
+## A sorted field some indices do not map (#418, 2026-12-05)
+
+A sort named no `unmapped_type`, so over a pattern or an alias the shards of an index without a sorted field failed
+(`No mapping found for [...] in order to sort on`) and every request sorted on it raised `PartialResultError`
+(MEASURED by CI's live OpenSearch jobs, 3.10.0 and 2.19.7, PR #419 commit 8c1497b). Now every sort entry but the key's
+names the field type the column reads, so a field added to newer indices only, or an older one dropped, sorts the
+other documents as having no value (PRD-O2). The key's entry names none, decided on 2026-12-05:
+
+- Leaving the key strict is the reversible side: naming a type for it later only makes failing requests answer,
+  while dropping it later would make answering tables fail.
+- A key some documents lack cannot keep a page stable whatever the sort says, so a loud failure is the right answer;
+  with a type named, the most frequent mistake, a plain `Column` on a `keyword` field as the key (above), would go
+  from failing every search to paging in an order left to chance.
+- So `check_mapping` reports the key when `_field_caps` answers an `unmapped` entry for the field it sorts by, naming
+  the indices and the fix, an index template that maps it (SPEC-D8.11).
+
+The cost: a plain `Column` on a `keyword` field that is ordered but not the key now sorts by an unmapped `.keyword`
+with no error, every document as having no value; its `=` already finds no row with no error, and `check_mapping`
+reports both. A number column without `number=` names no type either, since the library cannot know the field's sort
+type, and fails as the key does.
+
+**Revisit when** an adopter reports an outage from an empty index a rollover created without a template mapping the
+key. The cure then is a type named for the key too, plus a check that no returned hit carries a missing key sort value
+(INFERRED that a keyword sort answers null and a number a sentinel there; run it before building it).

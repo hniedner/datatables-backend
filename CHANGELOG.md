@@ -5,6 +5,26 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Fixed
+
+- The FastAPI dependency answers a form of more than 1,000 fields with its HTTP 422 under any Content-Type. Under the
+  form Content-Type and `multipart/form-data` Starlette's parser answered its own HTTP 400 naming its limit, and with
+  starlette 0.40 a form under the form Content-Type had no limit at all. A form under the form Content-Type is now
+  read as UTF-8; one that is not UTF-8 is answered 422 too.
+- On SQL, an exact match (SearchBuilder `=` and `!=`, a column search's `multi_values`, ColumnControl's list) on a
+  number, boolean, date, time or PostgreSQL interval column declared `type='string'` compares the column's text,
+  folded like a string column. It compared the value with the column as stored: PostgreSQL raised for every value, MySQL found the rows
+  holding 0 for `abc`, and SQL Server raised converting it.
+- On PostgreSQL, an exact match on a native `Enum` compared as sent (declared `fold_case=False`, or a SearchPanes
+  selection) finds no row for a value that is none of its labels. PostgreSQL refused the value and the request raised.
+- On OpenSearch, an order on a column names the field type an index assumes when it does not map the field
+  (`unmapped_type`), so a table over a pattern or an alias whose indices do not all map an ordered field puts those
+  documents with the ones without a value. The shards of such an index failed and every request ordered by that field
+  raised `PartialResultError`. The key's sort names no type: an index that does not map the key still fails every
+  search, so that documents without a key are never paged in an order left to chance, and `check_mapping` now names
+  each such index. A number column without a declared kind names none either. Both limits are in
+  [the database notes](docs/databases.md#every-index-of-a-pattern-must-map-the-key).
+
 ## [0.9.4] - 2026-12-03
 
 This release fixes one mistake left from the review of the whole code before 1.0: on OpenSearch, a `search_value`

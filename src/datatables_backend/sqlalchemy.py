@@ -38,6 +38,7 @@ from sqlalchemy import SmallInteger
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Time
 from sqlalchemy import and_
 from sqlalchemy import case
 from sqlalchemy import cast as sql_cast
@@ -926,8 +927,10 @@ def _equals_condition(node: AnyEquals, column: _Expr, dialect: Dialect) -> Colum
     if node.type == 'boolean':
         return column == _boolean(column, node.value)
     # The value is folded by the database too: Python lowers letters that SQLite's lower() leaves alone
-    fold = _folds(node.column, column)
-    return _lower(column) == func.lower(node.value) if fold else column == node.value
+    if _folds(node.column, column):
+        return _lower(column) == func.lower(node.value)
+    compared, labels = _as_sent(node.column, column, dialect)
+    return compared == node.value if labels is None or node.value in labels else false()
 
 
 def _list_condition(node: AnyOneOf, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
@@ -1129,13 +1132,41 @@ def _all_of(column: _Expr, parts: list[ColumnElement[bool]]) -> ColumnElement[bo
 
 def _folds(declared: Column, column: _Expr) -> bool:
     """Whether an exact match on a string column ignores case: its own SQL type is a string type (``String`` and
-    its family, an ``Enum`` among them), it is not declared ``fold_case=False``, and no hook transforms what is
-    searched for. Otherwise the comparison is sent plain, and the column's collation decides (PRD-D21, PRD-F9).
+    its family, an ``Enum`` among them) or one that holds no text and is compared as its text (``_NO_TEXT``), it is
+    not declared ``fold_case=False``, and no hook transforms what is searched for. Otherwise the comparison is sent
+    plain (``_as_sent``), and the column's collation decides (PRD-D21, PRD-F9).
 
     A column with a type of its own (a ``TypeDecorator``, SQLAlchemy's ``Uuid``) is never folded: such a type
     converts values and compares them in its own way, which a fold would bypass. Neither is an expression declared
-    without a type, which the library cannot know to be text, nor a column of another type declared a string."""
-    return declared.fold_case and declared.search_value is None and isinstance(column.type, String)
+    without a type, which the library cannot know to be text."""
+    return declared.fold_case and declared.search_value is None and isinstance(column.type, (String, *_NO_TEXT))
+
+
+#: The SQL types of a column that holds no text and has no conversion of its own: a number, a boolean, a date or a time,
+#: a PostgreSQL ``INTERVAL`` (SQLAlchemy's ``Interval`` is a ``TypeDecorator``)
+_NO_TEXT = (Integer, Numeric, Boolean, Date, DateTime, Time, INTERVAL)
+
+
+def _as_sent(declared: Column, column: _Expr, dialect: Dialect) -> tuple[_Expr, Collection[object] | None]:
+    """What a string column's exact match compares a value with, as sent, and the only values that can match, or
+    None for any.
+
+    A column that holds no text (``_NO_TEXT``) is compared as its text, as a search reads it: compared as it is
+    stored, PostgreSQL refuses a number, a boolean or a date beside text, MySQL turns ``abc`` into 0, and SQL Server
+    fails converting it. PostgreSQL refuses to compare a native enum with any text that is none of its labels, and
+    matches a label exactly, so only a label is sent there; elsewhere an ``Enum`` is text, and its collation decides
+    (PRD-D21). A hook's result is sent as the hook returns it."""
+    if declared.search_value is not None:
+        return column, None
+    if isinstance(column.type, _NO_TEXT):
+        return cast('_Expr', _text(column)), None  # compared with what is sent, of any type, as the column itself is
+    if (
+        isinstance(column.type, Enum)
+        and bool(getattr(column.type, 'native_enum', False))
+        and dialect.name == 'postgresql'
+    ):
+        return column, column.type.enums
+    return column, None
 
 
 def _text(column: _Expr) -> ColumnElement[str]:
@@ -1182,20 +1213,22 @@ def _one_of(node: AnyOneOf, column: _Expr, values: Sequence[object], dialect: Di
     else, so its days are one IN list. A column of any other type, a datetime or one only declared a date, may hold
     a time, so each entry gets the day's two bounds, as ``=`` gives it: two parameters each, which PRD-F38's
     bounds keep within every database's limit (PRD-C17)."""
-    parts = _value_parts(node, column, values)
+    parts = _value_parts(node, column, values, dialect)
     if node.empty:
         parts.append(_empty(column, node.type, dialect))
     return or_(*parts)
 
 
-def _value_parts(node: AnyOneOf, column: _Expr, values: Sequence[object]) -> list[ColumnElement[bool]]:
+def _value_parts(
+    node: AnyOneOf, column: _Expr, values: Sequence[object], dialect: Dialect
+) -> list[ColumnElement[bool]]:
     """The conditions of a list's values, none for a list of an empty entry alone."""
     if node.type == 'date' and not isinstance(_stored_type(column), Date):
         return [_days(column, *day_bounds(day)) for day in node.values]
     if node.type == 'number' and values:
         return [_numbers_in(node, column, values)]
     if values:
-        return [_values_in(node, column, values)]
+        return [_values_in(node, column, values, dialect)]
     return []
 
 
@@ -1213,10 +1246,14 @@ def _numbers_in(node: NumberOneOf, column: _Expr, values: Sequence[object]) -> C
     return column.in_(typed) if held else false()
 
 
-def _values_in(node: AnyOneOf, column: _Expr, values: Sequence[object]) -> ColumnElement[bool]:
-    if node.type == 'string' and _folds(node.column, column):
+def _values_in(node: AnyOneOf, column: _Expr, values: Sequence[object], dialect: Dialect) -> ColumnElement[bool]:
+    if node.type != 'string':
+        return column.in_(values)
+    if _folds(node.column, column):
         return _lower(column).in_([func.lower(value) for value in values])
-    return column.in_(values)
+    compared, labels = _as_sent(node.column, column, dialect)
+    held = [value for value in values if labels is None or value in labels]
+    return compared.in_(held) if held else false()
 
 
 def _aware(sql_type: TypeEngine[object]) -> bool:
