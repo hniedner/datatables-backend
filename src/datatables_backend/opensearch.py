@@ -509,7 +509,7 @@ class SearchTable:
             raises.
         """
         try:
-            answer = await client.field_caps(index=self.index, params={'fields': self._mapped_fields()})
+            answer = await client.field_caps(index=self.index, params=self._field_caps_params())
         except Exception as error:
             if not _forbidden(error):
                 raise
@@ -519,7 +519,7 @@ class SearchTable:
     def check_mapping_sync(self, client: _SyncMappingClient, /) -> bool:
         """``check_mapping`` with a sync client (``OpenSearch``)."""
         try:
-            answer = client.field_caps(index=self.index, params={'fields': self._mapped_fields()})
+            answer = client.field_caps(index=self.index, params=self._field_caps_params())
         except Exception as error:
             if not _forbidden(error):
                 raise
@@ -534,6 +534,12 @@ class SearchTable:
             for column in self.columns
             if column.searchable or _describe(column).orderable or column in self.unique_key
         ]
+
+    def _field_caps_params(self) -> dict[str, str]:
+        """The query of the ``_field_caps`` call: the fields asked about, and ``include_unmapped``, without which
+        OpenSearch leaves out the ``unmapped`` entry of a field some indices do not map (MEASURED by CI on 3.10.0 and
+        2.19.7, #418), which the key is checked for."""
+        return {'fields': self._mapped_fields(), 'include_unmapped': 'true'}
 
     def _mapped_fields(self) -> str:
         """The fields the check asks about, as ``_field_caps`` takes them: each checked column's field and the

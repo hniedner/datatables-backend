@@ -72,7 +72,8 @@ runs it.
 - **A `.keyword` sub-field** is its own entry: `title` is `text` and `title.keyword` is `keyword`. A `keyword` field
   has no `.keyword` entry.
 - **Unmapped.** On one index, an unmapped field is absent from `fields`, even with `include_unmapped=true`. Over
-  several indices, a field mapped in some gets an extra `unmapped` entry with the indices that lack it.
+  several indices, a field mapped in some gets an extra `unmapped` entry with the indices that lack it, only when the
+  call asks `include_unmapped=true` (MEASURED by CI on 3.10.0 and 2.19.7 on 2026-12-05, #418); the check asks it.
 - **Conflicts.** Over an alias and a pattern, a field with two types gets one entry per type, each with `indices`. A
   field with one type has no `indices` key.
 - **Doc values and index.** `doc_values: false` gives `aggregatable: false`, and `index: false` gives
@@ -143,8 +144,7 @@ A sort named no `unmapped_type`, so over a pattern or an alias the shards of an 
 (`No mapping found for [...] in order to sort on`) and every request sorted on it raised `PartialResultError`
 (MEASURED by CI's live OpenSearch jobs, 3.10.0 and 2.19.7, PR #419 commit 8c1497b). Now every sort entry but the key's
 names the field type the column reads, so a field added to newer indices only, or an older one dropped, sorts the
-other documents as having no value (PRD-O2). The key's entry names none, decided by the advisor and the working
-session on 2026-12-05 under the agreement rule:
+other documents as having no value (PRD-O2). The key's entry names none, decided on 2026-12-05:
 
 - Leaving the key strict is the reversible side: naming a type for it later only makes failing requests answer,
   while dropping it later would make answering tables fail.

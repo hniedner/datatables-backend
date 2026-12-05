@@ -179,8 +179,8 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   a `Float` column declared `date`. The message names the fix: for a `Boolean`, declare it `boolean` or declare
   `cast(column, Integer)` a number; for a number column, declare it `number` or declare an expression that yields a
   date.
-- **SPEC-D22.2** [SQL] Each of these constructs and answers SearchBuilder `null` (an exact match on one declared
-  `string` compares its text, `SPEC-D22.4`): an `Integer` and a `Boolean` column declared
+- **SPEC-D22.2** [SQL] Each of these constructs and answers as before (an exact match on a column declared `string`
+  compares its text, `SPEC-D22.4`): an `Integer` and a `Boolean` column declared
   `string`, an `Integer` declared `boolean`, an expression without a type declared `number`, a `Uuid` declared
   `string`, a `Date` and a `DateTime` column declared `string` or `boolean`; and the two fixes, judged by the
   expression's type: a `Boolean` cast to `Integer` declared `number` answers, and an `Integer` column given a `Date`
@@ -191,9 +191,11 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   mislead, or an expression that yields a number declared `number`); a PostgreSQL `INTERVAL` column declared `date` raises the same. Declared `string` or `boolean`,
   or undeclared, it constructs; undeclared, it is a string (PRD-D8): SearchBuilder `null` → no row, `<` →
   `invalid_filter`, a global search and a SearchBuilder `contains` answer without failing, on every database.
-- **SPEC-D22.4** [SQL] Given an `Integer` column `n`, a `Boolean` column `flag` and a `Date` column `day`, each
-  declared `string`, rows 1 (5, true, 2024-03-05), 2 (0, false, 2024-03-06) and 3 (NULL in each), and `t` the text
-  the database casts row 1's value to: on each column SearchBuilder `=` `t` in capitals → row 1, `=` `abc` → none,
+- **SPEC-D22.4** [SQL] Given an `Integer` column `n`, a `Numeric(10, 2)` column `amount`, a `Boolean` column `flag`, a
+  `Date` column `day`, a `DateTime` column `stamp`, a `Time` column `at` and, on PostgreSQL, an `INTERVAL` column
+  `span`, each declared `string`, rows 1 (5, 1.50, true, 2024-03-05, 2024-03-05 10:00, 10:30, 1 day 2 hours), 2 (0,
+  0.00, false, 2024-03-06, 2024-03-06 10:00, 11:30, 5 minutes) and 3 (NULL in each), and `t` the text the database
+  casts row 1's value to: on each column SearchBuilder `=` `t` in capitals → row 1, `=` `abc` → none,
   `!=` `abc` → rows 1, 2, 3; `multi_values` and ColumnControl's list `[t, "abc"]` → row 1. An exact match compares the
   column's text, as a search reads it, on every database.
 - **SPEC-D23.1** [OS] A number column declared with each kind that refuses a number (all but `double` and
