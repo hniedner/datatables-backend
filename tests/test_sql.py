@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import UTC
 from datetime import date
 from datetime import datetime
+from datetime import time as day_time
 from datetime import timedelta
 from datetime import timezone
 from decimal import Decimal
@@ -41,6 +42,7 @@ from sqlalchemy import Numeric
 from sqlalchemy import PrimaryKeyConstraint
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Time
 from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import case
@@ -1192,53 +1194,65 @@ def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(
     assert ids(untyped.fetch_sync(request('id', 'untyped', **criterion('untyped', '=', '5')), session)) == [1]
 
 
+#: The columns of `stored_as_other_types` that hold no text, with their values in rows 1 and 2; a PostgreSQL `INTERVAL`
+#: is added on PostgreSQL, the one engine that has it
+NO_TEXT_COLUMNS: dict[str, tuple[TypeEngine[Any], object, object]] = {
+    'n': (Integer(), 5, 0),
+    'amount': (Numeric(10, 2), Decimal('1.50'), Decimal('0.00')),
+    'flag': (Boolean(), True, False),
+    'day': (Date(), date(2024, 3, 5), date(2024, 3, 6)),
+    'stamp': (DateTime(), datetime(2024, 3, 5, 10, 0), datetime(2024, 3, 6, 10, 0)),
+    'at': (Time(), day_time(10, 30), day_time(11, 30)),
+}
+
+
 @pytest.fixture
 def stored_as_other_types(session: Session) -> tuple[SQLTable, dict[str, str]]:
-    """An integer, a boolean and a date column declared `string`, beside an `Enum` declared `fold_case=False`, and
-    the text this database gives the stored integer 5, true and 2024-03-05."""
+    """The columns of `NO_TEXT_COLUMNS` declared `string`, beside an `Enum` declared `fold_case=False`, and the text
+    this database casts each of row 1's values to."""
+    columns = dict(NO_TEXT_COLUMNS)
+    if session.get_bind().dialect.name == 'postgresql':
+        columns['span'] = (postgresql.INTERVAL(), timedelta(days=1, hours=2), timedelta(minutes=5))
     tags = Table(
         'dtb_test_tags',
         MetaData(),
         SQLColumn('id', Integer, primary_key=True, autoincrement=False),
-        SQLColumn('n', Integer, nullable=True),
-        SQLColumn('flag', Boolean, nullable=True),
-        SQLColumn('day', Date, nullable=True),
+        *(SQLColumn(name, sql_type, nullable=True) for name, (sql_type, _, _) in columns.items()),
         SQLColumn('size', Enum('Small', 'LARGE', name='dtb_test_size'), nullable=True),
     )
     tags.create(session.connection())
     session.execute(
         tags.insert(),
         [
-            {'id': 1, 'n': 5, 'flag': True, 'day': date(2024, 3, 5), 'size': 'Small'},
-            {'id': 2, 'n': 0, 'flag': False, 'day': date(2024, 3, 6), 'size': 'LARGE'},
-            {'id': 3, 'n': None, 'flag': None, 'day': None, 'size': None},
+            {'id': 1, 'size': 'Small', **{name: first for name, (_, first, _) in columns.items()}},
+            {'id': 2, 'size': 'LARGE', **{name: second for name, (_, _, second) in columns.items()}},
+            {'id': 3, 'size': None, **dict.fromkeys(columns)},
         ],
     )
-    texts = session.execute(
-        select(cast(tags.c.n, String), cast(tags.c.flag, String), cast(tags.c.day, String)).where(tags.c.id == 1)
-    ).one()
+    texts = session.execute(select(*(cast(tags.c[name], String) for name in columns)).where(tags.c.id == 1)).one()
     table = SQLTable(
         tags,
         [
             Column('id'),
-            Column('n', type='string'),
-            Column('flag', type='string'),
-            Column('day', type='string'),
+            *(Column(name, type='string') for name in columns),
             Column('size', fold_case=False, options=True),
         ],
     )
-    return table, dict(zip(('n', 'flag', 'day'), texts, strict=True))
+    return table, dict(zip(columns, texts, strict=True))
 
 
-@pytest.mark.parametrize('name', ['n', 'flag', 'day'])
+@pytest.mark.parametrize('name', [*NO_TEXT_COLUMNS, 'span'])
 def test_an_exact_match_on_a_column_declared_string_compares_the_text_the_database_gives_it(
     session: Session, stored_as_other_types: tuple[SQLTable, dict[str, str]], name: str
 ):
-    """SPEC-D22.4: a column that stores a number, a boolean or a date declared `string` is matched exactly on its text,
-    as a search reads it. The value was compared with the column as it is stored: PostgreSQL has no operator for an
-    integer and text and refuses `abc` as a date, so every value raised; MySQL turned `abc` into 0 and found the row
-    holding 0; SQL Server failed converting it. Upper case is folded, as on any string column."""
+    """SPEC-D22.4: a column that stores a number, a boolean, a date, a time or (on PostgreSQL) an interval declared
+    `string` is matched exactly on its text, as a search reads it. The value was compared with the column as it is
+    stored: PostgreSQL has no operator for an integer and text and refuses `abc` as a date, so every value raised;
+    MySQL turned `abc` into 0 and found the row holding 0; SQL Server failed converting it. Upper case is folded, as
+    on any string column."""
     table, texts = stored_as_other_types
+    if name not in texts:
+        pytest.skip('SPEC-D22.4 reads an INTERVAL column on PostgreSQL only, the one engine that has the type')
     text = texts[name]
     for body, expected in [
         (criterion(name, '=', text.upper()), [1]),
@@ -1255,11 +1269,14 @@ def test_an_exact_match_on_an_enum_compared_as_sent_finds_no_row_for_a_value_it_
 ):
     """SPEC-D21.4: an `Enum` declared `fold_case=False`, and any `Enum` in a SearchPanes selection (PRD-F47), compare
     a value as sent; one that matches none of its labels holds no row. PostgreSQL read it as the native enum type and
-    refused it ("invalid input value for enum"), so the request raised. A label in other letters is left out: MySQL's
-    and SQL Server's collations match it, PostgreSQL's enum does not (PRD-D21)."""
+    refused it ("invalid input value for enum"), so the request raised. A label in other letters is the column's to
+    decide (PRD-D21): the case-insensitive default collations of MySQL, MariaDB and SQL Server match it, PostgreSQL's
+    enum and SQLite's text do not."""
     table, _ = stored_as_other_types
+    case_insensitive = session.get_bind().dialect.name in ('mysql', 'mariadb', 'mssql')
     for body, expected in [
         (criterion('size', '=', 'Small'), [1]),
+        (criterion('size', '=', 'small'), [1] if case_insensitive else []),
         (criterion('size', '=', 'huge'), []),
         (criterion('size', '!=', 'huge'), [1, 2, 3]),
         ({'column_search': {'size': {'multi_values': ['LARGE', 'huge']}}}, [2]),

@@ -83,6 +83,9 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
 - **SPEC-D8.10** [OS] A column declared `options=True` on a `wildcard` field, and one on a field without doc values,
   are reported by the check, naming the column and its option list; the same column without `options` on a
   `wildcard` field declared `orderable=False` is not.
+- **SPEC-D8.11** [OS] The field the key sorts by (a `text+keyword` key's `.keyword` sub-field) mapped in one index and
+  `unmapped` in two others raises, naming the column, the field, both indices and the fix (map it in every index, an
+  index template, or another key); a field `unmapped` in some indices still fits any other column (`SPEC-D8.5`).
 - **SPEC-D9.1** [all] A column search on `secret` with `Alpha` calls the hook once with `Alpha` and matches the stored
   `enc:Alpha` → rows 1; so does a hook object that is false as a bool, which was skipped before.
 - **SPEC-D10.1** [SQLite] A column declared as the expression `lower(colour)` is ordered by it: order asc → rows 3,
@@ -176,7 +179,8 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   a `Float` column declared `date`. The message names the fix: for a `Boolean`, declare it `boolean` or declare
   `cast(column, Integer)` a number; for a number column, declare it `number` or declare an expression that yields a
   date.
-- **SPEC-D22.2** [SQL] Each of these constructs and answers as before: an `Integer` and a `Boolean` column declared
+- **SPEC-D22.2** [SQL] Each of these constructs and answers SearchBuilder `null` (an exact match on one declared
+  `string` compares its text, `SPEC-D22.4`): an `Integer` and a `Boolean` column declared
   `string`, an `Integer` declared `boolean`, an expression without a type declared `number`, a `Uuid` declared
   `string`, a `Date` and a `DateTime` column declared `string` or `boolean`; and the two fixes, judged by the
   expression's type: a `Boolean` cast to `Integer` declared `number` answers, and an `Integer` column given a `Date`

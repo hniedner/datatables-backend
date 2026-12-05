@@ -124,8 +124,8 @@ async def _form(request: Request, body: bytes) -> Sequence[tuple[str, object]]:
     media type, the form's own included, whose parser in starlette 0.40 has no field limit.
 
     Raises:
-        ValueError: the body is not UTF-8, or holds more fields than Starlette reads; Starlette's parser answers its
-            own HTTP 400 for a multipart form it refuses, which is the client's malformed request (PRD-A9).
+        ValueError: the body is not UTF-8, or holds more fields than Starlette reads, or is a multipart form
+            Starlette's parser refuses with an HTTP 400 of its own, here the client's malformed request (PRD-A9).
     """
     media_type = request.headers.get('content-type', '').split(';')[0].strip().lower()
     if media_type == 'multipart/form-data':

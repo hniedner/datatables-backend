@@ -1192,9 +1192,7 @@ def test_sorting_uses_the_whole_string_and_puts_a_missing_value_lowest():
     assert client.searches[0]['sort'] == [
         {'title.keyword': {'order': 'desc', 'missing': '_last', 'unmapped_type': 'keyword'}},
         {'pages': {'order': 'asc', 'missing': '_first', 'unmapped_type': 'integer'}},
-        {
-            'id': {'order': 'desc', 'missing': '_last', 'unmapped_type': 'keyword'}
-        },  # PRD-O3: the key follows the first entry
+        {'id': {'order': 'desc', 'missing': '_last'}},  # PRD-O3: the key follows the first entry; it names no type
     ]
 
 
@@ -1214,12 +1212,12 @@ def test_sorting_uses_the_whole_string_and_puts_a_missing_value_lowest():
 def test_a_sort_names_the_type_an_index_without_the_field_assumes(column: Column, unmapped: str | None):
     """SPEC-O2.6: the field type of the column, so that an index that does not map the field sorts its documents as
     having no value (SPEC-O2.5). A `scaled_float` needs a scaling factor, so it names `double`, as it sorts; a number
-    without a declared kind names none."""
+    without a declared kind names none. The key names none: an index without it fails the search (SPEC-O2.7)."""
     client = Client()
     keyed = SearchTable('docs', [IndexColumn('id', text='keyword'), column], unique_key='id')
     keyed.fetch_sync(request('id', 'v', order=[{'column': 1, 'dir': 'asc'}]), client)
     expected = {'order': 'asc', 'missing': '_first'} | ({'unmapped_type': unmapped} if unmapped else {})
-    assert client.searches[0]['sort'][0] == {'v': expected}
+    assert client.searches[0]['sort'] == [{'v': expected}, {'id': {'order': 'asc', 'missing': '_first'}}]
 
 
 def test_an_order_on_analysed_text_is_refused_or_skipped_as_the_request_marks_it():
@@ -1231,7 +1229,7 @@ def test_an_order_on_analysed_text_is_refused_or_skipped_as_the_request_marks_it
     table.fetch_sync(request(*NAMES, flags={'body': {'orderable': False}}, order=order), client)
     assert client.searches[0]['sort'] == [
         {'pages': {'order': 'asc', 'missing': '_first', 'unmapped_type': 'integer'}},
-        {'id': {'order': 'asc', 'missing': '_first', 'unmapped_type': 'keyword'}},
+        {'id': {'order': 'asc', 'missing': '_first'}},
     ]
 
 
@@ -1263,10 +1261,13 @@ def keyed(key: str | tuple[str, ...], columns: list[Column] | None = None) -> Se
     return SearchTable('docs', columns or COLUMNS, unique_key=key)
 
 
-ID_ASC = {'id': {'order': 'asc', 'missing': '_first', 'unmapped_type': 'keyword'}}
-ID_DESC = {'id': {'order': 'desc', 'missing': '_last', 'unmapped_type': 'keyword'}}
+ID_ASC = {'id': {'order': 'asc', 'missing': '_first'}}
+ID_DESC = {'id': {'order': 'desc', 'missing': '_last'}}
 TITLE_DESC = {'title.keyword': {'order': 'desc', 'missing': '_last', 'unmapped_type': 'keyword'}}
 PAGES_ASC = {'pages': {'order': 'asc', 'missing': '_first', 'unmapped_type': 'integer'}}
+#: As keys, the two name no type for an index without the field (SPEC-O2.6)
+TITLE_KEY_DESC = {'title.keyword': {'order': 'desc', 'missing': '_last'}}
+PAGES_KEY_ASC = {'pages': {'order': 'asc', 'missing': '_first'}}
 
 
 def test_a_request_without_an_order_is_sent_in_the_keys_ascending_order():
@@ -1303,12 +1304,9 @@ def test_a_key_of_several_columns_follows_the_order_one_after_the_other():
     so it is named once."""
     client = Client()
     keyed(('title', 'id')).fetch_sync(request(*NAMES, order=[{'column': 1, 'dir': 'desc'}]), client)
-    assert client.searches[0]['sort'] == [TITLE_DESC, ID_DESC]
+    assert client.searches[0]['sort'] == [TITLE_KEY_DESC, ID_DESC]
     keyed(('author', 'id')).fetch_sync(request(*NAMES, order=[{'column': 3, 'dir': 'desc'}]), client)
-    assert client.searches[1]['sort'][1:] == [
-        {'meta.author.keyword': {'order': 'desc', 'missing': '_last', 'unmapped_type': 'keyword'}},
-        ID_DESC,
-    ]
+    assert client.searches[1]['sort'][1:] == [{'meta.author.keyword': {'order': 'desc', 'missing': '_last'}}, ID_DESC]
 
 
 def test_a_key_declared_unorderable_still_breaks_ties_but_cannot_be_ordered_by():
@@ -1406,9 +1404,7 @@ def test_a_reversed_page_asks_for_the_rows_from_the_end_and_is_shown_in_ascendin
     assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == (None, 10, 10)
     assert len(client.searches) == 1
     assert (client.searches[0]['from'], client.searches[0]['size']) == (from_, size)
-    assert client.searches[0]['sort'] == [
-        {'id': {'order': 'desc', 'missing': '_last', 'mode': 'min', 'unmapped_type': 'keyword'}}
-    ]
+    assert client.searches[0]['sort'] == [{'id': {'order': 'desc', 'missing': '_last', 'mode': 'min'}}]
     assert row_ids(response) == [str(number) for number in range(start + 1, start + size + 1)]
     assert client.counts == [EVERYTHING]  # the one count, the total being the filtered count (PRD-C8)
 
@@ -1434,7 +1430,7 @@ def test_a_reversed_page_flips_every_entry_of_the_order_with_the_mode_each_one_h
     assert client.searches[0]['sort'] == [
         {'title.keyword': {'order': 'asc', 'missing': '_first', 'mode': 'max', 'unmapped_type': 'keyword'}},
         {'pages': {'order': 'desc', 'missing': '_last', 'mode': 'min', 'unmapped_type': 'integer'}},
-        {'id': {'order': 'asc', 'missing': '_first', 'mode': 'max', 'unmapped_type': 'keyword'}},
+        {'id': {'order': 'asc', 'missing': '_first', 'mode': 'max'}},
     ]
 
 
@@ -1564,9 +1560,7 @@ def test_all_rows_beyond_the_result_window_follow_the_reversed_page_or_its_refus
     else:
         assert row_ids(response) == expected
         assert [(body['from'], body['size']) for body in client.searches] == [(0, len(expected))]
-        assert client.searches[0]['sort'] == [
-            {'id': {'order': 'desc', 'missing': '_last', 'mode': 'min', 'unmapped_type': 'keyword'}}
-        ]
+        assert client.searches[0]['sort'] == [{'id': {'order': 'desc', 'missing': '_last', 'mode': 'min'}}]
 
 
 async def test_the_async_fetch_answers_all_rows_and_refuses_them_like_the_sync_one():
@@ -1639,7 +1633,7 @@ def test_a_column_declared_for_the_document_id_reads_the_hits_id():
     response = keyed('pages', DOC_COLUMNS).fetch_sync(request('_id', 'pages'), client)
     assert response.data == [{'_id': 'x7', 'pages': 3}]
     assert client.searches[0]['_source'] == ['pages']
-    assert client.searches[0]['sort'] == [PAGES_ASC]  # the key is the one declared; `_id` is not sorted on
+    assert client.searches[0]['sort'] == [PAGES_KEY_ASC]  # the key is the one declared; `_id` is not sorted on
 
 
 def test_an_order_on_a_column_of_the_document_id_is_refused_or_skipped_as_the_request_marks_it():
@@ -1652,7 +1646,7 @@ def test_an_order_on_a_column_of_the_document_id_is_refused_or_skipped_as_the_re
     keyed('pages', DOC_COLUMNS).fetch_sync(
         request('_id', 'pages', flags={'_id': {'orderable': False}}, order=order), client
     )
-    assert client.searches[0]['sort'] == [PAGES_ASC]
+    assert client.searches[0]['sort'] == [PAGES_KEY_ASC]
 
 
 def test_a_column_of_the_document_id_declared_orderable_is_a_schema_error():

@@ -69,12 +69,13 @@ engine.
 - **An exact match can be sent plain.** It folds case by default, which a plain index on the column cannot serve:
   declare an indexed column with `fold_case=False`, and its exact matches are sent plain and follow the column's
   collation or the field's mapping. A column with a `search_value` hook is compared that way too.
-- **Only a plain string column is folded.** In SQL an exact match ignores case on a column whose SQLAlchemy type
-  is a string type (`String`, `Text`, `Unicode`, `CHAR` and the like) or an `Enum`, which is searched and compared
-  as text. **The exceptions:** a column with a type of its own (a `TypeDecorator`, SQLAlchemy's `Uuid`) compares as
-  that type compares, since it converts values in its own way; an expression declared without a type is compared as
-  sent. A number, boolean, date or time column declared `type='string'` is compared as its text, the text a search
-  reads, and folded like a string column; PostgreSQL could not compare it with text at all. On PostgreSQL a native
+- **Only a column the library can read as text is folded.** In SQL an exact match ignores case on a column whose
+  SQLAlchemy type is a string type (`String`, `Text`, `Unicode`, `CHAR` and the like) or an `Enum`, which is searched
+  and compared as text, and on a number, boolean, date, time or PostgreSQL `INTERVAL` column declared
+  `type='string'`, which is compared as its text, the text a search reads (compared as stored, PostgreSQL could not
+  compare it with text at all). **The exceptions:** a column with a type of its own (a `TypeDecorator`, SQLAlchemy's
+  `Uuid`) compares as that type compares, since it converts values in its own way; an expression declared without a
+  type is compared as sent. On PostgreSQL a native
   `Enum` compared as sent (`fold_case=False`, a SearchPanes selection) finds no row for a value that is none of its
   labels, which PostgreSQL would refuse. To have an expression folded, give it a
   string type: `func.upper(users.c.name, type_=String)` or `literal_column('upper(name)', String)`. A SQL function

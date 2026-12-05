@@ -281,7 +281,7 @@ def test_a_multipart_form_starlette_refuses_is_answered_422():
 
 
 def test_a_json_body_over_a_megabyte_is_read_under_a_form_content_type():
-    """SPEC-A9.4: Starlette's form parser refuses a field over 1 MB (HTTP 400); a JSON body never reaches it."""
+    """SPEC-A9.4: a JSON body is read as JSON under the form Content-Type, whatever its size; no form parser sees it."""
     body = json.dumps({'draw': 2, 'columns': [{'data': f'column-{i}'} for i in range(60_000)]})
     assert len(body) > 1_048_576
     response = client.post('/echo', content=body, headers={'content-type': FORM_TYPE})

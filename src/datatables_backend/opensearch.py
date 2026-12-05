@@ -577,6 +577,7 @@ class SearchTable:
             or _keyword_mismatch(column, fields)
             or _index_mismatch(column, fields)
             or _sort_mismatch(column, fields, key=column in self.unique_key)
+            or _key_mismatch(column, fields, key=column in self.unique_key)
             or _list_mismatch(column, fields)
         )
 
@@ -1196,6 +1197,22 @@ def _sort_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | No
     )
 
 
+def _key_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | None:
+    """Whether every index maps the field the key sorts ``column`` by. An order on another column names the type an
+    index without its field assumes (``_unmapped_type``); the key does not, so that a key some documents lack fails
+    loudly instead of leaving their order to chance, and a search fails on an index that does not map it."""
+    field = _keyword(column) or column.source
+    unmapped = fields.get(field, {}).get('unmapped')
+    if not key or unmapped is None:
+        return None
+    indices = ', '.join(cast('list[str]', unmapped.get('indices', [])))
+    return (
+        f'The column "{column.name}" is the key, sorted by "{field}", which is not mapped in {indices}, so every '
+        'search fails on them. Map the field in every index (an index template does it, also for an index a rollover '
+        'creates before its first document), or name another key.'
+    )
+
+
 def _list_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     """Whether the field ``column``'s option list reads can be listed: one without doc values answers ``aggregatable:
     false``, and a ``terms`` aggregation on a ``wildcard`` field returns wrong buckets (OpenSearch issue 22992, open on
@@ -1598,18 +1615,21 @@ def _sort(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list
         placed = {'order': 'desc', 'missing': '_last'} if reverse else {'order': 'asc', 'missing': '_first'}
         if flip:
             placed['mode'] = 'max' if original else 'min'
-        if (unmapped := _unmapped_type(column)) is not None:
+        if (unmapped := _unmapped_type(column, key)) is not None:
             placed['unmapped_type'] = unmapped
         sort.append({name: placed})
     return sort
 
 
-def _unmapped_type(column: Column) -> str | None:
+def _unmapped_type(column: Column, key: tuple[Column, ...]) -> str | None:
     """The field type a sort assumes on an index that does not map the column's field, whose documents then have no
     value: without it OpenSearch fails that index's shards (PRD-O2), as one of a pattern or an alias that predates the
     field does. A number column names its declared kind, a ``scaled_float`` a ``double``, which is how it sorts, since
     a ``scaled_float`` needs its scaling factor; one without a kind names none, as the sort type it would assume might
-    not be the field's."""
+    not be the field's. The key names none either: its order is what keeps a page stable, so an index that does not
+    map it fails loudly (PRD section 5; ``check_mapping`` reports it) and never sorts its documents as tied."""
+    if any(column is part for part in key):
+        return None
     match _type_of(column):
         case 'string':
             return 'keyword'

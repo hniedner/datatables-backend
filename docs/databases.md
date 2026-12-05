@@ -321,9 +321,10 @@ or an OpenSearch setting has an entry below.
 
 ### An exact match on a column with a type of its own, or on an untyped expression, is not folded
 
-- **What you see:** the library folds an exact match only on a column whose SQL type is a string type or an `Enum`. A
-  `TypeDecorator`, `Uuid` and an expression declared without a type are compared as sent, as the database compares
-  them. The rule, and how to give an expression a string type, are in
+- **What you see:** the library folds an exact match only on a column whose SQL type is a string type or an `Enum`, or
+  one that holds no text (a number, a boolean, a date, a time, a PostgreSQL `INTERVAL`) declared `string`, which is
+  compared as its text. A `TypeDecorator`, `Uuid` and an expression declared without a type are compared as sent, as
+  the database compares them. The rule, and how to give an expression a string type, are in
   [Types and matching](rules.md#types-and-matching).
 - **Example:** `upper(kind)` over a column with a case-sensitive collation, declared without a type: `=` `rEd` finds no
   row holding `RED`; given `String`, it finds them.
@@ -477,6 +478,23 @@ the count statement with its bound values, and it sees nothing else.
   (commit 557168a, 2026-11-23; no CI run id was kept): the default setting, the accepted sort and its exact reverse,
   the 300 bytes of field data, and the deprecation line in the server's log.
 - **Requirement:** PRD-D11.
+
+### Every index of a pattern must map the key
+
+- **What you see:** over a pattern or an alias, an index that does not map the key's field (for a `text+keyword` key,
+  its `.keyword` sub-field) fails every search on its shards, and the answer raises `PartialResultError`: OpenSearch
+  answers `No mapping found for [...] in order to sort on`. An empty index a rollover creates before its first document
+  is such an index when no index template maps the field. The same holds for an ordered number column declared without
+  `number=` (INFERRED: its sort names no `unmapped_type` either; not run). Any other sorted field that an index does not map sorts that index's documents as having no value: the
+  sort names `unmapped_type` for it, and not for the key, so that documents without a key fail loudly instead of
+  being paged in an order left to chance.
+- **What to do:** map the key in every index, best through the index template the pattern's indices are created from;
+  declare `number=` on a number column. `check_mapping` names each index that does not map the key.
+- **How it is known:** MEASURED by `tests/test_opensearch_live.py` on OpenSearch 3.10.0 and 2.19.7 in CI, over the
+  indices `dtb-test-docs` and `dtb-test-docs-lines`, the second of which maps only `id` and `secret`
+  (`test_a_key_an_index_does_not_map_fails_every_search`, and the order on the other fields in
+  `test_an_order_on_a_field_an_index_does_not_map_puts_its_documents_with_those_without_a_value`).
+- **Requirement:** PRD-O2, PRD-O3.
 
 ### A field of several values sorts by another value in each direction
 

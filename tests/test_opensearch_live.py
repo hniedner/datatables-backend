@@ -28,6 +28,7 @@ import pytest
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
+from datatables_backend import PartialResultError
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend.opensearch import IndexColumn
@@ -407,6 +408,20 @@ def test_an_order_on_a_field_an_index_does_not_map_puts_its_documents_with_those
     for direction, expected in (('asc', ascending), ('desc', ascending[::-1])):
         response = across.fetch_sync(request(*names, order=[{'column': column, 'dir': direction}]), client)
         assert ids(response) == expected, direction
+
+
+def test_a_key_an_index_does_not_map_fails_every_search(client: OpenSearch):
+    """SPEC-O2.7, PRD section 5: the key's sort names no type for an index without its field, so the shard of
+    `dtb-test-docs-lines`, which does not map `title`, fails, and the answer raises instead of leaving the order of its
+    documents to chance. `check_mapping` names the index (SPEC-D8.11)."""
+    keyed_by_title = SearchTable(f'{INDEX},{LINES_INDEX}', [IndexColumn('id', text='keyword'), IndexColumn('title')],
+                                 unique_key='title')  # fmt: skip
+    with pytest.raises(PartialResultError):
+        keyed_by_title.fetch_sync(request('id', 'title'), client)
+    with pytest.raises(
+        SchemaError, match=f'"title" is the key, sorted by "title.keyword", which is not mapped in {LINES_INDEX},'
+    ):
+        keyed_by_title.check_mapping_sync(client)
 
 
 # -- searches ---

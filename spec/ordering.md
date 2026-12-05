@@ -28,9 +28,11 @@ lists rows in the order they come back.
 - **SPEC-O2.5** [OS] A table over two indices, the second mapping none of the sorted fields but the key: an order on a
   string, a number, a date or a boolean column puts the second index's documents with those that lack a value (first
   ascending, last descending, ties by the key), and no shard fails.
-- **SPEC-O2.6** [OS] Recording: each sort entry names `unmapped_type`, the column's field type: `keyword` for a string
-  (its keyword field), `date`, `boolean`, a number's declared kind (`half_float`, `unsigned_long`), `double` for a
-  `scaled_float`, and none for a number without a declared kind.
+- **SPEC-O2.6** [OS] Recording: each sort entry but the key's names `unmapped_type`, the column's field type: `keyword`
+  for a string (its keyword field), `date`, `boolean`, a number's declared kind (`half_float`, `unsigned_long`),
+  `double` for a `scaled_float`, and none for a number without a declared kind. The key's entry names none.
+- **SPEC-O2.7** [OS] A table over two indices whose key the second does not map (`title`, a `text+keyword` key) raises
+  `PartialResultError` on a request, and `check_mapping_sync` raises `SchemaError` naming that index (`SPEC-D8.11`).
 - **SPEC-O3.1** [all] Given rows 5 and 6 with `colour` `blue` like row 3: order `colour` asc → the blue rows come as
   3, 5, 6; desc → 6, 5, 3 (the key follows the first applied entry).
 - **SPEC-O3.2** [all] Given rows 5 and 6 as in O3.1: for every `length` from 1 to 6 over rows 1 to 6 ordered by
