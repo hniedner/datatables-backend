@@ -11,6 +11,17 @@ and the versioning policy is in the README.
   form Content-Type and `multipart/form-data` Starlette's parser answered its own HTTP 400 naming its limit, and with
   starlette 0.40 a form under the form Content-Type had no limit at all. A form under the form Content-Type is now
   read as UTF-8; one that is not UTF-8 is answered 422 too.
+- On SQL, an exact match (SearchBuilder `=` and `!=`, a column search's `multi_values`, ColumnControl's list) on a
+  number, boolean, date or time column declared `type='string'` compares the column's text, folded like a string
+  column. It compared the value with the column as stored: PostgreSQL raised for every value, MySQL found the rows
+  holding 0 for `abc`, and SQL Server raised converting it.
+- On PostgreSQL, an exact match on a native `Enum` compared as sent (declared `fold_case=False`, or a SearchPanes
+  selection) finds no row for a value that is none of its labels. PostgreSQL refused the value and the request raised.
+- On OpenSearch, a sort names the field type an index assumes when it does not map the field (`unmapped_type`), so a
+  table over a pattern or an alias whose indices do not all map a sorted field puts those documents with the ones
+  without a value. The shards of such an index failed and every request sorted on that field raised
+  `PartialResultError`; since the key is sorted on every request, a key some index lacked failed them all. A number
+  column without a declared kind still names none.
 
 ## [0.9.4] - 2026-12-03
 

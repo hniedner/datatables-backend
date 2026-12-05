@@ -1598,8 +1598,26 @@ def _sort(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list
         placed = {'order': 'desc', 'missing': '_last'} if reverse else {'order': 'asc', 'missing': '_first'}
         if flip:
             placed['mode'] = 'max' if original else 'min'
+        if (unmapped := _unmapped_type(column)) is not None:
+            placed['unmapped_type'] = unmapped
         sort.append({name: placed})
     return sort
+
+
+def _unmapped_type(column: Column) -> str | None:
+    """The field type a sort assumes on an index that does not map the column's field, whose documents then have no
+    value: without it OpenSearch fails that index's shards (PRD-O2), as one of a pattern or an alias that predates the
+    field does. A number column names its declared kind, a ``scaled_float`` a ``double``, which is how it sorts, since
+    a ``scaled_float`` needs its scaling factor; one without a kind names none, as the sort type it would assume might
+    not be the field's."""
+    match _type_of(column):
+        case 'string':
+            return 'keyword'
+        case 'date' | 'boolean' as kind:
+            return kind
+        case 'number':
+            kind = column.number if isinstance(column, IndexColumn) else None
+            return 'double' if kind == 'scaled_float' else kind
 
 
 def _get(source: Mapping[str, object], path: str) -> object:

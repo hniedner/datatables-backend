@@ -166,10 +166,10 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
 - **SPEC-D21.3** [all] With `colour` declared `fold_case=False`: SearchBuilder `contains` `RED` → rows 1, 2, 4 (a
   search still ignores case, PRD-F9).
 - **SPEC-D21.4** [SQL] Given an `Enum('Small', 'LARGE')` column `size` declared `fold_case=False` and `options=True`,
-  rows 1 `Small`, 2 `LARGE`, 3 NULL: SearchBuilder `=` `Small` → row 1, `=` `small` → none, `!=` `small` → rows 1, 2,
+  rows 1 `Small`, 2 `LARGE`, 3 NULL: SearchBuilder `=` `Small` → row 1, `=` `huge` → none, `!=` `huge` → rows 1, 2,
   3; `multi_values` `["LARGE", "huge"]` → row 2; ColumnControl's list `["huge"]` → none; a SearchPanes selection of
   `huge` → none, of `huge` and `Small` → row 1. A value that is none of the labels holds no row, on every database
-  (PostgreSQL refuses to compare a native enum with any other text).
+  (PostgreSQL refuses to compare a native enum with any other text, so only a label is sent there).
 - **SPEC-D22.1** [SQL] Each of these raises `SchemaError` at construction, naming the column: a `String` column
   declared `number`, `date` or `boolean`; a `Date` and a `DateTime` column declared `number`; a `TypeDecorator`
   storing a `String` declared `number`; a `Boolean` column declared `number` or `date`; an `Integer`, a `Numeric` and

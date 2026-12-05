@@ -700,7 +700,9 @@ folds as the field's analyser does; on a column with a search-value hook (PRD-D9
 matches of a column declared with `fold_case=False` (PRD-D21), whose searches fold as on any column, the library adds no
 case folding: the comparison follows the column's collation or the field's mapping. In SQL the library folds a column
 whose own SQL type is a string type or an `Enum`; a column with a type of its own (a `TypeDecorator`, SQLAlchemy's
-`Uuid`) and an expression declared without a type are compared and searched as sent.
+`Uuid`) and an expression declared without a type are compared and searched as sent. A number, boolean, date or time
+column declared `string` is compared as its text, folded as a string column is (SPEC-D22.4), and on PostgreSQL a
+native `Enum` compared as sent finds no row for a value that is none of its labels (SPEC-D21.4).
 
 - **Reason:** Case-insensitivity is portable, and the spec picks each database's means; SQLite's LIKE folds ASCII only
   (MEASURED: `'ÄPFEL' LIKE '%äpfel%'` is false). On a `term` and a `wildcard` query OpenSearch's `case_insensitive`
@@ -1227,7 +1229,8 @@ entry is refused, wherever that entry stands among the others.
 #### PRD-O2
 
 NULL is the lowest value: first ascending, last descending, on every backend. On a boolean column false sorts before
-true, so ascending is NULL, false, true.
+true, so ascending is NULL, false, true. On OpenSearch a document of an index that does not map the sorted field, as
+in a pattern or an alias whose indices differ, has no value either (SPEC-O2.5).
 
 - **Reason:** One answer on every database (their defaults differ: PostgreSQL puts NULL last ascending, and OpenSearch
   a missing value last in either direction, INFERRED from its documentation), as DataTables' client sorts an empty value

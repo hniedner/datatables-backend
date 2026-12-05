@@ -1254,13 +1254,14 @@ def test_an_exact_match_on_an_enum_compared_as_sent_finds_no_row_for_a_value_it_
     session: Session, stored_as_other_types: tuple[SQLTable, dict[str, str]]
 ):
     """SPEC-D21.4: an `Enum` declared `fold_case=False`, and any `Enum` in a SearchPanes selection (PRD-F47), compare
-    a value as sent; one that is none of its labels holds no row. PostgreSQL read it as the native enum type and
-    refused it ("invalid input value for enum"), so the request raised."""
+    a value as sent; one that matches none of its labels holds no row. PostgreSQL read it as the native enum type and
+    refused it ("invalid input value for enum"), so the request raised. A label in other letters is left out: MySQL's
+    and SQL Server's collations match it, PostgreSQL's enum does not (PRD-D21)."""
     table, _ = stored_as_other_types
     for body, expected in [
         (criterion('size', '=', 'Small'), [1]),
-        (criterion('size', '=', 'small'), []),
-        (criterion('size', '!=', 'small'), [1, 2, 3]),
+        (criterion('size', '=', 'huge'), []),
+        (criterion('size', '!=', 'huge'), [1, 2, 3]),
         ({'column_search': {'size': {'multi_values': ['LARGE', 'huge']}}}, [2]),
         ({'flags': columncontrol_list('size', ['huge'])}, []),
         ({'searchPanes': {'size': ['huge']}}, []),
