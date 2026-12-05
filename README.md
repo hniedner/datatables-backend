@@ -28,6 +28,16 @@ DataTables expects.
   `fetch`.
 - **Typed:** Pydantic models for the request and the answer, and type hints throughout (`py.typed`).
 
+## Frontends
+
+Any client that sends DataTables' server-side request, the protocol of DataTables 1.10 and later, is answered:
+
+| Frontend | Status |
+|---|---|
+| [DataTables](https://datatables.net) 3 and 2, with or without jQuery, and its ColumnControl, SearchBuilder and SearchPanes extensions | Tested: the requests the example's pages send ([Tested with](#tested-with)) |
+| [SvelteDT](https://github.com/hniedner/sveltedt), a data table for Svelte 5 (before its 1.0) | Tested: the requests its connection helper sends, in each of its forms |
+| DataTables' components for [React](https://datatables.net/manual/components/react) and [Vue](https://github.com/DataTables/Vue), and [angular-datatables](https://github.com/l-lin/angular-datatables) | Each runs DataTables itself, so it sends the same request; not tested on its own |
+
 ## Install
 
 ```sh
@@ -226,6 +236,7 @@ other failure raises.
 | Oldest supported | SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, FastAPI 0.133 |
 | DataTables 3.1.6 | ColumnControl 2.1.3, Select 4.1.1, SearchPanes 3.0.1, DateTime 2.2.0, SearchBuilder 2.1.1 |
 | DataTables 2.3.8 | jQuery 4.1.0, ColumnControl 1.2.1, Select 3.1.3, SearchPanes 2.3.5, DateTime 1.6.3, SearchBuilder 1.8.4 |
+| SvelteDT | The 14 requests of its connection helper's contract, each as a bracketed form, a dotted form and JSON, on SQLite and OpenSearch |
 
 The DataTables versions are tested through the requests each page of the example sends, captured in jsdom. DataTables
 1.10 and later send the same protocol, but 1.x is not tested. The current major and the one before it are tested, and a
