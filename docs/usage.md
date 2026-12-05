@@ -347,6 +347,43 @@ A JSON body has no such limit, and nothing here limits the size of a body: 4.5 M
 
 Source: `parse_datatables_request` in `datatables_backend/fastapi.py`; SPEC-A9.1 to A9.8; `tests/test_readme.py`.
 
+## Show a user's error on the page
+
+A user's mistake comes back as HTTP 200 with `error` and `errorCode` in the answer. DataTables shows an `error` in a
+browser `alert()` unless `DataTable.ext.errMode` says otherwise, and `errMode: 'none'` would also hide its own
+configuration warnings. This page logs them instead and shows the error in an element of its own, `#users-error`:
+
+```js
+DataTable.ext.errMode = (settings, techNote, message) => console.warn(message); // no alert(); the page shows the error
+
+const table = new DataTable('#users', {
+  serverSide: true,
+  processing: true,
+  ajax: { url: '/users/table', type: 'POST' },
+  columns: [{ data: 'id' }, { data: 'email' }, { data: 'team' }],
+});
+
+table.on('xhr', (e, settings, json) => {
+  // json is null after an HTTP error (a 422 or 500): DataTables fires `xhr` with no JSON
+  document.querySelector('#users-error').textContent = json?.error ?? ''; // json.errorCode is the stable code
+  // After a failed request DataTables leaves "Processing..." showing until a later request succeeds
+  if (!json) table.table().container().querySelector('.dt-processing').style.display = 'none';
+});
+```
+
+What was checked, in DataTables 3.1.5 and 3.1.6: the source of both (the default `errMode` is `'alert'`, and a failed
+request fires `xhr` with a null `json`: `js/dataTables.js` line 5582 in 3.1.5, 5587 in 3.1.6), and the requests each
+sends, in jsdom ([decision 007](decisions/007-columncontrol-wire-form.md): both, with ColumnControl 2.1.3;
+[the example](../examples/)'s pages: 3.1.6, and 2.3.8 with ColumnControl 1.2.1, which send the same requests).
+
+The indicator line works around DataTables itself. A server-side draw sets `doingDraw` and returns to wait for the
+answer, and only a drawn answer clears it; while it is set, `processingDisplay(settings, false)` returns early. So after
+a failed request both DataTables' own call to hide the indicator and `processing(false)` do nothing (`js/dataTables.js`
+in 3.1.6, lines 6386, 6401, 5596 and 3696; in 2.3.8 the flag is `bDrawing`, lines 3462, 3482, 4260 and 5061). Run in
+jsdom on both: without the line, the indicator stays until a later request succeeds; with it, it hides at once and shows
+again on the next request. Reported upstream as
+[DataTables/DataTablesSrc#417](https://github.com/DataTables/DataTablesSrc/issues/417).
+
 ## What a FastAPI route returns
 
 Return `fetch(...).to_dict()`, as the README does, or the `DTResponse` itself from a route annotated `-> DTResponse`:
@@ -652,8 +689,23 @@ reads was run in [decision 020](decisions/020-searchpanes-on-the-wire.md).
 
 ## ColumnControl list options from the data
 
-A ColumnControl list (`searchList`) shows the options you give it as static `options` on the control, as the README
-shows, or, with no `options`, the list the answer carries. Every answer carries `columnControl` for each request
+A ColumnControl list (`searchList`) shows the options you give it as static `options` on the control:
+
+```js
+columns: [
+  {
+    data: 'status',
+    columnControl: [[{
+      extend: 'searchList',
+      options: [{ label: 'Open', value: 'open' }, { label: 'Closed', value: 'closed' }],
+    }]],
+  },
+],
+```
+
+A value is text or a whole number, and a list with static `options` ignores the options in the answer
+([decision 007](decisions/007-columncontrol-wire-form.md#the-lists-options-under-server-side-processing-167)). With no
+`options`, it shows the list the answer carries. Every answer carries `columnControl` for each request
 column whose declared column has `options=True`, keyed by the request column's `name`, else its `data`: each distinct
 value as `{label, value}` under the table's `base_filter` and the request's `scope`, the label HTML-escaped as in a
 SearchPanes entry, and the rows with no value as `{label: '', value: ''}`, which ColumnControl shows as "Empty" and
@@ -679,8 +731,7 @@ async def tickets_table(params: DataTablesParams, session: SessionDep) -> dict[s
 
 Read it under the table's `base_filter` and the request's `scope`, as the rows are read: read without them, the list
 offers values from rows the user may not see. Use text or whole-number values (PRD-F45 reads a list's values as
-text), HTML-escape the label, and add the list to every answer, a refused one included. A list with static `options`
-ignores the answer's.
+text), HTML-escape the label, and add the list to every answer, a refused one included.
 
 ## SearchBuilder options from the data
 
