@@ -165,6 +165,11 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   `case_insensitive`, and `multi_values` `["red", "blue"]` one `terms` query.
 - **SPEC-D21.3** [all] With `colour` declared `fold_case=False`: SearchBuilder `contains` `RED` → rows 1, 2, 4 (a
   search still ignores case, PRD-F9).
+- **SPEC-D21.4** [SQL] Given an `Enum('Small', 'LARGE')` column `size` declared `fold_case=False` and `options=True`,
+  rows 1 `Small`, 2 `LARGE`, 3 NULL: SearchBuilder `=` `Small` → row 1, `=` `small` → none, `!=` `small` → rows 1, 2,
+  3; `multi_values` `["LARGE", "huge"]` → row 2; ColumnControl's list `["huge"]` → none; a SearchPanes selection of
+  `huge` → none, of `huge` and `Small` → row 1. A value that is none of the labels holds no row, on every database
+  (PostgreSQL refuses to compare a native enum with any other text).
 - **SPEC-D22.1** [SQL] Each of these raises `SchemaError` at construction, naming the column: a `String` column
   declared `number`, `date` or `boolean`; a `Date` and a `DateTime` column declared `number`; a `TypeDecorator`
   storing a `String` declared `number`; a `Boolean` column declared `number` or `date`; an `Integer`, a `Numeric` and
@@ -182,6 +187,11 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   mislead, or an expression that yields a number declared `number`); a PostgreSQL `INTERVAL` column declared `date` raises the same. Declared `string` or `boolean`,
   or undeclared, it constructs; undeclared, it is a string (PRD-D8): SearchBuilder `null` → no row, `<` →
   `invalid_filter`, a global search and a SearchBuilder `contains` answer without failing, on every database.
+- **SPEC-D22.4** [SQL] Given an `Integer` column `n`, a `Boolean` column `flag` and a `Date` column `day`, each
+  declared `string`, rows 1 (5, true, 2024-03-05), 2 (0, false, 2024-03-06) and 3 (NULL in each), and `t` the text
+  the database casts row 1's value to: on each column SearchBuilder `=` `t` in capitals → row 1, `=` `abc` → none,
+  `!=` `abc` → rows 1, 2, 3; `multi_values` and ColumnControl's list `[t, "abc"]` → row 1. An exact match compares the
+  column's text, as a search reads it, on every database.
 - **SPEC-D23.1** [OS] A number column declared with each kind that refuses a number (all but `double` and
   `scaled_float` without `scaling_factor`, which `SPEC-D23.21` covers), SearchBuilder `=`: a value OpenSearch answers is sent and answered, and one it refuses is answered
   with `invalid_number` and nothing sent. The pairs are the last value answered and the first refused (the last and

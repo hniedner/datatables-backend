@@ -1192,6 +1192,83 @@ def test_a_declared_type_that_can_match_or_is_not_judged_constructs_and_answers(
     assert ids(untyped.fetch_sync(request('id', 'untyped', **criterion('untyped', '=', '5')), session)) == [1]
 
 
+@pytest.fixture
+def stored_as_other_types(session: Session) -> tuple[SQLTable, dict[str, str]]:
+    """An integer, a boolean and a date column declared `string`, beside an `Enum` declared `fold_case=False`, and
+    the text this database gives the stored integer 5, true and 2024-03-05."""
+    tags = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('n', Integer, nullable=True),
+        SQLColumn('flag', Boolean, nullable=True),
+        SQLColumn('day', Date, nullable=True),
+        SQLColumn('size', Enum('Small', 'LARGE', name='dtb_test_size'), nullable=True),
+    )
+    tags.create(session.connection())
+    session.execute(
+        tags.insert(),
+        [
+            {'id': 1, 'n': 5, 'flag': True, 'day': date(2024, 3, 5), 'size': 'Small'},
+            {'id': 2, 'n': 0, 'flag': False, 'day': date(2024, 3, 6), 'size': 'LARGE'},
+            {'id': 3, 'n': None, 'flag': None, 'day': None, 'size': None},
+        ],
+    )
+    texts = session.execute(
+        select(cast(tags.c.n, String), cast(tags.c.flag, String), cast(tags.c.day, String)).where(tags.c.id == 1)
+    ).one()
+    table = SQLTable(
+        tags,
+        [
+            Column('id'),
+            Column('n', type='string'),
+            Column('flag', type='string'),
+            Column('day', type='string'),
+            Column('size', fold_case=False, options=True),
+        ],
+    )
+    return table, dict(zip(('n', 'flag', 'day'), texts, strict=True))
+
+
+@pytest.mark.parametrize('name', ['n', 'flag', 'day'])
+def test_an_exact_match_on_a_column_declared_string_compares_the_text_the_database_gives_it(
+    session: Session, stored_as_other_types: tuple[SQLTable, dict[str, str]], name: str
+):
+    """SPEC-D22.4: a column that stores a number, a boolean or a date declared `string` is matched exactly on its text,
+    as a search reads it. The value was compared with the column as it is stored: PostgreSQL has no operator for an
+    integer and text and refuses `abc` as a date, so every value raised; MySQL turned `abc` into 0 and found the row
+    holding 0; SQL Server failed converting it. Upper case is folded, as on any string column."""
+    table, texts = stored_as_other_types
+    text = texts[name]
+    for body, expected in [
+        (criterion(name, '=', text.upper()), [1]),
+        (criterion(name, '=', 'abc'), []),
+        (criterion(name, '!=', 'abc'), [1, 2, 3]),
+        ({'column_search': {name: {'multi_values': [text, 'abc']}}}, [1]),
+        ({'flags': columncontrol_list(name, [text, 'abc'])}, [1]),
+    ]:
+        assert ids(table.fetch_sync(request('id', name, **body), session)) == expected, (body, text)
+
+
+def test_an_exact_match_on_an_enum_compared_as_sent_finds_no_row_for_a_value_it_does_not_hold(
+    session: Session, stored_as_other_types: tuple[SQLTable, dict[str, str]]
+):
+    """SPEC-D21.4: an `Enum` declared `fold_case=False`, and any `Enum` in a SearchPanes selection (PRD-F47), compare
+    a value as sent; one that is none of its labels holds no row. PostgreSQL read it as the native enum type and
+    refused it ("invalid input value for enum"), so the request raised."""
+    table, _ = stored_as_other_types
+    for body, expected in [
+        (criterion('size', '=', 'Small'), [1]),
+        (criterion('size', '=', 'small'), []),
+        (criterion('size', '!=', 'small'), [1, 2, 3]),
+        ({'column_search': {'size': {'multi_values': ['LARGE', 'huge']}}}, [2]),
+        ({'flags': columncontrol_list('size', ['huge'])}, []),
+        ({'searchPanes': {'size': ['huge']}}, []),
+        ({'searchPanes': {'size': ['huge', 'Small']}}, [1]),
+    ]:
+        assert ids(table.fetch_sync(request('id', 'size', **body), session)) == expected, body
+
+
 @pytest.mark.parametrize('sql_type', [Interval(), postgresql.INTERVAL()], ids=['Interval', 'postgresql.INTERVAL'])
 @pytest.mark.parametrize('declared', ['number', 'date'])
 def test_an_interval_column_declared_a_number_or_a_date_fails_at_construction_with_its_fixes(

@@ -371,6 +371,44 @@ def test_a_page_is_a_slice_of_the_order(client: OpenSearch):
     assert ids(response) == ['b2', 'c3']
 
 
+# Two indices, the second of which maps none of the sorted fields but `id`: an index pattern or an alias whose newer
+# indices lack a field the older ones map
+across = SearchTable(
+    f'{INDEX},{LINES_INDEX}',
+    [
+        IndexColumn('id', text='keyword'),
+        IndexColumn('title'),
+        IndexColumn('pages', type='number', number='integer'),
+        Column('created', type='date'),
+        Column('active', type='boolean'),
+    ],
+    unique_key='id',
+)
+
+
+@pytest.mark.parametrize(
+    ('column', 'ascending'),
+    [
+        (1, ['l1', 'a1', 'b2', 'c3', 'e5', 'd4']),  # a keyword field sorts capitals first
+        (2, ['c3', 'l1', 'a1', 'd4', 'b2', 'e5']),
+        (3, ['c3', 'l1', 'd4', 'e5', 'a1', 'b2']),
+        (4, ['c3', 'l1', 'b2', 'e5', 'a1', 'd4']),
+    ],
+    ids=['string', 'number', 'date', 'boolean'],
+)
+def test_an_order_on_a_field_an_index_does_not_map_puts_its_documents_with_those_without_a_value(
+    client: OpenSearch, column: int, ascending: list[str]
+):
+    """SPEC-O2.5: l1's index maps none of the sorted fields, so its document has no value for them, as c3 has none
+    for `pages`, `created` and `active`: first ascending, last descending, ties broken by the key. The sort named no
+    `unmapped_type`, so the shard of an index without the field failed ("No mapping found for [pages] in order to sort
+    on") and the answer raised `PartialResultError`."""
+    names = ('id', 'title', 'pages', 'created', 'active')
+    for direction, expected in (('asc', ascending), ('desc', ascending[::-1])):
+        response = across.fetch_sync(request(*names, order=[{'column': column, 'dir': direction}]), client)
+        assert ids(response) == expected, direction
+
+
 # -- searches ---
 
 

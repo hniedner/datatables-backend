@@ -25,6 +25,9 @@ lists rows in the order they come back.
 - **SPEC-O2.2** [all] Order `made` asc → rows 3, 4, 1, 2; desc → rows 2, 1, 4, 3.
 - **SPEC-O2.3** [all] Order `active` asc → rows 3, 2, 1, 4 (NULL, false, true; ties by key); desc → rows 4, 1, 2, 3.
 - **SPEC-O2.4** [PostgreSQL] O2.1 holds though PostgreSQL's default puts NULL last ascending.
+- **SPEC-O2.5** [OS] A table over two indices, the second mapping none of the sorted fields but the key: an order on a
+  string, a number, a date or a boolean column puts the second index's documents with those that lack a value (first
+  ascending, last descending, ties by the key), and no shard fails.
 - **SPEC-O3.1** [all] Given rows 5 and 6 with `colour` `blue` like row 3: order `colour` asc → the blue rows come as
   3, 5, 6; desc → 6, 5, 3 (the key follows the first applied entry).
 - **SPEC-O3.2** [all] Given rows 5 and 6 as in O3.1: for every `length` from 1 to 6 over rows 1 to 6 ordered by
