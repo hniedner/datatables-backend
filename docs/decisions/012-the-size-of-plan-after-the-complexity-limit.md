@@ -34,6 +34,10 @@ They are not split now:
 **Revisit when** `_plan.py` passes about 2,000 lines, or when a change to one seam keeps touching the other. The parsers
 go first (they have no dependence on the plan's node types).
 
+**Revisited (2026-12-05).** `_plan.py` has 2,013 lines and stays one module (owner, 2026-12-05). Its functions are
+still each under the complexity limit, so the reason above holds; it is split when a change pushes one function past
+what a reviewer can hold in mind, with the parsers first.
+
 ## Decision 2: the public constructors keep their options as keywords
 
 `SQLTable.__init__` and `SearchTable.__init__` have more than five arguments (`PLR0913`), so each carries one `noqa`.
