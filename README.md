@@ -35,7 +35,7 @@ Any client that sends DataTables' server-side request, the protocol of DataTable
 | Frontend | Status |
 |---|---|
 | [DataTables](https://datatables.net) 3 (without jQuery) and 2 (with jQuery), and its ColumnControl, SearchBuilder and SearchPanes extensions | Tested: the requests the example's pages send ([Tested with](#tested-with)) |
-| [SvelteDT](https://github.com/hniedner/sveltedt), a data table for Svelte 5 (before its 1.0) | Tested: the requests its connection helper sends, in each of its forms |
+| [SvelteDT](https://github.com/hniedner/sveltedt), a data table for Svelte 5 (npm [`@coding_doc/sveltedt`](https://www.npmjs.com/package/@coding_doc/sveltedt), before its 1.0) | Tested: the requests its connection helper sends, in each of its forms |
 | DataTables' components for [React](https://datatables.net/manual/components/react) and [Vue](https://github.com/DataTables/Vue), and [angular-datatables](https://github.com/l-lin/angular-datatables) | Each runs DataTables itself, so it sends the same request; not tested on its own |
 
 ## Install
