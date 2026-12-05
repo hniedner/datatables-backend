@@ -38,9 +38,15 @@ go first (they have no dependence on the plan's node types).
 
 `SQLTable.__init__` and `SearchTable.__init__` have more than five arguments (`PLR0913`), so each carries one `noqa`.
 Both take two positional arguments and every other option keyword-only with a default, which is the shape a caller needs
-(`SQLTable(source, columns, unique_key=..., rows=...)`); regrouping the options into a settings object would change the
-public API for a lint rule.
+(`SQLTable(source, columns, unique_key=..., row_hooks=...)`); regrouping the options into a settings object would
+change the public API for a lint rule.
 
 **Revisit when** a release adds two or more options that form one concept (for example the several knobs of one cache or
 one paging mode): they get their own type, with a name the owner approves, and the constructors take that one argument.
 A single new option does not trigger it.
+
+**Revisited (2026-12-05).** 0.8.0 added three options for the option lists: `max_options`, `options_cache` and
+`searchbuilder_options`. They stay keywords. They share a subject but not a concept: a size cap, a cache and a switch
+for SearchBuilder's answers, each set without the others. A type holding them would make the common case
+(`options_cache=...` alone) longer. Regrouping them now would also break the public API after 0.9.0, the last break
+planned before 1.0 (README, "Status"), so the question moves to 2.0.
