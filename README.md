@@ -1,8 +1,8 @@
 # datatables-backend
 
-Server-side processing for [DataTables](https://datatables.net), answered from SQLAlchemy or OpenSearch. You declare
-the columns a table shows; the library turns each request from the page into one checked query and returns the answer
-DataTables expects.
+Read-only server-side processing for [DataTables](https://datatables.net), answered from SQLAlchemy or OpenSearch.
+You declare the columns a table shows; the library turns each request from the page into one checked query and returns
+the answer DataTables expects.
 
 [![PyPI](https://img.shields.io/pypi/v/datatables-backend)](https://pypi.org/project/datatables-backend/)
 [![CI](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml)
@@ -34,7 +34,7 @@ Any client that sends DataTables' server-side request, the protocol of DataTable
 
 | Frontend | Status |
 |---|---|
-| [DataTables](https://datatables.net) 3 and 2, with or without jQuery, and its ColumnControl, SearchBuilder and SearchPanes extensions | Tested: the requests the example's pages send ([Tested with](#tested-with)) |
+| [DataTables](https://datatables.net) 3 (without jQuery) and 2 (with jQuery), and its ColumnControl, SearchBuilder and SearchPanes extensions | Tested: the requests the example's pages send ([Tested with](#tested-with)) |
 | [SvelteDT](https://github.com/hniedner/sveltedt), a data table for Svelte 5 (before its 1.0) | Tested: the requests its connection helper sends, in each of its forms |
 | DataTables' components for [React](https://datatables.net/manual/components/react) and [Vue](https://github.com/DataTables/Vue), and [angular-datatables](https://github.com/l-lin/angular-datatables) | Each runs DataTables itself, so it sends the same request; not tested on its own |
 
@@ -179,7 +179,8 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]).
 - A page holds at most 1,000 rows by default, and a longer one is refused; `max_length` sets another limit
   ([page length][usage-length]). A request for all rows is answered when at most that many match, never cut short.
 - The library's own messages and log lines never contain a search value or a name the client sent. A SQL error that
-  passes through lists its bound values unless the engine is made with `hide_parameters=True`.
+  passes through lists its bound values unless the engine is made with `hide_parameters=True`, and a message the
+  database or OpenSearch writes itself can still quote a value.
 - The library sets no timeout: bound a slow query on the database or the OpenSearch client
   ([slow queries and timeouts][usage-timeouts]).
 
