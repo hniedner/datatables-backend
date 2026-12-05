@@ -338,10 +338,10 @@ Use `submitAs` rather than building the JSON yourself in `ajax.data`: hooks such
 `ajax.data` and add their parts to the request object, which would by then be a string. (READ from DataTables 3.1.5,
 `dataTables.mjs`: the order of `ajax.data` and `preXhr` at lines 5531-5572; not run.)
 
-A form under a form Content-Type of more than 1,000 fields is refused by Starlette with HTTP 400 (`Too many fields`),
-before the library reads it; a form under any other Content-Type is read within the same 1,000 fields and answered 422
-beyond them. A table sends six fields for each column, so that is about 165 columns (measured through the FastAPI test
-client: 160 columns passed, 170 were refused; the same request as JSON passed at 500). Send JSON for a table that wide.
+A form is read within the 1,000 fields Starlette's form parser allows and answered 422 beyond them, under any
+Content-Type (a multipart form goes through that parser). A table sends six fields for each column, so that is about
+165 columns (measured through the FastAPI test client: 160 columns passed, 170 were refused; the same request as JSON
+passed at 500). Send JSON for a table that wide.
 A JSON body has no such limit, and nothing here limits the size of a body: 4.5 MB of JSON (40,000 columns) was read in
 0.35 s through the test client. A limit on the body belongs to the server or the proxy in front of the app.
 

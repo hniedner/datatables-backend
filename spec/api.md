@@ -48,7 +48,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-A9.7** [FastAPI] A body nested too deep to decode (`[` or `{"a":` repeated 700,000 and 150,000 times, and a
   JSON object whose value nests 300,000 lists) → HTTP 422 under `application/json`, the form type and `text/plain`,
   never a server error; so is one of several megabytes under `application/json`.
-- **SPEC-A9.8** [FastAPI] A form of 1,001 fields under `text/plain` → HTTP 422 (the 1,000 fields Starlette allows).
+- **SPEC-A9.8** [FastAPI] A form of 1,001 fields under `text/plain`, the form type and `multipart/form-data` → HTTP
+  422 (the 1,000 fields Starlette allows), never Starlette's own 400.
 - **SPEC-A9.9** [FastAPI] A POST whose client disconnects before the body, or in the middle of it (ASGI `receive`
   answering `http.disconnect`) → the app returns, no exception leaves it, and the first message is HTTP 400 whose
   `detail` is the text `The request body could not be read: the client disconnected; send the request again.`, which
