@@ -1,9 +1,8 @@
 """The README's code blocks run as written: the PyPI page is the first thing an adopter copies, so a renamed argument or
-a removed export fails here. The first block is a whole application and runs as pasted, with nothing supplied. The
-others are fragments: SQL runs on SQLite (aiosqlite), OpenSearch on a recording client, and the names a fragment takes
-from the reader's app (a table, a session, a request) are supplied."""
+a removed export fails here. Each block is a fragment: SQL runs on SQLite (aiosqlite), OpenSearch on a recording client,
+and the names a fragment takes from the reader's app (a table, a session, a request) are supplied."""
 
-import asyncio
+from collections.abc import AsyncIterator
 from pathlib import Path
 import re
 import textwrap
@@ -11,14 +10,11 @@ from typing import Annotated
 from typing import Any
 
 from fastapi import Depends
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from datatables_backend import DTParams
-from datatables_backend import DTResponse
 from datatables_backend import parse_request
 
 BLOCKS = re.findall(r'```python\n(.*?)```', (Path(__file__).parents[1] / 'README.md').read_text(), re.DOTALL)
@@ -38,39 +34,65 @@ def run(marker: str, **names: Any) -> Any:
     return scope['example']()
 
 
-def pasted(marker: str) -> dict[str, Any]:
-    """Run the one block that holds ``marker`` as a module would, with no name supplied, and return its names."""
+def module(marker: str, **names: Any) -> dict[str, Any]:
+    """Run the one block that holds ``marker`` as a module would, with ``names`` supplied, and return its names."""
     (block,) = (block for block in BLOCKS if marker in block)
-    scope: dict[str, Any] = {'__name__': 'app'}
+    scope: dict[str, Any] = {'__name__': 'app', **names}
     exec(compile(block, 'README.md', 'exec'), scope)  # noqa: S102
     return scope
 
 
-def test_the_readme_holds_the_five_examples_this_file_runs():
-    assert len(BLOCKS) == 5
+def test_the_readme_holds_the_three_examples_this_file_runs():
+    assert len(BLOCKS) == 3
 
 
-def test_the_first_example_is_an_application_that_answers_a_request_as_pasted():
-    """The README's first block: pasted into `app.py` it serves its two rows, searched and sorted by the table it
-    declares, with nothing else defined by the reader."""
-    app = pasted('lifespan')['app']
-    sent = {**REQUEST, 'order': [{'column': 1, 'dir': 'desc'}], 'search': {'value': 'example.org'}}
+def test_the_quickstart_answers_a_json_post_and_a_form_post_from_its_table(tmp_path: Path):
+    """The quickstart's route, given the reader's table and session dependency, serves the table's rows, searched and
+    sorted, and reads DataTables' default POST (a form) as it reads `ajax.submitAs: 'json'`."""
+    meta = sa.MetaData()
+    users_table = sa.Table(
+        'users',
+        meta,
+        sa.Column('id', sa.Integer, primary_key=True),
+        sa.Column('email', sa.String),
+        sa.Column('team', sa.String),
+    )
+    database = tmp_path / 'quickstart.db'
+    seeding = sa.create_engine(f'sqlite:///{database}')
+    with seeding.begin() as connection:
+        meta.create_all(connection)
+        connection.execute(
+            sa.insert(users_table),
+            [
+                {'id': 1, 'email': 'ann@example.org', 'team': 'red'},
+                {'id': 2, 'email': 'bob@example.org', 'team': 'blue'},
+            ],
+        )
+    seeding.dispose()
+    engine = create_async_engine(f'sqlite+aiosqlite:///{database}')
+
+    async def session() -> AsyncIterator[AsyncSession]:
+        async with AsyncSession(engine) as opened:
+            yield opened
+
+    app = module('SessionDep', users_table=users_table, SessionDep=Annotated[AsyncSession, Depends(session)])['app']
+    sent = {
+        **REQUEST,
+        'columns': [
+            {'data': name, 'name': '', 'searchable': True, 'orderable': True, 'search': {'value': '', 'regex': False}}
+            for name in ('id', 'email', 'team')
+        ],
+        'order': [{'column': 1, 'dir': 'desc'}],
+        'search': {'value': 'example.org', 'regex': False},
+    }
+    narrowed = {**sent, 'search': {'value': 'ann', 'regex': False}}
     with TestClient(app) as client:
-        answer = client.post('/users/table', json=sent).json()
-        narrowed = client.post('/users/table', json={**sent, 'search': {'value': 'ann'}}).json()
+        answer = client.post('/users/table', json=sent).json()  # `ajax.submitAs: 'json'`
+        as_form = client.post('/users/table', data=bracketed(sent)).json()  # DataTables' default POST
+        narrowed_form = client.post('/users/table', data=bracketed(narrowed)).json()
     assert [row['email'] for row in answer['data']] == ['bob@example.org', 'ann@example.org']
-    assert [row['email'] for row in narrowed['data']] == ['ann@example.org']
-
-
-async def test_the_function_over_both_tables_protocols_answers_for_either():
-    """The block under "The same table on OpenSearch": one function, typed once, for any table."""
-    answer = pasted('AsyncTable[H, S]')['answer']
-
-    class Table:
-        async def fetch(self, params: DTParams, handle: str, /, *, scope: None = None) -> DTResponse:
-            return DTResponse(draw=params.draw, recordsTotal=len(handle))
-
-    assert (await answer(Table(), parse_request(REQUEST), 'abc'))['recordsTotal'] == 3
+    assert as_form == answer
+    assert [row['email'] for row in narrowed_form['data']] == ['ann@example.org']
 
 
 async def test_the_sql_example_answers_a_request_on_sqlite(tmp_path: Path):
@@ -143,26 +165,3 @@ def bracketed(value: Any, key: str = '') -> dict[str, str]:
             k: v for name, item in pairs for k, v in bracketed(item, f'{key}[{name}]' if key else str(name)).items()
         }
     return {key: str(value).lower() if isinstance(value, bool) else str(value)}
-
-
-def test_the_fastapi_example_reads_a_form_post_and_a_json_post_alike():
-    sent = {
-        **REQUEST,
-        'columns': [{**column, 'name': '', 'search': {'value': '', 'regex': False}} for column in REQUEST['columns']],
-        'order': [{'column': 1, 'dir': 'desc'}],
-        'search': {'value': 'ann', 'regex': False},
-    }
-    seen: list[DTParams] = []
-
-    class Users:
-        async def fetch(self, params: DTParams, session: int) -> DTResponse:
-            seen.append(params)
-            return DTResponse(draw=params.draw)
-
-    app = FastAPI()
-    asyncio.run(run('SessionDep', app=app, users=Users(), Any=Any, SessionDep=Annotated[int, Depends(lambda: 1)]))
-    client = TestClient(app)
-    assert client.post('/users/table', json=sent).json()['draw'] == 3  # `ajax.submitAs: 'json'`
-    assert client.post('/users/table', data=bracketed(sent)).json()['draw'] == 3  # DataTables' default POST
-    assert seen[0] == seen[1]
-    assert (seen[0].search.value, seen[0].order[0].column, seen[0].columns[1].data) == ('ann', 1, 'email')
