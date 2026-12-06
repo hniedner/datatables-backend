@@ -116,11 +116,12 @@ def test_feat_and_fix_bump_the_patch_before_1_0(tmp_path: Path, header: str) -> 
     assert bumped(tmp_path, 'v0.1.0', header) == 'v0.1.1'
 
 
+@pytest.mark.parametrize('header', ['docs: x', 'docs(readme): x'])
 @pytest.mark.parametrize(('tag', 'expected'), [('v0.1.0', 'v0.1.1'), ('v1.0.0', 'v1.0.1')])
-def test_docs_bumps_the_patch(tmp_path: Path, tag: str, expected: str) -> None:
+def test_docs_bumps_the_patch(tmp_path: Path, tag: str, expected: str, header: str) -> None:
     """The README is the PyPI page, so a docs-only change can be released (decision 009, section 14); a missing `^docs`
-    parser releases nothing for it."""
-    assert bumped(tmp_path, tag, 'docs: x') == expected
+    parser, or one that needs the `:` right after the type, releases nothing for it."""
+    assert bumped(tmp_path, tag, header) == expected
 
 
 @pytest.mark.parametrize('message', ['refactor!: x', 'refactor: x\n\nBREAKING CHANGE: y'])
