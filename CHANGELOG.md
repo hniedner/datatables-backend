@@ -8,7 +8,7 @@ and the versioning policy is in the README.
 ## [1.0.0] - 2026-12-29
 
 This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and
-the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.5, only
+the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.6, only
 its version number. Since 0.9.1 the requests that SvelteDT's connection helper sends are read and answered in CI, and
 SvelteDT's own tests read those answers; this was the last gate before 1.0.
 
@@ -32,6 +32,29 @@ change it to `~=1.0`.
 - Tests that read the request fixtures of SvelteDT's connection helper, in every form it sends, and answer each on
   SQLite and OpenSearch against a checked-in answer set that SvelteDT's tests read at a pinned commit of this
   repository.
+
+## [0.9.6] - 2026-12-05
+
+This release changes only the documentation, so that the PyPI page shows the new README: it leads with the features,
+the frontends the library answers and a short quickstart, and leaves the details to the docs. The library's code is
+the same as in 0.9.5. 1.0.0 is planned with the same code.
+
+**Upgrade impact:** none; nothing in the Python API or on the wire changes.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Documentation
+
+- The README is restructured: a features list; the frontends it answers (DataTables 3 and 2 and SvelteDT, tested, and
+  DataTables' React and Vue components and angular-datatables, which run DataTables itself, untested); install
+  before a quickstart of one route and its client; the safety rules, the documentation, what the server decides and
+  the versions tested, each in a short section.
+- The README states the whole rule of the error codes: the list is closed, a code is added only in a release that
+  says so, and a client treats a code it does not know as a refusal of the request and shows `error`. It said only
+  that the list is closed.
+- `docs/usage.md` gains a section on showing a user's error on the page, with DataTables' `errMode` and the
+  processing indicator's workaround, and the ColumnControl section opens with a list's static `options`; both were in
+  the README.
 
 ## [0.9.5] - 2026-12-05
 

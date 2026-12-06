@@ -101,7 +101,7 @@ def cliff_findings(tag: str, release: str) -> list[str]:
     computed = cliff(*ignore, '--bumped-version')
     if computed in existing:  # git-cliff's answer when nothing releases, whatever the version says
         return [
-            f'nothing to release: no feat, fix or breaking commit since the last release ({computed}); '
+            f'nothing to release: no feat, fix, docs or breaking commit since the last release ({computed}); '
             'release nothing, or merge the change that releases first'
         ]
     if computed != f'v{release}':
@@ -159,7 +159,7 @@ def release_run(version: str, published: set[str]) -> int:
         print(f'{tag} exists on another commit: no release is pending, nothing is checked.')
         answer = cliff('--bumped-version')
         if answer in git('tag', '--list').split():
-            print(f'No feat, fix or breaking commit since the last release ({answer}): nothing releases yet.')
+            print(f'No feat, fix, docs or breaking commit since the last release ({answer}): nothing releases yet.')
         else:
             print(f"git-cliff's next version for the commits since: {answer}")
         return 0
