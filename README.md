@@ -308,7 +308,7 @@ The library is read-only and framework-agnostic: FastAPI has an adapter, and a r
 Other backends are not a supported extension point before 1.0: a backend outside this repository would have to import
 the plan's nodes (`datatables_backend._plan`), which are private and still change. That may open later.
 
-> Status: 0.9.4, beta (PyPI classifier "Development Status :: 4 - Beta"). Before 1.0, a patch release (0.x.y) may add
+> Status: 0.9.5, beta (PyPI classifier "Development Status :: 4 - Beta"). Before 1.0, a patch release (0.x.y) may add
 > features and never breaks; a minor release (0.x) may break the Python API and lists each such change in
 > [CHANGELOG.md][changelog], so `~=0.9.0` takes every feature and fix and no break. The same holds on the wire: a patch
 > release may answer a request that an earlier one refused, and nothing else changes, except that a patch release may
