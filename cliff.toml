@@ -1,6 +1,7 @@
-# The release version and notes (decision 009). Only feat and fix release; a breaking change (`!` or a BREAKING CHANGE
-# footer, on any type) is kept by protect_breaking_commits. Before 1.0 feat and fix bump the patch and a breaking change
-# the minor; from 1.0 feat bumps the minor, fix the patch and a breaking change the major. An rc tag is not a release.
+# The release version and notes (decision 009). Only feat, fix and docs release; a breaking change (`!` or a BREAKING
+# CHANGE footer, on any type) is kept by protect_breaking_commits. Before 1.0 feat, fix and docs bump the patch and a
+# breaking change the minor; from 1.0 feat bumps the minor, fix and docs the patch and a breaking change the major. docs
+# releases because the README is the PyPI page (section 14). An rc tag is not a release.
 # scripts/test_cliff_config.py pins each of these.
 [changelog]
 body = """
@@ -20,6 +21,7 @@ protect_breaking_commits = true
 commit_parsers = [
     { message = "^feat", group = "Added" },
     { message = "^fix", group = "Fixed" },
+    { message = "^docs", group = "Documentation" },
     { message = ".*", skip = true },
 ]
 tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"

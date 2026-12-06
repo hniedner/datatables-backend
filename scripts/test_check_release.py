@@ -112,7 +112,7 @@ def test_a_tag_with_nothing_to_release_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """git-cliff prints the last releasing tag and exits 0 when nothing releases; that is not a pass."""
-    repo = make(tmp_path, 'v0.1.0', 'docs: x', 'TAG:v0.1.1')
+    repo = make(tmp_path, 'v0.1.0', 'test: x', 'TAG:v0.1.1')
     assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.1.0')) == 1
     assert 'nothing to release' in capsys.readouterr().err
 
@@ -197,20 +197,20 @@ def test_the_changelog_section_must_exist_be_dated_and_hold_text(
 
 
 def test_a_missing_cliff_toml_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """git-cliff falls back to its default rules without the file, which release `docs:` commits."""
+    """git-cliff falls back to its default rules without the file, which differ from the file's."""
     repo = make(tmp_path, 'v0.1.0', 'fix: x', cliff=None)
     assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.1.0')) == 1
 
 
 def test_a_pull_request_that_keeps_the_version_checks_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An ordinary pull request has no CHANGELOG section for its version and may lack the files: it must not fail."""
-    repo = make(tmp_path, 'v0.1.0', 'docs: x', changelog=None, cliff=None)
+    repo = make(tmp_path, 'v0.1.0', 'test: x', changelog=None, cliff=None)
     assert run(repo, monkeypatch, 'pr', 'HEAD') == 0
 
 
 @pytest.mark.parametrize(
     ('message', 'passes'),
-    [('fix: x', True), ('refactor!: x', False), ('docs: x', False)],
+    [('fix: x', True), ('refactor!: x', False), ('test: x', False)],
 )
 def test_a_release_pull_request_is_checked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, message: str, passes: bool
@@ -254,7 +254,7 @@ def test_a_missing_section_still_says_where_to_write_it(
 
 @pytest.mark.parametrize(
     'messages',
-    [('fix: a', 'TAG:v0.1.1', 'fix: b'), ('PRD: a', 'TAG:v0.1.1', 'docs: b')],
+    [('fix: a', 'TAG:v0.1.1', 'fix: b'), ('PRD: a', 'TAG:v0.1.1', 'test: b')],
     ids=['commits after the tag', 'nothing releases'],
 )
 def test_a_release_pull_request_cannot_reuse_a_tagged_version(
@@ -277,10 +277,10 @@ def test_a_pre_release_of_a_final_version_fails(
     """With nothing to release since v0.1.0 git-cliff answers v0.1.0, which is the release part of 0.1.0rc1: it must
     not pass, or 0.1.0rc1 is published after 0.1.0."""
     if mode == 'release':
-        repo = make(tmp_path, 'v0.1.0', 'docs: x', version=version)
+        repo = make(tmp_path, 'v0.1.0', 'test: x', version=version)
         assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.1.0')) == 1
     else:
-        repo = make(tmp_path, 'v0.1.0', 'docs: x', version='0.0.9')
+        repo = make(tmp_path, 'v0.1.0', 'test: x', version='0.0.9')
         release_commit(repo, version)
         assert run(repo, monkeypatch, 'pr', 'HEAD~1') == 1
     assert 'nothing to release' in capsys.readouterr().err
@@ -309,7 +309,7 @@ def test_a_rehearsal_with_nothing_to_release_says_so(
 ) -> None:
     """On main after v0.1.1 with only free prose since, git-cliff's answer is v0.1.0, the last releasing tag: printing
     it as the next version would tell the owner to release a version that exists."""
-    repo = make(tmp_path, 'v0.1.0', 'PRD: a', 'TAG:v0.1.1', 'docs: b')
+    repo = make(tmp_path, 'v0.1.0', 'PRD: a', 'TAG:v0.1.1', 'test: b')
     assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.1.0', '0.1.1')) == 0
     out = capsys.readouterr().out
     assert 'nothing releases yet' in out
@@ -351,7 +351,7 @@ def test_a_pull_request_with_an_unreadable_version_fails(
     assert 'cannot read __version__' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('message', ['docs: x', 'fix: x'], ids=['nothing to bump', 'a fix'])
+@pytest.mark.parametrize('message', ['test: x', 'fix: x'], ids=['nothing to bump', 'a fix'])
 @pytest.mark.parametrize('mode', ['release', 'tag at HEAD', 'pr'])
 def test_1_0_0_after_a_0_x_release_is_declared_not_computed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, message: str
@@ -402,5 +402,5 @@ def test_1_0_0_still_needs_its_changelog_section_and_cliff_toml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str | None]
 ) -> None:
     """Skipping git-cliff for 1.0.0 skips nothing else."""
-    repo = make(tmp_path, 'v0.9.1', 'docs: x', version='1.0.0', **files)
+    repo = make(tmp_path, 'v0.9.1', 'test: x', version='1.0.0', **files)
     assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1')) == 1

@@ -128,7 +128,7 @@ releases nothing.
 **Costs of git-cliff:** one dependency (`git-cliff`, in a `release` group, not in `dev`); one `cliff.toml`; a test in
 #76 that runs the pinned git-cliff with `cliff.toml` on a scratch repository and fails unless `refactor!:` and a
 `BREAKING CHANGE:` footer give a minor, `feat:` and `fix:` a patch, and `docs:` nothing, so a later edit of `cliff.toml`
-cannot drop a breaking change silently.
+cannot drop a breaking change silently. (Since section 14, `docs:` gives a patch too.)
 
 ## 2. How the tag starts the publish run (shared; automatic trigger only)
 
@@ -389,7 +389,7 @@ and the owner's first sentence of the new PRD requirement.
    or burnt, as 0.1.0rc1 showed; an approval would be pending almost always; adopters get fewer, coherent releases.
 2. **Before 1.0, `feat` and `fix` give a patch and a breaking change gives a minor** (`features_always_bump_minor =
    false`, `breaking_always_bump_major = false`; from 1.0 the same file gives feat minor, fix patch, breaking major,
-   RUN, section 1). **The next release is 0.1.1.** Reason: a 0.x patch never breaks, so `~=0.1.0` takes features and
+   RUN, section 1; `docs` gives a patch since section 14). **The next release is 0.1.1.** Reason: a 0.x patch never breaks, so `~=0.1.0` takes features and
    fixes, and a minor means "read the changelog". The README's policy sentence (before 1.0 a patch release may add
    features and never breaks, a minor release may break) is the owner's; it is written in #76 part (ii) and he
    approves it there.
@@ -508,6 +508,16 @@ skips the comparison with git-cliff for the version 1.0.0 alone, while every fin
 stated limit: no rc has been cut since tags became automatic, and the rehearsal tries a release first. **Reason:**
 going to 1.0 is a statement about stability that no commit type expresses, and releasing a higher version than the
 commits ask for breaks nobody, where a lower one would. From 1.0 the bump rule of section 1 holds unchanged.
+
+## 14. A docs change releases a patch (owner, 2026-12-05)
+
+`docs:` releases a patch, before 1.0 and from 1.0, beside `fix:`; sections 1 and 9 had it release nothing. **Reason:**
+the README is the project's PyPI page, and PyPI shows the README of the latest release, so a change of it reaches an
+adopter only in a release. The trigger: the restructured README (#422) merged after 0.9.5 was tagged, and with `docs:`
+releasing nothing, git-cliff answered "nothing to bump", so no 0.9.6 could carry it (`check_release.py` refuses a
+version git-cliff does not compute). A docs commit releases nothing by itself: a release is still made only through a
+release pull request, when section 11 says. The notes group such commits under "Documentation". `cliff.toml` holds the
+rule, and `scripts/test_cliff_config.py` pins it.
 
 ## Observed after the token switch
 

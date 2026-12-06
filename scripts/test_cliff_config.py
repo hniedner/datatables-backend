@@ -21,7 +21,7 @@ SCRIPTS = sysconfig.get_path('scripts')
 CLIFF = Path(SCRIPTS) / 'git-cliff'
 
 # The conventional types of the commit-header hook that release nothing.
-NON_RELEASING = ['docs', 'test', 'ci', 'build', 'refactor', 'chore', 'style']
+NON_RELEASING = ['test', 'ci', 'build', 'refactor', 'chore', 'style']
 
 
 def build_repo(path: Path, tag: str, *messages: str, files: dict[str, str] | None = None) -> Path:
@@ -95,7 +95,7 @@ def bumped(tmp_path: Path, tag: str, *messages: str) -> str:
 
 def test_every_type_the_hook_accepts_is_covered() -> None:
     """A type added to the commit-header hook must be named here as releasing or not, so it cannot go unchecked."""
-    assert set(TYPES) == {'feat', 'fix', *NON_RELEASING}
+    assert set(TYPES) == {'feat', 'fix', 'docs', *NON_RELEASING}
 
 
 @pytest.mark.parametrize('kind', NON_RELEASING)
@@ -114,6 +114,13 @@ def test_feat_and_fix_bump_the_patch_before_1_0(tmp_path: Path, header: str) -> 
     """`features_always_bump_minor = true`, a missing `^feat` or `^fix` parser, or parsers that need the `:` right
     after the type (so a scope releases nothing), change this."""
     assert bumped(tmp_path, 'v0.1.0', header) == 'v0.1.1'
+
+
+@pytest.mark.parametrize(('tag', 'expected'), [('v0.1.0', 'v0.1.1'), ('v1.0.0', 'v1.0.1')])
+def test_docs_bumps_the_patch(tmp_path: Path, tag: str, expected: str) -> None:
+    """The README is the PyPI page, so a docs-only change can be released (decision 009, section 14); a missing `^docs`
+    parser releases nothing for it."""
+    assert bumped(tmp_path, tag, 'docs: x') == expected
 
 
 @pytest.mark.parametrize('message', ['refactor!: x', 'refactor: x\n\nBREAKING CHANGE: y'])
