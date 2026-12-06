@@ -254,15 +254,34 @@ def test_a_body_of_several_megabytes_nested_deeper_than_it_can_be_decoded_answer
     assert response.status_code == 422
 
 
-def test_a_form_of_more_fields_than_the_limit_is_refused_under_a_plain_content_type():
-    """SPEC-A9.8: the 1,000 fields Starlette allows a form, for the form read without its parser too."""
+@pytest.mark.parametrize('content_type', ['text/plain', FORM_TYPE])
+def test_a_form_of_more_fields_than_the_limit_is_refused(content_type: str):
+    """SPEC-A9.8: the 1,000 fields Starlette allows a form, under any Content-Type. Under the form's own, Starlette's
+    parser answered its own HTTP 400 naming its limit, and the parser of starlette 0.40 has no limit."""
     body = 'draw=2&' + '&'.join(f'columns[{i}][data]=c{i}' for i in range(1001))
-    response = client.post('/echo', content=body, headers={'content-type': 'text/plain'})
+    response = client.post('/echo', content=body, headers={'content-type': content_type})
+    assert (response.status_code, response.json()) == (422, {'detail': {'message': MALFORMED}})
+
+
+@pytest.mark.parametrize('content_type', ['text/plain', FORM_TYPE])
+def test_a_form_that_is_not_utf_8_is_answered_422(content_type: str):
+    """A form is read as UTF-8 under any Content-Type: Starlette's parser read the form type's raw bytes as Latin-1,
+    so `\\xff` reached the search as `ÿ`."""
+    response = client.post('/echo', content=b'draw=2&search[value]=\xff', headers={'content-type': content_type})
+    assert (response.status_code, response.json()) == (422, {'detail': {'message': MALFORMED}})
+
+
+def test_a_multipart_form_starlette_refuses_is_answered_422():
+    """SPEC-A9.8: a multipart form of more fields than Starlette reads; its parser answered its own HTTP 400."""
+    parts = ''.join(f'--b\r\nContent-Disposition: form-data; name="f{i}"\r\n\r\nx\r\n' for i in range(1001))
+    response = client.post(
+        '/echo', content=f'{parts}--b--\r\n', headers={'content-type': 'multipart/form-data; boundary=b'}
+    )
     assert (response.status_code, response.json()) == (422, {'detail': {'message': MALFORMED}})
 
 
 def test_a_json_body_over_a_megabyte_is_read_under_a_form_content_type():
-    """SPEC-A9.4: Starlette's form parser refuses a field over 1 MB (HTTP 400); a JSON body never reaches it."""
+    """SPEC-A9.4: a JSON body is read as JSON under the form Content-Type, whatever its size; no form parser sees it."""
     body = json.dumps({'draw': 2, 'columns': [{'data': f'column-{i}'} for i in range(60_000)]})
     assert len(body) > 1_048_576
     response = client.post('/echo', content=body, headers={'content-type': FORM_TYPE})

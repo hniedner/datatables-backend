@@ -8,7 +8,7 @@ and the versioning policy is in the README.
 ## [1.0.0] - 2026-12-29
 
 This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and
-the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.4, only
+the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.5, only
 its version number. Since 0.9.1 the requests that SvelteDT's connection helper sends are read and answered in CI, and
 SvelteDT's own tests read those answers; this was the last gate before 1.0.
 
@@ -32,6 +32,46 @@ change it to `~=1.0`.
 - Tests that read the request fixtures of SvelteDT's connection helper, in every form it sends, and answer each on
   SQLite and OpenSearch against a checked-in answer set that SvelteDT's tests read at a pinned commit of this
   repository.
+
+## [0.9.5] - 2026-12-05
+
+This release fixes four mistakes found by a third review of the whole code before 1.0: the FastAPI dependency's answer
+to a form of more than 1,000 fields, SQL exact matches on a non-text column declared a string and on a PostgreSQL
+`Enum`, and OpenSearch orders on a field that some indices of a pattern do not map. 1.0.0 is planned with the same
+code.
+
+**Upgrade impact:** no change to your code is needed. Requests that failed are answered, as a patch release may: a SQL
+exact match on a number, boolean, date, time or interval column declared `type='string'` (PostgreSQL raised for every
+value, SQL Server for one that is not a number), a PostgreSQL exact match on an `Enum` with a value that is none of its
+labels, and an OpenSearch order on a field that some indices of the pattern do not map (with the two limits its entry
+below names). That SQL match now compares the column's text on every engine, which also corrects answers: SQLite,
+MySQL and SQL Server compared the value as a number, so `01` found a stored 1 and no longer does, and MySQL found the
+rows holding 0 for `abc`. A form of more than 1,000 fields is answered with the dependency's HTTP 422,
+where Starlette answered 400 (or, for a form under the form Content-Type with starlette 0.40, read it whole). A form under the form Content-Type that is not UTF-8 is refused with 422,
+where Starlette read it as Latin-1; DataTables sends every form as UTF-8. `check_mapping` raises `SchemaError` for an
+index of the pattern that does not map the unique key, a table that already failed every request.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Fixed
+
+- The FastAPI dependency answers a form of more than 1,000 fields with its HTTP 422 under any Content-Type. Under the
+  form Content-Type and `multipart/form-data` Starlette's parser answered its own HTTP 400 naming its limit, and with
+  starlette 0.40 a form under the form Content-Type had no limit at all. A form under the form Content-Type is now
+  read as UTF-8; one that is not UTF-8 is answered 422 too.
+- On SQL, an exact match (SearchBuilder `=` and `!=`, a column search's `multi_values`, ColumnControl's list) on a
+  number, boolean, date, time or PostgreSQL interval column declared `type='string'` compares the column's text,
+  folded like a string column. It compared the value with the column as stored: PostgreSQL raised for every value, MySQL found the rows
+  holding 0 for `abc`, and SQL Server raised converting it.
+- On PostgreSQL, an exact match on a native `Enum` compared as sent (declared `fold_case=False`, or a SearchPanes
+  selection) finds no row for a value that is none of its labels. PostgreSQL refused the value and the request raised.
+- On OpenSearch, an order on a column names the field type an index assumes when it does not map the field
+  (`unmapped_type`), so a table over a pattern or an alias whose indices do not all map an ordered field puts those
+  documents with the ones without a value. The shards of such an index failed and every request ordered by that field
+  raised `PartialResultError`. The key's sort names no type: an index that does not map the key still fails every
+  search, so that documents without a key are never paged in an order left to chance, and `check_mapping` now names
+  each such index. A number column without a declared kind names none either. Both limits are in
+  [the database notes](docs/databases.md#every-index-of-a-pattern-must-map-the-key).
 
 ## [0.9.4] - 2026-12-03
 

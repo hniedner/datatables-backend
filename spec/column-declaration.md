@@ -83,6 +83,9 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
 - **SPEC-D8.10** [OS] A column declared `options=True` on a `wildcard` field, and one on a field without doc values,
   are reported by the check, naming the column and its option list; the same column without `options` on a
   `wildcard` field declared `orderable=False` is not.
+- **SPEC-D8.11** [OS] The field the key sorts by (a `text+keyword` key's `.keyword` sub-field) mapped in one index and
+  `unmapped` in two others raises, naming the column, the field, both indices and the fix (map it in every index, an
+  index template, or another key); a field `unmapped` in some indices still fits any other column (`SPEC-D8.5`).
 - **SPEC-D9.1** [all] A column search on `secret` with `Alpha` calls the hook once with `Alpha` and matches the stored
   `enc:Alpha` → rows 1; so does a hook object that is false as a bool, which was skipped before.
 - **SPEC-D10.1** [SQLite] A column declared as the expression `lower(colour)` is ordered by it: order asc → rows 3,
@@ -165,13 +168,19 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   `case_insensitive`, and `multi_values` `["red", "blue"]` one `terms` query.
 - **SPEC-D21.3** [all] With `colour` declared `fold_case=False`: SearchBuilder `contains` `RED` → rows 1, 2, 4 (a
   search still ignores case, PRD-F9).
+- **SPEC-D21.4** [SQL] Given an `Enum('Small', 'LARGE')` column `size` declared `fold_case=False` and `options=True`,
+  rows 1 `Small`, 2 `LARGE`, 3 NULL: SearchBuilder `=` `Small` → row 1, `=` `huge` → none, `!=` `huge` → rows 1, 2,
+  3; `multi_values` `["LARGE", "huge"]` → row 2; ColumnControl's list `["huge"]` → none; a SearchPanes selection of
+  `huge` → none, of `huge` and `Small` → row 1. A value that is none of the labels holds no row, on every database
+  (PostgreSQL refuses to compare a native enum with any other text, so only a label is sent there).
 - **SPEC-D22.1** [SQL] Each of these raises `SchemaError` at construction, naming the column: a `String` column
   declared `number`, `date` or `boolean`; a `Date` and a `DateTime` column declared `number`; a `TypeDecorator`
   storing a `String` declared `number`; a `Boolean` column declared `number` or `date`; an `Integer`, a `Numeric` and
   a `Float` column declared `date`. The message names the fix: for a `Boolean`, declare it `boolean` or declare
   `cast(column, Integer)` a number; for a number column, declare it `number` or declare an expression that yields a
   date.
-- **SPEC-D22.2** [SQL] Each of these constructs and answers as before: an `Integer` and a `Boolean` column declared
+- **SPEC-D22.2** [SQL] Each of these constructs and answers as before (an exact match on a column declared `string`
+  compares its text, `SPEC-D22.4`): an `Integer` and a `Boolean` column declared
   `string`, an `Integer` declared `boolean`, an expression without a type declared `number`, a `Uuid` declared
   `string`, a `Date` and a `DateTime` column declared `string` or `boolean`; and the two fixes, judged by the
   expression's type: a `Boolean` cast to `Integer` declared `number` answers, and an `Integer` column given a `Date`
@@ -182,6 +191,13 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   mislead, or an expression that yields a number declared `number`); a PostgreSQL `INTERVAL` column declared `date` raises the same. Declared `string` or `boolean`,
   or undeclared, it constructs; undeclared, it is a string (PRD-D8): SearchBuilder `null` → no row, `<` →
   `invalid_filter`, a global search and a SearchBuilder `contains` answer without failing, on every database.
+- **SPEC-D22.4** [SQL] Given an `Integer` column `n`, a `Numeric(10, 2)` column `amount`, a `Boolean` column `flag`, a
+  `Date` column `day`, a `DateTime` column `stamp`, a `Time` column `at` and, on PostgreSQL, an `INTERVAL` column
+  `span`, each declared `string`, rows 1 (5, 1.50, true, 2024-03-05, 2024-03-05 10:00, 10:30, 1 day 2 hours), 2 (0,
+  0.00, false, 2024-03-06, 2024-03-06 10:00, 11:30, 5 minutes) and 3 (NULL in each), and `t` the text the database
+  casts row 1's value to: on each column SearchBuilder `=` `t` in capitals → row 1, `=` `abc` → none,
+  `!=` `abc` → rows 1, 2, 3; `multi_values` and ColumnControl's list `[t, "abc"]` → row 1. An exact match compares the
+  column's text, as a search reads it, on every database.
 - **SPEC-D23.1** [OS] A number column declared with each kind that refuses a number (all but `double` and
   `scaled_float` without `scaling_factor`, which `SPEC-D23.21` covers), SearchBuilder `=`: a value OpenSearch answers is sent and answered, and one it refuses is answered
   with `invalid_number` and nothing sent. The pairs are the last value answered and the first refused (the last and

@@ -28,6 +28,7 @@ import pytest
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
+from datatables_backend import PartialResultError
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend.opensearch import IndexColumn
@@ -369,6 +370,58 @@ async def test_the_async_client_answers_like_the_sync_one(client: OpenSearch, as
 def test_a_page_is_a_slice_of_the_order(client: OpenSearch):
     response = table.fetch_sync(request(*NAMES, start=1, length=2, order=[{'column': 0, 'dir': 'asc'}]), client)
     assert ids(response) == ['b2', 'c3']
+
+
+# Two indices, the second of which maps none of the sorted fields but `id`: an index pattern or an alias whose newer
+# indices lack a field the older ones map
+across = SearchTable(
+    f'{INDEX},{LINES_INDEX}',
+    [
+        IndexColumn('id', text='keyword'),
+        IndexColumn('title'),
+        IndexColumn('pages', type='number', number='integer'),
+        Column('created', type='date'),
+        Column('active', type='boolean'),
+    ],
+    unique_key='id',
+)
+
+
+@pytest.mark.parametrize(
+    ('column', 'ascending'),
+    [
+        (1, ['l1', 'a1', 'b2', 'c3', 'e5', 'd4']),  # a keyword field sorts capitals first
+        (2, ['c3', 'l1', 'a1', 'd4', 'b2', 'e5']),
+        (3, ['c3', 'l1', 'd4', 'e5', 'a1', 'b2']),
+        (4, ['c3', 'l1', 'b2', 'e5', 'a1', 'd4']),
+    ],
+    ids=['string', 'number', 'date', 'boolean'],
+)
+def test_an_order_on_a_field_an_index_does_not_map_puts_its_documents_with_those_without_a_value(
+    client: OpenSearch, column: int, ascending: list[str]
+):
+    """SPEC-O2.5: l1's index maps none of the sorted fields, so its document has no value for them, as c3 has none
+    for `pages`, `created` and `active`: first ascending, last descending, ties broken by the key. The sort named no
+    `unmapped_type`, so the shard of an index without the field failed ("No mapping found for [pages] in order to sort
+    on") and the answer raised `PartialResultError`."""
+    names = ('id', 'title', 'pages', 'created', 'active')
+    for direction, expected in (('asc', ascending), ('desc', ascending[::-1])):
+        response = across.fetch_sync(request(*names, order=[{'column': column, 'dir': direction}]), client)
+        assert ids(response) == expected, direction
+
+
+def test_a_key_an_index_does_not_map_fails_every_search(client: OpenSearch):
+    """SPEC-O2.7, PRD section 5: the key's sort names no type for an index without its field, so the shard of
+    `dtb-test-docs-lines`, which does not map `title`, fails, and the answer raises instead of leaving the order of its
+    documents to chance. `check_mapping` names the index (SPEC-D8.11)."""
+    keyed_by_title = SearchTable(f'{INDEX},{LINES_INDEX}', [IndexColumn('id', text='keyword'), IndexColumn('title')],
+                                 unique_key='title')  # fmt: skip
+    with pytest.raises(PartialResultError):
+        keyed_by_title.fetch_sync(request('id', 'title'), client)
+    with pytest.raises(
+        SchemaError, match=f'"title" is the key, sorted by "title.keyword", which is not mapped in {LINES_INDEX},'
+    ):
+        keyed_by_title.check_mapping_sync(client)
 
 
 # -- searches ---

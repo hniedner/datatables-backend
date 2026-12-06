@@ -21,6 +21,7 @@ from urllib.parse import parse_qsl
 from fastapi import Depends
 from fastapi import HTTPException
 from fastapi import Request
+from starlette.exceptions import HTTPException as StarletteHTTPException  # what its form parser raises
 from starlette.requests import ClientDisconnect  # Starlette is FastAPI's own dependency; FastAPI does not re-export it
 
 from .cache import check_at_least_one
@@ -42,8 +43,6 @@ _MALFORMED = 'The table request is malformed: send it as a JSON object or as a f
 _DISCONNECTED = 'The request body could not be read: the client disconnected; send the request again.'
 #: The most fields Starlette reads from a form, which a form read here without its parser is held to as well
 _FORM_FIELD_LIMIT = 1000
-#: The media types whose body Starlette's own form parser reads
-_FORM_TYPES = ('application/x-www-form-urlencoded', 'multipart/form-data')
 
 
 async def parse_datatables_request(request: Request) -> DTParams:
@@ -121,11 +120,19 @@ def _json_object(body: bytes) -> dict[str, object] | None:
 
 
 async def _form(request: Request, body: bytes) -> Sequence[tuple[str, object]]:
-    """``body`` as the form it is: through Starlette's parser under a form media type, as urlencoded text under any
-    other."""
+    """``body`` as the form it is: through Starlette's parser when it is multipart, as urlencoded text under any other
+    media type, the form's own included, whose parser in starlette 0.40 has no field limit.
+
+    Raises:
+        ValueError: the body is not UTF-8, or holds more fields than Starlette reads, or is a multipart form
+            Starlette's parser refuses with an HTTP 400 of its own, here the client's malformed request (PRD-A9).
+    """
     media_type = request.headers.get('content-type', '').split(';')[0].strip().lower()
-    if media_type in _FORM_TYPES:
-        return list((await request.form()).multi_items())
+    if media_type == 'multipart/form-data':
+        try:
+            return list((await request.form()).multi_items())
+        except StarletteHTTPException:  # too many fields or a part too large; its message is Starlette's
+            raise ValueError('a multipart form Starlette refuses') from None
     return parse_qsl(body.decode(), keep_blank_values=True, max_num_fields=_FORM_FIELD_LIMIT)
 
 

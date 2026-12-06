@@ -267,6 +267,21 @@ def test_a_field_unmapped_in_some_indices_only_fits():
     assert checked({**FITTING, 'pages': partial}, indices=['docs-1', 'docs-2']) is True
 
 
+def test_a_key_some_indices_do_not_map_is_a_schema_error_naming_them():
+    """SPEC-D8.11: the key's sort names no type for an index without its field, so the search fails on such an index
+    (SPEC-O2.7); the check names the indices and the fix. A text+keyword key is sorted by its sub-field."""
+    unmapped = {'type': 'unmapped', 'indices': ['docs-2', 'docs-3']}
+    text = mismatch(
+        {**FITTING, 'id': {**caps('keyword', indices=['docs-1']), 'unmapped': unmapped}},
+        indices=['docs-1', 'docs-2', 'docs-3'],
+    )
+    assert re.search(r'"id" is the key, sorted by "id", which is not mapped in docs-2, docs-3.*index template', text)
+    by_title = SearchTable('docs', COLUMNS, unique_key='title')
+    sub = {**caps('keyword', indices=['docs-1']), 'unmapped': unmapped}
+    text = mismatch({**FITTING, 'title.keyword': sub}, by_title, indices=['docs-1', 'docs-2', 'docs-3'])
+    assert '"title" is the key, sorted by "title.keyword", which is not mapped in docs-2, docs-3' in text
+
+
 def test_an_orderable_column_or_the_key_on_a_field_that_cannot_be_sorted_is_a_schema_error():
     """SPEC-D8.5: a field without doc values answers `aggregatable: false` (MEASURED, decision 013), and a sort on it
     fails the whole search; a column declared `orderable=False` and outside the key may be such a field."""

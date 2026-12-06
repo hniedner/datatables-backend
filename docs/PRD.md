@@ -700,7 +700,9 @@ folds as the field's analyser does; on a column with a search-value hook (PRD-D9
 matches of a column declared with `fold_case=False` (PRD-D21), whose searches fold as on any column, the library adds no
 case folding: the comparison follows the column's collation or the field's mapping. In SQL the library folds a column
 whose own SQL type is a string type or an `Enum`; a column with a type of its own (a `TypeDecorator`, SQLAlchemy's
-`Uuid`) and an expression declared without a type are compared and searched as sent.
+`Uuid`) and an expression declared without a type are compared and searched as sent. A number, boolean, date, time or
+PostgreSQL `INTERVAL` column declared `string` is compared as its text, folded as a string column is (SPEC-D22.4), and
+on PostgreSQL a native `Enum` compared as sent finds no row for a value that is none of its labels (SPEC-D21.4).
 
 - **Reason:** Case-insensitivity is portable, and the spec picks each database's means; SQLite's LIKE folds ASCII only
   (MEASURED: `'ÄPFEL' LIKE '%äpfel%'` is false). On a `term` and a `wildcard` query OpenSearch's `case_insensitive`
@@ -1227,7 +1229,9 @@ entry is refused, wherever that entry stands among the others.
 #### PRD-O2
 
 NULL is the lowest value: first ascending, last descending, on every backend. On a boolean column false sorts before
-true, so ascending is NULL, false, true.
+true, so ascending is NULL, false, true. On OpenSearch a document of an index that does not map the sorted field, as
+in a pattern or an alias whose indices differ, has no value either (SPEC-O2.5), unless the field is the key's or a
+number's without a declared kind: then the search fails on that index (section 5, SPEC-O2.7).
 
 - **Reason:** One answer on every database (their defaults differ: PostgreSQL puts NULL last ascending, and OpenSearch
   a missing value last in either direction, INFERRED from its documentation), as DataTables' client sorts an empty value
@@ -2178,6 +2182,14 @@ decides. Each difference is stated here; every other answer is the same.
   match, and the anchored end of `starts` and `ends`, are trimmed as the field is. This holds on every version.
   - **Between:** OpenSearch fields by their normalizer
   - **Requirement:** PRD-F9
+- On OpenSearch over a pattern or an alias, every index must map the key's field, an empty index a rollover creates
+  before its first document included (an index template does it): the key's sort names no type for an index without
+  it, so every search fails there (`PartialResultError`), and `check_mapping` names the index. The key keeps each page
+  stable, so a key some documents lack fails loudly instead of leaving their order to chance. The same holds for an
+  ordered number column without a declared kind, whose sort type the library cannot name. Any other sorted field an
+  index lacks sorts its documents as having no value (PRD-O2). Revisit trigger in decision 013.
+  - **Between:** OpenSearch indices by their mapping
+  - **Requirement:** PRD-O2, PRD-O3
 - An exact match on a column declared with `fold_case=False`, or with a search-value hook, matches case as its database
   collation or its OpenSearch mapping decides, so the same request can match different rows on different databases.
   - **Between:** Between backends
