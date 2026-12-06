@@ -5,6 +5,29 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-05
+
+This release changes only the documentation, so that the PyPI page shows the new README: it leads with the features,
+the frontends the library answers and a short quickstart, and leaves the details to the docs. The library's code is
+the same as in 0.9.5. 1.0.0 is planned with the same code.
+
+**Upgrade impact:** none; nothing in the Python API or on the wire changes.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Documentation
+
+- The README is restructured: a features list; the frontends it answers (DataTables 3 and 2 and SvelteDT, tested, and
+  DataTables' React and Vue components and angular-datatables, which run DataTables itself, untested); install
+  before a quickstart of one route and its client; the safety rules, the documentation, what the server decides and
+  the versions tested, each in a short section.
+- The README states the whole rule of the error codes: the list is closed, a code is added only in a release that
+  says so, and a client treats a code it does not know as a refusal of the request and shows `error`. It said only
+  that the list is closed.
+- `docs/usage.md` gains a section on showing a user's error on the page, with DataTables' `errMode` and the
+  processing indicator's workaround, and the ColumnControl section opens with a list's static `options`; both were in
+  the README.
+
 ## [0.9.5] - 2026-12-05
 
 This release fixes four mistakes found by a third review of the whole code before 1.0: the FastAPI dependency's answer

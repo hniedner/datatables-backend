@@ -94,7 +94,7 @@ commit rule; restricting `!` to `feat` and `fix` (the reviewer's proposal) stays
 major version is 0"; with `breaking_always_bump_major = false`, "a breaking change bumps the minor version if the major
 version is 0" (FETCHED, git-cliff.org/docs/configuration/bump).
 
-| Rule | `feat` | `fix` | breaking (`!` or footer) | other types, free prose |
+| Rule | `feat` | `fix` | breaking (`!` or footer) | other types (`docs` excepted since section 14), free prose |
 |---|---|---|---|---|
 | Earlier draft: `features_always_bump_minor = true` | minor | patch | minor | nothing |
 | **Recommended: `features_always_bump_minor = false`, `breaking_always_bump_major = false`** | **patch** | patch | **minor** | nothing |
@@ -108,7 +108,7 @@ annotated `v0.1.0` and then one commit; `git-cliff --config cliff.toml --bumped-
 | `feat: a new option` | `INFO git_cliff > Using configuration from: .../cliff.toml` then `v0.1.1` |
 | `fix: a wrong bound` | `INFO ... Using configuration from: .../cliff.toml` then `v0.1.1` |
 | `refactor!: drop an old name` | `INFO ... Using configuration from: .../cliff.toml` then `v0.2.0` |
-| `docs: a note` | `INFO ... Using configuration from: .../cliff.toml`, `WARN git_cliff > There is nothing to bump`, then `v0.1.0` |
+| `docs: a note` (then; a patch since section 14) | `INFO ... Using configuration from: .../cliff.toml`, `WARN git_cliff > There is nothing to bump`, then `v0.1.0` |
 | `PRD: shorten the header` | `INFO ... Using configuration from: .../cliff.toml`, `WARN git_cliff > There is nothing to bump`, then `v0.1.0` |
 
 So a plain `feat:` bumps only a patch, and a breaking change at 0.x a minor, as documented. From 1.0 the same file
@@ -128,7 +128,7 @@ releases nothing.
 **Costs of git-cliff:** one dependency (`git-cliff`, in a `release` group, not in `dev`); one `cliff.toml`; a test in
 #76 that runs the pinned git-cliff with `cliff.toml` on a scratch repository and fails unless `refactor!:` and a
 `BREAKING CHANGE:` footer give a minor, `feat:` and `fix:` a patch, and `docs:` nothing, so a later edit of `cliff.toml`
-cannot drop a breaking change silently.
+cannot drop a breaking change silently. (Since section 14, `docs:` gives a patch too.)
 
 ## 2. How the tag starts the publish run (shared; automatic trigger only)
 
@@ -283,12 +283,12 @@ the same. Both options below are complete.
 | Not needed | none of sections 2, 3, 5; none of hatch-vcs's open questions | |
 | Same as SvelteDT | no | yes |
 
-**Recommendation: the owner starts a release.** Under the automatic trigger every merge with a `feat` or `fix` makes a
-tag that cannot be removed, so the owner can only approve or burn a version; that has already happened once
-(0.1.0rc1); at this merge rate an approval would be pending almost always; and adopters are served by fewer, coherent
-releases. **This would amend the owner's decision of 2026-11-22 (#45's model) and depart from SvelteDT's PRD-S7; the
-choice is his alone.** **Cost:** one release PR per release (four files for 0.1.0) and a hand-pushed tag, as today.
-**Revisit when** release PRs become a burden, or a second maintainer joins.
+**Recommendation: the owner starts a release.** Under the automatic trigger every merge with a `feat` or `fix` (or,
+since section 14, `docs`) makes a tag that cannot be removed, so the owner can only approve or burn a version; that has
+already happened once (0.1.0rc1); at this merge rate an approval would be pending almost always; and adopters are served
+by fewer, coherent releases. **This would amend the owner's decision of 2026-11-22 (#45's model) and depart from
+SvelteDT's PRD-S7; the choice is his alone.** **Cost:** one release PR per release (four files for 0.1.0) and a
+hand-pushed tag, as today. **Revisit when** release PRs become a burden, or a second maintainer joins.
 
 If the owner keeps the automatic trigger, the rest stands as drafted: one release in flight (`tag.yml` looks up the
 latest tag's release by name, `gh release view v<latest> --json isDraft`, and creates nothing while it is a draft; a
@@ -389,10 +389,10 @@ and the owner's first sentence of the new PRD requirement.
    or burnt, as 0.1.0rc1 showed; an approval would be pending almost always; adopters get fewer, coherent releases.
 2. **Before 1.0, `feat` and `fix` give a patch and a breaking change gives a minor** (`features_always_bump_minor =
    false`, `breaking_always_bump_major = false`; from 1.0 the same file gives feat minor, fix patch, breaking major,
-   RUN, section 1). **The next release is 0.1.1.** Reason: a 0.x patch never breaks, so `~=0.1.0` takes features and
-   fixes, and a minor means "read the changelog". The README's policy sentence (before 1.0 a patch release may add
-   features and never breaks, a minor release may break) is the owner's; it is written in #76 part (ii) and he
-   approves it there.
+   RUN, section 1; `docs` gives a patch since section 14). **The next release is 0.1.1.** Reason: a 0.x patch never
+   breaks, so `~=0.1.0` takes features and fixes, and a minor means "read the changelog". The README's policy sentence
+   (before 1.0 a patch release may add features and never breaks, a minor release may break) is the owner's; it is
+   written in #76 part (ii) and he approves it there.
 3. **Conventional commits are adopted**: every non-merge commit, header at most 100 characters (section 4). It
    changes every commit from now on. Reason: git-cliff can only compute or check a version from typed commits; it is
    SvelteDT's rule; no merge setting changes.
@@ -500,14 +500,24 @@ owner can still push a tag by hand, and the job then finds it and does nothing.
 
 ## 13. The step to 1.0 is declared (owner, 2026-12-03, following the advisor; #383)
 
-At 0.x no commit makes git-cliff compute 1.0.0: `feat` and `fix` give a patch and a break a minor (section 9, item 2),
-and on 0.9.1 with only `test:` commits since it answered "nothing to bump" (RUN 2026-12-02). So `check_release.py`
-skips the comparison with git-cliff for the version 1.0.0 alone, while every final tag other than `v1.0.0` is 0.x (a
-`v1.0.0` on another commit is refused as burnt); every other check stands, and in both modes. Any other version,
-2.0.0 or 1.1.0 included, is still git-cliff's, and so is a pre-release of 1.0.0: an rc of 1.0 is refused. That is a
-stated limit: no rc has been cut since tags became automatic, and the rehearsal tries a release first. **Reason:**
-going to 1.0 is a statement about stability that no commit type expresses, and releasing a higher version than the
-commits ask for breaks nobody, where a lower one would. From 1.0 the bump rule of section 1 holds unchanged.
+At 0.x no commit makes git-cliff compute 1.0.0: `feat` and `fix` (and `docs`, section 14) give a patch and a break a
+minor (section 9, item 2), and on 0.9.1 with only `test:` commits since it answered "nothing to bump" (RUN 2026-12-02).
+So `check_release.py` skips the comparison with git-cliff for the version 1.0.0 alone, while every final tag other than
+`v1.0.0` is 0.x (a `v1.0.0` on another commit is refused as burnt); every other check stands, and in both modes. Any
+other version, 2.0.0 or 1.1.0 included, is still git-cliff's, and so is a pre-release of 1.0.0: an rc of 1.0 is refused.
+That is a stated limit: no rc has been cut since tags became automatic, and the rehearsal tries a release first.
+**Reason:** going to 1.0 is a statement about stability that no commit type expresses, and releasing a higher version
+than the commits ask for breaks nobody, where a lower one would. From 1.0 the bump rule of section 1 holds unchanged.
+
+## 14. A docs change releases a patch (owner, 2026-12-05)
+
+`docs:` releases a patch, before 1.0 and from 1.0, beside `fix:`; sections 1 and 9 had it release nothing. **Reason:**
+the README is the project's PyPI page, and PyPI shows the README of the latest release, so a change of it reaches an
+adopter only in a release. The trigger: the restructured README (#422) merged after 0.9.5 was tagged, and with `docs:`
+releasing nothing, git-cliff answered "nothing to bump", so no 0.9.6 could carry it (`check_release.py` refuses a
+version git-cliff does not compute). A docs commit releases nothing by itself: a release is still made only through a
+release pull request, when section 11 says. The notes group such commits under "Documentation". `cliff.toml` holds the
+rule, and `scripts/test_cliff_config.py` pins it.
 
 ## Observed after the token switch
 
