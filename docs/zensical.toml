@@ -1,0 +1,29 @@
+# The documentation site (https://hniedner.github.io/datatables-backend/). scripts/docs_site.py copies this file and
+# the pages listed in its PAGES into a fresh directory and builds them there: `docs_dir` and `site_dir` name that
+# directory's parts. Only those pages reach the site; the nav names the same ones (scripts/test_docs_site.py checks
+# it). The rest of the repository (the PRD, the decision records, the examples) stays on GitHub, and the script points
+# links into it at GitHub.
+[project]
+site_name = "datatables-backend"
+site_description = "A read-only DataTables server-side library for SQLAlchemy and OpenSearch"
+site_url = "https://hniedner.github.io/datatables-backend/"
+repo_url = "https://github.com/hniedner/datatables-backend"
+repo_name = "hniedner/datatables-backend"
+docs_dir = "content"
+site_dir = "site"
+nav = [
+  { "Overview" = "index.md" },
+  { "Usage" = "usage.md" },
+  { "Rules" = "rules.md" },
+  { "Databases" = "databases.md" },
+  { "DataTables coverage" = "datatables-coverage.md" },
+]
+
+[project.theme]
+features = ["navigation.top", "search.highlight", "content.code.copy"]
+
+# Headings get GitHub's anchors (lower case, a hyphen per space, so `-0.0` makes `--00`), so the anchors the pages
+# use on GitHub hold on the site; Python-Markdown's default would merge the hyphens.
+[project.markdown_extensions.toc]
+permalink = true
+slugify = { object = "pymdownx.slugs.slugify", kwds = { case = "lower" } }

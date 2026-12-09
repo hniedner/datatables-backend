@@ -46,7 +46,7 @@ fastapi = ["fastapi>=0.133", "python-multipart>=0.0.9"]
 [project.urls]
 Homepage = "https://github.com/hniedner/datatables-backend"
 Repository = "https://github.com/hniedner/datatables-backend"
-Documentation = "https://github.com/hniedner/datatables-backend#readme"
+Documentation = "https://hniedner.github.io/datatables-backend/"
 Issues = "https://github.com/hniedner/datatables-backend/issues"
 Changelog = "https://github.com/hniedner/datatables-backend/blob/main/CHANGELOG.md"
 
@@ -90,6 +90,9 @@ containers = [
 mysqlclient = [
     "mysqlclient>=2.2",
 ]
+docs = [
+    "zensical==0.1.6",
+]
 
 # A plain `uv sync` also installs git-cliff, which scripts/test_cliff_config.py needs; the container groups stay opt-in.
 [tool.uv]
@@ -131,6 +134,7 @@ select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "A
 "scripts/trace_check.py" = ["T201"]
 "scripts/check_commits.py" = ["S603", "S607", "T201"]
 "scripts/check_dist.py" = ["S603", "S607", "T201"]
+"scripts/docs_site.py" = ["S603", "S607"]
 "scripts/release_tag.py" = ["S603", "S607", "T201"]
 "scripts/test_*.py" = ["S101", "S603", "PLR2004"]
 "scripts/test_check_commits.py" = ["S607"]

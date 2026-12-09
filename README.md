@@ -186,6 +186,9 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]).
 
 ## Documentation
 
+The README and the four guides below are also a searchable site, built from the latest release:
+<https://hniedner.github.io/datatables-backend/>.
+
 - [docs/usage.md][usage]: options and patterns.
 - [docs/rules.md][rules]: what the server decides, rule by rule: columns and ordering, types and matching, errors,
   requests, OpenSearch and SQL.
