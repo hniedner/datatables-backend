@@ -17,6 +17,8 @@ nav = [
   { "Rules" = "rules.md" },
   { "Databases" = "databases.md" },
   { "DataTables coverage" = "datatables-coverage.md" },
+  { "Flask" = "flask.md" },
+  { "Django" = "django.md" },
 ]
 
 [project.theme]

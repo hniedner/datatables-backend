@@ -186,7 +186,7 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]).
 
 ## Documentation
 
-The README and the four guides below are also a searchable site, built from the latest release:
+The README and the six guides below are also a searchable site, built from the latest release:
 <https://hniedner.github.io/datatables-backend/>.
 
 - [docs/usage.md][usage]: options and patterns.
@@ -195,6 +195,7 @@ The README and the four guides below are also a searchable site, built from the 
 - [docs/databases.md][databases]: what each engine does on its own.
 - [docs/datatables-coverage.md][coverage]: which parts of DataTables and its extensions the server answers, refuses or
   leaves to the app.
+- [docs/flask.md][flask] and [docs/django.md][django]: a whole route in Flask and in Django.
 - [CHANGELOG.md][changelog], and [docs/PRD.md][prd] for the scope and the requirements.
 
 ## What the server decides
@@ -300,6 +301,8 @@ Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main
 [rules]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md
 [databases]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md
 [coverage]: https://github.com/hniedner/datatables-backend/blob/main/docs/datatables-coverage.md
+[flask]: https://github.com/hniedner/datatables-backend/blob/main/docs/flask.md
+[django]: https://github.com/hniedner/datatables-backend/blob/main/docs/django.md
 [rules-columns]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#columns-and-ordering
 [rules-types]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#types-and-matching
 [rules-errors]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#errors
