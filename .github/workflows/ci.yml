@@ -62,6 +62,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
+      # Flask and Django run the views of docs/flask.md and docs/django.md (tests/test_recipes.py); the other legs
+      # skip those tests.
+      - if: matrix.python == '3.14'
+        run: uv sync --locked --group recipes
       - name: The environment runs the matrix Python
         env:
           PY: ${{ matrix.python }}
