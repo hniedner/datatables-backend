@@ -52,13 +52,20 @@ def test_a_link_to_a_file_the_site_leaves_out_points_at_github_at_the_ref() -> N
 
 def test_anchors_external_links_code_and_footnotes_stay_as_they_are() -> None:
     # Code that looks like a link (an index called with an argument) must not become a GitHub URL: a valid URL would
-    # pass the strict build unnoticed. A fence ends only at a line of its own fence, and a span may use more backticks.
+    # pass the strict build unnoticed. A fence ends only at a line holding nothing but a fence (a line opening a nested
+    # example does not end it), and a span may use more backticks.
     text = (
         '[here](#errors) [DataTables](https://datatables.net) ![shot](https://example.org/a.jpg) '
         '`handlers[k](arg)` ``a ` handlers[k](arg)``\n\n'
-        '````markdown\n```python\nhandlers[k](arg)\n```\n````\n\n[^1]: A footnote.\n'
+        '```markdown\n```python\nhandlers[k](arg)\n```\n\n[^1]: A footnote.\n'
     )
     assert docs_site.rewrite(text, 'README.md', 'v1.0.0') == text
+
+
+def test_a_stray_backtick_does_not_hide_the_next_paragraphs_links() -> None:
+    # A code span ends with its paragraph, so the GitHub URL in the next one still becomes a link on the site.
+    text = f'A stray ` tick.\n\nSee [usage]({REPO}/blob/main/docs/usage.md) and `code`.'
+    assert docs_site.rewrite(text, 'README.md', 'v1.0.0') == 'A stray ` tick.\n\nSee [usage](usage.md) and `code`.'
 
 
 def test_an_existing_output_directory_is_refused_and_left_alone(

@@ -32,13 +32,16 @@ PAGES = {
     'docs/datatables-coverage.md': 'datatables-coverage.md',
 }
 
-# One pass over a page, in this order: code, which stays as it is (a fenced block, closed by a line of its own fence; a
-# code span of one or more backticks, which may run over lines); an inline link or image `](target)`; a reference
+# One pass over a page, in this order: code, which stays as it is; an inline link or image `](target)`; a reference
 # definition `[label]: target` that is not a footnote (`[^1]: text`). A target is taken without its anchor and holds no
-# whitespace, so an inline link with a title (`](x.md "t")`) is not rewritten: a relative one then fails the strict
-# build. Code is matched generously on purpose: a link left alone inside it fails the build, a rewritten one would not.
+# whitespace, so an inline link with a title (`](x.md "t")`) is not rewritten. Code is a fenced block, which ends at a
+# line holding a fence at least as long as its own, or a code span: a run of backticks, closed by a run of the same
+# length within the paragraph. A link wrongly left alone fails the strict build only when it is relative (a GitHub URL
+# passes), and a wrongly rewritten one never does, so code ends where CommonMark ends it, no later.
+FENCE = r'^[ \t]*(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^[ \t]*(?P=fence)[`~]*[ \t]*$'
+SPAN = r'(?<!`)(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`)'
 PATTERN = re.compile(
-    r'(?P<code>^[ \t]*(?P<fence>`{3,}|~{3,}).*?^[ \t]*(?P=fence)[ \t]*$|(?P<ticks>`+).+?(?<!`)(?P=ticks)(?!`))'
+    rf'(?P<code>{FENCE}|{SPAN})'
     r'|(?P<open>\]\()(?P<target>[^)\s#]*)(?P<anchor>#[^)\s]*)?(?P<close>\))'
     r'|^(?P<label>\[[^\]^][^\]]*\]:[ \t]+)(?P<dtarget>[^\s#]*)(?P<danchor>#\S*)?',
     re.MULTILINE | re.DOTALL,
