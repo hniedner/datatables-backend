@@ -3,7 +3,8 @@
 datatables-backend beside the other Python projects that answer DataTables' server-side requests, one column per
 project. Each cell about another project was read from that project's own documentation, package or source at the
 version its "Last release" row names, on 2026-12-08. "not stated" means neither its documentation nor its code settles
-the question. "no handling" means its code has nothing that reads that part of the request.
+the question. "no handling" means its code has nothing that reads that part of the request. A release's date is the
+day it reached PyPI (UTC), or GitHub where the row says so.
 
 datatables-backend is not affiliated with or endorsed by DataTables or SpryMedia.
 
@@ -17,9 +18,9 @@ datatables-backend is not affiliated with or endorsed by DataTables or SpryMedia
 | SearchBuilder | yes | yes | no handling |
 | SearchPanes | yes, with `cascadePanes` and `viewTotal` | yes (in the code; its manual does not name it) | no handling |
 | ColumnControl | yes | yes | no handling |
-| Editing (DataTables Editor) | no: read-only | yes (`Editor`; `DataTable` is its read-only form) | no: read-only |
+| Editing (DataTables Editor) | no: read-only | yes (`Editor`; `DataTable` is its read-only form) | not stated; read-only in the code |
 | A client reaches only the columns the server declares | yes, on every filter, sort and option list | to follow | yes |
-| Last release | 0.9.6, 2026-12-05 | 3.0.0b1, 2026-07-13, its only release (beta); its repository's `master` says 3.1.2 | 2.0.1, 2019-03-26; last commit 2020-11-26 |
+| Last release | 0.9.6, 2026-12-06 | 3.0.0b1, 2026-07-13, its only release (beta); its repository's `master` says 3.1.2 | 2.0.1, 2019-03-26; last commit 2020-11-26 |
 | Licence | MIT | MIT | MIT |
 
 The cell that says "to follow" will be filled in at a later check.
@@ -35,7 +36,7 @@ table SQLAlchemy reaches ([django.md](django.md)).
 | Async | no | no | no | no |
 | OpenSearch or Elasticsearch | no | no | no | no |
 | SearchBuilder, SearchPanes, ColumnControl | no handling | no handling | no handling | no handling |
-| Editing (DataTables Editor) | not stated; read-only in the code | not stated; read-only in the code | not stated (it edits single cells with x-editable) | no: read-only |
+| Editing (DataTables Editor) | not stated; read-only in the code | not stated; read-only in the code | not stated (it edits single cells with x-editable) | not stated; read-only in the code |
 | A client reaches only the columns the server declares | no: the client's `columns[i][name]` (or `[data]`) is used as an ORM lookup for search and order | no: the client's `columns[i][data]` names the field searched and the attribute path rendered | yes | yes |
 | Last release | 0.7.2, 2024-06-14 | 1.20.0, 2022-04-05 | 2.1.6 on PyPI, 2021-05-28; 2.1.60 on GitHub, 2026-10-27 | 4.6.1, 2026-08-23 |
 | Licence | MIT | MIT | Apache-2.0 | MIT |
@@ -48,8 +49,8 @@ Two more Django packages in use, [django-serverside-datatable][dsd] (2.1.0, 2023
 - **You need editing (DataTables Editor):** SpryMedia's `datatables-server`; datatables-backend is read-only.
 - **Your data is in Django models and you want the ORM:** one of the Django packages; datatables-backend queries
   through SQLAlchemy or OpenSearch.
-- **You need async SQLAlchemy, OpenSearch, or SearchBuilder, SearchPanes and ColumnControl with every column declared
-  by the server:** datatables-backend.
+- **You need async SQLAlchemy or OpenSearch:** datatables-backend.
+- **You need SearchBuilder, SearchPanes or ColumnControl on SQLAlchemy:** datatables-backend or datatables-server.
 
 `sqlalchemy2-datatables` is this library's retired predecessor (0.7.0 is its last release);
 [Coming from sqlalchemy2-datatables](usage.md#coming-from-sqlalchemy2-datatables) maps its API onto this one.
@@ -66,6 +67,8 @@ commit, and the source of the version named above for the code.
 - django-datatables-view: the PyPI sdist 1.20.0 (`base_datatable_view.py`, `CHANGELOG.md`).
 - django-datatable-view: `master` 1cff37c, the GitHub release 2.1.60 (`datatables.py`, `views/xeditable.py`).
 - django-ajax-datatable: `master` 3a2c98f, version 4.6.1 (`views.py`).
+- django-serverside-datatable: `master` f4b810d, version 2.1.0 (`datatable.py`); django-datatable: `master` f20a6ed,
+  version 0.3.1 (`table/views.py`).
 - A project counts as "in use" with at least 5,000 PyPI downloads in the last 30 days, or 100 GitHub stars and a
   release in the last two years; datatables-server and sqlalchemy-datatables are listed in any case.
 
