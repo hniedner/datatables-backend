@@ -50,7 +50,9 @@ ANSWER = {
 }
 LENGTH = {'detail': {'message': 'Invalid length parameter: send a whole number, as DataTables does.', 'draw': 7}}
 MALFORMED = {'detail': {'message': 'The table request is malformed: send it as a JSON object or as a form.'}}
-NESTED = b'{"a":' * 100_000 + b'1' + b'}' * 100_000  # too deep for json.loads
+# Too deep for json.loads where the C stack is small (macOS): a RecursionError the view answers 422. Where the stack
+# is larger (Linux), it decodes, and the library refuses the object it holds: 422 too.
+NESTED = b'{"a":' * 100_000 + b'1' + b'}' * 100_000
 NO_PARAMETER = {
     'detail': {'message': 'The table request holds no DataTables parameter: send them as a JSON object or as a form.'}
 }
@@ -124,7 +126,7 @@ def test_flask_a_request_the_library_cannot_read_is_a_422_and_flask_lets_any_num
         return response.status_code, response.get_json()
 
     assert post(json.dumps({**REQUEST, 'length': 'many'}).encode()) == (422, LENGTH)
-    assert post(NESTED) == (422, MALFORMED)
+    assert post(NESTED) in [(422, MALFORMED), (422, NO_PARAMETER)]
     assert post(b'a=1') == (422, NO_PARAMETER)  # no draw could be read, so the detail has none
     assert post('&'.join(['a=1'] * 1001).encode()) == (422, NO_PARAMETER)  # not Flask's 400 or 413, as the page says
 
@@ -145,6 +147,6 @@ def test_django_a_request_the_library_cannot_read_is_a_422_and_too_many_fields_d
         return response.status_code, response.json() if response.status_code == 422 else None
 
     assert post(json.dumps({**REQUEST, 'length': 'many'}).encode()) == (422, LENGTH)
-    assert post(NESTED) == (422, MALFORMED)
+    assert post(NESTED) in [(422, MALFORMED), (422, NO_PARAMETER)]
     assert post(b'a=1') == (422, NO_PARAMETER)  # no draw could be read, so the detail has none
     assert post('&'.join(['a=1'] * 1001).encode())[0] == 400
