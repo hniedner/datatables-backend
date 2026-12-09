@@ -37,14 +37,13 @@ def users_table_route() -> Response | tuple[dict[str, Any], int]:
 def request_data() -> Any:
     """The body when there is one, else the query string. A body that is a JSON object is read as JSON whatever its
     Content-Type, since DataTables' `submitAs: 'json'` keeps the form's; any other body is the form Flask parsed."""
-    if not request.get_data():
+    if not request.get_data().strip():
         return request.args
     data = request.get_json(force=True, silent=True)
     return data if isinstance(data, dict) else request.form
 ```
 
-`users_table` is your SQLAlchemy `Table` and `engine` your `Engine`. With Flask-SQLAlchemy, use `db.session` in place
-of the `Session` block. On the page, point a DataTable at the route as the
+`users_table` is your SQLAlchemy `Table` and `engine` your `Engine`. On the page, point a DataTable at the route as the
 [README's quickstart](../README.md#quickstart) does.
 
 - **What Flask's request gives, and what `parse_request` takes.** `request.form` holds the pairs of a form body (Flask

@@ -37,19 +37,23 @@ FORM = urlencode(
     }
 )
 FORM_TYPE = 'application/x-www-form-urlencoded; charset=UTF-8'
-ROWS = [
+MATCHING = [
     {'id': 2, 'email': 'bob@example.org', 'joined': dt.date(2026, 12, 8)},
     {'id': 1, 'email': 'ann@example.org', 'joined': dt.date(2025, 1, 31)},
 ]
+ROWS = [*MATCHING, {'id': 3, 'email': 'cy@other.com', 'joined': dt.date(2024, 6, 1)}]  # the search leaves out cy
 ANSWER = {
     'draw': 7,
-    'recordsTotal': 2,
+    'recordsTotal': 3,
     'recordsFiltered': 2,
-    'data': [{**row, 'joined': row['joined'].isoformat()} for row in ROWS],
+    'data': [{**row, 'joined': row['joined'].isoformat()} for row in MATCHING],
 }
 LENGTH = {'detail': {'message': 'Invalid length parameter: send a whole number, as DataTables does.', 'draw': 7}}
 MALFORMED = {'detail': {'message': 'The table request is malformed: send it as a JSON object or as a form.'}}
 NESTED = b'{"a":' * 100_000 + b'1' + b'}' * 100_000  # too deep for json.loads
+NO_PARAMETER = {
+    'detail': {'message': 'The table request holds no DataTables parameter: send them as a JSON object or as a form.'}
+}
 
 
 def page_scope(page: str, tmp_path: Path) -> dict[str, Any]:
@@ -101,23 +105,28 @@ def django_client(django_settings: None, tmp_path: Path) -> Iterator[Any]:
 
 
 def test_flask_a_form_a_json_body_and_a_query_string_get_the_same_answer_with_iso_dates(flask_client: Any):
-    """DataTables' default form post, `submitAs: 'json'` (which keeps the form's Content-Type) and a GET; Flask's own
-    JSON would write the dates as HTTP dates."""
+    """DataTables' default form post, `submitAs: 'json'` (which keeps the form's Content-Type), a GET, and a POST
+    whose body is blank; Flask's own JSON would write the dates as HTTP dates."""
     for response in (
         flask_client.post('/users/table', data=FORM, content_type=FORM_TYPE),
         flask_client.post('/users/table', data=json.dumps(REQUEST), content_type=FORM_TYPE),
         flask_client.get(f'/users/table?{FORM}'),
+        flask_client.post(f'/users/table?{FORM}', data=b' ', content_type=FORM_TYPE),
     ):
         assert (response.status_code, response.mimetype, response.get_json()) == (200, 'application/json', ANSWER)
 
 
-def test_flask_a_request_the_library_cannot_read_is_a_422(flask_client: Any):
+def test_flask_a_request_the_library_cannot_read_is_a_422_and_flask_lets_any_number_of_fields_through(
+    flask_client: Any,
+):
     def post(body: bytes) -> tuple[int, Any]:
         response = flask_client.post('/users/table', data=body, content_type=FORM_TYPE)
         return response.status_code, response.get_json()
 
     assert post(json.dumps({**REQUEST, 'length': 'many'}).encode()) == (422, LENGTH)
     assert post(NESTED) == (422, MALFORMED)
+    assert post(b'a=1') == (422, NO_PARAMETER)  # no draw could be read, so the detail has none
+    assert post('&'.join(['a=1'] * 1001).encode()) == (422, NO_PARAMETER)  # not Flask's 400 or 413, as the page says
 
 
 def test_django_a_form_a_json_body_and_a_query_string_get_the_same_answer_with_iso_dates(django_client: Any):
@@ -125,6 +134,7 @@ def test_django_a_form_a_json_body_and_a_query_string_get_the_same_answer_with_i
         django_client.post('/users/table', data=FORM, content_type=FORM_TYPE),
         django_client.post('/users/table', data=json.dumps(REQUEST), content_type=FORM_TYPE),
         django_client.get(f'/users/table?{FORM}'),
+        django_client.post(f'/users/table?{FORM}', data=b' ', content_type=FORM_TYPE),
     ):
         assert (response.status_code, response['Content-Type'], response.json()) == (200, 'application/json', ANSWER)
 
@@ -136,4 +146,5 @@ def test_django_a_request_the_library_cannot_read_is_a_422_and_too_many_fields_d
 
     assert post(json.dumps({**REQUEST, 'length': 'many'}).encode()) == (422, LENGTH)
     assert post(NESTED) == (422, MALFORMED)
+    assert post(b'a=1') == (422, NO_PARAMETER)  # no draw could be read, so the detail has none
     assert post('&'.join(['a=1'] * 1001).encode())[0] == 400
