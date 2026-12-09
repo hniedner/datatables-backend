@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "datatables-backend"
-description = "Server-side processing for DataTables from SQL (SQLAlchemy 2, async and sync) and OpenSearch."
+description = "Read-only server-side processing for DataTables in Python, answered from SQLAlchemy (sync or async) or OpenSearch, with a FastAPI dependency included."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -46,7 +46,7 @@ fastapi = ["fastapi>=0.133", "python-multipart>=0.0.9"]
 [project.urls]
 Homepage = "https://github.com/hniedner/datatables-backend"
 Repository = "https://github.com/hniedner/datatables-backend"
-Documentation = "https://github.com/hniedner/datatables-backend#readme"
+Documentation = "https://hniedner.github.io/datatables-backend/"
 Issues = "https://github.com/hniedner/datatables-backend/issues"
 Changelog = "https://github.com/hniedner/datatables-backend/blob/main/CHANGELOG.md"
 
@@ -90,6 +90,15 @@ containers = [
 mysqlclient = [
     "mysqlclient>=2.2",
 ]
+docs = [
+    "zensical==0.1.6",
+]
+# Flask and Django, for tests/test_recipes.py, which runs the views of docs/flask.md and docs/django.md. CI installs it
+# on one tests leg; without it those tests skip. The package never depends on either.
+recipes = [
+    "django>=6.1.4",
+    "flask>=3.1.3",
+]
 
 # A plain `uv sync` also installs git-cliff, which scripts/test_cliff_config.py needs; the container groups stay opt-in.
 [tool.uv]
@@ -131,6 +140,7 @@ select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "A
 "scripts/trace_check.py" = ["T201"]
 "scripts/check_commits.py" = ["S603", "S607", "T201"]
 "scripts/check_dist.py" = ["S603", "S607", "T201"]
+"scripts/docs_site.py" = ["S603", "S607"]
 "scripts/release_tag.py" = ["S603", "S607", "T201"]
 "scripts/test_*.py" = ["S101", "S603", "PLR2004"]
 "scripts/test_check_commits.py" = ["S607"]

@@ -41,9 +41,11 @@ jobs:
           # any of them.
           # mysqlclient (GPL-2.0-or-later) is test-only too: the `mysqlclient` dependency group, synced by the
           # `mysql-mysqlclient` job alone, never a requirement of the wheel (the owner's decision of 2026-11-24).
+          # sqlparse (BSD-2-Clause AND BSD-2-Clause-Views AND BSD-3-Clause) is test-only: Django's, in the `recipes`
+          # dependency group.
           allow-dependencies-licenses: >-
             pkg:pypi/aiohappyeyeballs, pkg:pypi/protobuf, pkg:pypi/psycopg, pkg:pypi/psycopg-binary,
-            pkg:pypi/psycopg2-binary, pkg:pypi/mysqlclient
+            pkg:pypi/psycopg2-binary, pkg:pypi/mysqlclient, pkg:pypi/sqlparse
       # The action only lists a dependency whose licence it cannot detect; it fails on forbidden and unresolved
       # licences alone. Its invalid-license-changes output (empty when no dependency changed) holds them under
       # `unlicensed`, without the exempted packages above.
