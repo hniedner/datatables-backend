@@ -284,12 +284,12 @@ Every change to this project, from the first commit on, was made with Claude Cod
 reviewed by the maintainer, who answers for all of it. Each commit made with Claude after this section was added names
 it in a `Co-Authored-By` line; before, only some did, so the commit log understates its part.
 
-What stands between a change and a release can be checked in the repository. The tests go through the public API on the
-databases and the OpenSearch versions [Tested with](#tested-with) lists, and replay the requests DataTables itself sent
-from the example pages, captured in jsdom for each tested major ([examples/][examples]). The type checker (basedpyright
-in its `standard` mode, with further rules turned on), Ruff and the pre-commit hooks fail the build ([ci.yml][ci]). A
-release is published to PyPI from CI by trusted publishing, only after CI passes on the tagged commit and the maintainer
-approves the deployment ([release.yml][release]).
+What stands between a change and a release can be checked in the repository. The tests send their requests through the
+public API, on the databases and the OpenSearch versions [Tested with](#tested-with) lists, and replay the requests
+DataTables itself sent from the example pages, captured in jsdom for each tested major ([examples/][examples]). The type
+checker (basedpyright in its `standard` mode, with further rules turned on), Ruff and the pre-commit hooks fail the
+build ([ci.yml][ci]). A release is published to PyPI from CI by trusted publishing, only after CI passes on the tagged
+commit and the maintainer approves the deployment ([release.yml][release]).
 
 Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main/LICENSE)).
 
