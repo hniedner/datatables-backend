@@ -48,7 +48,7 @@ def reachable(pending: list[str]) -> set[str]:
 
 
 def non_shipping() -> set[str]:
-    """The packages the dependency groups (dev, containers, mysqlclient) need and the wheel does not."""
+    """The packages the dependency groups need and the wheel does not."""
     requirements = [d['name'] for d in project().get('dependencies', [])]
     requirements += [d['name'] for extra in project().get('optional-dependencies', {}).values() for d in extra]
     shipped = reachable(requirements)
