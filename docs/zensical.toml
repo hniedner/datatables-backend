@@ -5,7 +5,7 @@
 # links into it at GitHub.
 [project]
 site_name = "datatables-backend"
-site_description = "A read-only DataTables server-side library for SQLAlchemy and OpenSearch"
+site_description = "Read-only server-side processing for DataTables in Python, answered from SQLAlchemy (sync or async) or OpenSearch, with a FastAPI dependency included."
 site_url = "https://hniedner.github.io/datatables-backend/"
 repo_url = "https://github.com/hniedner/datatables-backend"
 repo_name = "hniedner/datatables-backend"

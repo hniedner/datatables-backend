@@ -1,8 +1,8 @@
 # datatables-backend
 
-Read-only server-side processing for [DataTables](https://datatables.net), answered from SQLAlchemy or OpenSearch.
-You declare the columns a table shows; the library turns each request from the page into one checked query and returns
-the answer DataTables expects.
+Read-only server-side processing for [DataTables](https://datatables.net) in Python, answered from SQLAlchemy (sync or
+async) or OpenSearch, with a FastAPI dependency included. You declare the columns a table shows; the library turns each
+request from the page into one checked query and returns the answer DataTables expects.
 
 [![PyPI](https://img.shields.io/pypi/v/datatables-backend)](https://pypi.org/project/datatables-backend/)
 [![CI](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml)
