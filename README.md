@@ -249,7 +249,7 @@ major leaves once SpryMedia stops releasing it.
 
 ## Status and versioning
 
-> Status: 0.9.6, beta (PyPI classifier "Development Status :: 4 - Beta"). Before 1.0, a minor release (0.x) may break
+> Status: 0.9.7, beta (PyPI classifier "Development Status :: 4 - Beta"). Before 1.0, a minor release (0.x) may break
 > the Python API or the wire (what an accepted request means, the shape of the answer, the set of error codes) and
 > lists each such change in [CHANGELOG.md][changelog]. A patch release (0.x.y) may add features and answer a request
 > that an earlier one refused. Otherwise it changes an answer only to correct one that was wrong, or refuses a request
