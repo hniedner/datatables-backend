@@ -32,6 +32,7 @@ PAGES = {
     'docs/datatables-coverage.md': 'datatables-coverage.md',
     'docs/flask.md': 'flask.md',
     'docs/django.md': 'django.md',
+    'docs/comparison.md': 'comparison.md',
 }
 
 # One pass over a page, in this order: code, which stays as it is; an inline link or image `](target)`; a reference

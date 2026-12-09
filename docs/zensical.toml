@@ -19,6 +19,7 @@ nav = [
   { "DataTables coverage" = "datatables-coverage.md" },
   { "Flask" = "flask.md" },
   { "Django" = "django.md" },
+  { "Compared" = "comparison.md" },
 ]
 
 [project.theme]
