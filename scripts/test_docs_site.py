@@ -37,24 +37,26 @@ def test_a_link_to_a_published_page_stays_on_the_site() -> None:
 def test_a_link_to_a_file_the_site_leaves_out_points_at_github_at_the_ref() -> None:
     text = (
         'See [the PRD](PRD.md#5-stated-differences), [decision 8](decisions/008-total-cache-eviction.md), '
-        f'[the examples](../examples/) and [changes]({REPO}/blob/main/CHANGELOG.md).\n[prd]: PRD.md\n'
-        '![a shot](images/shot.png)'
+        f'[the examples](../examples/), [the tree]({REPO}/tree/main) and [changes]({REPO}/blob/main/CHANGELOG.md).\n'
+        f'[prd]: PRD.md\n![a shot](images/shot.png) ![a badge]({REPO}/blob/main/docs/images/badge.SVG)'
     )
+    raw = 'https://raw.githubusercontent.com/hniedner/datatables-backend/v1.0.0/docs/images'
     assert docs_site.rewrite(text, 'docs/usage.md', 'v1.0.0') == (
         f'See [the PRD]({REPO}/blob/v1.0.0/docs/PRD.md#5-stated-differences), '
         f'[decision 8]({REPO}/blob/v1.0.0/docs/decisions/008-total-cache-eviction.md), '
-        f'[the examples]({REPO}/tree/v1.0.0/examples) and [changes]({REPO}/blob/v1.0.0/CHANGELOG.md).\n'
-        f'[prd]: {REPO}/blob/v1.0.0/docs/PRD.md\n'
-        '![a shot](https://raw.githubusercontent.com/hniedner/datatables-backend/v1.0.0/docs/images/shot.png)'
+        f'[the examples]({REPO}/tree/v1.0.0/examples), [the tree]({REPO}/tree/v1.0.0) and '
+        f'[changes]({REPO}/blob/v1.0.0/CHANGELOG.md).\n'
+        f'[prd]: {REPO}/blob/v1.0.0/docs/PRD.md\n![a shot]({raw}/shot.png) ![a badge]({raw}/badge.SVG)'
     )
 
 
 def test_anchors_external_links_code_and_footnotes_stay_as_they_are() -> None:
     # Code that looks like a link (an index called with an argument) must not become a GitHub URL: a valid URL would
-    # pass the strict build unnoticed.
+    # pass the strict build unnoticed. A fence ends only at a line of its own fence, and a span may use more backticks.
     text = (
         '[here](#errors) [DataTables](https://datatables.net) ![shot](https://example.org/a.jpg) '
-        '`handlers[k](arg)`\n\n```python\nresult = handlers[k](arg)\n[a]: b\n```\n\n[^1]: A footnote.\n'
+        '`handlers[k](arg)` ``a ` handlers[k](arg)``\n\n'
+        '````markdown\n```python\nhandlers[k](arg)\n```\n````\n\n[^1]: A footnote.\n'
     )
     assert docs_site.rewrite(text, 'README.md', 'v1.0.0') == text
 

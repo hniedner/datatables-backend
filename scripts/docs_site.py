@@ -6,8 +6,8 @@
 
 The pages are written for GitHub, and their link targets change on the way (``site_target``): a link to a published page
 stays on the site, and a link to any other file of the repository points at GitHub at ``REF``, the tag the site is built
-from (default ``main``). The README is the home page, ``index.md``. Code (fenced blocks and code spans) and every other
-part of a page stay as they are.
+from (default ``main``), an image at its raw file there. The README is the home page, ``index.md``. Code (fenced blocks
+and code spans) and every other part of a page stay as they are.
 """
 
 import argparse
@@ -32,17 +32,19 @@ PAGES = {
     'docs/datatables-coverage.md': 'datatables-coverage.md',
 }
 
-# One pass over a page, in this order: code, which stays as it is (a fenced block, or a code span); an inline link or
-# image `](target)`; a reference definition `[label]: target` that is not a footnote (`[^1]: text`). A link target is
-# taken without its anchor and holds no whitespace, so a link with a title (`](x.md "t")`) is not rewritten.
+# One pass over a page, in this order: code, which stays as it is (a fenced block, closed by a line of its own fence; a
+# code span of one or more backticks, which may run over lines); an inline link or image `](target)`; a reference
+# definition `[label]: target` that is not a footnote (`[^1]: text`). A target is taken without its anchor and holds no
+# whitespace, so an inline link with a title (`](x.md "t")`) is not rewritten: a relative one then fails the strict
+# build. Code is matched generously on purpose: a link left alone inside it fails the build, a rewritten one would not.
 PATTERN = re.compile(
-    r'(?P<code>^[ \t]*(?P<fence>`{3,}|~{3,}).*?^[ \t]*(?P=fence)|`[^`\n]+`)'
+    r'(?P<code>^[ \t]*(?P<fence>`{3,}|~{3,}).*?^[ \t]*(?P=fence)[ \t]*$|(?P<ticks>`+).+?(?<!`)(?P=ticks)(?!`))'
     r'|(?P<open>\]\()(?P<target>[^)\s#]*)(?P<anchor>#[^)\s]*)?(?P<close>\))'
     r'|^(?P<label>\[[^\]^][^\]]*\]:[ \t]+)(?P<dtarget>[^\s#]*)(?P<danchor>#\S*)?',
     re.MULTILINE | re.DOTALL,
 )
 SCHEME = re.compile(r'^[a-z][a-z0-9+.-]*:', re.IGNORECASE)
-GITHUB = re.compile(rf'^{re.escape(REPO)}/(?:blob|tree)/main/(?P<path>.*)$')
+GITHUB = re.compile(rf'^{re.escape(REPO)}/(?P<kind>blob|tree)/main(?:/(?P<path>.*))?$')
 IMAGE = ('.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp')
 
 
@@ -52,11 +54,11 @@ def site_target(target: str, source: str, ref: str) -> str:
     A target is a file of the repository when it is relative, or a GitHub URL at ``main`` (the README's links must work
     on PyPI, so they are absolute). Such a file becomes its page on the site when it is published (every page sits at
     the site's top level, so a page is its bare name), its raw file at ``ref`` when it is an image, and its GitHub page
-    at ``ref`` otherwise: ``tree`` for a directory (a target ending in ``/``). Any other target (empty, an anchor in the
-    same page, an external URL) stays as it is.
+    at ``ref`` otherwise: ``tree`` for a directory (a relative target ending in ``/``, or a GitHub ``tree`` URL). Any
+    other target (empty, an anchor in the same page, an external URL, a path from the server's root) stays as it is.
     """
     if github := GITHUB.match(target):
-        path = github['path'].rstrip('/')
+        path = (github['path'] or '').rstrip('/')
     elif not target or SCHEME.match(target) or target.startswith('/'):
         return target
     else:
@@ -65,8 +67,8 @@ def site_target(target: str, source: str, ref: str) -> str:
         return PAGES[path]
     if path.lower().endswith(IMAGE):
         return f'{RAW}/{ref}/{path}'
-    kind = 'tree' if target.endswith('/') or '/tree/main/' in target else 'blob'
-    return f'{REPO}/{kind}/{ref}/{path}'
+    kind = 'tree' if target.endswith('/') or (github and github['kind'] == 'tree') else 'blob'
+    return f'{REPO}/{kind}/{ref}/{path}'.removesuffix('/')
 
 
 def rewrite(text: str, source: str, ref: str) -> str:
