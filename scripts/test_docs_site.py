@@ -68,6 +68,17 @@ def test_a_stray_backtick_does_not_hide_the_next_paragraphs_links() -> None:
     assert docs_site.rewrite(text, 'README.md', 'v1.0.0') == 'A stray ` tick.\n\nSee [usage](usage.md) and `code`.'
 
 
+def test_escaped_backticks_and_an_inline_triple_backtick_span_are_not_code() -> None:
+    # Neither opens code in CommonMark, so the links after them are real and must reach the site.
+    text = (
+        f'An escaped \\` [a]({REPO}/blob/main/docs/usage.md) \\`.\n\n'
+        '```x``` [b](docs/rules.md)\n\n[c](docs/rules.md)\n```\n'
+    )
+    assert docs_site.rewrite(text, 'README.md', 'v1.0.0') == (
+        'An escaped \\` [a](usage.md) \\`.\n\n```x``` [b](rules.md)\n\n[c](rules.md)\n```\n'
+    )
+
+
 def test_an_existing_output_directory_is_refused_and_left_alone(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
