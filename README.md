@@ -265,6 +265,8 @@ the plan's nodes (`datatables_backend._plan`), which are private and still chang
 If you need a SQL backend with editing (DataTables Editor), use SpryMedia's own
 [`datatables_server`](https://pypi.org/project/datatables-server/). This library adds async SQLAlchemy, a search-engine
 backend, and the same server-declared columns and safety rules on every source.
+[docs/comparison.md](https://github.com/hniedner/datatables-backend/blob/main/docs/comparison.md) sets it beside the
+other Python servers for DataTables, row by row.
 
 datatables-backend is not affiliated with or endorsed by DataTables or SpryMedia.
 
