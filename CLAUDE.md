@@ -10,6 +10,9 @@ requirements and milestones. Notes about the application this was derived from l
 - `uv run pytest`
 - `uv run ruff format . && uv run ruff check .`
 - `uv run basedpyright`
+- `uv run --frozen --only-group docs python scripts/docs_site.py <new dir>` builds the documentation site in strict
+  mode (a broken link or anchor fails it); `docs/zensical.toml` lists its pages. Preview with
+  `python -m http.server -d <new dir>/site`.
 - `uv run --frozen python scripts/trace_check.py` checks that the specs in `spec/` trace to the PRD; its
   docstring lists every check.
 - `uv run pre-commit install` once per clone (it installs the pre-commit and commit-msg hooks);

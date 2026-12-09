@@ -1,0 +1,87 @@
+"""The documentation site publishes the listed pages, with links that stay on the site or point at GitHub."""
+
+from pathlib import Path
+import subprocess
+import tomllib
+
+import pytest
+
+import docs_site
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = 'https://github.com/hniedner/datatables-backend'
+
+
+def test_the_nav_lists_exactly_the_staged_pages() -> None:
+    # A page added to one list only would be staged without a place in the nav, or be a nav entry with no page.
+    config = tomllib.loads((ROOT / 'docs' / 'zensical.toml').read_text(encoding='utf-8'))
+    nav = [page for entry in config['project']['nav'] for page in entry.values()]
+    assert sorted(nav) == sorted(docs_site.PAGES.values())
+
+
+def test_a_github_link_to_a_published_page_stays_on_the_site() -> None:
+    text = f'[usage]: {REPO}/blob/main/docs/usage.md#page-length\nSee [rules]({REPO}/blob/main/docs/rules.md).'
+    assert docs_site.rewrite(text, 'README.md', 'v1.0.0') == '[usage]: usage.md#page-length\nSee [rules](rules.md).'
+
+
+def test_a_relative_link_to_a_published_page_uses_its_name_on_the_site() -> None:
+    text = 'The [README](../README.md#frontends) and [the rules](rules.md#errors).'
+    assert docs_site.rewrite(text, 'docs/usage.md', 'main') == (
+        'The [README](index.md#frontends) and [the rules](rules.md#errors).'
+    )
+
+
+def test_a_relative_link_to_a_file_the_site_leaves_out_points_at_github_at_the_ref() -> None:
+    text = (
+        'See [the PRD](PRD.md#5-stated-differences), [decision 8](decisions/008-total-cache-eviction.md) and '
+        '[the examples](../examples/).\n[prd]: PRD.md\n'
+    )
+    assert docs_site.rewrite(text, 'docs/usage.md', 'v1.0.0') == (
+        f'See [the PRD]({REPO}/blob/v1.0.0/docs/PRD.md#5-stated-differences), '
+        f'[decision 8]({REPO}/blob/v1.0.0/docs/decisions/008-total-cache-eviction.md) and '
+        f'[the examples]({REPO}/tree/v1.0.0/examples).\n[prd]: {REPO}/blob/v1.0.0/docs/PRD.md\n'
+    )
+
+
+def test_anchors_external_links_and_code_stay_as_they_are() -> None:
+    text = (
+        f'[here](#errors) [DataTables](https://datatables.net) [changes]({REPO}/blob/main/CHANGELOG.md) '
+        '`fetch_async(table: AsyncTable[H, S], params: DTParams)` ![shot](https://example.org/a.jpg)'
+    )
+    assert docs_site.rewrite(text, 'README.md', 'v1.0.0') == text
+
+
+def test_an_existing_output_directory_is_refused_and_left_alone(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / 'keep.txt').write_text('mine', encoding='utf-8')
+    assert docs_site.main([str(tmp_path)]) == 1
+    assert 'exists' in capsys.readouterr().err
+    assert [p.name for p in tmp_path.iterdir()] == ['keep.txt']
+
+
+def test_staging_writes_the_config_and_the_rewritten_pages(tmp_path: Path) -> None:
+    out = tmp_path / 'out'
+    docs_site.stage(out, 'v1.0.0')
+    assert (out / 'zensical.toml').read_bytes() == (ROOT / 'docs' / 'zensical.toml').read_bytes()
+    assert sorted(p.name for p in (out / 'content').iterdir()) == sorted(docs_site.PAGES.values())
+    home = (out / 'content' / 'index.md').read_text(encoding='utf-8')
+    assert f'{REPO}/blob/main/docs/usage.md' not in home
+    with pytest.raises(FileExistsError):
+        docs_site.stage(out, 'v1.0.0')
+
+
+def test_the_build_is_strict_and_its_failure_is_the_scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Without --strict, Zensical only warns about a broken link or anchor and the build passes.
+    runs: list[list[str]] = []
+
+    def run(args: list[str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        assert not check  # a failed build is the script's exit status, not a traceback
+        runs.append(args)
+        return subprocess.CompletedProcess(args, 1)
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    out = tmp_path / 'out'
+    assert docs_site.main([str(out), '--ref', 'v1.0.0']) == 1
+    assert runs == [['zensical', 'build', '--strict', '--config-file', str(out / 'zensical.toml')]]
+    assert 'blob/v1.0.0/docs/PRD.md' in (out / 'content' / 'usage.md').read_text(encoding='utf-8')
