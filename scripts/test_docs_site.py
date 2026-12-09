@@ -1,6 +1,7 @@
 """The documentation site publishes the listed pages, with links that stay on the site or point at GitHub."""
 
 from pathlib import Path
+import re
 import subprocess
 import tomllib
 
@@ -93,6 +94,28 @@ def test_staging_writes_the_config_and_the_rewritten_pages(tmp_path: Path) -> No
     docs_site.stage(out, 'v1.0.0')
     assert (out / 'zensical.toml').read_bytes() == (ROOT / 'docs' / 'zensical.toml').read_bytes()
     assert sorted(p.name for p in (out / 'content').iterdir()) == sorted(docs_site.PAGES.values())
+
+
+def test_only_the_home_page_gets_the_title_that_says_python_and_datatables_server_side(tmp_path: Path) -> None:
+    # A search result shows the page title; the README's own heading is only the package name, and the nav's "Overview".
+    # Another page with that title would show it in its own search results.
+    out = tmp_path / 'out'
+    docs_site.stage(out, 'main')
+    title = '---\ntitle: Server-side processing for DataTables in Python\n---\n'
+    for source, page in docs_site.PAGES.items():
+        text = docs_site.rewrite((ROOT / source).read_text(encoding='utf-8'), source, 'main')
+        expected = title + text if page == 'index.md' else text
+        assert (out / 'content' / page).read_text(encoding='utf-8') == expected
+
+
+def test_the_readme_the_package_and_the_site_describe_the_library_alike() -> None:
+    # Where a search engine and a new reader look first (#426): an edit to one of the three must reach the others.
+    intro = ' '.join((ROOT / 'README.md').read_text(encoding='utf-8').split('\n\n')[1].split())
+    readme = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', intro).split('. ')[0] + '.'
+    package = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']['description']
+    site = tomllib.loads((ROOT / 'docs' / 'zensical.toml').read_text(encoding='utf-8'))['project']['site_description']
+    assert readme == package == site
+    assert all(name in readme for name in ('Python', 'FastAPI', 'SQLAlchemy', 'OpenSearch'))
 
 
 def test_the_build_is_strict_and_its_failure_is_the_scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

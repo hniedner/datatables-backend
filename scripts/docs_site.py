@@ -6,8 +6,8 @@
 
 The pages are written for GitHub, and their link targets change on the way (``site_target``): a link to a published page
 stays on the site, and a link to any other file of the repository points at GitHub at ``REF``, the tag the site is built
-from (default ``main``), an image at its raw file there. The README is the home page, ``index.md``. Code (fenced blocks
-and code spans) and every other part of a page stay as they are.
+from (default ``main``), an image at its raw file there. The README is the home page, ``index.md``, with front matter
+(``HOME``) that gives it a title. Code (fenced blocks and code spans) and every other part of a page stay as they are.
 """
 
 import argparse
@@ -34,6 +34,10 @@ PAGES = {
     'docs/django.md': 'django.md',
     'docs/comparison.md': 'comparison.md',
 }
+
+#: The home page's title, which a search result shows: the README's heading is only the package name. Front matter would
+#: show on GitHub and PyPI, so the script adds it on the way.
+HOME = '---\ntitle: Server-side processing for DataTables in Python\n---\n'
 
 # One pass over a page, in this order: code, which stays as it is; an inline link or image `](target)`; a reference
 # definition `[label]: target` that is not a footnote (`[^1]: text`). A target is taken without its anchor and holds no
@@ -99,7 +103,8 @@ def stage(out: Path, ref: str, root: Path = ROOT) -> None:
     content.mkdir()
     for source, page in PAGES.items():
         text = (root / source).read_text(encoding='utf-8')
-        (content / page).write_text(rewrite(text, source, ref), encoding='utf-8')
+        front = HOME if page == 'index.md' else ''
+        (content / page).write_text(front + rewrite(text, source, ref), encoding='utf-8')
 
 
 def main(argv: list[str] | None = None) -> int:
