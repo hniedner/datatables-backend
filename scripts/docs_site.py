@@ -4,13 +4,10 @@
 ``zensical build --strict`` there, so a link to a missing page or heading fails the build. The site is ``OUT/site``.
 ``OUT`` must not exist: the script never deletes or overwrites anything.
 
-The pages are written for GitHub, and two kinds of link change on the way:
-
-- a link to a published page by its GitHub URL (the README's links must work on PyPI) becomes a link inside the site;
-- a relative link to a file the site leaves out (the PRD, a decision record, the examples) becomes its GitHub URL at
-  ``REF``, the tag the site is built from (default ``main``).
-
-The README is the home page, ``index.md``. Nothing else in a page changes.
+The pages are written for GitHub, and their link targets change on the way (``site_target``): a link to a published page
+stays on the site, and a link to any other file of the repository points at GitHub at ``REF``, the tag the site is built
+from (default ``main``). The README is the home page, ``index.md``. Code (fenced blocks and code spans) and every other
+part of a page stay as they are.
 """
 
 import argparse
@@ -23,9 +20,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = 'https://github.com/hniedner/datatables-backend'
+RAW = 'https://raw.githubusercontent.com/hniedner/datatables-backend'
 
-#: Each published page, by its path in the repository, and its name on the site. The nav in docs/zensical.toml names
-#: the same pages; test_docs_site.py checks that the two agree.
+#: Each published page, by its path in the repository, and its name on the site. This is the list the script stages;
+#: the nav in docs/zensical.toml names the same pages, and test_docs_site.py checks that the two agree.
 PAGES = {
     'README.md': 'index.md',
     'docs/usage.md': 'usage.md',
@@ -34,43 +32,54 @@ PAGES = {
     'docs/datatables-coverage.md': 'datatables-coverage.md',
 }
 
-# A link target in an inline link `](target)`, an image `![..](target)` or a reference definition `[label]: target`,
-# without its anchor. A target with whitespace in it is not a link (a code span that happens to hold `](`).
-INLINE = re.compile(r'(\]\()([^)\s#]*)(#[^)\s]*)?(\))')
-DEFINITION = re.compile(r'^(\[[^\]]+\]:[ \t]+)([^\s#]*)(#\S*)?', re.MULTILINE)
+# One pass over a page, in this order: code, which stays as it is (a fenced block, or a code span); an inline link or
+# image `](target)`; a reference definition `[label]: target` that is not a footnote (`[^1]: text`). A link target is
+# taken without its anchor and holds no whitespace, so a link with a title (`](x.md "t")`) is not rewritten.
+PATTERN = re.compile(
+    r'(?P<code>^[ \t]*(?P<fence>`{3,}|~{3,}).*?^[ \t]*(?P=fence)|`[^`\n]+`)'
+    r'|(?P<open>\]\()(?P<target>[^)\s#]*)(?P<anchor>#[^)\s]*)?(?P<close>\))'
+    r'|^(?P<label>\[[^\]^][^\]]*\]:[ \t]+)(?P<dtarget>[^\s#]*)(?P<danchor>#\S*)?',
+    re.MULTILINE | re.DOTALL,
+)
 SCHEME = re.compile(r'^[a-z][a-z0-9+.-]*:', re.IGNORECASE)
-BLOB = f'{REPO}/blob/main/'
+GITHUB = re.compile(rf'^{re.escape(REPO)}/(?:blob|tree)/main/(?P<path>.*)$')
+IMAGE = ('.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp')
 
 
 def site_target(target: str, source: str, ref: str) -> str:
     """Return the target a link in the page at repository path ``source`` gets on the site.
 
-    Every page sits at the site's top level, so a page on the site is its bare name. An empty target (an anchor in
-    the same page) and an external URL stay as they are, except a GitHub URL of a published page, which becomes the
-    page on the site. A relative target becomes the page on the site when it is published, and its GitHub URL at
-    ``ref`` otherwise: ``tree`` for a directory (a target ending in ``/``).
+    A target is a file of the repository when it is relative, or a GitHub URL at ``main`` (the README's links must work
+    on PyPI, so they are absolute). Such a file becomes its page on the site when it is published (every page sits at
+    the site's top level, so a page is its bare name), its raw file at ``ref`` when it is an image, and its GitHub page
+    at ``ref`` otherwise: ``tree`` for a directory (a target ending in ``/``). Any other target (empty, an anchor in the
+    same page, an external URL) stays as it is.
     """
-    if target.startswith(BLOB) and target.removeprefix(BLOB) in PAGES:
-        return PAGES[target.removeprefix(BLOB)]
-    if not target or SCHEME.match(target) or target.startswith('/'):
+    if github := GITHUB.match(target):
+        path = github['path'].rstrip('/')
+    elif not target or SCHEME.match(target) or target.startswith('/'):
         return target
-    path = posixpath.normpath(posixpath.join(posixpath.dirname(source), target))
+    else:
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(source), target))
     if path in PAGES:
         return PAGES[path]
-    kind = 'tree' if target.endswith('/') else 'blob'
+    if path.lower().endswith(IMAGE):
+        return f'{RAW}/{ref}/{path}'
+    kind = 'tree' if target.endswith('/') or '/tree/main/' in target else 'blob'
     return f'{REPO}/{kind}/{ref}/{path}'
 
 
 def rewrite(text: str, source: str, ref: str) -> str:
     """Return the page ``text`` from repository path ``source`` with every link target as the site needs it."""
 
-    def inline(match: re.Match[str]) -> str:
-        return f'{match[1]}{site_target(match[2], source, ref)}{match[3] or ""}{match[4]}'
+    def replace(match: re.Match[str]) -> str:
+        if match['code']:
+            return match['code']
+        if match['open']:
+            return f'{match["open"]}{site_target(match["target"], source, ref)}{match["anchor"] or ""}{match["close"]}'
+        return f'{match["label"]}{site_target(match["dtarget"], source, ref)}{match["danchor"] or ""}'
 
-    def definition(match: re.Match[str]) -> str:
-        return f'{match[1]}{site_target(match[2], source, ref)}{match[3] or ""}'
-
-    return DEFINITION.sub(definition, INLINE.sub(inline, text))
+    return PATTERN.sub(replace, text)
 
 
 def stage(out: Path, ref: str, root: Path = ROOT) -> None:

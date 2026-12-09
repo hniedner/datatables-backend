@@ -2,11 +2,11 @@ name: Release
 
 # A run on the tag v<version> publishes that version to PyPI by trusted publishing (OIDC: no token is stored), after a
 # draft GitHub release exists, makes the release public once the upload succeeded, and then deploys the documentation
-# site built from the tag to GitHub Pages (a final release only). The run starts when the tag is
-# pushed by hand, or by a dispatch on the tag from tag.yml, which creates the tag after the owner merges a release pull
-# request (a tag created with GITHUB_TOKEN starts no `push` run). A manual run on main is a rehearsal: everything but
-# the three release jobs, and `check-tag` prints the CHANGELOG notes for the version in the source. A manual run on a
-# commit that is not in main fails in `check-tag`.
+# site built from the tag to GitHub Pages (a final release only). The run starts when the tag is pushed by hand, or by a
+# dispatch on the tag from tag.yml, which creates the tag after the owner merges a release pull request (a tag created
+# with GITHUB_TOKEN starts no `push` run). A manual run on main is a rehearsal: everything but the release jobs
+# (`draft-release`, `publish`, `publish-release`, `site`, `pages`), and `check-tag` prints the CHANGELOG notes for the
+# version in the source. A manual run on a commit that is not in main fails in `check-tag`.
 on:
   push:
     tags: ['v*']
@@ -165,8 +165,8 @@ jobs:
 
   # Builds the documentation site from the tag once the release is public, so the site never shows a version that is
   # not on PyPI (scripts/docs_site.py; links to files the site leaves out point at the tag). A pre-release builds and
-  # deploys nothing: the site keeps the latest final release. ci.yml's `docs-site` job has built the same pages in strict
-  # mode already, so a failure here is not a broken link.
+  # deploys nothing: the site keeps the latest final release. ci.yml's `docs-site` job has built the same pages in
+  # strict mode already, so a failure here is not a broken link.
   site:
     needs: publish-release
     runs-on: ubuntu-latest
@@ -180,7 +180,9 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          if [[ "${TAG#v}" =~ [0-9](a|b|rc)[0-9]+$ ]]; then echo "final=false"; else echo "final=true"; fi >> "$GITHUB_OUTPUT"
+          final=true
+          if [[ "${TAG#v}" =~ [0-9](a|b|rc)[0-9]+$ ]]; then final=false; fi
+          echo "final=$final" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.final.outputs.final == 'true'
         with:

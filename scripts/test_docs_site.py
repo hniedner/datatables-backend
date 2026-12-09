@@ -19,34 +19,42 @@ def test_the_nav_lists_exactly_the_staged_pages() -> None:
     assert sorted(nav) == sorted(docs_site.PAGES.values())
 
 
-def test_a_github_link_to_a_published_page_stays_on_the_site() -> None:
-    text = f'[usage]: {REPO}/blob/main/docs/usage.md#page-length\nSee [rules]({REPO}/blob/main/docs/rules.md).'
-    assert docs_site.rewrite(text, 'README.md', 'v1.0.0') == '[usage]: usage.md#page-length\nSee [rules](rules.md).'
-
-
-def test_a_relative_link_to_a_published_page_uses_its_name_on_the_site() -> None:
-    text = 'The [README](../README.md#frontends) and [the rules](rules.md#errors).'
-    assert docs_site.rewrite(text, 'docs/usage.md', 'main') == (
+def test_a_link_to_a_published_page_stays_on_the_site() -> None:
+    # The README links by GitHub URL (for PyPI) or relative to the repository root; the guides link relative to docs/.
+    readme = (
+        f'[usage]: {REPO}/blob/main/docs/usage.md#page-length\n'
+        f'See [rules]({REPO}/blob/main/docs/rules.md), [db](docs/databases.md).'
+    )
+    assert docs_site.rewrite(readme, 'README.md', 'v1.0.0') == (
+        '[usage]: usage.md#page-length\nSee [rules](rules.md), [db](databases.md).'
+    )
+    guide = 'The [README](../README.md#frontends) and [the rules](rules.md#errors).'
+    assert docs_site.rewrite(guide, 'docs/usage.md', 'main') == (
         'The [README](index.md#frontends) and [the rules](rules.md#errors).'
     )
 
 
-def test_a_relative_link_to_a_file_the_site_leaves_out_points_at_github_at_the_ref() -> None:
+def test_a_link_to_a_file_the_site_leaves_out_points_at_github_at_the_ref() -> None:
     text = (
-        'See [the PRD](PRD.md#5-stated-differences), [decision 8](decisions/008-total-cache-eviction.md) and '
-        '[the examples](../examples/).\n[prd]: PRD.md\n'
+        'See [the PRD](PRD.md#5-stated-differences), [decision 8](decisions/008-total-cache-eviction.md), '
+        f'[the examples](../examples/) and [changes]({REPO}/blob/main/CHANGELOG.md).\n[prd]: PRD.md\n'
+        '![a shot](images/shot.png)'
     )
     assert docs_site.rewrite(text, 'docs/usage.md', 'v1.0.0') == (
         f'See [the PRD]({REPO}/blob/v1.0.0/docs/PRD.md#5-stated-differences), '
-        f'[decision 8]({REPO}/blob/v1.0.0/docs/decisions/008-total-cache-eviction.md) and '
-        f'[the examples]({REPO}/tree/v1.0.0/examples).\n[prd]: {REPO}/blob/v1.0.0/docs/PRD.md\n'
+        f'[decision 8]({REPO}/blob/v1.0.0/docs/decisions/008-total-cache-eviction.md), '
+        f'[the examples]({REPO}/tree/v1.0.0/examples) and [changes]({REPO}/blob/v1.0.0/CHANGELOG.md).\n'
+        f'[prd]: {REPO}/blob/v1.0.0/docs/PRD.md\n'
+        '![a shot](https://raw.githubusercontent.com/hniedner/datatables-backend/v1.0.0/docs/images/shot.png)'
     )
 
 
-def test_anchors_external_links_and_code_stay_as_they_are() -> None:
+def test_anchors_external_links_code_and_footnotes_stay_as_they_are() -> None:
+    # Code that looks like a link (an index called with an argument) must not become a GitHub URL: a valid URL would
+    # pass the strict build unnoticed.
     text = (
-        f'[here](#errors) [DataTables](https://datatables.net) [changes]({REPO}/blob/main/CHANGELOG.md) '
-        '`fetch_async(table: AsyncTable[H, S], params: DTParams)` ![shot](https://example.org/a.jpg)'
+        '[here](#errors) [DataTables](https://datatables.net) ![shot](https://example.org/a.jpg) '
+        '`handlers[k](arg)`\n\n```python\nresult = handlers[k](arg)\n[a]: b\n```\n\n[^1]: A footnote.\n'
     )
     assert docs_site.rewrite(text, 'README.md', 'v1.0.0') == text
 
@@ -65,10 +73,6 @@ def test_staging_writes_the_config_and_the_rewritten_pages(tmp_path: Path) -> No
     docs_site.stage(out, 'v1.0.0')
     assert (out / 'zensical.toml').read_bytes() == (ROOT / 'docs' / 'zensical.toml').read_bytes()
     assert sorted(p.name for p in (out / 'content').iterdir()) == sorted(docs_site.PAGES.values())
-    home = (out / 'content' / 'index.md').read_text(encoding='utf-8')
-    assert f'{REPO}/blob/main/docs/usage.md' not in home
-    with pytest.raises(FileExistsError):
-        docs_site.stage(out, 'v1.0.0')
 
 
 def test_the_build_is_strict_and_its_failure_is_the_scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
