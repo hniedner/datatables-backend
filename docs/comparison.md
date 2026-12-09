@@ -20,7 +20,7 @@ datatables-backend is not affiliated with or endorsed by DataTables or SpryMedia
 | ColumnControl | yes | yes | no handling |
 | Editing (DataTables Editor) | no: read-only | yes (`Editor`; `DataTable` is its read-only form) | not stated; read-only in the code |
 | A client reaches only the columns the server declares | yes, on every filter, sort and option list | to follow | yes |
-| Last release | 0.9.6, 2026-12-06 | 3.0.0b1, 2026-07-13, its only release (beta); its repository's `master` says 3.1.2 | 2.0.1, 2019-03-26; last commit 2020-11-26 |
+| Last release | see [CHANGELOG.md](../CHANGELOG.md) | 3.0.0b1, 2026-07-13, its only release (beta); its repository's `master` says 3.1.2 | 2.0.1, 2019-03-26; last commit 2020-11-26 |
 | Licence | MIT | MIT | MIT |
 
 The cell that says "to follow" will be filled in at a later check.

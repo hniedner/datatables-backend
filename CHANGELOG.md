@@ -8,8 +8,9 @@ and the versioning policy is in the README.
 ## [0.9.7] - 2026-12-09
 
 This release changes only the documentation: it is now also a searchable site at
-<https://hniedner.github.io/datatables-backend/>, published from each release, with new pages for a route in Flask and
-in Django and a comparison with the other Python servers for DataTables. The library's code is the same as in 0.9.6.
+<https://hniedner.github.io/datatables-backend/>, published from each final release, with new pages for a route in
+Flask and in Django and a comparison with the other Python servers for DataTables. The library's code is the same as
+in 0.9.6.
 
 **Upgrade impact:** none; nothing in the Python API or on the wire changes.
 
@@ -18,14 +19,15 @@ in Django and a comparison with the other Python servers for DataTables. The lib
 ### Documentation
 
 - A documentation site on GitHub Pages: the README and the guides, built from the release's tag with every link and
-  anchor checked, and deployed by the release workflow after PyPI publishes. The package's metadata links to it.
+  anchor checked, and deployed by the release workflow after PyPI publishes (a pre-release leaves the site as it is).
+  The package's metadata links to it.
 - `docs/flask.md` and `docs/django.md`: a whole route in Flask and in Django that reads the request as the FastAPI
   dependency does (a form, a JSON body whatever its Content-Type, or the query string) and answers a malformed request
   with 422. Each says what the framework's request object gives and which framework limits apply; the Django page
   says the library queries through SQLAlchemy or OpenSearch, not the Django ORM. Both run in CI.
 - `docs/comparison.md`: datatables-backend beside SpryMedia's `datatables-server`, `sqlalchemy-datatables` and four
   Django packages, on data sources, async, OpenSearch, the extensions, editing, declared columns, last release and
-  licence, each cell read from the project's own docs or code at a named version.
+  licence, each cell read from the project's own docs or code at a named version; one cell is still to follow.
 - The README's first sentence, the package description and the site's description now name Python, SQLAlchemy (sync
   or async), OpenSearch and the FastAPI dependency.
 - "How it is built" says what stands between a change and a release: the tests on the tested databases and
