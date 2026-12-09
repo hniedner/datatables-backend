@@ -96,13 +96,16 @@ def test_staging_writes_the_config_and_the_rewritten_pages(tmp_path: Path) -> No
     assert sorted(p.name for p in (out / 'content').iterdir()) == sorted(docs_site.PAGES.values())
 
 
-def test_the_home_page_title_says_python_and_datatables_server_side(tmp_path: Path) -> None:
+def test_only_the_home_page_gets_the_title_that_says_python_and_datatables_server_side(tmp_path: Path) -> None:
     # A search result shows the page title; the README's own heading is only the package name, and the nav's "Overview".
+    # Another page with that title would show it in its own search results.
     out = tmp_path / 'out'
     docs_site.stage(out, 'main')
-    readme = docs_site.rewrite((ROOT / 'README.md').read_text(encoding='utf-8'), 'README.md', 'main')
     title = '---\ntitle: Server-side processing for DataTables in Python\n---\n'
-    assert (out / 'content' / 'index.md').read_text(encoding='utf-8') == title + readme
+    for source, page in docs_site.PAGES.items():
+        text = docs_site.rewrite((ROOT / source).read_text(encoding='utf-8'), source, 'main')
+        expected = title + text if page == 'index.md' else text
+        assert (out / 'content' / page).read_text(encoding='utf-8') == expected
 
 
 def test_the_readme_the_package_and_the_site_describe_the_library_alike() -> None:

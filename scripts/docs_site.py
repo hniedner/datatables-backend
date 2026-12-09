@@ -6,8 +6,8 @@
 
 The pages are written for GitHub, and their link targets change on the way (``site_target``): a link to a published page
 stays on the site, and a link to any other file of the repository points at GitHub at ``REF``, the tag the site is built
-from (default ``main``), an image at its raw file there. The README is the home page, ``index.md``, under the title
-``HOME``. Code (fenced blocks and code spans) and every other part of a page stay as they are.
+from (default ``main``), an image at its raw file there. The README is the home page, ``index.md``, with front matter
+(``HOME``) that gives it a title. Code (fenced blocks and code spans) and every other part of a page stay as they are.
 """
 
 import argparse
