@@ -347,7 +347,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   trailing zeros not counted, nor a leading zero, the zero before the point of a number below one, for one; a zero
   between the point and the first digit counts: `0.` followed by 38 digits) is answered on every database but DuckDB,
   which refuses two of them (`SPEC-F25.17`).
-  [SQL Server, DuckDB] A number of 39 or more digits (`0.` followed by 39) → errorCode `invalid_number` for every condition, never the
+  [SQL Server, DuckDB] A number of 39 or more digits (`0.` followed by 39) → errorCode `invalid_number` for every
+  condition, never the
   driver's own error.
 - **SPEC-F25.13** [SQLite] With `n`, a `TypeDecorator` over `Numeric` that stores hundredths (1.5 as 150), given rows
   1.5 and 2: `=` `1.5` → the first row, `=` `2` and `=` `2.0` → the second, `=` `3.5` → none: the number goes through
@@ -355,7 +356,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F25.14** [all] `=` `1e-16384` → errorCode `invalid_number` with
   `The filter on "i" needs a number with at most 16383 digits after the decimal point.`;
   `1e-16383` is answered, except on SQL Server, whose 38 digits refuse it on a `Numeric` column (behind a
-  `TypeDecorator` too) (`SPEC-F25.12`, `SPEC-F25.16`), and on DuckDB on a `Numeric` column (`SPEC-F25.17`). A nonzero number with a negative
+  `TypeDecorator` too) (`SPEC-F25.12`, `SPEC-F25.16`), and on DuckDB on a `Numeric` column (`SPEC-F25.17`). A nonzero
+  number with a negative
   exponent beyond what a decimal holds (`1e-9999999999999999999`, also with `E`) gets the same reason;
   `1e9999999999999999999` gets the reason of `1e400` (`SPEC-F25.1`),
   `The filter on "i" needs a number between -1.7e308 and 1.7e308.`; `0e-9999999999999999999` (zero has no fraction)
@@ -383,7 +385,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `1e-16383` and `1e-16384` are those of `SPEC-F25.14`, here as the control for the others). The refusals hold whatever
   the column; on SQL they are checked on `i`, against compiling PostgreSQL and SQL Server sources (no database). [SQL
   Server, DuckDB] Of the four answered above, the first three → errorCode `invalid_number`, by their 38 digits
-  (`SPEC-F25.12`, `SPEC-F25.17`); `0e-16384` is answered. [PostgreSQL] The number reaches the database with its sign and its digits, its fraction's
+  (`SPEC-F25.12`, `SPEC-F25.17`); `0e-16384` is answered. [PostgreSQL] The number reaches the database with its sign
+  and its digits, its fraction's
   trailing zeros left out: `-1.0e-16383` is bound as `-1E-16383` (checked against a compiling source of `n`, a
   `Numeric(20, 2)`), and a number of 31 significant digits is bound with all 31 (`Decimal.normalize` would round it to
   28). [OpenSearch] A single-value column search reads the same limit: `1.0e-16383` is answered and
