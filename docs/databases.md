@@ -324,14 +324,17 @@ and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the run on 
 ### duckdb-engine passes a `Decimal` through a float, both ways
 
 - **What you see:** duckdb-engine leaves SQLAlchemy's `supports_native_decimal` off, so a `Numeric` value goes through
-  a float when it is written and when it is read: 12345678901234567.89 is stored as 12345678901234567.8152597504, and
-  a row holding it comes back in `data` as 12345678901234568. The library sends its own search numbers as text cast to
-  `DECIMAL`, so a search compares exactly either way. For exact rows, set the flag once after `create_engine`:
-  `engine.dialect.supports_native_decimal = True` (the tests do).
+  a float when it is written and when it is read: 12345678901234567.89 written to a `DECIMAL(20, 2)` is stored as
+  12345678901234567.68, and a row holding it comes back in `data` as 12345678901234568. The library sends its own
+  search numbers as text cast to `DECIMAL`, so a search compares exactly either way. For exact rows, set
+  `engine.dialect.supports_native_decimal = True` right after `create_engine`, before the engine's first statement:
+  set later, it changes nothing, as SQLAlchemy has cached the conversions (the tests set it on the dialect class).
+  Reported upstream as [duckdb_engine#1411](https://github.com/Mause/duckdb_engine/issues/1411).
 - **Example:** with the flag off, `=` `12345678901234567.89` finds the row holding it and not the one holding
   12345678901234567.90, and the row it finds shows `12345678901234568`.
-- **How it is known:** MEASURED 2026-12-15 on duckdb-engine 0.17.0 with SQLAlchemy 2.1.9; READ in duckdb-engine's
-  `Dialect`, which does not set the flag. SPEC-F25.17's test pins the search and today's read in the `duckdb` job.
+- **How it is known:** MEASURED 2026-12-15 on DuckDB 2.0.1, duckdb-engine 0.17.0 and SQLAlchemy 2.1.9, both with the
+  flag set before the first statement (exact) and after it (unchanged); READ in duckdb-engine's `Dialect`, which does
+  not set the flag and maps `Numeric` to SQLAlchemy's plain `Numeric`. SPEC-F25.17's test pins the search and today's read in the `duckdb` job.
 - **Requirement:** PRD-F25, PRD-R1.
 
 ### Reflection fails on SQLAlchemy 2.1

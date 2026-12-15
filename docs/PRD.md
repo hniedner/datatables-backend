@@ -2046,8 +2046,8 @@ Fully typed (`py.typed`), checked with basedpyright and ruff.
 #### PRD-Q11
 
 Tests go through the public API (`parse_request`, then `fetch` or `fetch_sync`): SQL on SQLite (sync and aiosqlite) by
-default, PostgreSQL, SQL Server and MySQL in CI containers, OpenSearch on the request bodies built and against a
-container.
+default, PostgreSQL, SQL Server, MySQL and MariaDB in CI containers and DuckDB (sync) in a CI job of its own, OpenSearch
+on the request bodies built and against a container.
 
 - **Reason:** Behaviour, not implementation, is what users rely on; dialect differences only show on real databases, and
   the code already has a MySQL path.

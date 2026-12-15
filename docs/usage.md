@@ -607,7 +607,7 @@ from datatables_backend.fastapi import DataTablesParams
 from datatables_backend.sqlalchemy import SQLTable
 
 engine = create_engine('duckdb:///analytics.duckdb')
-engine.dialect.supports_native_decimal = True  # rows keep every digit of a DECIMAL (docs/databases.md)
+engine.dialect.supports_native_decimal = True  # before first use: rows keep every digit (docs/databases.md)
 events = SQLTable(events_table, [Column('id'), Column('kind'), Column('amount')])
 
 app = FastAPI()
