@@ -346,7 +346,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F25.12** [SQL] With the same `n`: a number of 38 digits in all (before and after the point, a fraction's
   trailing zeros not counted, nor a leading zero, the zero before the point of a number below one, for one; a zero
   between the point and the first digit counts: `0.` followed by 38 digits) is answered on every database but DuckDB
-  (`SPEC-F25.17`). [SQL Server]
+  (`SPEC-F25.17`). [SQL Server, DuckDB]
   A number of 39 or more digits (`0.` followed by 39) → errorCode `invalid_number` for every condition, never the
   driver's own error.
 - **SPEC-F25.13** [SQLite] With `n`, a `TypeDecorator` over `Numeric` that stores hundredths (1.5 as 150), given rows
@@ -394,7 +394,9 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   column counts 18 digits before the decimal point and 2 after it; shorten the number.`, never the database's
   conversion error. With duckdb-engine's own binding of a `Decimal`, as a float, given rows 12345678901234567.89 and
   12345678901234567.90 written in SQL, `=` `12345678901234567.89` → the first row only: the number reaches DuckDB
-  exactly.
+  exactly. The row's `n` reads 12345678901234568, as duckdb-engine reads a `DECIMAL` through a float (today's result,
+  pinned). A `Numeric` without a precision counts as DuckDB's `DECIMAL(18, 3)`: `<` with 15 digits before the point
+  and 23 after is answered, and with 16 before and 23 after → `invalid_number`.
 - **SPEC-F26.1** [SQL] SearchBuilder `null` on `note` → rows 1, 2; `!null` → rows 3, 4.
 - **SPEC-F26.2** [OS] SearchBuilder `null` on `note` → rows 1 (a stored `''` is not missing); `!null` → rows 2, 3, 4.
 - **SPEC-F26.3** [SQL] `null` finds the rows holding `''` beside those holding NULL on: a column behind a

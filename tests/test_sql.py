@@ -1271,7 +1271,7 @@ NO_TEXT_COLUMNS: dict[str, tuple[TypeEngine[Any], object, object]] = {
     'flag': (Boolean(), True, False),
     'day': (Date(), date(2024, 3, 5), date(2024, 3, 6)),
     'stamp': (DateTime(), datetime(2024, 3, 5, 10, 0), datetime(2024, 3, 6, 10, 0)),
-    'clock': (Time(), day_time(10, 30), day_time(11, 30)),
+    'clock': (Time(), day_time(10, 30), day_time(11, 30)),  # not `at`: DuckDB reads `at TIME` as `AT TIME ZONE`
 }
 
 
@@ -3679,24 +3679,29 @@ async def test_a_fraction_longer_than_the_scale_matches_no_row_of_a_numeric_colu
 
 
 @pytest.mark.parametrize(
-    ('value', 'found'),
+    ('value', 'found', 'duckdb_answers'),
     [
-        ('0.' + '1' * 38, [6]),
-        ('1' * 20 + '.' + '1' * 18, [1, 2, 3, 4, 5, 6]),
-        ('0.31' + '0' * 44, [4, 6]),
-        ('1' * 38, [1, 2, 3, 4, 5, 6]),
-        ('0.30e0', [6]),
-        ('3.1e-1', [4, 6]),
+        ('0.' + '1' * 38, [6], False),
+        ('1' * 20 + '.' + '1' * 18, [1, 2, 3, 4, 5, 6], True),
+        ('0.31' + '0' * 44, [4, 6], True),
+        ('1' * 38, [1, 2, 3, 4, 5, 6], False),
+        ('0.30e0', [6], True),
+        ('3.1e-1', [4, 6], True),
     ],
 )
 async def test_a_numeric_column_takes_a_number_of_38_digits_on_every_database(
-    session: Session, async_session: AsyncSession, value: str, found: list[int]
+    session: Session, async_session: AsyncSession, value: str, found: list[int], duckdb_answers: bool
 ):
     """SPEC-F25.12: 38 digits in all, the most SQL Server's decimal holds, are answered on both of its drivers
-    (pyodbc and aioodbc), a fraction that ends in zeros counting only up to its last digit that is not one."""
+    (pyodbc and aioodbc), a fraction that ends in zeros counting only up to its last digit that is not one. On DuckDB
+    two of them are wider than it compares with `n`, and are refused (SPEC-F25.17)."""
     numbers = exactly(session)
     session.commit()
     params = request('id', 'n', **criterion('n', '<', value))
+    if session.get_bind().dialect.name == 'duckdb' and not duckdb_answers:
+        refused(numbers.fetch_sync(params, session), 'invalid_number')
+        refused(await numbers.fetch(params, async_session), 'invalid_number')
+        return
     assert ids(numbers.fetch_sync(params, session)) == found
     assert ids(await numbers.fetch(params, async_session)) == found
 
@@ -3738,6 +3743,32 @@ def test_a_number_duckdb_cannot_compare_with_the_column_is_refused_there(
         assert response.error is None
 
 
+@pytest.mark.parametrize(
+    ('value', 'duckdb_answers'), [('1' * 15 + '.' + '1' * 23, True), ('1' * 16 + '.' + '1' * 23, False)]
+)
+def test_a_numeric_column_without_a_precision_counts_as_duckdbs_default(
+    session: Session, value: str, duckdb_answers: bool
+):
+    """SPEC-F25.17: a `Numeric` without a precision is DuckDB's `DECIMAL(18, 3)`, 15 digits before the point and 3
+    after, so a number of 15 before and 23 after fits (38) and one of 16 before and 23 after does not (39). Every
+    other database answers both."""
+    plain = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('n', Numeric()),
+    )
+    plain.create(session.connection())
+    session.execute(plain.insert(), [{'id': 1, 'n': Decimal('1.5')}])
+    response = SQLTable(plain, [Column('id'), Column('n')]).fetch_sync(
+        request('id', 'n', **criterion('n', '<', value)), session
+    )
+    if session.get_bind().dialect.name == 'duckdb' and not duckdb_answers:
+        assert 'counts 15 digits before the decimal point and 3 after it' in refused(response, 'invalid_number')
+    else:
+        assert ids(response) == [1]
+
+
 def test_a_number_reaches_the_database_exactly_where_the_driver_binds_a_decimal_as_a_float(
     database: tuple[str, str],
 ):
@@ -3755,9 +3786,12 @@ def test_a_number_reaches_the_database_exactly_where_the_driver_binds_a_decimal_
         untouched.execute(text('INSERT INTO dtb_test_tags (id, n) VALUES (1, 12345678901234567.89)'))
         untouched.execute(text('INSERT INTO dtb_test_tags (id, n) VALUES (2, 12345678901234567.90)'))
         params = request('id', 'n', **criterion('n', '=', '12345678901234567.89'))
-        found = ids(numbers.fetch_sync(params, untouched))
+        response = numbers.fetch_sync(params, untouched)
     engine.dispose()
-    assert found == ([1, 2] if engine.dialect.name == 'sqlite' else [1])  # SQLite stores both as one float
+    assert ids(response) == ([1, 2] if engine.dialect.name == 'sqlite' else [1])  # SQLite stores both as one float
+    if engine.dialect.name == 'duckdb':
+        # Today's read, pinned: duckdb-engine reads the row's DECIMAL through a float too (docs/databases.md)
+        assert response.data[0]['n'] == Decimal(12345678901234568)
 
 
 class Compiling:

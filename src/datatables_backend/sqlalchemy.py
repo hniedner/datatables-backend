@@ -1016,8 +1016,9 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
     64 for a ``BigInteger``, 32 for any other ``Integer``, from zero up where the type says it is unsigned (MySQL's). On
     SQL Server a ``Numeric`` column takes a number of at most 38 digits in all, before and after the decimal point (a
     fraction's trailing zeros not counted), whatever the column declares: its driver refuses a longer one (measured). A
-    number outside the integer range or past the 38 digits is the user's mistake. No other database bounds a ``Numeric``
-    column here: ``< 1000`` on a ``Numeric(5, 2)`` is a fair question, and they answer it.
+    number outside the integer range or past the 38 digits is the user's mistake, as is one wider than DuckDB compares
+    with the column (``_duckdb_decimal``). No other database bounds a ``Numeric`` column here: ``< 1000`` on a
+    ``Numeric(5, 2)`` is a fair question, and they answer it.
 
     A number goes as the column compares. To an exact ``Numeric`` column it goes as a ``Decimal`` with every digit
     written but a fraction's trailing zeros, when it has a point or an exponent or lies outside the signed 64-bit range

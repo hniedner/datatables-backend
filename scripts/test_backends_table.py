@@ -84,6 +84,7 @@ def test_each_entry_is_listed_once():
 def test_the_supported_sql_entries_are_the_ci_legs_and_run_their_versions():
     """SPEC-A14.4: a new leg, a dropped one or a new image leaves the table behind and fails here. SQLite runs on the
     default `tests` job, where no server and no URL is given, so its entries are left out."""
+    pytest.importorskip('duckdb_engine', reason="the duckdb job's URL needs duckdb-engine (the duckdb group)")
     supported = {
         (entry.engine, entry.driver): set(entry.versions)
         for entry in ENTRIES

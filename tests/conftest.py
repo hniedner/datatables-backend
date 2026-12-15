@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import cast
 
 from hypothesis import HealthCheck
 from hypothesis import settings
@@ -27,6 +28,7 @@ from sqlalchemy import SmallInteger
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import create_engine
+from sqlalchemy.engine import Connection
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -182,9 +184,7 @@ if SQL_URLS[0] and make_url(SQL_URLS[0]).get_backend_name() == 'duckdb':
     # duckdb-engine leaves SQLAlchemy's `supports_native_decimal` False, so a Decimal bound through a Numeric goes as
     # a float and 12345678901234567.89 is stored as 12345678901234567.8152597504 (MEASURED, duckdb-engine 0.17.0). The
     # tests' rows must hold what they say; the library's own bound numbers do not rely on this (SPEC-F25.17).
-    from duckdb_engine import Dialect as DuckDBDialect
-
-    DuckDBDialect.supports_native_decimal = True
+    make_url(SQL_URLS[0]).get_dialect().supports_native_decimal = True
 
 
 metadata = MetaData()
@@ -276,8 +276,45 @@ def no_full_collection() -> Iterator[None]:
         gc.enable()
 
 
+class Awaitable:
+    """A sync ``Session`` or ``Connection`` behind the awaitable methods the tests call on an ``AsyncSession``, for a leg
+    whose database has no async driver (SYNC_ONLY): `fetch`'s flow then runs its statements on the database, though no
+    async driver does. Everything else is the wrapped object's own."""
+
+    def __init__(self, wrapped: Session | Connection) -> None:
+        self.wrapped = wrapped
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.wrapped, name)
+
+    async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        return self.wrapped.execute(statement, *args, **kwargs)
+
+    async def connection(self) -> 'Awaitable':
+        return Awaitable(cast('Session', self.wrapped).connection())
+
+    async def run_sync(self, function: Callable[[Any], Any]) -> Any:
+        return function(self.wrapped)
+
+    @property
+    def sync_session(self) -> Session | Connection:
+        return self.wrapped
+
+
+def as_async_session(awaitable: object) -> AsyncSession:
+    """An `Awaitable` where the tests are typed for an ``AsyncSession``: they call only what it provides."""
+    return cast('AsyncSession', awaitable)
+
+
 @pytest.fixture
 async def async_session(database: tuple[str, str]) -> AsyncIterator[AsyncSession]:
+    """An ``AsyncSession`` on the leg's database; where it has no async driver, its sync session as an `Awaitable`."""
+    if not database[1]:
+        engine = create_engine(database[0])
+        with Session(engine) as session:
+            yield as_async_session(Awaitable(session))
+        engine.dispose()
+        return
     engine = async_engine(database[1])
     async with AsyncSession(engine) as session:
         yield session

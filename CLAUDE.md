@@ -14,7 +14,8 @@ requirements and milestones. Notes about the application this was derived from l
   mode (a broken link or anchor fails it); `docs/zensical.toml` lists its pages. Preview with
   `python -m http.server -d <new dir>/site`.
 - `uv sync --group recipes` installs Flask and Django for `tests/test_recipes.py` (the views of `docs/flask.md` and
-  `docs/django.md`); without it those tests skip. CI's 3.14 tests leg installs it.
+  `docs/django.md`); without it those tests skip. CI's 3.14 tests leg installs it, and the `duckdb` group, which
+  `scripts/test_backends_table.py`'s CI-leg check needs.
 - `uv run --frozen python scripts/backends_table.py` rewrites the README's backend table from
   `src/datatables_backend/_backends.py` (`--check` only compares; `scripts/test_backends_table.py` runs it in CI).
 - `uv run --frozen python scripts/trace_check.py` checks that the specs in `spec/` trace to the PRD; its

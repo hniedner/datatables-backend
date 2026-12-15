@@ -223,12 +223,12 @@ KINDS: dict[str, Kind] = {'id': 'number', 's': 'string', 't': 'string', 'n': 'nu
                          'm': 'decimal'}  # fmt: skip
 NAMES = list(KINDS)
 
-#: The SQL tests' own table (tests/conftest.py, TEST_TABLES), dropped and created by the module fixture `leg`, which
-#: replaces its rows per example. The key is no IDENTITY on SQL Server, so an example inserts its own keys.
 #: The decimal column's digits before and after the point: DuckDB's limit on a compared number depends on them
 #: (`Engine.decimal_column`)
 M_PLACES = (18, 2)
 M_TYPE = Numeric(sum(M_PLACES), M_PLACES[1])
+#: The SQL tests' own table (tests/conftest.py, TEST_TABLES), dropped and created by the module fixture `leg`, which
+#: replaces its rows per example. The key is no IDENTITY on SQL Server, so an example inserts its own keys.
 reference_rows = Table(
     'dtb_test_tags',
     MetaData(),
