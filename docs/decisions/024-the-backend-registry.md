@@ -45,11 +45,15 @@ requirement. [READ] is from the source named; [RUN] was run on the date given.
   and asyncpg; MySQL with pymysql, aiomysql and mysqldb; MariaDB with pymysql and aiomysql; SQL Server with pyodbc and
   aioodbc), and OpenSearch through opensearch-py.
 - Untested: DuckDB through duckdb-engine, whose dialect is `duckdb` and driver `duckdb_engine` [RUN 2026-12-15:
-  `make_url('duckdb:///x.db').get_dialect()` with duckdb-engine 0.17.0 and DuckDB 2.0.1]. A discovery run on 2026-12-15 (DuckDB 2.0.1, duckdb-engine 0.17.0,
+  `make_url('duckdb:///x.db').get_dialect()` with duckdb-engine 0.17.0 and DuckDB 2.0.1]. A discovery run on
+  2026-12-15 (DuckDB 2.0.1, duckdb-engine 0.17.0,
   SQLAlchemy 2.1.10; the findings are on #440) found no fault in the code the tested engines share, and two searches by
   day that answer wrongly through the generic forms: the day text of a `DateTime` (its cast keeps the time) and the
   UTC day of a `TIMESTAMPTZ` (read in the session's zone). #440 corrects them.
 - Unsupported: DuckDB async. It has no async driver.
+
+Later the same day, issue #440 added a `duckdb` CI job and DuckDB's own day and UTC forms, so DuckDB through
+duckdb-engine became supported (sync only); its async use stays unsupported. `docs/databases.md` holds its entries.
 
 ## Survey: what other libraries do
 

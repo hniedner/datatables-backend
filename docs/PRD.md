@@ -898,8 +898,11 @@ unsigned range. On SQL Server a number with more than 38 digits in all, before a
 trailing zeros not counted, nor a leading zero, the zero before the point of a number below one, for one; a zero between
 the point and the first digit counts), is out of range on a `Numeric` column, whatever precision the column declares
 (MEASURED 2026-11-22 for a whole number and 2026-11-24 for a fraction: its driver refuses a longer number; the boundary
-of 38 is pinned by the tests, not measured); no other database bounds
-a `Numeric` column, and a declared precision bounds nothing. On a SQL column that is not an integer, a number written
+of 38 is pinned by the tests, not measured). On DuckDB, which compares two decimals in one type of at most 38 digits,
+a number is out of range on a `Numeric` column when the more digits before the point of the number and the column, and
+the more after it, are over 38 together (MEASURED 2026-12-15 on DuckDB 2.0.1: the query fails); a `Numeric` without a
+precision counts as DuckDB's `DECIMAL(18, 3)`. No other database bounds a `Numeric` column, and there a declared
+precision bounds nothing. On a SQL column that is not an integer, a number written
 with a decimal point or an exponent, and a whole number outside the signed 64-bit range, is compared as the column
 compares: exactly on a `Numeric` column (see section 5 for SQLite), and as the nearest floating-point number on a
 `Float` column and on an expression without a type. A number is finite when a floating-point number holds it, so `1e400`
@@ -1561,7 +1564,7 @@ fixed; (2) a value whose format a date or number column cannot read is `invalid_
 several words, `!` or quotes on an OpenSearch date column (PRD-F34) or number column (PRD-F33); (3) a readable value
 outside the range is `invalid_date` for a day after the last day (PRD-F24) and `invalid_number` for a number its SQL
 column does not take (PRD-F25: outside an integer's range, signed or unsigned, or of more than 38 digits in all on SQL
-Server on a `Numeric` column, or of more than 16,383 digits after the decimal point on any backend); (4) every other
+Server on a `Numeric` column, or wider than DuckDB compares with the column, or of more than 16,383 digits after the decimal point on any backend); (4) every other
 filter error, a boolean value outside PRD-F43's set included, is `invalid_filter`; (5) only then, a page of PRD-C12 is
 `page_out_of_range`, since it needs a valid count.
 
@@ -1570,7 +1573,7 @@ the column searches in the request's order (within one column the plain search, 
 the ColumnControl list), then the SearchBuilder tree's criteria in document order. Within step 3, a mistake against a
 limit of every column comes before a number the column's own type does not take: a day after the last day of PRD-F24
 or a number with more digits after the point than PRD-F25 allows, in read order, then a whole number outside an
-SQL integer column's range or more than 38 digits on SQL Server (PRD-F25), or a number an OpenSearch field type refuses
+SQL integer column's range, more than 38 digits on SQL Server or wider than DuckDB compares (PRD-F25), or a number an OpenSearch field type refuses
 (PRD-D23), in read order.
 A refused order entry (PRD-O1, PRD-D6) is a mistake of step 4, so a mistake of step 1, 2 or 3 anywhere in the request
 is answered before it.
@@ -2165,6 +2168,16 @@ decides. Each difference is stated here; every other answer is the same.
 - On SQLite, case folds for ASCII letters only.
   - **Between:** SQLite and PostgreSQL, MySQL, SQL Server
   - **Requirement:** PRD-F9
+- On DuckDB only `fetch_sync` runs: DuckDB has no async driver, and SQLAlchemy refuses an async engine over
+  duckdb-engine. The README lists DuckDB async as unsupported.
+  - **Between:** DuckDB and the other SQL databases
+  - **Requirement:** PRD-A12
+- On DuckDB a number is `invalid_number` on a `Numeric` column when the more digits before the point of the number and
+  the column, and the more after it, are over 38 together: on a `Numeric(20, 2)`, `0.` followed by 21 digits, or 37
+  digits before the point. DuckDB compares two decimals in one type of at most 38 digits and fails the query past it;
+  PostgreSQL, MySQL and MariaDB answer.
+  - **Between:** DuckDB and PostgreSQL, MySQL, MariaDB
+  - **Requirement:** PRD-F25
 - On OpenSearch 3.0 and 2.19, case folds for ASCII letters only in a substring search and in an exact match; from 3.1 on
   it folds letters outside ASCII too. So `äpf` and `=` `äpfel` find `ÄPFEL` from 3.1 on and not before. A whole word on
   an analysed column folds as its analyser does on every version: the word `äpfel` finds `ÄPFEL` everywhere.

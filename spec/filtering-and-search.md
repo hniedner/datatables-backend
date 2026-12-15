@@ -345,7 +345,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   column as a float or an integer, the three rows are one number and are found together (PRD section 5).
 - **SPEC-F25.12** [SQL] With the same `n`: a number of 38 digits in all (before and after the point, a fraction's
   trailing zeros not counted, nor a leading zero, the zero before the point of a number below one, for one; a zero
-  between the point and the first digit counts: `0.` followed by 38 digits) is answered on every database. [SQL Server]
+  between the point and the first digit counts: `0.` followed by 38 digits) is answered on every database but DuckDB
+  (`SPEC-F25.17`). [SQL Server]
   A number of 39 or more digits (`0.` followed by 39) → errorCode `invalid_number` for every condition, never the
   driver's own error.
 - **SPEC-F25.13** [SQLite] With `n`, a `TypeDecorator` over `Numeric` that stores hundredths (1.5 as 150), given rows
@@ -354,7 +355,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F25.14** [all] `=` `1e-16384` → errorCode `invalid_number` with
   `The filter on "i" needs a number with at most 16383 digits after the decimal point.`;
   `1e-16383` is answered, except on SQL Server, whose 38 digits refuse it on a `Numeric` column (behind a
-  `TypeDecorator` too) (`SPEC-F25.12`, `SPEC-F25.16`). A nonzero number with a negative
+  `TypeDecorator` too) (`SPEC-F25.12`, `SPEC-F25.16`), and on DuckDB on a `Numeric` column (`SPEC-F25.17`). A nonzero number with a negative
   exponent beyond what a decimal holds (`1e-9999999999999999999`, also with `E`) gets the same reason;
   `1e9999999999999999999` gets the reason of `1e400` (`SPEC-F25.1`),
   `The filter on "i" needs a number between -1.7e308 and 1.7e308.`; `0e-9999999999999999999` (zero has no fraction)
@@ -381,12 +382,19 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `invalid_number` (the last digit of `1.5e-16383` is past the limit though its first is not; the plain spellings
   `1e-16383` and `1e-16384` are those of `SPEC-F25.14`, here as the control for the others). The refusals hold whatever
   the column; on SQL they are checked on `i`, against compiling PostgreSQL and SQL Server sources (no database). [SQL
-  Server] Of the four answered above, the first three → errorCode `invalid_number`, by its 38 digits (`SPEC-F25.12`);
-  `0e-16384` is answered. [PostgreSQL] The number reaches the database with its sign and its digits, its fraction's
+  Server, DuckDB] Of the four answered above, the first three → errorCode `invalid_number`, by their 38 digits
+  (`SPEC-F25.12`, `SPEC-F25.17`); `0e-16384` is answered. [PostgreSQL] The number reaches the database with its sign and its digits, its fraction's
   trailing zeros left out: `-1.0e-16383` is bound as `-1E-16383` (checked against a compiling source of `n`, a
   `Numeric(20, 2)`), and a number of 31 significant digits is bound with all 31 (`Decimal.normalize` would round it to
   28). [OpenSearch] A single-value column search reads the same limit: `1.0e-16383` is answered and
   `1e-16384` → `invalid_number`; the `=` cases above rest on the one `parse_number`, which the SQL tests check.
+- **SPEC-F25.17** [SQL] With `n`, a `Numeric(20, 2)` (18 digits before the point, 2 after): `=` and `<` with `0.`
+  followed by 20 ones, and with 36 ones, are answered on every database. [DuckDB] With `0.` followed by 21 ones, and
+  with 37 ones, → errorCode `invalid_number` with `The filter on "n" needs a number of at most 38 digits, where the
+  column counts 18 digits before the decimal point and 2 after it; shorten the number.`, never the database's
+  conversion error. With duckdb-engine's own binding of a `Decimal`, as a float, given rows 12345678901234567.89 and
+  12345678901234567.90 written in SQL, `=` `12345678901234567.89` → the first row only: the number reaches DuckDB
+  exactly.
 - **SPEC-F26.1** [SQL] SearchBuilder `null` on `note` → rows 1, 2; `!null` → rows 3, 4.
 - **SPEC-F26.2** [OS] SearchBuilder `null` on `note` → rows 1 (a stored `''` is not missing); `!null` → rows 2, 3, 4.
 - **SPEC-F26.3** [SQL] `null` finds the rows holding `''` beside those holding NULL on: a column behind a

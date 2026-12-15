@@ -562,7 +562,7 @@ The first time a process answers from a SQL dialect and driver that CI does not 
 the `datatables_backend` logger (one line, wrapped here):
 
 ```text
-datatables_untested_backend: the SQL dialect 'duckdb' with the driver 'duckdb_engine' is not one the library's tests
+datatables_untested_backend: the SQL dialect 'oracle' with the driver 'oracledb' is not one the library's tests
 run. Where the library writes SQL for one engine, this one gets the generic form, which it may answer differently.
 The backends the library supports: https://github.com/hniedner/datatables-backend#backends
 ```

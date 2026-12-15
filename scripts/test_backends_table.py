@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import tomllib
 from typing import Any
 
 import pytest
@@ -14,11 +15,17 @@ from datatables_backend._backends import ENTRIES
 
 ROOT = Path(__file__).parent.parent
 JOBS = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
+LOCKED = {
+    package['name']: package.get('version') for package in tomllib.loads((ROOT / 'uv.lock').read_text())['package']
+}
 
 
-def image_versions(job: dict[str, Any]) -> set[str]:
+def image_versions(job: dict[str, Any], engine: str) -> set[str]:
     """The server versions a job's services run: each image's tag up to its first `-` (`2025-CU11-...` is 2025), the
-    images of a matrix included."""
+    images of a matrix included. A job without a service runs an embedded database, the package of uv.lock named as
+    the dialect (`duckdb`)."""
+    if 'services' not in job:
+        return {LOCKED[engine]}
     images = [service['image'] for service in job['services'].values()]
     if '${{ matrix.image }}' in images:
         images.remove('${{ matrix.image }}')
@@ -34,7 +41,7 @@ def sql_legs() -> dict[tuple[str, str], set[str]]:
         env = job.get('env', {})
         for url in (env[name] for name in ('DTB_SQL_URL', 'DTB_SQL_ASYNC_URL') if name in env):
             dialect = make_url(url).get_dialect()
-            legs.setdefault((dialect.name, dialect.driver), set()).update(image_versions(job))
+            legs.setdefault((dialect.name, dialect.driver), set()).update(image_versions(job, dialect.name))
     return legs
 
 

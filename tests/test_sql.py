@@ -66,6 +66,7 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase
@@ -307,14 +308,19 @@ def test_a_sync_connection_works_too(session: Session):
 
 
 async def test_the_drivers_of_this_run_are_supported_and_log_no_untested_backend(
-    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    session: Session, database: tuple[str, str], caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ):
     """SPEC-A14.1: on every leg, so a leg whose driver the registry lacks fails here. The event is logged once per
-    process, so the record of what was logged starts empty: an earlier test on the same driver would have used it up."""
+    process, so the record of what was logged starts empty: an earlier test on the same driver would have used it up.
+    A leg without an async driver (DuckDB's) checks its sync one."""
     monkeypatch.setattr(sqlalchemy_backend, '_untested_logged', set())
     with caplog.at_level(logging.WARNING, logger='datatables_backend'):
         assert ids(table.fetch_sync(request(*ALL), session)) == [1, 2, 3, 4, 5]
-        assert ids(await table.fetch(request(*ALL), async_session)) == [1, 2, 3, 4, 5]
+        if database[1]:
+            engine = async_engine(database[1])
+            async with AsyncSession(engine) as async_session:
+                assert ids(await table.fetch(request(*ALL), async_session)) == [1, 2, 3, 4, 5]
+            await engine.dispose()
     assert 'datatables_untested_backend' not in library_log(caplog)
 
 
@@ -603,6 +609,7 @@ class _every_row(ColumnElement[bool]):  # noqa: N801
 @compiles(_every_row, 'mysql')
 @compiles(_every_row, 'mariadb')
 @compiles(_every_row, 'mssql')
+@compiles(_every_row, 'duckdb')
 def _every_row_sql(element: _every_row, compiler: SQLCompiler, **kw: Any) -> str:
     return '1 = 1'
 
@@ -759,12 +766,13 @@ def test_the_key_follows_the_first_of_several_order_entries(session: Session):
 
 def test_null_placement_is_written_only_where_the_database_needs_it(session: Session):
     """PRD-O2: `id` cannot hold NULL and is ordered plainly, so an index on it still serves the order; `age` can,
-    and gets its placement on a database that would put NULL elsewhere. MySQL and SQL Server do not take the clause."""
+    and gets its placement on a database that would put NULL elsewhere (PostgreSQL and DuckDB put it last). MySQL and
+    SQL Server do not take the clause."""
     statements: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
     table.fetch_sync(request(*ALL, order=[{'column': 0, 'dir': 'desc'}, {'column': 3, 'dir': 'asc'}]), session)
     order_by = statements[-1][statements[-1].rindex('ORDER BY') :]
-    written = ['NULLS FIRST'] if session.get_bind().dialect.name == 'postgresql' else []
+    written = ['NULLS FIRST'] if session.get_bind().dialect.name in ('postgresql', 'duckdb') else []
     assert re.findall(r'NULLS \w+', order_by) == written
     # The same `id` through a join: an outer join gives NULL for a column that holds none, so no column of a join
     # is taken to be free of it
@@ -772,7 +780,7 @@ def test_null_placement_is_written_only_where_the_database_needs_it(session: Ses
     joined = SQLTable(people.join(other, people.c.age == other.c.age), [Column('id', field='dtb_test_people_id')])
     joined.fetch_sync(request('id', order=[{'column': 0, 'dir': 'asc'}]), session)
     order_by = statements[-1][statements[-1].rindex('ORDER BY') :]
-    assert ('NULLS FIRST' in order_by) == (session.get_bind().dialect.name == 'postgresql')
+    assert ('NULLS FIRST' in order_by) == (session.get_bind().dialect.name in ('postgresql', 'duckdb'))
 
 
 def test_an_order_the_server_does_not_allow_is_refused(session: Session):
@@ -1263,7 +1271,7 @@ NO_TEXT_COLUMNS: dict[str, tuple[TypeEngine[Any], object, object]] = {
     'flag': (Boolean(), True, False),
     'day': (Date(), date(2024, 3, 5), date(2024, 3, 6)),
     'stamp': (DateTime(), datetime(2024, 3, 5, 10, 0), datetime(2024, 3, 6, 10, 0)),
-    'at': (Time(), day_time(10, 30), day_time(11, 30)),
+    'clock': (Time(), day_time(10, 30), day_time(11, 30)),
 }
 
 
@@ -1929,6 +1937,12 @@ def test_the_global_search_finds_a_timezone_aware_column_by_its_utc_day(session:
     assert ids(aware.fetch_sync(request('id', 'seen_tz', search={'value': '2026-07-15'}), session)) == [1]
 
 
+@pytest.mark.xfail(
+    os.environ.get('DTB_SQL_DIALECT') == 'duckdb',
+    strict=True,
+    raises=ProgrammingError,
+    reason='duckdb-engine cannot reflect a table under SQLAlchemy 2.1: it reads pg_catalog.pg_collation (#440)',
+)
 def test_a_column_search_finds_a_value_stored_at_another_offset_by_its_utc_day(session: Session):
     """SPEC-F42.2, SQL Server's proof, on the table as the database describes it: 2026-08-01 23:00 at -05:00 is
     2026-08-02 04:00 UTC, and the day text of a `DATETIMEOFFSET` is the day in the offset it was stored with. A
@@ -2441,6 +2455,12 @@ def test_search_text_of_spaces_only_adds_nothing(session: Session, body: dict[st
     assert ids(every_type.fetch_sync(request(*EVERY_TYPE, **body), session)) == expected
 
 
+@pytest.mark.xfail(
+    os.environ.get('DTB_SQL_DIALECT') == 'duckdb',
+    strict=True,
+    raises=ProgrammingError,
+    reason='duckdb-engine cannot reflect a table under SQLAlchemy 2.1: it reads pg_catalog.pg_collation (#440)',
+)
 def test_a_reflected_boolean_column_is_typed_by_what_the_database_reports(session: Session):
     """SPEC-D8.1 and SPEC-D8.2 on the table as the database describes it, `active` declared without a type.
 
@@ -3586,10 +3606,14 @@ async def test_a_numeric_column_is_not_bounded_by_its_declared_precision_through
 def test_a_numeric_column_takes_38_digits_on_sql_server(session: Session, value: str, text: str):
     """SPEC-F25.5 and the text of SPEC-E4.29, asserted here only: SQL Server's decimal holds 38 digits in all, and its
     driver refuses to send a longer number (MEASURED: HY104), so there such a number is the user's
-    mistake, written as a whole number or with an exponent. The other databases take it, and no row holds it."""
+    mistake, written as a whole number or with an exponent. DuckDB refuses it too, as its comparison needs more than
+    38 digits (SPEC-F25.17). The other databases take it, and no row holds it."""
     response = wide(session).fetch_sync(request(*WIDE, **criterion('exact', '=', value)), session)
-    if session.get_bind().dialect.name == 'mssql':
+    dialect = session.get_bind().dialect.name
+    if dialect == 'mssql':
         assert refused(response, 'invalid_number') == text
+    elif dialect == 'duckdb':
+        assert 'of at most 38 digits' in refused(response, 'invalid_number')
     else:
         assert ids(response) == []
 
@@ -3681,15 +3705,59 @@ async def test_a_numeric_column_takes_a_number_of_38_digits_on_every_database(
 @pytest.mark.parametrize('condition', ['=', '<', 'between'])
 def test_a_number_of_more_than_38_digits_is_refused_on_sql_server(session: Session, condition: str, value: str):
     """SPEC-F25.12, SPEC-E4.29: on SQL Server a number of 39 digits in all is the user's mistake, as `invalid_number`
-    for every condition, and never the driver's HY104. The other databases take it. It catches a long number
-    reaching the driver."""
+    for every condition, and never the driver's HY104. DuckDB refuses it too (SPEC-F25.17). The other databases take
+    it. It catches a long number reaching the driver."""
     numbers = exactly(session)
     values = [value, value] if condition == 'between' else [value]
     response = numbers.fetch_sync(request('id', 'n', **criterion('n', condition, *values)), session)
-    if session.get_bind().dialect.name == 'mssql':
+    if session.get_bind().dialect.name in ('mssql', 'duckdb'):
         assert 'at most 38 digits' in refused(response, 'invalid_number')
     else:
         assert response.error is None
+
+
+@pytest.mark.parametrize(
+    ('value', 'duckdb_answers'),
+    [('0.' + '1' * 20, True), ('0.' + '1' * 21, False), ('1' * 36, True), ('1' * 37, False)],
+)
+@pytest.mark.parametrize('condition', ['=', '<'])
+def test_a_number_duckdb_cannot_compare_with_the_column_is_refused_there(
+    session: Session, condition: str, value: str, duckdb_answers: bool
+):
+    """SPEC-F25.17: `n` is a `Numeric(20, 2)`, 18 digits before the point and 2 after. DuckDB compares two decimals in
+    one type of at most 38 digits, the more digits before the point of the two and the more after it, and fails the
+    query past that; there such a number is `invalid_number`, naming the column's digits. 20 digits after the point
+    and 36 before fit; 21 and 37 do not. Every other database answers all four. It catches the query failing."""
+    response = exactly(session).fetch_sync(request('id', 'n', **criterion('n', condition, value)), session)
+    if session.get_bind().dialect.name == 'duckdb' and not duckdb_answers:
+        assert refused(response, 'invalid_number') == (
+            'The filter on "n" needs a number of at most 38 digits, where the column counts 18 digits before the '
+            'decimal point and 2 after it; shorten the number.'
+        )
+    else:
+        assert response.error is None
+
+
+def test_a_number_reaches_the_database_exactly_where_the_driver_binds_a_decimal_as_a_float(
+    database: tuple[str, str],
+):
+    """SPEC-F25.17: duckdb-engine leaves SQLAlchemy's `supports_native_decimal` off, which binds a `Decimal` as a
+    float, and DuckDB compares a float with the column as floats: `=` 12345678901234567.89 would also find
+    12345678901234567.90, the same float. The tests turn the flag on for their own rows (`tests/conftest.py`); here it
+    is DuckDB's default again, and the rows are written in SQL. On the other databases the flag is left as their driver
+    sets it."""
+    engine = create_engine(database[0])
+    if engine.dialect.name == 'duckdb':
+        engine.dialect.supports_native_decimal = False
+    with Session(engine) as untouched:
+        numbers = exactly(untouched)
+        untouched.execute(text('DELETE FROM dtb_test_tags'))
+        untouched.execute(text('INSERT INTO dtb_test_tags (id, n) VALUES (1, 12345678901234567.89)'))
+        untouched.execute(text('INSERT INTO dtb_test_tags (id, n) VALUES (2, 12345678901234567.90)'))
+        params = request('id', 'n', **criterion('n', '=', '12345678901234567.89'))
+        found = ids(numbers.fetch_sync(params, untouched))
+    engine.dispose()
+    assert found == ([1, 2] if engine.dialect.name == 'sqlite' else [1])  # SQLite stores both as one float
 
 
 class Compiling:
@@ -3993,11 +4061,11 @@ def test_the_16383_digit_limit_is_read_by_the_value_not_the_spelling(
 ):
     """SPEC-F25.16: `1e-16383`, `1.0e-16383` and `100e-16385` are one number and zero is another with no fraction, all
     within the limit, so each is answered on every database, except the first three on SQL Server, whose 38 digits
-    refuse them (SPEC-F25.12). `1e-16383`, the plain spelling, is the control; on PostgreSQL its live send also shows
+    refuse them (SPEC-F25.12), and on DuckDB, whose comparison holds 38 (SPEC-F25.17). `1e-16383`, the plain spelling, is the control; on PostgreSQL its live send also shows
     that the database takes a fraction of 16383 digits (SQLite gets a float, PRD section 5). It catches the limit read
     from the exponent as written, which refuses the others."""
     response = wide(session).fetch_sync(request(*WIDE, **criterion('exact', '=', value)), session)
-    if session.get_bind().dialect.name == 'mssql' and not sql_server_answers:
+    if session.get_bind().dialect.name in ('mssql', 'duckdb') and not sql_server_answers:
         refused(response, 'invalid_number')
     else:
         assert response.error is None

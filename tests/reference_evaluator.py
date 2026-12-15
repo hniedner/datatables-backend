@@ -127,6 +127,10 @@ class Engine:
     #: PRD-F25, PRD-E3: on SQL Server a number of more than this many digits in all, a fraction's trailing zeros and
     #: the zero before the point of a number below one not counted, is the column's own step-3 mistake; None elsewhere.
     decimal_digits: int | None = None
+    #: PRD-F25, PRD-E3: on DuckDB the column's digits before and after the point; a number is the column's own step-3.5
+    #: mistake when the more digits before the point of the two and the more after it are over 38 together, the
+    #: widest type DuckDB compares two decimals in. None elsewhere.
+    decimal_column: tuple[int, int] | None = None
     #: PRD-F23: a decimal cell's search text, the database's own spelling; each SQL leg measures it and passes it here.
     decimal_text: Callable[[Decimal], str] = sqlite_text
 
@@ -193,6 +197,10 @@ def _finite(written: str) -> None:
 _FRACTION_DIGITS = 16383
 
 
+#: The most digits a DuckDB DECIMAL holds
+_DUCKDB_DIGITS = 38
+
+
 def _decimal_reader(engine: 'Engine') -> Callable[[str], int | Decimal]:
     """PRD-F25 on a `decimal` column: the spelling of `_number`; a whole number written without a point or an exponent
     is an `int` of any size, any other number a `Decimal` that keeps every digit written, its fraction's trailing zeros
@@ -237,9 +245,13 @@ def _digit_limits(number: Decimal, fraction: int, engine: 'Engine') -> None:
     point of a number below one) is the column's own mistake, step 3.5."""
     if fraction > _FRACTION_DIGITS:
         raise _RefusedError(3, 'invalid_number')
-    if engine.decimal_digits is not None:
-        whole = abs(int(number))
-        if len(str(whole)) * (whole != 0) + fraction > engine.decimal_digits:
+    whole = abs(int(number))
+    digits = len(str(whole)) * (whole != 0)
+    if engine.decimal_digits is not None and digits + fraction > engine.decimal_digits:
+        raise _RefusedError(3.5, 'invalid_number')
+    if engine.decimal_column is not None:
+        column_whole, column_fraction = engine.decimal_column
+        if max(digits, column_whole) + max(fraction, column_fraction) > _DUCKDB_DIGITS:
             raise _RefusedError(3.5, 'invalid_number')
 
 

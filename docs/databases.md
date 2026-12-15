@@ -292,42 +292,55 @@ or an OpenSearch setting has an entry below.
   error text (`docs/decisions/005-the-largest-request-the-bounds-allow.md`).
 - **Requirement:** PRD-C17.
 
-## DuckDB (untested)
+## DuckDB
 
-DuckDB is untested: no CI leg runs it, and the README's backend table says so. The entries below come from one
-discovery run, MEASURED 2026-12-15 on DuckDB 2.0.1, duckdb-engine 0.17.0 and SQLAlchemy 2.1.10: `tests/test_sql.py`,
-`tests/test_sql_search.py` and `tests/test_reference_properties.py` against a DuckDB file, in a scratch copy whose test
-setup dropped tables by name and wrote `SERIAL` as `INTEGER`. The run is recorded on issue #440, which plans the leg.
+CI's `duckdb` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on a
+DuckDB file through duckdb-engine, at the versions `uv.lock` pins (DuckDB 2.0.1, duckdb-engine 0.17.0 on 2026-12-15).
+A day of a `DateTime` is its date and a timezone-aware column's day is its UTC day, by DuckDB's own forms
+(`src/datatables_backend/sqlalchemy.py`, `_day_text_duckdb` and `_utc`); the generic ones kept a timestamp's time
+and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the run on issue #440).
 
-### A search by day finds a time, and reads a time-zone-aware column in the session's zone
+### Only `fetch_sync` runs
 
-- **What you see:** the global search `23:59` finds a `DateTime` row whose time it is, and the global search for a day
-  finds a `TIMESTAMPTZ` row whose UTC day is another. The library writes the day text with the generic
-  `CAST(... AS VARCHAR(10))`, which DuckDB does not cut to ten characters, and passes a time-zone-aware column through
-  unchanged, so DuckDB writes it in the session's zone.
-- **Example:** a row `seen = 2026-07-15 23:59` is found by the global search `23:59`.
-- **How it is known:** MEASURED in the discovery run (SPEC-F23.2 failed, and the global search for a day found one
-  row too many on a `TIMESTAMPTZ`); #440 corrects both.
-- **Requirement:** PRD-F23, PRD-F42.
+- **What you see:** DuckDB's Python package has no async driver, so `fetch` cannot run on it: SQLAlchemy's
+  `create_async_engine('duckdb:///data.db')` raises `InvalidRequestError`. The README lists DuckDB async as
+  unsupported. An async app runs `fetch_sync` in a worker thread.
+- **Example:** `await table.fetch(params, session)` has no `AsyncSession` over DuckDB to run on.
+- **How it is known:** READ in SQLAlchemy 2.0's `AsyncEngine.__init__` (`sqlalchemy/ext/asyncio/engine.py`), which
+  requires `dialect.is_async`; MEASURED in the run on #440 (every async test errored). The `duckdb` job leaves
+  `DTB_SQL_ASYNC_URL` unset, and the async tests skip there with the reason.
+- **Requirement:** PRD-A12.
 
-### A whole number above 2^64 is compared inexactly
+### A number wider than DuckDB compares with the column is refused
 
-- **What you see:** duckdb-engine binds a `Decimal` so that 2^64 + 1 equals 2^64, as on SQLite.
-- **Example:** `= 18446744073709551617` finds a row holding 18446744073709551616.
-- **How it is known:** MEASURED in the discovery run (SPEC-F25.5).
+- **What you see:** DuckDB compares two decimals in one type of at most 38 digits, with the more digits before the
+  point of the two and the more after it, and fails the query when that needs more. The library answers such a number
+  with `invalid_number`, naming the column's digits. A `Numeric` without a precision is DuckDB's `DECIMAL(18, 3)`.
+- **Example:** on a `Numeric(20, 2)`, `=` `0.` followed by 21 ones is refused (18 + 21 digits); 20 ones are answered.
+- **How it is known:** MEASURED 2026-12-15 on DuckDB 2.0.1 (`Casting value "12345678901234567.89" to type
+  DECIMAL(38,38) failed`); pinned by SPEC-F25.17 in the `duckdb` job.
 - **Requirement:** PRD-F25.
 
-### There is no async driver, and reflection fails on SQLAlchemy 2.1
+### duckdb-engine binds a `Decimal` as a float
 
-- **What you see:** `fetch` cannot run, since DuckDB has no async driver and SQLAlchemy's `create_async_engine`
-  refuses it; the README lists DuckDB async as unsupported. A table loaded with `autoload_with=` fails under SQLAlchemy
-  2.1, because duckdb-engine's reflection queries `pg_catalog.pg_collation`, which DuckDB lacks; declare the table's
-  columns instead.
-- **Example:** `create_async_engine('duckdb:///data.db')` raises `InvalidRequestError`.
-- **How it is known:** MEASURED in the discovery run (every async test errored; so did reflection). The refusal is
-  READ in SQLAlchemy 2.0's `AsyncEngine.__init__` (`sqlalchemy/ext/asyncio/engine.py`), which requires
-  `dialect.is_async`.
-- **Requirement:** PRD-A14.
+- **What you see:** duckdb-engine leaves SQLAlchemy's `supports_native_decimal` off, so a `Decimal` an app binds
+  through a `Numeric` column goes as a float: 12345678901234567.89 is stored as 12345678901234567.8152597504. The
+  library binds its own numbers as text cast to `DECIMAL`, so a search compares exactly; an app that writes decimals
+  through SQLAlchemy can set `engine.dialect.supports_native_decimal = True` after `create_engine`, as the tests do.
+- **Example:** inserting `Decimal('12345678901234567.89')` into a `Numeric(38, 10)` column stores
+  `12345678901234567.8152597504`.
+- **How it is known:** MEASURED 2026-12-15 on duckdb-engine 0.17.0 with SQLAlchemy 2.1.9; READ in duckdb-engine's
+  `Dialect`, which does not set the flag. SPEC-F25.17 pins the library's side.
+- **Requirement:** PRD-F25.
+
+### Reflection fails on SQLAlchemy 2.1
+
+- **What you see:** a table loaded with `autoload_with=` fails under SQLAlchemy 2.1, as duckdb-engine's reflection
+  queries `pg_catalog.pg_collation`, which DuckDB lacks. Declare the table's columns instead.
+- **Example:** `Table('people', MetaData(), autoload_with=connection)` raises `ProgrammingError`.
+- **How it is known:** MEASURED 2026-12-15 on duckdb-engine 0.17.0 with SQLAlchemy 2.1.9; the two reflecting tests are
+  a strict xfail in the `duckdb` job.
+- **Requirement:** PRD-A7.
 
 ## Every SQL database
 

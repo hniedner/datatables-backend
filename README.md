@@ -266,7 +266,7 @@ Each database or search server, with the drivers the library knows, has one of t
 | MariaDB | pymysql, aiomysql | 12.3 | supported |  |
 | SQL Server | pyodbc (ODBC Driver 18), aioodbc (ODBC Driver 18) | 2025 and 2022 | supported |  |
 | OpenSearch | opensearch-py (sync and async) | 3.10.0 and 2.19.7 | supported |  |
-| DuckDB | duckdb-engine | - | untested | A search by day finds a `DateTime` row by its time and reads a `TIMESTAMPTZ` in the session zone ([#440](https://github.com/hniedner/datatables-backend/issues/440)). |
+| DuckDB | duckdb-engine (sync only) | 2.0.1 | supported |  |
 | DuckDB | async (none exists) | - | unsupported | DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`). |
 <!-- End of the backend table -->
 

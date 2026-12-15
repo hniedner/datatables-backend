@@ -8,6 +8,7 @@ from datetime import datetime
 import gc
 import os
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -30,7 +31,10 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
+from sqlalchemy.schema import CreateColumn
+from sqlalchemy.sql.compiler import DDLCompiler
 
 from datatables_backend import DTParams
 from datatables_backend import RowHooks
@@ -73,8 +77,11 @@ def rarely[T](common: st.SearchStrategy[T], rare: st.SearchStrategy[T], one_in: 
 
 def checked_database(url: str) -> str:
     """The database a URL names, if the tests may drop and create tables in it: `dtb` (CI's), `dtb_test` or
-    `dtb_test_...`."""
-    name = make_url(url).database or ''
+    `dtb_test_...`. For a database in a file (DuckDB), the file's name without its suffix."""
+    parsed = make_url(url)
+    name = parsed.database or ''
+    if parsed.get_backend_name() == 'duckdb':
+        name = Path(name).stem
     if not (name in ('dtb', 'dtb_test') or name.startswith('dtb_test_')):
         raise RuntimeError(
             'The SQL tests drop and create tables: DTB_SQL_URL and DTB_SQL_ASYNC_URL must name a database called dtb, '
@@ -83,11 +90,19 @@ def checked_database(url: str) -> str:
     return name
 
 
-#: A real database instead of SQLite: a sync URL and an async URL for the same database, both or neither (the
-#: container jobs in CI set them). Both must name a database the tests own (`checked_database`), checked here,
-#: before anything connects; before each test, the tables the tests create (TEST_TABLES) are dropped there.
+#: The databases that have no async driver (the README lists their async use as unsupported): their leg sets
+#: DTB_SQL_URL alone, and each async test skips with NO_ASYNC_DRIVER as its reason.
+SYNC_ONLY = frozenset({'duckdb'})
+NO_ASYNC_DRIVER = "this leg's database has no async driver, so fetch() cannot run on it"
+
+#: A real database instead of SQLite: a sync URL and an async URL for the same database, both or neither, or the sync
+#: URL alone for a database of SYNC_ONLY (the container and DuckDB jobs in CI set them). Each must name a database the
+#: tests own (`checked_database`), checked here, before anything connects; before each test, the tables the tests
+#: create (TEST_TABLES) are dropped there.
 SQL_URLS = (os.environ.get('DTB_SQL_URL', ''), os.environ.get('DTB_SQL_ASYNC_URL', ''))
-if any(SQL_URLS) and not all(SQL_URLS):
+if SQL_URLS[1] and not SQL_URLS[0]:
+    raise RuntimeError('DTB_SQL_ASYNC_URL needs DTB_SQL_URL.')
+if SQL_URLS[0] and not SQL_URLS[1] and make_url(SQL_URLS[0]).get_backend_name() not in SYNC_ONLY:
     raise RuntimeError('Set both DTB_SQL_URL and DTB_SQL_ASYNC_URL, or neither.')
 for _url in filter(None, SQL_URLS):
     checked_database(_url)
@@ -107,9 +122,12 @@ def opensearch_live() -> pytest.MarkDecorator:
 
 
 def async_engine(url: str) -> AsyncEngine:
-    """The async engine of the tests. asyncpg does not read ``PGTZ`` (libpq's variable, which psycopg and psycopg2 read):
-    the first run on CI showed its session in UTC beside the sync one in the zone ``PGTZ`` names. So where ``PGTZ`` is
-    set, it is asked for that zone as asyncpg takes a setting, and the async leg runs in the same far-from-UTC zone."""
+    """The async engine of the tests; on a leg without an async driver (an empty ``url``), the test skips. asyncpg
+    does not read ``PGTZ`` (libpq's variable, which psycopg and psycopg2 read): the first run on CI showed its session
+    in UTC beside the sync one in the zone ``PGTZ`` names. So where ``PGTZ`` is set, it is asked for that zone as
+    asyncpg takes a setting, and the async leg runs in the same far-from-UTC zone."""
+    if not url:
+        pytest.skip(NO_ASYNC_DRIVER)
     connect_args: dict[str, Any] = {}
     if make_url(url).get_driver_name() == 'asyncpg' and (zone := os.environ.get('PGTZ')):
         connect_args['server_settings'] = {'timezone': zone}
@@ -146,6 +164,27 @@ def pytest_report_header() -> list[str]:
         lines.append(f'OpenSearch tests on {client.info()["version"]["number"]}')
         client.close()
     return lines
+
+
+@compiles(CreateColumn, 'duckdb')
+def _no_serial(element: CreateColumn[Any], compiler: DDLCompiler, **kw: Any) -> str:
+    """duckdb-engine writes an integer primary key as PostgreSQL's SERIAL, a type DuckDB lacks; the tests insert every
+    id, so a plain integer column does."""
+    text = compiler.visit_create_column(element, **kw) or ''
+    return re.sub(
+        r'\b(SMALL|BIG)?SERIAL\b',
+        lambda serial: {'SMALL': 'SMALLINT', 'BIG': 'BIGINT'}.get(serial[1] or '', 'INTEGER'),
+        text,
+    )
+
+
+if SQL_URLS[0] and make_url(SQL_URLS[0]).get_backend_name() == 'duckdb':
+    # duckdb-engine leaves SQLAlchemy's `supports_native_decimal` False, so a Decimal bound through a Numeric goes as
+    # a float and 12345678901234567.89 is stored as 12345678901234567.8152597504 (MEASURED, duckdb-engine 0.17.0). The
+    # tests' rows must hold what they say; the library's own bound numbers do not rely on this (SPEC-F25.17).
+    from duckdb_engine import Dialect as DuckDBDialect
+
+    DuckDBDialect.supports_native_decimal = True
 
 
 metadata = MetaData()
@@ -206,9 +245,9 @@ def database(tmp_path: Path) -> tuple[str, str]:
     urls = SQL_URLS if SQL_URLS[0] else (f'sqlite:///{path}', f'sqlite+aiosqlite:///{path}')
     engine = create_engine(urls[0])
     with engine.begin() as connection:
-        existing = MetaData()
-        existing.reflect(connection, only=lambda name, _: name in TEST_TABLES)  # what an earlier test left
-        existing.drop_all(connection)
+        # What an earlier test left, dropped by name: duckdb-engine cannot reflect a table under SQLAlchemy 2.1
+        for name in sorted(TEST_TABLES):
+            Table(name, MetaData()).drop(connection, checkfirst=True)
         metadata.create_all(connection)
         connection.execute(people.insert(), ROWS)
     engine.dispose()
