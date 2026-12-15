@@ -366,7 +366,7 @@ const table = new DataTable('#users', {
 table.on('xhr', (e, settings, json) => {
   // json is null after an HTTP error (a 422 or 500): DataTables fires `xhr` with no JSON
   document.querySelector('#users-error').textContent = json?.error ?? ''; // json.errorCode is the stable code
-  // After a failed request DataTables leaves "Processing..." showing until a later request succeeds
+  // DataTables 2 and 3 before 3.1.7 leave "Processing..." showing after a failed request until a later one succeeds
   if (!json) table.table().container().querySelector('.dt-processing').style.display = 'none';
 });
 ```
@@ -382,7 +382,10 @@ a failed request both DataTables' own call to hide the indicator and `processing
 in 3.1.6, lines 6386, 6401, 5596 and 3696; in 2.3.8 the flag is `bDrawing`, lines 3462, 3482, 4260 and 5061). Run in
 jsdom on both: without the line, the indicator stays until a later request succeeds; with it, it hides at once and shows
 again on the next request. Reported upstream as
-[DataTables/DataTablesSrc#417](https://github.com/DataTables/DataTablesSrc/issues/417).
+[DataTables/DataTablesSrc#417](https://github.com/DataTables/DataTablesSrc/issues/417) and fixed in DataTables 3.1.7:
+run the same way in jsdom on 3.1.7 and 3.1.8, the indicator hides after a failed request without the line and shows
+again on the next request, so a page on 3.1.7 or later can leave the line out. DataTables 2.3.8, the newest 2.x,
+still needs it.
 
 ## What a FastAPI route returns
 
