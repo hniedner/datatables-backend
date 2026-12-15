@@ -9,7 +9,7 @@ and the versioning policy is in the README.
 
 This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and
 the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.7, only
-its version number. Since 0.9.1 the requests that SvelteDT's connection helper sends are read and answered in CI, and
+its version number. Since 0.9.2 the requests that SvelteDT's connection helper sends are read and answered in CI, and
 SvelteDT's own tests read those answers; this was the last gate before 1.0.
 
 **Upgrade impact:** none; nothing in the Python API or on the wire changes. A pin like `~=0.9.0` does not take 1.0.0:
@@ -29,9 +29,9 @@ change it to `~=1.0`.
 
 ### Added
 
-- Tests that read the request fixtures of SvelteDT's connection helper, in every form it sends, and answer each on
-  SQLite and OpenSearch against a checked-in answer set that SvelteDT's tests read at a pinned commit of this
-  repository.
+- Listed here for the first time, in the repository since 0.9.2: tests that read the request fixtures of SvelteDT's
+  connection helper, in every form it sends, and answer each on SQLite and OpenSearch against a checked-in answer set
+  that SvelteDT's tests read at a pinned commit of this repository.
 - CI also runs the SQL tests on SQL Server 2025, beside 2022; the README's table of tested versions names both.
 
 ### Documentation
@@ -1019,6 +1019,9 @@ What it does: see [0.1.0].
 
 [Unreleased]: https://github.com/hniedner/datatables-backend/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/hniedner/datatables-backend/releases/tag/v1.0.0
+[0.9.7]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.7
+[0.9.6]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.6
+[0.9.5]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.5
 [0.9.4]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.4
 [0.9.3]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.3
 [0.9.2]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.2
