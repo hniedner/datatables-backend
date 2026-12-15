@@ -236,7 +236,7 @@ other failure raises.
 | | Versions CI runs |
 |---|---|
 | Python | 3.12 to 3.15 |
-| SQL | SQLite (sync, and async with aiosqlite); PostgreSQL 18 (psycopg 3, sync and async; psycopg2 with asyncpg); MySQL 8.4 (pymysql, aiomysql; also mysqlclient 2.3, sync only); MariaDB 12.3 (pymysql, aiomysql); SQL Server 2022 (pyodbc, aioodbc, ODBC Driver 18) |
+| SQL | SQLite (sync, and async with aiosqlite); PostgreSQL 18 (psycopg 3, sync and async; psycopg2 with asyncpg); MySQL 8.4 (pymysql, aiomysql; also mysqlclient 2.3, sync only); MariaDB 12.3 (pymysql, aiomysql); SQL Server 2025 and 2022 (pyodbc, aioodbc, ODBC Driver 18) |
 | OpenSearch | 3.10.0 and 2.19.7 |
 | Oldest supported | SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, FastAPI 0.133 |
 | DataTables 3.1.6 | ColumnControl 2.1.3, Select 4.1.1, SearchPanes 3.0.1, DateTime 2.2.0, SearchBuilder 2.1.1 |
