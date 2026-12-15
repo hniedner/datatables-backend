@@ -68,8 +68,9 @@ def test_a_readme_without_the_markers_is_an_error(tmp_path: Path):
 
 
 def test_each_entry_is_listed_once():
-    """Two entries of one combination would render two rows and leave which status counts to their order."""
-    keys = [(entry.platform, entry.engine, entry.driver, entry.label) for entry in ENTRIES]
+    """Two entries of one combination, even with different labels, would show two statuses for it, and `supported`
+    would answer True if either is supported."""
+    keys = [(entry.platform, entry.engine, entry.driver) for entry in ENTRIES]
     assert len(keys) == len(set(keys))
 
 

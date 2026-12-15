@@ -306,7 +306,8 @@ setup dropped tables by name and wrote `SERIAL` as `INTEGER`. The run is recorde
   `CAST(... AS VARCHAR(10))`, which DuckDB does not cut to ten characters, and passes a time-zone-aware column through
   unchanged, so DuckDB writes it in the session's zone.
 - **Example:** a row `seen = 2026-07-15 23:59` is found by the global search `23:59`.
-- **How it is known:** MEASURED in the discovery run (SPEC-F23.2 and the timezone tests failed); #440 corrects both.
+- **How it is known:** MEASURED in the discovery run (SPEC-F23.2 failed, and the global search for a day found one
+  row too many on a `TIMESTAMPTZ`); #440 corrects both.
 - **Requirement:** PRD-F23, PRD-F42.
 
 ### A whole number above 2^64 is compared inexactly

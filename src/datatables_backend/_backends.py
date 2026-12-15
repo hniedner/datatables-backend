@@ -34,7 +34,7 @@ def _supported_sql(engine: str, versions: tuple[str, ...], *drivers: tuple[str, 
 ENTRIES: tuple[Entry, ...] = (
     # The default `tests` job of ci.yml
     *_supported_sql('sqlite', ('the one Python ships',), ('pysqlite', 'sqlite3'), ('aiosqlite', 'aiosqlite')),
-    # The `postgresql` and `postgresql-psycopg2` jobs
+    # The `postgresql` and `postgresql-psycopg2-asyncpg` jobs
     *_supported_sql(
         'postgresql',
         ('18',),
