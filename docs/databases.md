@@ -168,7 +168,7 @@ or an OpenSearch setting has an entry below.
   column, which SQL Server pads with blanks, would then no longer end in its own text (INFERRED from the padding).
 - **Example:** `ends` `a` over the values `'a '`, `' '` and `'a'` finds `'a '` and `'a'`; PostgreSQL, MySQL, MariaDB
   and SQLite find `'a'` only.
-- **How it is known:** MEASURED 2026-11-29 on CI's `sqlserver` leg (SQL Server 2022, run 46284003996), pinned by
+- **How it is known:** MEASURED 2026-11-29 on CI's `sqlserver` 2022 leg (SQL Server 2022, run 46284003996), pinned by
   `test_a_trailing_blank_is_part_of_the_text_a_substring_condition_matches`.
 - **Requirement:** PRD-F11.
 
@@ -216,18 +216,19 @@ or an OpenSearch setting has an entry below.
 
 ### A database at a lower compatibility level is not tested
 
-- **What you see:** CI runs SQL Server 2022 on a database at compatibility level 160, the level a new database gets
-  from the server (the workflow sets none), and a database at a lower level is not run. The SQL the library writes
-  only for SQL Server is three functions: `SWITCHOFFSET(..., '+00:00')` to give a time-zone-aware column's UTC time,
-  `CONVERT(VARCHAR(10), ..., 23)` for its day text and `FORMAT(..., 'R', 'en-US')` for a float's search text. None
-  is tied to a level that Microsoft's pages name (`FORMAT`'s page was not opened). The SQL that SQLAlchemy's SQL
-  Server dialect writes (the page's offset and limit, for one) is SQLAlchemy's, and its needs are not checked here:
-  unknown.
+- **What you see:** CI runs SQL Server 2025 on a database at compatibility level 170 and SQL Server 2022 at 160, the
+  level a new database gets from each server (the workflow sets none), and a database at a lower level is not run.
+  The SQL the library writes only for SQL Server is three functions: `SWITCHOFFSET(..., '+00:00')` to give a
+  time-zone-aware column's UTC time, `CONVERT(VARCHAR(10), ..., 23)` for its day text and `FORMAT(..., 'R', 'en-US')`
+  for a float's search text. None is tied to a level that Microsoft's pages name (`FORMAT`'s page was not opened). The
+  SQL that SQLAlchemy's SQL Server dialect writes (the page's offset and limit, for one) is SQLAlchemy's, and its needs
+  are not checked here: unknown.
 - **Example:** a database set to `COMPATIBILITY_LEVEL = 120` is the case no run of this project covers.
 - **How it is known:** the level is MEASURED 2026-11-24 on SQL Server 2022 (16.0.4325.4), CI run 45305352267
-  (`docs/decisions/006-number-search-text.md`). The functions are READ in `src/datatables_backend/sqlalchemy.py`
+  (`docs/decisions/006-number-search-text.md`), and on SQL Server 2025 (2025-CU11-GDR1) 2026-12-15, CI run 49584924263,
+  where both legs printed their level. The functions are READ in `src/datatables_backend/sqlalchemy.py`
   (`_utc_mssql`, `_day_text_mssql` and `_number_text_mssql`), and the job in `.github/workflows/ci.yml` (job
-  `sqlserver`, no level set). Documented, not run: the pages for
+  `sqlserver`, both legs, no level set). Documented, not run: the pages for
   [SWITCHOFFSET](https://learn.microsoft.com/en-us/sql/t-sql/functions/switchoffset-transact-sql) and
   [CAST and CONVERT](https://learn.microsoft.com/en-us/sql/t-sql/functions/cast-and-convert-transact-sql) (both opened
   2026-11-23) name no compatibility level for `SWITCHOFFSET` or for style 23. The second names levels only for the
