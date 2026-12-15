@@ -168,7 +168,7 @@ or an OpenSearch setting has an entry below.
   column, which SQL Server pads with blanks, would then no longer end in its own text (INFERRED from the padding).
 - **Example:** `ends` `a` over the values `'a '`, `' '` and `'a'` finds `'a '` and `'a'`; PostgreSQL, MySQL, MariaDB
   and SQLite find `'a'` only.
-- **How it is known:** MEASURED 2026-11-29 on CI's `sqlserver` 2022 leg (SQL Server 2022, run 46284003996), pinned by
+- **How it is known:** MEASURED 2026-11-29 on CI's `sqlserver` job (SQL Server 2022, run 46284003996), pinned by
   `test_a_trailing_blank_is_part_of_the_text_a_substring_condition_matches`.
 - **Requirement:** PRD-F11.
 
@@ -225,8 +225,8 @@ or an OpenSearch setting has an entry below.
   are not checked here: unknown.
 - **Example:** a database set to `COMPATIBILITY_LEVEL = 120` is the case no run of this project covers.
 - **How it is known:** the level is MEASURED 2026-11-24 on SQL Server 2022 (16.0.4325.4), CI run 45305352267
-  (`docs/decisions/006-number-search-text.md`), and on SQL Server 2025 (2025-CU11-GDR1) 2026-12-15, CI run 49584924263,
-  where both legs printed their level. The functions are READ in `src/datatables_backend/sqlalchemy.py`
+  (`docs/decisions/006-number-search-text.md`), and 2026-12-15 on both legs, CI run 49584924263 (2025-CU11-GDR1: 170;
+  2022-CU27-GDR2: 160). The functions are READ in `src/datatables_backend/sqlalchemy.py`
   (`_utc_mssql`, `_day_text_mssql` and `_number_text_mssql`), and the job in `.github/workflows/ci.yml` (job
   `sqlserver`, both legs, no level set). Documented, not run: the pages for
   [SWITCHOFFSET](https://learn.microsoft.com/en-us/sql/t-sql/functions/switchoffset-transact-sql) and
