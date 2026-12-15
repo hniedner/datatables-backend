@@ -587,6 +587,48 @@ logging.getLogger('datatables_backend').addFilter(KnownBackend())
 
 Source: PRD-A14; SPEC-A14.1 and SPEC-A14.2.
 
+## DuckDB in an async app
+
+DuckDB has no async driver, so `fetch` cannot run on it ([the entry](databases.md#only-fetch_sync-runs)). It runs
+inside the app's process, so an async driver would only move each query to a thread, which the app does itself: a route
+hands `fetch_sync` to a thread with `asyncio.to_thread`, and each call opens its own `Session`, so no connection is
+used by two threads at once:
+
+```python
+import asyncio
+from typing import Any
+
+from fastapi import FastAPI
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from datatables_backend import Column, DTParams
+from datatables_backend.fastapi import DataTablesParams
+from datatables_backend.sqlalchemy import SQLTable
+
+engine = create_engine('duckdb:///analytics.duckdb')
+engine.dialect.supports_native_decimal = True  # rows keep every digit of a DECIMAL (docs/databases.md)
+events = SQLTable(events_table, [Column('id'), Column('kind'), Column('amount')])
+
+app = FastAPI()
+
+
+def events_answer(params: DTParams) -> dict[str, Any]:
+    with Session(engine) as session:  # its own session, and so its own connection, for each call
+        return events.fetch_sync(params, session).to_dict()
+
+
+@app.post('/events/table')
+async def events_table_route(params: DataTablesParams) -> dict[str, Any]:
+    return await asyncio.to_thread(events_answer, params)
+```
+
+`events_table` is your SQLAlchemy `Table`. A route declared with `def` instead of `async def` gets the same from
+FastAPI, which runs it in its thread pool. `tests/test_usage.py` runs this block on a DuckDB file, eight requests at
+once.
+
+Source: PRD section 5 (DuckDB runs `fetch_sync` only); `docs/databases.md`.
+
 ## The library's log in structlog
 
 The library logs through the standard library's `logging`, under the logger `datatables_backend`: a user's mistake, a
