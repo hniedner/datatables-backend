@@ -97,6 +97,7 @@ from datatables_backend.sqlalchemy import SQLTable
 
 from .conftest import ERROR_CODES
 from .conftest import LARGEST_WORDS
+from .conftest import NO_ASYNC_DRIVER
 from .conftest import ROWS
 from .conftest import AsyncStore
 from .conftest import AwaitingStore
@@ -278,11 +279,13 @@ async def test_the_async_fetch_answers_like_the_sync_one(session: Session, async
 
 @pytest.mark.usefixtures('item_rows')
 async def test_fetch_sync_answers_on_the_session_an_async_sessions_run_sync_hands_over(
-    session: Session, async_session: AsyncSession
+    session: Session, async_session: AsyncSession, database: tuple[str, str]
 ):
     """`AsyncSession.run_sync` hands its function a sync `Session` whose every statement switches to a greenlet that
     awaits the async driver: `fetch_sync` on it answers as on a plain `Session`, with both caches, the counts and the
-    option lists read."""
+    option lists read. A leg without an async driver has no such session."""
+    if not database[1]:
+        pytest.skip(NO_ASYNC_DRIVER)
     session.commit()  # the async session reads the rows too
 
     def cached() -> SQLTable:
@@ -3750,8 +3753,8 @@ def test_a_numeric_column_without_a_precision_counts_as_duckdbs_default(
     session: Session, value: str, duckdb_answers: bool
 ):
     """SPEC-F25.17: a `Numeric` without a precision is DuckDB's `DECIMAL(18, 3)`, 15 digits before the point and 3
-    after, so a number of 15 before and 23 after fits (38) and one of 16 before and 23 after does not (39). Every
-    other database answers both."""
+    after, so a number of 15 before and 23 after fits (38) and one of 16 before and 23 after does not (39). SQL Server
+    refuses that one too, by its own 38 digits in all (SPEC-F25.12); every other database answers both."""
     plain = Table(
         'dtb_test_tags',
         MetaData(),
@@ -3763,8 +3766,11 @@ def test_a_numeric_column_without_a_precision_counts_as_duckdbs_default(
     response = SQLTable(plain, [Column('id'), Column('n')]).fetch_sync(
         request('id', 'n', **criterion('n', '<', value)), session
     )
-    if session.get_bind().dialect.name == 'duckdb' and not duckdb_answers:
+    dialect = session.get_bind().dialect.name
+    if dialect == 'duckdb' and not duckdb_answers:
         assert 'counts 15 digits before the decimal point and 3 after it' in refused(response, 'invalid_number')
+    elif dialect == 'mssql' and not duckdb_answers:
+        assert 'at most 38 digits in all' in refused(response, 'invalid_number')
     else:
         assert ids(response) == [1]
 
