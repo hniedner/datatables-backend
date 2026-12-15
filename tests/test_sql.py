@@ -58,8 +58,10 @@ from sqlalchemy import union_all
 from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects import registry
 from sqlalchemy.dialects import sqlite
 from sqlalchemy.dialects.mysql import mariadbconnector
+from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
@@ -299,6 +301,45 @@ async def test_an_async_connection_works_too(async_session: AsyncSession):
 
 def test_a_sync_connection_works_too(session: Session):
     assert ids(table.fetch_sync(request(*ALL), session.connection())) == [1, 2, 3, 4, 5]
+
+
+async def test_the_drivers_of_this_run_are_supported_and_log_no_untested_backend(
+    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture
+):
+    """SPEC-A14.1: on every leg, so a leg whose driver the registry lacks fails here."""
+    with caplog.at_level(logging.WARNING, logger='datatables_backend'):
+        assert ids(table.fetch_sync(request(*ALL), session)) == [1, 2, 3, 4, 5]
+        assert ids(await table.fetch(request(*ALL), async_session)) == [1, 2, 3, 4, 5]
+    assert 'datatables_untested_backend' not in library_log(caplog)
+
+
+class UntestedDriver(SQLiteDialect_pysqlite):
+    """SQLite's own dialect under a driver name no test leg runs (SPEC-A14.2)."""
+
+    driver = 'dtb_untested'
+    supports_statement_cache = True
+
+
+registry.register('sqlite.dtb_untested', __name__, 'UntestedDriver')
+
+
+def test_an_untested_driver_is_logged_once_naming_the_dialect_and_the_driver(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """SPEC-A14.2. The event is logged once per process, so the driver name is used by this test alone. The async
+    `fetch` reads the same dialect object as `fetch_sync`, so the sync run stands for both."""
+    engine = create_engine(f'sqlite+dtb_untested:///{tmp_path / "untested.db"}')
+    with engine.begin() as connection:
+        people.create(connection)
+        connection.execute(people.insert(), ROWS)
+    with caplog.at_level(logging.WARNING, logger='datatables_backend'), Session(engine) as untested:
+        for each in (SQLTable(people, COLUMNS), SQLTable(people, COLUMNS)):
+            assert ids(each.fetch_sync(request(*ALL), untested)) == [1, 2, 3, 4, 5]
+    engine.dispose()
+    events = [record for record in caplog.records if record.getMessage().startswith('datatables_untested_backend')]
+    assert [(record.name, record.levelno) for record in events] == [('datatables_backend', logging.WARNING)]
+    assert "'sqlite'" in events[0].getMessage()
+    assert "'dtb_untested'" in events[0].getMessage()
 
 
 def test_a_session_that_binds_each_table_works_too(database: tuple[str, str]):

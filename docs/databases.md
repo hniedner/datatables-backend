@@ -292,6 +292,42 @@ or an OpenSearch setting has an entry below.
   error text (`docs/decisions/005-the-largest-request-the-bounds-allow.md`).
 - **Requirement:** PRD-C17.
 
+## DuckDB (untested)
+
+DuckDB is untested: no CI leg runs it, and the README's backend table says so. The entries below come from one
+discovery run, MEASURED 2026-12-15 on DuckDB 2.0.1, duckdb-engine 0.17.0 and SQLAlchemy 2.1.10: `tests/test_sql.py`,
+`tests/test_sql_search.py` and `tests/test_reference_properties.py` against a DuckDB file, in a scratch copy whose test
+setup dropped tables by name and wrote `SERIAL` as `INTEGER`. The run is recorded on issue #440, which plans the leg.
+
+### A search by day finds a time, and reads a time-zone-aware column in the session's zone
+
+- **What you see:** the global search `23:59` finds a `DateTime` row whose time it is, and the global search for a day
+  finds a `TIMESTAMPTZ` row whose UTC day is another. The library writes the day text with the generic
+  `CAST(... AS VARCHAR(10))`, which DuckDB does not cut to ten characters, and passes a time-zone-aware column through
+  unchanged, so DuckDB writes it in the session's zone.
+- **Example:** a row `seen = 2026-07-15 23:59` is found by the global search `23:59`.
+- **How it is known:** MEASURED in the discovery run (SPEC-F23.2 and the timezone tests failed); #440 corrects both.
+- **Requirement:** PRD-F23, PRD-F42.
+
+### A whole number above 2^64 is compared inexactly
+
+- **What you see:** duckdb-engine binds a `Decimal` so that 2^64 + 1 equals 2^64, as on SQLite.
+- **Example:** `= 18446744073709551617` finds a row holding 18446744073709551616.
+- **How it is known:** MEASURED in the discovery run (SPEC-F25.5).
+- **Requirement:** PRD-F25.
+
+### There is no async driver, and reflection fails on SQLAlchemy 2.1
+
+- **What you see:** `fetch` cannot run, since DuckDB has no async driver and SQLAlchemy's `create_async_engine`
+  refuses it; the README lists DuckDB async as unsupported. A table loaded with `autoload_with=` fails under SQLAlchemy
+  2.1, because duckdb-engine's reflection queries `pg_catalog.pg_collation`, which DuckDB lacks; declare the table's
+  columns instead.
+- **Example:** `create_async_engine('duckdb:///data.db')` raises `InvalidRequestError`.
+- **How it is known:** MEASURED in the discovery run (every async test errored; so did reflection). The refusal is
+  READ in SQLAlchemy 2.0's `AsyncEngine.__init__` (`sqlalchemy/ext/asyncio/engine.py`), which requires
+  `dialect.is_async`.
+- **Requirement:** PRD-A14.
+
 ## Every SQL database
 
 ### What a database folds beyond ASCII letters and accents

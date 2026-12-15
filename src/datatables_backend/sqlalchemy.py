@@ -70,6 +70,7 @@ from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
+from ._backends import supported
 from ._plan import MAX_OPTIONS
 from ._plan import AnyEquals
 from ._plan import AnyOneOf
@@ -173,6 +174,8 @@ _EXPONENT_FROM = 1_000_000
 #: The databases that order NULL as the lowest value themselves. MySQL and SQL Server take no NULLS FIRST or NULLS
 #: LAST; every other database is told where NULL goes
 _NULL_IS_LOWEST = frozenset({'mysql', 'mariadb', 'mssql', 'sqlite'})
+#: The untested dialects and drivers this process has logged (PRD-A14)
+_untested_logged: set[tuple[str, str]] = set()
 
 
 @dataclass(frozen=True)
@@ -320,6 +323,7 @@ class SQLTable:
     async def _fetch(self, params: DTParams, waits: _Waits, scope: _Limit | None) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``."""
         dialect = _dialect(waits.source, self.source)
+        _note_untested(dialect)
         lists = listing(params, self.columns, builder=self.searchbuilder_options)
         try:
             statements = self._statements(params, dialect, scope, lists)
@@ -691,6 +695,23 @@ def _over(held: _Held) -> bool:
 
 def _dialect(source: _AsyncSource | _SyncSource, table: FromClause) -> Dialect:
     return _bind(source, table).dialect
+
+
+def _note_untested(dialect: Dialect) -> None:
+    """Log ``datatables_untested_backend`` the first time this process answers from a dialect and driver that is not
+    a supported entry (PRD-A14). Two fetches that start together may both log it: no lock guards the set, as a repeated
+    line costs less than a lock on every fetch."""
+    key = (dialect.name, dialect.driver)
+    if key in _untested_logged or supported('sqlalchemy', *key):
+        return
+    _untested_logged.add(key)
+    log.warning(
+        "datatables_untested_backend: the SQL dialect %r with the driver %r is not one the library's tests run. Where "
+        'the library writes SQL for one engine, this one gets the generic form, which it may answer differently. The '
+        'backends the library supports: https://github.com/hniedner/datatables-backend#backends',
+        *key,
+        extra={'dialect': dialect.name, 'driver': dialect.driver},
+    )
 
 
 def _check_source(source: object) -> FromClause:

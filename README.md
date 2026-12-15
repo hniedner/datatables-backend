@@ -236,8 +236,7 @@ other failure raises.
 | | Versions CI runs |
 |---|---|
 | Python | 3.12 to 3.15 |
-| SQL | SQLite (sync, and async with aiosqlite); PostgreSQL 18 (psycopg 3, sync and async; psycopg2 with asyncpg); MySQL 8.4 (pymysql, aiomysql; also mysqlclient 2.3, sync only); MariaDB 12.3 (pymysql, aiomysql); SQL Server 2025 and 2022 (pyodbc, aioodbc, ODBC Driver 18) |
-| OpenSearch | 3.10.0 and 2.19.7 |
+| Backends | See [the table below](#backends) |
 | Oldest supported | SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, FastAPI 0.133 |
 | DataTables 3.1.6 | ColumnControl 2.1.3, Select 4.1.1, SearchPanes 3.0.1, DateTime 2.2.0, SearchBuilder 2.1.1 |
 | DataTables 2.3.8 | jQuery 4.1.0, ColumnControl 1.2.1, Select 3.1.3, SearchPanes 2.3.5, DateTime 1.6.3, SearchBuilder 1.8.4 |
@@ -246,6 +245,30 @@ other failure raises.
 The DataTables versions are tested through the requests each page of the example sends, captured in jsdom. DataTables
 1.10 and later send the same protocol, but 1.x is not tested. The current major and the one before it are tested, and a
 major leaves once SpryMedia stops releasing it.
+
+## Backends
+
+Each database or search server, with the drivers the library knows, has one of three statuses:
+
+- **supported:** CI runs the whole suite on it at every change, on the versions shown. Another version of it is not
+  warned about.
+- **untested:** it may work. Where the library writes SQL for one engine, this one gets the generic form, which it may
+  answer differently, and the first answer through it in a process logs one WARNING, `datatables_untested_backend`
+  ([the event][usage-untested]). A SQLAlchemy dialect or driver the table does not list is untested.
+- **unsupported:** it cannot work, for the reason given.
+
+<!-- The backend table: written by scripts/backends_table.py from datatables_backend/_backends.py -->
+| Backend | Drivers | Versions CI runs | Status | Note |
+|---|---|---|---|---|
+| SQLite | sqlite3, aiosqlite | the one Python ships | supported |  |
+| PostgreSQL | psycopg 3 (sync and async), psycopg2, asyncpg | 18 | supported |  |
+| MySQL | pymysql, aiomysql, mysqlclient 2.3 (sync only) | 8.4 | supported |  |
+| MariaDB | pymysql, aiomysql | 12.3 | supported |  |
+| SQL Server | pyodbc (ODBC Driver 18), aioodbc (ODBC Driver 18) | 2025 and 2022 | supported |  |
+| OpenSearch | opensearch-py (sync and async) | 3.10.0 and 2.19.7 | supported |  |
+| DuckDB | duckdb-engine | - | untested | A search by day finds a `DateTime` row by its time and reads a `TIMESTAMPTZ` in the session zone ([#440](https://github.com/hniedner/datatables-backend/issues/440)). |
+| DuckDB | async (none exists) | - | unsupported | DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`). |
+<!-- End of the backend table -->
 
 ## Status and versioning
 
@@ -307,6 +330,7 @@ Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main
 [usage-length]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#page-length
 [usage-timeouts]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#slow-queries-and-timeouts
 [usage-no-fastapi]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-route-without-fastapi
+[usage-untested]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#an-untested-database-or-driver
 [rules]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md
 [databases]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md
 [coverage]: https://github.com/hniedner/datatables-backend/blob/main/docs/datatables-coverage.md

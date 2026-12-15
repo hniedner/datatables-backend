@@ -5,6 +5,15 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Added
+
+- The SQL backend logs one WARNING, `datatables_untested_backend`, the first time a process answers from a dialect and
+  driver that CI does not run, naming them; its engine-specific SQL falls back to generic forms there. The server's
+  version is not compared. docs/usage.md says how to filter it (PRD-A14).
+- The README's backend table lists each database and search server with its drivers, the versions CI runs and its
+  status (supported, untested or unsupported), DuckDB included. It is written from the same list the warning reads,
+  and CI fails when they differ.
+
 ## [0.9.7] - 2026-12-09
 
 This release changes only the documentation: it is now also a searchable site at

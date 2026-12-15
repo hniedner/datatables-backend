@@ -1951,6 +1951,19 @@ reference that does not resolve.
   2026-11-29.
 - **Priority:** should
 
+#### PRD-A14
+
+The first time a process answers from a SQL dialect and driver that the library's tests do not run, it logs one
+WARNING, `datatables_untested_backend`, that names them. The README's table of supported, untested and unsupported
+backends is generated from the same list, and a check fails when they differ.
+
+- **Reason:** An adopter on a combination nobody ran gets no other signal that the engine-specific SQL falls back to
+  generic forms. It is a log event, as the library's other events are, and it is logged once per process, since
+  neither SQLAlchemy nor Django warns on an untested combination. The server's version is not matched: it is unknown
+  before the first connect, and matching it would warn most adopters on every start
+  ([decision 024](decisions/024-the-backend-registry.md)). Owner's decision of 2026-12-15 (issue #443).
+- **Priority:** should
+
 ### 4.9 Packaging and quality (Q)
 
 #### PRD-Q1
