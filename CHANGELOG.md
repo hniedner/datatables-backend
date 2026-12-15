@@ -32,6 +32,12 @@ change it to `~=1.0`.
 - Tests that read the request fixtures of SvelteDT's connection helper, in every form it sends, and answer each on
   SQLite and OpenSearch against a checked-in answer set that SvelteDT's tests read at a pinned commit of this
   repository.
+- CI also runs the SQL tests on SQL Server 2025, beside 2022; the README's table of tested versions names both.
+
+### Documentation
+
+- `docs/usage.md`: the page's line that hides the processing indicator after a failed request is needed only before
+  DataTables 3.1.7, which fixed the indicator upstream; DataTables 2.3.8, the newest 2.x, still needs it.
 
 ## [0.9.7] - 2026-12-09
 
