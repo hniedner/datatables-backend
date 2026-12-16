@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "datatables-backend"
-description = "Read-only server-side processing for DataTables in Python, answered from SQLAlchemy (sync or async) or OpenSearch, with a FastAPI dependency included."
+description = "Read-only server-side processing for DataTables in Python, answered from SQLAlchemy (sync or async), OpenSearch or Elasticsearch, with a FastAPI dependency included."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "R. Hannes Niedner" }]
 requires-python = ">=3.12"
-keywords = ["datatables", "server-side", "sqlalchemy", "opensearch", "fastapi", "searchbuilder", "searchpanes", "columncontrol", "pagination", "async"]
+keywords = ["datatables", "server-side", "sqlalchemy", "opensearch", "elasticsearch", "fastapi", "searchbuilder", "searchpanes", "columncontrol", "pagination", "async"]
 dynamic = ["version"]
 dependencies = [
     "pydantic>=2.10",

@@ -14,7 +14,7 @@ and the entry gives one line and a link. How an entry is known is one of:
 - **unknown:** nobody has measured it or found a source for it; it is listed so that nobody assumes.
 
 PRD section 5 lists the same differences from the requirements' side. Each of its differences that names an engine
-or an OpenSearch setting has an entry below.
+or an OpenSearch or Elasticsearch setting has an entry below.
 
 ## PostgreSQL
 
@@ -1071,6 +1071,93 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
   them apart, `test_what_an_analyser_drops_tells_rows_apart_on_a_keyword_column`), which CI's `opensearch` job runs on
   3.10.0 and 2.19.7.
 - **Requirement:** PRD-F11.
+
+## Elasticsearch
+
+The OpenSearch backend answers Elasticsearch through elasticsearch-py, with the same `SearchTable` and `IndexColumn`
+(`datatables_backend.elasticsearch` offers them under that name, the same objects). Every entry under
+[OpenSearch](#opensearch) holds for Elasticsearch too, unless an entry below says otherwise. CI's `elasticsearch` job
+runs `tests/test_opensearch_live.py`, `tests/test_reference_opensearch.py` and `tests/test_sveltedt_fixtures.py` on
+Elasticsearch 9.5.7 with elasticsearch-py 9.6.2 and on 8.19.26 with the newest 8.x client (8.19.3 on 2026-12-16),
+security off. The measurements below are of those releases, MEASURED 2026-12-16 unless an entry says otherwise. The
+log events `opensearch_answer_partial`, `opensearch_answer_unverifiable` and `opensearch_answer_no_shard` fire for
+Elasticsearch too, under those names.
+
+### An 8.x server needs elasticsearch-py 8
+
+- **What you see:** elasticsearch-py 9 fails on an Elasticsearch 8 server: the first request is answered 400. The client
+  sends `compatible-with=9` (READ, elasticsearch-py 9.6.2's `_sync/client/_base.py`), which an 8.x server does not
+  serve (INFERRED from the 400). elasticsearch-py 8.19 answers both 8.19 and 9.x. The `elasticsearch`
+  extra installs the newest client, 9 today.
+- **What to do:** on an 8.x server, pin the client: `pip install 'datatables-backend[elasticsearch]' 'elasticsearch<9'`
+  (`elasticsearch[async]<9` for the async client). Elasticsearch before 8.19 is not tested.
+- **How it is known:** MEASURED 2026-12-16 on dtb-vm: client 9.6.2 against 8.19.26 fails every test at the first index
+  creation (`BadRequestError(400)`); client 8.19.0 passes the live suite on 8.19.26 and on 9.5.7 (466 tests each).
+  CI's 8.19.26 leg runs client 8.x and checks it.
+- **Requirement:** PRD-L1, PRD-Q14.
+
+### A number outside the range of a wrongly declared field finds nothing
+
+This is the [OpenSearch entry](#a-number-outside-the-range-of-a-wrongly-declared-field-fails-the-request) with
+Elasticsearch's answers. The library refuses the same numbers with the right kind declared.
+
+- **What you see:** a column whose declared kind does not match the field, such as `double` over an `integer` field,
+  sends a number the field cannot hold; Elasticsearch answers it with no row and no error, where OpenSearch fails the
+  request with a 400. A 255-digit number on a `float` field finds nothing the same way. `-1` in a list on an
+  `unsigned_long` field declared another kind finds nothing, where OpenSearch finds the document holding 2^64-1.
+- **What to do:** declare the field's own kind (PRD-D23); the start-up check `check_mapping` finds a wrong one.
+- **How it is known:** pinned by `tests/test_opensearch_live.py` (SPEC-L1.6), which CI's `elasticsearch` job runs on
+  9.5.7 and 8.19.26.
+- **Requirement:** PRD-F25, PRD-D23.
+
+### A wildcard field sorts right, and a keyword field that is not indexed is searched from its doc values
+
+This is the [OpenSearch entry](#a-wildcard-field-sorts-wrongly-and-a-string-field-that-is-not-indexed-finds-no-substring)
+with Elasticsearch's answers.
+
+- **What you see:**
+  - A `wildcard` field sorts right in both directions, so `check_mapping` lets an orderable column and the key sort
+    by one when the answer comes from Elasticsearch (it reads the `x-elastic-product` header elasticsearch-py checks).
+    A `wildcard` field still takes no `doc_values` parameter: its doc values are always on. An option list
+    (`options=True`) on one is still refused, as its counts are not tested on Elasticsearch.
+  - A `keyword` field mapped `index: false` answers `contains`, `starts` and `ends` from its doc values, so it finds
+    what an indexed field finds, and `check_mapping` lets a searchable column read it (`_field_caps` calls it
+    searchable). Such a search reads the doc values of every document: it costs a scan of the index.
+- **What to do:** nothing for the sort. Index a `keyword` field that is searched often by substring.
+- **How it is known:** pinned by `tests/test_opensearch_live.py` (SPEC-L1.3, SPEC-L1.7), which CI's `elasticsearch`
+  job runs on 9.5.7 and 8.19.26. The cost of the scan: INFERRED, not measured.
+- **Requirement:** PRD-D8.
+
+### Elasticsearch 8.19 folds ASCII letters only
+
+- **What you see:** as on OpenSearch 3.0 and 2.19, Elasticsearch 8.19 folds ASCII letters only in a substring search
+  and an exact match, so `äpf` and `=` `äpfel` do not find `ÄPFEL`; Elasticsearch 9 folds them, as OpenSearch 3.1 does.
+  The [OpenSearch entry](#opensearch-30-and-219-fold-ascii-letters-only-and-219-is-slow-on-long-exact-matches) gives
+  the rule; how fast 8.19 is on long exact matches is not measured.
+- **How it is known:** pinned by `tests/test_opensearch_live.py`, which CI's `elasticsearch` job runs on 9.5.7 and
+  8.19.26. 9.0 to 9.4: INFERRED to fold as 9.5.7 does, not run.
+- **Requirement:** PRD-F9.
+
+### The start-up check needs a privilege to read field types
+
+- **What you see:** `check_mapping` calls `_field_caps`, which Elasticsearch allows a user with the index privilege
+  `view_index_metadata` or `read` on the index. Without one the server answers 403, and the check returns
+  `False` and logs `datatables_mapping_not_checked`, as on OpenSearch; its message names OpenSearch's action name
+  `indices:data/read/field_caps`.
+- **How it is known:** the 403 path with elasticsearch-py's `AuthorizationException`: pinned by
+  `tests/test_opensearch_mapping.py`. The privileges: documented, not run (READ 2026-12-16, "Required privileges" of
+  Elasticsearch's field capabilities API page,
+  https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-field-caps). CI runs with security off.
+- **Requirement:** PRD-D8.
+
+### Not tested: security, Serverless, Elastic Cloud and cross-cluster search
+
+- **What you see:** nothing is known to differ, and nothing is run. CI's clusters have security off, run one node and
+  are no Serverless or Elastic Cloud deployment. A cross-cluster answer that reports a failed remote cluster
+  (`_clusters.failed`) is partial and raises `PartialResultError`, as a skipped one does on both servers (READ,
+  `opensearch.py`'s `_lost_clusters`; pinned by `tests/test_opensearch.py` with a recorded answer).
+- **How it is known:** unknown, beyond the recorded answer.
+- **Requirement:** PRD-L1, PRD-E9.
 
 ## Every backend
 

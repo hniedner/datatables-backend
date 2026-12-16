@@ -184,6 +184,9 @@ before it names the condition.
 
 ## OpenSearch
 
+These rules hold for Elasticsearch too, which the same backend answers; where its answers differ,
+[databases.md](databases.md#elasticsearch) says so.
+
 **The unique key.** `unique_key` names a declared column (a tuple of names for a key of several) whose values are
 unique for every document. Every order ends with it, in the direction of the first sort entry, and a request without
 an order comes in its ascending order, so pages are stable. Declare it `IndexColumn(..., text='keyword')` or as a
