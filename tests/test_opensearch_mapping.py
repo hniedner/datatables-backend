@@ -9,8 +9,10 @@ import re
 from typing import Any
 from typing import cast
 
+from elastic_transport import ApiResponseMeta
 from elastic_transport import ObjectApiResponse
 from elasticsearch import AsyncElasticsearch
+from elasticsearch import AuthorizationException as ElasticAuthorizationException
 from elasticsearch import Elasticsearch
 from opensearchpy import AsyncOpenSearch
 from opensearchpy import OpenSearch
@@ -107,13 +109,18 @@ class ElasticMapped:
     """Answers `field_caps` as elasticsearch-py does: its signature declares `fields` and `include_unmapped` and no
     `params`, and its answer is an `ObjectApiResponse` whose headers name `product` (None: no such header)."""
 
-    def __init__(self, fields: Mapping[str, Any], *, product: str | None = 'Elasticsearch'):
+    def __init__(
+        self, fields: Mapping[str, Any], *, product: str | None = 'Elasticsearch', error: Exception | None = None
+    ):
         self.fields = fields
         self.product = product
+        self.error = error
         self.asked: list[tuple[str, object, object]] = []
 
     def field_caps(self, *, index: str, fields: Sequence[str], include_unmapped: bool) -> ObjectApiResponse[Any]:
         self.asked.append((index, fields, include_unmapped))
+        if self.error is not None:
+            raise self.error
         found = {name: self.fields[name] for name in fields if name in self.fields}
         return elastic_answer({'indices': ['docs'], 'fields': found}, product=self.product)
 
@@ -533,8 +540,21 @@ def test_elasticsearch_sorts_a_wildcard_field_right_so_it_fits_an_orderable_colu
     table = SearchTable('docs', [IndexColumn('id', text='keyword'), *columns], unique_key='id')
     fields = {'id': caps('keyword'), **mapped}
     assert table.check_mapping_sync(ElasticMapped(fields)) is True
+    assert asyncio.run(table.check_mapping(AsyncElasticMapped(fields))) is True  # its own call, its own answer
     with pytest.raises(SchemaError, match='wildcard'):
         table.check_mapping_sync(ElasticMapped(fields, product=None))
+
+
+def test_elasticsearchs_refusal_of_the_privilege_returns_false_through_both_checks(caplog: pytest.LogCaptureFixture):
+    """SPEC-L1.2 with `SPEC-D8.6`: elasticsearch-py's 403 is its own `AuthorizationException`, whose status lives in
+    its `meta`; read as no 403, a user without the privilege would fail at start-up instead of being warned."""
+    meta = elastic_answer({}).meta
+    refusal = ElasticAuthorizationException(
+        'security_exception', ApiResponseMeta(403, '1.1', meta.headers, 0.0, meta.node), {'status': 403}
+    )
+    assert TABLE.check_mapping_sync(ElasticMapped(FITTING, error=refusal)) is False
+    assert asyncio.run(TABLE.check_mapping(AsyncElasticMapped(FITTING, error=refusal))) is False
+    assert [record.getMessage().split(':')[0] for record in caplog.records] == ['datatables_mapping_not_checked'] * 2
 
 
 def test_an_option_list_on_a_wildcard_field_is_a_schema_error_on_elasticsearch_too():

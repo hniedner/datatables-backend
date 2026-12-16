@@ -251,9 +251,11 @@ type _AsyncMappingClient = _AsyncParamsCaps | _AsyncFieldsCaps
 
 
 def _ask_field_caps(client: _SyncMappingClient | _AsyncMappingClient, index: str, fields: list[str]) -> object:
-    """Call ``client.field_caps`` for ``fields`` and the ``unmapped`` entries (``_field_caps_params``): with keywords
-    when its signature declares ``fields`` (elasticsearch-py, where one comma-joined string would be one field name),
-    else through ``params`` (opensearch-py, and a client written for 1.0)."""
+    """Call ``client.field_caps`` for ``fields`` with ``include_unmapped``, without which OpenSearch leaves out the
+    ``unmapped`` entry of a field some indices do not map (MEASURED by CI on 3.10.0 and 2.19.7, #418), which the key is
+    checked for. It is asked with keywords when its signature declares ``fields`` (elasticsearch-py, where one
+    comma-joined string would be one field name), else through ``params`` (opensearch-py, and a client written for
+    1.0)."""
     if 'fields' in inspect.signature(client.field_caps).parameters:
         return cast('_SyncFieldsCaps', client).field_caps(index=index, fields=fields, include_unmapped=True)
     params = {'fields': ','.join(fields), 'include_unmapped': 'true'}
