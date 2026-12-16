@@ -836,6 +836,67 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The OpenSearch backend's live suite on Elasticsearch, through elasticsearch-py (#448): the current release with
+  # uv.lock's client, and 8.19, the last 8.x line, with the newest 8.x client, as client 9 refuses an 8.x server
+  # (MEASURED 2026-12-16: client 9.6.2 gets a 400 from 8.19.26; client 8.19.0 answers both 8.19.26 and 9.5.7). The
+  # tests read which server answers (tests/conftest.py) and expect its own answers where the two differ (SPEC-L1.6,
+  # SPEC-L1.7). Security is off, so the check's 403 path is not run here.
+  elasticsearch:
+    name: elasticsearch (${{ matrix.version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '9.5.7'
+            image: elasticsearch:9.5.7@sha256:6a49bc82dbe14b1619032578b0769e0ae56f0ddec5e4fe9e3eea1bf468e22500
+            client: ''
+          - version: '8.19.26'
+            image: elasticsearch:8.19.26@sha256:7c241dfffb830f9603c8734dbc8d93e6e010e28bd75fececdf609736c7daeefe
+            client: elasticsearch[async]>=8.19,<9
+    services:
+      elasticsearch:
+        image: ${{ matrix.image }}
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: 'false'
+          ES_JAVA_OPTS: -Xms512m -Xmx512m
+        ports: ['9200:9200']
+    env:
+      DTB_OPENSEARCH_URL: http://localhost:9200
+      DTB_REQUIRE_OPENSEARCH: '1'  # without the URL the module fails instead of skipping every test
+      DTB_OPENSEARCH_VERSION: ${{ matrix.version }}  # a test fails unless the server reports this version
+      CLIENT: ${{ matrix.client }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.14'
+      - run: uv sync --locked
+      - name: Install the client of an older server
+        if: matrix.client != ''
+        run: uv pip install "$CLIENT"
+      - name: Wait for the cluster
+        run: |
+          for _ in $(seq 90); do
+            if curl -fsS "$DTB_OPENSEARCH_URL/_cluster/health?wait_for_status=yellow&timeout=2s"; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      # --no-sync keeps the older client installed above; -v names each test and its outcome on this leg's server.
+      - run: >-
+          uv run --no-sync pytest -v --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-elasticsearch-${{ matrix.version }}
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
   # The coverage of the library and scripts/ as the 3.14 tests leg and every container leg measured it, combined, so a
   # line that only a database or OpenSearch runs counts as covered. The total is reported, and the lines this change
   # touches must be 95 % covered. The change is the pull request against its base, or a push against the commit
@@ -843,7 +904,7 @@ jobs:
   coverage:
     needs:
       [tests, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, duckdb, oracle, sqlserver,
-       opensearch]
+       opensearch, elasticsearch]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -884,7 +945,7 @@ jobs:
     needs:
       [lint, types, tests, pre-commit, commits, release-version, docs-site, secrets, install-isolation, dist, dist-check,
        minimum-versions, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, duckdb, oracle,
-       sqlserver, opensearch, coverage]
+       sqlserver, opensearch, elasticsearch, coverage]
     runs-on: ubuntu-latest
     outputs:
       passed: ${{ steps.passed.outputs.passed }}

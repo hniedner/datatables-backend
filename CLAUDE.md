@@ -38,7 +38,8 @@ requirements and milestones. Notes about the application this was derived from l
   needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has no async
   driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; or
   `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py`
-  with `DTB_OPENSEARCH_URL`. SQL Server also needs Microsoft's ODBC Driver 18. The SQL tests own the tables
+  with `DTB_OPENSEARCH_URL` naming an OpenSearch or an Elasticsearch cluster (the tests pick the client from its
+  answer; an 8.x Elasticsearch needs `uv pip install 'elasticsearch[async]<9'` and `uv run --no-sync`). SQL Server also needs Microsoft's ODBC Driver 18. The SQL tests own the tables
   `dtb_test_people`, `dtb_test_tags`, `dtb_test_stamps` and `dtb_test_panes` (with its PostgreSQL enum type
   `dtb_test_pane_level`), and the live OpenSearch tests own the indices `dtb-test-docs`, `dtb-test-docs-phrases`,
   `dtb-test-docs-lines`, `dtb-test-docs-panes`, `dtb-test-docs-oracle` and `dtb-test-docs-sveltedt`: each run drops
@@ -81,7 +82,7 @@ Don't use `uv run --with ... pytest`: the project's `pytest` script runs the pro
 - Tests go through the public API: `parse_request`, then `fetch` or `fetch_sync`. They run on real SQLite (sync and
   aiosqlite) and against a recording OpenSearch client; CI also runs the SQL tests on PostgreSQL, MySQL and SQL
   Server (`DTB_SQL_URL`, `DTB_SQL_ASYNC_URL`, `DTB_SQL_DIALECT`) and `tests/test_opensearch_live.py` on OpenSearch
-  (`DTB_OPENSEARCH_URL`); the reference-evaluator property runs on each of them. A backend gap the PRD has yet to
+  and Elasticsearch (`DTB_OPENSEARCH_URL`); the reference-evaluator property runs on each of them. A backend gap the PRD has yet to
   close is pinned as today's result, or as a `strict=True` xfail naming the expected exception, citing the PRD
   requirement; nothing is skipped silently. Before relying on a new test, check that it fails when the behaviour is
   broken.

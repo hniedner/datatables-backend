@@ -15,8 +15,9 @@ type Status = Literal['supported', 'untested', 'unsupported']
 
 @dataclass(frozen=True)
 class Entry:
-    """One combination: ``engine`` is SQLAlchemy's dialect name or ``opensearch``; ``driver`` is the dialect's driver
-    name, or None where the platform has one client; ``label`` is how the README names the driver and its mode."""
+    """One combination: ``engine`` is SQLAlchemy's dialect name, or ``opensearch`` or ``elasticsearch`` (both answered
+    by the ``opensearch`` platform's backend); ``driver`` is the dialect's driver name, or None where the platform has
+    one client; ``label`` is how the README names the driver and its mode."""
 
     platform: Literal['sqlalchemy', 'opensearch']
     engine: str
@@ -56,6 +57,16 @@ ENTRIES: tuple[Entry, ...] = (
     *_supported_sql('oracle', ('23.26.4',), ('oracledb', 'python-oracledb (sync and async)')),
     # The `opensearch` job's matrix
     Entry('opensearch', 'opensearch', None, 'supported', 'opensearch-py (sync and async)', ('3.10.0', '2.19.7')),
+    # The `elasticsearch` job's matrix: the OpenSearch backend with elasticsearch-py (SPEC-L1.1 to L1.7)
+    Entry(
+        'opensearch',
+        'elasticsearch',
+        None,
+        'supported',
+        'elasticsearch-py (sync and async)',
+        ('9.5.7', '8.19.26'),
+        note='An 8.x server needs elasticsearch-py 8.19 (`elasticsearch<9`); client 9 refuses it.',
+    ),
     # The `duckdb` job; the version is the `duckdb` package of uv.lock, as the database runs in the process
     Entry('sqlalchemy', 'duckdb', 'duckdb_engine', 'supported', 'duckdb-engine (sync only)', ('2.0.1',)),
     Entry(

@@ -274,6 +274,7 @@ Each database or search server, with the drivers the library knows, has one of t
 | SQL Server | pyodbc (ODBC Driver 18), aioodbc (ODBC Driver 18) | 2025 and 2022 | supported |  |
 | Oracle Database | python-oracledb (sync and async) | 23.26.4 | supported |  |
 | OpenSearch | opensearch-py (sync and async) | 3.10.0 and 2.19.7 | supported |  |
+| Elasticsearch | elasticsearch-py (sync and async) | 9.5.7 and 8.19.26 | supported | An 8.x server needs elasticsearch-py 8.19 (`elasticsearch<9`); client 9 refuses it. |
 | DuckDB | duckdb-engine (sync only) | 2.0.1 | supported |  |
 | DuckDB | async (none exists) | - | unsupported | DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`). |
 <!-- End of the backend table -->

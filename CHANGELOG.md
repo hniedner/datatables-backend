@@ -28,7 +28,8 @@ and the versioning policy is in the README.
   and `elasticsearch-async`: an answer object is read from its `body`, and the mapping check asks with `fields`
   where the client's `field_caps` declares it. On Elasticsearch, which sorts a `wildcard` field right, the check
   lets one be sorted by. A cross-cluster answer with a failed remote cluster is partial. Messages that named
-  OpenSearch name the server. CI does not run Elasticsearch yet (#448).
+  OpenSearch name the server. Elasticsearch is supported: CI runs the live suite on 9.5.7 and on 8.19.26,
+  which needs elasticsearch-py 8.19 (`elasticsearch<9`), as client 9 refuses an 8.x server.
 
 ### Fixed
 

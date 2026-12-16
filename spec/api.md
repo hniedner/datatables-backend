@@ -105,7 +105,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-A14.4** [CI tests] The supported SQL entries other than SQLite's are exactly the dialects and drivers of the
   `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` values in `ci.yml`, each entry's versions are its jobs' image tags (for a job
   without a service, the `uv.lock` version of the package named as the dialect), and the
-  OpenSearch entry's versions are the `opensearch` job's matrix versions.
+  OpenSearch and the Elasticsearch entry's versions are the matrix versions of the `opensearch` and the
+  `elasticsearch` job.
 - **SPEC-L1.1** [OS] An answer object whose `body` is the answer, as elasticsearch-py's `ObjectApiResponse` is (no
   `Mapping` itself), is read from its `body`: `fetch_sync` and `fetch` answer the base request and a request whose
   counts run first with the rows and counts the plain answers give, and `partial_answer` reads it as it reads its
@@ -123,3 +124,13 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   successful, → `PartialResultError` raised (Elasticsearch reports a remote cluster that failed there).
 - **SPEC-L1.5** [OS] `datatables_backend.elasticsearch` exports `SearchTable`, `IndexColumn`, `TextKind`,
   `NumberKind` and `partial_answer`, each the same object as `datatables_backend.opensearch`'s.
+- **SPEC-L1.6** [OS container] On Elasticsearch, a number past the edge of its field's kind, sent through a column
+  declared `double`, finds nothing without an error where OpenSearch answers 400, and so does a 255-digit number on a
+  `float` field; `-1` in a `multi_values` list on an `unsigned_long` field finds nothing where OpenSearch finds the
+  document holding 2^64-1. The declared kind refuses each with `invalid_number` on both (MEASURED 2026-12-16 on 9.5.7
+  and 8.19.26).
+- **SPEC-L1.7** [OS container] On Elasticsearch, a `keyword` field mapped `index: false` answers `contains` from its
+  doc values (`apple` finds a1 and d4), and the check fits a `text="keyword"` column on it; on OpenSearch the
+  substring finds nothing and the check raises (`SPEC-D8.9`). Elasticsearch 9 folds a letter outside ASCII in a
+  case-insensitive search as OpenSearch 3.1 does, and 8.19 folds ASCII letters only (PRD-F9), and both sort a
+  `wildcard` field right both ways (`SPEC-L1.3`).
