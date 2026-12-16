@@ -1125,8 +1125,8 @@ with Elasticsearch's answers.
     searchable). Such a search reads the doc values of every document: it costs a scan of the index.
 - **What to do:** nothing for the sort. Index a `keyword` field that is searched often by substring. A proxy that
   drops the `x-elastic-product` header, or a client wrapper that returns plain dicts, makes the check read the answer
-  as OpenSearch's: it then refuses a sort on a `wildcard` field. The unindexed `keyword` is unaffected: the check
-  reads it from `_field_caps`.
+  as OpenSearch's: it then refuses a sort on a `wildcard` field. An unindexed `keyword` still fits: the check reads
+  whether it is searchable from `_field_caps`, which says it is on Elasticsearch, header or not.
 - **How it is known:** pinned by `tests/test_opensearch_live.py` (SPEC-L1.3, SPEC-L1.7), which CI's `elasticsearch`
   job runs on 9.5.7 and 8.19.26. The cost of the scan: INFERRED, not measured.
 - **Requirement:** PRD-D8.
