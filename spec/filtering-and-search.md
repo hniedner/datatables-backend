@@ -319,7 +319,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F25.4** [SQL] A whole number outside the signed 64-bit range. With `price` redeclared as a `Float`, given
   a row whose `price` is 18446744073709551616 (2^64): `=` `18446744073709551616`, and that number as a
   `multi_values` entry, → that row; `=` `9223372036854775808` (2^63) → none; `=` with a whole number of 255
-  digits → none (a whole number of 256 digits is `value_too_long`). With `price` an expression without a SQL type,
+  digits → none (a whole number of 256 digits is `value_too_long`), but on Oracle, whose `FLOAT` is a `NUMBER`,
+  → errorCode `invalid_number` (`SPEC-F25.18`). With `price` an expression without a SQL type,
   declared a number: `=` `18446744073709551616` → that row.
 - **SPEC-F25.5** [SQL] With `price` redeclared as a `Numeric(32, 2)`, given a row whose `price` is
   18446744073709551616: `=` `18446744073709551616` → that row; `<` with a whole number of 31 digits → that row (the
@@ -356,7 +357,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
 - **SPEC-F25.14** [all] `=` `1e-16384` → errorCode `invalid_number` with
   `The filter on "i" needs a number with at most 16383 digits after the decimal point.`;
   `1e-16383` is answered, except on SQL Server, whose 38 digits refuse it on a `Numeric` column (behind a
-  `TypeDecorator` too) (`SPEC-F25.12`, `SPEC-F25.16`), and on DuckDB on a `Numeric` column (`SPEC-F25.17`). A nonzero
+  `TypeDecorator` too) (`SPEC-F25.12`, `SPEC-F25.16`), on DuckDB on a `Numeric` column (`SPEC-F25.17`), and on Oracle,
+  whose `NUMBER` holds nothing that small (`SPEC-F25.18`). A nonzero
   number with a negative
   exponent beyond what a decimal holds (`1e-9999999999999999999`, also with `E`) gets the same reason;
   `1e9999999999999999999` gets the reason of `1e400` (`SPEC-F25.1`),
@@ -384,8 +386,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `invalid_number` (the last digit of `1.5e-16383` is past the limit though its first is not; the plain spellings
   `1e-16383` and `1e-16384` are those of `SPEC-F25.14`, here as the control for the others). The refusals hold whatever
   the column; on SQL they are checked on `i`, against compiling PostgreSQL and SQL Server sources (no database). [SQL
-  Server, DuckDB] Of the four answered above, the first three → errorCode `invalid_number`, by their 38 digits
-  (`SPEC-F25.12`, `SPEC-F25.17`); `0e-16384` is answered. [PostgreSQL] The number reaches the database with its sign
+  Server, DuckDB, Oracle] Of the four answered above, the first three → errorCode `invalid_number`, by their 38 digits
+  (`SPEC-F25.12`, `SPEC-F25.17`), on Oracle by their size (`SPEC-F25.18`); `0e-16384` is answered. [PostgreSQL] The number reaches the database with its sign
   and its digits, its fraction's
   trailing zeros left out: `-1.0e-16383` is bound as `-1E-16383` (checked against a compiling source of `n`, a
   `Numeric(20, 2)`), and a number of 31 significant digits is bound with all 31 (`Decimal.normalize` would round it to
@@ -400,6 +402,13 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   exactly. The row's `n` reads 12345678901234568, as duckdb-engine reads a `DECIMAL` through a float (today's result,
   pinned). A `Numeric` without a precision counts as DuckDB's `DECIMAL(18, 3)`: `<` with 15 digits before the point
   and 23 after is answered, and with 16 before and 23 after → `invalid_number`.
+- **SPEC-F25.18** [SQL] With `exact`, a `Numeric(32, 2)`, and `ratio`, a `Float` (on Oracle a `FLOAT`, which is a
+  `NUMBER`): `=` on `ratio` with `9.9e125`, `1e-130` and a whole number of 41 ones, and on `exact` with 40 ones and
+  with 40 ones followed by five zeros, → no row, on every database but SQL Server and DuckDB, which refuse the two on
+  `exact` by their 38 digits (`SPEC-F25.12`). [Oracle] `=` on `ratio` with `1e126`, `-1e126` and `-1e-131` →
+  errorCode `invalid_number` with `The filter on "ratio" needs a number whose size is below 1e126 and, unless it is
+  0, at least 1e-130.`, and on `exact` with 41 ones with `The filter on "exact" needs a number of at most 40
+  significant digits; shorten the number.`, never the driver's `DPY-4003`; the other databases answer them (no row).
 - **SPEC-F26.1** [SQL] SearchBuilder `null` on `note` → rows 1, 2; `!null` → rows 3, 4.
 - **SPEC-F26.2** [OS] SearchBuilder `null` on `note` → rows 1 (a stored `''` is not missing); `!null` → rows 2, 3, 4.
 - **SPEC-F26.3** [SQL] `null` finds the rows holding `''` beside those holding NULL on: a column behind a
@@ -407,7 +416,7 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   without a SQL type, declared a string; an `Enum` column that names `''` as a value. It finds the NULL rows only on:
   the same expression declared a date; an `Enum` column without `''` among its values; a `Uuid` column; a column
   behind a `TypeDecorator` that stores a UUID as `CHAR(32)` and on PostgreSQL as its `UUID` type (SQLAlchemy's
-  GUID recipe), which holds no `''`.
+  GUID recipe), which holds no `''`. [Oracle] A `''` is stored as NULL, so each of these finds both kinds of row.
 - **SPEC-F26.4** [SQL] `multi_values` `[""]` on a `Uuid` column, and on a column behind a `TypeDecorator` that
   refuses to convert `''`, → the rows holding NULL (and `''` where the stored type is text); the entry is never
   sent as a value.

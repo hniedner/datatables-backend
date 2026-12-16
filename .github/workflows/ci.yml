@@ -656,6 +656,48 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Oracle Database Free, the free edition of Oracle's current release, from gvenzl/oracle-free, a community build of
+  # it. Its faststart tag holds a database already created, so the job does not wait for one to be made, and APP_USER
+  # creates the user dtb_test, whose schema holds the tables (tests/conftest.py checks the user's name). The digest is
+  # the multi-architecture index of 23.26.4-slim-faststart.
+  oracle:
+    runs-on: ubuntu-latest
+    services:
+      oracle:
+        image: gvenzl/oracle-free:23.26.4-slim-faststart@sha256:cebd977833411a42170777d8e9ccf616a028a2bb137ae96498354ab6c7510268
+        env:
+          ORACLE_PASSWORD: Dtb-test-only-1
+          APP_USER: dtb_test
+          APP_USER_PASSWORD: Dtb-test-only-1
+        ports: ['1521:1521']
+        # The image's own script, once the database is open
+        options: >-
+          --health-cmd healthcheck.sh --health-interval 5s --health-timeout 5s --health-retries 60
+    env:
+      DTB_SQL_URL: oracle+oracledb://dtb_test:Dtb-test-only-1@127.0.0.1:1521/?service_name=FREEPDB1
+      DTB_SQL_ASYNC_URL: oracle+oracledb_async://dtb_test:Dtb-test-only-1@127.0.0.1:1521/?service_name=FREEPDB1
+      DTB_SQL_DIALECT: oracle
+      # Python's local zone, which python-oracledb gives the session, far from UTC, as on the mysql leg.
+      TZ: America/Adak
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.14'
+      - run: uv sync --locked --group containers
+      - run: >-
+          uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-oracle
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
   # One leg per SQL Server release the library is tested on: 2025, the current one, and 2022.
   sqlserver:
     runs-on: ubuntu-latest
@@ -797,7 +839,7 @@ jobs:
   # before it.
   coverage:
     needs:
-      [tests, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, duckdb, sqlserver,
+      [tests, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, duckdb, oracle, sqlserver,
        opensearch]
     runs-on: ubuntu-latest
     steps:
@@ -838,7 +880,7 @@ jobs:
     if: always()
     needs:
       [lint, types, tests, pre-commit, commits, release-version, docs-site, secrets, install-isolation, dist, dist-check,
-       minimum-versions, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, duckdb,
+       minimum-versions, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, duckdb, oracle,
        sqlserver, opensearch, coverage]
     runs-on: ubuntu-latest
     outputs:

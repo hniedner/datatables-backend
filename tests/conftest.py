@@ -28,6 +28,7 @@ from sqlalchemy import SmallInteger
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import create_engine
+from sqlalchemy.dialects import oracle
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -79,11 +80,14 @@ def rarely[T](common: st.SearchStrategy[T], rare: st.SearchStrategy[T], one_in: 
 
 def checked_database(url: str) -> str:
     """The database a URL names, if the tests may drop and create tables in it: `dtb` (CI's), `dtb_test` or
-    `dtb_test_...`. For a database in a file (DuckDB), the file's name without its suffix."""
+    `dtb_test_...`. For a database in a file (DuckDB), the file's name without its suffix; on Oracle, where a user's
+    tables are its schema, the user."""
     parsed = make_url(url)
     name = parsed.database or ''
     if parsed.get_backend_name() == 'duckdb':
         name = Path(name).stem
+    elif parsed.get_backend_name() == 'oracle':
+        name = (parsed.username or '').lower()
     if not (name in ('dtb', 'dtb_test') or name.startswith('dtb_test_')):
         raise RuntimeError(
             'The SQL tests drop and create tables: DTB_SQL_URL and DTB_SQL_ASYNC_URL must name a database called dtb, '
@@ -201,9 +205,13 @@ people = Table(
     SQLColumn('age', SmallInteger, nullable=True),
     SQLColumn('born', Date, nullable=True),
     SQLColumn('seen', DateTime, nullable=True),
+    # TIMESTAMPTZ, DATETIMEOFFSET, TIMESTAMP WITH TIME ZONE (DATETIME on MySQL and SQLite). SQLAlchemy writes this type
+    # as a DATE on Oracle, which stores no offset, so Oracle gets its own type
     SQLColumn(
-        'seen_tz', DateTime(timezone=True), nullable=True
-    ),  # TIMESTAMPTZ, DATETIMEOFFSET (DATETIME on MySQL and SQLite)
+        'seen_tz',
+        DateTime(timezone=True).with_variant(oracle.TIMESTAMP(timezone=True), 'oracle'),
+        nullable=True,
+    ),
     SQLColumn('team', String(20)),
     SQLColumn('secret', String(50)),
     SQLColumn('active', Boolean, nullable=True),  # BOOLEAN (SQLite stores 1 and 0), BIT, TINYINT(1)

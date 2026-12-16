@@ -216,6 +216,8 @@ other failure raises.
 - DuckDB has no async driver, so only `fetch_sync` runs on it, and a number wider than DuckDB compares with a
   `Numeric` column is refused (`invalid_number`) where DuckDB would fail the query. duckdb-engine reads and writes a
   `Numeric` through a float unless the engine sets `supports_native_decimal` ([the entries][databases]).
+- Oracle stores an empty string as NULL, so "empty" is NULL alone there, and a number an Oracle `NUMBER` cannot hold
+  is refused (`invalid_number`) where its driver would fail the query ([the entries][databases]).
 - A SQL column with a type of its own, or none, is compared as sent, not folded.
 - On OpenSearch a page in the middle of more than `max_result_window` rows is refused (`page_out_of_range`), where the
   first and last pages work and SQL serves every page ([paging past the window][rules-opensearch]).
@@ -268,6 +270,7 @@ Each database or search server, with the drivers the library knows, has one of t
 | MySQL | pymysql, aiomysql, mysqlclient 2.3 (sync only) | 8.4 | supported |  |
 | MariaDB | pymysql, aiomysql | 12.3 | supported |  |
 | SQL Server | pyodbc (ODBC Driver 18), aioodbc (ODBC Driver 18) | 2025 and 2022 | supported |  |
+| Oracle Database | python-oracledb (sync and async) | 23.26.4 | supported |  |
 | OpenSearch | opensearch-py (sync and async) | 3.10.0 and 2.19.7 | supported |  |
 | DuckDB | duckdb-engine (sync only) | 2.0.1 | supported |  |
 | DuckDB | async (none exists) | - | unsupported | DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`). |

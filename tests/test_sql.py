@@ -57,6 +57,7 @@ from sqlalchemy import type_coerce
 from sqlalchemy import union_all
 from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
+from sqlalchemy.dialects import oracle
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects import registry
 from sqlalchemy.dialects import sqlite
@@ -613,6 +614,7 @@ class _every_row(ColumnElement[bool]):  # noqa: N801
 @compiles(_every_row, 'mariadb')
 @compiles(_every_row, 'mssql')
 @compiles(_every_row, 'duckdb')
+@compiles(_every_row, 'oracle')
 def _every_row_sql(element: _every_row, compiler: SQLCompiler, **kw: Any) -> str:
     return '1 = 1'
 
@@ -769,13 +771,13 @@ def test_the_key_follows_the_first_of_several_order_entries(session: Session):
 
 def test_null_placement_is_written_only_where_the_database_needs_it(session: Session):
     """PRD-O2: `id` cannot hold NULL and is ordered plainly, so an index on it still serves the order; `age` can,
-    and gets its placement on a database that would put NULL elsewhere (PostgreSQL and DuckDB put it last). MySQL and
-    SQL Server do not take the clause."""
+    and gets its placement on a database that would put NULL elsewhere (PostgreSQL, DuckDB and Oracle put it last).
+    MySQL and SQL Server do not take the clause."""
     statements: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
     table.fetch_sync(request(*ALL, order=[{'column': 0, 'dir': 'desc'}, {'column': 3, 'dir': 'asc'}]), session)
     order_by = statements[-1][statements[-1].rindex('ORDER BY') :]
-    written = ['NULLS FIRST'] if session.get_bind().dialect.name in ('postgresql', 'duckdb') else []
+    written = ['NULLS FIRST'] if session.get_bind().dialect.name in ('postgresql', 'duckdb', 'oracle') else []
     assert re.findall(r'NULLS \w+', order_by) == written
     # The same `id` through a join: an outer join gives NULL for a column that holds none, so no column of a join
     # is taken to be free of it
@@ -783,7 +785,7 @@ def test_null_placement_is_written_only_where_the_database_needs_it(session: Ses
     joined = SQLTable(people.join(other, people.c.age == other.c.age), [Column('id', field='dtb_test_people_id')])
     joined.fetch_sync(request('id', order=[{'column': 0, 'dir': 'asc'}]), session)
     order_by = statements[-1][statements[-1].rindex('ORDER BY') :]
-    assert ('NULLS FIRST' in order_by) == (session.get_bind().dialect.name in ('postgresql', 'duckdb'))
+    assert ('NULLS FIRST' in order_by) == (session.get_bind().dialect.name in ('postgresql', 'duckdb', 'oracle'))
 
 
 def test_an_order_the_server_does_not_allow_is_refused(session: Session):
@@ -941,8 +943,9 @@ def test_a_number_as_the_table_shows_it_finds_its_row(session: Session, column: 
         'dtb_test_tags',
         MetaData(),
         SQLColumn('id', Integer, primary_key=True, autoincrement=False),
-        SQLColumn('double', Float(53)),
-        SQLColumn('single', Float(24)),
+        # Oracle's FLOAT counts binary digits and is a decimal number; its IEEE types are BINARY_DOUBLE and BINARY_FLOAT
+        SQLColumn('double', Float(53).with_variant(oracle.BINARY_DOUBLE(), 'oracle')),
+        SQLColumn('single', Float(24).with_variant(oracle.BINARY_FLOAT(), 'oracle')),
         SQLColumn('decimal', Numeric(10, 2)),
     )
     numbers.create(session.connection())
@@ -1285,6 +1288,8 @@ def stored_as_other_types(session: Session) -> tuple[SQLTable, dict[str, str]]:
     columns = dict(NO_TEXT_COLUMNS)
     if session.get_bind().dialect.name == 'postgresql':
         columns['span'] = (postgresql.INTERVAL(), timedelta(days=1, hours=2), timedelta(minutes=5))
+    if session.get_bind().dialect.name == 'oracle':
+        del columns['clock']  # Oracle has no type for a time of day
     tags = Table(
         'dtb_test_tags',
         MetaData(),
@@ -1301,7 +1306,15 @@ def stored_as_other_types(session: Session) -> tuple[SQLTable, dict[str, str]]:
             {'id': 3, 'size': None, **dict.fromkeys(columns)},
         ],
     )
-    texts = session.execute(select(*(cast(tags.c[name], String) for name in columns)).where(tags.c.id == 1)).one()
+    texts = dict(
+        zip(
+            columns,
+            session.execute(select(*(cast(tags.c[name], String) for name in columns)).where(tags.c.id == 1)).one(),
+            strict=True,
+        )
+    )
+    if session.get_bind().dialect.name == 'oracle':  # its CAST writes a date as the session's NLS_DATE_FORMAT says
+        texts |= {'day': '2024-03-05', 'stamp': '2024-03-05 10:00:00'}
     table = SQLTable(
         tags,
         [
@@ -1310,7 +1323,7 @@ def stored_as_other_types(session: Session) -> tuple[SQLTable, dict[str, str]]:
             Column('size', fold_case=False, options=True),
         ],
     )
-    return table, dict(zip(columns, texts, strict=True))
+    return table, texts
 
 
 @pytest.mark.parametrize('name', [*NO_TEXT_COLUMNS, 'span'])
@@ -1324,7 +1337,7 @@ def test_an_exact_match_on_a_column_declared_string_compares_the_text_the_databa
     on any string column."""
     table, texts = stored_as_other_types
     if name not in texts:
-        pytest.skip('SPEC-D22.4 reads an INTERVAL column on PostgreSQL only, the one engine that has the type')
+        pytest.skip(f'this database has no type for the column {name!r}: SPEC-D22.4 reads the types it has')
     text = texts[name]
     for body, expected in [
         (criterion(name, '=', text.upper()), [1]),
@@ -1636,10 +1649,13 @@ def test_empty_on_an_expression_without_a_type_follows_its_declaration(
     session: Session, cased: SQLTable, column: str, expected: list[int]
 ):
     """SPEC-F26.3: the library cannot know what such an expression stores. Declared a string (the default) it is
-    compared with `''`; declared a date it is not, as a date expression would refuse the comparison."""
+    compared with `''`; declared a date it is not, as a date expression would refuse the comparison. Oracle stores
+    row 6's `''` as NULL, so there both find it."""
     tags = with_blank_rows(session, cased)
     untyped = select(tags.c.id, literal_column('wrapped').label('text')).subquery()
     declared = SQLTable(untyped, [Column('id'), Column('text'), Column('day', field='text', type='date')])
+    if session.get_bind().dialect.name == 'oracle':
+        expected = [6, 7]
     assert ids(declared.fetch_sync(request('id', column, **criterion(column, 'null')), session)) == expected
 
 
@@ -2467,13 +2483,13 @@ def test_search_text_of_spaces_only_adds_nothing(session: Session, body: dict[st
 def test_a_reflected_boolean_column_is_typed_by_what_the_database_reports(session: Session):
     """SPEC-D8.1 and SPEC-D8.2 on the table as the database describes it, `active` declared without a type.
 
-    SQLite, PostgreSQL and SQL Server (whose `BIT` is a SQLAlchemy `Boolean`) run the first branch: the column is
+    SQLite, PostgreSQL, SQL Server (whose `BIT` is a SQLAlchemy `Boolean`) and Oracle run the first branch: the column is
     boolean. MySQL runs the second: its `TINYINT(1)` is a number until it is declared boolean, and both halves are
     asserted there. Any other dialect fails."""
     reflected = Table(people.name, MetaData(), autoload_with=session.connection())
     undeclared = SQLTable(reflected, [Column('id'), Column('active')])
     dialect = session.get_bind().dialect.name
-    if dialect in ('sqlite', 'postgresql', 'mssql'):
+    if dialect in ('sqlite', 'postgresql', 'mssql', 'oracle'):
         assert ids(undeclared.fetch_sync(request('id', 'active', **criterion('active', '=', 'true')), session)) == [
             1,
             4,
@@ -3518,7 +3534,7 @@ def wide(session: Session) -> SQLTable:
         SQLColumn('id', Integer, primary_key=True, autoincrement=False),
         SQLColumn('ratio', Float),
         SQLColumn('exact', Numeric(32, 2)),
-        SQLColumn('count', mysql.BIGINT(unsigned=True)),
+        SQLColumn('count', mysql.BIGINT(unsigned=True).with_variant(BigInteger(), 'oracle')),  # Oracle has no BIGINT
     )
     numbers.create(session.connection())
     largest = TWO_64 - 1 if dialect in ('mysql', 'mariadb') else 2**63 - 1
@@ -3773,6 +3789,43 @@ def test_a_numeric_column_without_a_precision_counts_as_duckdbs_default(
         assert 'at most 38 digits in all' in refused(response, 'invalid_number')
     else:
         assert ids(response) == [1]
+
+
+ORACLE_RANGE = 'The filter on "ratio" needs a number whose size is below 1e126 and, unless it is 0, at least 1e-130.'
+ORACLE_DIGITS = 'The filter on "exact" needs a number of at most 40 significant digits; shorten the number.'
+
+
+@pytest.mark.parametrize(
+    ('column', 'value', 'oracle_refuses'),
+    [
+        ('ratio', '9.9e125', None),
+        ('ratio', '1e126', ORACLE_RANGE),
+        ('ratio', '-1e126', ORACLE_RANGE),
+        ('ratio', '1e-130', None),
+        ('ratio', '-1e-131', ORACLE_RANGE),
+        ('ratio', '1' * 41, None),
+        ('exact', '1' * 40, None),
+        ('exact', '1' * 41, ORACLE_DIGITS),
+        ('exact', '1' * 40 + '0' * 5, None),
+    ],
+)
+def test_a_number_an_oracle_number_cannot_hold_is_refused_there(
+    session: Session, column: str, value: str, oracle_refuses: str | None
+):
+    """SPEC-F25.18: an Oracle NUMBER, which Oracle's `FLOAT` (`ratio`) is too, holds no size of 1e126 or more, none
+    nearer to zero than 1e-130 but zero, and 40 significant digits; python-oracledb refuses to bind such a number, as
+    a float too. There it is `invalid_number`; a float, which has 17 digits at most, is read by its size only, and
+    trailing zeros of a whole number are no significant digits. The other databases answer each, but SQL Server and
+    DuckDB, which refuse a number of more than 38 digits on `exact` by their own limit (SPEC-F25.12). It catches the
+    driver's DPY-4003."""
+    response = wide(session).fetch_sync(request(*WIDE, **criterion(column, '=', value)), session)
+    dialect = session.get_bind().dialect.name
+    if dialect == 'oracle' and oracle_refuses:
+        assert refused(response, 'invalid_number') == oracle_refuses
+    elif dialect in ('mssql', 'duckdb') and column == 'exact':
+        assert 'at most 38 digits' in refused(response, 'invalid_number')
+    else:
+        assert ids(response) == []
 
 
 def test_a_number_reaches_the_database_exactly_where_the_driver_binds_a_decimal_as_a_float(
@@ -4101,11 +4154,12 @@ def test_the_16383_digit_limit_is_read_by_the_value_not_the_spelling(
 ):
     """SPEC-F25.16: `1e-16383`, `1.0e-16383` and `100e-16385` are one number and zero is another with no fraction, all
     within the limit, so each is answered on every database, except the first three on SQL Server, whose 38 digits
-    refuse them (SPEC-F25.12), and on DuckDB, whose comparison holds 38 (SPEC-F25.17). `1e-16383`, the plain spelling, is the control; on PostgreSQL its live send also shows
+    refuse them (SPEC-F25.12), on DuckDB, whose comparison holds 38 (SPEC-F25.17), and on Oracle, whose NUMBER holds
+    none nearer to zero than 1e-130 (SPEC-F25.18). `1e-16383`, the plain spelling, is the control; on PostgreSQL its live send also shows
     that the database takes a fraction of 16383 digits (SQLite gets a float, PRD section 5). It catches the limit read
     from the exponent as written, which refuses the others."""
     response = wide(session).fetch_sync(request(*WIDE, **criterion('exact', '=', value)), session)
-    if session.get_bind().dialect.name in ('mssql', 'duckdb') and not sql_server_answers:
+    if session.get_bind().dialect.name in ('mssql', 'duckdb', 'oracle') and not sql_server_answers:
         refused(response, 'invalid_number')
     else:
         assert response.error is None
@@ -4154,9 +4208,14 @@ def test_a_number_no_float_holds_is_refused_on_every_number_column(session: Sess
 
 def test_the_longest_whole_number_a_request_may_hold_is_compared_as_a_float(session: Session):
     """SPEC-F25.4: a float holds every whole number of up to 308 digits and a value is at most 255 characters
-    (PRD-F14), so the longest is answered, with no row. A longer one is `value_too_long`, which another test asserts."""
+    (PRD-F14), so the longest is answered, with no row. A longer one is `value_too_long`, which another test asserts.
+    Oracle's `FLOAT` is a NUMBER, which holds none of 126 digits or more, so it refuses the number (SPEC-F25.18)."""
     numbers = wide(session)
-    assert ids(numbers.fetch_sync(request(*WIDE, **criterion('ratio', '=', '9' * 255)), session)) == []
+    found = numbers.fetch_sync(request(*WIDE, **criterion('ratio', '=', '9' * 255)), session)
+    if session.get_bind().dialect.name == 'oracle':
+        refused(found, 'invalid_number')
+    else:
+        assert ids(found) == []
 
 
 def test_a_list_holds_a_whole_number_outside_64_bits(session: Session):
@@ -4617,7 +4676,7 @@ def test_row_values_come_back_as_the_database_gives_them(session: Session):
         {
             'id': 3,
             'name': '<b>x</b> & "y"',
-            'email': '',
+            'email': None if session.get_bind().dialect.name == 'oracle' else '',  # Oracle stores '' as NULL
             'age': None,
             'born': date(2024, 3, 5),
             'seen': None,
@@ -6853,7 +6912,7 @@ def test_a_numeric_column_holding_infinity_or_nan_lists_them_as_text_and_refuses
     notation, not cut to the 10 places SQLite's decimals keep (so it is left out of the decimal case there)."""
     dialect = session.get_bind().dialect.name
     if dialect not in ('sqlite', 'postgresql'):
-        pytest.skip('SPEC-R8.24 is about NaN and infinity, which a MySQL, MariaDB or SQL Server DECIMAL cannot hold')
+        pytest.skip('SPEC-R8.24 is about NaN and infinity, which only PostgreSQL and SQLite hold in a decimal column')
     numbers = Table(
         'dtb_test_tags',
         MetaData(),

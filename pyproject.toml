@@ -85,6 +85,7 @@ containers = [
     "psycopg2-binary>=2.9",
     "pymysql>=1.1",
     "pyodbc>=5.2",
+    "oracledb>=3.0",
 ]
 # mysqlclient (sync MySQL driver) builds from source on Linux and macOS, so it is a group of its own.
 mysqlclient = [

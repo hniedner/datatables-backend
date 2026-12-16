@@ -93,6 +93,12 @@ def fixed_scale(value: Decimal) -> str:
     return f'{value:.2f}'
 
 
+def oracle_text(value: Decimal) -> str:
+    """PRD-F23 and PRD section 5 on Oracle: a NUMBER keeps no scale, and the library writes it whole with the zero
+    before its point (`docs/databases.md`), so 0.30 reads `0.3` and 0.00 reads `0`."""
+    return f'{value.normalize():f}'
+
+
 @dataclass(frozen=True)
 class Engine:
     """What the requirements leave to a backend, as properties: every rule reads a flag, never an engine's name. The
@@ -107,6 +113,9 @@ class Engine:
     #: PRD-F26: True on SQL, where a stored `''` is empty beside NULL; False where only a missing field is empty
     #: (OpenSearch), so a stored `''` is a value.
     empty_string_is_empty: bool = True
+    #: PRD section 5 (`docs/databases.md`): Oracle stores a `''` as NULL, so a row holds no value where `''` was
+    #: written.
+    empty_string_is_null: bool = False
     #: PRD section 5 (`docs/databases.md`, `docs/decisions/004-numbers-and-the-empty-string-on-the-sql-servers.md`):
     #: an exact match, a list entry and the empty test ignore trailing spaces, so a stored `' '` equals `''`.
     pad_space: bool = False
@@ -131,6 +140,10 @@ class Engine:
     #: mistake when the more digits before the point of the two and the more after it are over 38 together, the
     #: widest type DuckDB compares two decimals in. None elsewhere.
     decimal_column: tuple[int, int] | None = None
+    #: PRD-F25, PRD-E3: on Oracle what its NUMBER holds, a size below the first, none nearer to zero than the second
+    #: but zero, and at most the third's significant digits; a number outside it is the column's own step-3.5 mistake.
+    #: None elsewhere.
+    decimal_range: tuple[Decimal, Decimal, int] | None = None
     #: PRD-F23: a decimal cell's search text, the database's own spelling; each SQL leg measures it and passes it here.
     decimal_text: Callable[[Decimal], str] = sqlite_text
 
@@ -249,10 +262,26 @@ def _digit_limits(number: Decimal, fraction: int, engine: 'Engine') -> None:
     digits = len(str(whole)) * (whole != 0)
     if engine.decimal_digits is not None and digits + fraction > engine.decimal_digits:
         raise _RefusedError(3.5, 'invalid_number')
-    if engine.decimal_column is not None:
-        column_whole, column_fraction = engine.decimal_column
-        if max(digits, column_whole) + max(fraction, column_fraction) > _DUCKDB_DIGITS:
-            raise _RefusedError(3.5, 'invalid_number')
+    if engine.decimal_column is not None and not _fits_duckdb(digits, fraction, engine.decimal_column):
+        raise _RefusedError(3.5, 'invalid_number')
+    if engine.decimal_range is not None and not _in_range(number, engine.decimal_range):
+        raise _RefusedError(3.5, 'invalid_number')
+
+
+def _fits_duckdb(digits: int, fraction: int, decimal_column: tuple[int, int]) -> bool:
+    """Whether a number of ``digits`` before the point and ``fraction`` after it fits ``Engine.decimal_column``: the
+    more digits before the point of the two and the more after it are 38 at most together."""
+    column_whole, column_fraction = decimal_column
+    return max(digits, column_whole) + max(fraction, column_fraction) <= _DUCKDB_DIGITS
+
+
+def _in_range(number: Decimal, decimal_range: tuple[Decimal, Decimal, int]) -> bool:
+    """Whether ``number`` lies in ``Engine.decimal_range``: a size below its first, zero or none nearer to zero than
+    its second, and no more significant digits than its third (its zeros at either end not counted)."""
+    below, smallest, significant = decimal_range
+    size = abs(number)
+    digits = ''.join(map(str, number.as_tuple().digits)).strip('0')
+    return size < below and (not size or size >= smallest) and len(digits) <= significant
 
 
 def _day(text: str) -> date:
@@ -1039,6 +1068,13 @@ def _step_one(params: DTParams, declared: Mapping[str, Declared], engine: Engine
     return None
 
 
+def _stored(rows: Sequence[Row], engine: Engine) -> Sequence[Row]:
+    """The rows as the database holds them: with no value where `''` was written, where it stores `''` as NULL."""
+    if not engine.empty_string_is_null:
+        return rows
+    return [{name: None if value == '' else value for name, value in row.items()} for row in rows]
+
+
 def evaluate(
     decl: Sequence[Declared], rows: Sequence[Row], params: DTParams, engine: Engine = SQLITE
 ) -> Answer | Refusal:
@@ -1047,6 +1083,7 @@ def evaluate(
     PRD-C2: the counts before and after the filters. PRD-C3: a start at or past the end gives an empty page and both
     counts. ``engine`` says what the requirements leave to the backend; the default is SQLite's reading."""
     declared = {column[0]: column for column in decl}
+    rows = _stored(rows, engine)
     if (code := _step_one(params, declared, engine)) is not None:
         return Refusal(code)
     reading = _Reading(engine)

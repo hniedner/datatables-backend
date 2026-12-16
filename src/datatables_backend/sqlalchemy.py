@@ -50,6 +50,9 @@ from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import type_coerce
 from sqlalchemy.dialects.mssql import DATETIMEOFFSET
+from sqlalchemy.dialects.oracle import BINARY_DOUBLE
+from sqlalchemy.dialects.oracle import BINARY_FLOAT
+from sqlalchemy.dialects.oracle import TIMESTAMP as ORACLE_TIMESTAMP
 from sqlalchemy.dialects.postgresql import INTERVAL
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Dialect
@@ -170,6 +173,11 @@ type _Compared = int | float | Decimal | _Expr
 _MSSQL_DECIMAL_DIGITS = 38
 #: The most digits a DuckDB DECIMAL holds
 _DUCKDB_DECIMAL_DIGITS = 38
+#: What an Oracle NUMBER holds, and so what python-oracledb binds as one (a float too): a size below 1e126, none
+#: nearer to zero than 1e-130 but zero itself, and 40 significant digits (MEASURED, python-oracledb 3.x thin mode)
+_ORACLE_NUMBER_BELOW = Decimal('1e126')
+_ORACLE_NUMBER_FROM = Decimal('1e-130')
+_ORACLE_NUMBER_DIGITS = 40
 #: The size from which PostgreSQL writes a `real` with an exponent: 1234567 as 1.234567e+06 is measured, the size
 #: itself is INFERRED from its six digits of precision
 _EXPONENT_FROM = 1_000_000
@@ -429,12 +437,12 @@ class SQLTable:
         empty = _empty(expr, self._type_of(column), dialect)
         value = _as_stored(expr)
         source = self.source
-        totals = select(value.label('value'), func.count().label('rows')).select_from(source)
+        totals = select(value.label('value'), func.count().label('row_count')).select_from(source)
         totals = totals.where(*limits, not_(empty)).group_by(value).subquery()
-        under = select(value.label('value'), func.count().label('rows')).select_from(source)
+        under = select(value.label('value'), func.count().label('row_count')).select_from(source)
         under = under.where(*limits, *conditions, not_(empty)).group_by(value).subquery()
         grouped = (
-            select(totals.c.value, totals.c.rows, func.coalesce(under.c.rows, 0))
+            select(totals.c.value, totals.c.row_count, func.coalesce(under.c.row_count, 0))
             .select_from(totals.outerjoin(under, totals.c.value == under.c.value))
             .limit(self.max_options + 1)
         )
@@ -676,9 +684,11 @@ def _whole(value: object) -> int:
     return int(cast('int', value))
 
 
-def _escape_like(value: str) -> str:
-    """``value`` with LIKE's wildcards escaped by ``\\``: ``%``, ``_``, and ``[`` (a character class on SQL Server)."""
-    return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_').replace('[', '\\[')
+def _escape_like(value: str, dialect: Dialect) -> str:
+    """``value`` with LIKE's wildcards escaped by ``\\``: ``%``, ``_``, and ``[`` (a character class on SQL Server)
+    except on Oracle, which refuses an escape before any character but ``%``, ``_`` and the escape (ORA-01424)."""
+    escaped = value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    return escaped if dialect.name == 'oracle' else escaped.replace('[', '\\[')
 
 
 def _bind(source: _AsyncSource | _SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:
@@ -886,7 +896,7 @@ def _condition(node: Filter, column: _Expr, dialect: Dialect) -> ColumnElement[b
         case Not() | Empty():
             return _wrapper_condition(node, column, dialect)
         case Contains() | Part():
-            return _text_condition(node, column)
+            return _text_condition(node, column, dialect)
         case Equals() | OneOf():
             return _values_condition(node, column, dialect)
         case Range() | Days():
@@ -908,12 +918,12 @@ def _wrapper_condition(node: Not | Empty, column: _Expr, dialect: Dialect) -> Co
             assert_never(node)
 
 
-def _text_condition(node: Contains | Part, column: _Expr) -> ColumnElement[bool]:
+def _text_condition(node: Contains | Part, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
     match node:
         case Contains():
-            return _contains_condition(node, column)
+            return _contains_condition(node, column, dialect)
         case Part():
-            return _part_condition(node, column)
+            return _part_condition(node, column, dialect)
         case _:  # pragma: no cover  # unreachable, as in _condition
             assert_never(node)
 
@@ -928,16 +938,16 @@ def _values_condition(node: AnyEquals | AnyOneOf, column: _Expr, dialect: Dialec
             assert_never(node)
 
 
-def _contains_condition(node: Contains, column: _Expr) -> ColumnElement[bool]:
-    pattern = f'%{_escape_like(node.value)}%'
+def _contains_condition(node: Contains, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+    pattern = f'%{_escape_like(node.value, dialect)}%'
     sql_type = _stored_type(column)
     if isinstance(sql_type, Date | DateTime):
         return _day_text(_utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
     return _text(column).ilike(pattern, escape='\\')
 
 
-def _part_condition(node: Part, column: _Expr) -> ColumnElement[bool]:
-    escaped = _escape_like(node.value)
+def _part_condition(node: Part, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+    escaped = _escape_like(node.value, dialect)
     pattern = {'any': f'%{escaped}%', 'start': f'{escaped}%', 'end': f'%{escaped}'}[node.where]
     return _text(column).ilike(pattern, escape='\\')
 
@@ -1017,8 +1027,9 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
     SQL Server a ``Numeric`` column takes a number of at most 38 digits in all, before and after the decimal point (a
     fraction's trailing zeros not counted), whatever the column declares: its driver refuses a longer one (measured). A
     number outside the integer range or past the 38 digits is the user's mistake, as is one wider than DuckDB compares
-    with the column (``_duckdb_decimal``). No other database bounds a ``Numeric`` column here: ``< 1000`` on a
-    ``Numeric(5, 2)`` is a fair question, and they answer it.
+    with the column (``_duckdb_decimal``) or one an Oracle ``NUMBER`` cannot hold (``_oracle_number``). No other
+    database bounds a ``Numeric`` column here: ``< 1000`` on a ``Numeric(5, 2)`` is a fair question, and they answer
+    it.
 
     A number goes as the column compares. To an exact ``Numeric`` column it goes as a ``Decimal`` with every digit
     written but a fraction's trailing zeros, when it has a point or an exponent or lies outside the signed 64-bit range
@@ -1035,10 +1046,38 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
     if isinstance(sql_type, Integer):
         return _integer(column, value, needed, declared)
     if not (isinstance(sql_type, Numeric) and not isinstance(sql_type, Float)):  # a Float is a Numeric to SQLAlchemy
-        return float(value) if isinstance(value, Decimal) or not -(2**63) <= value < 2**63 else value
+        bound = float(value) if isinstance(value, Decimal) or not -(2**63) <= value < 2**63 else value
+        return _oracle_number(bound, sql_type, needed, declared, dialect)
+    value = _oracle_number(value, _stored_type(column), needed, declared, dialect)
     if dialect.name == 'duckdb' and not isinstance(column.type, TypeDecorator):  # a decorator converts what it gets
         return _duckdb_decimal(column, value, needed, declared)
     return _decimal(column, value, needed, declared, dialect)
+
+
+def _oracle_number[N: int | float | Decimal](
+    value: N, sql_type: TypeEngine[object], needed: str, declared: Column, dialect: Dialect
+) -> N:
+    """``value`` as it is bound, where it is no number an Oracle NUMBER cannot hold, which python-oracledb would refuse
+    to bind (``DPY-4003``), a float too: such a number is the user's mistake. A float has no more digits than a NUMBER
+    holds, so only its size is read. On another database, and on a ``BINARY_DOUBLE`` or ``BINARY_FLOAT`` column, which
+    binds a float of its own type, any number a request may carry is bound."""
+    if dialect.name != 'oracle' or isinstance(sql_type.dialect_impl(dialect), BINARY_DOUBLE | BINARY_FLOAT):
+        return value
+    exact = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)  # a float as the driver writes it
+    if abs(exact) >= _ORACLE_NUMBER_BELOW or (exact and abs(exact) < _ORACLE_NUMBER_FROM):
+        raise mistake(
+            'datatables_number_out_of_range',
+            f'{needed} whose size is below 1e126 and, unless it is 0, at least 1e-130.',
+            declared,
+        )
+    significant = ''.join(map(str, exact.as_tuple().digits)).strip('0')  # no Decimal.normalize: it rounds to 28
+    if not isinstance(value, float) and len(significant) > _ORACLE_NUMBER_DIGITS:
+        raise mistake(
+            'datatables_number_out_of_range',
+            f'{needed} of at most {_ORACLE_NUMBER_DIGITS} significant digits; shorten the number.',
+            declared,
+        )
+    return value
 
 
 def _integer(column: _Expr, value: int | Decimal, needed: str, declared: Column) -> _Compared:
@@ -1142,7 +1181,7 @@ def _empty(column: _Expr, declared: ColumnType, dialect: Dialect) -> ColumnEleme
     on PostgreSQL). A string type holds text, and an ``Enum`` only when ``''`` is one of its values, since
     PostgreSQL refuses to compare a native enum with any other text. A column of another type (a ``Uuid``, a
     number, a date) is never compared with text. Only for an expression without a SQL type does the declaration
-    decide.
+    decide. Oracle stores ``''`` as NULL, so there "empty" is NULL alone.
 
     The empty string is compared with what is stored, not sent through a ``TypeDecorator``, whose conversion is
     written for the values of its column and may refuse ``''``."""
@@ -1155,7 +1194,7 @@ def _empty(column: _Expr, declared: ColumnType, dialect: Dialect) -> ColumnEleme
         holds_text = declared == 'string'
     else:
         holds_text = isinstance(stored, String)
-    if not holds_text:
+    if not holds_text or dialect.name == 'oracle':  # Oracle stores '' as no value, and `= ''` is never true there
         return column.is_(None)
     text = type_coerce(column, stored) if isinstance(column.type, TypeDecorator) else column
     return or_(column.is_(None), text == '')
@@ -1230,7 +1269,7 @@ def _text(column: _Expr) -> ColumnElement[str]:
         return cast('ColumnElement[str]', column)  # its type's Python type is str or a subclass (`_is_text`)
     if isinstance(_stored_type(column), Float):
         return _number_text(column)
-    return sql_cast(column, String)
+    return _cast_text(column)
 
 
 def _lower(column: _Expr) -> _Expr:
@@ -1318,9 +1357,9 @@ def _aware(sql_type: TypeEngine[object]) -> bool:
 
 class _utc(FunctionElement[datetime]):  # noqa: N801
     """A timezone-aware column as its UTC time, where the database would otherwise give its day in another zone
-    (PRD-F42): PostgreSQL and DuckDB in the session's, SQL Server in the offset the value was stored with. Elsewhere
-    it is the column itself: SQLite and a MySQL ``DATETIME`` store no offset, and a MySQL ``TIMESTAMP`` is read
-    through the session's ``time_zone``, which the app sets (PRD-F21)."""
+    (PRD-F42): PostgreSQL and DuckDB in the session's, SQL Server and Oracle in the offset the value was stored with.
+    Elsewhere it is the column itself: SQLite and a MySQL ``DATETIME`` store no offset, and a MySQL ``TIMESTAMP`` is
+    read through the session's ``time_zone``, which the app sets (PRD-F21)."""
 
     type: TypeEngine[datetime] = DateTime()
     inherit_cache: bool | None = True
@@ -1335,6 +1374,16 @@ def _utc_default(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
 @compiles(_utc, 'duckdb')
 def _utc_postgresql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
     return f"({compiler.process(element.clauses, **kw)} AT TIME ZONE 'UTC')"
+
+
+@compiles(_utc, 'oracle')
+def _utc_oracle(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
+    """A ``TIMESTAMP WITH TIME ZONE`` in UTC. SQLAlchemy writes a ``DateTime(timezone=True)`` on Oracle as a ``DATE``,
+    which stores no offset, so it is the column itself; an Oracle ``TIMESTAMP(timezone=True)`` stores one."""
+    column = element.clauses.clauses[0]
+    value = compiler.process(column, **kw)
+    stored = _stored_type(column).dialect_impl(compiler.dialect)
+    return f'SYS_EXTRACT_UTC({value})' if isinstance(stored, ORACLE_TIMESTAMP) else value
 
 
 @compiles(_utc, 'mssql')
@@ -1365,6 +1414,7 @@ def _day_text_mssql(element: _day_text, compiler: SQLCompiler, **kw: object) -> 
 
 
 @compiles(_day_text, 'postgresql')
+@compiles(_day_text, 'oracle')
 def _day_text_postgresql(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
     return f"to_char({compiler.process(element.clauses, **kw)}, 'YYYY-MM-DD')"
 
@@ -1398,6 +1448,53 @@ class _number_text(FunctionElement[str]):  # noqa: N801
 @compiles(_number_text)
 def _number_text_default(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:
     return compiler.process(sql_cast(element.clauses.clauses[0], String), **kw)
+
+
+class _cast_text(FunctionElement[str]):  # noqa: N801
+    """A column that holds no text and no float, as text: the database's own ``CAST``, except on Oracle
+    (``_oracle_text``)."""
+
+    type: TypeEngine[str] = String()
+    inherit_cache: bool | None = True
+
+
+@compiles(_cast_text)
+def _cast_text_default(element: _cast_text, compiler: SQLCompiler, **kw: object) -> str:
+    return compiler.process(sql_cast(element.clauses.clauses[0], String), **kw)
+
+
+#: The significant digits Oracle's text of a BINARY_DOUBLE and of a BINARY_FLOAT keeps (``_oracle_text``)
+_ORACLE_FLOAT_DIGITS = {BINARY_DOUBLE: 15, BINARY_FLOAT: 7}
+
+
+@compiles(_number_text, 'oracle')
+@compiles(_cast_text, 'oracle')
+def _oracle_text(element: _number_text | _cast_text, compiler: SQLCompiler, **kw: object) -> str:
+    """Oracle's text of a value, by a fixed format: its ``CAST`` writes a date by the session's ``NLS_DATE_FORMAT``
+    (``05-MAR-24``), a number without the zero before its point (``.7``) and a ``BINARY_DOUBLE`` with an exponent
+    (``1.7E+001``), MEASURED on Oracle Database Free 23.26. A date is written ``YYYY-MM-DD``, a date-time
+    ``YYYY-MM-DD HH24:MI:SS``. A number is written whole (``TM9``), with its leading zero; a ``BINARY_DOUBLE`` is
+    rounded to 15 significant digits and a ``BINARY_FLOAT`` to 7 first, as Oracle has no shortest text of a binary
+    float and its full one writes 0.7 as ``.69999999999999996``. Oracle's ``FLOAT``, ``REAL`` and ``DOUBLE PRECISION``
+    are decimal numbers, written whole."""
+    column = element.clauses.clauses[0]
+    stored = _stored_type(column).dialect_impl(compiler.dialect)
+    value = compiler.process(column, **kw)
+    if isinstance(stored, DateTime):
+        return f"TO_CHAR({value}, 'YYYY-MM-DD HH24:MI:SS')"
+    if isinstance(stored, Date):
+        return f"TO_CHAR({value}, 'YYYY-MM-DD')"
+    if not isinstance(stored, Numeric | Float):  # a Float is no Numeric in SQLAlchemy 2.1
+        return compiler.process(sql_cast(column, String), **kw)
+    text = f"TO_CHAR({value}, 'TM9')"
+    digits = next((kept for kind, kept in _ORACLE_FLOAT_DIGITS.items() if isinstance(stored, kind)), None)
+    if digits is not None:
+        # Rounded as a NUMBER, which a CASE would turn back into a binary float. NaN and infinity have no NUMBER, and
+        # zero has no logarithm: they keep their own text (`Nan`, `Inf`, `0`)
+        rounded = f'ROUND(CAST({value} AS NUMBER), {digits - 1} - FLOOR(LOG(10, ABS({value}))))'
+        special = f'{value} IS NAN OR {value} IS INFINITE OR {value} = 0'
+        text = f"CASE WHEN {special} THEN {text} ELSE TO_CHAR({rounded}, 'TM9') END"
+    return f"REGEXP_REPLACE({text}, '^(-?)\\.', '\\10.')"
 
 
 # A `real` of a million or more is written with an exponent (1.234567e+06), so it is widened to a double, whose text

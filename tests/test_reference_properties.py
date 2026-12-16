@@ -213,6 +213,7 @@ from .reference_evaluator import categorical
 from .reference_evaluator import code_points
 from .reference_evaluator import evaluate
 from .reference_evaluator import fixed_scale
+from .reference_evaluator import oracle_text
 from .reference_evaluator import sqlite_text
 from .reference_evaluator import words
 
@@ -1049,6 +1050,8 @@ def engine_for(
         numeric='sqlite' if dialect == 'sqlite' else 'exact',
         decimal_digits=38 if dialect == 'mssql' else None,
         decimal_column=M_PLACES if dialect == 'duckdb' else None,
+        decimal_range=(Decimal('1e126'), Decimal('1e-130'), 40) if dialect == 'oracle' else None,
+        empty_string_is_null=dialect == 'oracle',
         decimal_text=spelled,
     )
 
@@ -1063,6 +1066,7 @@ PAD_SPACE = {
     'mariadb': True,
     'mssql': True,
     'duckdb': False,
+    'oracle': False,
     'opensearch': False,
 }
 #: PRD-F23 and PRD section 5 ("a decimal keeps its trailing zeros except on SQLite"), `docs/databases.md`: a decimal's
@@ -1074,6 +1078,7 @@ DECIMAL_TEXT: dict[str, Callable[[Decimal], str]] = {
     'mariadb': fixed_scale,
     'mssql': fixed_scale,
     'duckdb': fixed_scale,
+    'oracle': oracle_text,
 }
 #: Each dialect's own SQL that reads `m` back as text, for `measured_decimal_text`
 DECIMAL_AS_TEXT = {
@@ -1083,6 +1088,8 @@ DECIMAL_AS_TEXT = {
     'mariadb': 'SELECT id, CAST(m AS CHAR) FROM dtb_test_tags',
     'mssql': 'SELECT id, CAST(m AS VARCHAR(60)) FROM dtb_test_tags',
     'duckdb': 'SELECT id, CAST(m AS VARCHAR) FROM dtb_test_tags',
+    # Its CAST writes 0.3 as `.3`, which the library does not (docs/databases.md): the form the library writes
+    'oracle': "SELECT id, REGEXP_REPLACE(TO_CHAR(m, 'TM9'), '^(-?)\\.', '\\10.') FROM dtb_test_tags",
 }
 
 
@@ -1118,9 +1125,12 @@ def collation_ranks(connection: Connection) -> dict[str, int]:
     library that added a COLLATE of its own would order otherwise, and the property would find it."""
     connection.execute(reference_rows.insert(), [{'id': key, 's': value} for key, value in enumerate(STRINGS, 1)])
     query = sql_text('SELECT s, DENSE_RANK() OVER (ORDER BY s) FROM dtb_test_tags')
-    ranks: dict[str, int] = {row[0]: row[1] for row in connection.execute(query)}
+    rows = connection.execute(query).all()
     connection.execute(reference_rows.delete())
-    assert sorted(ranks) == sorted(STRINGS), 'the database did not return every value of STRINGS as stored'
+    # Oracle stores `''` as NULL (PRD section 5), so the evaluator never orders it there
+    stored = sorted(value for value in STRINGS if value or connection.dialect.name != 'oracle')
+    ranks: dict[str, int] = {row[0]: row[1] for row in rows if row[0] is not None}
+    assert sorted(ranks) == stored, 'the database did not return every value of STRINGS as stored'
     return ranks
 
 
