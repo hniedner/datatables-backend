@@ -833,9 +833,10 @@ column of any other type; so is such an alternative of a categorical filter.
 Dates are matched by day: `=`, `<`, `<=`, `>`, `>=` and `between` refer to whole days, for date and datetime columns
 alike. For a timezone-aware column the day is its UTC day, on every backend (OpenSearch included). A timezone-aware
 column is a SQL column whose type carries a time zone (e.g. `DateTime(timezone=True)`), or any OpenSearch date column,
-which OpenSearch stores as a UTC instant. On SQLite and in a MySQL `DATETIME`, which store no offset, the stored time is
-read as UTC, so the app must write UTC there: SQLAlchemy and PyMySQL drop an aware value's offset without converting it
-(SQLite MEASURED; PyMySQL INFERRED). A MySQL `TIMESTAMP` is read through the session `time_zone`, so it gives the UTC
+which OpenSearch stores as a UTC instant. On SQLite, in a MySQL `DATETIME` and in the Oracle `DATE` SQLAlchemy creates
+for a `DateTime(timezone=True)`, which store no offset, the stored time is read as UTC, so the app must write UTC there:
+SQLAlchemy, PyMySQL and python-oracledb drop an aware value's offset without converting it (SQLite and Oracle MEASURED;
+PyMySQL INFERRED). A MySQL `TIMESTAMP` is read through the session `time_zone`, so it gives the UTC
 day only when the app sets that zone to `+00:00` (MEASURED by SPEC-F21.12's test on MySQL and MariaDB). A non-empty
 categorical value or `multi_values` entry on a date column
 is a day (`YYYY-MM-DD`) and matches as `=` does, on every backend; an unreadable one is `invalid_date`; an empty one,
@@ -901,8 +902,10 @@ the point and the first digit counts), is out of range on a `Numeric` column, wh
 of 38 is pinned by the tests, not measured). On DuckDB, which compares two decimals in one type of at most 38 digits,
 a number is out of range on a `Numeric` column when the more digits before the point of the number and the column, and
 the more after it, are over 38 together (MEASURED 2026-12-15 on DuckDB 2.0.1: the query fails); a `Numeric` without a
-precision counts as DuckDB's `DECIMAL(18, 3)`. No other database bounds a `Numeric` column, and there a declared
-precision bounds nothing. On a SQL column that is not an integer, a number written
+precision counts as DuckDB's `DECIMAL(18, 3)`. On Oracle a number an Oracle `NUMBER` cannot hold is out of range on a
+`Numeric` or `Float` column: a size of 1e126 or more, a nonzero size below 1e-130, or, on a `Numeric` column, more than
+40 significant digits (MEASURED 2026-12-16 on Oracle Database Free 23.26.4: python-oracledb refuses to bind it). No
+other database bounds a `Numeric` column, and there a declared precision bounds nothing. On a SQL column that is not an integer, a number written
 with a decimal point or an exponent, and a whole number outside the signed 64-bit range, is compared as the column
 compares: exactly on a `Numeric` column (see section 5 for SQLite), and as the nearest floating-point number on a
 `Float` column and on an expression without a type. A number is finite when a floating-point number holds it, so `1e400`
@@ -926,7 +929,8 @@ own format (`docs/databases.md`).
 
 "Empty" means NULL on SQL, and also `''` on a SQL column that stores text, whatever type the column is declared as: one
 whose SQL type is a string type (also behind a `TypeDecorator`; an `Enum` only when `''` is one of its values), or an
-expression without a SQL type that is declared a string. On OpenSearch it is a missing field.
+expression without a SQL type that is declared a string. Oracle stores `''` as NULL, so there it is NULL alone. On
+OpenSearch it is a missing field.
 
 - **Reason:** Users do not tell NULL from an empty string. What each database answers when a column that stores no
   text is compared with `''` is in docs/decisions/004-numbers-and-the-empty-string-on-the-sql-servers.md.
@@ -1564,7 +1568,7 @@ fixed; (2) a value whose format a date or number column cannot read is `invalid_
 several words, `!` or quotes on an OpenSearch date column (PRD-F34) or number column (PRD-F33); (3) a readable value
 outside the range is `invalid_date` for a day after the last day (PRD-F24) and `invalid_number` for a number its SQL
 column does not take (PRD-F25: outside an integer's range, signed or unsigned, or of more than 38 digits in all on SQL
-Server on a `Numeric` column, or wider than DuckDB compares with the column, or of more than 16,383 digits after the decimal point on any backend); (4) every other
+Server on a `Numeric` column, or wider than DuckDB compares with the column, or outside an Oracle `NUMBER`, or of more than 16,383 digits after the decimal point on any backend); (4) every other
 filter error, a boolean value outside PRD-F43's set included, is `invalid_filter`; (5) only then, a page of PRD-C12 is
 `page_out_of_range`, since it needs a valid count.
 
@@ -1573,7 +1577,7 @@ the column searches in the request's order (within one column the plain search, 
 the ColumnControl list), then the SearchBuilder tree's criteria in document order. Within step 3, a mistake against a
 limit of every column comes before a number the column's own type does not take: a day after the last day of PRD-F24
 or a number with more digits after the point than PRD-F25 allows, in read order, then a whole number outside an
-SQL integer column's range, more than 38 digits on SQL Server or wider than DuckDB compares (PRD-F25), or a number an OpenSearch field type refuses
+SQL integer column's range, more than 38 digits on SQL Server, wider than DuckDB compares or outside an Oracle `NUMBER` (PRD-F25), or a number an OpenSearch field type refuses
 (PRD-D23), in read order.
 A refused order entry (PRD-O1, PRD-D6) is a mistake of step 4, so a mistake of step 1, 2 or 3 anywhere in the request
 is answered before it.
@@ -2046,7 +2050,7 @@ Fully typed (`py.typed`), checked with basedpyright and ruff.
 #### PRD-Q11
 
 Tests go through the public API (`parse_request`, then `fetch` or `fetch_sync`): SQL on SQLite (sync and aiosqlite) by
-default, PostgreSQL, SQL Server, MySQL and MariaDB in CI containers and DuckDB (sync) in a CI job of its own, OpenSearch
+default, PostgreSQL, SQL Server, MySQL, MariaDB and Oracle in CI containers and DuckDB (sync) in a CI job of its own, OpenSearch
 on the request bodies built and against a container.
 
 - **Reason:** Behaviour, not implementation, is what users rely on; dialect differences only show on real databases, and
@@ -2116,10 +2120,11 @@ decides. Each difference is stated here; every other answer is the same.
   DataTables' client searches it.
   - **Between:** Server and DataTables' client
   - **Requirement:** PRD-F41
-- A timezone-aware column on SQLite or in a MySQL `DATETIME` stores no offset, so its stored time is read as UTC and the
-  app must write UTC; a MySQL `TIMESTAMP` gives the UTC day only under a `+00:00` session `time_zone` (documented by
-  MySQL, MEASURED by SPEC-F21.12's test); PostgreSQL and SQL Server store the instant.
-  - **Between:** SQLite and MySQL, and the other backends
+- A timezone-aware column on SQLite, in a MySQL `DATETIME` or in the Oracle `DATE` SQLAlchemy creates for a
+  `DateTime(timezone=True)` stores no offset, so its stored time is read as UTC and the app must write UTC; a MySQL
+  `TIMESTAMP` gives the UTC day only under a `+00:00` session `time_zone` (documented by MySQL, MEASURED by
+  SPEC-F21.12's test); PostgreSQL, SQL Server and an Oracle `TIMESTAMP WITH TIME ZONE` store the instant.
+  - **Between:** SQLite, MySQL and Oracle, and the other backends
   - **Requirement:** PRD-F21
 - The global search skips a boolean column; DataTables' client and SvelteDT's local source search its rendered text.
   - **Between:** Server, and DataTables' client and SvelteDT's local source
@@ -2177,6 +2182,20 @@ decides. Each difference is stated here; every other answer is the same.
   digits before the point. DuckDB compares two decimals in one type of at most 38 digits and fails the query past it;
   PostgreSQL, MySQL and MariaDB answer.
   - **Between:** DuckDB and PostgreSQL, MySQL, MariaDB
+  - **Requirement:** PRD-F25
+- On Oracle an empty string is NULL: Oracle stores a `''` as NULL, so a row written with one reads `None`, and
+  "empty" is NULL alone.
+  - **Between:** Oracle and the other SQL databases
+  - **Requirement:** PRD-F26
+- On Oracle a decimal keeps no trailing zeros in its search text (`12.5` for 12.50, as on SQLite), and a
+  `BINARY_DOUBLE` or `BINARY_FLOAT` is searched as its value rounded to 15 or 7 significant digits, so 0.1 + 0.2 is
+  `0.3`: Oracle has no shortest text of a binary float.
+  - **Between:** Oracle and PostgreSQL, MySQL, SQL Server
+  - **Requirement:** PRD-F23
+- On Oracle a number is `invalid_number` on a `Numeric` or `Float` column when an Oracle `NUMBER` cannot hold it: a size
+  of 1e126 or more, a nonzero size below 1e-130, or more than 40 significant digits. python-oracledb refuses to bind
+  it; PostgreSQL, MySQL and MariaDB answer.
+  - **Between:** Oracle and PostgreSQL, MySQL, MariaDB
   - **Requirement:** PRD-F25
 - On OpenSearch 3.0 and 2.19, case folds for ASCII letters only in a substring search and in an exact match; from 3.1 on
   it folds letters outside ASCII too. So `äpf` and `=` `äpfel` find `ÄPFEL` from 3.1 on and not before. A whole word on

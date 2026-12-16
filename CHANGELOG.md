@@ -17,6 +17,17 @@ and the versioning policy is in the README.
   it. A day search reads a `DateTime`'s date and a timezone-aware column's UTC day by DuckDB's own forms, and a number
   reaches DuckDB exactly though duckdb-engine binds a `Decimal` as a float. A number wider than DuckDB can compare with
   a `Numeric` column is `invalid_number` instead of a failed query. `docs/databases.md` lists what differs.
+- Oracle Database is supported through python-oracledb, sync and async: a CI job runs the SQL suite on Oracle
+  Database Free 23.26.4. "Empty" is NULL alone there, as Oracle stores `''` as NULL. A date and a number are
+  searched by a fixed text (`YYYY-MM-DD`, `0.7`), not by Oracle's `CAST`, which follows the session's NLS settings;
+  a `BINARY_DOUBLE` or `BINARY_FLOAT` by its value rounded to 15 or 7 digits. A timezone-aware
+  `TIMESTAMP WITH TIME ZONE` is matched by its UTC day. A number an Oracle `NUMBER` cannot hold is `invalid_number`
+  instead of a failed query. `docs/databases.md` lists what differs.
+
+### Fixed
+
+- Option lists failed on Oracle Database 23, which reserves the word `ROWS` that their query used as a column label.
+- A `[` in a search no longer fails on Oracle, which refuses an escape before it; SQL Server still gets it escaped.
 
 ## [0.9.7] - 2026-12-09
 

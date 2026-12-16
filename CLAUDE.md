@@ -33,8 +33,10 @@ requirements and milestones. Notes about the application this was derived from l
   `DTB_SQL_ASYNC_URL` naming a database called `dtb`, `dtb_test` or `dtb_test_...` (e.g. `postgresql+psycopg://...` and
   `postgresql+psycopg_async://...`) and `DTB_SQL_DIALECT` its dialect, and `TZ` naming a zone far from UTC on every
   database (CI uses `America/Adak`) and on PostgreSQL `PGTZ` too (CI uses `Pacific/Kiritimati`), or the timezone test
-  fails; DuckDB needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has
-  no async driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; or
+  fails; on Oracle the user is the database the name check reads (CI runs
+  `oracle+oracledb://dtb_test:...@127.0.0.1:1521/?service_name=FREEPDB1` and `oracle+oracledb_async://...`); DuckDB
+  needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has no async
+  driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; or
   `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py`
   with `DTB_OPENSEARCH_URL`. SQL Server also needs Microsoft's ODBC Driver 18. The SQL tests own the tables
   `dtb_test_people`, `dtb_test_tags`, `dtb_test_stamps` and `dtb_test_panes` (with its PostgreSQL enum type

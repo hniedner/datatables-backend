@@ -346,6 +346,66 @@ and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the run on 
   a strict xfail in the `duckdb` job.
 - **Requirement:** PRD-A7.
 
+## Oracle
+
+CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on
+Oracle Database Free 23.26.4 through python-oracledb, sync and async (`oracle+oracledb` and `oracle+oracledb_async`).
+The measurements below are of that release with python-oracledb 26.2.0 and SQLAlchemy 2.1.9, MEASURED 2026-12-16
+unless an entry says otherwise.
+
+### An empty string is NULL
+
+- **What you see:** Oracle stores `''` in a text column as NULL. A row written with `''` comes back with `None`, and
+  "empty" (PRD-F26) is NULL alone: `null` finds those rows, and an option list has one empty entry for them. Where
+  another database tells `''` from NULL, Oracle cannot.
+- **Example:** a row written with `email = ''` shows `email: None` in `data`, and `= ''` is never true in Oracle's SQL,
+  so the library writes "empty" as `IS NULL` there (`_empty` in `src/datatables_backend/sqlalchemy.py`).
+- **How it is known:** MEASURED in the `oracle` job: a row written with `''` reads back `None`, and
+  `NOT (x IS NULL OR x = '')` dropped every row of an option list before the library wrote `IS NULL` alone. Pinned by SPEC-R7.1's and SPEC-F26.3's
+  tests and the reference property there.
+- **Requirement:** PRD-F26.
+
+### A date and a number are searched by a fixed text, not by `CAST`
+
+- **What you see:** Oracle's `CAST` to text follows the session's NLS settings and writes a date as `05-MAR-24`, a
+  number below one without its zero (`.7`) and a `BINARY_DOUBLE` with an exponent (`1.7E+001`). The library writes
+  each itself with `TO_CHAR`: a date as `YYYY-MM-DD`, a date-time as `YYYY-MM-DD HH24:MI:SS`, a number whole with its
+  zero (`0.7`, `12.5`), so the search finds what the table shows. A `NUMBER(10, 2)` keeps no trailing zeros: 12.50 is
+  `12.5`, as on SQLite. A `BINARY_DOUBLE` is rounded to 15 significant digits and a `BINARY_FLOAT` to 7 first, as
+  Oracle has no shortest text of a binary float: a value that needs 16 or 17 digits, such as 0.1 + 0.2, which the
+  table shows as 0.30000000000000004, is searched as `0.3`. Oracle's `FLOAT`, `REAL` and `DOUBLE PRECISION` are
+  decimal numbers and are written whole.
+- **Example:** a `BINARY_DOUBLE` holding 0.7 is found by `0.7`; its full text is `.69999999999999996`.
+- **How it is known:** MEASURED (`CAST`, `TO_CHAR(x, 'TM9')` and the session's `NLS_DATE_FORMAT` of `DD-MON-RR`);
+  pinned by `test_a_number_as_the_table_shows_it_finds_its_row` and the date searches of `tests/test_sql.py` in the
+  `oracle` job.
+- **Requirement:** PRD-F23.
+
+### A number an Oracle `NUMBER` cannot hold is refused
+
+- **What you see:** a `NUMBER`, which Oracle's `FLOAT` is too, holds no size of 1e126 or more, none nearer to zero than
+  1e-130 but zero, and 40 significant digits. python-oracledb refuses to bind such a number (`DPY-4003`), a float too,
+  so the library answers it with `invalid_number` on a `Numeric` or `Float` column. A `BINARY_DOUBLE` or `BINARY_FLOAT`
+  column takes any number a request may carry.
+- **Example:** on a `Numeric(32, 2)` column `=` 41 ones is refused, and 40 ones are answered; on a `FLOAT` column `=`
+  `1e126` and `=` `1e-131` are refused.
+- **How it is known:** MEASURED by binding each bound through python-oracledb; pinned by SPEC-F25.18 in the `oracle`
+  job.
+- **Requirement:** PRD-F25.
+
+### A `DateTime(timezone=True)` is a `DATE`, which keeps no offset
+
+- **What you see:** SQLAlchemy creates a `DateTime(timezone=True)` column as a `DATE` on Oracle, which stores no
+  offset: an aware value is stored with its offset dropped, not converted (23:30 at +02:00 is stored as 23:30), so the
+  app must write UTC, as on SQLite and a MySQL `DATETIME`. A column of Oracle's
+  `TIMESTAMP WITH TIME ZONE` (SQLAlchemy's `oracle.TIMESTAMP(timezone=True)`) is matched by its UTC day
+  (`SYS_EXTRACT_UTC`), as on PostgreSQL.
+- **Example:** `Column('seen', DateTime(timezone=True).with_variant(oracle.TIMESTAMP(timezone=True), 'oracle'))`
+  keeps the offset on Oracle and the generic type elsewhere.
+- **How it is known:** MEASURED (`user_tab_columns` lists the generic column as `DATE`, and the value above reads back
+  as 23:30); the tests' `seen_tz` column is the variant above, and the UTC-day tests run on it in the `oracle` job.
+- **Requirement:** PRD-F21, PRD-F42.
+
 ## Every SQL database
 
 ### What a database folds beyond ASCII letters and accents
@@ -396,7 +456,8 @@ and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the run on 
   `17.0` for a whole float on SQLite only, an exponent as `1.0e+20`, `1e+20`, `1e20` or `1E+20`, `0.0000001` for
   1e-7 on MySQL, and a decimal's trailing zeros (`12.50`), which SQLite drops. A search for `17.0` finds the float
   17.0 on SQLite and a decimal 17.00 elsewhere. MySQL and MariaDB show a single precision `FLOAT` with six digits
-  (see its entry). The rule is in [Types and matching](rules.md#types-and-matching).
+  (see its entry). Oracle's spelling is the library's own, as its `CAST` follows the session (see its entry). The
+  rule is in [Types and matching](rules.md#types-and-matching).
 - **Example:** a `Numeric(10, 2)` column holding 12.50: the search `12.50` finds it on PostgreSQL, MySQL and SQL
   Server and not on SQLite, which writes `12.5`; the search `12.5` finds it on all four.
 - **How it is known:** MEASURED 2026-11-23 on SQLite 3.53.1, PostgreSQL 18.7 and MySQL 8.4.13, and 2026-11-24 on
