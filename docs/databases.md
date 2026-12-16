@@ -1149,9 +1149,11 @@ with Elasticsearch's answers.
   read`. A 403 whose answer lacks the `x-elastic-product` header (a proxy that drops it) names OpenSearch's action
   `indices:data/read/field_caps` instead.
 - **How it is known:** the 403 path and its message with elasticsearch-py's `AuthorizationException`: pinned by
-  `tests/test_opensearch_mapping.py` (SPEC-L1.8). The privileges: documented, not run (READ 2026-12-16, "Required privileges" of
-  Elasticsearch's field capabilities API page,
-  https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-field-caps). CI runs with security off.
+  `tests/test_opensearch_mapping.py` (SPEC-L1.8). The privileges: documented, not run (READ 2026-12-16, "Required
+  privileges" of Elasticsearch's field capabilities API page,
+  https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-field-caps). CI runs with security off. That a
+  real Elasticsearch 403 carries `x-elastic-product`, which the warning's choice reads: INFERRED, not run
+  (elasticsearch-py checks the header on 2xx answers only); without it the warning names OpenSearch's action.
 - **Requirement:** PRD-D8.
 
 ### Not tested: security, Serverless, Elastic Cloud and cross-cluster search
