@@ -7,14 +7,12 @@ from datetime import UTC
 from datetime import date
 from datetime import datetime
 import gc
-import json
 import os
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
-import urllib.request
 
 from elastic_transport import ApiResponseMeta
 from elastic_transport import HttpHeaders
@@ -139,12 +137,15 @@ type AsyncSearchClient = AsyncOpenSearch | AsyncElasticsearch
 def _server() -> tuple[str, tuple[int, int]]:
     """Which server answers at DTB_OPENSEARCH_URL and its major and minor version, from `GET /`, read once while the
     tests are collected: Elasticsearch's answer has no `version.distribution`, OpenSearch's says `opensearch`. The
-    client is chosen by it, as each client refuses the other's server."""
+    client is chosen by it, as elasticsearch-py refuses OpenSearch; the probe is opensearch-py's, which checks no
+    product and reads the URL as the tests' clients do (credentials, TLS)."""
+    probe = OpenSearch(hosts=[OPENSEARCH_URL])
     try:
-        with urllib.request.urlopen(OPENSEARCH_URL, timeout=10) as answer:  # noqa: S310  # the run's own setting
-            version = json.load(answer)['version']
-    except OSError:
-        raise RuntimeError('No OpenSearch or Elasticsearch server answers at DTB_OPENSEARCH_URL') from None
+        version = probe.info()['version']
+    except Exception as error:
+        raise RuntimeError(f'No server answers GET / at DTB_OPENSEARCH_URL: {error!r}') from error
+    finally:
+        probe.close()
     major, minor = version['number'].split('.')[:2]
     return version.get('distribution', 'elasticsearch'), (int(major), int(minor))
 

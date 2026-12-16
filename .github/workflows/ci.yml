@@ -851,9 +851,11 @@ jobs:
           - version: '9.5.7'
             image: elasticsearch:9.5.7@sha256:6a49bc82dbe14b1619032578b0769e0ae56f0ddec5e4fe9e3eea1bf468e22500
             client: ''
+            client-major: '9'
           - version: '8.19.26'
             image: elasticsearch:8.19.26@sha256:7c241dfffb830f9603c8734dbc8d93e6e010e28bd75fececdf609736c7daeefe
             client: elasticsearch[async]>=8.19,<9
+            client-major: '8'
     services:
       elasticsearch:
         image: ${{ matrix.image }}
@@ -867,6 +869,7 @@ jobs:
       DTB_REQUIRE_OPENSEARCH: '1'  # without the URL the module fails instead of skipping every test
       DTB_OPENSEARCH_VERSION: ${{ matrix.version }}  # a test fails unless the server reports this version
       CLIENT: ${{ matrix.client }}
+      CLIENT_MAJOR: ${{ matrix.client-major }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -878,6 +881,8 @@ jobs:
       - name: Install the client of an older server
         if: matrix.client != ''
         run: uv pip install "$CLIENT"
+      - name: The client is the one this leg is for
+        run: uv run --no-sync python -c 'import os, elasticsearch as e; print(e.__versionstr__); assert e.__versionstr__.split(".")[0] == os.environ["CLIENT_MAJOR"]'
       - name: Wait for the cluster
         run: |
           for _ in $(seq 90); do

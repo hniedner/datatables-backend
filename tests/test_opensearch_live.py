@@ -1035,8 +1035,9 @@ def test_a_declared_kind_refuses_where_the_server_does_and_answers_where_it_answ
 ):
     """SPEC-D23.1 on a real server: a value the server answers is answered through the declared column, a value it
     refuses is `invalid_number` before the query, and the same value through a column declared `double` is the
-    server's own 400 on OpenSearch and no row on Elasticsearch (SPEC-L1.6). So the edge the kind carries is the server's, including the exact edge of `byte` and `short` (an
-    integer's) and the rounding edge of `float`, which the measurement of decision 011 only bracketed; the
+    server's own 400 on OpenSearch and no row on Elasticsearch (SPEC-L1.6). So the edge the kind carries is the
+    server's, including the exact edge of `byte` and `short` (an integer's) and the rounding edge of `float`, which the
+    measurement of decision 011 only bracketed; the
     `half_float` pair through a float straddles its edge."""
     field = NUMBER_FIELDS[kind]
     assert numbers_in(field, kind).fetch_sync(request('id', 'n', **criterion('n', '=', last)), client).error is None
