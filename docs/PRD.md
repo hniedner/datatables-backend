@@ -391,7 +391,8 @@ reaches, and one `SchemaError` lists every column whose field does not fit, with
 
 A column that only shows its field is not checked, and an index pattern that matches no index raises. When the server
 refuses the call because the user lacks `indices:data/read/field_caps`, the check returns False and logs one warning
-that names the index and that privilege; it returns True when the mapping fits. Any other failure of the call raises.
+that names the index and that privilege (on Elasticsearch, its index privilege `view_index_metadata` or `read`); it
+returns True when the mapping fits. Any other failure of the call raises.
 
 - **Reason:** Most SQL columns carry their type; an index mapping is not read at request time, and a user allowed to
   search may not be allowed to read it (the `search` action group lacks `indices:data/read/field_caps`, MEASURED

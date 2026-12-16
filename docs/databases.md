@@ -1145,10 +1145,11 @@ with Elasticsearch's answers.
 
 - **What you see:** `check_mapping` calls `_field_caps`, which Elasticsearch allows a user with the index privilege
   `view_index_metadata` or `read` on the index. Without one the server answers 403, and the check returns
-  `False` and logs `datatables_mapping_not_checked`, as on OpenSearch; its message names OpenSearch's action name
-  `indices:data/read/field_caps`.
-- **How it is known:** the 403 path with elasticsearch-py's `AuthorizationException`: pinned by
-  `tests/test_opensearch_mapping.py`. The privileges: documented, not run (READ 2026-12-16, "Required privileges" of
+  `False` and logs `datatables_mapping_not_checked`, as on OpenSearch; its message names `view_index_metadata or
+  read`. A 403 whose answer lacks the `x-elastic-product` header (a proxy that drops it) names OpenSearch's action
+  `indices:data/read/field_caps` instead.
+- **How it is known:** the 403 path and its message with elasticsearch-py's `AuthorizationException`: pinned by
+  `tests/test_opensearch_mapping.py` (SPEC-L1.8). The privileges: documented, not run (READ 2026-12-16, "Required privileges" of
   Elasticsearch's field capabilities API page,
   https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-field-caps). CI runs with security off.
 - **Requirement:** PRD-D8.

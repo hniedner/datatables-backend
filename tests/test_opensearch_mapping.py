@@ -546,8 +546,10 @@ def test_elasticsearch_sorts_a_wildcard_field_right_so_it_fits_an_orderable_colu
 
 
 def test_elasticsearchs_refusal_of_the_privilege_returns_false_through_both_checks(caplog: pytest.LogCaptureFixture):
-    """SPEC-L1.2 with `SPEC-D8.6`: elasticsearch-py's 403 is its own `AuthorizationException`, whose status lives in
-    its `meta`; read as no 403, a user without the privilege would fail at start-up instead of being warned."""
+    """SPEC-L1.2 with `SPEC-D8.6`, SPEC-L1.8: elasticsearch-py's 403 is its own `AuthorizationException`, whose status
+    lives in its `meta`; read as no 403, a user without the privilege would fail at start-up instead of being warned.
+    The warning names what Elasticsearch grants, the index privilege `view_index_metadata` or `read`, not OpenSearch's
+    action name, which no Elasticsearch role holds; without the product header it names OpenSearch's."""
     meta = elastic_answer({}).meta
     refusal = ElasticAuthorizationException(
         'security_exception', ApiResponseMeta(403, '1.1', meta.headers, 0.0, meta.node), {'status': 403}
@@ -555,6 +557,18 @@ def test_elasticsearchs_refusal_of_the_privilege_returns_false_through_both_chec
     assert TABLE.check_mapping_sync(ElasticMapped(FITTING, error=refusal)) is False
     assert asyncio.run(TABLE.check_mapping(AsyncElasticMapped(FITTING, error=refusal))) is False
     assert [record.getMessage().split(':')[0] for record in caplog.records] == ['datatables_mapping_not_checked'] * 2
+    for record in caplog.records:
+        assert 'view_index_metadata' in record.getMessage()
+        assert 'indices:data/read/field_caps' not in record.getMessage()
+        assert record.__dict__['privilege'] == 'view_index_metadata or read'
+    caplog.clear()
+    bare = elastic_answer({}, product=None).meta
+    unmarked = ElasticAuthorizationException(
+        'security_exception', ApiResponseMeta(403, '1.1', bare.headers, 0.0, bare.node), {'status': 403}
+    )
+    assert TABLE.check_mapping_sync(ElasticMapped(FITTING, error=unmarked)) is False
+    [record] = caplog.records
+    assert 'indices:data/read/field_caps' in record.getMessage()
 
 
 def test_an_option_list_on_a_wildcard_field_is_a_schema_error_on_elasticsearch_too():

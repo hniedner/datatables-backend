@@ -284,9 +284,9 @@ is on, a user who may read none of the matching indices is answered the same way
 
 The check needs the privilege `indices:data/read/field_caps`. The `read` action group has it and the `search` group
 has not (MEASURED, decision 013). On Elasticsearch it needs the index privilege `view_index_metadata` or `read`
-([databases.md][databases-elasticsearch-privilege]). Without it the server answers 403, and the check returns `False` and logs one
-warning on the `datatables_backend` logger, `datatables_mapping_not_checked`, that names the index and the
-privilege. The client logs the 403 on its own logger too. Any other failure, such as a missing index or a cluster
+([databases.md][databases-elasticsearch-privilege]). Without it the server answers 403, and the check returns
+`False` and logs one warning on the `datatables_backend` logger, `datatables_mapping_not_checked`, that names the index
+and the privilege of the server that refused. The client logs the 403 on its own logger too. Any other failure, such as a missing index or a cluster
 out of reach, raises. Nothing else depends on the check, so a table whose user may only search works as before.
 
 Source: the docstring of `SearchTable.check_mapping`; SPEC-D8.4 to SPEC-D8.9.
