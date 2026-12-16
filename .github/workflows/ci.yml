@@ -183,14 +183,14 @@ jobs:
   # guarded by try/except; a guarded import of a transitive dependency (e.g. starlette, urllib3) is not caught. The
   # extras and their direct requirements come from the wheel's metadata, and the matrix must list every declared extra.
   # An async extra's leg also runs what the extra is for: greenlet starts SQLAlchemy's asyncio module, aiohttp gives
-  # opensearch-py its AsyncOpenSearch.
+  # opensearch-py its AsyncOpenSearch and elasticsearch-py its AsyncElasticsearch's transport.
   install-isolation:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python: ['3.12', '3.15']
-        extra: [core, sqlalchemy, sqlalchemy-async, opensearch, opensearch-async, fastapi]
+        extra: [core, sqlalchemy, sqlalchemy-async, opensearch, opensearch-async, elasticsearch, elasticsearch-async, fastapi]
     env:
       EXTRA: ${{ matrix.extra }}
       PY: ${{ matrix.python }}
@@ -255,6 +255,9 @@ jobs:
               assert asyncio.run(greenlet_spawn(lambda: 1)) == 1
           if extra == 'opensearch-async':  # aiohttp came with the extra: the async client exists
               from opensearchpy import AsyncOpenSearch
+          if extra == 'elasticsearch-async':  # aiohttp came with the extra: the async client has its transport
+              import aiohttp
+              from elasticsearch import AsyncElasticsearch
           print(f'{extra} on {sys.version.split()[0]}, only its own extra installed: imports')
           EOF
       - name: Imports with only its own extra installed
@@ -354,15 +357,15 @@ jobs:
       matrix:
         include:
           - python: '3.12'
-            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0
+            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0
             overrides: starlette==0.40.0
             tools: httpx
           - python: '3.13'
-            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0
+            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0
           - python: '3.14'
-            pins: sqlalchemy==2.0.31 pydantic==2.12.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0
+            pins: sqlalchemy==2.0.31 pydantic==2.12.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0
           - python: '3.15'
-            pins: sqlalchemy==2.0.31 pydantic==2.14.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0
+            pins: sqlalchemy==2.0.31 pydantic==2.14.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0
             overrides: starlette==0.40.0
             tools: httpx
     env:
