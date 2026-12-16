@@ -18,8 +18,9 @@ request from the page into one checked query and returns the answer DataTables e
 - **The whole request DataTables sends:** paging, multi-column sorting, the global and column searches, SearchBuilder,
   SearchPanes (with `cascadePanes` and `viewTotal`) and ColumnControl's filters and lists
   ([what is covered][coverage]).
-- **SQL and OpenSearch with one declaration:** SQLAlchemy 2, sync or async, on PostgreSQL, MySQL, MariaDB, SQL Server
-  and SQLite, and OpenSearch 2.19 and 3. The column names, the rules and the `fetch` call are the same on each.
+- **SQL and OpenSearch with one declaration:** SQLAlchemy 2, sync or async, on PostgreSQL, MySQL, MariaDB, SQL Server,
+  Oracle and SQLite (DuckDB sync), and OpenSearch 2.19 and 3. The column names, the rules and the `fetch` call are the
+  same on each.
 - **Secure by default:** a client reaches only the columns you declare, a value never becomes query text, and a page
   has a ceiling ([Safety](#safety)).
 - **A user's mistake is an answer, not a crash:** a bad date, number or filter comes back with one of eight stable
@@ -217,7 +218,8 @@ other failure raises.
   `Numeric` column is refused (`invalid_number`) where DuckDB would fail the query. duckdb-engine reads and writes a
   `Numeric` through a float unless the engine sets `supports_native_decimal` ([the entries][databases]).
 - Oracle stores an empty string as NULL, so "empty" is NULL alone there, and a number an Oracle `NUMBER` cannot hold
-  is refused (`invalid_number`) where its driver would fail the query ([the entries][databases]).
+  is refused (`invalid_number`) where its driver would fail the query. python-oracledb writes an aware datetime's wall
+  time in the session's zone, so an app writes UTC under a UTC session ([the entries][databases]).
 - A SQL column with a type of its own, or none, is compared as sent, not folded.
 - On OpenSearch a page in the middle of more than `max_result_window` rows is refused (`page_out_of_range`), where the
   first and last pages work and SQL serves every page ([paging past the window][rules-opensearch]).

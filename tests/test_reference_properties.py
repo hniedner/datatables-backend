@@ -22,8 +22,9 @@ equal code-point order (its `BINARY` collation); on every database the measured 
 
 PRD-F23, a decimal's search text, is the database's own spelling. Each leg measures it once: the values of `DECIMALS`,
 stored in `m`, read back by the dialect's own `CAST(m AS ...)` written in raw SQL (`measured_decimal_text`, never the
-library's expression), and asserts it against the documented spelling (`DECIMAL_TEXT`: fixed scale on PostgreSQL,
-MySQL, MariaDB and SQL Server, `0.30`; SQLite's text of what it stores, `0.3` for 0.30, `0` for 0.00 and
+library's expression; on Oracle, whose `CAST` follows the session, the library's form in raw SQL), and asserts it
+against the documented spelling (`DECIMAL_TEXT`: fixed scale on PostgreSQL, MySQL, MariaDB, SQL Server and DuckDB,
+`0.30`; Oracle's text without trailing zeros, `0.3`; SQLite's text of what it stores, `0.3` for 0.30, `0` for 0.00 and
 `12345678901234568` for each of the first three; PRD section 5, `docs/databases.md`). A mismatch is a finding to
 report, not to model. The measured text is the evaluator's.
 

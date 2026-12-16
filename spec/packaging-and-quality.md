@@ -31,9 +31,11 @@ fetch; the tag names where each is checked (see `README.md`).
   and `ruff` and fail on any error or warning.
 - **SPEC-Q11.1** [review] The behaviour tests call only the public API (`parse_request`, `fetch`, `fetch_sync`, the
   FastAPI dependency); by default they run on SQLite sync and aiosqlite and on OpenSearch through the recording
-  client, and on PostgreSQL, SQL Server, MySQL and OpenSearch in the container jobs, where none is skipped.
+  client, and on PostgreSQL, SQL Server, MySQL, MariaDB, Oracle, DuckDB and OpenSearch in their CI jobs, where none
+  is skipped but a statement for another engine.
 - **SPEC-Q12.1** [CI gate] The `gate` check fails unless every job it needs succeeded. [review] It needs lint,
-  types, tests, install-isolation, minimum-versions, postgresql, mysql, sqlserver and opensearch, and it is the only
+  types, tests, install-isolation, minimum-versions, postgresql, mysql, mariadb, duckdb, oracle, sqlserver and
+  opensearch, and it is the only
   required status check on `main`.
 - **SPEC-Q13.1** [review] The wheel's metadata `License-Expression` is `MIT` and the wheel ships `LICENSE`.
 - **SPEC-Q14.1** [CI opensearch] Each leg of the `opensearch` job runs `tests/test_opensearch_live.py` against its

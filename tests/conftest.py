@@ -28,6 +28,7 @@ from sqlalchemy import SmallInteger
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import create_engine
+from sqlalchemy import text
 from sqlalchemy.dialects import oracle
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import make_url
@@ -245,6 +246,17 @@ ROWS: list[dict[str, Any]] = [
 ]  # fmt: skip
 
 
+def zones_back_on_oracle(connection: Connection | Session, offset: str = '+00:00', from_id: int = 0) -> None:
+    """python-oracledb writes an aware datetime's wall time without its offset, which Oracle then reads in the session's
+    zone (docs/databases.md): on Oracle, `seen_tz`'s wall times get ``offset`` back, in the rows from ``from_id`` on."""
+    bind = connection.get_bind() if isinstance(connection, Session) else connection
+    if bind.dialect.name == 'oracle':
+        update = (
+            'UPDATE dtb_test_people SET seen_tz = FROM_TZ(CAST(seen_tz AS TIMESTAMP), :offset) WHERE id >= :from_id'
+        )
+        connection.execute(text(update), {'offset': offset, 'from_id': from_id})
+
+
 @pytest.fixture
 def database(tmp_path: Path) -> tuple[str, str]:
     """The sync and async URL of a database where the tests' tables (TEST_TABLES) were dropped and
@@ -258,6 +270,7 @@ def database(tmp_path: Path) -> tuple[str, str]:
             Table(name, MetaData()).drop(connection, checkfirst=True)
         metadata.create_all(connection)
         connection.execute(people.insert(), ROWS)
+        zones_back_on_oracle(connection)
     engine.dispose()
     return urls
 

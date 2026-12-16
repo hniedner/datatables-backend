@@ -1,6 +1,6 @@
 """The SQL backend through the public API only: a request in, a response out.
 
-It runs on SQLite, or on the database DTB_SQL_URL names (the container jobs: PostgreSQL, MySQL, SQL Server).
+It runs on SQLite, or on the database DTB_SQL_URL names (the database jobs of ci.yml).
 """
 
 import asyncio
@@ -116,6 +116,7 @@ from .conftest import labelled
 from .conftest import nested
 from .conftest import people
 from .conftest import request
+from .conftest import zones_back_on_oracle
 
 ALL = ('id', 'name', 'email', 'age', 'born', 'seen', 'team')
 COLUMNS = [
@@ -1971,11 +1972,12 @@ def test_a_column_search_finds_a_value_stored_at_another_offset_by_its_utc_day(s
     The row is added in this test's transaction only. SQLite and MySQL store no offset (PRD-F21), so there it is
     written as its UTC time, as such a column holds it, and the test only shows the search works. On PostgreSQL it
     passes with the session-zone text as well, since UTC+14 puts 04:00 UTC on the same day: PostgreSQL's proof is
-    the test above."""
+    the test above. Oracle's `TIMESTAMP WITH TIME ZONE` keeps the offset too, and this is its proof."""
     stored = datetime(2026, 8, 1, 23, 0, tzinfo=timezone(timedelta(hours=-5)))
-    if session.get_bind().dialect.name not in ('postgresql', 'mssql'):
+    if session.get_bind().dialect.name not in ('postgresql', 'mssql', 'oracle'):
         stored = stored.astimezone(UTC)
     session.execute(people.insert(), {'id': 6, 'name': 'Eve', 'team': 'red', 'secret': 's6', 'seen_tz': stored})
+    zones_back_on_oracle(session, '-05:00', from_id=6)
     reflected = Table(people.name, MetaData(), autoload_with=session.connection())
     aware = SQLTable(reflected, [Column('id'), Column('seen_tz')])
     params = request('id', 'seen_tz', column_search={'seen_tz': {'value': '2026-08-02'}})
@@ -3828,6 +3830,27 @@ def test_a_number_an_oracle_number_cannot_hold_is_refused_there(
         assert ids(response) == []
 
 
+def test_a_double_beyond_what_a_decimal_holds_is_searched_and_compared(session: Session):
+    """SPEC-F25.18, SPEC-F23.4: a double-precision column (on Oracle a `BINARY_DOUBLE`) holding 0, 1e200 and -1e-200.
+    Oracle writes a binary float's search text through a NUMBER, which holds neither of the last two, and the search
+    failed the query (ORA-01426); a `BINARY_DOUBLE` binds a float of its own, so `=` `1e200` is no mistake there. On
+    every database a search reads each row's text without failing, `0` finds the zero, and `=` `1e200` finds its row."""
+    doubles = Table(
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('double', Float(53).with_variant(oracle.BINARY_DOUBLE(), 'oracle')),
+    )
+    doubles.create(session.connection())
+    session.execute(
+        doubles.insert(), [{'id': 1, 'double': 0.0}, {'id': 2, 'double': 1e200}, {'id': 3, 'double': -1e-200}]
+    )
+    table = SQLTable(doubles, [Column('id'), Column('double')])
+    assert ids(table.fetch_sync(request('id', 'double', column_search={'double': {'value': 'xyz'}}), session)) == []
+    assert 1 in ids(table.fetch_sync(request('id', 'double', column_search={'double': {'value': '0'}}), session))
+    assert ids(table.fetch_sync(request('id', 'double', **criterion('double', '=', '1e200')), session)) == [2]
+
+
 def test_a_number_reaches_the_database_exactly_where_the_driver_binds_a_decimal_as_a_float(
     database: tuple[str, str],
 ):
@@ -3984,6 +4007,12 @@ def test_a_fraction_on_a_converting_integer_type_is_compared_as_a_float(session:
     table = SQLTable(numbers, [Column('id'), Column('i')])
     assert ids(table.fetch_sync(request('id', 'i', **criterion('i', '>', '7.5')), session)) == [1]
     assert ids(table.fetch_sync(request('id', 'i', **criterion('i', '=', '7.5')), session)) == []
+    # SPEC-F25.18: that float is bound as an Oracle NUMBER, which holds nothing this near to zero
+    tiny = table.fetch_sync(request('id', 'i', **criterion('i', '>', '1.5e-200')), session)
+    if session.get_bind().dialect.name == 'oracle':
+        assert 'at least 1e-130' in refused(tiny, 'invalid_number')
+    else:
+        assert ids(tiny) == [1]
 
 
 class CountedBig(TypeDecorator[int]):
@@ -4209,7 +4238,7 @@ def test_a_number_no_float_holds_is_refused_on_every_number_column(session: Sess
 def test_the_longest_whole_number_a_request_may_hold_is_compared_as_a_float(session: Session):
     """SPEC-F25.4: a float holds every whole number of up to 308 digits and a value is at most 255 characters
     (PRD-F14), so the longest is answered, with no row. A longer one is `value_too_long`, which another test asserts.
-    Oracle's `FLOAT` is a NUMBER, which holds none of 126 digits or more, so it refuses the number (SPEC-F25.18)."""
+    Oracle's `FLOAT` is a NUMBER, which holds no size of 1e126 or more, so it refuses the number (SPEC-F25.18)."""
     numbers = wide(session)
     found = numbers.fetch_sync(request(*WIDE, **criterion('ratio', '=', '9' * 255)), session)
     if session.get_bind().dialect.name == 'oracle':
@@ -6569,6 +6598,7 @@ items = item_table()
 @pytest.fixture
 def item_rows(session: Session) -> None:
     session.execute(people.insert(), ITEM_ROWS)
+    zones_back_on_oracle(session, from_id=11)
 
 
 def case_folded_by_collation(session: Session) -> bool:

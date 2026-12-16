@@ -408,7 +408,11 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `exact` by their 38 digits (`SPEC-F25.12`). [Oracle] `=` on `ratio` with `1e126`, `-1e126` and `-1e-131` →
   errorCode `invalid_number` with `The filter on "ratio" needs a number whose size is below 1e126 and, unless it is
   0, at least 1e-130.`, and on `exact` with 41 ones with `The filter on "exact" needs a number of at most 40
-  significant digits; shorten the number.`, never the driver's `DPY-4003`; the other databases answer them (no row).
+  significant digits; shorten the number.`, never the driver's `DPY-4003`; the other databases answer them (no row),
+  but SQL Server and DuckDB refuse 41 ones on `exact` by their 38 digits. [Oracle] On a type of the app's own over an
+  integer, `>` `1.5e-200` → `invalid_number` (it goes as a float, which a NUMBER cannot hold that near to zero); the
+  other databases answer it. A double-precision column (on Oracle a `BINARY_DOUBLE`) holding 0, 1e200 and -1e-200:
+  `=` `1e200` → its row on every database, and a column search reads each row's text without failing.
 - **SPEC-F26.1** [SQL] SearchBuilder `null` on `note` → rows 1, 2; `!null` → rows 3, 4.
 - **SPEC-F26.2** [OS] SearchBuilder `null` on `note` → rows 1 (a stored `''` is not missing); `!null` → rows 2, 3, 4.
 - **SPEC-F26.3** [SQL] `null` finds the rows holding `''` beside those holding NULL on: a column behind a
@@ -565,8 +569,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `multi_values` list, on the undeclared `extra` → errorCode `invalid_filter`; an empty one is answered (PRD-D6).
 - **SPEC-F42.1** [PostgreSQL] With the session `TimeZone` `America/Los_Angeles`: global search `2024-03-05` → rows 1
   (not row 2); column search `2024-03-06` on `at` → rows 2.
-- **SPEC-F42.2** [SQL Server] Given `at` as `DATETIMEOFFSET` with row 1 stored as `2024-03-06T04:30+05:00`: column
-  search `2024-03-05` on `at` → rows 1.
+- **SPEC-F42.2** [SQL Server, Oracle] Given `at` as `DATETIMEOFFSET` (on Oracle `TIMESTAMP WITH TIME ZONE`) with
+  row 1 stored as `2024-03-06T04:30+05:00`: column search `2024-03-05` on `at` → rows 1.
 - **SPEC-F43.1** [all] SearchBuilder `=` on `active` with `true`, `TRUE`, `True` or `1` → rows 1, 4; with `false` or
   `0` → rows 2.
 - **SPEC-F43.2** [all] `!=` `true` on `active` → rows 2, 3 (NULL passes, PRD-F37); `null` → rows 3; `!null` → rows

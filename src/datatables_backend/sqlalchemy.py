@@ -24,6 +24,7 @@ from typing import assert_never
 from typing import cast
 
 from sqlalchemy import DOUBLE_PRECISION
+from sqlalchemy import TIMESTAMP
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Date
@@ -52,7 +53,6 @@ from sqlalchemy import type_coerce
 from sqlalchemy.dialects.mssql import DATETIMEOFFSET
 from sqlalchemy.dialects.oracle import BINARY_DOUBLE
 from sqlalchemy.dialects.oracle import BINARY_FLOAT
-from sqlalchemy.dialects.oracle import TIMESTAMP as ORACLE_TIMESTAMP
 from sqlalchemy.dialects.postgresql import INTERVAL
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Dialect
@@ -174,7 +174,7 @@ _MSSQL_DECIMAL_DIGITS = 38
 #: The most digits a DuckDB DECIMAL holds
 _DUCKDB_DECIMAL_DIGITS = 38
 #: What an Oracle NUMBER holds, and so what python-oracledb binds as one (a float too): a size below 1e126, none
-#: nearer to zero than 1e-130 but zero itself, and 40 significant digits (MEASURED, python-oracledb 3.x thin mode)
+#: nearer to zero than 1e-130 but zero itself, and 40 significant digits (MEASURED, python-oracledb 26.2.0, thin mode)
 _ORACLE_NUMBER_BELOW = Decimal('1e126')
 _ORACLE_NUMBER_FROM = Decimal('1e-130')
 _ORACLE_NUMBER_DIGITS = 40
@@ -1044,8 +1044,10 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
     sql_type = _stored_type(column)
     needed = filter_needs(declared, 'number', listed=listed)
     if isinstance(sql_type, Integer):
-        return _integer(column, value, needed, declared)
-    if not (isinstance(sql_type, Numeric) and not isinstance(sql_type, Float)):  # a Float is a Numeric to SQLAlchemy
+        return _integer(column, value, needed, declared, dialect)
+    if not (
+        isinstance(sql_type, Numeric) and not isinstance(sql_type, Float)
+    ):  # a Float is a Numeric in SQLAlchemy 2.0
         bound = float(value) if isinstance(value, Decimal) or not -(2**63) <= value < 2**63 else value
         return _oracle_number(bound, sql_type, needed, declared, dialect)
     value = _oracle_number(value, _stored_type(column), needed, declared, dialect)
@@ -1057,10 +1059,10 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
 def _oracle_number[N: int | float | Decimal](
     value: N, sql_type: TypeEngine[object], needed: str, declared: Column, dialect: Dialect
 ) -> N:
-    """``value`` as it is bound, where it is no number an Oracle NUMBER cannot hold, which python-oracledb would refuse
-    to bind (``DPY-4003``), a float too: such a number is the user's mistake. A float has no more digits than a NUMBER
-    holds, so only its size is read. On another database, and on a ``BINARY_DOUBLE`` or ``BINARY_FLOAT`` column, which
-    binds a float of its own type, any number a request may carry is bound."""
+    """``value``, as it is bound. On Oracle a number a NUMBER cannot hold raises ``invalid_number``, as the user's
+    mistake: python-oracledb would refuse to bind it (``DPY-4003``), a float too. A float has no more digits than a
+    NUMBER holds, so only its size is read. On another database, and on a ``BINARY_DOUBLE`` or ``BINARY_FLOAT``
+    column, which binds a float of its own type, any number a request may carry is bound."""
     if dialect.name != 'oracle' or isinstance(sql_type.dialect_impl(dialect), BINARY_DOUBLE | BINARY_FLOAT):
         return value
     exact = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)  # a float as the driver writes it
@@ -1080,13 +1082,13 @@ def _oracle_number[N: int | float | Decimal](
     return value
 
 
-def _integer(column: _Expr, value: int | Decimal, needed: str, declared: Column) -> _Compared:
+def _integer(column: _Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> _Compared:
     """``value`` for an integer column: a whole number must lie in the column's range (``_number`` says how)."""
     # Only a bound of a range under a TypeDecorator has a fraction here (`_whole_bounds`, `_left_out`). It is bound
     # as a float of its own: as the decorator's type, psycopg 3 and asyncpg would cast it to the impl's INTEGER,
     # which rounds 7.5 to 8
     if _fraction(value):
-        return literal(float(value), Float())
+        return literal(_oracle_number(float(value), _stored_type(column), needed, declared, dialect), Float())
     number = int(value)  # 8.0 is the whole number 8
     low, high = _integer_range(_stored_type(column))
     if not low <= number <= high:
@@ -1283,11 +1285,11 @@ def _days(column: _Expr, start: date | None, end: date | None) -> ColumnElement[
     carries a zone."""
     sql_type = _stored_type(column)
 
-    def at(day: date) -> date | datetime:
+    def at(day: date) -> date | datetime | _utc_midnight:
         if not isinstance(sql_type, DateTime):
             return day
         midnight = datetime(day.year, day.month, day.day)
-        return midnight.replace(tzinfo=UTC) if _aware(sql_type) else midnight
+        return _utc_midnight(literal(midnight.replace(tzinfo=UTC), column.type)) if _aware(sql_type) else midnight
 
     parts: list[ColumnElement[bool]] = []
     if start is not None:
@@ -1382,13 +1384,33 @@ def _utc_oracle(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
     which stores no offset, so it is the column itself; an Oracle ``TIMESTAMP(timezone=True)`` stores one."""
     column = element.clauses.clauses[0]
     value = compiler.process(column, **kw)
-    stored = _stored_type(column).dialect_impl(compiler.dialect)
-    return f'SYS_EXTRACT_UTC({value})' if isinstance(stored, ORACLE_TIMESTAMP) else value
+    stored = _stored_type(column).dialect_impl(compiler.dialect)  # a DATE, or a TIMESTAMP that may carry a zone
+    zoned = isinstance(stored, TIMESTAMP) and stored.timezone
+    return f'SYS_EXTRACT_UTC({value})' if zoned else value
 
 
 @compiles(_utc, 'mssql')
 def _utc_mssql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
     return f"SWITCHOFFSET({compiler.process(element.clauses, **kw)}, '+00:00')"
+
+
+class _utc_midnight(FunctionElement[datetime]):  # noqa: N801
+    """A UTC midnight that bounds a timezone-aware column's day (``_days``), bound as it is. python-oracledb writes an
+    aware datetime's wall time without its offset, which Oracle then reads in the session's zone (MEASURED 2026-12-16,
+    python-oracledb 26.2.0), so on Oracle the midnight is given UTC back."""
+
+    type: TypeEngine[datetime] = DateTime(timezone=True)
+    inherit_cache: bool | None = True
+
+
+@compiles(_utc_midnight)
+def _utc_midnight_default(element: _utc_midnight, compiler: SQLCompiler, **kw: object) -> str:
+    return compiler.process(element.clauses, **kw)
+
+
+@compiles(_utc_midnight, 'oracle')
+def _utc_midnight_oracle(element: _utc_midnight, compiler: SQLCompiler, **kw: object) -> str:
+    return f"FROM_TZ(CAST({compiler.process(element.clauses, **kw)} AS TIMESTAMP), '+00:00')"
 
 
 class _day_text(FunctionElement[str]):  # noqa: N801
@@ -1489,11 +1511,12 @@ def _oracle_text(element: _number_text | _cast_text, compiler: SQLCompiler, **kw
     text = f"TO_CHAR({value}, 'TM9')"
     digits = next((kept for kind, kept in _ORACLE_FLOAT_DIGITS.items() if isinstance(stored, kind)), None)
     if digits is not None:
-        # Rounded as a NUMBER, which a CASE would turn back into a binary float. NaN and infinity have no NUMBER, and
-        # zero has no logarithm: they keep their own text (`Nan`, `Inf`, `0`)
+        # Rounded as a NUMBER, which a CASE would turn back into a binary float. NaN, infinity and a size a NUMBER
+        # does not hold (the cast overflows, ORA-01426, or rounds to 0) have no NUMBER, and zero has no logarithm: they
+        # keep Oracle's own text (`Nan`, `Inf`, `0`, `9.9999999999999997E+199`)
         rounded = f'ROUND(CAST({value} AS NUMBER), {digits - 1} - FLOOR(LOG(10, ABS({value}))))'
-        special = f'{value} IS NAN OR {value} IS INFINITE OR {value} = 0'
-        text = f"CASE WHEN {special} THEN {text} ELSE TO_CHAR({rounded}, 'TM9') END"
+        special = f'{value} IS NAN OR {value} IS INFINITE OR {value} = 0 OR NOT ABS({value}) BETWEEN 1e-125 AND 1e125'
+        text = f"CASE WHEN {special} THEN TO_CHAR({value}) ELSE TO_CHAR({rounded}, 'TM9') END"
     return f"REGEXP_REPLACE({text}, '^(-?)\\.', '\\10.')"
 
 
