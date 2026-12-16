@@ -42,6 +42,7 @@ APPROVED = {
     },
     'datatables_backend.sqlalchemy': {'SQLTable'},
     'datatables_backend.opensearch': {'SearchTable', 'IndexColumn', 'TextKind', 'NumberKind', 'partial_answer'},
+    'datatables_backend.elasticsearch': {'SearchTable', 'IndexColumn', 'TextKind', 'NumberKind', 'partial_answer'},
     'datatables_backend.fastapi': {
         'DataTablesParams',
         'parse_datatables_request',
@@ -64,6 +65,16 @@ def test_every_offered_name_exists(module: str):
     namespace: dict[str, object] = {}
     exec(f'from {module} import *', namespace)  # noqa: S102
     assert set(namespace) - {'__builtins__'} == APPROVED[module]
+
+
+def test_the_elasticsearch_module_offers_the_opensearch_modules_own_objects():
+    """SPEC-L1.5: an adopter of Elasticsearch imports from `datatables_backend.elasticsearch` and gets the very objects
+    of the OpenSearch backend; a copy or a subclass would be a second backend to keep in step, and an `isinstance`
+    check against one module's class would refuse the other's."""
+    elastic = importlib.import_module('datatables_backend.elasticsearch')
+    opensearch = importlib.import_module('datatables_backend.opensearch')
+    for name in APPROVED['datatables_backend.opensearch']:
+        assert getattr(elastic, name) is getattr(opensearch, name), name
 
 
 def test_the_version_is_reachable_but_not_offered():

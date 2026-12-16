@@ -23,6 +23,12 @@ and the versioning policy is in the README.
   a `BINARY_DOUBLE` or `BINARY_FLOAT` by its value rounded to 15 or 7 digits. A timezone-aware
   `TIMESTAMP WITH TIME ZONE` is matched by its UTC day. A number an Oracle `NUMBER` cannot hold is `invalid_number`
   instead of a failed query. `docs/databases.md` lists what differs.
+- The OpenSearch backend takes elasticsearch-py's `Elasticsearch` and `AsyncElasticsearch` clients too, which
+  `datatables_backend.elasticsearch` offers under its own name (the same objects), with the extras `elasticsearch`
+  and `elasticsearch-async`: an answer object is read from its `body`, and the mapping check asks with `fields`
+  where the client's `field_caps` declares it. On Elasticsearch, which sorts a `wildcard` field right, the check
+  lets one be sorted by. A cross-cluster answer with a failed remote cluster is partial. Messages that named
+  OpenSearch name the server. CI does not run Elasticsearch yet (#448).
 
 ### Fixed
 

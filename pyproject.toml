@@ -41,6 +41,8 @@ sqlalchemy = ["sqlalchemy>=2.0.31"]
 sqlalchemy-async = ["sqlalchemy[asyncio]>=2.0.31"]
 opensearch = ["opensearch-py>=2.6"]
 opensearch-async = ["opensearch-py[async]>=2.6"]
+elasticsearch = ["elasticsearch>=8.19"]
+elasticsearch-async = ["elasticsearch[async]>=8.19"]
 fastapi = ["fastapi>=0.133", "python-multipart>=0.0.9"]
 
 [project.urls]
@@ -56,6 +58,7 @@ dev = [
     "aiosqlite>=0.20",
     "basedpyright>=1.29",
     "diff-cover>=11",
+    "elasticsearch[async]>=8.19",
     "fastapi>=0.133",
     "httpx2>=2.16",
     "hypothesis>=6.100",
