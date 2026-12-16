@@ -408,8 +408,8 @@ Statements for PRD section 4.3. Form, backends, answers and the `items` fixture:
   `exact` by their 38 digits (`SPEC-F25.12`). [Oracle] `=` on `ratio` with `1e126`, `-1e126` and `-1e-131` →
   errorCode `invalid_number` with `The filter on "ratio" needs a number whose size is below 1e126 and, unless it is
   0, at least 1e-130.`, and on `exact` with 41 ones with `The filter on "exact" needs a number of at most 40
-  significant digits; shorten the number.`, never the driver's `DPY-4003`; the other databases answer them (no row),
-  but SQL Server and DuckDB refuse 41 ones on `exact` by their 38 digits. [Oracle] On a type of the app's own over an
+  significant digits; shorten the number.`, never the driver's `DPY-4003`; the other databases answer these three on
+  `ratio` (no row), and 41 ones on `exact` as they answer 40 ones. [Oracle] On a type of the app's own over an
   integer, `>` `1.5e-200` → `invalid_number` (it goes as a float, which a NUMBER cannot hold that near to zero); the
   other databases answer it. A double-precision column (on Oracle a `BINARY_DOUBLE`) holding 0, 1e200 and -1e-200:
   `=` `1e200` → its row on every database, and a column search reads each row's text without failing.

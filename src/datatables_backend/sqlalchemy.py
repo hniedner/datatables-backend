@@ -1382,11 +1382,15 @@ def _utc_postgresql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
 def _utc_oracle(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
     """A ``TIMESTAMP WITH TIME ZONE`` in UTC. SQLAlchemy writes a ``DateTime(timezone=True)`` on Oracle as a ``DATE``,
     which stores no offset, so it is the column itself; an Oracle ``TIMESTAMP(timezone=True)`` stores one."""
-    column = element.clauses.clauses[0]
-    value = compiler.process(column, **kw)
-    stored = _stored_type(column).dialect_impl(compiler.dialect)  # a DATE, or a TIMESTAMP that may carry a zone
-    zoned = isinstance(stored, TIMESTAMP) and stored.timezone
-    return f'SYS_EXTRACT_UTC({value})' if zoned else value
+    value = compiler.process(element.clauses, **kw)
+    return f'SYS_EXTRACT_UTC({value})' if _zoned_on_oracle(element, compiler) else value
+
+
+def _zoned_on_oracle(element: _utc | _utc_midnight, compiler: SQLCompiler) -> bool:
+    """Whether the expression ``element`` wraps is an Oracle ``TIMESTAMP WITH TIME ZONE``, not the ``DATE`` that
+    SQLAlchemy creates for a ``DateTime(timezone=True)``."""
+    stored = _stored_type(element.clauses.clauses[0]).dialect_impl(compiler.dialect)
+    return isinstance(stored, TIMESTAMP) and bool(stored.timezone)
 
 
 @compiles(_utc, 'mssql')
@@ -1395,9 +1399,11 @@ def _utc_mssql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
 
 
 class _utc_midnight(FunctionElement[datetime]):  # noqa: N801
-    """A UTC midnight that bounds a timezone-aware column's day (``_days``), bound as it is. python-oracledb writes an
-    aware datetime's wall time without its offset, which Oracle then reads in the session's zone (MEASURED 2026-12-16,
-    python-oracledb 26.2.0), so on Oracle the midnight is given UTC back."""
+    """A UTC midnight that bounds a timezone-aware column's day (``_days``), bound as it is, as the column's type.
+    python-oracledb writes an aware datetime's wall time without its offset, which Oracle then reads in the session's
+    zone (MEASURED 2026-12-16, python-oracledb 26.2.0), so on Oracle a midnight for a ``TIMESTAMP WITH TIME ZONE`` is
+    given UTC back. The ``DATE`` SQLAlchemy creates for a ``DateTime(timezone=True)`` there stores the UTC wall time
+    (PRD-F21) and gets the midnight as it is."""
 
     type: TypeEngine[datetime] = DateTime(timezone=True)
     inherit_cache: bool | None = True
@@ -1410,7 +1416,8 @@ def _utc_midnight_default(element: _utc_midnight, compiler: SQLCompiler, **kw: o
 
 @compiles(_utc_midnight, 'oracle')
 def _utc_midnight_oracle(element: _utc_midnight, compiler: SQLCompiler, **kw: object) -> str:
-    return f"FROM_TZ(CAST({compiler.process(element.clauses, **kw)} AS TIMESTAMP), '+00:00')"
+    midnight = compiler.process(element.clauses, **kw)
+    return f"FROM_TZ(CAST({midnight} AS TIMESTAMP), '+00:00')" if _zoned_on_oracle(element, compiler) else midnight
 
 
 class _day_text(FunctionElement[str]):  # noqa: N801

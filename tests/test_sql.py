@@ -1964,9 +1964,9 @@ def test_the_global_search_finds_a_timezone_aware_column_by_its_utc_day(session:
     reason='duckdb-engine cannot reflect a table under SQLAlchemy 2.1: it reads pg_catalog.pg_collation (#440)',
 )
 def test_a_column_search_finds_a_value_stored_at_another_offset_by_its_utc_day(session: Session):
-    """SPEC-F42.2, SQL Server's proof, on the table as the database describes it: 2026-08-01 23:00 at -05:00 is
-    2026-08-02 04:00 UTC, and the day text of a `DATETIMEOFFSET` is the day in the offset it was stored with. A
-    reflected `DATETIMEOFFSET` is SQLAlchemy's SQL Server type, which does not say `timezone=True`, so this is also
+    """SPEC-F42.2, SQL Server's and Oracle's proof, on the table as the database describes it: 2026-08-01 23:00 at
+    -05:00 is 2026-08-02 04:00 UTC, and the day text of a `DATETIMEOFFSET` is the day in the offset it was stored with.
+    A reflected `DATETIMEOFFSET` is SQLAlchemy's SQL Server type, which does not say `timezone=True`, so this is also
     the proof that such a column is known to carry a zone.
 
     The row is added in this test's transaction only. SQLite and MySQL store no offset (PRD-F21), so there it is
@@ -1982,6 +1982,23 @@ def test_a_column_search_finds_a_value_stored_at_another_offset_by_its_utc_day(s
     aware = SQLTable(reflected, [Column('id'), Column('seen_tz')])
     params = request('id', 'seen_tz', column_search={'seen_tz': {'value': '2026-08-02'}})
     assert ids(aware.fetch_sync(params, session)) == [6]
+
+
+def test_a_zoned_type_the_database_stores_without_its_zone_compares_the_day_it_stores(session: Session):
+    """PRD-F21: a `DateTime(timezone=True)` written in UTC is matched by that day on every database, also where it
+    stores no offset (SQLite, a MySQL `DATETIME`, and on Oracle a `DATE`). On Oracle a bound given UTC with `FROM_TZ`
+    made the `DATE` read in the session's zone (UTC-10 in CI), and 23:59 on the 15th fell on the 16th."""
+    stamps = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('aware', DateTime(timezone=True)),
+    )
+    stamps.create(session.connection())
+    session.execute(stamps.insert(), [{'id': 1, 'aware': datetime(2026, 7, 15, 23, 59, tzinfo=UTC)}])
+    shown = SQLTable(stamps, [Column('id'), Column('aware')])
+    assert ids(shown.fetch_sync(request('id', 'aware', **criterion('aware', '=', '2026-07-15')), session)) == [1]
+    assert ids(shown.fetch_sync(request('id', 'aware', **criterion('aware', '=', '2026-07-16')), session)) == []
 
 
 def test_the_day_text_of_a_column_without_a_zone_is_the_day_it_stores(session: Session):

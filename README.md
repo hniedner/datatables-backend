@@ -19,8 +19,8 @@ request from the page into one checked query and returns the answer DataTables e
   SearchPanes (with `cascadePanes` and `viewTotal`) and ColumnControl's filters and lists
   ([what is covered][coverage]).
 - **SQL and OpenSearch with one declaration:** SQLAlchemy 2, sync or async, on PostgreSQL, MySQL, MariaDB, SQL Server,
-  Oracle and SQLite (DuckDB sync), and OpenSearch 2.19 and 3. The column names, the rules and the `fetch` call are the
-  same on each.
+  Oracle, DuckDB (sync only) and SQLite, and OpenSearch 2.19 and 3. The column names, the rules and the `fetch` call are
+  the same on each.
 - **Secure by default:** a client reaches only the columns you declare, a value never becomes query text, and a page
   has a ceiling ([Safety](#safety)).
 - **A user's mistake is an answer, not a crash:** a bad date, number or filter comes back with one of eight stable

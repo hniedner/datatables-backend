@@ -373,8 +373,8 @@ unless an entry says otherwise.
   zero (`0.7`, `12.5`), so the search finds what the table shows. A `NUMBER(10, 2)` keeps no trailing zeros: 12.50 is
   `12.5`, as on SQLite. A `BINARY_DOUBLE` is rounded to 15 significant digits and a `BINARY_FLOAT` to 7 first, as
   Oracle has no shortest text of a binary float: a value that needs 16 or 17 digits, such as 0.1 + 0.2, which the
-  table shows as 0.30000000000000004, is searched as `0.3`. A binary float a `NUMBER` cannot hold (a size of 1e125 or
-  more, or below 1e-125), NaN and infinity keep Oracle's own text: 1e200 is `9.9999999999999997E+199`. Oracle's `FLOAT`,
+  table shows as 0.30000000000000004, is searched as `0.3`. A binary float a `NUMBER` cannot hold (a size above 1e125
+  or below 1e-125), NaN and infinity keep Oracle's own text: 1e200 is `9.9999999999999997E+199`. Oracle's `FLOAT`,
   `REAL` and `DOUBLE PRECISION` are decimal numbers and are written whole.
 - **Example:** a `BINARY_DOUBLE` holding 0.7 is found by `0.7`; its full text is `.69999999999999996`.
 - **How it is known:** MEASURED (`CAST`, `TO_CHAR(x, 'TM9')` and the session's `NLS_DATE_FORMAT` of `DD-MON-RR`);
@@ -410,7 +410,7 @@ unless an entry says otherwise.
   with `FROM_TZ(CAST(seen AS TIMESTAMP), '+00:00')` (`tests/conftest.py`, `zones_back_on_oracle`).
 - **How it is known:** MEASURED (`user_tab_columns` lists the generic column as `DATE`; the values above read back
   through `TO_CHAR(..., 'TZH:TZM')`); the UTC-day tests run on the zoned column in the `oracle` job, among them
-  SPEC-F42.2's value stored at -05:00.
+  SPEC-F42.2's test, with a value stored at -05:00.
 - **Requirement:** PRD-F21, PRD-F42.
 
 ## Every SQL database
