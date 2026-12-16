@@ -2384,7 +2384,8 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** OpenSearch and Elasticsearch
   - **Requirement:** PRD-D8
 - On Elasticsearch 8.19 case folds for ASCII letters only in a substring search and in an exact match, as on OpenSearch
-  before 3.1; Elasticsearch 9 folds letters outside ASCII too (SPEC-L1.7).
+  before 3.1; Elasticsearch 9.5.7 folds letters outside ASCII too (SPEC-L1.7; 9.0 to 9.4 are not run, INFERRED to fold
+  as 9.5.7 does).
   - **Between:** Elasticsearch 8.19 and Elasticsearch 9; Elasticsearch 8.19 and OpenSearch from 3.1 on
   - **Requirement:** PRD-F9
 - On OpenSearch a `float` or `half_float` field rounds a tiny positive number (`1e-50` on `float`) to zero, so `=` and a

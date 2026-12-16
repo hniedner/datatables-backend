@@ -1094,7 +1094,7 @@ Elasticsearch too, under those names.
 - **How it is known:** MEASURED 2026-12-16 on dtb-vm: client 9.6.2 against 8.19.26 fails every test at the first index
   creation (`BadRequestError(400)`); client 8.19.0 passes the live suite on 8.19.26 and on 9.5.7 (466 tests each).
   CI's 8.19.26 leg runs client 8.x and checks it.
-- **Requirement:** PRD-L1, PRD-Q14.
+- **Requirement:** PRD-L1, PRD-Q2.
 
 ### A number outside the range of a wrongly declared field finds nothing
 
@@ -1123,7 +1123,9 @@ with Elasticsearch's answers.
   - A `keyword` field mapped `index: false` answers `contains`, `starts` and `ends` from its doc values, so it finds
     what an indexed field finds, and `check_mapping` lets a searchable column read it (`_field_caps` calls it
     searchable). Such a search reads the doc values of every document: it costs a scan of the index.
-- **What to do:** nothing for the sort. Index a `keyword` field that is searched often by substring.
+- **What to do:** nothing for the sort. Index a `keyword` field that is searched often by substring. A proxy that
+  drops the `x-elastic-product` header, or a client wrapper that returns plain dicts, makes the check read the answer
+  as OpenSearch's: it then refuses a sort on a `wildcard` field and a searchable column on an unindexed `keyword`.
 - **How it is known:** pinned by `tests/test_opensearch_live.py` (SPEC-L1.3, SPEC-L1.7), which CI's `elasticsearch`
   job runs on 9.5.7 and 8.19.26. The cost of the scan: INFERRED, not measured.
 - **Requirement:** PRD-D8.

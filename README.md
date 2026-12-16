@@ -19,8 +19,8 @@ request from the page into one checked query and returns the answer DataTables e
   SearchPanes (with `cascadePanes` and `viewTotal`) and ColumnControl's filters and lists
   ([what is covered][coverage]).
 - **SQL, OpenSearch and Elasticsearch with one declaration:** SQLAlchemy 2, sync or async, on PostgreSQL, MySQL,
-  MariaDB, SQL Server, Oracle, DuckDB (sync only) and SQLite; OpenSearch 2.19 and 3; and Elasticsearch 8.19 and 9. The
-  column names, the rules and the `fetch` call are the same on each.
+  MariaDB, SQL Server, Oracle, DuckDB (sync only) and SQLite; OpenSearch 2.19 and 3; and Elasticsearch 8.19 and 9 (CI
+  runs 9.5.7). The column names, the rules and the `fetch` call are the same on each.
 - **Secure by default:** a client reaches only the columns you declare, a value never becomes query text, and a page
   has a ceiling ([Safety](#safety)).
 - **A user's mistake is an answer, not a crash:** a bad date, number or filter comes back with one of eight stable
@@ -54,7 +54,7 @@ Pick the extras for your stack:
 | `opensearch` | `opensearch-py` | OpenSearch, sync |
 | `opensearch-async` | `opensearch-py` and aiohttp | OpenSearch, async |
 | `elasticsearch` | `elasticsearch-py` (add `elasticsearch<9` for an 8.x server) | Elasticsearch, sync |
-| `elasticsearch-async` | `elasticsearch-py` and aiohttp | Elasticsearch, async |
+| `elasticsearch-async` | `elasticsearch-py` and aiohttp (add `elasticsearch[async]<9` for an 8.x server) | Elasticsearch, async |
 | `fastapi` | FastAPI and python-multipart | the FastAPI dependency |
 
 Import from `datatables_backend` and from its `sqlalchemy`, `opensearch`, `elasticsearch` and `fastapi` modules; any

@@ -14,7 +14,7 @@ datatables-backend is not affiliated with or endorsed by DataTables or SpryMedia
 |---|---|---|---|
 | Data source | SQLAlchemy 2 (Core tables, joins, subqueries), OpenSearch and Elasticsearch | SQLAlchemy 2 Core | a SQLAlchemy ORM `Query` (major not stated) |
 | Async SQLAlchemy | yes (`AsyncSession`, `AsyncConnection`) | no: synchronous execution only | no: a synchronous `Query` only |
-| OpenSearch or Elasticsearch | OpenSearch 2.19 and 3, Elasticsearch 8.19 and 9 | no | no |
+| OpenSearch or Elasticsearch | OpenSearch 2.19 and 3, Elasticsearch 8.19 and 9 (9.5.7 tested) | no | no |
 | SearchBuilder | yes | yes | no handling |
 | SearchPanes | yes, with `cascadePanes` and `viewTotal` | yes (in the code; its manual does not name it) | no handling |
 | ColumnControl | yes | yes | no handling |
