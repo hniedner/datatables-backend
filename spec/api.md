@@ -106,3 +106,20 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` values in `ci.yml`, each entry's versions are its jobs' image tags (for a job
   without a service, the `uv.lock` version of the package named as the dialect), and the
   OpenSearch entry's versions are the `opensearch` job's matrix versions.
+- **SPEC-L1.1** [OS] An answer object whose `body` is the answer, as elasticsearch-py's `ObjectApiResponse` is (no
+  `Mapping` itself), is read from its `body`: `fetch_sync` and `fetch` answer the base request and a request whose
+  counts run first with the rows and counts the plain answers give, and `partial_answer` reads it as it reads its
+  `body`. An answer that is no `Mapping` and whose `body` is none stays unverifiable (`PartialResultError`).
+- **SPEC-L1.2** [OS] `check_mapping_sync` and `check_mapping` with a client whose `field_caps` declares `fields`, as
+  elasticsearch-py's does, ask with `fields` as a list of the fields of `SPEC-D8.4` and `include_unmapped=True`,
+  never with `params`; a client whose `field_caps` does not declare it is asked through `params` as before. The
+  answer object is read from its `body`. elasticsearch-py's `Elasticsearch` and `AsyncElasticsearch` fit the client
+  types of `fetch_sync`, `fetch`, `check_mapping_sync` and `check_mapping` (checked by basedpyright).
+- **SPEC-L1.3** [OS] A `field_caps` answer whose headers say `x-elastic-product: Elasticsearch` fits an orderable
+  column and the key whose sort field is `wildcard` (Elasticsearch 9.5.7 and 8.19.26 sort it right both ways,
+  MEASURED 2026-12-16); without that header such a column raises as `SPEC-D8.7` says. A wildcard field still raises
+  for a column declared `options=True` on both.
+- **SPEC-L1.4** [OS] A search answer with `_clusters.failed` 1 and `_clusters.skipped` 0, every shard of `_shards`
+  successful, → `PartialResultError` raised (Elasticsearch reports a remote cluster that failed there).
+- **SPEC-L1.5** [OS] `datatables_backend.elasticsearch` exports `SearchTable`, `IndexColumn`, `TextKind`,
+  `NumberKind` and `partial_answer`, each the same object as `datatables_backend.opensearch`'s.

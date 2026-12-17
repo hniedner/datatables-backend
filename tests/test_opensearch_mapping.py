@@ -3,10 +3,17 @@
 
 import asyncio
 from collections.abc import Mapping
+from collections.abc import Sequence
 import logging
 import re
 from typing import Any
+from typing import cast
 
+from elastic_transport import ApiResponseMeta
+from elastic_transport import ObjectApiResponse
+from elasticsearch import AsyncElasticsearch
+from elasticsearch import AuthorizationException as ElasticAuthorizationException
+from elasticsearch import Elasticsearch
 from opensearchpy import AsyncOpenSearch
 from opensearchpy import OpenSearch
 from opensearchpy.exceptions import AuthenticationException
@@ -19,6 +26,9 @@ from datatables_backend import Column
 from datatables_backend import SchemaError
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
+
+from .conftest import elastic_answer
+from .conftest import request
 
 
 def caps(
@@ -93,6 +103,48 @@ def conforming(sync: OpenSearch, asynchronous: AsyncOpenSearch):
     """Never called: basedpyright checks that opensearch-py's clients fit the check's client protocols, so that a
     protocol asking for a keyword the real `field_caps` does not declare fails here, not in an adopter's type check."""
     return TABLE.check_mapping_sync(sync), TABLE.check_mapping(asynchronous)
+
+
+class ElasticMapped:
+    """Answers `field_caps` as elasticsearch-py does: its signature declares `fields` and `include_unmapped` and no
+    `params`, and its answer is an `ObjectApiResponse` whose headers name `product` (None: no such header)."""
+
+    def __init__(
+        self, fields: Mapping[str, Any], *, product: str | None = 'Elasticsearch', error: Exception | None = None
+    ):
+        self.fields = fields
+        self.product = product
+        self.error = error
+        self.asked: list[tuple[str, object, object]] = []
+
+    def field_caps(self, *, index: str, fields: Sequence[str], include_unmapped: bool) -> ObjectApiResponse[Any]:
+        self.asked.append((index, fields, include_unmapped))
+        if self.error is not None:
+            raise self.error
+        found = {name: self.fields[name] for name in fields if name in self.fields}
+        return elastic_answer({'indices': ['docs'], 'fields': found}, product=self.product)
+
+
+class AsyncElasticMapped:
+    """`ElasticMapped` behind an async `field_caps`."""
+
+    def __init__(self, fields: Mapping[str, Any], **options: Any):
+        self.mapped = ElasticMapped(fields, **options)
+
+    async def field_caps(self, *, index: str, fields: Sequence[str], include_unmapped: bool) -> ObjectApiResponse[Any]:
+        return self.mapped.field_caps(index=index, fields=fields, include_unmapped=include_unmapped)
+
+
+def conforming_elastic(sync: Elasticsearch, asynchronous: AsyncElasticsearch):
+    """Never called: SPEC-L1.2, basedpyright checks that elasticsearch-py's clients fit the client types of the
+    check and of both fetches, so that an adopter's type check accepts them."""
+    params = request('id')
+    return (
+        TABLE.check_mapping_sync(sync),
+        TABLE.check_mapping(asynchronous),
+        TABLE.fetch_sync(params, sync),
+        TABLE.fetch(params, asynchronous),
+    )
 
 
 def checked(fields: Mapping[str, Any], table: SearchTable = TABLE, **options: Any) -> bool:
@@ -438,3 +490,78 @@ def test_an_option_list_on_a_text_column_reads_its_keyword_sub_field():
     assert checked(fitting, table) is True
     text = mismatch({**fitting, 'title.keyword': caps('wildcard')}, table)
     assert re.search(r'"title".*option', text, re.DOTALL)
+
+
+def test_a_client_whose_field_caps_declares_fields_is_asked_with_a_list_and_read_from_its_body():
+    """SPEC-L1.2: elasticsearch-py's `field_caps` takes `fields` and `include_unmapped` and has no `params`, so asked
+    as opensearch-py is, the check fails with a TypeError before it starts. It is asked for the fields of `SPEC-D8.4`
+    as a list, with `include_unmapped=True`, and its answer object is judged by its `body`: a fitting mapping returns
+    True and one that does not fit raises, so an answer taken for fitting without being read is caught. `Mapped`, which
+    declares `params`, is asked through `params` as before by every other test here."""
+    client = ElasticMapped(FITTING)
+    assert TABLE.check_mapping_sync(client) is True
+    [(index, fields, include_unmapped)] = client.asked
+    assert (index, include_unmapped) == ('docs', True)
+    assert isinstance(fields, list)
+    assert sorted(cast('list[str]', fields)) == sorted(FITTING)
+    with pytest.raises(SchemaError, match='"pages"'):
+        TABLE.check_mapping_sync(ElasticMapped({**FITTING, 'pages': caps('long')}))
+
+
+def test_the_async_check_asks_a_client_whose_field_caps_declares_fields_the_same_way():
+    """SPEC-L1.2 through `check_mapping`, which makes its own call."""
+    client = AsyncElasticMapped(FITTING)
+    assert asyncio.run(TABLE.check_mapping(client)) is True
+    [(_, fields, include_unmapped)] = client.mapped.asked
+    assert (sorted(cast('list[str]', fields)), include_unmapped) == (sorted(FITTING), True)
+    with pytest.raises(SchemaError, match='"pages"'):
+        asyncio.run(TABLE.check_mapping(AsyncElasticMapped({**FITTING, 'pages': caps('long')})))
+
+
+@pytest.mark.parametrize(
+    ('columns', 'mapped'),
+    [
+        pytest.param([IndexColumn('code', text='keyword')], {'code': caps('wildcard')}, id='column'),
+        pytest.param(
+            [Column('code')],
+            {'code': caps('text', aggregatable=False), 'code.keyword': caps('wildcard')},
+            id='sub-field',
+        ),
+        pytest.param([], {'id': caps('wildcard')}, id='key'),
+    ],
+)
+def test_elasticsearch_sorts_a_wildcard_field_right_so_it_fits_an_orderable_column_and_the_key(
+    columns: list[Column], mapped: dict[str, Any]
+):
+    """SPEC-L1.3: an answer whose headers say `x-elastic-product: Elasticsearch` comes from a server that sorts a
+    `wildcard` field right both ways (MEASURED on 9.5.7 and 8.19.26), so the column sorted by it, and the key, fit;
+    the same answer without that header raises as `SPEC-D8.7` says, as OpenSearch sorts it wrongly. Catches the
+    header ignored either way: Elasticsearch's tables refused at start-up, or OpenSearch's wrong order let through."""
+    table = SearchTable('docs', [IndexColumn('id', text='keyword'), *columns], unique_key='id')
+    fields = {'id': caps('keyword'), **mapped}
+    assert table.check_mapping_sync(ElasticMapped(fields)) is True
+    assert asyncio.run(table.check_mapping(AsyncElasticMapped(fields))) is True  # its own call, its own answer
+    with pytest.raises(SchemaError, match='wildcard'):
+        table.check_mapping_sync(ElasticMapped(fields, product=None))
+
+
+def test_elasticsearchs_refusal_of_the_privilege_returns_false_through_both_checks(caplog: pytest.LogCaptureFixture):
+    """SPEC-L1.2 with `SPEC-D8.6`: elasticsearch-py's 403 is its own `AuthorizationException`, whose status lives in
+    its `meta`; read as no 403, a user without the privilege would fail at start-up instead of being warned."""
+    meta = elastic_answer({}).meta
+    refusal = ElasticAuthorizationException(
+        'security_exception', ApiResponseMeta(403, '1.1', meta.headers, 0.0, meta.node), {'status': 403}
+    )
+    assert TABLE.check_mapping_sync(ElasticMapped(FITTING, error=refusal)) is False
+    assert asyncio.run(TABLE.check_mapping(AsyncElasticMapped(FITTING, error=refusal))) is False
+    assert [record.getMessage().split(':')[0] for record in caplog.records] == ['datatables_mapping_not_checked'] * 2
+
+
+def test_an_option_list_on_a_wildcard_field_is_a_schema_error_on_elasticsearch_too():
+    """SPEC-L1.3: the header lifts only the sort finding; a `terms` aggregation on a `wildcard` field is still
+    reported for a column declared `options=True` (`SPEC-D8.10`). The column is not sorted by, so the list is the
+    only finding there is: catches a header that lifts every `wildcard` finding."""
+    listed = IndexColumn('code', text='keyword', orderable=False, options=True)
+    table = SearchTable('docs', [IndexColumn('id', text='keyword'), listed], unique_key='id')
+    with pytest.raises(SchemaError, match=r'(?s)"code".*option'):
+        table.check_mapping_sync(ElasticMapped({'id': caps('keyword'), 'code': caps('wildcard')}))

@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from collections.abc import Callable
 from collections.abc import Iterator
+from collections.abc import Mapping
 from datetime import UTC
 from datetime import date
 from datetime import datetime
@@ -13,6 +14,10 @@ from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
 
+from elastic_transport import ApiResponseMeta
+from elastic_transport import HttpHeaders
+from elastic_transport import NodeConfig
+from elastic_transport import ObjectApiResponse
 from hypothesis import HealthCheck
 from hypothesis import settings
 from hypothesis import strategies as st
@@ -616,3 +621,14 @@ NUMBER_EDGES = [
 def number_edge(name: str) -> Any:
     """The `NUMBER_EDGES` pair with this id, for a test that wants a few of them."""
     return next(edge for edge in NUMBER_EDGES if edge.id == name)
+
+
+def elastic_answer(body: Mapping[str, Any], *, product: str | None = 'Elasticsearch') -> ObjectApiResponse[Any]:
+    """``body`` as elasticsearch-py answers it: an ``ObjectApiResponse``, which is no ``Mapping``, whose ``meta``
+    carries the response headers; ``product`` is the ``x-elastic-product`` header, which Elasticsearch sends and
+    OpenSearch does not (None leaves it out)."""
+    headers = HttpHeaders(
+        {'content-type': 'application/json'} | ({} if product is None else {'x-elastic-product': product})
+    )
+    meta = ApiResponseMeta(200, '1.1', headers, 0.0, NodeConfig('http', 'localhost', 9200))
+    return ObjectApiResponse(body=body, meta=meta)

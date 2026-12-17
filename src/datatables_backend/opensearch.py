@@ -1,11 +1,12 @@
-"""DataTables from an OpenSearch index, with the sync or the async client.
+"""DataTables from an OpenSearch or Elasticsearch index, with the sync or the async client.
 
     reports = SearchTable('reports', [IndexColumn('title', text='text'), IndexColumn('id', text='keyword'),
                                       Column('created', type='date')], unique_key='id')
     response = await reports.fetch(params, AsyncOpenSearch(...))
 
 Requests are plain bodies (``client.search(index=..., body=...)``): no DSL library is needed, and any client with
-that call shape works.
+that call shape works: opensearch-py's and elasticsearch-py's (``datatables_backend.elasticsearch`` offers the same
+names).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import replace
 from decimal import Decimal
+import inspect
 import json
 import logging
 import struct
@@ -147,6 +149,8 @@ _MAX_RESULT_WINDOW = 10_000
 #: The document's own id: a metadata field, read from the hit (never from ``_source``). OpenSearch deprecates sorting
 #: on it (field data), so a column for it is neither orderable nor a key, and it has no text to search
 _DOCUMENT_ID = '_id'
+#: The header Elasticsearch sends on every answer, and elasticsearch-py checks (``_from_elasticsearch``)
+_PRODUCT = 'x-elastic-product'
 #: The aggregation of the counts search that holds the selection of the pane changed last (PRD-R8)
 _SELECTED = 'selected'
 
@@ -160,14 +164,15 @@ class IndexColumn(Column):
     ``SchemaError``.
 
     A column whose field is the document id, ``_id``, reads the hit's id. It is never searchable, whatever its
-    ``searchable`` says (an id has no text to match), and never orderable: OpenSearch deprecates sorting on ``_id``, so
+    ``searchable`` says (an id has no text to match), and never orderable: the server deprecates sorting on ``_id``, so
     ``orderable=True`` on it raises ``SchemaError``, and so do a ``search_value``, a ``text`` and a ``number``: nothing
     would read them. The same holds for a ``search_value`` or a ``number`` on any column declared ``searchable=False``,
     and for a ``text`` on one that is also ``orderable=False`` and is not the key (see ``docs/rules.md``).
 
-    A number column (``type='number'``) says the mapping type of its field with ``number``. A number that OpenSearch
-    refuses for that type is then answered with ``invalid_number`` before the query (PRD-D23), where it would otherwise
-    fail the request with the client's ``RequestError``. A searchable number column without it, a plain ``Column``
+    A number column (``type='number'``) says the mapping type of its field with ``number``. A number that the server
+    refuses for that type is then answered with ``invalid_number`` before the query (PRD-D23), where OpenSearch would
+    otherwise fail the request with the client's ``RequestError`` and Elasticsearch find nothing (MEASURED
+    2026-12-16). A searchable number column without it, a plain ``Column``
     included, raises ``SchemaError``; one that no filter reaches (``searchable=False``, or the document id) needs none.
     A ``number`` other than ``None`` on a column that is not a number column raises
     ``SchemaError``, and so does a ``text`` or a ``number`` other than ``None`` that is none of the kinds. A ``double``
@@ -207,27 +212,70 @@ class _CountAnswer(TypedDict):
     count: int
 
 
-#: The client protocols' answers are typed ``Mapping[str, object]``, so that any client, or a wrapper typed
-#: ``-> dict[str, Any]``, fits; each reader casts the answer to OpenSearch's shape above once
+#: The client protocols give the body as a ``dict``, which elasticsearch-py's ``Dict[str, Any]`` takes (as do
+#: opensearch-py's ``Any`` and a wrapper typed ``Mapping``), and type the answer ``object``: opensearch-py answers a
+#: dict, elasticsearch-py an ``ObjectApiResponse``, which is no ``Mapping`` and holds the answer in ``body``
+#: (``_body``). Each reader casts the answer to the shape above once
 class _SyncClient(Protocol):
-    def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]: ...
-    def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]: ...
+    def search(self, *, index: str, body: dict[str, object]) -> object: ...
+    def count(self, *, index: str, body: dict[str, object]) -> object: ...
 
 
 class _AsyncClient(Protocol):
-    def search(self, *, index: str, body: Mapping[str, object]) -> Awaitable[Mapping[str, object]]: ...
-    def count(self, *, index: str, body: Mapping[str, object]) -> Awaitable[Mapping[str, object]]: ...
+    def search(self, *, index: str, body: dict[str, object]) -> Awaitable[object]: ...
+    def count(self, *, index: str, body: dict[str, object]) -> Awaitable[object]: ...
 
 
-#: What the start-up check asks of a client: `_field_caps` only, so a client for requests need not offer it. The
-#: fields go in ``params``, which opensearch-py's signature has; its ``fields`` keyword is read by a decorator, which a
-#: type checker does not see
-class _SyncMappingClient(Protocol):
-    def field_caps(self, *, index: str, params: Mapping[str, str]) -> Mapping[str, object]: ...
+#: What the start-up check asks of a client: `_field_caps` only, so a client for requests need not offer it.
+#: opensearch-py's signature has ``params``, and its ``fields`` keyword is read by a decorator, which a type checker
+#: does not see; elasticsearch-py's declares ``fields``, a field of the request body, and deprecates ``params``. So a
+#: client is asked the way its ``field_caps`` declares (``_ask_field_caps``)
+class _SyncParamsCaps(Protocol):
+    def field_caps(self, *, index: str, params: Mapping[str, str]) -> object: ...
 
 
-class _AsyncMappingClient(Protocol):
-    def field_caps(self, *, index: str, params: Mapping[str, str]) -> Awaitable[Mapping[str, object]]: ...
+class _SyncFieldsCaps(Protocol):
+    def field_caps(self, *, index: str, fields: list[str], include_unmapped: bool) -> object: ...
+
+
+class _AsyncParamsCaps(Protocol):
+    def field_caps(self, *, index: str, params: Mapping[str, str]) -> Awaitable[object]: ...
+
+
+class _AsyncFieldsCaps(Protocol):
+    def field_caps(self, *, index: str, fields: list[str], include_unmapped: bool) -> Awaitable[object]: ...
+
+
+type _SyncMappingClient = _SyncParamsCaps | _SyncFieldsCaps
+type _AsyncMappingClient = _AsyncParamsCaps | _AsyncFieldsCaps
+
+
+def _ask_field_caps(client: _SyncMappingClient | _AsyncMappingClient, index: str, fields: list[str]) -> object:
+    """Call ``client.field_caps`` for ``fields`` with ``include_unmapped``, without which OpenSearch leaves out the
+    ``unmapped`` entry of a field some indices do not map (MEASURED by CI on 3.10.0 and 2.19.7, #418), which the key is
+    checked for. It is asked with keywords when its signature declares ``fields`` (elasticsearch-py, where one
+    comma-joined string would be one field name), else through ``params`` (opensearch-py, and a client written for
+    1.0)."""
+    if 'fields' in inspect.signature(client.field_caps).parameters:
+        return cast('_SyncFieldsCaps', client).field_caps(index=index, fields=fields, include_unmapped=True)
+    params = {'fields': ','.join(fields), 'include_unmapped': 'true'}
+    return cast('_SyncParamsCaps', client).field_caps(index=index, params=params)
+
+
+def _body(answer: object) -> object:
+    """An answer as the mapping it holds: itself when it is one, else its ``body`` when that is one (elasticsearch-py's
+    ``ObjectApiResponse``), else itself, which ``partial_answer`` then calls unverifiable."""
+    if isinstance(answer, Mapping):
+        return cast('Mapping[str, object]', answer)
+    body: object = getattr(answer, 'body', None)
+    return cast('Mapping[str, object]', body) if isinstance(body, Mapping) else answer
+
+
+def _from_elasticsearch(answer: object) -> bool:
+    """Whether an answer says it comes from Elasticsearch: elasticsearch-py checks the header on every answer, and
+    keeps the headers in ``meta``. A plain mapping carries none, so it reads as OpenSearch."""
+    headers: object = getattr(getattr(answer, 'meta', None), 'headers', None)
+    return isinstance(headers, Mapping) and cast('Mapping[str, object]', headers).get(_PRODUCT) == 'Elasticsearch'
 
 
 class _SyncOS(SyncWaits):
@@ -237,10 +285,12 @@ class _SyncOS(SyncWaits):
         self.client: _SyncClient = client
 
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
-        return self.client.search(index=index, body=body)
+        answer = self.client.search(index=index, body=cast('dict[str, object]', body))
+        return cast('Mapping[str, object]', _body(answer))
 
     async def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
-        return self.client.count(index=index, body=body)
+        answer = self.client.count(index=index, body=cast('dict[str, object]', body))
+        return cast('Mapping[str, object]', _body(answer))
 
 
 class _AsyncOS(AsyncWaits):
@@ -250,10 +300,12 @@ class _AsyncOS(AsyncWaits):
         self.client: _AsyncClient = client
 
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
-        return await self.client.search(index=index, body=body)
+        answer = await self.client.search(index=index, body=cast('dict[str, object]', body))
+        return cast('Mapping[str, object]', _body(answer))
 
     async def count(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
-        return await self.client.count(index=index, body=body)
+        answer = await self.client.count(index=index, body=cast('dict[str, object]', body))
+        return cast('Mapping[str, object]', _body(answer))
 
 
 #: The client a flow sends its calls and reads its stores through
@@ -333,14 +385,14 @@ class _Request:
 
 
 class SearchTable:
-    """A DataTables view of an OpenSearch index. Build it once; ``fetch`` answers each request.
+    """A DataTables view of an OpenSearch or Elasticsearch index. Build it once; ``fetch`` answers each request.
 
     Args:
         index: The index (or alias, or pattern) to search.
         columns: The columns the client may see, search and sort on; only their fields are fetched. A column whose
             field is the document id (``_id``) reads the hit's id but is neither searchable (whatever its
             ``searchable`` says) nor orderable (``orderable=True`` raises ``SchemaError``), and cannot be the key:
-            OpenSearch deprecates sorting on ``_id``.
+            the server deprecates sorting on ``_id``.
         unique_key: The name of a declared column, or of several, whose values are unique for every document: the
             tie-breaker of every order (an index has no primary key). It must be sortable, so not analysed text only.
             An index whose documents hold no unique field copies the id into a ``keyword`` field at ingest. Required:
@@ -399,7 +451,7 @@ class SearchTable:
         self.unique_key: tuple[Column, ...] = declared_key(self.columns, unique_key)
         if any(column.source == _DOCUMENT_ID for column in self.unique_key):
             raise SchemaError(
-                'OpenSearch deprecates sorting on `_id` (field data). Copy the id into a `keyword` field of the '
+                'The server deprecates sorting on `_id` (field data). Copy the id into a `keyword` field of the '
                 'documents and name that column as the key.'
             )
         if unkeyable := [column.name for column in self.unique_key if not _sortable(column)]:
@@ -419,7 +471,7 @@ class SearchTable:
     async def fetch(
         self, params: DTParams, client: _AsyncClient, /, *, scope: Mapping[str, object] | None = None
     ) -> DTResponse:
-        """Answer one request with an async client (``AsyncOpenSearch``).
+        """Answer one request with an async client (``AsyncOpenSearch`` or ``AsyncElasticsearch``).
 
         ``scope`` is a query that limits the documents for this request only, together with the table's
         ``base_filter``, to ``recordsTotal``, ``recordsFiltered`` and the page alike (PRD-F31). It is written in the
@@ -476,7 +528,7 @@ class SearchTable:
     def fetch_sync(
         self, params: DTParams, client: _SyncClient, /, *, scope: Mapping[str, object] | None = None
     ) -> DTResponse:
-        """``fetch`` with a sync client (``OpenSearch``), with the same ``scope``.
+        """``fetch`` with a sync client (``OpenSearch`` or ``Elasticsearch``), with the same ``scope``.
 
         Raises:
             TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await.
@@ -509,7 +561,7 @@ class SearchTable:
             raises.
         """
         try:
-            answer = await client.field_caps(index=self.index, params=self._field_caps_params())
+            answer = await cast('Awaitable[object]', _ask_field_caps(client, self.index, self._mapped_fields()))
         except Exception as error:
             if not _forbidden(error):
                 raise
@@ -517,9 +569,9 @@ class SearchTable:
         return self._fits(answer)
 
     def check_mapping_sync(self, client: _SyncMappingClient, /) -> bool:
-        """``check_mapping`` with a sync client (``OpenSearch``)."""
+        """``check_mapping`` with a sync client (``OpenSearch`` or ``Elasticsearch``)."""
         try:
-            answer = client.field_caps(index=self.index, params=self._field_caps_params())
+            answer = _ask_field_caps(client, self.index, self._mapped_fields())
         except Exception as error:
             if not _forbidden(error):
                 raise
@@ -535,19 +587,13 @@ class SearchTable:
             if column.searchable or _describe(column).orderable or column in self.unique_key
         ]
 
-    def _field_caps_params(self) -> dict[str, str]:
-        """The query of the ``_field_caps`` call: the fields asked about, and ``include_unmapped``, without which
-        OpenSearch leaves out the ``unmapped`` entry of a field some indices do not map (MEASURED by CI on 3.10.0 and
-        2.19.7, #418), which the key is checked for."""
-        return {'fields': self._mapped_fields(), 'include_unmapped': 'true'}
-
-    def _mapped_fields(self) -> str:
-        """The fields the check asks about, as ``_field_caps`` takes them: each checked column's field and the
-        keyword sub-field of a ``text+keyword`` one."""
+    def _mapped_fields(self) -> list[str]:
+        """The fields the check asks about, each once: each checked column's field and the keyword sub-field of a
+        ``text+keyword`` one."""
         fields = [
             field for column in self._checked() for field in (column.source, _keyword(column)) if field is not None
         ]
-        return ','.join(dict.fromkeys(fields))
+        return list(dict.fromkeys(fields))
 
     def _not_checked(self) -> bool:
         """Log that the check could not run. The server's reason is not logged: it holds the user's name."""
@@ -560,29 +606,34 @@ class SearchTable:
         )
         return False
 
-    def _fits(self, answer: Mapping[str, object]) -> bool:
-        """Raise ``SchemaError`` listing every column whose field does not fit it; True when none."""
+    def _fits(self, answer: object) -> bool:
+        """Raise ``SchemaError`` listing every column whose field does not fit it; True when none. An answer from
+        Elasticsearch lets a ``wildcard`` field sort (``_sort_mismatch``)."""
+        elastic = _from_elasticsearch(answer)
+        answer = cast('Mapping[str, object]', _body(answer))
         if not answer.get('indices'):
             raise SchemaError(
                 f'No index matches "{self.index}", so its mapping cannot be checked. Name an index, an alias or a '
                 'pattern that matches one.'
             )
         fields = cast('_FieldCaps', answer.get('fields') or {})
-        found = [problem for column in self._checked() if (problem := self._mismatch(column, fields)) is not None]
+        found = [
+            problem for column in self._checked() if (problem := self._mismatch(column, fields, elastic)) is not None
+        ]
         if found:
             listed = '\n'.join(f'- {problem}' for problem in found)
             raise SchemaError(f'The mapping of "{self.index}" does not fit the declaration:\n{listed}')
         return True
 
-    def _mismatch(self, column: Column, fields: _FieldCaps) -> str | None:
+    def _mismatch(self, column: Column, fields: _FieldCaps, elastic: bool) -> str | None:
         """What does not fit between ``column`` and the mapping of its field, or None: the type first, then the
         keyword sub-field of a ``text+keyword`` column, then whether a filter can search it, then whether an order or
-        the key can sort by it."""
+        the key can sort by it (``elastic``: the answer is Elasticsearch's)."""
         return (
             _type_mismatch(column, fields, key=column in self.unique_key)
             or _keyword_mismatch(column, fields)
             or _index_mismatch(column, fields)
-            or _sort_mismatch(column, fields, key=column in self.unique_key)
+            or _sort_mismatch(column, fields, key=column in self.unique_key, elastic=elastic)
             or _key_mismatch(column, fields, key=column in self.unique_key)
             or _list_mismatch(column, fields)
         )
@@ -989,7 +1040,7 @@ def _held(column: Column) -> Column:
     check_flags(column)  # before the `replace` below, which would hide a flag that is not a bool from check_declaration
     if column.orderable:
         raise SchemaError(
-            f'The column "{column.name}" shows the document id and cannot be orderable: OpenSearch deprecates sorting '
+            f'The column "{column.name}" shows the document id and cannot be orderable: the server deprecates sorting '
             'on `_id` (field data). Order by a `keyword` field instead.'
         )
     _check_document_id(column)
@@ -1183,17 +1234,18 @@ def _index_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     return None
 
 
-def _sort_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | None:
+def _sort_mismatch(column: Column, fields: _FieldCaps, *, key: bool, elastic: bool) -> str | None:
     """Whether the field an order or the key sorts ``column`` by can be sorted: one without doc values answers
     ``aggregatable: false``, and a sort on it fails the whole search; a ``wildcard`` field sorts descending in
     ascending order on OpenSearch 3 (MEASURED on 3.10.0, decision 013), and a page read from the end sorts descending
-    even for an ascending order."""
+    even for an ascending order. Elasticsearch (``elastic``) sorts it right both ways (MEASURED 2026-12-16 on 9.5.7 and
+    8.19.26), so there it fits."""
     if not (key or _describe(column).orderable):
         return None
     field = _keyword(column) or column.source
     types = _types(fields, field)
     fix = _steps(['orderable'] if _describe(column).orderable else [], key=key)
-    if 'wildcard' in types:
+    if 'wildcard' in types and not elastic:
         return f'The column "{column.name}" is sorted by "{field}", a wildcard field, which sorts wrongly. {fix}.'
     if all(entry.get('aggregatable') is not False for entry in types.values()):
         return None
@@ -1230,7 +1282,7 @@ def _list_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     if 'wildcard' in types:
         return (
             f'The column "{column.name}" lists the values of "{field}", a wildcard field, whose counts OpenSearch gets '
-            'wrong. Remove options=True, or map the field as keyword.'
+            'wrong (Elasticsearch is not tested for them). Remove options=True, or map the field as keyword.'
         )
     if all(entry.get('aggregatable') is not False for entry in types.values()):
         return None
@@ -1555,7 +1607,7 @@ def _number(column: Column, value: object) -> object:
         low, high = _NUMBER_BOUNDS[kind]
     raise mistake(
         'datatables_number_out_of_range',
-        f'A number in the filter on "{column.name}" must be one OpenSearch accepts for {field}, between {low} and '
+        f'A number in the filter on "{column.name}" must be one the server accepts for {field}, between {low} and '
         f'{high}; use a number within that range.',
         column,
     )
@@ -1680,13 +1732,15 @@ def partial_answer(answer: object, *, index: str) -> bool:
     """Whether a search or count answer is not known to cover every shard, and so must not be shown as complete.
 
     Returns True for an unverifiable answer as well as a partial one. Partial: a shard failed, the search timed out
-    (OpenSearch answers 200 with the shards that did answer), or a remote cluster was skipped (``_clusters.skipped``,
-    with ``skip_unavailable``). Unverifiable: ``_shards`` or its counts, or ``timed_out``, are missing or of the wrong
-    type, or the answer is not a mapping. It logs at ERROR when it returns True, with counts and names, never values.
-    An answer with no shard at all (a pattern that matches no index) covers every shard there is: it returns False
-    and logs one WARNING, ``opensearch_answer_no_shard``, naming the index. It is meant for the answers of ``search``
-    and ``count``.
+    (the server answers 200 with the shards that did answer), or a remote cluster was skipped (``_clusters.skipped``,
+    with ``skip_unavailable``) or failed (``_clusters.failed``, which Elasticsearch reports). Unverifiable: ``_shards``
+    or its counts, or ``timed_out``, are missing or of the wrong type, or the answer is not a mapping and holds none in
+    its ``body`` (elasticsearch-py's ``ObjectApiResponse`` does, and is read from it). It logs at ERROR when it
+    returns True, with counts and names, never values. An answer with no shard at all (a pattern that matches no index)
+    covers every shard there is: it returns False and logs one WARNING, ``opensearch_answer_no_shard``, naming the
+    index. It is meant for the answers of ``search`` and ``count``.
     """
+    answer = _body(answer)
     if not isinstance(answer, Mapping):
         log.error('opensearch_answer_unverifiable', extra={'index': index, 'unreadable': ['answer']})
         return True
@@ -1710,7 +1764,7 @@ def _partial(fields: Mapping[str, object], counts: Mapping[str, int | None], ind
     # A shard may be missing from the answer without being counted as failed
     missing = total is not None and successful is not None and successful < total
     timed_out = fields.get('timed_out') is True
-    if not (failed or missing or timed_out or _skipped_clusters(fields)):
+    if not (failed or missing or timed_out or _lost_clusters(fields)):
         return False
     log.error(
         'opensearch_answer_partial',
@@ -1725,13 +1779,14 @@ def _partial(fields: Mapping[str, object], counts: Mapping[str, int | None], ind
     return True
 
 
-def _skipped_clusters(fields: Mapping[str, object]) -> bool:
-    """Whether a cross-cluster search skipped a remote cluster, whose shards are then in no count of ``_shards``."""
+def _lost_clusters(fields: Mapping[str, object]) -> bool:
+    """Whether a cross-cluster search skipped a remote cluster or lost one (``failed``, which Elasticsearch reports),
+    whose shards are then in no count of ``_shards``."""
     clusters = fields.get('_clusters')
     if not isinstance(clusters, Mapping):
         return False
-    skipped = cast('Mapping[str, object]', clusters).get('skipped')
-    return type(skipped) is int and skipped > 0
+    counts = cast('Mapping[str, object]', clusters)
+    return any(type(count) is int and count > 0 for count in (counts.get('skipped'), counts.get('failed')))
 
 
 def _unread(fields: Mapping[str, object], counts: Mapping[str, int | None]) -> list[str]:
