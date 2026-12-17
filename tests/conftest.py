@@ -28,6 +28,8 @@ from sqlalchemy import SmallInteger
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import create_engine
+from sqlalchemy import text
+from sqlalchemy.dialects import oracle
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -79,11 +81,14 @@ def rarely[T](common: st.SearchStrategy[T], rare: st.SearchStrategy[T], one_in: 
 
 def checked_database(url: str) -> str:
     """The database a URL names, if the tests may drop and create tables in it: `dtb` (CI's), `dtb_test` or
-    `dtb_test_...`. For a database in a file (DuckDB), the file's name without its suffix."""
+    `dtb_test_...`. For a database in a file (DuckDB), the file's name without its suffix; on Oracle, where a user's
+    tables are its schema, the user."""
     parsed = make_url(url)
     name = parsed.database or ''
     if parsed.get_backend_name() == 'duckdb':
         name = Path(name).stem
+    elif parsed.get_backend_name() == 'oracle':
+        name = (parsed.username or '').lower()
     if not (name in ('dtb', 'dtb_test') or name.startswith('dtb_test_')):
         raise RuntimeError(
             'The SQL tests drop and create tables: DTB_SQL_URL and DTB_SQL_ASYNC_URL must name a database called dtb, '
@@ -201,9 +206,13 @@ people = Table(
     SQLColumn('age', SmallInteger, nullable=True),
     SQLColumn('born', Date, nullable=True),
     SQLColumn('seen', DateTime, nullable=True),
+    # TIMESTAMPTZ, DATETIMEOFFSET, TIMESTAMP WITH TIME ZONE (DATETIME on MySQL and SQLite). SQLAlchemy writes this type
+    # as a DATE on Oracle, which stores no offset, so Oracle gets its own type
     SQLColumn(
-        'seen_tz', DateTime(timezone=True), nullable=True
-    ),  # TIMESTAMPTZ, DATETIMEOFFSET (DATETIME on MySQL and SQLite)
+        'seen_tz',
+        DateTime(timezone=True).with_variant(oracle.TIMESTAMP(timezone=True), 'oracle'),
+        nullable=True,
+    ),
     SQLColumn('team', String(20)),
     SQLColumn('secret', String(50)),
     SQLColumn('active', Boolean, nullable=True),  # BOOLEAN (SQLite stores 1 and 0), BIT, TINYINT(1)
@@ -237,6 +246,17 @@ ROWS: list[dict[str, Any]] = [
 ]  # fmt: skip
 
 
+def zones_back_on_oracle(connection: Connection | Session, offset: str = '+00:00', from_id: int = 0) -> None:
+    """python-oracledb writes an aware datetime's wall time without its offset, which Oracle then reads in the session's
+    zone (docs/databases.md): on Oracle, `seen_tz`'s wall times get ``offset`` back, in the rows from ``from_id`` on."""
+    bind = connection.get_bind() if isinstance(connection, Session) else connection
+    if bind.dialect.name == 'oracle':
+        update = (
+            'UPDATE dtb_test_people SET seen_tz = FROM_TZ(CAST(seen_tz AS TIMESTAMP), :offset) WHERE id >= :from_id'
+        )
+        connection.execute(text(update), {'offset': offset, 'from_id': from_id})
+
+
 @pytest.fixture
 def database(tmp_path: Path) -> tuple[str, str]:
     """The sync and async URL of a database where the tests' tables (TEST_TABLES) were dropped and
@@ -250,6 +270,7 @@ def database(tmp_path: Path) -> tuple[str, str]:
             Table(name, MetaData()).drop(connection, checkfirst=True)
         metadata.create_all(connection)
         connection.execute(people.insert(), ROWS)
+        zones_back_on_oracle(connection)
     engine.dispose()
     return urls
 

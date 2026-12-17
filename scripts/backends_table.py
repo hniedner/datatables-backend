@@ -27,6 +27,7 @@ NAMES = {
     'mssql': 'SQL Server',
     'opensearch': 'OpenSearch',
     'duckdb': 'DuckDB',
+    'oracle': 'Oracle Database',
 }
 
 

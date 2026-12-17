@@ -346,6 +346,73 @@ and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the run on 
   a strict xfail in the `duckdb` job.
 - **Requirement:** PRD-A7.
 
+## Oracle
+
+CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on
+Oracle Database Free 23.26.4 through python-oracledb, sync and async (`oracle+oracledb` and `oracle+oracledb_async`).
+The measurements below are of that release with python-oracledb 26.2.0 and SQLAlchemy 2.1.9, MEASURED 2026-12-16
+unless an entry says otherwise.
+
+### An empty string is NULL
+
+- **What you see:** Oracle stores `''` in a text column as NULL. A row written with `''` comes back with `None`, and
+  "empty" (PRD-F26) is NULL alone: `null` finds those rows, and an option list has one empty entry for them. Where
+  another database tells `''` from NULL, Oracle cannot.
+- **Example:** a row written with `email = ''` shows `email: None` in `data`, and `= ''` is never true in Oracle's SQL,
+  so the library writes "empty" as `IS NULL` there (`_empty` in `src/datatables_backend/sqlalchemy.py`).
+- **How it is known:** MEASURED in the `oracle` job: a row written with `''` reads back `None`, and
+  `NOT (x IS NULL OR x = '')` dropped every row of an option list before the library wrote `IS NULL` alone. Pinned by SPEC-R7.1's and SPEC-F26.3's
+  tests and the reference property there.
+- **Requirement:** PRD-F26.
+
+### A date and a number are searched by a fixed text, not by `CAST`
+
+- **What you see:** Oracle's `CAST` to text follows the session's NLS settings and writes a date as `05-MAR-24`, a
+  number below one without its zero (`.7`) and a `BINARY_DOUBLE` with an exponent (`1.7E+001`). The library writes
+  each itself with `TO_CHAR`: a date as `YYYY-MM-DD`, a date-time as `YYYY-MM-DD HH24:MI:SS`, a number whole with its
+  zero (`0.7`, `12.5`), so the search finds what the table shows. A `NUMBER(10, 2)` keeps no trailing zeros: 12.50 is
+  `12.5`, as on SQLite. A `BINARY_DOUBLE` is rounded to 15 significant digits and a `BINARY_FLOAT` to 7 first, as
+  Oracle has no shortest text of a binary float: a value that needs 16 or 17 digits, such as 0.1 + 0.2, which the
+  table shows as 0.30000000000000004, is searched as `0.3`. A binary float a `NUMBER` cannot hold (a size above 1e125
+  or below 1e-125), NaN and infinity keep Oracle's own text: 1e200 is `9.9999999999999997E+199`. Oracle's `FLOAT`,
+  `REAL` and `DOUBLE PRECISION` are decimal numbers and are written whole.
+- **Example:** a `BINARY_DOUBLE` holding 0.7 is found by `0.7`; its full text is `.69999999999999996`.
+- **How it is known:** MEASURED (`CAST`, `TO_CHAR(x, 'TM9')` and the session's `NLS_DATE_FORMAT` of `DD-MON-RR`);
+  pinned by `test_a_number_as_the_table_shows_it_finds_its_row` and the date searches of `tests/test_sql.py` in the
+  `oracle` job.
+- **Requirement:** PRD-F23.
+
+### A number an Oracle `NUMBER` cannot hold is refused
+
+- **What you see:** a `NUMBER`, which Oracle's `FLOAT` is too, holds no size of 1e126 or more, none nearer to zero than
+  1e-130 but zero, and 40 significant digits. python-oracledb refuses to bind such a number (`DPY-4003`), a float too,
+  so the library answers it with `invalid_number` on any number column but a `BINARY_DOUBLE` or `BINARY_FLOAT`, which
+  takes any number a request may carry. An untyped expression and a type of the app's own over an integer, whose
+  bounds go as floats, are bounded alike.
+- **Example:** on a `Numeric(32, 2)` column `=` 41 ones is refused, and 40 ones are answered; on a `FLOAT` column `=`
+  `1e126` and `=` `1e-131` are refused.
+- **How it is known:** MEASURED by binding each bound through python-oracledb; pinned by SPEC-F25.18 in the `oracle`
+  job.
+- **Requirement:** PRD-F25.
+
+### An aware value is written without its offset
+
+- **What you see:** python-oracledb writes an aware datetime's wall time and drops its offset, without converting it.
+  SQLAlchemy creates a `DateTime(timezone=True)` column as a `DATE` on Oracle, which stores no offset, so 23:30 at
+  +02:00 is stored as 23:30 and the app must write UTC, as on SQLite and a MySQL `DATETIME`. A column of Oracle's
+  `TIMESTAMP WITH TIME ZONE` (SQLAlchemy's `oracle.TIMESTAMP(timezone=True)`) stores an offset, but the one Oracle
+  gives the written wall time is the session's: 23:59 UTC written from a session at -10:00 is stored as 23:59 -10:00.
+  Such a column is matched by its UTC day (`SYS_EXTRACT_UTC`), as on PostgreSQL, so the app writes UTC under a UTC
+  session, or writes the offset in SQL (`FROM_TZ`). The library's own day bounds are given UTC with `FROM_TZ`, so a
+  filter compares the instant the column stores. Rows come back as naive datetimes.
+- **Example:** `Column('seen', DateTime(timezone=True).with_variant(oracle.TIMESTAMP(timezone=True), 'oracle'))`
+  keeps an offset on Oracle and the generic type elsewhere; the tests write their UTC times and then set the offset
+  with `FROM_TZ(CAST(seen AS TIMESTAMP), '+00:00')` (`tests/conftest.py`, `zones_back_on_oracle`).
+- **How it is known:** MEASURED (`user_tab_columns` lists the generic column as `DATE`; the values above read back
+  through `TO_CHAR(..., 'TZH:TZM')`); the UTC-day tests run on the zoned column in the `oracle` job, among them
+  SPEC-F42.2's test, with a value stored at -05:00.
+- **Requirement:** PRD-F21, PRD-F42.
+
 ## Every SQL database
 
 ### What a database folds beyond ASCII letters and accents
@@ -396,9 +463,10 @@ and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the run on 
   `17.0` for a whole float on SQLite only, an exponent as `1.0e+20`, `1e+20`, `1e20` or `1E+20`, `0.0000001` for
   1e-7 on MySQL, and a decimal's trailing zeros (`12.50`), which SQLite drops. A search for `17.0` finds the float
   17.0 on SQLite and a decimal 17.00 elsewhere. MySQL and MariaDB show a single precision `FLOAT` with six digits
-  (see its entry). The rule is in [Types and matching](rules.md#types-and-matching).
+  (see its entry). Oracle's spelling is the library's own, as its `CAST` follows the session (see its entry). The
+  rule is in [Types and matching](rules.md#types-and-matching).
 - **Example:** a `Numeric(10, 2)` column holding 12.50: the search `12.50` finds it on PostgreSQL, MySQL and SQL
-  Server and not on SQLite, which writes `12.5`; the search `12.5` finds it on all four.
+  Server and not on SQLite or Oracle, which write `12.5`; the search `12.5` finds it on all five.
 - **How it is known:** MEASURED 2026-11-23 on SQLite 3.53.1, PostgreSQL 18.7 and MySQL 8.4.13, and 2026-11-24 on
   SQL Server 2022 (`docs/decisions/006-number-search-text.md`); the double, the single precision and the decimal case
   are pinned by `tests/test_sql.py` (`test_a_number_as_the_table_shows_it_finds_its_row`), which every SQL job of CI
@@ -1032,7 +1100,7 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
   `mariadb+pymysql` and `mariadb+aiomysql` URLs, which make SQLAlchemy's dialect name `mariadb`; the `mysql+` URLs
   against a MariaDB server name it `mysql` and are not run. `mysqlclient` is run sync only, against MySQL 8.4.
 - **How it is known:** READ in `.github/workflows/ci.yml` (jobs `tests`, `postgresql`, `postgresql-psycopg2-asyncpg`,
-  `mysql`, `mysql-mysqlclient`, `mariadb`, `sqlserver`, `opensearch`).
+  `mysql`, `mysql-mysqlclient`, `mariadb`, `duckdb`, `oracle`, `sqlserver`, `opensearch`).
 - **Requirement:** PRD-Q2 (the database's own driver is the adopter's to install).
 
 ### The library sets no timeout; each engine has its own
@@ -1047,6 +1115,8 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
   | MySQL | `max_execution_time` (session or global), or the `MAX_EXECUTION_TIME(N)` hint | ms | the statement is stopped with an error; it applies to `SELECT` only, which is all the library sends |
   | MariaDB | `max_statement_time` (session or global) | s | the statement is stopped with an error |
   | SQL Server | pyodbc's `Connection.timeout`, set on each new connection (SQLAlchemy's `connect` event) | s | `OperationalError` with SQLSTATE HYT00 or HYT01 |
+  | Oracle | python-oracledb's `Connection.call_timeout`, set on each new connection (SQLAlchemy's `connect` event) | ms | `DatabaseError`; in thin mode the driver closes the connection (`DPY-4011`) |
+  | DuckDB | none; `DuckDBPyConnection.interrupt()` from another thread stops the running query | | unknown: not run |
   | SQLite | none; a progress handler (`set_progress_handler` on each new connection) can stop a query | | `sqlite3.OperationalError: interrupted` |
   | OpenSearch, client | opensearch-py's `timeout` (default 10) | s | `ConnectionTimeout` |
   | OpenSearch, cluster | `search.default_search_timeout`; `search.cancel_after_time_interval` stops the request and cancels its tasks | time unit | a search that timed out answers with `timed_out: true` and part of the hits; `fetch` raises `PartialResultError` |
@@ -1054,12 +1124,15 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
 - **Example:** on SQLite with 400,000 rows, a progress handler that stops a query after 10 ms made `fetch_sync` of a
   global search raise SQLAlchemy's `OperationalError` wrapping `sqlite3.OperationalError: interrupted`, after 0.01 s.
 - **How it is known:** the SQLite row is MEASURED 2026-11-29 (SQLAlchemy 2.1.9, Python 3.14, a scratch run of
-  `fetch_sync`). That psycopg's `QueryCanceled` is an `OperationalError` is READ in psycopg 3.3.9, and asyncpg's
-  mapping in SQLAlchemy 2.1.9 (`dialects/postgresql/asyncpg.py`, `_asyncpg_error_translate`). That `fetch` raises
+  `fetch_sync`). That psycopg's `QueryCanceled` is an `OperationalError` is READ in psycopg 3.3.9, and asyncpg's mapping
+  in SQLAlchemy 2.1.9 (`dialects/postgresql/asyncpg.py`, `_asyncpg_error_translate`). That `fetch` raises
   `PartialResultError` for `timed_out: true` is READ in `src/datatables_backend/opensearch.py` (`partial_answer`) and
-  pinned by `tests/test_opensearch.py` (SPEC-E9.4). That opensearch-py's `timeout` defaults to 10 seconds and raises
-  `ConnectionTimeout` is READ in opensearch-py 3.2.0 (`connection/base.py`, `exceptions.py`). The rest is documented,
-  not run: https://www.postgresql.org/docs/current/runtime-config-client.html (`statement_timeout`),
+  pinned by `tests/test_opensearch.py` (SPEC-E9.4). The Oracle row is MEASURED 2026-12-16 (python-oracledb 26.2.0 thin
+  mode, Oracle Database Free 23.26.4: `call_timeout = 200` stopped a two-second `DBMS_SESSION.SLEEP` after 0.4 s with
+  `DPY-4011`). That DuckDB 2.0.1's connection has `interrupt` is READ (its Python package), not run. That
+  opensearch-py's `timeout` defaults to 10 seconds and raises `ConnectionTimeout` is READ in opensearch-py 3.2.0
+  (`connection/base.py`, `exceptions.py`). The rest is documented, not run:
+  https://www.postgresql.org/docs/current/runtime-config-client.html (`statement_timeout`),
   https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html (`max_execution_time`),
   https://mariadb.com/docs/server/server-management/variables-and-modes/server-system-variables.md
   (`max_statement_time`), https://github.com/mkleehammer/pyodbc/wiki/Connection (`timeout`), and

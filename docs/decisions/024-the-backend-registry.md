@@ -52,6 +52,11 @@ requirement. [READ] is from the source named; [RUN] was run on the date given.
   `TIMESTAMPTZ` (read in the session's zone). #440 gave DuckDB its own forms for both and a `duckdb` CI job, so its
   sync use is supported; `docs/databases.md` holds its entries.
 - Unsupported: DuckDB async. It has no async driver.
+- Supported since #440 on 2026-12-16: Oracle through python-oracledb (dialect `oracle`, driver `oracledb` for sync
+  and async alike) [RUN 2026-12-16: `make_url(...).get_dialect()` with SQLAlchemy 2.1.9]. A discovery run on Oracle
+  Database Free 23.26.4 found one fault in the code every engine shares: the option lists' query labelled a column
+  `rows`, a word Oracle 23 reserves. The other findings were Oracle's own (an empty string is NULL, `CAST` to text
+  follows the session, a `NUMBER`'s range); `docs/databases.md` holds its entries.
 
 ## Survey: what other libraries do
 

@@ -52,6 +52,8 @@ ENTRIES: tuple[Entry, ...] = (
     *_supported_sql(
         'mssql', ('2025', '2022'), ('pyodbc', 'pyodbc (ODBC Driver 18)'), ('aioodbc', 'aioodbc (ODBC Driver 18)')
     ),
+    # The `oracle` job
+    *_supported_sql('oracle', ('23.26.4',), ('oracledb', 'python-oracledb (sync and async)')),
     # The `opensearch` job's matrix
     Entry('opensearch', 'opensearch', None, 'supported', 'opensearch-py (sync and async)', ('3.10.0', '2.19.7')),
     # The `duckdb` job; the version is the `duckdb` package of uv.lock, as the database runs in the process

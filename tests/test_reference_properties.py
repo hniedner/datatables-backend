@@ -22,8 +22,9 @@ equal code-point order (its `BINARY` collation); on every database the measured 
 
 PRD-F23, a decimal's search text, is the database's own spelling. Each leg measures it once: the values of `DECIMALS`,
 stored in `m`, read back by the dialect's own `CAST(m AS ...)` written in raw SQL (`measured_decimal_text`, never the
-library's expression), and asserts it against the documented spelling (`DECIMAL_TEXT`: fixed scale on PostgreSQL,
-MySQL, MariaDB and SQL Server, `0.30`; SQLite's text of what it stores, `0.3` for 0.30, `0` for 0.00 and
+library's expression; on Oracle, whose `CAST` follows the session, the library's form in raw SQL), and asserts it
+against the documented spelling (`DECIMAL_TEXT`: fixed scale on PostgreSQL, MySQL, MariaDB, SQL Server and DuckDB,
+`0.30`; Oracle's text without trailing zeros, `0.3`; SQLite's text of what it stores, `0.3` for 0.30, `0` for 0.00 and
 `12345678901234568` for each of the first three; PRD section 5, `docs/databases.md`). A mismatch is a finding to
 report, not to model. The measured text is the evaluator's.
 
@@ -213,6 +214,7 @@ from .reference_evaluator import categorical
 from .reference_evaluator import code_points
 from .reference_evaluator import evaluate
 from .reference_evaluator import fixed_scale
+from .reference_evaluator import oracle_text
 from .reference_evaluator import sqlite_text
 from .reference_evaluator import words
 
@@ -1049,6 +1051,8 @@ def engine_for(
         numeric='sqlite' if dialect == 'sqlite' else 'exact',
         decimal_digits=38 if dialect == 'mssql' else None,
         decimal_column=M_PLACES if dialect == 'duckdb' else None,
+        decimal_range=(Decimal('1e126'), Decimal('1e-130'), 40) if dialect == 'oracle' else None,
+        empty_string_is_null=dialect == 'oracle',
         decimal_text=spelled,
     )
 
@@ -1063,6 +1067,7 @@ PAD_SPACE = {
     'mariadb': True,
     'mssql': True,
     'duckdb': False,
+    'oracle': False,
     'opensearch': False,
 }
 #: PRD-F23 and PRD section 5 ("a decimal keeps its trailing zeros except on SQLite"), `docs/databases.md`: a decimal's
@@ -1074,6 +1079,7 @@ DECIMAL_TEXT: dict[str, Callable[[Decimal], str]] = {
     'mariadb': fixed_scale,
     'mssql': fixed_scale,
     'duckdb': fixed_scale,
+    'oracle': oracle_text,
 }
 #: Each dialect's own SQL that reads `m` back as text, for `measured_decimal_text`
 DECIMAL_AS_TEXT = {
@@ -1083,6 +1089,8 @@ DECIMAL_AS_TEXT = {
     'mariadb': 'SELECT id, CAST(m AS CHAR) FROM dtb_test_tags',
     'mssql': 'SELECT id, CAST(m AS VARCHAR(60)) FROM dtb_test_tags',
     'duckdb': 'SELECT id, CAST(m AS VARCHAR) FROM dtb_test_tags',
+    # Its CAST writes 0.3 as `.3`, which the library does not (docs/databases.md): the form the library writes
+    'oracle': "SELECT id, REGEXP_REPLACE(TO_CHAR(m, 'TM9'), '^(-?)\\.', '\\10.') FROM dtb_test_tags",
 }
 
 
@@ -1118,9 +1126,12 @@ def collation_ranks(connection: Connection) -> dict[str, int]:
     library that added a COLLATE of its own would order otherwise, and the property would find it."""
     connection.execute(reference_rows.insert(), [{'id': key, 's': value} for key, value in enumerate(STRINGS, 1)])
     query = sql_text('SELECT s, DENSE_RANK() OVER (ORDER BY s) FROM dtb_test_tags')
-    ranks: dict[str, int] = {row[0]: row[1] for row in connection.execute(query)}
+    rows = connection.execute(query).all()
     connection.execute(reference_rows.delete())
-    assert sorted(ranks) == sorted(STRINGS), 'the database did not return every value of STRINGS as stored'
+    # Oracle stores `''` as NULL (PRD section 5), so the evaluator never orders it there
+    stored = sorted(value for value in STRINGS if value or connection.dialect.name != 'oracle')
+    ranks: dict[str, int] = {row[0]: row[1] for row in rows if row[0] is not None}
+    assert sorted(ranks) == stored, 'the database did not return every value of STRINGS as stored'
     return ranks
 
 
