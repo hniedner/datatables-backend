@@ -1904,7 +1904,11 @@ The FastAPI dependency answers 422 on `MalformedRequestError`. The body carries 
 integer (PRD-P10), and leaves it out when `draw` itself is the malformed part.
 
 - **Reason:** The structural/user split of PRD-E6; a client that matches answers by `draw` can still match a 422.
-  Owner's decision of 2026-11-19.
+  Owner's decision of 2026-11-19. 422 and the `detail` body follow FastAPI, which answers its own request validation
+  that way, so one app answers a malformed request alike on every route. RFC 9110 (section 15.5.21) keeps 422 for
+  content whose syntax is correct, so a body that is not UTF-8 or a form Starlette refuses would be a 400 there; and the
+  body is not RFC 9457's problem details. An app that needs either parses in its own route with `parse_request`
+  (`docs/usage.md`, "A route without FastAPI").
 - **Priority:** must
 
 #### PRD-A11

@@ -648,8 +648,8 @@ class DTResponse(_Model):
     to do about it. ``query_failed`` is only ever set by an app, through ``DTResponse.query_failed``.
 
     The list is closed: a release answers only the codes its documentation lists, and a code is added only in a
-    release that says so. A client that reads a code it does not know treats it as a refusal of the request and
-    shows ``error``.
+    major release, whose notes say so. A client that reads a code it does not know treats it as a refusal of the
+    request and shows ``error``.
     """
 
     #: The app builds the answer, so a name it does not have is the app's mistake (`error_code=`, the name before 0.5.0,
