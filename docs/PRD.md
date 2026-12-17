@@ -48,7 +48,7 @@ What exists (READ, researched 2026-11-19):
 **Goals**
 
 1. One request model and one column declaration for every source; each source is a small backend: SQL through
-   SQLAlchemy 2 (async and sync), OpenSearch (async and sync clients), and later Elasticsearch behind the same
+   SQLAlchemy 2 (async and sync), OpenSearch (async and sync clients), and Elasticsearch behind the same
    contract.
 2. A search, filter and order mean the same on every backend, and the same as DataTables' client-side search, except
    where the database decides (section 5).
@@ -78,7 +78,7 @@ Priority: **must** (in 1.0), **should** (in 1.0 unless the owner moves it), **la
 
 Ids: `PRD-P` parsing, `PRD-D` column declaration (the server's schema, which every other group reads), `PRD-F`
 filtering and search, `PRD-O` ordering, `PRD-C` counts and paging, `PRD-E` errors, `PRD-R` rows and the response,
-`PRD-A` API, `PRD-Q` packaging and quality, `PRD-L` later. Each id holds one behaviour.
+`PRD-A` API, `PRD-Q` packaging and quality, `PRD-L` Elasticsearch. Each id holds one behaviour.
 
 A **request parameter** is one of `draw`, `start`, `length`, `columns`, `order`, `search`, `searchBuilder`,
 `searchPanes`, `searchPanes_options` and `searchPanesLast`. A flat key's **first segment** is its text before the first `.`, `[` or `]`.
@@ -391,7 +391,8 @@ reaches, and one `SchemaError` lists every column whose field does not fit, with
 
 A column that only shows its field is not checked, and an index pattern that matches no index raises. When the server
 refuses the call because the user lacks `indices:data/read/field_caps`, the check returns False and logs one warning
-that names the index and that privilege; it returns True when the mapping fits. Any other failure of the call raises.
+that names the index and that privilege (on Elasticsearch, its index privilege `view_index_metadata` or `read`); it
+returns True when the mapping fits. Any other failure of the call raises.
 
 - **Reason:** Most SQL columns carry their type; an index mapping is not read at request time, and a user allowed to
   search may not be allowed to read it (the `search` action group lacks `indices:data/read/field_caps`, MEASURED
@@ -1983,9 +1984,10 @@ The distribution is `datatables-backend` and the import `datatables_backend`.
 
 #### PRD-Q2
 
-Extras are `[sqlalchemy]`, `[sqlalchemy-async]`, `[opensearch]`, `[opensearch-async]` and `[fastapi]`. An async extra
-adds to its backend what async use needs (`greenlet` for SQLAlchemy's asyncio module, `aiohttp` for opensearch-py's
-async client); async SQL still needs the database's own async driver.
+Extras are `[sqlalchemy]`, `[sqlalchemy-async]`, `[opensearch]`, `[opensearch-async]`, `[elasticsearch]`,
+`[elasticsearch-async]` and `[fastapi]`. An async extra adds to its backend what async use needs (`greenlet` for
+SQLAlchemy's asyncio module, `aiohttp` for opensearch-py's and elasticsearch-py's async clients); async SQL still needs
+the database's own async driver.
 
 - **Reason:** One install per need.
 - **Priority:** must
@@ -2091,14 +2093,19 @@ by a live leg of CI that runs the whole live suite. OpenSearch before 2.19 is no
   The other measurements are in `docs/decisions/001-opensearch-case-folding-beyond-ascii.md`.
 - **Priority:** must
 
-### 4.10 Later (L)
+### 4.10 Elasticsearch (L)
 
 #### PRD-L1
 
 An Elasticsearch backend behind the same contract.
 
-- **Reason:** Same users as OpenSearch; the 8.x/9.x clients changed the `body=` API, so it needs a thin client adapter.
-- **Priority:** later
+- **Reason:** Same users as OpenSearch. The OpenSearch backend answers it through elasticsearch-py, whose clients kept
+  `body=` on `search` and `count`; what differed was the answer object (no `Mapping`, read from its `body`) and
+  `field_caps` (a list of `fields`, no `params`), SPEC-L1.1 and SPEC-L1.2. CI runs the live suite on 9.5.7 and 8.19.26;
+  an 8.x server needs elasticsearch-py 8 (client 9 is refused, MEASURED 2026-12-16), and elasticsearch-py 8.19 is the
+  oldest client tested. Where Elasticsearch answers otherwise than OpenSearch, section 5 says so and
+  `docs/databases.md` gives the measurements. Not tested: security, Serverless, Elastic Cloud, several nodes.
+- **Priority:** should
 
 ## 5. Stated differences
 
@@ -2366,6 +2373,22 @@ decides. Each difference is stated here; every other answer is the same.
   docs/decisions/011-opensearch-number-kinds.md.
   - **Between:** SQL and OpenSearch
   - **Requirement:** PRD-F25, PRD-E7, PRD-D23
+- On Elasticsearch a number column whose declared kind does not match its field's mapping sends a number outside the
+  field's range as on OpenSearch, and Elasticsearch answers it with no row and no error where OpenSearch refuses the
+  request; `-1` in a list on an `unsigned_long` declared another kind finds nothing where OpenSearch finds the document
+  holding 2^64-1. With the right kind both answer `invalid_number` (SPEC-L1.6).
+  - **Between:** OpenSearch and Elasticsearch
+  - **Requirement:** PRD-F25, PRD-D23
+- On Elasticsearch a `keyword` field mapped `index: false` answers a substring search from its doc values, a scan of
+  every document, where OpenSearch finds nothing and the start-up check refuses the column; a `wildcard` field sorts
+  right, so the check lets a column sort by it on Elasticsearch only (SPEC-L1.3, SPEC-L1.7).
+  - **Between:** OpenSearch and Elasticsearch
+  - **Requirement:** PRD-D8
+- On Elasticsearch 8.19 case folds for ASCII letters only in a substring search and in an exact match, as on OpenSearch
+  before 3.1; Elasticsearch 9.5.7 folds letters outside ASCII too (SPEC-L1.7; 9.0 to 9.4 are not run, INFERRED to fold
+  as 9.5.7 does).
+  - **Between:** Elasticsearch 8.19 and Elasticsearch 9; Elasticsearch 8.19 and OpenSearch from 3.1 on
+  - **Requirement:** PRD-F9
 - On OpenSearch a `float` or `half_float` field rounds a tiny positive number (`1e-50` on `float`) to zero, so `=` and a
   list with it find a document holding 0.0; a `float` range rounds the bound to the nearest float, a `half_float` range
   in the direction of the range. A document indexed with such a number holds 0.0 in the field while its row shows the

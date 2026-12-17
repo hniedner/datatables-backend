@@ -546,15 +546,22 @@ def test_elasticsearch_sorts_a_wildcard_field_right_so_it_fits_an_orderable_colu
 
 
 def test_elasticsearchs_refusal_of_the_privilege_returns_false_through_both_checks(caplog: pytest.LogCaptureFixture):
-    """SPEC-L1.2 with `SPEC-D8.6`: elasticsearch-py's 403 is its own `AuthorizationException`, whose status lives in
-    its `meta`; read as no 403, a user without the privilege would fail at start-up instead of being warned."""
-    meta = elastic_answer({}).meta
+    """SPEC-L1.2 with `SPEC-D8.6`, SPEC-L1.8: elasticsearch-py's 403 is its own `AuthorizationException`, whose status
+    lives in its `meta`; read as no 403, a user without the privilege would fail at start-up instead of being warned.
+    The warning names what Elasticsearch grants, the index privilege `view_index_metadata` or `read`, not OpenSearch's
+    action name, which no Elasticsearch role holds. The refusal carries no `x-elastic-product` header, as a real one
+    does not (MEASURED 2026-12-17 on 9.5.7 with security on), so the client's error, not the header, decides."""
+    meta = elastic_answer({}, product=None).meta
     refusal = ElasticAuthorizationException(
         'security_exception', ApiResponseMeta(403, '1.1', meta.headers, 0.0, meta.node), {'status': 403}
     )
     assert TABLE.check_mapping_sync(ElasticMapped(FITTING, error=refusal)) is False
     assert asyncio.run(TABLE.check_mapping(AsyncElasticMapped(FITTING, error=refusal))) is False
     assert [record.getMessage().split(':')[0] for record in caplog.records] == ['datatables_mapping_not_checked'] * 2
+    for record in caplog.records:
+        assert 'view_index_metadata' in record.getMessage()
+        assert 'indices:data/read/field_caps' not in record.getMessage()
+        assert record.__dict__['privilege'] == 'view_index_metadata or read'
 
 
 def test_an_option_list_on_a_wildcard_field_is_a_schema_error_on_elasticsearch_too():

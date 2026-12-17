@@ -221,6 +221,27 @@ PostgreSQL's); see [a date stored as a number](databases.md#a-date-stored-as-a-n
 
 Source: PRD-D22; `datatables_backend/sqlalchemy.py` (`_check_declared_types`).
 
+## Elasticsearch
+
+The OpenSearch backend answers Elasticsearch too. Install the `elasticsearch` extra (`elasticsearch-async` for
+`AsyncElasticsearch`), import from `datatables_backend.elasticsearch`, and pass an Elasticsearch client where the
+sections below pass an OpenSearch one:
+
+```python
+from elasticsearch import AsyncElasticsearch
+from datatables_backend.elasticsearch import IndexColumn, SearchTable
+
+columns = [IndexColumn('id', text='keyword'), IndexColumn('title', text='text')]
+reports = SearchTable('reports', columns, unique_key='id')
+response = await reports.fetch(params, AsyncElasticsearch('http://localhost:9200'))
+```
+
+The names are the `opensearch` module's own objects, so everything this guide says of OpenSearch holds for
+Elasticsearch, except where [databases.md](databases.md#elasticsearch) says otherwise. elasticsearch-py 9 refuses an
+Elasticsearch 8 server, so for 8.x pin the client to `elasticsearch<9`. CI runs Elasticsearch 9.5.7 and 8.19.26.
+
+Source: `datatables_backend/elasticsearch.py`; SPEC-L1.1 to SPEC-L1.7.
+
 ## How an OpenSearch string column is mapped
 
 `IndexColumn.text` says how the field of a string column is mapped: `'keyword'`, `'text'` or `'text+keyword'`. `None`,
@@ -259,12 +280,15 @@ is on, a user who may read none of the matching indices is answered the same way
 (INFERRED from the plugin's documentation, not run).
 
 [databases-wildcard]: databases.md#a-wildcard-field-sorts-wrongly-and-a-string-field-that-is-not-indexed-finds-no-substring
+[databases-elasticsearch-privilege]: databases.md#the-start-up-check-needs-a-privilege-to-read-field-types
 
-The check needs the privilege `indices:data/read/field_caps`. The `read` action group has it and the `search` group
-has not (MEASURED, decision 013). Without it the server answers 403, and the check returns `False` and logs one
-warning on the `datatables_backend` logger, `datatables_mapping_not_checked`, that names the index and the
-privilege. opensearch-py logs the 403 on its own logger too. Any other failure, such as a missing index or a cluster
-out of reach, raises. Nothing else depends on the check, so a table whose user may only search works as before.
+The check needs the privilege `indices:data/read/field_caps`. The `read` action group has it and the `search` group has
+not (MEASURED, decision 013). On Elasticsearch it needs the index privilege `view_index_metadata` or `read`
+([databases.md][databases-elasticsearch-privilege]). Without it the server answers 403, and the check returns `False`
+and logs one warning on the `datatables_backend` logger, `datatables_mapping_not_checked`, that names the index and the
+privilege of the server that refused. The client logs the 403 on its own logger too. Any other failure, such as a
+missing index or a cluster out of reach, raises. Nothing else depends on the check, so a table whose user may only
+search works as before.
 
 Source: the docstring of `SearchTable.check_mapping`; SPEC-D8.4 to SPEC-D8.9.
 
@@ -632,8 +656,9 @@ Source: PRD section 5 (DuckDB runs `fetch_sync` only); `docs/databases.md`.
 ## The library's log in structlog
 
 The library logs through the standard library's `logging`, under the logger `datatables_backend`: a user's mistake, a
-malformed request, a mapping check that could not run and an untested backend at WARNING, and an OpenSearch answer that
-is partial or cannot be verified at ERROR. Each record's message starts with a fixed event name (such as
+malformed request, a mapping check that could not run and an untested backend at WARNING, and an OpenSearch or
+Elasticsearch answer that is partial or cannot be verified at ERROR (the `opensearch_answer_*` events, under those names
+for both). Each record's message starts with a fixed event name (such as
 `datatables_number_unreadable`) and its fields are record attributes (such as `error_code`, `column`, `parameter`,
 `index`), never a value the client sent. The attribute keeps Python's `error_code`, where the answer's key is
 `errorCode`. The event names are stable from 1.0, like the error codes, so renaming one is a breaking change. The

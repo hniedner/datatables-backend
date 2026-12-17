@@ -555,7 +555,8 @@ class SearchTable:
         Returns:
             True when the mapping fits. False when the server refuses the call because the user lacks the
             privilege ``indices:data/read/field_caps`` (a 403; the ``read`` action group has it, ``search`` does
-            not): the check then logs one warning that names the index and the privilege, and the table answers as
+            not; on Elasticsearch the index privilege ``view_index_metadata`` or ``read``): the check then logs one
+            warning that names the index and the privilege, and the table answers as
             before. Any 403 counts, so an index outside the patterns the user may read (a misspelt name, say) is
             reported the same way. Any other failure of the call, such as a missing index or a cluster out of reach,
             raises.
@@ -565,7 +566,7 @@ class SearchTable:
         except Exception as error:
             if not _forbidden(error):
                 raise
-            return self._not_checked()
+            return self._not_checked(error)
         return self._fits(answer)
 
     def check_mapping_sync(self, client: _SyncMappingClient, /) -> bool:
@@ -575,7 +576,7 @@ class SearchTable:
         except Exception as error:
             if not _forbidden(error):
                 raise
-            return self._not_checked()
+            return self._not_checked(error)
         return self._fits(answer)
 
     def _checked(self) -> list[Column]:
@@ -595,14 +596,20 @@ class SearchTable:
         ]
         return list(dict.fromkeys(fields))
 
-    def _not_checked(self) -> bool:
-        """Log that the check could not run. The server's reason is not logged: it holds the user's name."""
+    def _not_checked(self, refusal: Exception) -> bool:
+        """Log that the check could not run, naming the privilege of the server that refused: Elasticsearch's when
+        elasticsearch-py raised the refusal, else OpenSearch's. Elasticsearch's 403 carries no ``x-elastic-product``
+        header (MEASURED 2026-12-17 on 9.5.7 with security on), so the client's error decides: elasticsearch-py
+        serves only Elasticsearch (it refuses another server's first 2xx answer, READ). The server's reason is not
+        logged: it holds the user's name."""
+        elastic = type(refusal).__module__.partition('.')[0] == 'elasticsearch'
+        privilege = _ELASTIC_FIELD_CAPS_PRIVILEGE if elastic else _FIELD_CAPS_PRIVILEGE
         log.warning(
             'datatables_mapping_not_checked: the server refused (403) to read the field types of "%s", so the '
             'declaration is not checked against its mapping. The user may lack %s, or may not reach that index.',
             self.index,
-            _FIELD_CAPS_PRIVILEGE,
-            extra={'index': self.index, 'privilege': _FIELD_CAPS_PRIVILEGE},
+            privilege,
+            extra={'index': self.index, 'privilege': privilege},
         )
         return False
 
@@ -1123,6 +1130,9 @@ def _check_number_kinds(columns: Sequence[Column]) -> None:
 
 #: The privilege ``_field_caps`` needs (MEASURED, decision 013): the ``read`` action group has it, ``search`` not
 _FIELD_CAPS_PRIVILEGE = 'indices:data/read/field_caps'
+#: What Elasticsearch grants for it: the index privilege ``view_index_metadata`` or ``read`` (READ 2026-12-16, the
+#: "Required privileges" of its field capabilities API page)
+_ELASTIC_FIELD_CAPS_PRIVILEGE = 'view_index_metadata or read'
 _FORBIDDEN = 403
 #: A ``_field_caps`` answer's ``fields``: each field's entries by mapped type
 type _FieldCaps = Mapping[str, Mapping[str, Mapping[str, object]]]
