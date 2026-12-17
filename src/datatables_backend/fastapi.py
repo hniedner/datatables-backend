@@ -50,8 +50,10 @@ async def parse_datatables_request(request: Request) -> DTParams:
     are never merged (PRD-A9). A body that decodes to a JSON object is read as JSON whatever its Content-Type, since
     DataTables' ``submitAs: 'json'`` keeps the form's; any other body is read as a form.
 
-    A request the library cannot read answers 422 with ``{"detail": {"message": ..., "draw": ...}}``: the message
-    names at most a parameter, never a value, and ``draw`` is the request's own, left out when it could not be read.
+    A request the library cannot read answers 422 with
+    ``{"detail": {"message": ..., "event": ..., "parameter": ..., "draw": ...}}``: the message names at most a
+    parameter, never a value; ``event`` is the fixed name it is logged under; ``parameter`` is the request parameter it
+    names, left out when it names none; and ``draw`` is the request's own, left out when it could not be read.
 
     A client that disconnects while the body is read answers 400 with a text that names no value, as FastAPI's own body
     parsing does, and nothing is logged: it is neither the integrator's mistake nor the user's, so it is no 422, and no

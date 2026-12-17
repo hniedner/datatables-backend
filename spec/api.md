@@ -90,16 +90,16 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   (`Session | Connection` and `ColumnElement[bool]`; `OpenSearch` and `Mapping[str, Any]`, and the async forms):
   basedpyright checks `tests/test_tables.py`.
 - **SPEC-A12.4** [all] `datatables_backend.DataTablesError` is a base of `MalformedRequestError`, `PartialResultError`
-  and `SchemaError`, which keep `ValueError`, `RuntimeError` and `RuntimeError` as bases too: `parse_request` of a
-  `length` `abc` and `SQLTable` of a column the source lacks are each caught by `except DataTablesError` and by their
-  builtin base.
+  and `SchemaError`, which keep `ValueError` (the first) and `RuntimeError` (the other two) as bases too:
+  `parse_request` of a `length` `abc` and `SQLTable` of a column the source lacks are each caught by
+  `except DataTablesError` and by their builtin base.
 - **SPEC-A12.5** [review] An adopter annotates a wrapper with `SyncSource` and `AsyncSource` (from
   `datatables_backend.sqlalchemy`) or `SearchClient`, `AsyncSearchClient`, `MappingClient` and `AsyncMappingClient`
   (from `datatables_backend.opensearch`, the same objects in `datatables_backend.elasticsearch`) and passes it to
   `fetch_sync`, `fetch` and `check_mapping[_sync]`: basedpyright checks `tests/test_tables.py`.
 - **SPEC-A13.1** [FastAPI] On a route given both descriptions, a malformed request, with `draw` 5 and with `draw` `x`,
-  gets a 422 body that the documented 422 schema accepts (`detail` an object with `message`, and `draw` when it was
-  read), and that schema refuses FastAPI's default list of validation errors.
+  gets a 422 body that the documented 422 schema accepts (`detail` an object with `message` and `event`, and
+  `parameter` and `draw` when present), and that schema refuses FastAPI's default list of validation errors.
 - **SPEC-A13.2** [FastAPI] On that route, annotated `-> dict[str, Any]`, the document lists the statuses 200, 400 and
   422; the 200 schema has exactly `draw`, `recordsTotal`, `recordsFiltered`, `data`, `error`, `errorCode`,
   `searchPanes`, `columnControl` and `searchBuilder`, and the 400 schema accepts the disconnect's body.
