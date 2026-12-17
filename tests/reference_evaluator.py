@@ -330,7 +330,8 @@ def _span(text: str) -> tuple[date, date]:
         elif found := _MONTH.fullmatch(written):
             year, month = int(found.group(1)), int(found.group(2))
             first = date(year, month, 1)
-            last = date(year + 1, 1, 1) - timedelta(days=1) if month == 12 else date(year, month + 1, 1) - timedelta(1)
+            # December ends on the 31st; date(year + 1, ...) would not exist after the last year there is (PRD-F24)
+            last = date(year, 12, 31) if month == 12 else date(year, month + 1, 1) - timedelta(1)
         else:
             first = last = _day(written)
     except (ValueError, OverflowError):
