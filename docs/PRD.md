@@ -78,7 +78,7 @@ Priority: **must** (in 1.0), **should** (in 1.0 unless the owner moves it), **la
 
 Ids: `PRD-P` parsing, `PRD-D` column declaration (the server's schema, which every other group reads), `PRD-F`
 filtering and search, `PRD-O` ordering, `PRD-C` counts and paging, `PRD-E` errors, `PRD-R` rows and the response,
-`PRD-A` API, `PRD-Q` packaging and quality, `PRD-L` later. Each id holds one behaviour.
+`PRD-A` API, `PRD-Q` packaging and quality, `PRD-L` Elasticsearch. Each id holds one behaviour.
 
 A **request parameter** is one of `draw`, `start`, `length`, `columns`, `order`, `search`, `searchBuilder`,
 `searchPanes`, `searchPanes_options` and `searchPanesLast`. A flat key's **first segment** is its text before the first `.`, `[` or `]`.
@@ -2093,7 +2093,7 @@ by a live leg of CI that runs the whole live suite. OpenSearch before 2.19 is no
   The other measurements are in `docs/decisions/001-opensearch-case-folding-beyond-ascii.md`.
 - **Priority:** must
 
-### 4.10 Later (L)
+### 4.10 Elasticsearch (L)
 
 #### PRD-L1
 
