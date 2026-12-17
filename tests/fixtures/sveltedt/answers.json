@@ -2025,6 +2025,8 @@
       "body": {
         "detail": {
           "message": "Invalid start parameter: send a whole number, as DataTables does.",
+          "event": "datatables_request_malformed",
+          "parameter": "start",
           "draw": 1
         }
       },

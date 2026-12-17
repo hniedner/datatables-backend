@@ -1910,7 +1910,8 @@ leaves the dependency; it is no 422, since a disconnect is neither the integrato
 #### PRD-A10
 
 The FastAPI dependency answers 422 on `MalformedRequestError`. The body carries `draw` whenever `draw` parsed as a valid
-integer (PRD-P10), and leaves it out when `draw` itself is the malformed part.
+integer (PRD-P10), and leaves it out when `draw` itself is the malformed part. It carries the error's `event` always,
+and its `parameter` when it names one, so a client tells the mistakes apart without reading `message`.
 
 - **Reason:** The structural/user split of PRD-E6; a client that matches answers by `draw` can still match a 422.
   Owner's decision of 2026-11-19. 422 and the `detail` body follow FastAPI, which answers its own request validation
@@ -2436,8 +2437,8 @@ decides. Each difference is stated here; every other answer is the same.
 - A route that takes `DTParams` as its plain body answers any refusal with FastAPI's own 422, which echoes what it
   refuses as `input`, the whole request or one field of it, search text included, and reads only a body sent as
   `application/json`: neither a form nor DataTables' `submitAs: 'json'` request, which keeps the form Content-Type.
-  `DataTablesParams` answers 422 with a message that names at most a parameter, never a value, and the `draw` when it
-  could be read (PRD-A10), and reads both (PRD-A9).
+  `DataTablesParams` answers 422 with a message that names at most a parameter, never a value, its `event`, the
+  `parameter` when it names one, and the `draw` when it could be read (PRD-A10), and reads both (PRD-A9).
   - **Between:** A plain `DTParams` body and the dependency `DataTablesParams`
   - **Requirement:** PRD-E6, PRD-A9, PRD-A10
 

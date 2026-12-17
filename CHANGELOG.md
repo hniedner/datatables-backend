@@ -7,6 +7,17 @@ and the versioning policy is in the README.
 
 ### Added
 
+- `DataTablesError`, the base of `MalformedRequestError`, `PartialResultError` and `SchemaError` (which keep their
+  `ValueError` and `RuntimeError` bases), so one `except` catches what the library raises for its own reasons.
+- Public names for the handles the tables take: `SyncSource` and `AsyncSource` in `datatables_backend.sqlalchemy`;
+  `SearchClient`, `AsyncSearchClient`, `MappingClient` and `AsyncMappingClient` in `datatables_backend.opensearch`
+  and `datatables_backend.elasticsearch`. A wrapper or a test fake is typed without a private name.
+- The FastAPI dependency's 422 body carries `detail.event` (`datatables_request_malformed` or
+  `datatables_length_refused`) and `detail.parameter` when the error names one, so a client tells the mistakes apart
+  without reading `message`; the OpenAPI description, `docs/rules.md` and the Flask, Django and plain-route recipes
+  carry them too. SvelteDT's answer set gains the two keys on its 422.
+- `TotalStore` and `AsyncTotalStore` take their parameters by position, so a store may name them as it likes.
+
 - The SQL backend logs one WARNING, `datatables_untested_backend`, the first time a process answers from a dialect and
   driver that CI does not run, naming them; its engine-specific SQL falls back to generic forms there. The server's
   version is not compared. docs/usage.md says how to filter it (PRD-A14).

@@ -145,12 +145,14 @@ if TYPE_CHECKING:
 
     from .columns import ColumnType
 
-__all__ = ['SQLTable']
+__all__ = ['AsyncSource', 'SQLTable', 'SyncSource']
 
 log = logging.getLogger('datatables_backend')
 
-type _AsyncSource = AsyncSession | AsyncConnection
-type _SyncSource = Session | Connection
+#: What ``fetch`` takes, for an app that types a wrapper or a test fake around it
+type AsyncSource = AsyncSession | AsyncConnection
+#: What ``fetch_sync`` takes
+type SyncSource = Session | Connection
 #: A column or an expression. No code relies on its static value type (the T of ColumnElement[T]); where the SQL type
 #: matters, the code reads ``column.type`` at run time. SQLTable reads its columns through a plain FromClause, whose
 #: columns SQLAlchemy types ``KeyedColumnElement[Any]``, so they fit
@@ -212,8 +214,8 @@ class _Statements:
 class _SyncSQL(SyncWaits):
     """``fetch_sync``'s handle in the one flow: each statement runs at once."""
 
-    def __init__(self, source: _SyncSource) -> None:
-        self.source: _SyncSource = source
+    def __init__(self, source: SyncSource) -> None:
+        self.source: SyncSource = source
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
         return self.source.execute(statement)
@@ -222,8 +224,8 @@ class _SyncSQL(SyncWaits):
 class _AsyncSQL(AsyncWaits):
     """``fetch``'s handle in the one flow: each statement is awaited."""
 
-    def __init__(self, source: _AsyncSource) -> None:
-        self.source: _AsyncSource = source
+    def __init__(self, source: AsyncSource) -> None:
+        self.source: AsyncSource = source
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
         return await self.source.execute(statement)
@@ -301,7 +303,7 @@ class SQLTable:
         self._tie_breakers = _tie_breakers_of(self._columns, source, unique_key)
 
     async def fetch(
-        self, params: DTParams, source: _AsyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
+        self, params: DTParams, source: AsyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
     ) -> DTResponse:
         """Answer one request on an ``AsyncSession`` or ``AsyncConnection``.
 
@@ -320,7 +322,7 @@ class SQLTable:
         return await self._fetch(params, _AsyncSQL(source), scope)
 
     def fetch_sync(
-        self, params: DTParams, source: _SyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
+        self, params: DTParams, source: SyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
     ) -> DTResponse:
         """``fetch`` for a ``Session`` or ``Connection``, with the same ``scope``.
 
@@ -554,7 +556,7 @@ class SQLTable:
 
     # -- running ----------------------------------------------------------------------------------------------------
 
-    def _total_key(self, source: _AsyncSource | _SyncSource, *statements: Select[int] | Select[object, int]) -> str:
+    def _total_key(self, source: AsyncSource | SyncSource, *statements: Select[int] | Select[object, int]) -> str:
         """The database (its URL without the password) and the statements as this database runs them, with every
         bound value of the source, the base filter and the request's scope: two scopes that differ only in a value
         never share a total, nor a list (PRD-C15, PRD-C19)."""
@@ -614,7 +616,7 @@ class SQLTable:
                 kept[column.name] = await self._kept(waits, listed, self._held(waits.source, listed))
         return extension_lists(response, lists, kept)
 
-    def _held(self, source: _AsyncSource | _SyncSource, listed: _Listed) -> _Held:
+    def _held(self, source: AsyncSource | SyncSource, listed: _Listed) -> _Held:
         """The options cache's key of a column's list, its two plain statements as this database runs them
         (``_total_key``), and the list the cache holds under it; ``('', None)`` without a cache."""
         cache = self._options_cache
@@ -692,7 +694,7 @@ def _escape_like(value: str, dialect: Dialect) -> str:
     return escaped if dialect.name == 'oracle' else escaped.replace('[', '\\[')
 
 
-def _bind(source: _AsyncSource | _SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:
+def _bind(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:
     """The engine or connection behind a session for ``table`` (a session may bind each table to its own engine), or
     the connection itself."""
     get_bind = getattr(source, 'get_bind', None)  # a Session or an AsyncSession
@@ -706,7 +708,7 @@ def _over(held: _Held) -> bool:
     return held[1] is not None and held[1].entries is None
 
 
-def _dialect(source: _AsyncSource | _SyncSource, table: FromClause) -> Dialect:
+def _dialect(source: AsyncSource | SyncSource, table: FromClause) -> Dialect:
     return _bind(source, table).dialect
 
 

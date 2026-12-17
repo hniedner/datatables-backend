@@ -39,7 +39,8 @@ Source: the docstring of `TotalCache`; decision [008](decisions/008-total-cache-
 ### A store of your own
 
 `total_cache=` takes any object with `get(key) -> int | None` and `put(key, total)` (a `TotalStore`; PRD-C18), so the
-totals can live in Redis or another cache that several processes share. With coroutine methods it is an
+totals can live in Redis or another cache that several processes share. The library passes both by position, so the
+parameters may have any names. With coroutine methods it is an
 `AsyncTotalStore`, for `fetch`; `fetch_sync` raises a `TypeError` for one: before it queries anything when `get` or
 `put` is a coroutine function, at the first store call when a plain method returns an awaitable.
 
@@ -155,7 +156,15 @@ PRD-E6 for the refusal, PRD-C12 for the refusal of all rows and PRD section 5 fo
 
 ## Names for code around the table
 
-Three names serve code that sits beside a table, not inside `fetch`:
+These names serve code that sits beside a table, not inside `fetch`:
+
+- `datatables_backend.DataTablesError` is the base of `MalformedRequestError`, `PartialResultError` and `SchemaError`
+  (which keep `ValueError` and `RuntimeError` as bases too), so one `except DataTablesError` catches what the library
+  raises for its own reasons; a database's or a client's own error is not one.
+- `SyncSource` and `AsyncSource` (`datatables_backend.sqlalchemy`), and `SearchClient`, `AsyncSearchClient`,
+  `MappingClient` and `AsyncMappingClient` (`datatables_backend.opensearch`, and the same in
+  `datatables_backend.elasticsearch`) are the handles `fetch_sync`, `fetch` and `check_mapping[_sync]` take, for an
+  app that types a wrapper or a test fake around them.
 
 - `datatables_backend.MAX_PAGE_LENGTH` is the default `max_length` of `parse_request` (1000), for a route of your own
   that bounds a page by the same number.
@@ -436,8 +445,9 @@ async def users_table_route(params: DataTablesParams, session: SessionDep) -> di
 ```
 
 - `DATATABLES_OPENAPI_RESPONSES` documents the 200 as `DTResponse` (a user's mistake included, with `error` and
-  `errorCode`), the 422 for a malformed request as the object it is (`{"detail": {"message": ..., "draw": ...}}`, not
-  FastAPI's list of validation errors), and the 400 for a client that disconnected.
+  `errorCode`), the 422 for a malformed request as the object it is
+  (`{"detail": {"message": ..., "event": ..., "parameter": ..., "draw": ...}}`, not FastAPI's list of validation
+  errors), and the 400 for a client that disconnected.
 - `DATATABLES_OPENAPI_REQUEST` documents the body: the JSON object field by field, and a form
   (`application/x-www-form-urlencoded`, `multipart/form-data`) as text fields only. OpenAPI cannot type DataTables'
   bracketed keys (`columns[0][search][value]`): its `deepObject` style leaves a nested object or a list undefined
@@ -473,12 +483,14 @@ def users_table_answer(body: bytes, query_string: str, session: Session) -> tupl
     try:
         params = parse_request(request_data(body, query_string))
     except MalformedRequestError as exc:  # not a request the library can read: its message names no value
-        detail: dict[str, Any] = {'message': str(exc)}
+        detail: dict[str, Any] = {'message': str(exc), 'event': exc.event}
+        if exc.parameter is not None:  # the request parameter the message names
+            detail['parameter'] = exc.parameter
         if exc.draw is not None:  # the request's own draw, when that part could be read
             detail['draw'] = exc.draw
         return 422, {'detail': detail}
     except (ValueError, RecursionError):  # a form not UTF-8 or over 1,000 fields; a request nested too deep to read
-        return 422, {'detail': {'message': MALFORMED}}
+        return 422, {'detail': {'message': MALFORMED, 'event': MalformedRequestError.event}}
     return 200, users.fetch_sync(params, session).to_dict()
 
 
@@ -498,7 +510,7 @@ def request_data(body: bytes, query_string: str) -> dict[str, Any] | list[tuple[
 
 - Answer with the returned status and the body as JSON. A user's mistake (`invalid_filter` and the other codes) is a
   200 with `error` and `errorCode`, as with the adapter; only a request the library cannot read is a 422, with the
-  message and the request's `draw` in `{"detail": {...}}`.
+  message, its event, the parameter it names and the request's `draw` in `{"detail": {...}}`.
 - Put nothing else of the request into the 422: its message names at most a parameter, never a value. The 1,000-field
   limit is the one Starlette's form parser holds the adapter to.
 - `request_data` reads a URL-encoded form, which is what DataTables posts. A `multipart/form-data` body is not:

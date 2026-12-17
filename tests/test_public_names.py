@@ -16,6 +16,7 @@ APPROVED = {
         'AsyncTotalStore',
         'SyncTable',  # owner-approved on #245
         'AsyncTable',
+        'DataTablesError',  # #456: the base of the three below
         'SchemaError',
         'MalformedRequestError',  # renamed from MalformedRequest (N818)
         'PartialResultError',
@@ -40,9 +41,29 @@ APPROVED = {
         'ListOption',  # owner-approved on #343
         'BuilderLists',
     },
-    'datatables_backend.sqlalchemy': {'SQLTable'},
-    'datatables_backend.opensearch': {'SearchTable', 'IndexColumn', 'TextKind', 'NumberKind', 'partial_answer'},
-    'datatables_backend.elasticsearch': {'SearchTable', 'IndexColumn', 'TextKind', 'NumberKind', 'partial_answer'},
+    'datatables_backend.sqlalchemy': {'SQLTable', 'SyncSource', 'AsyncSource'},  # #456: the handle types
+    'datatables_backend.opensearch': {
+        'SearchTable',
+        'IndexColumn',
+        'TextKind',
+        'NumberKind',
+        'partial_answer',
+        'SearchClient',  # #456: the handle types
+        'AsyncSearchClient',
+        'MappingClient',
+        'AsyncMappingClient',
+    },
+    'datatables_backend.elasticsearch': {
+        'SearchTable',
+        'IndexColumn',
+        'TextKind',
+        'NumberKind',
+        'partial_answer',
+        'SearchClient',
+        'AsyncSearchClient',
+        'MappingClient',
+        'AsyncMappingClient',
+    },
     'datatables_backend.fastapi': {
         'DataTablesParams',
         'parse_datatables_request',

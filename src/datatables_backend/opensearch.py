@@ -93,7 +93,17 @@ from .protocol import SchemaError
 from .rows import RowHooks
 from .rows import check_row_hooks
 
-__all__ = ['IndexColumn', 'NumberKind', 'SearchTable', 'TextKind', 'partial_answer']
+__all__ = [
+    'AsyncMappingClient',
+    'AsyncSearchClient',
+    'IndexColumn',
+    'MappingClient',
+    'NumberKind',
+    'SearchClient',
+    'SearchTable',
+    'TextKind',
+    'partial_answer',
+]
 
 log = logging.getLogger('datatables_backend')
 
@@ -217,12 +227,16 @@ class _CountAnswer(TypedDict):
 #: opensearch-py's ``Any`` and a wrapper typed ``Mapping``), and type the answer ``object``: opensearch-py answers a
 #: dict, elasticsearch-py an ``ObjectApiResponse``, which is no ``Mapping`` and holds the answer in ``body``
 #: (``_body``). Each reader casts the answer to the shape above once
-class _SyncClient(Protocol):
+class SearchClient(Protocol):
+    """What ``fetch_sync`` takes: ``OpenSearch``, ``Elasticsearch`` or a wrapper with the same two calls."""
+
     def search(self, *, index: str, body: dict[str, object]) -> object: ...
     def count(self, *, index: str, body: dict[str, object]) -> object: ...
 
 
-class _AsyncClient(Protocol):
+class AsyncSearchClient(Protocol):
+    """What ``fetch`` takes: ``AsyncOpenSearch``, ``AsyncElasticsearch`` or a wrapper with the same two calls."""
+
     def search(self, *, index: str, body: dict[str, object]) -> Awaitable[object]: ...
     def count(self, *, index: str, body: dict[str, object]) -> Awaitable[object]: ...
 
@@ -247,11 +261,13 @@ class _AsyncFieldsCaps(Protocol):
     def field_caps(self, *, index: str, fields: list[str], include_unmapped: bool) -> Awaitable[object]: ...
 
 
-type _SyncMappingClient = _SyncParamsCaps | _SyncFieldsCaps
-type _AsyncMappingClient = _AsyncParamsCaps | _AsyncFieldsCaps
+#: What ``check_mapping_sync`` takes: a client with either form of ``field_caps``
+type MappingClient = _SyncParamsCaps | _SyncFieldsCaps
+#: What ``check_mapping`` takes
+type AsyncMappingClient = _AsyncParamsCaps | _AsyncFieldsCaps
 
 
-def _ask_field_caps(client: _SyncMappingClient | _AsyncMappingClient, index: str, fields: list[str]) -> object:
+def _ask_field_caps(client: MappingClient | AsyncMappingClient, index: str, fields: list[str]) -> object:
     """Call ``client.field_caps`` for ``fields`` with ``include_unmapped``, without which OpenSearch leaves out the
     ``unmapped`` entry of a field some indices do not map (MEASURED by CI on 3.10.0 and 2.19.7, #418), which the key is
     checked for. It is asked with keywords when its signature declares ``fields`` (elasticsearch-py, where one
@@ -282,8 +298,8 @@ def _from_elasticsearch(answer: object) -> bool:
 class _SyncOS(SyncWaits):
     """``fetch_sync``'s client in the one flow: each call answers at once."""
 
-    def __init__(self, client: _SyncClient) -> None:
-        self.client: _SyncClient = client
+    def __init__(self, client: SearchClient) -> None:
+        self.client: SearchClient = client
 
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
         answer = self.client.search(index=index, body=cast('dict[str, object]', body))
@@ -297,8 +313,8 @@ class _SyncOS(SyncWaits):
 class _AsyncOS(AsyncWaits):
     """``fetch``'s client in the one flow: each call is awaited."""
 
-    def __init__(self, client: _AsyncClient) -> None:
-        self.client: _AsyncClient = client
+    def __init__(self, client: AsyncSearchClient) -> None:
+        self.client: AsyncSearchClient = client
 
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
         answer = await self.client.search(index=index, body=cast('dict[str, object]', body))
@@ -470,7 +486,7 @@ class SearchTable:
         check_options(self._columns, _describe, _unlistable)
 
     async def fetch(
-        self, params: DTParams, client: _AsyncClient, /, *, scope: Mapping[str, object] | None = None
+        self, params: DTParams, client: AsyncSearchClient, /, *, scope: Mapping[str, object] | None = None
     ) -> DTResponse:
         """Answer one request with an async client (``AsyncOpenSearch`` or ``AsyncElasticsearch``).
 
@@ -527,7 +543,7 @@ class SearchTable:
         return await self._with_lists(self._response(params, answer, total, filtered), request, waits)
 
     def fetch_sync(
-        self, params: DTParams, client: _SyncClient, /, *, scope: Mapping[str, object] | None = None
+        self, params: DTParams, client: SearchClient, /, *, scope: Mapping[str, object] | None = None
     ) -> DTResponse:
         """``fetch`` with a sync client (``OpenSearch`` or ``Elasticsearch``), with the same ``scope``.
 
@@ -540,7 +556,7 @@ class SearchTable:
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 
-    async def check_mapping(self, client: _AsyncMappingClient, /) -> bool:
+    async def check_mapping(self, client: AsyncMappingClient, /) -> bool:
         """Check the declaration against the index mapping once, at start-up, with an async client (PRD-D8).
 
         One ``_field_caps`` call reads the type of every field a filter, an order or the key reaches. A field whose
@@ -570,7 +586,7 @@ class SearchTable:
             return self._not_checked(error)
         return self._fits(answer)
 
-    def check_mapping_sync(self, client: _SyncMappingClient, /) -> bool:
+    def check_mapping_sync(self, client: MappingClient, /) -> bool:
         """``check_mapping`` with a sync client (``OpenSearch`` or ``Elasticsearch``)."""
         try:
             answer = _ask_field_caps(client, self._index, self._mapped_fields())

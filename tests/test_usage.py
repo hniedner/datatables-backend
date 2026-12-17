@@ -72,9 +72,21 @@ def test_a_form_a_json_body_and_a_query_string_get_the_same_answer(answer: Any):
 def test_a_request_the_library_cannot_read_is_a_422_with_its_draw_and_no_value(answer: Any):
     assert answer(json.dumps({**REQUEST, 'length': 'many'}).encode()) == (
         422,
-        {'detail': {'message': 'Invalid length parameter: send a whole number, as DataTables does.', 'draw': 7}},
+        {
+            'detail': {
+                'message': 'Invalid length parameter: send a whole number, as DataTables does.',
+                'event': 'datatables_request_malformed',
+                'parameter': 'length',
+                'draw': 7,
+            }
+        },
     )
-    malformed = {'detail': {'message': 'The table request is malformed: send it as a JSON object or as a form.'}}
+    malformed = {
+        'detail': {
+            'message': 'The table request is malformed: send it as a JSON object or as a form.',
+            'event': 'datatables_request_malformed',
+        }
+    }
     assert answer(b'\xff=1') == (422, malformed)  # not UTF-8
     assert answer('&'.join(['a=1'] * 1001).encode()) == (422, malformed)  # over the field limit
     nested = b'{"a":' * 100_000 + b'1' + b'}' * 100_000  # too deep for json.loads: read as a form, as the adapter does
@@ -82,7 +94,8 @@ def test_a_request_the_library_cannot_read_is_a_422_with_its_draw_and_no_value(a
         422,
         {
             'detail': {
-                'message': 'The table request holds no DataTables parameter: send them as a JSON object or as a form.'
+                'message': 'The table request holds no DataTables parameter: send them as a JSON object or as a form.',
+                'event': 'datatables_request_malformed',
             }
         },
     )
