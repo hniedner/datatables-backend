@@ -5,16 +5,16 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
-## [0.9.8] - 2026-12-17
+## [0.10.0] - 2026-12-17
 
-This release narrows the Python API by three things before 1.0.0 would keep them: a table's attributes and
+This release breaks the Python API in three places before 1.0.0 would keep them: a table's attributes and
 `OptionsCache.get` and `put`, which the docs already kept outside it, and `RowHooks` given by position, which no example
-used. It ships that code ahead of 1.0.0, so that 1.0.0 changes nothing but its version. The library's answers do not
-change from 0.9.7.
+used. It is a minor release because it breaks, as the README's versioning policy says a break before 1.0 is. It ships
+this code before 1.0.0, so that 1.0.0 is not the first release of it. The library's answers do not change from 0.9.7.
 
 **Upgrade impact:** code that builds `RowHooks` by position, reads or sets a table's attributes (`table.columns`,
 `table.source`, ...), calls `OptionsCache.get` or `put`, or assigns `ttl` or `max_values` changes (see "Changed");
-nothing on the wire changes.
+nothing on the wire changes. A pin like `~=0.9.0` does not take 0.10.0: change it to `~=0.10.0` after the change.
 
 **Security:** none; this release fixes no known vulnerability.
 
@@ -1017,8 +1017,8 @@ The first release, a release candidate: install it with `pip install --pre datat
 
 What it does: see [0.1.0].
 
-[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.9.8...HEAD
-[0.9.8]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.8
+[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.10.0
 [0.9.7]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.7
 [0.9.6]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.6
 [0.9.5]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.5

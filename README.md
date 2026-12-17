@@ -249,13 +249,13 @@ major leaves once SpryMedia stops releasing it.
 
 ## Status and versioning
 
-> Status: 0.9.8, beta (PyPI classifier "Development Status :: 4 - Beta"). Before 1.0, a minor release (0.x) may break
+> Status: 0.10.0, beta (PyPI classifier "Development Status :: 4 - Beta"). Before 1.0, a minor release (0.x) may break
 > the Python API or the wire (what an accepted request means, the shape of the answer, the set of error codes) and
 > lists each such change in [CHANGELOG.md][changelog]. A patch release (0.x.y) may add features and answer a request
 > that an earlier one refused. Otherwise it changes an answer only to correct one that was wrong, or refuses a request
 > only to close a security hole or for a number that the database or the library cannot represent, and its notes say
-> so. So `~=0.9.0` takes every feature and fix and no break. 0.9.0 is the last break planned before 1.0: one that a bug
-> or a security hole forces would come in a minor release whose notes say so.
+> so. So `~=0.10.0` takes every feature and fix and no break. 0.10.0 is the last break planned before 1.0: one that a
+> bug or a security hole forces would come in a minor release whose notes say so.
 
 Other backends are not a supported extension point before 1.0: a backend outside this repository would have to import
 the plan's nodes (`datatables_backend._plan`), which are private and still change.
