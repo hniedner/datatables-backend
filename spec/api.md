@@ -198,6 +198,18 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-M1.9** [Mongo] A row holds each declared column's value read at its field, a dotted path through
   sub-documents included, and None where the path is missing; an `ObjectId` is its hex text and a `Decimal128` a
   `Decimal`, also inside a sub-document or a list.
-- **SPEC-M1.10** [Mongo] A column declared `options=True`, or a table built with `searchbuilder_options=True`, raises
-  `SchemaError`: `MongoTable` lists no values yet (#460). So does a column whose field has a part that starts with `$`
-  or an empty part (`a..b`), which MongoDB would not read as a field.
+- **SPEC-M1.10** [Mongo] A column whose field has a part that starts with `$` or an empty part (`a..b`), which MongoDB
+  would not read as a field, raises `SchemaError`.
+- **SPEC-M1.11** [Mongo] A column declared `options=True` (a string, number or boolean column; a date raises as on
+  every backend) has its list (PRD-R8) read by one `aggregate` on the collection: a `$match` of the limits (base
+  filter and scope), of the declared type's values or the empty ones (`$type` `'string'`; `'int'`, `'long'`,
+  `'double'` and `'decimal'`; `'bool'`) and of no array; a `$group` by the value counting the documents, a missing,
+  null or `''` value being one empty group; and a `$limit` of `max_options + 2`, more groups than `max_options + 1`
+  giving no list. Numbers whose text is one (an int 1 and a double 1.0, a double 1.01 and a Decimal128 `1.01`) are
+  one entry whose total is their sum, so selecting it finds that total. SearchPanes, ColumnControl and SearchBuilder
+  read these lists as PRD-R8 says; a refused answer reads ColumnControl's only.
+- **SPEC-M1.12** [Mongo] With `cascade` or `viewTotal` and a request that filters, each listed pane's counts are read
+  by the same `aggregate` under the request's whole filter, the pane `searchPanesLast` names under it without that
+  pane's own selection; counts are never cached, and a pane whose counts are over the cap gets no list.
+- **SPEC-M1.13** [Mongo] With an `OptionsCache`, a column's list is read once per TTL; its key holds the database
+  name, the collection and the `aggregate`'s stages, so another scope, collection or database never shares it.

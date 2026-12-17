@@ -37,11 +37,13 @@ from ._plan import AnyEquals
 from ._plan import AnyOneOf
 from ._plan import Capabilities
 from ._plan import Contains
+from ._plan import Counted
 from ._plan import Days
 from ._plan import Empty
 from ._plan import Equals
 from ._plan import Filter
 from ._plan import Group
+from ._plan import Listing
 from ._plan import Mistakes
 from ._plan import Not
 from ._plan import OneOf
@@ -50,14 +52,22 @@ from ._plan import Plan
 from ._plan import Range
 from ._plan import check_declaration
 from ._plan import check_max_options
+from ._plan import check_options
 from ._plan import check_searchbuilder_options
+from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
+from ._plan import extension_lists
+from ._plan import kept_list
+from ._plan import listing
+from ._plan import option_lists
 from ._plan import plan
 from ._plan import refused
 from ._plan import too_many_rows
+from ._plan import without_trailing_zeros
 from .cache import AsyncTotalStore
 from .cache import AsyncWaits
+from .cache import KeptList
 from .cache import OptionsCache
 from .cache import SyncWaits
 from .cache import TotalStore
@@ -65,6 +75,7 @@ from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
 from .cache import key_digest
+from .cache import lists_of
 from .cache import require_sync_store
 from .columns import Column
 from .columns import ColumnType
@@ -119,6 +130,8 @@ class _Waits(Protocol):
 
     async def count(self, collection: str, flt: _Query) -> int: ...
 
+    async def aggregate(self, collection: str, pipeline: list[_Query]) -> Sequence[Mapping[str, object]]: ...
+
     async def read_total(self, store: TotalStore | AsyncTotalStore, key: str) -> int | None: ...
 
     async def write_total(self, store: TotalStore | AsyncTotalStore, key: str, total: int) -> None: ...
@@ -141,6 +154,9 @@ class _SyncMongo[D: Mapping[str, object]](SyncWaits):
     async def count(self, collection: str, flt: _Query) -> int:
         return self.database[collection].count_documents(flt)
 
+    async def aggregate(self, collection: str, pipeline: list[_Query]) -> Sequence[Mapping[str, object]]:
+        return list(self.database[collection].aggregate(pipeline))
+
 
 class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
     """``fetch``'s database in the one flow: each call is awaited."""
@@ -159,6 +175,10 @@ class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
     async def count(self, collection: str, flt: _Query) -> int:
         return await self.database[collection].count_documents(flt)
 
+    async def aggregate(self, collection: str, pipeline: list[_Query]) -> Sequence[Mapping[str, object]]:
+        cursor = await self.database[collection].aggregate(pipeline)
+        return await cursor.to_list()
+
 
 @dataclass(frozen=True)
 class _Request:
@@ -171,6 +191,17 @@ class _Request:
     #: The total cache's key; empty when the table has no cache. It belongs to the request, since two async requests
     #: of one table run half way together.
     key: str
+    #: The base filter and the scope, which every list is read under (PRD-R8)
+    limits: list[_Query]
+    #: Every list the answer carries (PRD-R8)
+    listing: Listing
+    #: The counts of PRD-R8 are asked for and can differ from the totals
+    counts_asked: bool
+    #: The clauses SearchPanes' counts are read under: the limits and every filter of the request
+    clauses: list[_Query]
+    #: The pane ``searchPanesLast`` names, by key, and the clauses its own counts are read under, without its
+    #: selection; None when it names no pane holding a value
+    last_pane: tuple[str, list[_Query]] | None
 
 
 class MongoTable:
@@ -195,9 +226,6 @@ class MongoTable:
         options_cache: Keeps each option list for its TTL (PRD-C19); an ``OptionsCache``, else ``TypeError``.
         searchbuilder_options: Whether every answer carries SearchBuilder's option lists (PRD-R8). Raises
             ``TypeError`` unless a bool.
-
-    The table lists no values yet: a column declared ``options=True``, and ``searchbuilder_options=True``, raise
-    ``SchemaError``.
     """
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
@@ -224,14 +252,7 @@ class MongoTable:
         check_declaration(self._columns, _describe)
         for column in self._columns:
             _check_field(column)
-        if listed := [column.name for column in self._columns if column.options]:
-            raise SchemaError(
-                f'{", ".join(listed)}: MongoTable lists no values yet, so options=True is not offered. Remove it.'
-            )
-        if self._searchbuilder_options:
-            raise SchemaError(
-                'MongoTable lists no values yet, so searchbuilder_options=True is not offered. Remove it.'
-            )
+        check_options(self._columns, _describe, _unlistable)
         self._unique_key: tuple[Column, ...] = (
             (Column(_DOCUMENT_ID),) if unique_key is None else declared_key(self._columns, unique_key)
         )
@@ -269,18 +290,24 @@ class MongoTable:
         return drive(self._fetch(params, _SyncMongo(database), scope))
 
     async def _fetch(self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None) -> DTResponse:
-        """``fetch`` and ``fetch_sync``, written once: each call to the database goes through ``waits``."""
+        """``fetch`` and ``fetch_sync``, written once: each call to the database goes through ``waits``. The lists come
+        after the page and the counts, or after a refusal, which carries ColumnControl's only (PRD-R8)."""
+        lists = listing(params, self._columns, builder=self._searchbuilder_options)
+        limits = [limit for limit in (self._base_filter, dict(scope) if scope else None) if limit]
         try:
-            request = self._request(params, scope, waits.name)
+            request = self._request(params, limits, lists, waits.name)
         except InvalidFilterError as found:
-            return refused(params, found)
+            kept = await self._read(lists.columns(refused=True), limits, waits)
+            return extension_lists(refused(params, found), lists, kept)
         if params.length == ALL_ROWS:
-            return await self._all_rows(params, request, waits)
-        documents = await waits.find(self._collection, request.find)
-        filtered, total = await self._counts(waits, request)
-        return self._response(params, documents, total, filtered)
+            response = await self._all_rows(params, request, waits)
+        else:
+            documents = await waits.find(self._collection, request.find)
+            filtered, total = await self._counts(waits, request)
+            response = self._response(params, documents, total, filtered)
+        return await self._with_lists(response, request, waits)
 
-    def _request(self, params: DTParams, scope: Mapping[str, object] | None, database: str) -> _Request:
+    def _request(self, params: DTParams, limits: list[_Query], lists: Listing, database: str) -> _Request:
         """What one request sends, built before anything is.
 
         Raises:
@@ -288,22 +315,34 @@ class MongoTable:
         """
         mistakes = Mistakes()
         request = plan(params, self._columns, _describe, mistakes)
-        clauses: list[_Query] = []
+        compiled: list[tuple[Filter | Group, _Query]] = []
         for node in request.filters:
             with mistakes.part():
-                clauses.append(_compile(node))
+                compiled.append((node, _compile(node)))
         mistakes.raise_first()
-        limits = [limit for limit in (self._base_filter, dict(scope) if scope else None) if limit]
-        whole = _and([*limits, *clauses])
+        clauses = [*limits, *(clause for _, clause in compiled)]
         find: _Find = {
-            'filter': whole,
+            'filter': _and(clauses),
             'projection': self._projection,
             'sort': _sort(request, self._unique_key),
             'skip': params.start,
             'limit': params.length,  # all rows: `_all_rows` sets it from the filtered count
         }
-        key = self._total_key(database, limits)
-        return _Request(find=find, within=_and(limits), filtered=request.filtered, key=key)
+        last_pane = None
+        if request.last_pane is not None:
+            key, selection = request.last_pane
+            last_pane = key, [*limits, *(clause for node, clause in compiled if node is not selection)]
+        return _Request(
+            find=find,
+            within=_and(limits),
+            filtered=request.filtered,
+            key=self._total_key(database, limits),
+            limits=limits,
+            listing=lists,
+            counts_asked=counts_asked(params, filtered=request.filtered),
+            clauses=clauses,
+            last_pane=last_pane,
+        )
 
     async def _all_rows(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """All rows (``length`` -1): the counts first (PRD-C11), then the ``filtered - start`` rows from ``start``. The
@@ -342,6 +381,61 @@ class MongoTable:
         await waits.write_total(self._total_cache, request.key, total)
         return filtered, total
 
+    async def _with_lists(self, response: DTResponse, request: _Request, waits: _Waits) -> DTResponse:
+        """``response`` with the option lists it carries (PRD-R8): a refusal ColumnControl's only. SearchPanes' counts
+        are read when the request asks for them, for each pane that has a list, never from the options cache."""
+        refusal = response.errorCode is not None
+        kept = await self._read(request.listing.columns(refused=refusal), request.limits, waits)
+        panes = request.listing.panes
+        if panes and not refusal:
+            counts: dict[str, KeptList] = {}
+            if request.counts_asked:
+                for key, column in panes.items():
+                    if kept[column.name].entries is not None:
+                        counts[key] = await self._counts_of(key, column, request, waits)
+            response.searchPanes = option_lists(panes, kept, counts)
+        return extension_lists(response, request.listing, kept)
+
+    async def _counts_of(self, key: str, column: Column, request: _Request, waits: _Waits) -> KeptList:
+        """The counts of one pane under the whole request; the pane ``searchPanesLast`` names, without its own
+        selection."""
+        last = request.last_pane
+        clauses = last[1] if last is not None and last[0] == key else request.clauses
+        groups = await waits.aggregate(self._collection, _list_pipeline(column, clauses, self._max_options))
+        return kept_list(column, self._counted(groups), self._max_options)
+
+    async def _read(self, columns: Sequence[Column], limits: list[_Query], waits: _Waits) -> dict[str, KeptList]:
+        """Each column's list under the ``limits``, by its name: from the options cache, else by its ``aggregate``,
+        whose result the cache then keeps (PRD-C19)."""
+        kept: dict[str, KeptList] = {}
+        cache = self._options_cache
+        for column in columns:
+            pipeline = _list_pipeline(column, limits, self._max_options)
+            key = key_digest(f'{waits.name} {self._collection} {bson.encode({"pipeline": pipeline}).hex()}')
+            found = lists_of(cache).get(key) if cache is not None else None
+            if found is None:
+                found = kept_list(
+                    column, self._counted(await waits.aggregate(self._collection, pipeline)), self._max_options
+                )
+                if cache is not None:
+                    lists_of(cache).put(key, found)
+            kept[column.name] = found
+        return kept
+
+    def _counted(self, groups: Sequence[Mapping[str, object]]) -> Counted:
+        """A column's values from its groups: the empty group apart, and the values whose text is one merged, their
+        rows summed (``_list_value``); over the cap with more groups than ``max_options`` and the empty one."""
+        values: dict[object, int] = {}
+        empty = 0
+        for group in groups:
+            rows = cast('int', group['n'])
+            if group['_id'] is None:
+                empty += rows
+            else:
+                value = _list_value(group['_id'])
+                values[value] = values.get(value, 0) + rows
+        return Counted(list(values.items()), empty, over=len(groups) > self._max_options + 1)
+
     def _total_key(self, database: str, limits: Sequence[_Query]) -> str:
         """The total cache's key: the database, the collection and the limits, encoded as BSON so that two values of
         different types (an ObjectId and its text) never share it. Empty when the table has no cache."""
@@ -374,6 +468,51 @@ def _projection(columns: Sequence[Column]) -> _Query:
     if not any(field == _DOCUMENT_ID or field.startswith(f'{_DOCUMENT_ID}.') for field in kept):
         projection[_DOCUMENT_ID] = 0
     return projection
+
+
+#: The BSON types a listed column's values are read from, by the column's type (a date is not listed)
+_LISTED_TYPES: dict[ColumnType, str | list[str]] = {
+    'string': 'string',
+    'number': [*_BINARY_NUMBERS, 'decimal'],
+    'boolean': 'bool',
+}
+
+
+def _unlistable(column: Column) -> str | None:
+    """Why MongoDB cannot list the column's values beyond the reasons every backend has: none."""
+    del column
+    return None
+
+
+def _list_pipeline(column: Column, clauses: Sequence[_Query], max_options: int) -> list[_Query]:
+    """The ``aggregate`` of a column's list under ``clauses``: the documents whose value is of the column's type or
+    empty, and no array (a stated limit); their values grouped, a missing, null or ``''`` value as the one empty group
+    (PRD-F47); and one group more than a full list can hold, so a list over the cap is told from a full one."""
+    field = column.source
+    kind = _type_of(column)
+    match: _Query = {
+        '$and': [
+            *clauses,
+            {'$or': [{field: {'$type': _LISTED_TYPES[kind]}}, _empty(field, kind)]},
+            {field: {'$not': {'$type': 'array'}}},
+        ]
+    }
+    value = f'${field}'
+    empty = {'$in': [{'$ifNull': [value, None]}, [None, '']]}
+    group: _Query = {'_id': {'$cond': [empty, None, value]}, 'n': {'$sum': 1}}
+    return [{'$match': match}, {'$group': group}, {'$limit': max_options + 2}]
+
+
+def _list_value(value: object) -> object:
+    """A grouped value as the list holds it: a number as the decimal its text names, so an int 1, a double 1.0 and a
+    Decimal128 ``1`` are one entry, and a double 1.01 and a Decimal128 ``1.01`` another; any other value as it is."""
+    match value:
+        case float():
+            return without_trailing_zeros(Decimal(repr(value)))
+        case Decimal128():
+            return without_trailing_zeros(value.to_decimal())
+        case _:
+            return value
 
 
 def _type_of(column: Column) -> ColumnType:

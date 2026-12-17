@@ -1,7 +1,7 @@
 """The MongoDB backend (PRD-M1): the calls it makes on the database, and the rows it builds from the documents given.
 
-A recording database stands in for the server and answers each `find` with the documents it was given and each
-`count_documents` with a number it computes. It evaluates no filter: an emulator would repeat the code's own
+A recording database stands in for the server and answers each `find` with the documents it was given, each
+`count_documents` with a number it computes and each `aggregate` with the groups a test gives it. It evaluates no filter: an emulator would repeat the code's own
 assumptions, so these tests pin what is sent; whether MongoDB reads the documents as intended is what the measurements
 named in `spec/api.md` (SPEC-M1.4, SPEC-M1.5) and the later live tests are for.
 """
@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
+import logging
 import re
 from typing import Any
 
@@ -22,6 +23,7 @@ import pytest
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
+from datatables_backend import OptionsCache
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend import parse_request
@@ -56,15 +58,24 @@ def no_search_counter(query: Mapping[str, Any]) -> int:
     return 3 if '$regex' in repr(query) else 40
 
 
+def no_groups(_: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return []
+
+
 class Calls:
     """What the table asked of the database, in order, and the answers it was given."""
 
     def __init__(
-        self, name: str, documents: Sequence[Mapping[str, Any]], counter: Callable[[Mapping[str, Any]], int]
+        self,
+        name: str,
+        documents: Sequence[Mapping[str, Any]],
+        counter: Callable[[Mapping[str, Any]], int],
+        groups: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
     ) -> None:
         self.name = name
         self.documents = list(documents)
         self.counter = counter
+        self.groups = groups
         self.collections: list[str] = []
         self.calls: list[tuple[str, Any]] = []
 
@@ -75,6 +86,10 @@ class Calls:
     @property
     def counts(self) -> list[Mapping[str, Any]]:
         return [value for kind, value in self.calls if kind == 'count']
+
+    @property
+    def aggregates(self) -> list[list[dict[str, Any]]]:
+        return [value for kind, value in self.calls if kind == 'aggregate']
 
     def limits_counts(self) -> list[Mapping[str, Any]]:
         """The counts that carry no search: the ones of `recordsTotal`."""
@@ -100,10 +115,14 @@ class Collection:
     def count_documents(self, query: Mapping[str, Any]) -> int:
         return self.count(query)
 
+    def aggregate(self, pipeline: list[dict[str, Any]]) -> Any:
+        self.calls.calls.append(('aggregate', pipeline))
+        return iter(self.calls.groups(pipeline))
+
 
 class AsyncCursor:
-    def __init__(self, documents: list[Mapping[str, Any]]) -> None:
-        self.documents = documents
+    def __init__(self, documents: Sequence[Mapping[str, Any]]) -> None:
+        self.documents = list(documents)
 
     async def to_list(self, length: int | None = None) -> list[Mapping[str, Any]]:
         assert length is None
@@ -119,6 +138,11 @@ class AsyncCollection(Collection):
     async def count_documents(self, query: Mapping[str, Any]) -> int:  # type: ignore[override]
         return self.count(query)
 
+    async def aggregate(self, pipeline: list[dict[str, Any]]) -> Any:  # type: ignore[override]
+        """PyMongo 4.13+: awaiting `aggregate` gives the cursor, whose `to_list` is awaited again."""
+        self.calls.calls.append(('aggregate', pipeline))
+        return AsyncCursor(self.calls.groups(pipeline))
+
 
 class Database(Calls):
     collection_type = Collection
@@ -129,8 +153,9 @@ class Database(Calls):
         *,
         name: str = 'dtb',
         counter: Callable[[Mapping[str, Any]], int] = no_search_counter,
+        groups: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] = no_groups,
     ) -> None:
-        super().__init__(name, documents, counter)
+        super().__init__(name, documents, counter, groups)
 
     def __getitem__(self, collection: str) -> Collection:
         self.collections.append(collection)
@@ -551,16 +576,281 @@ async def test_a_row_reads_each_field_by_its_path_and_turns_bson_values_into_pyt
     ]
 
 
-# -- what the table does not do yet ---
+# -- the option lists ---
+
+LISTED = [
+    Column('name', options=True),
+    Column('city', field='address.city', options=True),
+    Column('age', type='number', options=True),
+    Column('active', type='boolean', options=True),
+    Column('born', type='date'),
+]
+LISTED_NAMES = tuple(column.name for column in LISTED)
+#: The fields of `LISTED`'s listed columns, and the type each is listed as
+LISTED_KINDS = {'name': 'string', 'address.city': 'string', 'age': 'number', 'active': 'boolean'}
+#: What SearchPanes sends on every request; the cascade mode asks for counts under the request's filters
+PANES: dict[str, Any] = {'searchPanes_options': {'cascade': False, 'viewCount': True, 'viewTotal': False}}
+CASCADE: dict[str, Any] = {'searchPanes_options': {'cascade': True, 'viewCount': True, 'viewTotal': False}}
+_TYPES: dict[str, Any] = {'string': 'string', 'number': ['int', 'long', 'double', 'decimal'], 'boolean': 'bool'}
 
 
-def test_a_list_of_values_is_refused_until_the_lists_come():
-    """SPEC-M1.10: `options=True` on a column and `searchbuilder_options=True` on the table raise `SchemaError` when the
-    table is built, not an answer without the lists that the client waits for (#460)."""
-    with pytest.raises(SchemaError):
-        MongoTable('people', [Column('name', options=True)])
-    with pytest.raises(SchemaError):
-        MongoTable('people', COLUMNS, searchbuilder_options=True)
+def pipeline(
+    field: str, kind: str, limits: Sequence[Mapping[str, Any]] = (), max_options: int = 1000
+) -> list[dict[str, Any]]:
+    """The `aggregate` of one listed column (SPEC-M1.11), written out: what is sent, not how the table builds it."""
+    empty = {field: {'$in': [None, '']}} if kind == 'string' else {field: {'$eq': None}}
+    return [
+        {
+            '$match': {
+                '$and': [
+                    *limits,
+                    {'$or': [{field: {'$type': _TYPES[kind]}}, empty]},
+                    {field: {'$not': {'$type': 'array'}}},
+                ]
+            }
+        },
+        {
+            '$group': {
+                '_id': {'$cond': [{'$in': [{'$ifNull': [f'${field}', None]}, [None, '']]}, None, f'${field}']},
+                'n': {'$sum': 1},
+            }
+        },
+        {'$limit': max_options + 2},
+    ]
+
+
+def field_of(stages: list[dict[str, Any]]) -> str:
+    """The field a list's `aggregate` groups by."""
+    return stages[1]['$group']['_id']['$cond'][2][1:]
+
+
+def group(value: Any, n: int) -> dict[str, Any]:
+    return {'_id': value, 'n': n}
+
+
+def answering(
+    lists: Mapping[str, list[dict[str, Any]]],
+    counts: Mapping[str, list[dict[str, Any]]] | None = None,
+    *,
+    limits: int = 0,
+) -> Callable[[list[dict[str, Any]]], list[dict[str, Any]]]:
+    """The groups of each `aggregate`, by its field: `lists` for a list under the limits (a `$match` of the `limits` and
+    the two type clauses), `counts` for one that holds more clauses, the request's filters."""
+
+    def answer(stages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        under_filters = len(stages[0]['$match']['$and']) > limits + 2
+        return list(((counts or {}) if under_filters else lists).get(field_of(stages), []))
+
+    return answer
+
+
+def pipelines(db: Database) -> dict[str, list[list[dict[str, Any]]]]:
+    """Every `aggregate` sent, by the field it groups."""
+    found: dict[str, list[list[dict[str, Any]]]] = {}
+    for stages in db.aggregates:
+        found.setdefault(field_of(stages), []).append(stages)
+    return found
+
+
+def pane_options(response: DTResponse, key: str) -> dict[str | None, tuple[int, int]]:
+    """A SearchPanes list as `{value: (total, count)}`, in the order of the entries."""
+    assert response.error is None, response.error
+    assert response.searchPanes is not None, 'the answer carries no SearchPanes lists'
+    return {entry.value: (entry.total, entry.count) for entry in response.searchPanes.options[key]}
+
+
+NAME_GROUPS = [group('ann', 1), group('a<b', 2), group('Bo', 2), group(None, 3)]
+AGE_GROUPS = [
+    group(10, 1),
+    group(1, 2),
+    group(1.0, 1),
+    group(Decimal128('1'), 4),
+    group(1.01, 1),
+    group(Decimal128('1.01'), 2),
+    group(9, 1),
+    group(None, 5),
+]
+LIST_ANSWERS = {
+    'name': NAME_GROUPS,
+    'address.city': [group('Oslo', 4)],
+    'age': AGE_GROUPS,
+    'active': [group(True, 2), group(False, 1)],
+}
+
+
+@MODES
+async def test_a_listed_column_is_one_aggregate_after_the_page_and_the_counts_under_the_limits(mode: str):
+    """SPEC-M1.11: each listed column, whichever extensions ask for it (SearchPanes, ColumnControl and SearchBuilder
+    here), is one `aggregate` on the collection, sent after the `find` and the counts, with the type of its declaration,
+    the base filter and the scope as limits and the request's search left out. Catches a list read before the page, a
+    field named by its column name, a search in the limits (the list changes as the user types), a limit that cannot
+    tell a whole list from a cut one, and a column read once per extension."""
+    base, scope = {'tenant': 'a'}, {'team': 7}
+    listed = MongoTable('people', LISTED, base_filter=base, searchbuilder_options=True)
+    db = database(mode, groups=answering(LIST_ANSWERS, limits=2))
+    await fetch(listed, request(*LISTED_NAMES, search={'value': 'x'}, **PANES), db, scope)
+    assert set(db.collections) == {'people'}
+    assert [kind for kind, _ in db.calls] == ['find', 'count', 'count', *['aggregate'] * 4]
+    assert pipelines(db) == {field: [pipeline(field, kind, [base, scope])] for field, kind in LISTED_KINDS.items()}
+
+
+@MODES
+async def test_lists_are_in_order_with_one_entry_per_text_and_the_empty_entry_last(mode: str):
+    """SPEC-M1.11, PRD-R8: SearchPanes, ColumnControl and SearchBuilder read the groups as PRD-R8 says: code-point
+    order of text, numeric order of numbers, the empty group last (`value` None; `''` for ColumnControl, none for
+    SearchBuilder), the label escaped. An int 1, a double 1.0 and a Decimal128 `1` are one entry of the summed total,
+    as a double 1.01 and the Decimal128 `1.01` are. Catches numbers listed once per BSON type (selecting one would find
+    only part of what the pane shows), text order for numbers (`10` before `9`) and a label written as markup."""
+    listed = MongoTable('people', LISTED, searchbuilder_options=True)
+    db = database(mode, groups=answering(LIST_ANSWERS))
+    response = await fetch(listed, request(*LISTED_NAMES, **PANES), db)
+    assert pane_options(response, 'name') == {'Bo': (2, 2), 'a<b': (2, 2), 'ann': (1, 1), None: (3, 3)}
+    assert pane_options(response, 'age') == {'1': (7, 7), '1.01': (3, 3), '9': (1, 1), '10': (1, 1), None: (5, 5)}
+    assert pane_options(response, 'active') == {'false': (1, 1), 'true': (2, 2)}
+    assert response.searchPanes is not None
+    assert response.searchPanes.options['name'][1].label == 'a&lt;b'
+    assert response.columnControl is not None
+    assert [(entry.label, entry.value) for entry in response.columnControl['name']] == [
+        ('Bo', 'Bo'),
+        ('a&lt;b', 'a<b'),
+        ('ann', 'ann'),
+        ('', ''),
+    ]
+    assert [entry.value for entry in response.columnControl['age']] == ['1', '1.01', '9', '10', '']
+    assert response.searchBuilder is not None
+    assert [entry.value for entry in response.searchBuilder.options['age']] == ['1', '1.01', '9', '10']
+
+
+def test_a_column_over_max_options_gets_no_list_and_one_warning(caplog: pytest.LogCaptureFixture):
+    """SPEC-M1.11, PRD-R8: with `max_options` 2 the `aggregate` asks for 4 groups; 4 mean more than the bound, so the
+    column has no list under any key and the WARNING is logged once, while a column of 2 values is listed whole. Catches
+    a list cut at the bound, a missing `$limit` (the whole collection's values read), and a column that is warned about
+    once per extension."""
+    capped = MongoTable(
+        'people', [Column('name', options=True), Column('active', type='boolean', options=True)], max_options=2
+    )
+    groups = {
+        'name': [group('a', 1), group('b', 1), group('c', 1), group(None, 1)],
+        'active': [group(True, 1), group(False, 1)],
+    }
+    db = Database(groups=answering(groups))
+    with caplog.at_level(logging.DEBUG, logger='datatables_backend'):
+        response = capped.fetch_sync(request('name', 'active', **PANES), db)  # type: ignore[arg-type]
+    assert pipelines(db)['name'] == [pipeline('name', 'string', max_options=2)]
+    assert response.searchPanes is not None
+    assert set(response.searchPanes.options) == {'active'}
+    assert response.columnControl is not None
+    assert set(response.columnControl) == {'active'}
+    [record] = [record for record in caplog.records if record.msg == 'datatables_too_many_options']
+    assert (record.__dict__['column'], record.__dict__['max_options']) == ('name', 2)
+
+
+async def test_cascade_counts_are_read_under_the_whole_filter_without_the_last_panes_own_selection():
+    """SPEC-M1.12, PRD-R8: with `cascade` and a request that filters, each listed pane is read twice, its list under the
+    limits and its counts under the limits and every filter of the request, the pane `searchPanesLast` names without its
+    own selection. An entry the counts do not hold has `count` 0. Catches counts read under the limits alone (every
+    count equals its total), the last pane's own selection kept (its other options drop to 0), and a pane that is
+    counted without its own selection when it is not the last."""
+    scope = {'team': 7}
+    selected = {'searchPanes': {'name': ['Bo'], 'active': ['true']}, 'searchPanesLast': 'active'}
+    counts = {
+        'name': [group('Bo', 1)],
+        'address.city': [],
+        'age': [group(1, 1)],
+        'active': [group(True, 1)],
+    }
+    db = database('sync', groups=answering(LIST_ANSWERS, counts, limits=1))
+    listed = MongoTable('people', LISTED)
+    response = await fetch(listed, request(*LISTED_NAMES, **selected, **CASCADE), db, scope)
+    [*_, whole] = [find['filter'] for find in db.finds]
+    assert whole['$and'][0] == scope
+    [*filters] = whole['$and'][1:]
+    without_active = [clause for clause in filters if 'active' not in repr(clause)]
+    assert (len(filters), len(without_active)) == (2, 1)
+    expected = {'name': filters, 'address.city': filters, 'age': filters, 'active': without_active}
+    for field, kind in LISTED_KINDS.items():
+        found = pipelines(db)[field]
+        assert len(found) == 2
+        assert pipeline(field, kind, [scope]) in found
+        assert pipeline(field, kind, [scope, *expected[field]]) in found
+    assert [kind for kind, _ in db.calls] == ['find', 'count', 'count', *['aggregate'] * 8]
+    assert pane_options(response, 'name') == {'Bo': (2, 1), 'a<b': (2, 0), 'ann': (1, 0), None: (3, 0)}
+    assert pane_options(response, 'active') == {'false': (1, 0), 'true': (2, 1)}
+
+
+async def test_a_pane_whose_counts_are_over_max_options_gets_no_list():
+    """SPEC-M1.12, PRD-R8: a pane whose counts hold more groups than the bound is left out, though its list fits, and the
+    other panes keep theirs. Catches counts that are cut at the bound, and counts over the cap that fail the answer."""
+    capped = MongoTable('people', LISTED[:1] + LISTED[3:4], max_options=2)
+    lists = {'name': [group('a', 1), group('b', 1)], 'active': [group(True, 2), group(False, 1)]}
+    counts = {'name': [group('a', 1), group('b', 1), group('c', 1), group(None, 1)], 'active': [group(True, 1)]}
+    db = database('sync', groups=answering(lists, counts))
+    body = {'searchPanes': {'name': ['a'], 'active': ['true']}, 'searchPanesLast': 'active'}
+    response = await fetch(capped, request('name', 'active', **body, **CASCADE), db)
+    assert response.searchPanes is not None
+    assert set(response.searchPanes.options) == {'active'}
+    assert pane_options(response, 'active') == {'false': (1, 0), 'true': (2, 1)}
+
+
+async def test_a_cached_list_is_read_once_per_scope_collection_and_database_and_counts_never_are():
+    """SPEC-M1.13, SPEC-M1.12, PRD-C19: with an `OptionsCache` a second request makes no `aggregate` for the column and
+    answers the same list; another scope, collection or database name reads its own; the counts of a cascade request are
+    read on each request. Catches a cache that is ignored, a key that leaves out the scope or the collection or the
+    database (one tenant's values shown to another), and counts served from the cache."""
+    cache = OptionsCache(60)
+    names = [Column('name', options=True)]
+    mine, pets = (MongoTable(collection, names, options_cache=cache) for collection in ('people', 'pets'))
+    db = database('sync', groups=answering(LIST_ANSWERS))
+    sent: list[int] = []
+    answers = []
+    for table, handle, scope in [(mine, db, None), (mine, db, None), (mine, db, {'t': 2}), (pets, db, None)]:
+        answers.append(await fetch(table, request('name', **PANES), handle, scope))
+        sent.append(len(db.aggregates))
+    other = database('sync', name='other', groups=answering(LIST_ANSWERS))
+    await fetch(mine, request('name', **PANES), other)
+    assert sent == [1, 1, 2, 3]
+    assert len(other.aggregates) == 1
+    assert answers[1].searchPanes == answers[0].searchPanes
+    assert answers[0].searchPanes is not None
+    assert pane_options(answers[1], 'name') == {'Bo': (2, 2), 'a<b': (2, 2), 'ann': (1, 1), None: (3, 3)}
+    counted = database('sync', groups=answering(LIST_ANSWERS, {'name': [group('Bo', 1)]}))
+    asked = request('name', searchPanes={'name': ['Bo']}, searchPanesLast='name', **CASCADE)
+    asked_again = request(
+        'name', search={'value': 'x'}, searchPanes={'name': ['Bo']}, searchPanesLast='name', **CASCADE
+    )
+    for params in (asked, asked_again):
+        await fetch(MongoTable('people', names, options_cache=cache), params, counted, {'t': 3})
+    assert len(counted.aggregates) == 3  # the list once, the counts of each request
+
+
+@pytest.mark.parametrize('refusal', ['mistake', 'page_out_of_range'])
+@MODES
+async def test_a_refused_answer_carries_column_controls_lists_only_read_under_the_limits(mode: str, refusal: str):
+    """SPEC-M1.11, PRD-R8: an answer without ColumnControl's key empties its list on the client, so a refusal carries it,
+    read by one `aggregate` per column under the base filter and the scope, after the counts when the refusal has them;
+    no SearchPanes or SearchBuilder list, and no second read for the other keys. Catches a refusal with no lists, one that
+    reads the page's lists too, and a list read without the scope."""
+    scope = {'team': 7}
+    listed = MongoTable('people', LISTED, searchbuilder_options=True)
+    db = database(mode, counter=lambda _: 7, groups=answering(LIST_ANSWERS, limits=1))
+    if refusal == 'mistake':
+        params = request(*LISTED_NAMES, searchPanes={'nope': ['x']}, **PANES)
+        kinds = ['aggregate'] * 4
+    else:
+        columns = [{'data': name} for name in LISTED_NAMES]
+        body = {'draw': 1, 'start': 0, 'length': -1, 'columns': columns, **PANES}
+        params = parse_request(body, max_length=5)
+        kinds = ['count', *['aggregate'] * 4]
+    response = await fetch(listed, params, db, scope)
+    assert response.errorCode == ('invalid_filter' if refusal == 'mistake' else 'page_out_of_range')
+    assert [kind for kind, _ in db.calls] == kinds
+    assert pipelines(db) == {field: [pipeline(field, kind, [scope])] for field, kind in LISTED_KINDS.items()}
+    assert response.columnControl is not None
+    assert set(response.columnControl) == set(LISTED_NAMES) - {'born'}
+    assert (response.searchPanes, response.searchBuilder) == (None, None)
+
+
+# -- the declaration ---
 
 
 @pytest.mark.parametrize('field', ['$where', 'a.$b', 'a..b', '.a'])
@@ -569,3 +859,10 @@ def test_a_field_mongodb_would_not_read_as_one_is_refused(field: str):
     declaration that sends an operator where a field belongs."""
     with pytest.raises(SchemaError, match='does not read as a field'):
         MongoTable('people', [Column('name', field=field)])
+
+
+def test_a_date_column_cannot_declare_options():
+    """SPEC-M1.11: a date raises as on every backend, with the reason the shared check gives. Catches a table that lists
+    values without the check, and one that still refuses every `options=True` with its old message."""
+    with pytest.raises(SchemaError, match='declares options=True but is a date'):
+        MongoTable('people', [Column('born', type='date', options=True)])
