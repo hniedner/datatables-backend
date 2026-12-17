@@ -176,6 +176,21 @@ def opensearch_live() -> pytest.MarkDecorator:
     return pytest.mark.skipif(not OPENSEARCH_URL, reason='DTB_OPENSEARCH_URL is not set')
 
 
+#: The live MongoDB server of the MongoDB legs (`mongodb://host:port`); its database is `MONGODB_DATABASE`
+MONGODB_URL = os.environ.get('DTB_MONGODB_URL', '')
+#: The database the live MongoDB tests own: each module drops its collections first
+MONGODB_DATABASE = 'dtb_test'
+
+
+def mongodb_live() -> pytest.MarkDecorator:
+    """The `pytestmark` of a module that runs against a live MongoDB: without DTB_MONGODB_URL its tests are skipped,
+    and the reason shows in the summary, unless DTB_REQUIRE_MONGODB=1 (the CI job), which makes a missing URL an error
+    while the module is collected."""
+    if os.environ.get('DTB_REQUIRE_MONGODB') == '1' and not MONGODB_URL:
+        raise RuntimeError('DTB_REQUIRE_MONGODB is set, but DTB_MONGODB_URL is not')
+    return pytest.mark.skipif(not MONGODB_URL, reason='DTB_MONGODB_URL is not set')
+
+
 def async_engine(url: str) -> AsyncEngine:
     """The async engine of the tests; on a leg without an async driver (an empty ``url``), the test skips. asyncpg
     does not read ``PGTZ`` (libpq's variable, which psycopg and psycopg2 read): the first run on CI showed its session

@@ -452,59 +452,55 @@ async def test_a_whole_number_within_int64_is_an_int():
     assert type(whole['age']['$eq']) is int
 
 
-async def test_any_other_number_is_a_double_and_a_decimal128():
-    """SPEC-M1.5: a fraction, or a whole number beyond int64, equals the double or the Decimal128 (`1.01` as a double is
-    not the Decimal128 `1.01`, measured), and a range holds one branch per number type with an int bound kept an int.
-    Catches a fraction sent as one type only, which finds half of the stored numbers, and a bound that is lost."""
-    assert await filtered(table, **criterion('age', '=', '1.01')) == [{'age': {'$in': [1.01, Decimal128('1.01')]}}]
+EXACT = ['int', 'long', 'decimal']
+
+
+def branches(exact: dict[str, Any], double: dict[str, Any]) -> dict[str, Any]:
+    """A number condition in its two branches (SPEC-M1.5): ints, longs and Decimal128s compared with the number
+    itself, doubles with its nearest double."""
+    return {'$or': [{'age': {'$type': EXACT, **exact}}, {'age': {'$type': 'double', **double}}]}
+
+
+async def test_any_other_number_is_compared_exactly_with_exact_types_and_as_a_double_with_doubles():
+    """SPEC-M1.5: a fraction, or a whole number beyond int64, is the Decimal128 for ints, longs and Decimal128s and the
+    nearest double for doubles (`1.01` as a double is not the Decimal128 `1.01`, measured), and a range holds one branch
+    each with an int bound kept an int. Catches a fraction sent as one type only, which finds half of the stored
+    numbers, a nearest double compared with a Decimal128 or an int it only rounds to (`= 12345678901234567.89` finding
+    the Decimal128 12345678901234568, found by the reference property on MongoDB 9.0), and a bound that is lost."""
+    assert await filtered(table, **criterion('age', '=', '1.01')) == [
+        branches({'$in': [Decimal128('1.01')]}, {'$in': [1.01]})
+    ]
     beyond = 2**63
     assert await filtered(table, **criterion('age', '=', str(beyond))) == [
-        {'age': {'$in': [float(beyond), Decimal128(str(beyond))]}}
+        branches({'$in': [Decimal128(str(beyond))]}, {'$in': [float(beyond)]})
+    ]
+    assert await filtered(table, column_search={'age': {'multi_values': ['1', '2.5']}}) == [
+        branches({'$in': [1, Decimal128('2.5')]}, {'$in': [1, 2.5]})
     ]
     assert await filtered(table, **criterion('age', 'between', '1', '2.5')) == [
-        {
-            '$or': [
-                {'age': {'$type': 'decimal', '$gte': 1, '$lte': Decimal128('2.5')}},
-                {'age': {'$type': ['int', 'long', 'double'], '$gte': 1, '$lte': 2.5}},
-            ]
-        }
+        branches({'$gte': 1, '$lte': Decimal128('2.5')}, {'$gte': 1, '$lte': 2.5})
     ]
     below = -(2**63) - 1
     assert await filtered(table, **criterion('age', '=', str(below))) == [
-        {'age': {'$in': [float(below), Decimal128(str(below))]}}
+        branches({'$in': [Decimal128(str(below))]}, {'$in': [float(below)]})
     ]
-    assert await filtered(table, **criterion('age', '>', '2.5')) == [
-        {
-            '$or': [
-                {'age': {'$type': 'decimal', '$gt': Decimal128('2.5')}},
-                {'age': {'$type': ['int', 'long', 'double'], '$gt': 2.5}},
-            ]
-        }
-    ]
+    assert await filtered(table, **criterion('age', '>', '2.5')) == [branches({'$gt': Decimal128('2.5')}, {'$gt': 2.5})]
 
 
 async def test_a_number_of_more_than_34_digits_is_bounded_by_the_decimal128_next_to_it():
     """SPEC-M1.5: no Decimal128 equals it, so a lower bound is `$gte` the one above it and an upper bound `$lte` the one
-    below it, each included. Catches a rounded bound that wrongly includes or excludes a stored number at the edge."""
+    below it, each included, and `=` lists no exact value. Catches a rounded bound that wrongly includes or excludes a
+    stored number at the edge."""
     digits = '12345678901234567890123456789012345'
     below = Decimal128(Decimal('1234567890123456789012345678901234E1'))
     above = Decimal128(Decimal('1234567890123456789012345678901235E1'))
     assert await filtered(table, **criterion('age', '>=', digits)) == [
-        {
-            '$or': [
-                {'age': {'$type': 'decimal', '$gte': above}},
-                {'age': {'$type': ['int', 'long', 'double'], '$gte': float(digits)}},
-            ]
-        }
+        branches({'$gte': above}, {'$gte': float(digits)})
     ]
     assert await filtered(table, **criterion('age', '<=', digits)) == [
-        {
-            '$or': [
-                {'age': {'$type': 'decimal', '$lte': below}},
-                {'age': {'$type': ['int', 'long', 'double'], '$lte': float(digits)}},
-            ]
-        }
+        branches({'$lte': below}, {'$lte': float(digits)})
     ]
+    assert await filtered(table, **criterion('age', '=', digits)) == [branches({'$in': []}, {'$in': [float(digits)]})]
 
 
 def day(of_march: int) -> datetime:
