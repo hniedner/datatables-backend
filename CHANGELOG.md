@@ -5,6 +5,19 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-17
+
+This release narrows the Python API by three things before 1.0.0 would keep them: a table's attributes and
+`OptionsCache.get` and `put`, which the docs already kept outside it, and `RowHooks` given by position, which no example
+used. It ships that code ahead of 1.0.0, so that 1.0.0 changes nothing but its version. The library's answers do not
+change from 0.9.7.
+
+**Upgrade impact:** code that builds `RowHooks` by position, reads or sets a table's attributes (`table.columns`,
+`table.source`, ...), calls `OptionsCache.get` or `put`, or assigns `ttl` or `max_values` changes (see "Changed");
+nothing on the wire changes.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Changed
 
 - `RowHooks` takes its hooks by keyword only (`RowHooks(shape=...)`, as every example writes it): `RowHooks(fn)`
@@ -12,10 +25,16 @@ and the versioning policy is in the README.
 - A table offers no attributes: `SQLTable` and `SearchTable` keep their options under private names, as the docs
   already said they were not part of the interface. Read a column list from the declaration you built the table from.
 - `OptionsCache.get` and `OptionsCache.put` are gone from its API (they were documented as for the tables' own use);
-  its API is the constructor, `clear`, `ttl` and `max_values`.
+  its API is the constructor, `clear`, `ttl` and `max_values`, and `ttl` and `max_values` can no longer be assigned.
+
+### Added
+
+- CI also runs the SQL tests on SQL Server 2025, beside 2022; the README's table of tested versions names both.
 
 ### Documentation
 
+- `docs/usage.md`: the page's line that hides the processing indicator after a failed request is needed only before
+  DataTables 3.1.7, which fixed the indicator upstream; DataTables 2.3.8, the newest 2.x, still needs it.
 - From 1.0.0 an error code is added only in a major release (the PRD, the README, `docs/rules.md`, `DTResponse`
   and `docs/usage.md` said "a release that says so" and "a later release may add a code").
 - PRD-A10 says why a malformed request is a 422 with FastAPI's `detail` body, not a 400 or RFC 9457's problem details.
@@ -998,7 +1017,11 @@ The first release, a release candidate: install it with `pip install --pre datat
 
 What it does: see [0.1.0].
 
-[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.9.4...HEAD
+[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.9.8...HEAD
+[0.9.8]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.8
+[0.9.7]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.7
+[0.9.6]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.6
+[0.9.5]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.5
 [0.9.4]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.4
 [0.9.3]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.3
 [0.9.2]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.2
