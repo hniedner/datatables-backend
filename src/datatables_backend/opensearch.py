@@ -80,6 +80,7 @@ from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
 from .cache import key_digest
+from .cache import lists_of
 from .cache import require_sync_store
 from .columns import Column
 from .columns import ColumnType
@@ -431,42 +432,42 @@ class SearchTable:
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
     ) -> None:
-        self.options_cache: OptionsCache | None = check_options_cache(options_cache)
-        self.searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
-        self.index: str = index
-        self.columns: tuple[Column, ...] = tuple(_held(column) for column in columns)
-        self.base_filter: dict[str, object] | None = dict(base_filter) if base_filter else None
-        self.row_hooks: RowHooks = check_row_hooks(row_hooks)
-        self.total_cache: TotalStore | AsyncTotalStore | None = check_total_cache(total_cache)
-        self.max_result_window: int = check_at_least_one(
+        self._options_cache: OptionsCache | None = check_options_cache(options_cache)
+        self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
+        self._index: str = index
+        self._columns: tuple[Column, ...] = tuple(_held(column) for column in columns)
+        self._base_filter: dict[str, object] | None = dict(base_filter) if base_filter else None
+        self._row_hooks: RowHooks = check_row_hooks(row_hooks)
+        self._total_cache: TotalStore | AsyncTotalStore | None = check_total_cache(total_cache)
+        self._max_result_window: int = check_at_least_one(
             'max_result_window', max_result_window, "the index's index.max_result_window, 10000 by default"
         )
-        self.max_options: int = check_max_options(max_options)
-        check_declaration(self.columns, _describe)
+        self._max_options: int = check_max_options(max_options)
+        check_declaration(self._columns, _describe)
         if unique_key is None:
             raise SchemaError(
                 'An index has no primary key to break ties with. Declare one: SearchTable(..., unique_key="id") with '
                 'the name of a declared column whose values are unique (a tuple of names for a key of several).'
             )
-        self.unique_key: tuple[Column, ...] = declared_key(self.columns, unique_key)
-        if any(column.source == _DOCUMENT_ID for column in self.unique_key):
+        self._unique_key: tuple[Column, ...] = declared_key(self._columns, unique_key)
+        if any(column.source == _DOCUMENT_ID for column in self._unique_key):
             raise SchemaError(
                 'The server deprecates sorting on `_id` (field data). Copy the id into a `keyword` field of the '
                 'documents and name that column as the key.'
             )
-        if unkeyable := [column.name for column in self.unique_key if not _sortable(column)]:
+        if unkeyable := [column.name for column in self._unique_key if not _sortable(column)]:
             raise SchemaError(
                 f'unique_key {", ".join(unkeyable)}: analysed text has no whole string to sort by. Declare the '
                 'column IndexColumn(..., text="keyword") (or "text+keyword"), or name a number or a date.'
             )
-        unsortable = [column.name for column in self.columns if column.orderable and not _sortable(column)]
+        unsortable = [column.name for column in self._columns if column.orderable and not _sortable(column)]
         if unsortable:
             raise SchemaError(
                 f'{", ".join(unsortable)}: analysed text has no whole string to sort by, so it cannot be orderable'
             )
-        _check_unused_kinds(self.columns, self.unique_key)
-        _check_number_kinds(self.columns)
-        check_options(self.columns, _describe, _unlistable)
+        _check_unused_kinds(self._columns, self._unique_key)
+        _check_number_kinds(self._columns)
+        check_options(self._columns, _describe, _unlistable)
 
     async def fetch(
         self, params: DTParams, client: _AsyncClient, /, *, scope: Mapping[str, object] | None = None
@@ -492,7 +493,7 @@ class SearchTable:
 
     async def _fetch(self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each call to the cluster goes through ``waits``."""
-        lists = listing(params, self.columns, builder=self.searchbuilder_options)
+        lists = listing(params, self._columns, builder=self._searchbuilder_options)
         try:
             request = self._request(params, scope, lists)
         except InvalidFilterError as found:
@@ -505,23 +506,23 @@ class SearchTable:
     async def _fetch_counted(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """A page the counts decide: the filtered count runs first, and the total's when ``_total`` needs one
         (PRD-C11). Then comes the search they size (``_counted_page``) or, when there is none, its answer."""
-        filtered = self._count(await waits.count(index=self.index, body=request.filtered_count))
+        filtered = self._count(await waits.count(index=self._index, body=request.filtered_count))
         total = await self._total(waits, request, filtered)
         page = self._counted_page(params, request, total, filtered)
         if isinstance(page, DTResponse):
             return await self._with_lists(page, request, waits)
         body, reverse = page
-        answer = await waits.search(index=self.index, body=body)
+        answer = await waits.search(index=self._index, body=body)
         _ = self._filtered(answer)  # raises on a partial answer; the counts reported are those that decided the page
         return await self._with_lists(self._response(params, answer, total, filtered, reverse=reverse), request, waits)
 
     async def _fetch_within(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """A page within the window: the search first; then a count of its query when the search's total is only a
         lower bound; then the total (``_total``)."""
-        answer = await waits.search(index=self.index, body=request.search)
+        answer = await waits.search(index=self._index, body=request.search)
         filtered = self._filtered(answer)
         if _lower_bound(answer):
-            filtered = self._count(await waits.count(index=self.index, body=request.filtered_count))
+            filtered = self._count(await waits.count(index=self._index, body=request.filtered_count))
         total = await self._total(waits, request, filtered)
         return await self._with_lists(self._response(params, answer, total, filtered), request, waits)
 
@@ -533,8 +534,8 @@ class SearchTable:
         Raises:
             TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await.
         """
-        if self.total_cache is not None:
-            require_sync_store(self.total_cache)
+        if self._total_cache is not None:
+            require_sync_store(self._total_cache)
         return drive(self._fetch(params, _SyncOS(client), scope))
 
     # -- the start-up check -----------------------------------------------------------------------------------------
@@ -562,7 +563,7 @@ class SearchTable:
             raises.
         """
         try:
-            answer = await cast('Awaitable[object]', _ask_field_caps(client, self.index, self._mapped_fields()))
+            answer = await cast('Awaitable[object]', _ask_field_caps(client, self._index, self._mapped_fields()))
         except Exception as error:
             if not _forbidden(error):
                 raise
@@ -572,7 +573,7 @@ class SearchTable:
     def check_mapping_sync(self, client: _SyncMappingClient, /) -> bool:
         """``check_mapping`` with a sync client (``OpenSearch`` or ``Elasticsearch``)."""
         try:
-            answer = _ask_field_caps(client, self.index, self._mapped_fields())
+            answer = _ask_field_caps(client, self._index, self._mapped_fields())
         except Exception as error:
             if not _forbidden(error):
                 raise
@@ -584,8 +585,8 @@ class SearchTable:
         held unsearchable and unorderable, so it is never among them."""
         return [
             column
-            for column in self.columns
-            if column.searchable or _describe(column).orderable or column in self.unique_key
+            for column in self._columns
+            if column.searchable or _describe(column).orderable or column in self._unique_key
         ]
 
     def _mapped_fields(self) -> list[str]:
@@ -607,9 +608,9 @@ class SearchTable:
         log.warning(
             'datatables_mapping_not_checked: the server refused (403) to read the field types of "%s", so the '
             'declaration is not checked against its mapping. The user may lack %s, or may not reach that index.',
-            self.index,
+            self._index,
             privilege,
-            extra={'index': self.index, 'privilege': privilege},
+            extra={'index': self._index, 'privilege': privilege},
         )
         return False
 
@@ -620,7 +621,7 @@ class SearchTable:
         answer = cast('Mapping[str, object]', _body(answer))
         if not answer.get('indices'):
             raise SchemaError(
-                f'No index matches "{self.index}", so its mapping cannot be checked. Name an index, an alias or a '
+                f'No index matches "{self._index}", so its mapping cannot be checked. Name an index, an alias or a '
                 'pattern that matches one.'
             )
         fields = cast('_FieldCaps', answer.get('fields') or {})
@@ -629,7 +630,7 @@ class SearchTable:
         ]
         if found:
             listed = '\n'.join(f'- {problem}' for problem in found)
-            raise SchemaError(f'The mapping of "{self.index}" does not fit the declaration:\n{listed}')
+            raise SchemaError(f'The mapping of "{self._index}" does not fit the declaration:\n{listed}')
         return True
 
     def _mismatch(self, column: Column, fields: _FieldCaps, elastic: bool) -> str | None:
@@ -637,11 +638,11 @@ class SearchTable:
         keyword sub-field of a ``text+keyword`` column, then whether a filter can search it, then whether an order or
         the key can sort by it (``elastic``: the answer is Elasticsearch's)."""
         return (
-            _type_mismatch(column, fields, key=column in self.unique_key)
+            _type_mismatch(column, fields, key=column in self._unique_key)
             or _keyword_mismatch(column, fields)
             or _index_mismatch(column, fields)
-            or _sort_mismatch(column, fields, key=column in self.unique_key, elastic=elastic)
-            or _key_mismatch(column, fields, key=column in self.unique_key)
+            or _sort_mismatch(column, fields, key=column in self._unique_key, elastic=elastic)
+            or _key_mismatch(column, fields, key=column in self._unique_key)
             or _list_mismatch(column, fields)
         )
 
@@ -657,7 +658,7 @@ class SearchTable:
                 the counts have run first.
         """
         mistakes = Mistakes()
-        request = plan(params, self.columns, _describe, mistakes)
+        request = plan(params, self._columns, _describe, mistakes)
         limits = self._limits(scope)
         clauses: list[tuple[Filter | Group, _Query]] = []
         for node in request.filters:
@@ -666,21 +667,21 @@ class SearchTable:
         mistakes.raise_first()
         must = [*limits, *(clause for _, clause in clauses)]
         # The last step of PRD-E3, so any other mistake won
-        counted = params.length == ALL_ROWS or params.start + params.length > self.max_result_window
+        counted = params.length == ALL_ROWS or params.start + params.length > self._max_result_window
         search: _SearchBody = {
             'query': _all(must),
             'from': params.start,
             'size': params.length,  # all rows: `_counted_page` sets it from the filtered count
             'track_total_hits': True,
             # The id is in the hit, not in `_source`; the key is a column of another field, so the list is never empty
-            '_source': [column.source for column in self.columns if column.source != _DOCUMENT_ID],
-            'sort': _sort(request, self.unique_key),
+            '_source': [column.source for column in self._columns if column.source != _DOCUMENT_ID],
+            'sort': _sort(request, self._unique_key),
         }
         count: _CountBody = {'query': _all(limits)}
-        flipped = _sort(request, self.unique_key, flip=True) if counted else []
+        flipped = _sort(request, self._unique_key, flip=True) if counted else []
         key = (
-            key_digest(f'{self.index} {json.dumps(limits, sort_keys=True, default=str)}')
-            if self.total_cache is not None
+            key_digest(f'{self._index} {json.dumps(limits, sort_keys=True, default=str)}')
+            if self._total_cache is not None
             else ''
         )
         asked = counts_asked(params, filtered=request.filtered)
@@ -701,7 +702,7 @@ class SearchTable:
     def _limits(self, scope: Mapping[str, object] | None) -> list[_Query]:
         """The base filter and the scope, which limit every count; an empty mapping is no clause, which OpenSearch would
         refuse."""
-        return [limit for limit in (self.base_filter, dict(scope) if scope else None) if limit]
+        return [limit for limit in (self._base_filter, dict(scope) if scope else None) if limit]
 
     def _limits_query(self, scope: Mapping[str, object] | None) -> _Query:
         """The query of the base filter and the scope, the one option lists are read under (PRD-R8)."""
@@ -722,7 +723,7 @@ class SearchTable:
         field = cast('str', _keyword(column))  # a listed string has a keyword field; any other column, its own
         empty = _empty_option(column, blank=_type_of(column) == 'string')
         return {
-            f'values{index}': {'terms': {'field': field, 'size': self.max_options + 1}},
+            f'values{index}': {'terms': {'field': field, 'size': self._max_options + 1}},
             f'empty{index}': {'filter': _any(empty) if len(empty) > 1 else empty[0]},
         }
 
@@ -745,8 +746,8 @@ class SearchTable:
     # -- running ----------------------------------------------------------------------------------------------------
 
     def _filtered(self, answer: Mapping[str, object]) -> int:
-        if partial_answer(answer, index=self.index):
-            raise PartialResultError(f'The search of {self.index} did not cover every shard.')
+        if partial_answer(answer, index=self._index):
+            raise PartialResultError(f'The search of {self._index} did not cover every shard.')
         total = cast('_SearchAnswer', answer)['hits']['total']
         # track_total_hits asks for it exact (_lower_bound catches a server that does not); an older engine may still
         # answer a bare number
@@ -759,17 +760,17 @@ class SearchTable:
         if request.count is None:
             total = filtered
         else:
-            cached = await waits.read_total(self.total_cache, request.key) if self.total_cache is not None else None
+            cached = await waits.read_total(self._total_cache, request.key) if self._total_cache is not None else None
             if cached is not None:
                 return cached
-            total = self._count(await waits.count(index=self.index, body=request.count))
-        if self.total_cache is not None:
-            await waits.write_total(self.total_cache, request.key, total)
+            total = self._count(await waits.count(index=self._index, body=request.count))
+        if self._total_cache is not None:
+            await waits.write_total(self._total_cache, request.key, total)
         return total
 
     def _count(self, answer: Mapping[str, object]) -> int:
-        if partial_answer(answer, index=self.index):
-            raise PartialResultError(f'The count of {self.index} did not cover every shard.')
+        if partial_answer(answer, index=self._index):
+            raise PartialResultError(f'The count of {self._index} did not cover every shard.')
         return int(cast('_CountAnswer', answer)['count'])
 
     def _counted_page(
@@ -787,13 +788,13 @@ class SearchTable:
         position ``filtered - end``, and ``from`` plus ``size`` is ``filtered - start``, within the window."""
         if params.start >= filtered:
             return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=[])
-        maximum = min(params.max_length, self.max_result_window)
+        maximum = min(params.max_length, self._max_result_window)
         if (refusal := too_many_rows(params, total, filtered, maximum)) is not None:
             return refusal
         length = filtered - params.start if params.length == ALL_ROWS else params.length
-        if params.start + length <= self.max_result_window:  # only all rows: any other page is counted beyond it
+        if params.start + length <= self._max_result_window:  # only all rows: any other page is counted beyond it
             return {**request.search, 'size': length}, False
-        if filtered - params.start <= self.max_result_window:
+        if filtered - params.start <= self._max_result_window:
             end = min(params.start + length, filtered)
             body: _SearchBody = {
                 **request.search,
@@ -804,7 +805,7 @@ class SearchTable:
             return body, True
         beyond = mistake(
             'datatables_page_out_of_range',
-            f'This table can be paged through its first {self.max_result_window:,} rows only. Go back to an earlier '
+            f'This table can be paged through its first {self._max_result_window:,} rows only. Go back to an earlier '
             'page, or narrow the search so fewer rows match.',
         )
         return refused_with_counts(params, beyond, total, filtered)
@@ -819,7 +820,7 @@ class SearchTable:
             counted = self._to_count(request, kept)
             counts: dict[str, KeptList] = {}
             if counted:
-                answer = await waits.search(index=self.index, body=self._counts_body(counted, request))
+                answer = await waits.search(index=self._index, body=self._counts_body(counted, request))
                 counts = self._counts(answer, counted)
             response.searchPanes = option_lists(panes, kept, counts)
         return extension_lists(response, request.listing, kept)
@@ -829,7 +830,7 @@ class SearchTable:
         kept, missing = self._cached(columns, query)
         if missing:
             body = self._list_body(missing, query)
-            kept |= self._lists(await waits.search(index=self.index, body=body), missing, query)
+            kept |= self._lists(await waits.search(index=self._index, body=body), missing, query)
         return kept
 
     def _to_count(self, request: _Request, kept: Mapping[str, KeptList]) -> list[tuple[str, Column]]:
@@ -842,8 +843,8 @@ class SearchTable:
     def _counts(self, answer: Mapping[str, object], counted: Sequence[tuple[str, Column]]) -> dict[str, KeptList]:
         """The counts of the counts search's ``answer``, by key, as ``_lists`` reads a list; never cached. A column
         whose counts are over the cap gets no list."""
-        if partial_answer(answer, index=self.index):
-            raise PartialResultError(f'The option counts of {self.index} did not cover every shard.')
+        if partial_answer(answer, index=self._index):
+            raise PartialResultError(f'The option counts of {self._index} did not cover every shard.')
         top = _aggregations(answer)
         if top is None:
             return {key: KeptList(()) for key, _ in counted}
@@ -858,9 +859,9 @@ class SearchTable:
         which are searched for."""
         kept: dict[str, KeptList] = {}
         missing: list[tuple[str, Column]] = []
-        cache = self.options_cache
+        cache = self._options_cache
         for column in columns:
-            found = cache.get(self._list_key(column, query)) if cache is not None else None
+            found = lists_of(cache).get(self._list_key(column, query)) if cache is not None else None
             if found is None:
                 missing.append((column.name, column))
             else:
@@ -871,7 +872,7 @@ class SearchTable:
         """The options cache's key of a column's list: the index and the column's own list search under ``query``,
         the base filter and the scope, so two scopes never share a list (PRD-C19)."""
         body = self._list_body((('', column),), query)
-        return key_digest(f'{self.index} {json.dumps(body, sort_keys=True, default=str)}')
+        return key_digest(f'{self._index} {json.dumps(body, sort_keys=True, default=str)}')
 
     def _lists(
         self, answer: Mapping[str, object], lists: Sequence[tuple[str, Column]], query: _Query
@@ -879,21 +880,21 @@ class SearchTable:
         """The option lists of the list search's ``answer``, by key, each kept in the options cache. Raises
         ``PartialResultError`` for an answer not known to cover every shard; an aggregation or a count missing from it
         raises ``KeyError``, never reads as none, unless the answer has no shard at all, where every list is empty."""
-        if partial_answer(answer, index=self.index):
-            raise PartialResultError(f'The option lists of {self.index} did not cover every shard.')
+        if partial_answer(answer, index=self._index):
+            raise PartialResultError(f'The option lists of {self._index} did not cover every shard.')
         aggregations = _aggregations(answer)
         kept: dict[str, KeptList] = {}
         for index, (key, column) in enumerate(lists):
             kept[key] = KeptList(()) if aggregations is None else self._read_list(aggregations, index, column)
-            if self.options_cache is not None:
-                self.options_cache.put(self._list_key(column, query), kept[key])
+            if self._options_cache is not None:
+                lists_of(self._options_cache).put(self._list_key(column, query), kept[key])
         return kept
 
     def _read_list(self, aggregations: Mapping[str, Mapping[str, object]], index: int, column: Column) -> KeptList:
         """The list of the ``index``-th column of a list search from its ``aggregations``."""
         terms = cast('_Terms', aggregations[f'values{index}'])
         empty = int(cast('int', aggregations[f'empty{index}']['doc_count']))
-        return kept_list(column, self._counted(column, terms, empty), self.max_options)
+        return kept_list(column, self._counted(column, terms, empty), self._max_options)
 
     def _counted(self, column: Column, terms: _Terms, empty: int) -> Counted:
         """One column's values from its ``terms`` aggregation. The list is over the bound when a value was left out
@@ -905,10 +906,10 @@ class SearchTable:
             for bucket in terms['buckets']
             if bucket['key'] != ''  # `''` is counted with the empty documents
         ]
-        if terms['sum_other_doc_count'] > 0 or len(values) > self.max_options:
+        if terms['sum_other_doc_count'] > 0 or len(values) > self._max_options:
             return Counted(values, empty, over=True)
         if terms['doc_count_error_upper_bound'] != 0:
-            raise PartialResultError(f'The option counts of {self.index} may be wrong: a shard did not count all.')
+            raise PartialResultError(f'The option counts of {self._index} may be wrong: a shard did not count all.')
         return Counted(values, empty)
 
     def _response(
@@ -917,14 +918,14 @@ class SearchTable:
         hits = cast('_SearchAnswer', answer)['hits']['hits']
         if reverse:  # a reversed page comes back from the end: the rows are shown in the order asked
             hits = hits[::-1]
-        data = [self.row_hooks.apply(self._row(hit)) for hit in hits]
+        data = [self._row_hooks.apply(self._row(hit)) for hit in hits]
         return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=data)
 
     def _row(self, hit: _Hit) -> dict[str, object]:
         source = hit.get('_source') or {}
         return {
             column.name: hit.get(_DOCUMENT_ID) if column.source == _DOCUMENT_ID else _get(source, column.source)
-            for column in self.columns
+            for column in self._columns
         }
 
 

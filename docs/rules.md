@@ -103,9 +103,9 @@ engine.
   value that is too long, text of too many words and a structure over the bounds are answered first (the first the
   request holds in reading order: the global search, then the column searches, then the SearchBuilder tree), and a
   request of too many conditions after them, then a number or date mistake, then any other, and the page last. The list
-  of codes is closed: a code is added only in a release that says so, and a client that reads a code it does not know
-  treats it as a refusal of the request and shows `error`. Every other failure raises, so the app decides how to report
-  it; `DTResponse.query_failed(draw)` gives the usual shape.
+  of codes is closed: from 1.0.0 a code is added only in a major release, whose notes say so, and a client that reads a
+  code it does not know treats it as a refusal of the request and shows `error`. Every other failure raises, so the app
+  decides how to report it; `DTResponse.query_failed(draw)` gives the usual shape.
 
 The codes, in the order of precedence above:
 
