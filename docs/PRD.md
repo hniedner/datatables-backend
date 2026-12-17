@@ -1536,9 +1536,9 @@ A request the user can fix is answered, not raised: the response carries an `err
 
 The user-error codes are `invalid_filter`, `invalid_character`, `value_too_long`, `too_many_words`,
 `request_too_large`, `invalid_date`, `invalid_number` and `page_out_of_range`, documented and stable. The list is
-closed: a release answers only the codes its documentation lists, and a code is added only in a release that says so. A
-client treats a code it does not know as a refusal of the request and shows `error`. The codes are the type `ErrorCode`
-and, at run time, the set `USER_ERROR_CODES`.
+closed: a release answers only the codes its documentation lists, and from 1.0.0 a code is added only in a major
+release, whose notes say so. A client treats a code it does not know as a refusal of the request and shows `error`. The
+codes are the type `ErrorCode` and, at run time, the set `USER_ERROR_CODES`.
 
 - **Reason:** A frontend maps codes to its own messages; SvelteDT can show the reason at the field. A control character
   has a code of its own because the user cannot see it, so a frontend needs to say more than "invalid filter" (owner's

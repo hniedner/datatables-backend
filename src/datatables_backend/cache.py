@@ -168,11 +168,20 @@ class OptionsCache:
     """
 
     def __init__(self, ttl: float = 300.0, *, max_values: int = 100_000) -> None:
-        self.ttl: float = check_ttl(ttl)
-        self.max_values: int = check_at_least_one(
-            'max_values', max_values, 'how many listed values to keep, 100000 by default'
+        _LISTS[self] = ListStore(
+            check_ttl(ttl),
+            check_at_least_one('max_values', max_values, 'how many listed values to keep, 100000 by default'),
         )
-        _LISTS[self] = ListStore(self.ttl, self.max_values)
+
+    @property
+    def ttl(self) -> float:
+        """Seconds a list is kept."""
+        return lists_of(self).ttl
+
+    @property
+    def max_values(self) -> int:
+        """The most listed values kept."""
+        return lists_of(self).max_values
 
     def clear(self) -> None:
         """Drops every list."""
