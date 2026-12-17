@@ -15,6 +15,8 @@ requirements and milestones. Notes about the application this was derived from l
   `python -m http.server -d <new dir>/site`.
 - `uv sync --group recipes` installs Flask and Django for `tests/test_recipes.py` (the views of `docs/flask.md` and
   `docs/django.md`); without it those tests skip. CI's 3.14 tests leg installs it.
+- `uv run --frozen python scripts/backends_table.py` rewrites the README's backend table from
+  `src/datatables_backend/_backends.py` (`--check` only compares; `scripts/test_backends_table.py` runs it in CI).
 - `uv run --frozen python scripts/trace_check.py` checks that the specs in `spec/` trace to the PRD; its
   docstring lists every check.
 - `uv run pre-commit install` once per clone (it installs the pre-commit and commit-msg hooks);

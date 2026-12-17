@@ -556,16 +556,47 @@ The library has no background jobs, polling or webhooks. A DataTables request is
 answer whose `draw` is stale. Jobs need storage, workers and authorisation. Those belong to the application, as
 exports do (a non-goal of the PRD).
 
+## An untested database or driver
+
+The first time a process answers from a SQL dialect and driver that CI does not run, the library logs one WARNING on
+the `datatables_backend` logger (one line, wrapped here):
+
+```text
+datatables_untested_backend: the SQL dialect 'duckdb' with the driver 'duckdb_engine' is not one the library's tests
+run. Where the library writes SQL for one engine, this one gets the generic form, which it may answer differently.
+The backends the library supports: https://github.com/hniedner/datatables-backend#backends
+```
+
+The record's `extra` holds `dialect` and `driver`. The key is SQLAlchemy's `dialect.name` and `dialect.driver`, so
+`postgresql+psycopg_async` is `postgresql` with `psycopg`. The server's version is not compared, so another version of a
+supported database logs nothing. Two fetches that start at the same moment in a fresh process may both log it.
+
+Once you have checked your database yourself, drop the record with a filter on the library's logger:
+
+```python
+import logging
+
+
+class KnownBackend(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not record.getMessage().startswith('datatables_untested_backend')
+
+
+logging.getLogger('datatables_backend').addFilter(KnownBackend())
+```
+
+Source: PRD-A14; SPEC-A14.1 and SPEC-A14.2.
+
 ## The library's log in structlog
 
 The library logs through the standard library's `logging`, under the logger `datatables_backend`: a user's mistake, a
-malformed request and a mapping check that could not run at WARNING, and an OpenSearch answer that is partial or cannot
-be verified at ERROR. Each record's message starts with a fixed event name (such as `datatables_number_unreadable`) and
-its fields are record attributes (such as `error_code`, `column`, `parameter`, `index`), never a value the client
-sent. The attribute keeps Python's `error_code`, where the answer's key is `errorCode`. The event names are stable
-from 1.0, like the error codes, so renaming one is a breaking change. The attributes are not promised, nor the level
-beyond a refusal's WARNING (PRD-E13), and a release may add an event. An app on structlog renders them with its own
-processors through `ProcessorFormatter`, with `ExtraAdder` to keep the fields:
+malformed request, a mapping check that could not run and an untested backend at WARNING, and an OpenSearch answer that
+is partial or cannot be verified at ERROR. Each record's message starts with a fixed event name (such as
+`datatables_number_unreadable`) and its fields are record attributes (such as `error_code`, `column`, `parameter`,
+`index`), never a value the client sent. The attribute keeps Python's `error_code`, where the answer's key is
+`errorCode`. The event names are stable from 1.0, like the error codes, so renaming one is a breaking change. The
+attributes are not promised, nor the level beyond a refusal's WARNING (PRD-E13), and a release may add an event. An app
+on structlog renders them with its own processors through `ProcessorFormatter`, with `ExtraAdder` to keep the fields:
 
 ```python
 import logging

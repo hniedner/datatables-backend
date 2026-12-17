@@ -94,3 +94,14 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   `searchable`, `orderable` and `search`, and a SearchBuilder criterion `condition`, `origData` and `value`; a group
   inside a group is an object with no properties; `draw` has a `maximum`, as `length` does; and no key of the document
   is `ge`, `gt`, `le` or `lt`.
+- **SPEC-A14.1** [SQL] A fetch through the leg's sync driver and one through its async driver log no
+  `datatables_untested_backend`: every dialect and driver a test leg runs is a supported entry of the list.
+- **SPEC-A14.2** [SQLite] With SQLite's pysqlite dialect registered under a driver name the list does not hold, and
+  under another the list holds as untested, two tables answering a fetch through each driver, one after the other,
+  log exactly one WARNING `datatables_untested_backend` per driver on the `datatables_backend` logger, and its message
+  names the dialect and that driver.
+- **SPEC-A14.3** [CI tests] The README's backend table, between its two markers, is the one the list renders, and the
+  check fails on a README with one row changed.
+- **SPEC-A14.4** [CI tests] The supported SQL entries other than SQLite's are exactly the dialects and drivers of the
+  `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` values in `ci.yml`, each entry's versions are its jobs' image tags, and the
+  OpenSearch entry's versions are the `opensearch` job's matrix versions.

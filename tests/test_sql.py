@@ -58,8 +58,10 @@ from sqlalchemy import union_all
 from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects import registry
 from sqlalchemy.dialects import sqlite
 from sqlalchemy.dialects.mysql import mariadbconnector
+from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
@@ -84,7 +86,10 @@ from datatables_backend import OptionsCache
 from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
+from datatables_backend import _backends as backends
 from datatables_backend import parse_request
+from datatables_backend import sqlalchemy as sqlalchemy_backend
+from datatables_backend._backends import Entry
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.protocol import ErrorCode
 from datatables_backend.sqlalchemy import SQLTable
@@ -299,6 +304,62 @@ async def test_an_async_connection_works_too(async_session: AsyncSession):
 
 def test_a_sync_connection_works_too(session: Session):
     assert ids(table.fetch_sync(request(*ALL), session.connection())) == [1, 2, 3, 4, 5]
+
+
+async def test_the_drivers_of_this_run_are_supported_and_log_no_untested_backend(
+    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    """SPEC-A14.1: on every leg, so a leg whose driver the registry lacks fails here. The event is logged once per
+    process, so the record of what was logged starts empty: an earlier test on the same driver would have used it up."""
+    monkeypatch.setattr(sqlalchemy_backend, '_untested_logged', set())
+    with caplog.at_level(logging.WARNING, logger='datatables_backend'):
+        assert ids(table.fetch_sync(request(*ALL), session)) == [1, 2, 3, 4, 5]
+        assert ids(await table.fetch(request(*ALL), async_session)) == [1, 2, 3, 4, 5]
+    assert 'datatables_untested_backend' not in library_log(caplog)
+
+
+class UntestedDriver(SQLiteDialect_pysqlite):
+    """SQLite's own dialect under a driver name no test leg runs (SPEC-A14.2)."""
+
+    driver = 'dtb_untested'
+    supports_statement_cache = True
+
+
+class ListedUntestedDriver(SQLiteDialect_pysqlite):
+    """SQLite's own dialect under a driver name the test lists as untested (SPEC-A14.2)."""
+
+    driver = 'dtb_listed'
+    supports_statement_cache = True
+
+
+registry.register('sqlite.dtb_untested', __name__, 'UntestedDriver')
+registry.register('sqlite.dtb_listed', __name__, 'ListedUntestedDriver')
+
+
+def test_an_untested_driver_is_logged_once_naming_the_dialect_and_the_driver(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    """SPEC-A14.2: one driver not listed and one listed as untested, each answering two tables. The record of what was
+    logged starts empty, so the test also holds when it runs twice in one process. The async `fetch` reads the same
+    dialect object as `fetch_sync`, so the sync run stands for both."""
+    monkeypatch.setattr(sqlalchemy_backend, '_untested_logged', set())
+    listed = Entry('sqlalchemy', 'sqlite', 'dtb_listed', 'untested', 'dtb_listed')
+    monkeypatch.setattr(backends, 'ENTRIES', (*backends.ENTRIES, listed))
+    with caplog.at_level(logging.WARNING, logger='datatables_backend'):
+        for driver in ('dtb_untested', 'dtb_listed'):
+            engine = create_engine(f'sqlite+{driver}:///{tmp_path / driver}.db')
+            with engine.begin() as connection:
+                people.create(connection)
+                connection.execute(people.insert(), ROWS)
+            with Session(engine) as untested:
+                for each in (SQLTable(people, COLUMNS), SQLTable(people, COLUMNS)):
+                    assert ids(each.fetch_sync(request(*ALL), untested)) == [1, 2, 3, 4, 5]
+            engine.dispose()
+    events = [record for record in caplog.records if record.getMessage().startswith('datatables_untested_backend')]
+    assert [(record.name, record.levelno) for record in events] == [('datatables_backend', logging.WARNING)] * 2
+    for record, driver in zip(events, ('dtb_untested', 'dtb_listed'), strict=True):
+        assert "'sqlite'" in record.getMessage()
+        assert f"'{driver}'" in record.getMessage()
 
 
 def test_a_session_that_binds_each_table_works_too(database: tuple[str, str]):
