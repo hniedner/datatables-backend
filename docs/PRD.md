@@ -2112,6 +2112,23 @@ An Elasticsearch backend behind the same contract.
   `docs/databases.md` gives the measurements. Not tested: security, Serverless, Elastic Cloud, several nodes.
 - **Priority:** should
 
+### 4.11 MongoDB (M)
+
+#### PRD-M1
+
+A MongoDB backend behind the same contract.
+
+- **Reason:** MongoDB is a common store behind Python web applications, and no Python server for DataTables answers
+  from it (`docs/comparison.md`). `MongoTable` (module `datatables_backend.mongodb`, extra `mongodb`) runs on
+  PyMongo's own sync and async clients, 4.13 or later, the first with a stable async API (Motor is end of life). A
+  collection has no schema, so the declared type decides each comparison, as on OpenSearch. Text is searched by an
+  escaped regular expression with the `i` option, which gives the answers of the other backends but uses no index for
+  a substring; MongoDB Search (`$search`, a separate process with other semantics) is not used. A number is sent as
+  every BSON number type that can hold it, since a double does not equal a Decimal128 of the same text (MEASURED
+  2026-12-17 on 9.0.9 and 8.0.40). Where MongoDB answers otherwise than the other backends, section 5 says so and
+  `docs/databases.md` gives the measurements.
+- **Priority:** should
+
 ## 5. Stated differences
 
 The server cannot give every answer DataTables' client side gives (nor SvelteDT's local source, where it departs from

@@ -54,6 +54,8 @@ table), as long as it asserts the behaviour the statement states.
   statement says. On it a statement checks the request bodies sent and the answer built from the hits given; the
   row answers are checked on the live cluster (decided below).
 - `[OS container]`: OpenSearch against the live cluster of CI's `opensearch` job (`tests/test_opensearch_live.py`).
+- `[Mongo]`: MongoDB through a recording PyMongo database (sync and async), which records each `find` and
+  `count_documents` call and answers as the statement says.
 - A list (`[SQLite, PostgreSQL]`) means each backend named; a narrowed tag (`[OS, SQL join]`) means OpenSearch and a
   SQL table over a join. A tag in the middle of a statement applies to the clauses after it.
 - `[core]`: backend-independent; checks `parse_request` or a model alone.

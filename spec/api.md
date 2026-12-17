@@ -156,3 +156,45 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   `datatables_mapping_not_checked` naming Elasticsearch's index privilege `view_index_metadata` or `read` (its
   `privilege` attribute too), not OpenSearch's action `indices:data/read/field_caps`, which opensearch-py's 403 names,
   as `SPEC-D8.6` says. Elasticsearch's 403 carries no `x-elastic-product` header, so the header does not decide.
+- **SPEC-M1.1** [Mongo] `datatables_backend.mongodb` exports `MongoTable`, built from a collection name and the
+  columns. `fetch_sync` with a PyMongo `Database` and `fetch` with an `AsyncDatabase` answer the base request from the
+  collection of that name: one `find` with the filter `{}`, a projection of each declared column's field (a field
+  inside another projected one is not named again) with `_id` left out unless a column reads it, the sort of
+  `SPEC-M1.8`, `skip` the request's `start` and `limit` its `length`; and one `count_documents({})`, which gives both
+  `recordsTotal` and `recordsFiltered`. PyMongo's `Database` and `AsyncDatabase` fit the handle types of `fetch_sync`
+  and `fetch` (checked by basedpyright).
+- **SPEC-M1.2** [Mongo] The table's `base_filter` and the request's `scope` are filter documents joined to the
+  request's filters by `$and`, and limit `recordsTotal` too; an empty one adds nothing. A request that filters counts
+  `recordsFiltered` with its whole filter and `recordsTotal` with the limits alone. With a `TotalCache`, a second
+  request that filters reads `recordsTotal` from it without a count, and a request with another scope, collection or
+  database name never shares that total.
+- **SPEC-M1.3** [Mongo] A word of the global search or a column search on a string column is a `$regex` of the word
+  as `re.escape` writes it, with the option `i`: the words are joined by `$and` and the columns of one word by `$or`.
+  The global search reaches string columns only; a number, date or boolean column is not searched by it.
+- **SPEC-M1.4** [Mongo] SearchBuilder's `starts` and `ends` anchor the escaped value with `\A` and `\z` (`$` and `\Z`
+  also match before a final newline, MEASURED 2026-12-17), and `=` anchors it at both ends, each with the option `i`;
+  a list of such values is an `$in` of `bson.Regex` patterns. A column declared `fold_case=False`, one with a
+  `search_value` hook, and a SearchPanes selection compare by `$eq` or `$in` with the value as it is.
+- **SPEC-M1.5** [Mongo] A whole number within the int64 range is sent as an int, which MongoDB compares exactly with
+  every number type. Any other number (a fraction, or a whole number beyond int64) is sent as the nearest double and,
+  where 34 digits hold it exactly, as a Decimal128: `=` and a list are an `$in` of both; a range bound is an `$or` of
+  a Decimal128 bound on the field's Decimal128 values and the double bound on its other numbers. A value that needs
+  more than 34 digits has no Decimal128 to equal; as a lower bound it is the Decimal128 just above it, included, and
+  as an upper bound the one just below it, included. A double 1.01 does not equal a Decimal128 `1.01` (MEASURED
+  2026-12-17), so `= 1.01` finds both.
+- **SPEC-M1.6** [Mongo] A date condition compares the field with UTC midnights as BSON dates: `$gte` the first day
+  and `$lt` the day after the last; a condition with neither bound (`<=` the last day there is) is
+  `{'$type': 'date'}`.
+- **SPEC-M1.7** [Mongo] "Empty" is a field that is missing or null, and on a string column also `''`
+  (`{'$in': [None, '']}`); "not empty" is the reverse. Every other negative condition is a `$nor` of the positive one,
+  so a missing or null value passes it (PRD-F37).
+- **SPEC-M1.8** [Mongo] The sort is the request's order, then the unique key in the direction of the first applied
+  entry (PRD-O3), ascending with none; the key is `_id` unless `unique_key` names declared columns. A missing or null
+  value sorts lowest, as MongoDB orders it. All rows (`length` -1) counts first, then reads `filtered - start` rows
+  from `start` (never `limit` -1 or 0), or answers the empty page without a `find` when `start` is at or past the end,
+  or refuses with `page_out_of_range` and the counts when they are more than the request's maximum.
+- **SPEC-M1.9** [Mongo] A row holds each declared column's value read at its field, a dotted path through
+  sub-documents included, and None where the path is missing; an `ObjectId` is its hex text and a `Decimal128` a
+  `Decimal`, also inside a sub-document or a list.
+- **SPEC-M1.10** [Mongo] A column declared `options=True`, or a table built with `searchbuilder_options=True`, raises
+  `SchemaError`: `MongoTable` lists no values yet (#460).
