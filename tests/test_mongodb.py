@@ -14,10 +14,14 @@ from decimal import Decimal
 import logging
 import re
 from typing import Any
+import uuid
 
+from bson import DEFAULT_CODEC_OPTIONS
+from bson import CodecOptions
 from bson import Decimal128
 from bson import ObjectId
 from bson import Regex
+from bson.binary import UuidRepresentation
 import pytest
 
 from datatables_backend import Column
@@ -154,8 +158,10 @@ class Database(Calls):
         name: str = 'dtb',
         counter: Callable[[Mapping[str, Any]], int] = no_search_counter,
         groups: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] = no_groups,
+        codec_options: CodecOptions[Any] = DEFAULT_CODEC_OPTIONS,
     ) -> None:
         super().__init__(name, documents, counter, groups)
+        self.codec_options = codec_options  # PyMongo's own attribute: how the client encodes a value
 
     def __getitem__(self, collection: str) -> Collection:
         self.collections.append(collection)
@@ -895,3 +901,19 @@ def test_numbers_merged_into_max_options_entries_keep_their_list():
     response = capped.fetch_sync(request('age', **PANES), db)  # type: ignore[arg-type]
     assert pane_options(response, 'age') == {'1.01': (3, 3), '1.02': (7, 7)}
     assert db.aggregates[0][-1] == {'$limit': 8}
+
+
+@MODES
+async def test_a_value_only_the_clients_codec_encodes_keys_the_caches(mode: str):
+    """SPEC-M1.13: a scope or a base filter holding a UUID, which PyMongo sends under the client's
+    `uuidRepresentation`, is encoded for the cache keys with the database's own codec options: the total cache and an
+    option list answer, as the same table without them does. Catches a key encoded with bson's defaults, which refuse a
+    native UUID and fail the request after its page was read."""
+    codec = CodecOptions(uuid_representation=UuidRepresentation.STANDARD)
+    owner = uuid.UUID(int=7)
+    cached = MongoTable('people', COLUMNS, total_cache=TotalCache(60))
+    listed = MongoTable('people', [Column('name', options=True)], base_filter={'tenant': owner})
+    db = database(mode, codec_options=codec)
+    filtered_request = request(*NAMES, column_search={'name': {'value': 'ann'}})
+    assert (await fetch(cached, filtered_request, db, {'owner': owner})).errorCode is None
+    assert (await fetch(listed, request('name'), db)).columnControl is not None

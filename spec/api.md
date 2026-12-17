@@ -214,7 +214,9 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   by the same `aggregate` under the request's whole filter, the pane `searchPanesLast` names under it without that
   pane's own selection; counts are never cached, and a pane whose counts are over the cap gets no list.
 - **SPEC-M1.13** [Mongo] With an `OptionsCache`, a column's list is read once per TTL; its key holds the database
-  name, the collection and the `aggregate`'s stages, so another scope, collection or database never shares it.
+  name, the collection and the `aggregate`'s stages, so another scope, collection or database never shares it. The
+  stages, and the limits of the total cache's key, are encoded with the database's codec options, so a scope or a
+  base filter PyMongo sends (a UUID under the client's `uuidRepresentation`) keys a cache and lists its values.
 - **SPEC-M1.14** [Mongo container] On a live MongoDB, `fetch_sync` and `fetch` answer the requests and rows of the
   reference property as the reference evaluator reads MongoDB (`engine_for('mongodb')`): the global search skips
   number, date and boolean columns, a stored `''` is empty, a Decimal128 is compared exactly, and a whole number
