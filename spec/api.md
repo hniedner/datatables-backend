@@ -176,8 +176,9 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   a list of such values is an `$in` of `bson.Regex` patterns. A column declared `fold_case=False`, one with a
   `search_value` hook, and a SearchPanes selection compare by `$eq` or `$in` with the value as it is.
 - **SPEC-M1.5** [Mongo] A whole number within the int64 range is sent as an int, which MongoDB compares exactly with
-  every number type. Any other number (a fraction, or a whole number beyond int64) is sent as the nearest double and,
-  where 34 digits hold it exactly, as a Decimal128: `=` and a list are an `$in` of both; a range bound is an `$or` of
+  every number type. Any other number (a fraction, or a whole number beyond int64) is sent as the nearest double
+  (none when it overflows) and, where 34 digits hold it exactly, as a Decimal128: `=` and a list are an `$in` of both;
+  a range bound is an `$or` of
   a Decimal128 bound on the field's Decimal128 values and the double bound on its other numbers. A value that needs
   more than 34 digits has no Decimal128 to equal; as a lower bound it is the Decimal128 just above it, included, and
   as an upper bound the one just below it, included. A double 1.01 does not equal a Decimal128 `1.01` (MEASURED
@@ -189,7 +190,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   (`{'$in': [None, '']}`); "not empty" is the reverse. Every other negative condition is a `$nor` of the positive one,
   so a missing or null value passes it (PRD-F37).
 - **SPEC-M1.8** [Mongo] The sort is the request's order, then the unique key in the direction of the first applied
-  entry (PRD-O3), ascending with none; the key is `_id` unless `unique_key` names declared columns. A missing or null
+  entry (PRD-O3), ascending with none; the key is `_id` unless `unique_key` names declared columns. A field is named
+  once, by its first entry (PyMongo keeps a field's last pair). A missing or null
   value sorts lowest, as MongoDB orders it. All rows (`length` -1) counts first, then reads `filtered - start` rows
   from `start` (never `limit` -1 or 0), or answers the empty page without a `find` when `start` is at or past the end,
   or refuses with `page_out_of_range` and the counts when they are more than the request's maximum.
@@ -197,4 +199,5 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   sub-documents included, and None where the path is missing; an `ObjectId` is its hex text and a `Decimal128` a
   `Decimal`, also inside a sub-document or a list.
 - **SPEC-M1.10** [Mongo] A column declared `options=True`, or a table built with `searchbuilder_options=True`, raises
-  `SchemaError`: `MongoTable` lists no values yet (#460).
+  `SchemaError`: `MongoTable` lists no values yet (#460). So does a column whose field has a part that starts with `$`
+  or an empty part (`a..b`), which MongoDB would not read as a field.

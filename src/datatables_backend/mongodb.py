@@ -623,12 +623,14 @@ def _decimal_bound(value: Decimal, op: str) -> tuple[str, Decimal128]:
 
 def _sort(request: Plan, key: tuple[Column, ...]) -> list[tuple[str, int]]:
     """The user's order, then the unique key (PRD-O3) in the direction of the first applied entry, ascending when
-    there is none (PRD-O4); a key column the order names is not named again. MongoDB sorts a missing or null value
-    lowest, as PRD-O2 asks."""
+    there is none (PRD-O4). A field is named once, by its first entry: PyMongo keeps the last pair of a field, so a
+    key on a field the order names (``_id`` under a column that reads it) would undo the direction asked for. MongoDB
+    sorts a missing or null value lowest, as PRD-O2 asks."""
     descending = bool(request.order) and request.order[0].descending
-    entries = [(item.column, item.descending) for item in request.order]
-    entries += [(column, descending) for column in key if all(column is not item.column for item in request.order)]
-    return [(column.source, -1 if down else 1) for column, down in entries]
+    entries = [(item.column.source, item.descending) for item in request.order]
+    entries += [(column.source, descending) for column in key]
+    first = dict(reversed(entries))  # each field with its first entry's direction, in the order of its first entry
+    return [(field, -1 if first.pop(field) else 1) for field, _ in entries if field in first]
 
 
 def _get(document: Mapping[str, object], path: str) -> object:

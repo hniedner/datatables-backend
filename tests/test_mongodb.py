@@ -24,6 +24,7 @@ from datatables_backend import DTParams
 from datatables_backend import DTResponse
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
+from datatables_backend import parse_request
 from datatables_backend.mongodb import MongoTable
 
 from .conftest import criterion
@@ -96,8 +97,8 @@ class Collection:
         self.calls.calls.append(('count', query))
         return self.calls.counter(query)
 
-    def count_documents(self, filter: Mapping[str, Any]) -> int:  # noqa: A002 (PyMongo's own name)
-        return self.count(filter)
+    def count_documents(self, query: Mapping[str, Any]) -> int:
+        return self.count(query)
 
 
 class AsyncCursor:
@@ -115,8 +116,8 @@ class AsyncCollection(Collection):
     def cursor(self) -> Any:
         return AsyncCursor(self.calls.documents)
 
-    async def count_documents(self, filter: Mapping[str, Any]) -> int:  # type: ignore[override]  # noqa: A002
-        return self.count(filter)
+    async def count_documents(self, query: Mapping[str, Any]) -> int:  # type: ignore[override]
+        return self.count(query)
 
 
 class Database(Calls):
@@ -233,6 +234,40 @@ async def test_the_sort_is_the_request_then_the_unique_key_in_the_first_directio
     keyed = MongoTable('people', [Column('name'), Column('sku', field='stock.sku')], unique_key='sku')
     await fetch(keyed, request('name', 'sku', order=[{'column': 0, 'dir': 'desc'}]), db)
     assert db.finds[-1]['sort'] == [('name', -1), ('stock.sku', -1)]
+
+
+@MODES
+async def test_a_field_is_sorted_once_by_its_first_entry(mode: str):
+    """SPEC-M1.8: the key, and a second column on one field, are not named again once the order names their field:
+    PyMongo keeps the last pair of a field, so a repeated `_id` would undo the direction the client asked for. Catches
+    a column on `_id` sorted the key's way, and a key of several columns cut to its first."""
+    db = database(mode)
+    ids = MongoTable('people', [Column('name'), Column('id', field='_id')])
+    await fetch(ids, request('name', 'id', order=[{'column': 0, 'dir': 'asc'}, {'column': 1, 'dir': 'desc'}]), db)
+    assert db.finds[-1]['sort'] == [('name', 1), ('_id', -1)]
+    pair = MongoTable('people', [Column('name'), Column('a'), Column('b')], unique_key=('a', 'b'))
+    await fetch(pair, request('name', 'a', 'b', order=[{'column': 1, 'dir': 'desc'}]), db)
+    assert db.finds[-1]['sort'] == [('a', -1), ('b', -1)]
+
+
+@MODES
+async def test_all_rows_beyond_the_maximum_are_refused_with_the_counts_and_no_find(mode: str):
+    """SPEC-M1.8: more rows than the request's maximum are refused with `page_out_of_range` and the real counts, before
+    any `find`. Catches all rows read without a bound."""
+    db = database(mode, counter=lambda _: 7)
+    params = parse_request({'draw': 1, 'start': 0, 'length': -1, 'columns': [{'data': 'name'}]}, max_length=5)
+    response = await fetch(MongoTable('people', [Column('name')]), params, db)
+    assert (response.errorCode, response.recordsTotal, response.recordsFiltered) == ('page_out_of_range', 7, 7)
+    assert db.finds == []
+
+
+@MODES
+async def test_a_mistake_is_answered_before_any_call(mode: str):
+    """SPEC-M1.1: a request the plan refuses (here a regex search) is answered with its code and sends nothing."""
+    db = database(mode)
+    response = await fetch(table, request(*NAMES, search={'value': 'a.*', 'regex': True}), db)
+    assert response.errorCode is not None
+    assert db.calls == []
 
 
 @MODES
@@ -385,6 +420,11 @@ async def test_a_whole_number_within_int64_is_an_int():
     assert await filtered(table, column_search={'age': {'multi_values': ['1', '2']}}) == [{'age': {'$in': [1, 2]}}]
     assert await filtered(table, **criterion('age', 'between', '3', '9')) == [{'age': {'$gte': 3, '$lte': 9}}]
     assert await filtered(table, **criterion('age', '<', '9')) == [{'age': {'$lt': 9}}]
+    assert await filtered(table, **criterion('age', '>', '-9')) == [{'age': {'$gt': -9}}]
+    bottom = -(2**63)
+    assert await filtered(table, **criterion('age', '=', str(bottom))) == [{'age': {'$eq': bottom}}]
+    [whole] = await filtered(table, **criterion('age', '=', '5.0'))
+    assert type(whole['age']['$eq']) is int
 
 
 async def test_any_other_number_is_a_double_and_a_decimal128():
@@ -401,6 +441,18 @@ async def test_any_other_number_is_a_double_and_a_decimal128():
             '$or': [
                 {'age': {'$type': 'decimal', '$gte': 1, '$lte': Decimal128('2.5')}},
                 {'age': {'$type': ['int', 'long', 'double'], '$gte': 1, '$lte': 2.5}},
+            ]
+        }
+    ]
+    below = -(2**63) - 1
+    assert await filtered(table, **criterion('age', '=', str(below))) == [
+        {'age': {'$in': [float(below), Decimal128(str(below))]}}
+    ]
+    assert await filtered(table, **criterion('age', '>', '2.5')) == [
+        {
+            '$or': [
+                {'age': {'$type': 'decimal', '$gt': Decimal128('2.5')}},
+                {'age': {'$type': ['int', 'long', 'double'], '$gt': 2.5}},
             ]
         }
     ]
@@ -430,11 +482,14 @@ async def test_a_number_of_more_than_34_digits_is_bounded_by_the_decimal128_next
     ]
 
 
+def day(of_march: int) -> datetime:
+    return datetime(2024, 3, of_march)
+
+
 async def test_a_date_is_a_span_of_utc_midnights():
     """SPEC-M1.6: `=` is `$gte` the day and `$lt` the next; `>` starts the day after and `<` ends before the day;
     `between` includes its last day; a list is an `$or` of spans; a condition that holds every date is the type test.
     Catches an end that is included, a timezone on the datetimes and a condition that bounds nothing sent as a bound."""
-    day = lambda d: datetime(2024, 3, d)  # noqa: E731
     assert await filtered(table, **criterion('born', '=', '2024-03-05')) == [{'born': {'$gte': day(5), '$lt': day(6)}}]
     assert await filtered(table, **criterion('born', '>', '2024-03-05')) == [{'born': {'$gte': day(6)}}]
     assert await filtered(table, **criterion('born', '<', '2024-03-05')) == [{'born': {'$lt': day(5)}}]
@@ -506,3 +561,11 @@ def test_a_list_of_values_is_refused_until_the_lists_come():
         MongoTable('people', [Column('name', options=True)])
     with pytest.raises(SchemaError):
         MongoTable('people', COLUMNS, searchbuilder_options=True)
+
+
+@pytest.mark.parametrize('field', ['$where', 'a.$b', 'a..b', '.a'])
+def test_a_field_mongodb_would_not_read_as_one_is_refused(field: str):
+    """SPEC-M1.10: a part starting with `$` would be read as an operator, an empty part as no field. Catches a
+    declaration that sends an operator where a field belongs."""
+    with pytest.raises(SchemaError, match='does not read as a field'):
+        MongoTable('people', [Column('name', field=field)])
