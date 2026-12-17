@@ -123,8 +123,9 @@ class _Find(TypedDict):
 class _Waits(Protocol):
     """The database a flow sends its calls through, and the total store it reads through."""
 
-    @property
-    def name(self) -> str: ...
+    def key(self, collection: str, document: _Query) -> str:
+        """A cache key of ``document`` (``_cache_key``) under this database."""
+        ...
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]: ...
 
@@ -137,15 +138,24 @@ class _Waits(Protocol):
     async def write_total(self, store: TotalStore | AsyncTotalStore, key: str, total: int) -> None: ...
 
 
+def _cache_key(database: str, collection: str, encoded: bytes) -> str:
+    """A key of the total cache or the options cache: the database's name, the collection and a document (the limits,
+    or a list's pipeline) as BSON, so that two values of different types (an ObjectId and its text) never share one.
+    The document is encoded with the database's own codec options, as PyMongo sends it: a value only they encode (a
+    UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused."""
+    return key_digest(f'{database} {collection} {encoded.hex()}')
+
+
 class _SyncMongo[D: Mapping[str, object]](SyncWaits):
     """``fetch_sync``'s database in the one flow: each call answers at once."""
 
     def __init__(self, database: Database[D]) -> None:
         self.database: Database[D] = database
 
-    @property
-    def name(self) -> str:
-        return self.database.name
+    def key(self, collection: str, document: _Query) -> str:
+        return _cache_key(
+            self.database.name, collection, bson.encode(document, codec_options=self.database.codec_options)
+        )
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]:
         cursor = self.database[collection].find(**query)
@@ -164,9 +174,10 @@ class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
     def __init__(self, database: AsyncDatabase[D]) -> None:
         self.database: AsyncDatabase[D] = database
 
-    @property
-    def name(self) -> str:
-        return self.database.name
+    def key(self, collection: str, document: _Query) -> str:
+        return _cache_key(
+            self.database.name, collection, bson.encode(document, codec_options=self.database.codec_options)
+        )
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]:
         cursor = self.database[collection].find(**query)
@@ -295,7 +306,7 @@ class MongoTable:
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
         limits = [limit for limit in (self._base_filter, dict(scope) if scope else None) if limit]
         try:
-            request = self._request(params, limits, lists, waits.name)
+            request = self._request(params, limits, lists, waits)
         except InvalidFilterError as found:
             kept = await self._read(lists.columns(refused=True), limits, waits)
             return extension_lists(refused(params, found), lists, kept)
@@ -307,7 +318,7 @@ class MongoTable:
             response = self._response(params, documents, total, filtered)
         return await self._with_lists(response, request, waits)
 
-    def _request(self, params: DTParams, limits: list[_Query], lists: Listing, database: str) -> _Request:
+    def _request(self, params: DTParams, limits: list[_Query], lists: Listing, waits: _Waits) -> _Request:
         """What one request sends, built before anything is.
 
         Raises:
@@ -336,7 +347,7 @@ class MongoTable:
             find=find,
             within=_and(limits),
             filtered=request.filtered,
-            key=self._total_key(database, limits),
+            key=waits.key(self._collection, {'limits': limits}) if self._total_cache is not None else '',
             limits=limits,
             listing=lists,
             counts_asked=counts_asked(params, filtered=request.filtered),
@@ -411,7 +422,7 @@ class MongoTable:
         cache = self._options_cache
         for column in columns:
             pipeline = _list_pipeline(column, limits, self._max_options)
-            key = key_digest(f'{waits.name} {self._collection} {bson.encode({"pipeline": pipeline}).hex()}')
+            key = waits.key(self._collection, {'pipeline': pipeline}) if cache is not None else ''
             found = lists_of(cache).get(key) if cache is not None else None
             if found is None:
                 found = kept_list(
@@ -436,14 +447,6 @@ class MongoTable:
                 value = _list_value(group['_id'])
                 values[value] = values.get(value, 0) + rows
         return Counted(list(values.items()), empty, over=len(groups) >= _group_limit(column, self._max_options))
-
-    def _total_key(self, database: str, limits: Sequence[_Query]) -> str:
-        """The total cache's key: the database, the collection and the limits, encoded as BSON so that two values of
-        different types (an ObjectId and its text) never share it. Empty when the table has no cache."""
-        if self._total_cache is None:
-            return ''
-        encoded = bson.encode({'limits': list(limits)}).hex()
-        return key_digest(f'{database} {self._collection} {encoded}')
 
     def _row(self, document: Mapping[str, object]) -> dict[str, object]:
         return {column.name: _plain(_get(document, column.source)) for column in self._columns}

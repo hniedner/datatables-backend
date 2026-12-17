@@ -31,8 +31,9 @@ class Column:
         search_value: Transforms a string the user searches this column for before it reaches the query, for example
             to encrypt or encode it the way the source stores it. The column must be a string (PRD-D14, else
             ``SchemaError``), and its searches compare the whole transformed value by equality (PRD-D15 to PRD-D18).
-            The result is sent as it is: SQL binds it, and OpenSearch sends it as its JSON value (opensearch-py writes a
-            datetime in ISO form, with a ``T``), so return the value as the source holds it.
+            The result is sent as it is: SQL binds it, OpenSearch sends it as its JSON value (opensearch-py writes a
+            datetime in ISO form, with a ``T``), and MongoDB as PyMongo encodes it under the client's codec options, so
+            return the value as the source holds it.
         fold_case: Whether an exact match on a string column (SearchBuilder's ``=`` and ``!=``, a multi-select, a
             ``multi_values`` list) ignores case. ``False`` sends a plain comparison, which a plain index on the
             column can serve and which matches case as the column's collation or the field's mapping decides.
