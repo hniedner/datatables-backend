@@ -1920,6 +1920,13 @@ def rows_of(name: str, *cells: Any) -> list[dict[str, Any]]:
 
 
 EXAMPLES |= {
+    # PRD-F45, PRD-F6: ColumnControl's `contains` of spaces only is the column search of no word, idle, so it is not
+    # refused on `b` declared unsearchable (PRD-F41): every row (found by the explore profile on PostgreSQL 18)
+    'blank control contains': (
+        three_rows(),
+        tuple((name, kind, searchable and name != 'b', orderable) for name, kind, searchable, orderable in DECLARED),
+        request_of({'data': 'b', 'columnControl': {'search': {'value': '   ', 'logic': 'contains', 'type': 'text'}}}),
+    ),
     # PRD-F11, PRD-F19: the word `\` is plain text, not a LIKE escape: only row 1 holds it
     'backslash': (rows_of('s', 'a\\b', '5%', 'ab'), DECLARED, request_of({'data': 's'}, search={'value': '\\'})),
     # PRD-F23: `%` alone over number text only: no number's text holds `%`, so no row (on a typed-search engine `n` is
