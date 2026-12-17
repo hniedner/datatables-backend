@@ -1883,6 +1883,13 @@ def rows_of(name: str, *cells: Any) -> list[dict[str, Any]]:
 
 
 EXAMPLES |= {
+    # PRD-F22, PRD-F24: `contains` 9999-12 names December of the last year, through the last day there is, not a
+    # mistake: only row 3 (found by the explore profile on DuckDB)
+    'last month': (
+        three_rows(d=date(9999, 12, 31)),
+        DECLARED,
+        request_of({'data': 'd'}, searchBuilder=tree_of(('d', 'contains', ['9999-12']))),
+    ),
     # PRD-F45, PRD-F6: ColumnControl's `contains` of spaces only is the column search of no word, idle, so it is not
     # refused on `b` declared unsearchable (PRD-F41): every row (found by the explore profile on PostgreSQL 18)
     'blank control contains': (
