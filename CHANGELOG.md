@@ -7,6 +7,10 @@ and the versioning policy is in the README.
 
 ### Added
 
+- A MongoDB backend, `MongoTable` in `datatables_backend.mongodb` (extra `mongodb`, PyMongo 4.13 or later, sync and
+  async), behind the same contract as the others (PRD-M1): searches by an escaped case-insensitive regular expression,
+  numbers sent as every BSON number type that can hold them, order with `_id` as the default tie-breaker. It lists no
+  values yet (SearchPanes, ColumnControl and SearchBuilder lists).
 - `DataTablesError`, the base of `MalformedRequestError`, `PartialResultError` and `SchemaError` (which keep their
   `ValueError` and `RuntimeError` bases), so one `except` catches what the library raises for its own reasons.
 - Public names for the handles the tables take: `SyncSource` and `AsyncSource` in `datatables_backend.sqlalchemy`;

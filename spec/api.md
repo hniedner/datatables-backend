@@ -184,7 +184,7 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   2026-12-17), so `= 1.01` finds both.
 - **SPEC-M1.6** [Mongo] A date condition compares the field with UTC midnights as BSON dates: `$gte` the first day
   and `$lt` the day after the last; a condition with neither bound (`<=` the last day there is) is
-  `{'$type': 'date'}`.
+  `{'$type': 'date'}`. A boolean condition compares with `True` or `False` (`$eq`, a list `$in`), never their text.
 - **SPEC-M1.7** [Mongo] "Empty" is a field that is missing or null, and on a string column also `''`
   (`{'$in': [None, '']}`); "not empty" is the reverse. Every other negative condition is a `$nor` of the positive one,
   so a missing or null value passes it (PRD-F37).

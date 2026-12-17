@@ -190,7 +190,7 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.12', '3.15']
-        extra: [core, sqlalchemy, sqlalchemy-async, opensearch, opensearch-async, elasticsearch, elasticsearch-async, fastapi]
+        extra: [core, sqlalchemy, sqlalchemy-async, opensearch, opensearch-async, elasticsearch, elasticsearch-async, mongodb, fastapi]
     env:
       EXTRA: ${{ matrix.extra }}
       PY: ${{ matrix.python }}

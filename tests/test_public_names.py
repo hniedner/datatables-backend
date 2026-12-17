@@ -42,6 +42,7 @@ APPROVED = {
         'BuilderLists',
     },
     'datatables_backend.sqlalchemy': {'SQLTable', 'SyncSource', 'AsyncSource'},  # #456: the handle types
+    'datatables_backend.mongodb': {'MongoTable'},  # #459
     'datatables_backend.opensearch': {
         'SearchTable',
         'IndexColumn',
@@ -112,14 +113,19 @@ def built_tables() -> list[object]:
     from sqlalchemy import Table
 
     from datatables_backend import Column
+    from datatables_backend.mongodb import MongoTable
     from datatables_backend.opensearch import SearchTable
     from datatables_backend.sqlalchemy import SQLTable
 
     rows = Table('rows', MetaData(), SQLColumn('id', Integer, primary_key=True))
-    return [SQLTable(rows, [Column('id')]), SearchTable('docs', [Column('id')], unique_key='id')]
+    return [
+        SQLTable(rows, [Column('id')]),
+        SearchTable('docs', [Column('id')], unique_key='id'),
+        MongoTable('docs', [Column('id')]),
+    ]
 
 
-@pytest.mark.parametrize('table', built_tables(), ids=['sql', 'opensearch'])
+@pytest.mark.parametrize('table', built_tables(), ids=['sql', 'opensearch', 'mongodb'])
 def test_a_built_table_offers_no_attribute(table: object):
     """The tables' API is the constructor and the methods: an attribute with a public name would be one more name 1.x
     keeps, and assigning it would skip the constructor's checks."""

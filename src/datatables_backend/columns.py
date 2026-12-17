@@ -18,11 +18,12 @@ class Column:
         name: The name the client uses: ``columns[i].name``, or ``columns[i].data`` when the name is no declared
             column's (PRD-P15). A SearchBuilder ``origData`` names it when the first request column of that
             ``data`` is this column, or, with no request column of that ``data``, when it is this name (PRD-D6).
-        field: The source's name for it (a SQL column or an index field), when it differs from ``name``.
+        field: The source's name for it (a SQL column, an index field or a document field), when it differs from
+            ``name``.
         type: How its filters are built: ``'string'``, ``'number'``, ``'date'`` or ``'boolean'``. The client's
             SearchBuilder type is never used. ``None`` lets the backend decide: SQL reads the column's SQL type (a
-            MySQL ``TINYINT(1)`` read by reflection is a number, so declare it ``'boolean'``), OpenSearch assumes a
-            string, so a field with a boolean mapping is declared ``'boolean'``.
+            MySQL ``TINYINT(1)`` read by reflection is a number, so declare it ``'boolean'``), OpenSearch and MongoDB
+            assume a string, so a field of numbers, dates or booleans is declared with its type.
         searchable: Whether the global search and column searches may use it.
         orderable: Whether the client may sort on it. ``None`` lets the backend decide: yes, except for an OpenSearch
             string column that is analysed text only, which has no whole string to sort by (declaring that one

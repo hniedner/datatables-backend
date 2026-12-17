@@ -12,12 +12,15 @@ from typing import Any
 
 import pytest
 
+from datatables_backend.mongodb import MongoTable
 from datatables_backend.opensearch import SearchTable
 from datatables_backend.sqlalchemy import SQLTable
 
 if TYPE_CHECKING:
     from opensearchpy import AsyncOpenSearch
     from opensearchpy import OpenSearch
+    from pymongo.asynchronous.database import AsyncDatabase
+    from pymongo.database import Database
     from sqlalchemy import ColumnElement
     from sqlalchemy import Connection
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -34,16 +37,20 @@ if TYPE_CHECKING:
     from datatables_backend.sqlalchemy import AsyncSource
     from datatables_backend.sqlalchemy import SyncSource
 
-TABLES = [SQLTable, SearchTable]
+TABLES = [SQLTable, SearchTable, MongoTable]
 
 # The one place to find every way the tables differ, each with its reason. A new option that is in neither list must be
 # on both tables, with the same name and default.
-# Options only one backend has:
-OPTIONS_OF_ONE_TABLE = {'max_result_window': 'OpenSearch refuses a page past `index.max_result_window`'}
+# Options only some backends have, with the tables that have them and why:
+OPTIONS_OF_ONE_TABLE = {
+    'max_result_window': ({SearchTable}, 'OpenSearch refuses a page past `index.max_result_window`; MongoDB has no cap')
+}
 # Options both have, with the same name and default, that mean something else on one (the test cannot see meaning; the
 # list records it so that a reviewer finds it here):
 OPTIONS_OF_ANOTHER_MEANING = {
-    'unique_key': "None means the source's primary key on SQL; OpenSearch has none, so a key is required there"
+    'unique_key': (
+        "None means the source's primary key on SQL and `_id` on MongoDB; OpenSearch has none, so a key is required there"
+    )
 }
 # Public methods only one backend has:
 METHODS_OF_ONE_TABLE = {
@@ -51,14 +58,16 @@ METHODS_OF_ONE_TABLE = {
 }
 
 
-def conforming(sql: SQLTable, search: SearchTable):
+def conforming(sql: SQLTable, search: SearchTable, mongo: MongoTable):
     """Never called: basedpyright checks each assignment, a table with its own handle and scope types (SPEC-A12.3).
     Catches a table that loses its ``scope``, or retypes its handle or its scope."""
     sql_sync: SyncTable[Session | Connection, ColumnElement[bool]] = sql
     sql_async: AsyncTable[AsyncSession | AsyncConnection, ColumnElement[bool]] = sql
     search_sync: SyncTable[OpenSearch, Mapping[str, Any]] = search
     search_async: AsyncTable[AsyncOpenSearch, Mapping[str, Any]] = search
-    return sql_sync, sql_async, search_sync, search_async
+    mongo_sync: SyncTable[Database[Any], Mapping[str, Any]] = mongo
+    mongo_async: AsyncTable[AsyncDatabase[Any], Mapping[str, Any]] = mongo
+    return sql_sync, sql_async, search_sync, search_async, mongo_sync, mongo_async
 
 
 def adopter_wrappers(sql: SQLTable, search: SearchTable, params: 'DTParams'):
@@ -116,16 +125,22 @@ def constructor_options(table: type) -> dict[str, Any]:
     return {parameter.name: parameter.default for parameter in parameters if parameter.kind is Parameter.KEYWORD_ONLY}
 
 
-def test_a_constructor_option_has_the_same_name_and_default_on_both_tables_unless_it_is_listed():
+def test_a_constructor_option_has_the_same_name_and_default_on_every_table_unless_it_is_listed():
     """SPEC-A12.2: an option that is not specific to one backend is named and defaulted alike on every table. The test
     compares names and defaults only; the lists above also record the differences of meaning it cannot see, and it
-    holds them honest: an option listed as one table's is on that table only, and one listed as of another meaning is
-    on both."""
-    sql, search = (constructor_options(table) for table in TABLES)
-    assert set(sql) ^ set(search) == set(OPTIONS_OF_ONE_TABLE)
-    both = sql.keys() & search.keys()
-    assert set(OPTIONS_OF_ANOTHER_MEANING) <= both
-    assert {name: sql[name] for name in both} == {name: search[name] for name in both}
+    holds them honest: an option listed as some tables' is on those tables only, and one listed as of another meaning
+    is on all."""
+    options = {table: constructor_options(table) for table in TABLES}
+    names = set().union(*options.values())
+    for name in names:
+        owners = {table for table in TABLES if name in options[table]}
+        if name in OPTIONS_OF_ONE_TABLE:
+            assert owners == OPTIONS_OF_ONE_TABLE[name][0], name
+        else:
+            assert owners == set(TABLES), name
+            assert len({repr(options[table][name]) for table in TABLES}) == 1, name
+    assert set(OPTIONS_OF_ONE_TABLE) <= names
+    assert set(OPTIONS_OF_ANOTHER_MEANING) <= names
 
 
 @pytest.mark.parametrize('table', TABLES)
