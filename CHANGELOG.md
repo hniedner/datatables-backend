@@ -9,9 +9,10 @@ and the versioning policy is in the README.
 
 - A MongoDB backend, `MongoTable` in `datatables_backend.mongodb` (extra `mongodb`, PyMongo 4.13 or later, sync and
   async), behind the same contract as the others (PRD-M1): searches by an escaped case-insensitive regular expression,
-  numbers sent as every BSON number type that can hold them, order with `_id` as the default tie-breaker, and the
-  option lists of SearchPanes, ColumnControl and SearchBuilder (one `aggregate` per listed column; numbers whose text
-  is one listed as one entry).
+  a number compared exactly with ints, longs and Decimal128s and as its nearest double with doubles, order with `_id`
+  as the default tie-breaker, and the option lists of SearchPanes, ColumnControl and SearchBuilder (one `aggregate`
+  per listed column; numbers whose text is one listed as one entry). A CI job runs its live suite and the
+  reference-evaluator property on MongoDB 9.0.9 and 8.0.40.
 - `DataTablesError`, the base of `MalformedRequestError`, `PartialResultError` and `SchemaError` (which keep their
   `ValueError` and `RuntimeError` bases), so one `except` catches what the library raises for its own reasons.
 - Public names for the handles the tables take: `SyncSource` and `AsyncSource` in `datatables_backend.sqlalchemy`;

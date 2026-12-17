@@ -176,13 +176,13 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   a list of such values is an `$in` of `bson.Regex` patterns. A column declared `fold_case=False`, one with a
   `search_value` hook, and a SearchPanes selection compare by `$eq` or `$in` with the value as it is.
 - **SPEC-M1.5** [Mongo] A whole number within the int64 range is sent as an int, which MongoDB compares exactly with
-  every number type. Any other number (a fraction, or a whole number beyond int64) is sent as the nearest double
-  (none when it overflows) and, where 34 digits hold it exactly, as a Decimal128: `=` and a list are an `$in` of both;
-  a range bound is an `$or` of
-  a Decimal128 bound on the field's Decimal128 values and the double bound on its other numbers. A value that needs
-  more than 34 digits has no Decimal128 to equal; as a lower bound it is the Decimal128 just above it, included, and
-  as an upper bound the one just below it, included. A double 1.01 does not equal a Decimal128 `1.01` (MEASURED
-  2026-12-17), so `= 1.01` finds both.
+  every number type. With any other number (a fraction, or a whole number beyond int64) the condition is an `$or` of
+  two branches: the field's ints, longs and Decimal128s compared with the number as a Decimal128, where 34 digits hold
+  it exactly, and its doubles compared with the nearest double (none when it overflows); `=` and a list are an `$in`
+  in each branch, the list's whole numbers in both. A value that needs more than 34 digits has no Decimal128 to
+  equal; as a lower bound it is the Decimal128 just above it, included, and as an upper bound the one just below it,
+  included. A double 1.01 does not equal a Decimal128 `1.01` (MEASURED 2026-12-17), so `= 1.01` finds both, and
+  `= 12345678901234567.89` does not find a Decimal128 or an int 12345678901234568, which its nearest double equals.
 - **SPEC-M1.6** [Mongo] A date condition compares the field with UTC midnights as BSON dates: `$gte` the first day
   and `$lt` the day after the last; a condition with neither bound (`<=` the last day there is) is
   `{'$type': 'date'}`. A boolean condition compares with `True` or `False` (`$eq`, a list `$in`), never their text.
@@ -215,3 +215,18 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   pane's own selection; counts are never cached, and a pane whose counts are over the cap gets no list.
 - **SPEC-M1.13** [Mongo] With an `OptionsCache`, a column's list is read once per TTL; its key holds the database
   name, the collection and the `aggregate`'s stages, so another scope, collection or database never shares it.
+- **SPEC-M1.14** [Mongo container] On a live MongoDB, `fetch_sync` and `fetch` answer the requests and rows of the
+  reference property as the reference evaluator reads MongoDB (`engine_for('mongodb')`): the global search skips
+  number, date and boolean columns, a stored `''` is empty, a Decimal128 is compared exactly, and a whole number
+  outside 64 bits is compared, not refused. Every listed option finds its total, every count its rows, and every
+  ColumnControl and SearchBuilder option its documents.
+- **SPEC-M1.15** [Mongo container] `=` and `ends` anchor at the end of the whole string: `abc` does not find `abc`
+  followed by a newline.
+- **SPEC-M1.16** [Mongo container] A search and an exact match fold case by simple case folding: `É` finds `é`, `k`
+  the Kelvin sign and `s` the long s, but `ss` does not find `ß` and `i` does not find a dotted capital `İ`.
+- **SPEC-M1.17** [Mongo container] `= 1.01` finds a double 1.01 and a Decimal128 `1.01`; `= 12345678901234567.89`
+  finds neither a Decimal128 nor an int 12345678901234568, which its nearest double equals.
+- **SPEC-M1.18** [Mongo container] An empty array sorts before a missing or null value, an array by its least element
+  ascending (a field of arrays is not supported). On a collection whose default collation ignores case, a column
+  declared `fold_case=False` matches `abc` and `ABC` alike, and its list holds one entry for both whose selection finds
+  both.
