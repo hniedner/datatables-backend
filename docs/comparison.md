@@ -12,9 +12,10 @@ datatables-backend is not affiliated with or endorsed by DataTables or SpryMedia
 
 | | datatables-backend | [datatables-server][dts] (SpryMedia) | [sqlalchemy-datatables][sad] |
 |---|---|---|---|
-| Data source | SQLAlchemy 2 (Core tables, joins, subqueries), OpenSearch and Elasticsearch | SQLAlchemy 2 Core | a SQLAlchemy ORM `Query` (major not stated) |
+| Data source | SQLAlchemy 2 (Core tables, joins, subqueries), OpenSearch, Elasticsearch and MongoDB | SQLAlchemy 2 Core | a SQLAlchemy ORM `Query` (major not stated) |
 | Async SQLAlchemy | yes (`AsyncSession`, `AsyncConnection`) | no: synchronous execution only | no: a synchronous `Query` only |
 | OpenSearch or Elasticsearch | OpenSearch 2.19 and 3, Elasticsearch 8.19 and 9 (9.5.7 tested) | no | no |
+| MongoDB | 8.0 and 9.0 through PyMongo, sync and async | no | no |
 | SearchBuilder | yes | yes | no handling |
 | SearchPanes | yes, with `cascadePanes` and `viewTotal` | yes (in the code; its manual does not name it) | no handling |
 | ColumnControl | yes | yes | no handling |
@@ -35,6 +36,7 @@ table SQLAlchemy reaches ([django.md](django.md)).
 | Data source | Django ORM, through Django REST framework | Django ORM | Django ORM | Django ORM |
 | Async | no | no | no | no |
 | OpenSearch or Elasticsearch | no | no | no | no |
+| MongoDB | no | no | no | no |
 | SearchBuilder, SearchPanes, ColumnControl | no handling | no handling | no handling | no handling |
 | Editing (DataTables Editor) | not stated; read-only in the code | not stated; read-only in the code | not stated (it edits single cells with x-editable) | not stated; read-only in the code |
 | A client reaches only the columns the server declares | no: the client's `columns[i][name]` (or `[data]`) is used as an ORM lookup for search and order | no: the client's `columns[i][data]` names the field searched and the attribute path rendered | yes | yes |
@@ -48,8 +50,8 @@ Two more Django packages in use, [django-serverside-datatable][dsd] (2.1.0, 2023
 
 - **You need editing (DataTables Editor):** SpryMedia's `datatables-server`; datatables-backend is read-only.
 - **Your data is in Django models and you want the ORM:** one of the Django packages; datatables-backend queries
-  through SQLAlchemy, OpenSearch or Elasticsearch.
-- **You need async SQLAlchemy, OpenSearch or Elasticsearch:** datatables-backend.
+  through SQLAlchemy, OpenSearch, Elasticsearch or MongoDB.
+- **You need async SQLAlchemy, OpenSearch, Elasticsearch or MongoDB:** datatables-backend.
 - **You need SearchBuilder, SearchPanes or ColumnControl on SQLAlchemy:** datatables-backend or datatables-server.
 
 `sqlalchemy2-datatables` is this library's retired predecessor (0.7.0 is its last release);

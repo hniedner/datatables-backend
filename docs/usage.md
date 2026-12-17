@@ -164,7 +164,8 @@ These names serve code that sits beside a table, not inside `fetch`:
 - `SyncSource` and `AsyncSource` (`datatables_backend.sqlalchemy`), and `SearchClient`, `AsyncSearchClient`,
   `MappingClient` and `AsyncMappingClient` (`datatables_backend.opensearch`, and the same in
   `datatables_backend.elasticsearch`) are the handles `fetch_sync`, `fetch` and `check_mapping[_sync]` take, for an
-  app that types a wrapper or a test fake around them.
+  app that types a wrapper or a test fake around them. `MongoTable` takes PyMongo's own `Database` and
+  `AsyncDatabase`.
 
 - `datatables_backend.MAX_PAGE_LENGTH` is the default `max_length` of `parse_request` (1000), for a route of your own
   that bounds a page by the same number.
@@ -198,12 +199,12 @@ only an OpenSearch client for a `SearchTable`; a mismatched pair is a type error
 handle by position, so `table.fetch(params, handle)` works for either and `table.fetch(params, client=...)` for
 neither (the handle is `source` on one table and `client` on the other). `scope` is by keyword on both.
 
-A table offers no attributes: use `fetch`, `fetch_sync` and the constructor options. The two
-tables name their options alike, and the test `tests/test_tables.py` fails when one gains an option the other lacks,
-unless that option is `max_result_window`, which only OpenSearch has. `unique_key` has the same name and default on
-both but another meaning of `None`, which the test lists: on SQL it is the source's primary key (refused when the
-source has no primary key unique for every row it shows, PRD-D11), and on OpenSearch, whose index has none, it is
-refused. The two protocols are not `runtime_checkable`, so `isinstance(table, AsyncTable)` raises `TypeError`.
+A table offers no attributes: use `fetch`, `fetch_sync` and the constructor options. The tables name their options
+alike (`MongoTable`, whose handle is a database, too), and the test `tests/test_tables.py` fails when one gains an
+option another lacks, unless that option is `max_result_window`, which only OpenSearch has. `unique_key` has the same
+name and default on every table but another meaning of `None`, which the test lists: on SQL it is the source's primary
+key (refused when the source has no primary key unique for every row it shows, PRD-D11), on OpenSearch, whose index
+has none, it is refused, and on MongoDB it is the document id `_id`. The two protocols are not `runtime_checkable`, so `isinstance(table, AsyncTable)` raises `TypeError`.
 
 Source: PRD-A12; `datatables_backend/tables.py`; `tests/test_tables.py`.
 
@@ -250,6 +251,35 @@ Elasticsearch, except where [databases.md](databases.md#elasticsearch) says othe
 Elasticsearch 8 server, so for 8.x pin the client to `elasticsearch<9`. CI runs Elasticsearch 9.5.7 and 8.19.26.
 
 Source: `datatables_backend/elasticsearch.py`; SPEC-L1.1 to SPEC-L1.7.
+
+## MongoDB
+
+`MongoTable` answers from a MongoDB collection. Install the `mongodb` extra (PyMongo, whose sync and async clients
+both come with it), and pass a PyMongo database: `fetch` takes an `AsyncDatabase`, `fetch_sync` a `Database`.
+
+```python
+from pymongo import AsyncMongoClient
+from datatables_backend import Column
+from datatables_backend.mongodb import MongoTable
+
+people = MongoTable(
+    'people',
+    [
+        Column('name'),  # a string unless declared: a collection has no schema to read the type from
+        Column('city', field='address.city'),  # a dotted path into a sub-document
+        Column('age', type='number', options=True),
+        Column('joined', type='date'),  # a BSON date
+    ],
+)  # unique_key=None breaks ties on `_id`
+response = await people.fetch(params, AsyncMongoClient('mongodb://localhost:27017')['app'])
+```
+
+`scope` and `base_filter` are filter documents, as `find` takes them. A row shows each declared field, a dotted path
+read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Decimal`. A field that holds an array is
+not supported, and a date is matched only when it is stored as a BSON date. MongoDB's own answers, its case folding
+among them, are in [databases.md](databases.md#mongodb). CI runs MongoDB 9.0.9 and 8.0.40.
+
+Source: `datatables_backend/mongodb.py`; PRD-M1; SPEC-M1.1 to SPEC-M1.18.
 
 ## How an OpenSearch string column is mapped
 

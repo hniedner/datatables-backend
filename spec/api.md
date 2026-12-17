@@ -123,8 +123,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-A14.4** [CI tests] The supported SQL entries other than SQLite's are exactly the dialects and drivers of the
   `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` values in `ci.yml`, each entry's versions are its jobs' image tags (for a job
   without a service, the `uv.lock` version of the package named as the dialect), and the
-  OpenSearch and the Elasticsearch entry's versions are the matrix versions of the `opensearch` and the
-  `elasticsearch` job.
+  OpenSearch, the Elasticsearch and the MongoDB entry's versions are the matrix versions of the `opensearch`, the
+  `elasticsearch` and the `mongodb` job.
 - **SPEC-L1.1** [OS] An answer object whose `body` is the answer, as elasticsearch-py's `ObjectApiResponse` is (no
   `Mapping` itself), is read from its `body`: `fetch_sync` and `fetch` answer the base request and a request whose
   counts run first with the rows and counts the plain answers give, and `partial_answer` reads it as it reads its

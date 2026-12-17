@@ -1167,6 +1167,120 @@ with Elasticsearch's answers.
 - **How it is known:** unknown, beyond the recorded answer.
 - **Requirement:** PRD-L1, PRD-E9.
 
+## MongoDB
+
+`MongoTable` (`datatables_backend.mongodb`) answers from a collection through PyMongo's own sync and async clients.
+A collection has no schema, so each column's declared `type` decides how it is compared, a string when none is
+declared. CI's `mongodb` job runs `tests/test_mongodb_live.py` and `tests/test_reference_mongodb.py` on MongoDB 9.0.9
+and 8.0.40; the measurements below are of those releases, MEASURED 2026-12-17 (on dtb-vm with PyMongo 4.20.3, then
+in CI) unless an entry says otherwise.
+
+### A search folds letters by simple case folding
+
+- **What you see:** a substring search and an exact match ignore case through the regular expression's `i` option,
+  which folds letters outside ASCII one letter at a time: `É` finds `é`, `k` finds the Kelvin sign and `s` the long
+  s. It does not fold one letter into several (`ss` does not find `ß`), and `i` does not find a dotted capital `İ`.
+  SQLite, OpenSearch before 3.1 and Elasticsearch 8.19 fold ASCII letters only; OpenSearch from 3.1 on does not fold
+  the Kelvin sign or the long s.
+- **How it is known:** MEASURED, pinned by `tests/test_mongodb_live.py`
+  (`test_a_search_folds_letters_by_simple_case_folding`, SPEC-M1.16).
+- **Requirement:** PRD-F9.
+
+### A substring search reads every document
+
+- **What you see:** a word of a search, `contains`, `starts`, `ends` and an exact match on a column that folds are each
+  a case-insensitive regular expression, which no ordinary index serves efficiently, so each one scans the documents
+  the other conditions leave (the collection, under no other condition). MongoDB Search (`$search`) is not
+  used: it is a separate process with other matching rules (PRD-M1).
+- **What to do:** limit the documents with `base_filter` or `scope` on indexed fields; declare a column that the
+  client only filters by exact values `fold_case=False`, which sends a plain `$eq` an index serves.
+- **How it is known:** documented, not run: MongoDB's `$regex` page says a case-insensitive expression and one that
+  is not a prefix expression cannot use an index efficiently
+  (https://www.mongodb.com/docs/manual/reference/operator/query/regex/, opened 2026-12-17). A request of the 960
+  conditions PRD-C17 allows (255 code points each, half of them negated) encodes to 539 KB and counted 200,000
+  documents in 0.01 to 0.02 s on both versions, as its first condition fails fast (MEASURED, a scratch run).
+- **Requirement:** PRD-M1, PRD-C17.
+
+### A double and a Decimal128 of the same text are different numbers
+
+- **What you see:** a field may hold numbers of several BSON types. MongoDB compares them as numbers, so an int 1, a
+  double 1.0 and a Decimal128 `1` are equal, but a double 1.01 is not the Decimal128 `1.01` (the double is slightly
+  larger). The library compares a fraction, or a whole number beyond 64 bits, with a field's ints, longs and
+  Decimal128s exactly and with its doubles as the nearest double, so `= 1.01` finds both, and
+  `= 12345678901234567.89` finds neither a Decimal128 nor an int 12345678901234568 that its nearest double equals. A
+  list shows numbers of one text as one entry (SPEC-M1.11).
+- **How it is known:** MEASURED, pinned by `tests/test_mongodb_live.py`
+  (`test_a_fraction_finds_its_double_and_its_decimal128_and_nothing_it_only_rounds_to`, SPEC-M1.17) and by the
+  reference property on a Decimal128 column; the nearest-double case was found by that property.
+- **Requirement:** PRD-F25.
+
+### A field that holds an array is not supported
+
+- **What you see:** the library's own limit: a filter on a field that holds an array matches its elements one by one,
+  so a document can match `=` `x` and `=` `y` at once; a list leaves such a document out, also one reached through an
+  array of sub-documents (`a.b` where `a` is an array); and an order puts an empty array before a missing value and a
+  non-empty one by its least element ascending.
+- **What to do:** declare columns on fields of one value. A field of several values is shown by a row hook from a
+  column the table does not search.
+- **How it is known:** MEASURED, pinned by `tests/test_mongodb_live.py`
+  (`test_an_empty_array_sorts_before_a_missing_value`,
+  `test_a_list_leaves_out_arrays_and_merges_a_number_of_three_types`, SPEC-M1.18, SPEC-M1.11).
+- **Requirement:** PRD-O2, PRD-R8.
+
+### The global search skips number and date columns
+
+- **What you see:** as on OpenSearch, only string columns take part in the global search, and a column search on a
+  number or a date column takes one number or one date term. Matching a number or a date as text would need
+  `$toString`, which no index serves (#463).
+- **How it is known:** READ in `src/datatables_backend/mongodb.py` (`_describe`); the reference property runs it on
+  both versions (SPEC-M1.14).
+- **Requirement:** PRD-F32, PRD-F33, PRD-F34.
+
+### A collection's default collation decides an exact match that does not fold
+
+- **What you see:** a collection created with a case-insensitive default collation makes a plain comparison ignore
+  case: a column declared `fold_case=False` and a SearchPanes selection find `abc` and `ABC` alike, and a list groups
+  them as one entry, named by one of the values. A search folds either way, as its regular expression
+  ignores the collation. The library sends no collation of its own, so the collection's applies to every comparison,
+  group and order, as a SQL column's collation does.
+- **How it is known:** MEASURED, pinned by `tests/test_mongodb_live.py`
+  (`test_a_collections_collation_decides_an_exact_match_that_does_not_fold`, SPEC-M1.18).
+- **Requirement:** PRD-D21, PRD-F47.
+
+### A date is a BSON date
+
+- **What you see:** a `date` column compares the field with BSON dates at UTC midnight; a date stored as a string is
+  no date to it, so a date condition finds no such document, while it still shows in the row.
+- **What to do:** store dates as BSON dates, or declare such a field a string column.
+- **How it is known:** READ in `src/datatables_backend/mongodb.py` (`_days_clause`).
+- **Requirement:** PRD-F21.
+
+### A view that repeats `_id` needs a unique key of its own
+
+- **What you see:** the default tie-breaker is `_id`, which is unique in a collection; a view can repeat it (an
+  `$unwind` gives each element the document's `_id`), and then rows that tie in the order may change pages.
+- **What to do:** declare `unique_key` on a field the view makes unique.
+- **How it is known:** MEASURED, a scratch run: a view with `$unwind` over two documents gave three rows, two with
+  one `_id`.
+- **Requirement:** PRD-D11, PRD-O3.
+
+### A shared `TotalCache` cannot tell two servers apart
+
+- **What you see:** the total cache's key holds the database name, the collection and the base filter and scope, but
+  nothing of the server, so two servers with a database and a collection of the same names share a cached total.
+- **What to do:** give each server its own `TotalCache` and `OptionsCache`.
+- **How it is known:** READ in `src/datatables_backend/mongodb.py` (`_total_key`, `_read`).
+- **Requirement:** PRD-C15, PRD-C18.
+
+### Not tested: sharded clusters, sessions, Atlas and the compatible servers
+
+- **What you see:** the tests run on a single server. A sharded cluster, a replica set, MongoDB Atlas and the servers
+  that speak MongoDB's protocol (Amazon DocumentDB, Azure Cosmos DB, FerretDB) are not run, and `fetch` takes no
+  session, so it runs outside a transaction. Motor is not supported: it is end of life, and PyMongo's own async
+  client replaces it.
+- **How it is known:** READ in `.github/workflows/ci.yml` (job `mongodb`).
+- **Requirement:** PRD-M1.
+
 ## Every backend
 
 ### An exact match on a column that is not folded follows the collation or the mapping
@@ -1195,7 +1309,8 @@ with Elasticsearch's answers.
   `mariadb+pymysql` and `mariadb+aiomysql` URLs, which make SQLAlchemy's dialect name `mariadb`; the `mysql+` URLs
   against a MariaDB server name it `mysql` and are not run. `mysqlclient` is run sync only, against MySQL 8.4.
 - **How it is known:** READ in `.github/workflows/ci.yml` (jobs `tests`, `postgresql`, `postgresql-psycopg2-asyncpg`,
-  `mysql`, `mysql-mysqlclient`, `mariadb`, `duckdb`, `oracle`, `sqlserver`, `opensearch`).
+  `mysql`, `mysql-mysqlclient`, `mariadb`, `duckdb`, `oracle`, `sqlserver`, `opensearch`, `elasticsearch`,
+  `mongodb`).
 - **Requirement:** PRD-Q2 (the database's own driver is the adopter's to install).
 
 ### The library sets no timeout; each engine has its own
@@ -1215,6 +1330,7 @@ with Elasticsearch's answers.
   | SQLite | none; a progress handler (`set_progress_handler` on each new connection) can stop a query | | `sqlite3.OperationalError: interrupted` |
   | OpenSearch, client | opensearch-py's `timeout` (default 10) | s | `ConnectionTimeout` |
   | OpenSearch, cluster | `search.default_search_timeout`; `search.cancel_after_time_interval` stops the request and cancels its tasks | time unit | a search that timed out answers with `timed_out: true` and part of the hits; `fetch` raises `PartialResultError` |
+  | MongoDB | PyMongo's `timeoutMS` (on the client) or `with pymongo.timeout(seconds):` around `fetch` | ms or s | `ExecutionTimeout` when the server stops the operation, `NetworkTimeout` when the client does; both are `PyMongoError` |
 
 - **Example:** on SQLite with 400,000 rows, a progress handler that stops a query after 10 ms made `fetch_sync` of a
   global search raise SQLAlchemy's `OperationalError` wrapping `sqlite3.OperationalError: interrupted`, after 0.01 s.
@@ -1224,7 +1340,9 @@ with Elasticsearch's answers.
   `PartialResultError` for `timed_out: true` is READ in `src/datatables_backend/opensearch.py` (`partial_answer`) and
   pinned by `tests/test_opensearch.py` (SPEC-E9.4). The Oracle row is MEASURED 2026-12-16 (python-oracledb 26.2.0 thin
   mode, Oracle Database Free 23.26.4: `call_timeout = 200` stopped a two-second `DBMS_SESSION.SLEEP` after 0.4 s with
-  `DPY-4011`). That DuckDB 2.0.1's connection has `interrupt` is READ (its Python package), not run. That
+  `DPY-4011`). The MongoDB row is MEASURED 2026-12-17 on 9.0.9 and 8.0.40 with PyMongo 4.20.3: `pymongo.timeout(0.005)`
+  around a scan of 200,000 documents raised `ExecutionTimeout` on one server and `NetworkTimeout` on the other. That
+  DuckDB 2.0.1's connection has `interrupt` is READ (its Python package), not run. That
   opensearch-py's `timeout` defaults to 10 seconds and raises `ConnectionTimeout` is READ in opensearch-py 3.2.0
   (`connection/base.py`, `exceptions.py`). The rest is documented, not run:
   https://www.postgresql.org/docs/current/runtime-config-client.html (`statement_timeout`),

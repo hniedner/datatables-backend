@@ -68,6 +68,8 @@ and the versioning policy is in the README.
 - From 1.0.0 an error code is added only in a major release (the PRD, the README, `docs/rules.md`, `DTResponse`
   and `docs/usage.md` said "a release that says so" and "a later release may add a code").
 - PRD-A10 says why a malformed request is a 422 with FastAPI's `detail` body, not a 400 or RFC 9457's problem details.
+- MongoDB in the README (backend table, install, exceptions), `docs/usage.md` (a MongoDB section),
+  `docs/databases.md` (what MongoDB does on its own, with the measurements), `docs/comparison.md` and PRD section 5.
 
 ## [0.9.7] - 2026-12-09
 
