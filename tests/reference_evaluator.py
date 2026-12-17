@@ -806,14 +806,17 @@ def _columncontrol(
     column: DTColumn, key: str | None, found: Declared | None, reading: _Reading
 ) -> list[Predicate | None]:
     """PRD-F45: ColumnControl's search, then its list, each a clause of its own beside the plain search (AND). A
-    search is idle when its value is empty and its logic is neither `empty` nor `notEmpty`, a list when it is empty.
-    On a column that cannot be searched an active one is refused (PRD-F41)."""
+    search is idle when its value is empty and its logic is neither `empty` nor `notEmpty`, and `contains`, the column
+    search of PRD-F2, also when its text reduces to no word (PRD-F6: spaces only, a lone quote, a bare `!`), as
+    `_plain` reads it; a list is idle when it is empty. On a column that cannot be searched an active one is refused
+    (PRD-F41)."""
     key = key if found is not None and found[2] else None  # None: a column that cannot be searched (PRD-F41)
     found_kind: Kind = found[1] if found else 'string'
     clauses: list[Predicate | None] = []
     reading.next_part()
     search = column.columnControl.search
-    if search.value or search.logic in ('empty', 'notEmpty'):
+    active = any(words(search.value)) if search.logic == 'contains' else bool(search.value)
+    if active or search.logic in ('empty', 'notEmpty'):
         clauses.append(_control_search(search.logic, search.value, key, found_kind, reading))
     reading.next_part()
     entries = column.columnControl.list
