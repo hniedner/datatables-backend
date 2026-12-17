@@ -99,6 +99,10 @@ recipes = [
     "django>=6.1.4",
     "flask>=3.1.3",
 ]
+duckdb = [
+    "duckdb>=1.1",
+    "duckdb-engine>=0.17",
+]
 
 # A plain `uv sync` also installs git-cliff, which scripts/test_cliff_config.py needs; the container groups stay opt-in.
 [tool.uv]

@@ -54,16 +54,8 @@ ENTRIES: tuple[Entry, ...] = (
     ),
     # The `opensearch` job's matrix
     Entry('opensearch', 'opensearch', None, 'supported', 'opensearch-py (sync and async)', ('3.10.0', '2.19.7')),
-    # The discovery run of 2026-12-15, issue #440
-    Entry(
-        'sqlalchemy',
-        'duckdb',
-        'duckdb_engine',
-        'untested',
-        'duckdb-engine',
-        note='A search by day finds a `DateTime` row by its time and reads a `TIMESTAMPTZ` in the session zone '
-        '([#440](https://github.com/hniedner/datatables-backend/issues/440)).',
-    ),
+    # The `duckdb` job; the version is the `duckdb` package of uv.lock, as the database runs in the process
+    Entry('sqlalchemy', 'duckdb', 'duckdb_engine', 'supported', 'duckdb-engine (sync only)', ('2.0.1',)),
     Entry(
         'sqlalchemy',
         'duckdb',

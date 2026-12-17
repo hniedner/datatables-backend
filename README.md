@@ -213,6 +213,9 @@ other failure raises.
 - On PostgreSQL a column that can hold NULL needs its index declared `NULLS FIRST` to serve a sort.
 - A column that carries a time zone is matched by its UTC day; SQLite and MySQL `DATETIME` store no offset.
 - SQLite, and OpenSearch before 3.1, fold ASCII letters only.
+- DuckDB has no async driver, so only `fetch_sync` runs on it, and a number wider than DuckDB compares with a
+  `Numeric` column is refused (`invalid_number`) where DuckDB would fail the query. duckdb-engine reads and writes a
+  `Numeric` through a float unless the engine sets `supports_native_decimal` ([the entries][databases]).
 - A SQL column with a type of its own, or none, is compared as sent, not folded.
 - On OpenSearch a page in the middle of more than `max_result_window` rows is refused (`page_out_of_range`), where the
   first and last pages work and SQL serves every page ([paging past the window][rules-opensearch]).
@@ -266,7 +269,7 @@ Each database or search server, with the drivers the library knows, has one of t
 | MariaDB | pymysql, aiomysql | 12.3 | supported |  |
 | SQL Server | pyodbc (ODBC Driver 18), aioodbc (ODBC Driver 18) | 2025 and 2022 | supported |  |
 | OpenSearch | opensearch-py (sync and async) | 3.10.0 and 2.19.7 | supported |  |
-| DuckDB | duckdb-engine | - | untested | A search by day finds a `DateTime` row by its time and reads a `TIMESTAMPTZ` in the session zone ([#440](https://github.com/hniedner/datatables-backend/issues/440)). |
+| DuckDB | duckdb-engine (sync only) | 2.0.1 | supported |  |
 | DuckDB | async (none exists) | - | unsupported | DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`). |
 <!-- End of the backend table -->
 

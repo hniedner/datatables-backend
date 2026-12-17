@@ -168,6 +168,8 @@ type _Compared = int | float | Decimal | _Expr
 
 #: The digits SQL Server's decimal type holds at most. Its ODBC driver refuses to bind a longer number (measured)
 _MSSQL_DECIMAL_DIGITS = 38
+#: The most digits a DuckDB DECIMAL holds
+_DUCKDB_DECIMAL_DIGITS = 38
 #: The size from which PostgreSQL writes a `real` with an exponent: 1234567 as 1.234567e+06 is measured, the size
 #: itself is INFERRED from its six digits of precision
 _EXPONENT_FROM = 1_000_000
@@ -1014,8 +1016,9 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
     64 for a ``BigInteger``, 32 for any other ``Integer``, from zero up where the type says it is unsigned (MySQL's). On
     SQL Server a ``Numeric`` column takes a number of at most 38 digits in all, before and after the decimal point (a
     fraction's trailing zeros not counted), whatever the column declares: its driver refuses a longer one (measured). A
-    number outside the integer range or past the 38 digits is the user's mistake. No other database bounds a ``Numeric``
-    column here: ``< 1000`` on a ``Numeric(5, 2)`` is a fair question, and they answer it.
+    number outside the integer range or past the 38 digits is the user's mistake, as is one wider than DuckDB compares
+    with the column (``_duckdb_decimal``). No other database bounds a ``Numeric`` column here: ``< 1000`` on a
+    ``Numeric(5, 2)`` is a fair question, and they answer it.
 
     A number goes as the column compares. To an exact ``Numeric`` column it goes as a ``Decimal`` with every digit
     written but a fraction's trailing zeros, when it has a point or an exponent or lies outside the signed 64-bit range
@@ -1033,6 +1036,8 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
         return _integer(column, value, needed, declared)
     if not (isinstance(sql_type, Numeric) and not isinstance(sql_type, Float)):  # a Float is a Numeric to SQLAlchemy
         return float(value) if isinstance(value, Decimal) or not -(2**63) <= value < 2**63 else value
+    if dialect.name == 'duckdb' and not isinstance(column.type, TypeDecorator):  # a decorator converts what it gets
+        return _duckdb_decimal(column, value, needed, declared)
     return _decimal(column, value, needed, declared, dialect)
 
 
@@ -1086,6 +1091,32 @@ def _decimal(
     # Bound as a scale-free NUMERIC: asyncpg would cast a Decimal compared with the column to the column's own
     # NUMERIC(p, s), and a number with more digits than that overflowed it
     return literal(Decimal(value), Numeric())
+
+
+def _duckdb_decimal(column: _Expr, value: int | Decimal, needed: str, declared: Column) -> _Expr:
+    """``value`` for a DuckDB ``DECIMAL`` column, as a cast of its text, so that no driver turns it into a float
+    (duckdb-engine leaves SQLAlchemy's ``supports_native_decimal`` off, which binds a ``Decimal`` as one).
+
+    DuckDB compares two decimals in one type that holds both, of at most 38 digits: the more digits before the point of
+    the two and the more after it. A comparison that needs more fails the query (MEASURED, DuckDB 2.0.1), so such a
+    number is the user's mistake here. A ``NUMERIC`` without a precision is DuckDB's ``DECIMAL(18, 3)``."""
+    stored = _stored_type(column)
+    precision: int | None = getattr(stored, 'precision', None)
+    scale_of_column: int | None = getattr(stored, 'scale', None)
+    column_scale = (scale_of_column or 0) if precision else 3
+    column_whole = (precision or 18) - column_scale
+    exact = without_trailing_zeros(Decimal(value))
+    _, digits, exponent = exact.as_tuple()
+    scale = max(-int(exponent), 0)
+    whole = max(len(digits) + int(exponent), 0) if any(digits) else 0
+    if max(whole, column_whole) + max(scale, column_scale) > _DUCKDB_DECIMAL_DIGITS:
+        raise mistake(
+            'datatables_number_out_of_range',
+            f'{needed} of at most {_DUCKDB_DECIMAL_DIGITS} digits, where the column counts {column_whole} digits '
+            f'before the decimal point and {column_scale} after it; shorten the number.',
+            declared,
+        )
+    return sql_cast(literal(f'{exact:f}', String()), Numeric(max(whole + scale, 1), scale))
 
 
 def _digits(value: int | Decimal) -> int:
@@ -1287,9 +1318,9 @@ def _aware(sql_type: TypeEngine[object]) -> bool:
 
 class _utc(FunctionElement[datetime]):  # noqa: N801
     """A timezone-aware column as its UTC time, where the database would otherwise give its day in another zone
-    (PRD-F42): PostgreSQL in the session's, SQL Server in the offset the value was stored with. Elsewhere it is the
-    column itself: SQLite and a MySQL ``DATETIME`` store no offset, and a MySQL ``TIMESTAMP`` is read through the
-    session's ``time_zone``, which the app sets (PRD-F21)."""
+    (PRD-F42): PostgreSQL and DuckDB in the session's, SQL Server in the offset the value was stored with. Elsewhere
+    it is the column itself: SQLite and a MySQL ``DATETIME`` store no offset, and a MySQL ``TIMESTAMP`` is read
+    through the session's ``time_zone``, which the app sets (PRD-F21)."""
 
     type: TypeEngine[datetime] = DateTime()
     inherit_cache: bool | None = True
@@ -1301,6 +1332,7 @@ def _utc_default(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
 
 
 @compiles(_utc, 'postgresql')
+@compiles(_utc, 'duckdb')
 def _utc_postgresql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
     return f"({compiler.process(element.clauses, **kw)} AT TIME ZONE 'UTC')"
 
@@ -1335,6 +1367,13 @@ def _day_text_mssql(element: _day_text, compiler: SQLCompiler, **kw: object) -> 
 @compiles(_day_text, 'postgresql')
 def _day_text_postgresql(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
     return f"to_char({compiler.process(element.clauses, **kw)}, 'YYYY-MM-DD')"
+
+
+@compiles(_day_text, 'duckdb')
+def _day_text_duckdb(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
+    """DuckDB's ``CAST(... AS VARCHAR(10))`` keeps a timestamp's time, as the length is not enforced (MEASURED,
+    DuckDB 2.0.1); its day, as a date, is written ``YYYY-MM-DD``."""
+    return f'CAST(CAST({compiler.process(element.clauses, **kw)} AS DATE) AS VARCHAR)'
 
 
 @compiles(_day_text, 'mysql')

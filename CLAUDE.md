@@ -14,7 +14,8 @@ requirements and milestones. Notes about the application this was derived from l
   mode (a broken link or anchor fails it); `docs/zensical.toml` lists its pages. Preview with
   `python -m http.server -d <new dir>/site`.
 - `uv sync --group recipes` installs Flask and Django for `tests/test_recipes.py` (the views of `docs/flask.md` and
-  `docs/django.md`); without it those tests skip. CI's 3.14 tests leg installs it.
+  `docs/django.md`); without it those tests skip. CI's 3.14 tests leg installs it, and the `duckdb` group, which
+  `scripts/test_backends_table.py`'s CI-leg check needs.
 - `uv run --frozen python scripts/backends_table.py` rewrites the README's backend table from
   `src/datatables_backend/_backends.py` (`--check` only compares; `scripts/test_backends_table.py` runs it in CI).
 - `uv run --frozen python scripts/trace_check.py` checks that the specs in `spec/` trace to the PRD; its
@@ -32,7 +33,8 @@ requirements and milestones. Notes about the application this was derived from l
   `DTB_SQL_ASYNC_URL` naming a database called `dtb`, `dtb_test` or `dtb_test_...` (e.g. `postgresql+psycopg://...` and
   `postgresql+psycopg_async://...`) and `DTB_SQL_DIALECT` its dialect, and `TZ` naming a zone far from UTC on every
   database (CI uses `America/Adak`) and on PostgreSQL `PGTZ` too (CI uses `Pacific/Kiritimati`), or the timezone test
-  fails; or
+  fails; DuckDB needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has
+  no async driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; or
   `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py`
   with `DTB_OPENSEARCH_URL`. SQL Server also needs Microsoft's ODBC Driver 18. The SQL tests own the tables
   `dtb_test_people`, `dtb_test_tags`, `dtb_test_stamps` and `dtb_test_panes` (with its PostgreSQL enum type

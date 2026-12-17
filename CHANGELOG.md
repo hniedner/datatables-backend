@@ -13,6 +13,10 @@ and the versioning policy is in the README.
 - The README's backend table lists each database and search server with its drivers, the versions CI runs and its
   status (supported, untested or unsupported), DuckDB included. It is written from the same list the warning reads,
   and CI fails when they differ.
+- DuckDB is supported through duckdb-engine, sync only (DuckDB has no async driver): a CI job runs the SQL suite on
+  it. A day search reads a `DateTime`'s date and a timezone-aware column's UTC day by DuckDB's own forms, and a number
+  reaches DuckDB exactly though duckdb-engine binds a `Decimal` as a float. A number wider than DuckDB can compare with
+  a `Numeric` column is `invalid_number` instead of a failed query. `docs/databases.md` lists what differs.
 
 ## [0.9.7] - 2026-12-09
 
