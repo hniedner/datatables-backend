@@ -598,9 +598,12 @@ class SearchTable:
 
     def _not_checked(self, refusal: Exception) -> bool:
         """Log that the check could not run, naming the privilege of the server that refused: Elasticsearch's when
-        the refusal says it comes from Elasticsearch (its ``meta`` carries the headers), else OpenSearch's. The
-        server's reason is not logged: it holds the user's name."""
-        privilege = _ELASTIC_FIELD_CAPS_PRIVILEGE if _from_elasticsearch(refusal) else _FIELD_CAPS_PRIVILEGE
+        elasticsearch-py raised the refusal, else OpenSearch's. Elasticsearch's 403 carries no ``x-elastic-product``
+        header (MEASURED 2026-12-17 on 9.5.7 with security on), so the client's error decides: elasticsearch-py
+        serves only Elasticsearch (it refuses another server's first 2xx answer, READ). The server's reason is not
+        logged: it holds the user's name."""
+        elastic = type(refusal).__module__.partition('.')[0] == 'elasticsearch'
+        privilege = _ELASTIC_FIELD_CAPS_PRIVILEGE if elastic else _FIELD_CAPS_PRIVILEGE
         log.warning(
             'datatables_mapping_not_checked: the server refused (403) to read the field types of "%s", so the '
             'declaration is not checked against its mapping. The user may lack %s, or may not reach that index.',

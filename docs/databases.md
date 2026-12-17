@@ -1146,19 +1146,21 @@ with Elasticsearch's answers.
 - **What you see:** `check_mapping` calls `_field_caps`, which Elasticsearch allows a user with the index privilege
   `view_index_metadata` or `read` on the index. Without one the server answers 403, and the check returns
   `False` and logs `datatables_mapping_not_checked`, as on OpenSearch; its message names `view_index_metadata or
-  read`. A 403 whose answer lacks the `x-elastic-product` header (a proxy that drops it) names OpenSearch's action
-  `indices:data/read/field_caps` instead.
-- **How it is known:** the 403 path and its message with elasticsearch-py's `AuthorizationException`: pinned by
-  `tests/test_opensearch_mapping.py` (SPEC-L1.8). The privileges: documented, not run (READ 2026-12-16, "Required
-  privileges" of Elasticsearch's field capabilities API page,
-  https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-field-caps). CI runs with security off. That a
-  real Elasticsearch 403 carries `x-elastic-product`, which the warning's choice reads: INFERRED, not run
-  (elasticsearch-py checks the header on 2xx answers only); without it the warning names OpenSearch's action.
+  read`, because the refusal came through elasticsearch-py. Elasticsearch's 403 carries no `x-elastic-product`
+  header, so the header does not decide which privilege the message names.
+- **How it is known:** MEASURED 2026-12-17 on 9.5.7 with security on, through elasticsearch-py 9.6.2, a one-off run
+  outside CI (CI runs with security off): a user whose role holds only `monitor` on the index gets 403
+  `security_exception` without `x-elastic-product` (which the 200 answers carry), and the check returns `False` and
+  logs the message above; a user holding only `view_index_metadata`, or only `read`, gets `True`. The privileges are
+  also those of the "Required privileges" of Elasticsearch's field capabilities API page (READ 2026-12-16,
+  https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-field-caps). The 403 path and its message:
+  pinned by `tests/test_opensearch_mapping.py` (SPEC-L1.8).
 - **Requirement:** PRD-D8.
 
 ### Not tested: security, Serverless, Elastic Cloud and cross-cluster search
 
-- **What you see:** nothing is known to differ, and nothing is run. CI's clusters have security off, run one node and
+- **What you see:** nothing is known to differ, and nothing is run in CI, beyond the one-off run of the start-up
+  check's 403 above. CI's clusters have security off, run one node and
   are no Serverless or Elastic Cloud deployment. A cross-cluster answer that reports a failed remote cluster
   (`_clusters.failed`) is partial and raises `PartialResultError`, as a skipped one does on both servers (READ,
   `opensearch.py`'s `_lost_clusters`; pinned by `tests/test_opensearch.py` with a recorded answer).

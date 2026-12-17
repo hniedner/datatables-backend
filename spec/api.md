@@ -134,7 +134,7 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   substring finds nothing and the check raises (`SPEC-D8.9`). Elasticsearch 9 folds a letter outside ASCII in a
   case-insensitive search as OpenSearch 3.1 does, and 8.19 folds ASCII letters only (PRD-F9), and both sort a
   `wildcard` field right both ways (`SPEC-L1.3`).
-- **SPEC-L1.8** [OS] A 403 from `field_caps` whose headers say `x-elastic-product: Elasticsearch` returns False and
-  logs `datatables_mapping_not_checked` naming Elasticsearch's index privilege `view_index_metadata` or `read` (its
-  `privilege` attribute too), not OpenSearch's action `indices:data/read/field_caps`; a 403 without that header names
-  OpenSearch's, as `SPEC-D8.6` says.
+- **SPEC-L1.8** [OS] A 403 that elasticsearch-py raises from `field_caps` returns False and logs
+  `datatables_mapping_not_checked` naming Elasticsearch's index privilege `view_index_metadata` or `read` (its
+  `privilege` attribute too), not OpenSearch's action `indices:data/read/field_caps`, which opensearch-py's 403 names,
+  as `SPEC-D8.6` says. Elasticsearch's 403 carries no `x-elastic-product` header, so the header does not decide.
