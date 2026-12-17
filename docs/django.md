@@ -25,12 +25,14 @@ def users_table_view(request: HttpRequest) -> HttpResponse:
     try:
         params = parse_request(request_data(request))
     except MalformedRequestError as exc:  # not a request the library can read: its message names no value
-        detail: dict[str, Any] = {'message': str(exc)}
+        detail: dict[str, Any] = {'message': str(exc), 'event': exc.event}
+        if exc.parameter is not None:  # the request parameter the message names
+            detail['parameter'] = exc.parameter
         if exc.draw is not None:  # the request's own draw, when that part could be read
             detail['draw'] = exc.draw
         return JsonResponse({'detail': detail}, status=422)
     except RecursionError:  # a JSON body nested too deep to decode
-        return JsonResponse({'detail': {'message': MALFORMED}}, status=422)
+        return JsonResponse({'detail': {'message': MALFORMED, 'event': MalformedRequestError.event}}, status=422)
     with Session(engine) as session:
         answer = users.fetch_sync(params, session)
     return HttpResponse(answer.model_dump_json(), content_type='application/json')
@@ -63,9 +65,9 @@ the database Django's `DATABASES` setting names. Route the view in `urls.py` as 
   [Django's guide to CSRF with AJAX](https://docs.djangoproject.com/en/stable/howto/csrf/#using-csrf-protection-with-ajax)
   shows.
 - **The answer.** A user's mistake (`invalid_filter` and the other codes) is a 200 with `error` and `errorCode`, as with
-  the FastAPI dependency; only a request the library cannot read is a 422, with the message and the request's `draw`
-  in `{"detail": {...}}`. Put nothing else of the request into the 422: its message names at most a parameter, never a
-  value. `model_dump_json()` writes a date as ISO 8601 text (`2026-12-08`).
+  the FastAPI dependency; only a request the library cannot read is a 422, with the message, its event, the parameter it
+  names and the request's `draw` in `{"detail": {...}}`. Put nothing else of the request into the 422: its message
+  names at most a parameter, never a value. `model_dump_json()` writes a date as ISO 8601 text (`2026-12-08`).
 - **Size.** Django refuses a form or query string of more than `DATA_UPLOAD_MAX_NUMBER_FIELDS` fields (1,000 by
   default) with a 400, where the FastAPI dependency answers 422, and a body over `DATA_UPLOAD_MAX_MEMORY_SIZE`
   (2.5 MB by default) with a 400 too.

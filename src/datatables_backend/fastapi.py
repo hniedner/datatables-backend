@@ -85,7 +85,10 @@ async def _parsed(request: Request, max_length: int) -> DTParams:
     except MalformedRequestError as exc:
         raise _unprocessable(exc) from None
     except (ValueError, RecursionError):  # not UTF-8, or too many fields; the parser's message would quote the body
-        raise HTTPException(status_code=422, detail=DataTablesMalformedRequestDetail(message=_MALFORMED)) from None
+        raise HTTPException(
+            status_code=422,
+            detail=DataTablesMalformedRequestDetail(message=_MALFORMED, event=MalformedRequestError.event),
+        ) from None
 
 
 async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, object]]:
@@ -99,9 +102,12 @@ async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, 
 
 
 def _unprocessable(exc: MalformedRequestError) -> HTTPException:
-    """The 422 for a request the library could not read: its message, which may name a parameter and never a value, and
-    the request's own ``draw`` when it could be read."""
-    detail: DataTablesMalformedRequestDetail = {'message': str(exc)}
+    """The 422 for a request the library could not read: its message, which may name a parameter and never a value,
+    the event it is logged under, the parameter it names when it names one, and the request's own ``draw`` when it
+    could be read."""
+    detail: DataTablesMalformedRequestDetail = {'message': str(exc), 'event': exc.event}
+    if exc.parameter is not None:
+        detail['parameter'] = exc.parameter
     if exc.draw is not None:
         detail['draw'] = exc.draw
     return HTTPException(status_code=422, detail=detail)
@@ -145,10 +151,14 @@ DataTablesParams = Annotated[DTParams, Depends(parse_datatables_request)]
 
 
 class DataTablesMalformedRequestDetail(TypedDict):
-    """What is wrong with the request: a message that may name a parameter and never a value, and the request's own
-    ``draw`` when it could be read."""
+    """What is wrong with the request: a message that may name a parameter and never a value; the fixed event name
+    it is logged under (``datatables_request_malformed``, or ``datatables_length_refused`` for a page longer than
+    allowed); the request parameter it names, when it names one; and the request's own ``draw`` when it could be
+    read."""
 
     message: str
+    event: str
+    parameter: NotRequired[str]
     draw: NotRequired[int]
 
 

@@ -325,7 +325,7 @@ def test_sql_gives_the_checked_in_answers(sqlite: Backend):
         assert entry['status'] == 200
         assert {'draw', 'recordsTotal', 'recordsFiltered', 'data'} <= entry['body'].keys()
     assert answers['refusals'][-1]['status'] == 422
-    assert answers['refusals'][-1]['body']['detail'].keys() == {'message', 'draw'}
+    assert answers['refusals'][-1]['body']['detail'].keys() == {'message', 'event', 'parameter', 'draw'}
 
 
 @opensearch_live()

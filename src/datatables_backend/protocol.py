@@ -694,7 +694,13 @@ class DTResponse(_Model):
 _UNSET_LEFT_OUT = ('error', 'errorCode', 'searchPanes', 'columnControl', 'searchBuilder')
 
 
-class MalformedRequestError(ValueError):
+class DataTablesError(Exception):
+    """The base of every exception the library raises for its own reasons: ``MalformedRequestError``,
+    ``PartialResultError`` and ``SchemaError``, which keep ``ValueError`` and ``RuntimeError`` as bases too. An app
+    catches them all with one ``except DataTablesError``; a database's or a client's own error is not one."""
+
+
+class MalformedRequestError(DataTablesError, ValueError):
     """The request is not a DataTables request the library can read. The message names a request parameter, never
     the client's key or value.
 
@@ -726,11 +732,11 @@ class InvalidFilterError(ValueError):
         self.column: str | None = column
 
 
-class PartialResultError(RuntimeError):
+class PartialResultError(DataTablesError, RuntimeError):
     """A search answer does not cover every shard, or its shard information cannot be read."""
 
 
-class SchemaError(RuntimeError):
+class SchemaError(DataTablesError, RuntimeError):
     """The table's declaration cannot be served (a column the source lacks, analysed text declared orderable): the
     server's mistake, not the user's, raised when the table is built."""
 

@@ -48,13 +48,28 @@ ANSWER = {
     'recordsFiltered': 2,
     'data': [{**row, 'joined': row['joined'].isoformat()} for row in MATCHING],
 }
-LENGTH = {'detail': {'message': 'Invalid length parameter: send a whole number, as DataTables does.', 'draw': 7}}
-MALFORMED = {'detail': {'message': 'The table request is malformed: send it as a JSON object or as a form.'}}
+LENGTH = {
+    'detail': {
+        'message': 'Invalid length parameter: send a whole number, as DataTables does.',
+        'event': 'datatables_request_malformed',
+        'parameter': 'length',
+        'draw': 7,
+    }
+}
+MALFORMED = {
+    'detail': {
+        'message': 'The table request is malformed: send it as a JSON object or as a form.',
+        'event': 'datatables_request_malformed',
+    }
+}
 # Too deep for json.loads where the C stack is small (macOS): a RecursionError the view answers 422. Where the stack
 # is larger (Linux), it decodes, and the library refuses the object it holds: 422 too.
 NESTED = b'{"a":' * 100_000 + b'1' + b'}' * 100_000
 NO_PARAMETER = {
-    'detail': {'message': 'The table request holds no DataTables parameter: send them as a JSON object or as a form.'}
+    'detail': {
+        'message': 'The table request holds no DataTables parameter: send them as a JSON object or as a form.',
+        'event': 'datatables_request_malformed',
+    }
 }
 
 

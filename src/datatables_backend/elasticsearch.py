@@ -10,10 +10,24 @@ The names are those of ``datatables_backend.opensearch``, the same objects: one 
 
 from __future__ import annotations
 
+from .opensearch import AsyncMappingClient
+from .opensearch import AsyncSearchClient
 from .opensearch import IndexColumn
+from .opensearch import MappingClient
 from .opensearch import NumberKind
+from .opensearch import SearchClient
 from .opensearch import SearchTable
 from .opensearch import TextKind
 from .opensearch import partial_answer
 
-__all__ = ['IndexColumn', 'NumberKind', 'SearchTable', 'TextKind', 'partial_answer']
+__all__ = [
+    'AsyncMappingClient',
+    'AsyncSearchClient',
+    'IndexColumn',
+    'MappingClient',
+    'NumberKind',
+    'SearchClient',
+    'SearchTable',
+    'TextKind',
+    'partial_answer',
+]

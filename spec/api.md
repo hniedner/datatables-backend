@@ -57,6 +57,14 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-A10.1** [FastAPI] The base request with `draw` 5 and `length` `abc` → HTTP 422 in FastAPI's default shape,
   with `draw` inside `detail`: `{"detail": {"draw": 5, ...}}` (the owner's decision of 2026-11-20); the same request
   with `draw` `x` → HTTP 422 whose `detail` holds no `draw` key.
+- **SPEC-A10.2** [FastAPI] The 422 body's `detail` has `event` beside `message` and `draw`:
+  `datatables_request_malformed`, or `datatables_length_refused` for `length` 1001 on the default limit; and
+  `parameter`, the request parameter the message names (`length` for `length` `abc`, `order` for an order column out
+  of range), the very values of `MalformedRequestError.event` and `.parameter`.
+- **SPEC-A10.3** [FastAPI] A 422 whose error names no request parameter (a body of `{}`, a body that is not UTF-8) has
+  `detail.event` `datatables_request_malformed` and no `parameter` key.
+- **SPEC-A10.4** [FastAPI] A `length` of `VALUE-MARK` and an extra key `KEY-MARK` sent → a 422 whose body holds
+  neither marker, with `detail.parameter` `length`.
 - **SPEC-A11.1** [FastAPI] SearchBuilder `=` `abc` on `price` → HTTP 200 with `error`, `errorCode`
   `invalid_number`, `draw`, `recordsTotal` 0, `recordsFiltered` 0 and `data` `[]`.
 - **SPEC-A11.2** [FastAPI] Through an app over an OpenSearch table whose client is never asked (each case is refused
@@ -81,6 +89,14 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-A12.3** [review] Each table is assignable to `SyncTable` and `AsyncTable` with its own handle and scope types
   (`Session | Connection` and `ColumnElement[bool]`; `OpenSearch` and `Mapping[str, Any]`, and the async forms):
   basedpyright checks `tests/test_tables.py`.
+- **SPEC-A12.4** [all] `datatables_backend.DataTablesError` is a base of `MalformedRequestError`, `PartialResultError`
+  and `SchemaError`, which keep `ValueError`, `RuntimeError` and `RuntimeError` as bases too: `parse_request` of a
+  `length` `abc` and `SQLTable` of a column the source lacks are each caught by `except DataTablesError` and by their
+  builtin base.
+- **SPEC-A12.5** [review] An adopter annotates a wrapper with `SyncSource` and `AsyncSource` (from
+  `datatables_backend.sqlalchemy`) or `SearchClient`, `AsyncSearchClient`, `MappingClient` and `AsyncMappingClient`
+  (from `datatables_backend.opensearch`, the same objects in `datatables_backend.elasticsearch`) and passes it to
+  `fetch_sync`, `fetch` and `check_mapping[_sync]`: basedpyright checks `tests/test_tables.py`.
 - **SPEC-A13.1** [FastAPI] On a route given both descriptions, a malformed request, with `draw` 5 and with `draw` `x`,
   gets a 422 body that the documented 422 schema accepts (`detail` an object with `message`, and `draw` when it was
   read), and that schema refuses FastAPI's default list of validation errors.
@@ -94,6 +110,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   `searchable`, `orderable` and `search`, and a SearchBuilder criterion `condition`, `origData` and `value`; a group
   inside a group is an object with no properties; `draw` has a `maximum`, as `length` does; and no key of the document
   is `ge`, `gt`, `le` or `lt`.
+- **SPEC-A13.5** [FastAPI] The documented 422 `detail` has `message`, `draw`, `event` and `parameter`, of which only
+  `message` and `event` are required.
 - **SPEC-A14.1** [SQL] A fetch through the leg's sync driver and one through its async driver, where it has one, log
   no `datatables_untested_backend`: every dialect and driver a test leg runs is a supported entry of the list.
 - **SPEC-A14.2** [SQLite] With SQLite's pysqlite dialect registered under a driver name the list does not hold, and

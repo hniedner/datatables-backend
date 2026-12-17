@@ -1910,7 +1910,8 @@ leaves the dependency; it is no 422, since a disconnect is neither the integrato
 #### PRD-A10
 
 The FastAPI dependency answers 422 on `MalformedRequestError`. The body carries `draw` whenever `draw` parsed as a valid
-integer (PRD-P10), and leaves it out when `draw` itself is the malformed part.
+integer (PRD-P10), and leaves it out when `draw` itself is the malformed part. It carries the error's `event` always,
+and its `parameter` when it names one, so a client tells the mistakes apart without reading `message`.
 
 - **Reason:** The structural/user split of PRD-E6; a client that matches answers by `draw` can still match a 422.
   Owner's decision of 2026-11-19.

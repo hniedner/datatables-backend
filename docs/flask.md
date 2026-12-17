@@ -23,12 +23,14 @@ def users_table_route() -> Response | tuple[dict[str, Any], int]:
     try:
         params = parse_request(request_data())
     except MalformedRequestError as exc:  # not a request the library can read: its message names no value
-        detail: dict[str, Any] = {'message': str(exc)}
+        detail: dict[str, Any] = {'message': str(exc), 'event': exc.event}
+        if exc.parameter is not None:  # the request parameter the message names
+            detail['parameter'] = exc.parameter
         if exc.draw is not None:  # the request's own draw, when that part could be read
             detail['draw'] = exc.draw
         return {'detail': detail}, 422
     except RecursionError:  # a JSON body nested too deep to decode
-        return {'detail': {'message': MALFORMED}}, 422
+        return {'detail': {'message': MALFORMED, 'event': MalformedRequestError.event}}, 422
     with Session(engine) as session:
         answer = users.fetch_sync(params, session)
     return Response(answer.model_dump_json(), mimetype='application/json')
@@ -51,9 +53,9 @@ def request_data() -> Any:
   `request.get_json()` the decoded JSON body. `parse_request` takes each of them as it is: a dict, or anything with a
   `getlist` method such as Flask's `MultiDict`. `force=True` reads the body as JSON whatever its Content-Type.
 - **The answer.** A user's mistake (`invalid_filter` and the other codes) is a 200 with `error` and `errorCode`, as with
-  the FastAPI dependency; only a request the library cannot read is a 422, with the message and the request's `draw`
-  in `{"detail": {...}}`. Put nothing else of the request into the 422: its message names at most a parameter, never a
-  value.
+  the FastAPI dependency; only a request the library cannot read is a 422, with the message, its event, the parameter it
+  names and the request's `draw` in `{"detail": {...}}`. Put nothing else of the request into the 422: its message
+  names at most a parameter, never a value.
 - **Dates.** `model_dump_json()` writes a date as ISO 8601 text (`2026-12-08`). Returning `answer.to_dict()` from the
   view would leave the encoding to Flask, which writes a date as an HTTP date (`Tue, 08 Dec 2026 00:00:00 GMT`).
 - **Size.** By default Flask limits neither the size nor the number of fields of a URL-encoded body (its

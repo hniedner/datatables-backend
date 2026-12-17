@@ -56,7 +56,12 @@ def test_a_malformed_request_answers_422_with_its_draw_naming_only_the_parameter
     response = client.post('/table', data={'draw': '5', 'length': 'my-secret'})
     assert response.status_code == 422
     assert response.json() == {
-        'detail': {'message': 'Invalid length parameter: send a whole number, as DataTables does.', 'draw': 5}
+        'detail': {
+            'message': 'Invalid length parameter: send a whole number, as DataTables does.',
+            'draw': 5,
+            'event': 'datatables_request_malformed',
+            'parameter': 'length',
+        }
     }
 
 
@@ -90,7 +95,14 @@ def test_the_dependency_keeps_the_default_page_length_limit():
     response = client.post('/table', json={'draw': 6, 'length': 1001})
     assert (response.status_code, response.json()) == (
         422,
-        {'detail': {'message': 'Invalid length parameter: at most 1000 rows per request.', 'draw': 6}},
+        {
+            'detail': {
+                'message': 'Invalid length parameter: at most 1000 rows per request.',
+                'draw': 6,
+                'event': 'datatables_length_refused',
+                'parameter': 'length',
+            }
+        },
     )
 
 
@@ -120,7 +132,14 @@ def test_a_parser_made_with_a_higher_max_length_reads_that_many_rows_and_refuses
     refused = post('/wide-table', 5001)
     assert (refused.status_code, refused.json()) == (
         422,
-        {'detail': {'message': 'Invalid length parameter: at most 5000 rows per request.', 'draw': 6}},
+        {
+            'detail': {
+                'message': 'Invalid length parameter: at most 5000 rows per request.',
+                'draw': 6,
+                'event': 'datatables_length_refused',
+                'parameter': 'length',
+            }
+        },
     )
     assert post('/table', 1001).status_code == 422
 
@@ -142,8 +161,53 @@ def test_a_422_leaves_out_a_draw_that_could_not_be_read():
     response = client.post('/table', data={'draw': 'x', 'length': '10'})
     assert (response.status_code, response.json()) == (
         422,
-        {'detail': {'message': 'Invalid draw parameter: send a whole number, as DataTables does.'}},
+        {
+            'detail': {
+                'message': 'Invalid draw parameter: send a whole number, as DataTables does.',
+                'event': 'datatables_request_malformed',
+                'parameter': 'draw',
+            }
+        },
     )
+
+
+@pytest.mark.parametrize(
+    ('body', 'event', 'parameter'),
+    [
+        ({'length': 'abc'}, 'datatables_request_malformed', 'length'),
+        ({'length': 1001}, 'datatables_length_refused', 'length'),
+        ({'order': [{'column': 7}], 'columns': [{'data': 'a'}]}, 'datatables_request_malformed', 'order'),
+    ],
+    ids=['not a number', 'page too long', 'order column'],
+)
+def test_a_422_says_which_event_and_which_parameter(body: dict[str, Any], event: str, parameter: str):
+    """SPEC-A10.2: a client branches on `detail.event` and `detail.parameter` rather than on the message's text, so the
+    wording can improve without breaking it. The same fields `parse_request` logs and `MalformedRequestError` holds."""
+    response = client.post('/table', json={'draw': 4, **body})
+    assert response.status_code == 422
+    detail = response.json()['detail']
+    assert (detail['event'], detail['parameter'], detail['draw']) == (event, parameter, 4)
+    assert isinstance(detail['message'], str)
+
+
+@pytest.mark.parametrize('content', [b'{}', b'\xff\xfe'], ids=['no parameter', 'not UTF-8'])
+def test_a_422_that_names_no_parameter_has_an_event_and_no_parameter_key(content: bytes):
+    """SPEC-A10.3: `detail.event` is always there, also on the two refusals that name no request parameter (an empty
+    request, a body that is no text), and `detail.parameter` is then absent, not null: a client tests the key."""
+    response = client.post('/table', content=content, headers={'content-type': 'application/json'})
+    assert response.status_code == 422
+    detail = response.json()['detail']
+    assert detail['event'] == 'datatables_request_malformed'
+    assert 'parameter' not in detail
+
+
+def test_a_422_never_carries_the_value_or_the_key_the_client_sent():
+    """SPEC-A10.4: `event` and `parameter` are fixed names of the library's own, so a marker in a value and in a key
+    the client chose reaches neither them nor any other part of the body."""
+    response = client.post('/table', json={'draw': 1, 'length': 'VALUE-MARK', 'KEY-MARK': 1})
+    assert response.status_code == 422
+    assert 'MARK' not in response.text
+    assert response.json()['detail']['parameter'] == 'length'
 
 
 @app.api_route('/echo', methods=['GET', 'POST', 'PUT'])
@@ -219,7 +283,10 @@ def test_the_query_string_is_read_when_there_is_no_body(method: str, body: bytes
 def test_a_body_that_is_no_json_object_and_no_form_answers_422_that_says_what_to_send(content_type: str, body: str):
     """SPEC-A9.6: it falls to the form rule, which finds no DataTables parameter."""
     response = client.post('/echo', content=body, headers={'content-type': content_type})
-    assert (response.status_code, response.json()) == (422, {'detail': {'message': NO_PARAMETER}})
+    assert (response.status_code, response.json()) == (
+        422,
+        {'detail': {'message': NO_PARAMETER, 'event': 'datatables_request_malformed'}},
+    )
 
 
 @pytest.mark.parametrize('content_type', ['application/json', FORM_TYPE, 'text/plain'], ids=['json', 'form', 'plain'])
@@ -243,7 +310,7 @@ def test_a_body_nested_deeper_than_it_can_be_decoded_answers_422_never_500(
     )
     assert response.status_code == 422
     if message:
-        assert response.json() == {'detail': {'message': message}}
+        assert response.json() == {'detail': {'message': message, 'event': 'datatables_request_malformed'}}
 
 
 def test_a_body_of_several_megabytes_nested_deeper_than_it_can_be_decoded_answers_422_never_500():
@@ -260,7 +327,10 @@ def test_a_form_of_more_fields_than_the_limit_is_refused(content_type: str):
     parser answered its own HTTP 400 naming its limit, and the parser of starlette 0.40 has no limit."""
     body = 'draw=2&' + '&'.join(f'columns[{i}][data]=c{i}' for i in range(1001))
     response = client.post('/echo', content=body, headers={'content-type': content_type})
-    assert (response.status_code, response.json()) == (422, {'detail': {'message': MALFORMED}})
+    assert (response.status_code, response.json()) == (
+        422,
+        {'detail': {'message': MALFORMED, 'event': 'datatables_request_malformed'}},
+    )
 
 
 @pytest.mark.parametrize('content_type', ['text/plain', FORM_TYPE])
@@ -268,7 +338,10 @@ def test_a_form_that_is_not_utf_8_is_answered_422(content_type: str):
     """A form is read as UTF-8 under any Content-Type: Starlette's parser read the form type's raw bytes as Latin-1,
     so `\\xff` reached the search as `ÿ`."""
     response = client.post('/echo', content=b'draw=2&search[value]=\xff', headers={'content-type': content_type})
-    assert (response.status_code, response.json()) == (422, {'detail': {'message': MALFORMED}})
+    assert (response.status_code, response.json()) == (
+        422,
+        {'detail': {'message': MALFORMED, 'event': 'datatables_request_malformed'}},
+    )
 
 
 def test_a_multipart_form_starlette_refuses_is_answered_422():
@@ -277,7 +350,10 @@ def test_a_multipart_form_starlette_refuses_is_answered_422():
     response = client.post(
         '/echo', content=f'{parts}--b--\r\n', headers={'content-type': 'multipart/form-data; boundary=b'}
     )
-    assert (response.status_code, response.json()) == (422, {'detail': {'message': MALFORMED}})
+    assert (response.status_code, response.json()) == (
+        422,
+        {'detail': {'message': MALFORMED, 'event': 'datatables_request_malformed'}},
+    )
 
 
 def test_a_json_body_over_a_megabyte_is_read_under_a_form_content_type():
@@ -513,6 +589,18 @@ def test_the_documented_422_is_the_object_a_malformed_request_gets(form: dict[st
     assert response.status_code == 422
     assert conforms(response.json(), documented_body('422'))
     assert not conforms({'detail': [{'loc': ['body'], 'msg': 'x', 'type': 'x'}]}, documented_body('422'))
+
+
+def test_the_documented_422_describes_event_and_parameter():
+    """SPEC-A13.5: the 422 schema lists `event` (a string the body always has, so required) and `parameter` (a string,
+    present only when the error names a request parameter), beside `message` and `draw`, so a generated client has
+    the fields the adapter sends."""
+    detail = resolved(documented_body('422')['properties']['detail'])
+    assert {'message', 'draw', 'event', 'parameter'} <= set(detail['properties'])
+    assert {'message', 'event'} <= set(detail['required'])
+    assert not {'draw', 'parameter'} & set(detail['required'])
+    sent = {'message': 'm', 'event': 'datatables_length_refused', 'parameter': 'length', 'draw': 1}
+    assert conforms({'detail': sent}, documented_body('422'))
 
 
 def test_the_documented_answer_is_the_response_with_its_error_code():

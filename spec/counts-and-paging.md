@@ -182,6 +182,9 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   unfiltered request; [SQL] either).
 - **SPEC-C18.5** [all] `object()`, a `dict` (it has `get` but no `put`) and an `OptionsCache` (whose `get` and `put`
   keep lists) as `total_cache` raise `TypeError` whose message names `total_cache` when the table is built.
+- **SPEC-C18.6** [review] A store written `def get(self, k: str)` and `def put(self, k: str, n: int)`, and its
+  coroutine form, is a `TotalStore` and an `AsyncTotalStore` and is accepted as `total_cache=` by both tables, as the
+  library calls both methods by position: basedpyright checks `tests/test_api_additions.py`.
 - **SPEC-C19.1** [all] Recording, with `SPEC-R8.1`'s table given an `OptionsCache` and `colour` and `active` declared
   `options=True`, through `fetch_sync` and through `fetch`: two requests with `searchPanes_options` within the TTL
   answer the same lists; the first reads both lists, the second reads none ([SQL] no grouped or empty count runs; [OS]

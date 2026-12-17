@@ -38,11 +38,12 @@ class TotalStore(Protocol):
     inline and blocks the event loop on every draw: give ``fetch`` an ``AsyncTotalStore``.
     """
 
-    def get(self, key: str) -> int | None:
-        """The total kept under ``key``, or None if there is none (or it has ended)."""
+    def get(self, key: str, /) -> int | None:
+        """The total kept under ``key``, or None if there is none (or it has ended). The library passes ``key`` by
+        position, so a store names its parameters as it likes."""
         ...
 
-    def put(self, key: str, total: int) -> None:
+    def put(self, key: str, total: int, /) -> None:
         """Keep ``total`` under ``key``."""
         ...
 
@@ -52,11 +53,11 @@ class AsyncTotalStore(Protocol):
     anything is queried when ``get`` or ``put`` is a coroutine function, at the first store call when a plain method
     returns an awaitable."""
 
-    async def get(self, key: str) -> int | None:
+    async def get(self, key: str, /) -> int | None:
         """The total kept under ``key``, or None if there is none (or it has ended)."""
         ...
 
-    async def put(self, key: str, total: int) -> None:
+    async def put(self, key: str, total: int, /) -> None:
         """Keep ``total`` under ``key``."""
         ...
 
