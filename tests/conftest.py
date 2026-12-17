@@ -18,9 +18,15 @@ from elastic_transport import ApiResponseMeta
 from elastic_transport import HttpHeaders
 from elastic_transport import NodeConfig
 from elastic_transport import ObjectApiResponse
+from elasticsearch import AsyncElasticsearch
+from elasticsearch import BadRequestError
+from elasticsearch import Elasticsearch
 from hypothesis import HealthCheck
 from hypothesis import settings
 from hypothesis import strategies as st
+from opensearchpy import AsyncOpenSearch
+from opensearchpy import OpenSearch
+from opensearchpy.exceptions import RequestError
 from pydantic import BaseModel
 import pytest
 from sqlalchemy import Boolean
@@ -120,8 +126,45 @@ for _url in filter(None, SQL_URLS):
     checked_database(_url)
 
 
-#: A live OpenSearch cluster, for the modules that run against one (the CI job starts one)
+#: A live OpenSearch or Elasticsearch cluster, for the modules that run against one (the CI jobs start one)
 OPENSEARCH_URL = os.environ.get('DTB_OPENSEARCH_URL', '')
+
+#: Either client, as the live modules hold it; both fit the backend's client types (SPEC-L1.2)
+type SearchClient = OpenSearch | Elasticsearch
+type AsyncSearchClient = AsyncOpenSearch | AsyncElasticsearch
+
+
+def _server() -> tuple[str, tuple[int, int]]:
+    """Which server answers at DTB_OPENSEARCH_URL and its major and minor version, from `GET /`, read once while the
+    tests are collected: Elasticsearch's answer has no `version.distribution`, OpenSearch's says `opensearch`. The
+    client is chosen by it, as elasticsearch-py refuses OpenSearch; the probe is opensearch-py's, which checks no
+    product and reads the URL as the tests' clients do (credentials, TLS)."""
+    probe = OpenSearch(hosts=[OPENSEARCH_URL])
+    try:
+        version = probe.info()['version']
+    except Exception as error:
+        raise RuntimeError(f'No server answers GET / at DTB_OPENSEARCH_URL: {error!r}') from error
+    finally:
+        probe.close()
+    major, minor = version['number'].split('.')[:2]
+    return version.get('distribution', 'elasticsearch'), (int(major), int(minor))
+
+
+SEARCH_SERVER, SEARCH_VERSION = _server() if OPENSEARCH_URL else ('opensearch', (0, 0))
+#: The live cluster is Elasticsearch: where it answers otherwise than OpenSearch, the expected answer says so
+ELASTIC = SEARCH_SERVER == 'elasticsearch'
+#: The client's error for a request the server refuses with 400, as the live tests expect it
+BAD_REQUEST: type[Exception] = BadRequestError if ELASTIC else RequestError
+
+
+def search_client() -> SearchClient:
+    """A sync client of the live cluster's own kind."""
+    return Elasticsearch(OPENSEARCH_URL) if ELASTIC else OpenSearch(hosts=[OPENSEARCH_URL])
+
+
+def async_search_client() -> AsyncSearchClient:
+    """An async client of the live cluster's own kind."""
+    return AsyncElasticsearch(OPENSEARCH_URL) if ELASTIC else AsyncOpenSearch(hosts=[OPENSEARCH_URL])
 
 
 def opensearch_live() -> pytest.MarkDecorator:
@@ -170,11 +213,7 @@ def pytest_report_header() -> list[str]:
         engine.dispose()
         lines.append(f'SQL tests on {engine.dialect.name} {version}')
     if OPENSEARCH_URL:
-        from opensearchpy import OpenSearch  # only for a live run
-
-        client = OpenSearch(hosts=[OPENSEARCH_URL])
-        lines.append(f'OpenSearch tests on {client.info()["version"]["number"]}')
-        client.close()
+        lines.append(f'Search tests on {SEARCH_SERVER} {".".join(map(str, SEARCH_VERSION))}')
     return lines
 
 

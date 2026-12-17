@@ -36,11 +36,10 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from elasticsearch import Elasticsearch
 from hypothesis import event
 from hypothesis import given
 from hypothesis import strategies as st
-from opensearchpy import AsyncOpenSearch
-from opensearchpy import OpenSearch
 import pytest
 
 from datatables_backend import Column
@@ -48,8 +47,11 @@ from datatables_backend import parse_request
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
 
-from .conftest import OPENSEARCH_URL
+from .conftest import AsyncSearchClient
+from .conftest import SearchClient
+from .conftest import async_search_client
 from .conftest import opensearch_live
+from .conftest import search_client
 from .conftest import server_examples
 from .reference_evaluator import Declared
 from .reference_evaluator import Engine
@@ -92,8 +94,8 @@ class Leg:
     """The cluster, through the sync and the async client, the evaluator's reading of it, and the keys of the
     documents the index holds."""
 
-    client: OpenSearch
-    async_client: AsyncOpenSearch
+    client: SearchClient
+    async_client: AsyncSearchClient
     #: The one event loop of the module: the async client's connections belong to the loop they were opened in
     runner: asyncio.Runner
     reading: Engine = field(default_factory=Engine)  # set by the fixture once the order of `keyword` is measured
@@ -117,7 +119,10 @@ def load(leg: Leg, rows: list[dict[str, Any]]) -> None:
         }
         actions.extend([{'index': {'_index': INDEX, '_id': str(row['id'])}}, document])
     if actions:
-        answer = leg.client.bulk(body=actions, params={'refresh': 'true'})
+        if isinstance(leg.client, Elasticsearch):  # it has no `params`, and takes the actions as `operations`
+            answer = leg.client.bulk(operations=actions, refresh=True)
+        else:
+            answer = leg.client.bulk(body=actions, params={'refresh': 'true'})
         assert not answer['errors'], answer
     leg.loaded = keys
 
@@ -140,7 +145,7 @@ def keyword_ranks(leg: Leg) -> dict[str, int]:
 
 @pytest.fixture(scope='module')
 def leg() -> Iterator[Leg]:
-    client = OpenSearch(hosts=[OPENSEARCH_URL])
+    client = search_client()
     try:
         if client.indices.exists(index=INDEX):  # left by an interrupted run
             client.indices.delete(index=INDEX)
@@ -148,8 +153,8 @@ def leg() -> Iterator[Leg]:
         runner = asyncio.Runner()
         try:
 
-            async def opened() -> AsyncOpenSearch:
-                return AsyncOpenSearch(hosts=[OPENSEARCH_URL])
+            async def opened() -> AsyncSearchClient:
+                return async_search_client()
 
             leg = Leg(client, runner.run(opened()), runner)
             try:

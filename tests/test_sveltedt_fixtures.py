@@ -28,7 +28,6 @@ from typing import Any
 from fastapi import Depends
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from opensearchpy import OpenSearch
 import pytest
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Date
@@ -51,8 +50,8 @@ from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
 from datatables_backend.sqlalchemy import SQLTable
 
-from .conftest import OPENSEARCH_URL
 from .conftest import opensearch_live
+from .conftest import search_client
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'sveltedt'
 REQUESTS_PIN = {
@@ -332,7 +331,7 @@ def test_sql_gives_the_checked_in_answers(sqlite: Backend):
 @opensearch_live()
 def test_opensearch_gives_the_checked_in_answers():
     """#48: a live OpenSearch answers every state and every refusal as SQLite does, byte for byte in the JSON."""
-    client = OpenSearch(hosts=[OPENSEARCH_URL])
+    client = search_client()
     try:
         if client.indices.exists(index=INDEX):  # left by an interrupted run
             client.indices.delete(index=INDEX)
