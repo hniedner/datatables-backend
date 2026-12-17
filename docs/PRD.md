@@ -48,7 +48,7 @@ What exists (READ, researched 2026-11-19):
 **Goals**
 
 1. One request model and one column declaration for every source; each source is a small backend: SQL through
-   SQLAlchemy 2 (async and sync), OpenSearch (async and sync clients), and later Elasticsearch behind the same
+   SQLAlchemy 2 (async and sync), OpenSearch (async and sync clients), and Elasticsearch behind the same
    contract.
 2. A search, filter and order mean the same on every backend, and the same as DataTables' client-side search, except
    where the database decides (section 5).
