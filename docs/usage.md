@@ -160,7 +160,7 @@ Three names serve code that sits beside a table, not inside `fetch`:
 - `datatables_backend.MAX_PAGE_LENGTH` is the default `max_length` of `parse_request` (1000), for a route of your own
   that bounds a page by the same number.
 - `datatables_backend.ErrorCode` is the type of `DTResponse.errorCode` (the library's codes; `DTResponse.query_failed`
-  adds `'query_failed'`). A later release may add a code, so handling keeps a default branch.
+  adds `'query_failed'`). From 1.0.0 the set of codes changes only in a major release, whose notes say so.
 - `datatables_backend.USER_ERROR_CODES` holds the same codes as a `frozenset`, for code that tells a user's mistake
   from a `query_failed` (or a code of its own) at run time.
 - `datatables_backend.opensearch.partial_answer(answer, *, index=...)` says whether a `search` or `count` answer you
@@ -189,7 +189,7 @@ only an OpenSearch client for a `SearchTable`; a mismatched pair is a type error
 handle by position, so `table.fetch(params, handle)` works for either and `table.fetch(params, client=...)` for
 neither (the handle is `source` on one table and `client` on the other). `scope` is by keyword on both.
 
-A table's attributes are not part of its interface: use `fetch`, `fetch_sync` and the constructor options. The two
+A table offers no attributes: use `fetch`, `fetch_sync` and the constructor options. The two
 tables name their options alike, and the test `tests/test_tables.py` fails when one gains an option the other lacks,
 unless that option is `max_result_window`, which only OpenSearch has. `unique_key` has the same name and default on
 both but another meaning of `None`, which the test lists: on SQL it is the source's primary key (refused when the
@@ -640,9 +640,9 @@ new DataTable('#tickets', {
   the rows a selection finds; call `clear()` after a write that must show at once. A column over `max_options` is kept
   as such, so its WARNING is logged once per `ttl`. The cache holds the listed values in the process's memory, at
   most `max_values` of them (100,000 by default, about 15 MB for values of 40 characters), the oldest lists dropped
-  first. Its constructor, `clear()`, `ttl` and `max_values` are the API; `get`, `put` and `KeptList` serve the
-  tables and may change in any release. A table accepts only an `OptionsCache`: there is no store protocol for the
-  lists, and one is designed when an application asks for it
+  first. Its constructor, `clear()`, `ttl` and `max_values` are the API; `KeptList` serves the tables and may change
+  in any release. A table accepts only an `OptionsCache`: there is no store protocol for the lists, and one is
+  designed when an application asks for it
   ([decision 021](decisions/021-the-cost-of-the-option-lists.md)).
 - **Which columns.** On SQL a column whose type is a string type or an `Enum`, an integer, a `Numeric` that is no float,
   or a `Boolean`, declared as that kind; on OpenSearch a string column with a keyword field, a `long`, `integer`,

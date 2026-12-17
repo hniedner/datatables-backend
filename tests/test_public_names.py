@@ -70,3 +70,44 @@ def test_the_version_is_reachable_but_not_offered():
     package = importlib.import_module('datatables_backend')
     assert isinstance(package.__version__, str)
     assert '__version__' not in package.__all__
+
+
+def built_tables() -> list[object]:
+    """One table of each backend, built from the smallest declaration each takes."""
+    from sqlalchemy import Column as SQLColumn
+    from sqlalchemy import Integer
+    from sqlalchemy import MetaData
+    from sqlalchemy import Table
+
+    from datatables_backend import Column
+    from datatables_backend.opensearch import SearchTable
+    from datatables_backend.sqlalchemy import SQLTable
+
+    rows = Table('rows', MetaData(), SQLColumn('id', Integer, primary_key=True))
+    return [SQLTable(rows, [Column('id')]), SearchTable('docs', [Column('id')], unique_key='id')]
+
+
+@pytest.mark.parametrize('table', built_tables(), ids=['sql', 'opensearch'])
+def test_a_built_table_offers_no_attribute(table: object):
+    """The tables' API is the constructor and the methods: an attribute with a public name would be one more name 1.x
+    keeps, and assigning it would skip the constructor's checks."""
+    assert [name for name in vars(table) if not name.startswith('_')] == []
+
+
+def test_the_options_cache_offers_only_its_api():
+    """``OptionsCache``'s API is the constructor, ``clear``, ``ttl`` and ``max_values``; how the tables read and keep a
+    list is theirs to change."""
+    from datatables_backend import OptionsCache
+
+    cache = OptionsCache()
+    public = {name for name in [*vars(OptionsCache), *vars(cache)] if not name.startswith('_')}
+    assert public == {'clear', 'ttl', 'max_values'}
+
+
+def test_row_hooks_are_given_by_keyword():
+    """A hook given by position would make the order of ``RowHooks``' fields part of the API, so that a new hook could
+    only be added last."""
+    from datatables_backend import RowHooks
+
+    with pytest.raises(TypeError):
+        RowHooks(*[lambda row: row])  # unpacked, so the type checker lets the refused call through

@@ -202,9 +202,9 @@ The README and the six guides below are also a searchable site, built from the l
 
 The library does not change how a database compares values. The declared type builds the filter, a date is matched by
 day, text matches in any case, NULL is lowest and a descending order is the exact reverse. A user's mistake comes back
-with one of eight error codes ([the list][rules-errors]). The list is closed: a code is added only in a release that
-says so, and a client that reads a code it does not know treats it as a refusal of the request and shows `error`. Any
-other failure raises.
+with one of eight error codes ([the list][rules-errors]). The list is closed: from 1.0.0 a code is added only in a major
+release, whose notes say so, and a client that reads a code it does not know treats it as a refusal of the request and
+shows `error`. Any other failure raises.
 
 **Exceptions to "no surprise"**, each with its reason in [the rules][rules]:
 

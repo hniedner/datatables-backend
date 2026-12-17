@@ -11,6 +11,7 @@ import threading
 import time
 from typing import Protocol
 from typing import cast
+import weakref
 
 
 def _live[T](entries: dict[str, tuple[T, float]], lock: threading.Lock, key: str, ttl: float) -> T | None:
@@ -152,8 +153,8 @@ class OptionsCache:
     full drops the lists stored longest ago until the rest fit; a list of more than ``max_values`` entries is not kept,
     and drops only the older list of its own key. A read changes nothing.
 
-    The constructor, ``clear``, ``ttl`` and ``max_values`` are the API. ``get``, ``put`` and ``KeptList`` serve the
-    tables and may change in any release. There is no store protocol for the lists; one is designed when an
+    The constructor, ``clear``, ``ttl`` and ``max_values`` are the API. ``KeptList`` serves the tables and may change
+    in any release. There is no store protocol for the lists; one is designed when an
     application asks for it (decision 021).
 
     Args:
@@ -167,20 +168,43 @@ class OptionsCache:
     """
 
     def __init__(self, ttl: float = 300.0, *, max_values: int = 100_000) -> None:
-        self.ttl: float = check_ttl(ttl)
-        self.max_values: int = check_at_least_one(
-            'max_values', max_values, 'how many listed values to keep, 100000 by default'
+        _LISTS[self] = ListStore(
+            check_ttl(ttl),
+            check_at_least_one('max_values', max_values, 'how many listed values to keep, 100000 by default'),
         )
+
+    @property
+    def ttl(self) -> float:
+        """Seconds a list is kept."""
+        return lists_of(self).ttl
+
+    @property
+    def max_values(self) -> int:
+        """The most listed values kept."""
+        return lists_of(self).max_values
+
+    def clear(self) -> None:
+        """Drops every list."""
+        lists_of(self).clear()
+
+
+class ListStore:
+    """The lists an ``OptionsCache`` keeps, which the tables read and keep through ``lists_of``: kept apart, so that
+    how they do so is no part of ``OptionsCache``'s API."""
+
+    def __init__(self, ttl: float, max_values: int) -> None:
+        self.ttl: float = ttl
+        self.max_values: int = max_values
         self._entries: dict[str, tuple[KeptList, float]] = {}
         self._held: int = 0
         self._lock: threading.Lock = threading.Lock()
 
     def get(self, key: str) -> KeptList | None:
-        """The list kept under ``key``, or None if there is none (or it has ended). For the tables' own use."""
+        """The list kept under ``key``, or None if there is none (or it has ended)."""
         return _live(self._entries, self._lock, key, self.ttl)
 
     def put(self, key: str, kept: KeptList) -> None:
-        """Keep ``kept`` under ``key``, the newest list. For the tables' own use."""
+        """Keep ``kept`` under ``key``, the newest list."""
         with self._lock:
             self._drop(key)  # a list stored again is the newest, which keeps the dict in age order
             if kept.values > self.max_values:  # it could not fit even alone: kept, it would only empty the cache
@@ -252,6 +276,15 @@ def check_options_cache(options_cache: object) -> OptionsCache | None:
         f'options_cache must be an OptionsCache, not {type(options_cache).__name__}: pass OptionsCache(ttl=...), '
         'which keeps the option lists.'
     )
+
+
+#: Each ``OptionsCache``'s lists, held as long as the cache is
+_LISTS: weakref.WeakKeyDictionary[OptionsCache, ListStore] = weakref.WeakKeyDictionary()
+
+
+def lists_of(cache: OptionsCache) -> ListStore:
+    """The lists ``cache`` keeps, for the tables."""
+    return _LISTS[cache]
 
 
 def key_digest(key: str) -> str:
