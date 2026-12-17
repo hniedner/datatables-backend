@@ -8,11 +8,11 @@ and the versioning policy is in the README.
 ## [1.0.0] - 2026-12-29
 
 This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and
-the answers on the wire break only in a major release. Before that promise, it takes out of the API three names that
-the docs already kept outside it (a table's attributes, `OptionsCache.get` and `put`, `RowHooks` given by position),
-so that 1.x does not keep them; the library's answers do not change from 0.9.7. Since 0.9.2 the requests that
-SvelteDT's connection helper sends are read and answered in CI, and SvelteDT's own tests read those answers; this was
-the last gate before 1.0.
+the answers on the wire break only in a major release. Before that promise, it narrows the Python API by three
+things, so that 1.x does not keep them: a table's attributes and `OptionsCache.get` and `put`, which the docs already
+kept outside it, and `RowHooks` given by position, which no example used. The library's answers do not change from
+0.9.7. Since 0.9.2 the requests that SvelteDT's connection helper sends are read and answered in CI, and SvelteDT's
+own tests read those answers; this was the last gate before 1.0.
 
 **Upgrade impact:** code that builds `RowHooks` by position, reads or sets a table's attributes (`table.columns`,
 `table.source`, ...) or calls `OptionsCache.get` or `put` changes (see "Changed"); nothing on the wire changes. A pin
