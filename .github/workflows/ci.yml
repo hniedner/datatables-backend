@@ -904,7 +904,7 @@ jobs:
 
   # The MongoDB backend against a real server (tests/test_mongodb_live.py and tests/test_reference_mongodb.py read
   # DTB_MONGODB_URL): the current release and 8.0, the most used one. Docker runs the digest and ignores the tag beside
-  # it. spec/api.md (SPEC-M1.15 to M1.18) and docs/databases.md record measurements on these versions.
+  # it. spec/api.md (SPEC-M1.15 to M1.18) records measurements on these versions.
   mongodb:
     name: mongodb (${{ matrix.version }})
     runs-on: ubuntu-latest
