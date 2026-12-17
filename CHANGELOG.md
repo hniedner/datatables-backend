@@ -8,12 +8,15 @@ and the versioning policy is in the README.
 ## [1.0.0] - 2026-12-29
 
 This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and
-the answers on the wire break only in a major release. Nothing in the library's behaviour changes from 0.9.7, only
-its version number. Since 0.9.2 the requests that SvelteDT's connection helper sends are read and answered in CI, and
-SvelteDT's own tests read those answers; this was the last gate before 1.0.
+the answers on the wire break only in a major release. Before that promise, it takes out of the API three names that
+the docs already kept outside it (a table's attributes, `OptionsCache.get` and `put`, `RowHooks` given by position),
+so that 1.x does not keep them; the library's answers do not change from 0.9.7. Since 0.9.2 the requests that
+SvelteDT's connection helper sends are read and answered in CI, and SvelteDT's own tests read those answers; this was
+the last gate before 1.0.
 
-**Upgrade impact:** none; nothing in the Python API or on the wire changes. A pin like `~=0.9.0` does not take 1.0.0:
-change it to `~=1.0`.
+**Upgrade impact:** code that builds `RowHooks` by position, reads or sets a table's attributes (`table.columns`,
+`table.source`, ...) or calls `OptionsCache.get` or `put` changes (see "Changed"); nothing on the wire changes. A pin
+like `~=0.9.0` does not take 1.0.0: change it to `~=1.0`.
 
 **Security:** none; this release fixes no known vulnerability.
 
@@ -24,8 +27,15 @@ change it to `~=1.0`.
   features and never breaks, and a major release may break. A minor release may raise the minimum version of Python or
   of a dependency, and its notes say so. The two stated exceptions stay, each named in the notes of the release that
   makes it: a patch or minor release may refuse a request to close a security hole, and it may correct a wrong answer
-  or refuse a number that cannot be represented.
+  or refuse a number that cannot be represented. The wire it covers includes the 422 and 400 bodies, and the policy
+  also covers the OpenAPI component names and the log event names.
 - Other backends stay outside the supported API: the plan's nodes are private and may change in any release.
+- `RowHooks` takes its hooks by keyword only (`RowHooks(shape=...)`, as every example writes it): `RowHooks(fn)`
+  raises `TypeError`, so a later release can add a hook in any place.
+- A table offers no attributes: `SQLTable` and `SearchTable` keep their options under private names, as the docs
+  already said they were not part of the interface. Read a column list from the declaration you built the table from.
+- `OptionsCache.get` and `OptionsCache.put` are gone from its API (they were documented as for the tables' own use);
+  its API is the constructor, `clear`, `ttl` and `max_values`, and `ttl` and `max_values` can no longer be assigned.
 
 ### Added
 
@@ -38,6 +48,9 @@ change it to `~=1.0`.
 
 - `docs/usage.md`: the page's line that hides the processing indicator after a failed request is needed only before
   DataTables 3.1.7, which fixed the indicator upstream; DataTables 2.3.8, the newest 2.x, still needs it.
+- From 1.0.0 an error code is added only in a major release (the PRD, the README, `docs/rules.md`, `DTResponse`
+  and `docs/usage.md` said "a release that says so" and "a later release may add a code").
+- PRD-A10 says why a malformed request is a 422 with FastAPI's `detail` body, not a 400 or RFC 9457's problem details.
 
 ## [0.9.7] - 2026-12-09
 

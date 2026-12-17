@@ -202,9 +202,9 @@ The README and the six guides below are also a searchable site, built from the l
 
 The library does not change how a database compares values. The declared type builds the filter, a date is matched by
 day, text matches in any case, NULL is lowest and a descending order is the exact reverse. A user's mistake comes back
-with one of eight error codes ([the list][rules-errors]). The list is closed: a code is added only in a release that
-says so, and a client that reads a code it does not know treats it as a refusal of the request and shows `error`. Any
-other failure raises.
+with one of eight error codes ([the list][rules-errors]). The list is closed: from 1.0.0 a code is added only in a major
+release, whose notes say so, and a client that reads a code it does not know treats it as a refusal of the request and
+shows `error`. Any other failure raises.
 
 **Exceptions to "no surprise"**, each with its reason in [the rules][rules]:
 
@@ -250,14 +250,16 @@ major leaves once SpryMedia stops releasing it.
 ## Status and versioning
 
 > Status: 1.0.0, stable (PyPI classifier "Development Status :: 5 - Production/Stable"). Releases follow semantic
-> versioning: a patch release (1.x.y) only fixes, a minor release (1.x.0) may add features and never breaks, and a
-> major release may break the Python API and lists each such change in [CHANGELOG.md][changelog], so an application
-> can pin `~=1.0` to take every feature and fix and no break. A minor release may raise the minimum version of Python or
-> of a dependency, and its notes say so. The same holds on the wire: a minor release may answer a request that an
-> earlier one refused; what an accepted request means, the shape of the answer and the set of error codes change only
-> in a major release whose notes say so. Two exceptions, each stated in the notes of the release that makes it: a patch
-> or minor release may refuse a request to close a security hole; and it may correct an answer that was wrong, or
-> refuse a number that the database or the library cannot represent, since such an answer was never promised.
+> versioning: a patch release (1.x.y) only fixes, a minor release (1.x.0) may add features and never breaks, and a major
+> release may break the Python API and lists each such change in [CHANGELOG.md][changelog], so an application can pin
+> `~=1.0` to take every feature and fix and no break. A minor release may raise the minimum version of Python or of a
+> dependency, and its notes say so. The same holds on the wire: a minor release may answer a request that an earlier one
+> refused; what an accepted request means, the shape of the answer (the 422 and 400 bodies included) and the set of
+> error codes change only in a major release whose notes say so. So do the names of the OpenAPI document's components
+> (such as `DataTablesMalformedRequest`) and the log event names ([usage][usage]). Two exceptions, each stated in the
+> notes of the release that makes it: a patch or minor release may refuse a request to close a security hole; and it may
+> correct an answer that was wrong, or refuse a number that the database or the library cannot represent, since such an
+> answer was never promised.
 
 Other backends are not a supported extension point: a backend outside this repository would have to import the plan's
 nodes (`datatables_backend._plan`), which are private and may change in any release.

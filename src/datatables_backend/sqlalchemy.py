@@ -118,6 +118,7 @@ from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
 from .cache import key_digest
+from .cache import lists_of
 from .cache import require_sync_store
 from .columns import Column  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
 from .opensearch import IndexColumn  # loads no OpenSearch client library
@@ -249,11 +250,11 @@ class SQLTable:
             Raises ``TypeError`` unless a bool.
     """
 
-    source: FromClause
-    columns: tuple[Column, ...]
-    base_filter: SQLColumnExpression[bool] | TextClause | None
-    row_hooks: RowHooks
-    total_cache: TotalStore | AsyncTotalStore | None
+    _source: FromClause
+    _columns: tuple[Column, ...]
+    _base_filter: SQLColumnExpression[bool] | TextClause | None
+    _row_hooks: RowHooks
+    _total_cache: TotalStore | AsyncTotalStore | None
     _tie_breakers: list[_Expr]
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
@@ -269,22 +270,22 @@ class SQLTable:
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
     ) -> None:
-        self.options_cache: OptionsCache | None = check_options_cache(options_cache)
-        self.searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
-        self.source = _check_source(source)
-        self.columns = tuple(columns)
-        _check_columns(self.columns)
-        self.base_filter = _check_base_filter(base_filter)
-        self.row_hooks = check_row_hooks(row_hooks)
-        self.total_cache = check_total_cache(total_cache)
-        self.max_options: int = check_max_options(max_options)
-        missing = [column.source for column in self.columns if column.source not in source.columns]
+        self._options_cache: OptionsCache | None = check_options_cache(options_cache)
+        self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
+        self._source = _check_source(source)
+        self._columns = tuple(columns)
+        _check_columns(self._columns)
+        self._base_filter = _check_base_filter(base_filter)
+        self._row_hooks = check_row_hooks(row_hooks)
+        self._total_cache = check_total_cache(total_cache)
+        self._max_options: int = check_max_options(max_options)
+        missing = [column.source for column in self._columns if column.source not in source.columns]
         if missing:
             raise SchemaError(f'{source} has no column {", ".join(missing)}')
-        check_declaration(self.columns, self._describe)  # after the missing columns: a type is read from the source
-        _check_declared_types(self.columns, source)
-        check_options(self.columns, self._describe, self._unlistable)
-        self._tie_breakers = _tie_breakers_of(self.columns, source, unique_key)
+        check_declaration(self._columns, self._describe)  # after the missing columns: a type is read from the source
+        _check_declared_types(self._columns, source)
+        check_options(self._columns, self._describe, self._unlistable)
+        self._tie_breakers = _tie_breakers_of(self._columns, source, unique_key)
 
     async def fetch(
         self, params: DTParams, source: _AsyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
@@ -313,14 +314,14 @@ class SQLTable:
         Raises:
             TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await.
         """
-        if self.total_cache is not None:
-            require_sync_store(self.total_cache)
+        if self._total_cache is not None:
+            require_sync_store(self._total_cache)
         return drive(self._fetch(params, _SyncSQL(source), scope))
 
     async def _fetch(self, params: DTParams, waits: _Waits, scope: _Limit | None) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``."""
-        dialect = _dialect(waits.source, self.source)
-        lists = listing(params, self.columns, builder=self.searchbuilder_options)
+        dialect = _dialect(waits.source, self._source)
+        lists = listing(params, self._columns, builder=self._searchbuilder_options)
         try:
             statements = self._statements(params, dialect, scope, lists)
         except InvalidFilterError as found:
@@ -344,13 +345,13 @@ class SQLTable:
                 conditions built here. It is raised in one place, once every condition is built.
         """
         mistakes = Mistakes()
-        request = plan(params, self.columns, self._describe, mistakes)
-        total = select(func.count()).select_from(self.source)
+        request = plan(params, self._columns, self._describe, mistakes)
+        total = select(func.count()).select_from(self._source)
         limits = self._limits(scope)
         total = total.where(*limits)
 
-        filtered_rows = select(*(self._sql(column).label(column.name) for column in self.columns)).select_from(
-            self.source
+        filtered_rows = select(*(self._sql(column).label(column.name) for column in self._columns)).select_from(
+            self._source
         )
         filtered_rows = filtered_rows.where(*limits)
         built = self._conditions(request, dialect, mistakes)
@@ -381,7 +382,7 @@ class SQLTable:
 
     def _limits(self, scope: _Limit | None) -> list[_Limit]:
         """The base filter and the scope, those that are set."""
-        return [limit for limit in (self.base_filter, scope) if limit is not None]
+        return [limit for limit in (self._base_filter, scope) if limit is not None]
 
     def _plain(self, columns: Sequence[Column], scope: _Limit | None, dialect: Dialect) -> dict[str, _Listed]:
         """The statements of each column's own list under the base filter and the scope, by the column's name."""
@@ -398,13 +399,13 @@ class SQLTable:
         expr = self._sql(column)
         empty = _empty(expr, self._type_of(column), dialect)
         value = _as_stored(expr)
-        counted = select(func.count()).select_from(self.source).where(*limits, empty)
+        counted = select(func.count()).select_from(self._source).where(*limits, empty)
         grouped = (
             select(value, func.count())
-            .select_from(self.source)
+            .select_from(self._source)
             .where(*limits, not_(empty))
             .group_by(value)
-            .limit(self.max_options + 1)
+            .limit(self._max_options + 1)
         )
         return counted, grouped
 
@@ -422,7 +423,7 @@ class SQLTable:
         expr = self._sql(column)
         empty = _empty(expr, self._type_of(column), dialect)
         value = _as_stored(expr)
-        source = self.source
+        source = self._source
         totals = select(value.label('value'), func.count().label('rows')).select_from(source)
         totals = totals.where(*limits, not_(empty)).group_by(value).subquery()
         under = select(value.label('value'), func.count().label('rows')).select_from(source)
@@ -430,7 +431,7 @@ class SQLTable:
         grouped = (
             select(totals.c.value, totals.c.rows, func.coalesce(under.c.rows, 0))
             .select_from(totals.outerjoin(under, totals.c.value == under.c.value))
-            .limit(self.max_options + 1)
+            .limit(self._max_options + 1)
         )
         counted = select(
             select(func.count()).select_from(source).where(*limits, empty).scalar_subquery(),
@@ -442,9 +443,9 @@ class SQLTable:
         """No list, with its WARNING, for a column whose grouped values alone are over the cap, or None: counting its
         empty rows, a full scan where the column has no index (decision 021), could not give it one. With exactly
         ``max_options`` values the empty entry decides, so they are counted."""
-        if len(groups) <= self.max_options:
+        if len(groups) <= self._max_options:
             return None
-        return kept_list(column, Counted((), 0, over=True), self.max_options)
+        return kept_list(column, Counted((), 0, over=True), self._max_options)
 
     def _unlistable(self, column: Column) -> str | None:
         """Why the column's values cannot be listed and selected, or None when they can: its stored SQL type must be
@@ -465,7 +466,7 @@ class SQLTable:
         )
 
     def _sql(self, column: Column) -> _Expr:
-        return self.source.columns[column.source]
+        return self._source.columns[column.source]
 
     def _describe(self, column: Column) -> Capabilities:
         """Every SQL column can be sorted by unless it is declared not to, and searched as text (PRD-F23) unless it
@@ -532,7 +533,7 @@ class SQLTable:
         primary key's are), is known to hold none: a join or a subquery can give NULL for any column, and so can an
         expression."""
         term = column.desc() if descending else column.asc()
-        never_null = isinstance(self.source, Table) and getattr(column, 'nullable', True) is False
+        never_null = isinstance(self._source, Table) and getattr(column, 'nullable', True) is False
         if never_null or dialect.name in _NULL_IS_LOWEST:
             return term
         return term.nulls_last() if descending else term.nulls_first()
@@ -543,7 +544,7 @@ class SQLTable:
         """The database (its URL without the password) and the statements as this database runs them, with every
         bound value of the source, the base filter and the request's scope: two scopes that differ only in a value
         never share a total, nor a list (PRD-C15, PRD-C19)."""
-        bind = _bind(source, self.source)
+        bind = _bind(source, self._source)
         key = bind.engine.url.render_as_string(hide_password=True)
         for statement in statements:
             compiled = statement.compile(dialect=bind.dialect)
@@ -562,7 +563,7 @@ class SQLTable:
         values = [(value, rows) for value, rows in await waits.execute(grouped)]
         if (over := self._over(column, values)) is not None:
             return over
-        return kept_list(column, Counted(values, (await waits.execute(empty)).scalar_one()), self.max_options)
+        return kept_list(column, Counted(values, (await waits.execute(empty)).scalar_one()), self._max_options)
 
     async def _option_lists(
         self, params: DTParams, waits: _Waits, statements: _Statements, panes: Mapping[str, Column]
@@ -602,11 +603,11 @@ class SQLTable:
     def _held(self, source: _AsyncSource | _SyncSource, listed: _Listed) -> _Held:
         """The options cache's key of a column's list, its two plain statements as this database runs them
         (``_total_key``), and the list the cache holds under it; ``('', None)`` without a cache."""
-        cache = self.options_cache
+        cache = self._options_cache
         if cache is None:
             return '', None
         key = self._total_key(source, listed[1], listed[2])
-        return key, cache.get(key)
+        return key, lists_of(cache).get(key)
 
     async def _read_counted(self, waits: _Waits, counts: _Counts) -> tuple[KeptList, KeptList]:
         """A column's list and its counts under the request, read in one statement (PRD-R8); the caller keeps the list
@@ -624,24 +625,24 @@ class SQLTable:
         """The list and the counts of one read: each group's value with its total, and with its count. A column over the
         cap gets no list and so no counts, and its WARNING once."""
         totals = kept_list(
-            column, Counted([(row[0], _whole(row[1])) for row in rows], _whole(empty[0])), self.max_options
+            column, Counted([(row[0], _whole(row[1])) for row in rows], _whole(empty[0])), self._max_options
         )
         if totals.entries is None:  # over the cap: no list, so nothing is counted
             return totals, totals
         counts = Counted([(row[0], _whole(row[2])) for row in rows], _whole(empty[1]))
-        return totals, kept_list(column, counts, self.max_options)
+        return totals, kept_list(column, counts, self._max_options)
 
     def _keep(self, key: str, kept: KeptList) -> KeptList:
         """``kept``, put in the options cache under ``key`` (``_held``) where there is one."""
-        if self.options_cache is not None:
-            self.options_cache.put(key, kept)
+        if self._options_cache is not None:
+            lists_of(self._options_cache).put(key, kept)
         return kept
 
     async def _counts(self, waits: _Waits, statements: _Statements) -> tuple[int, int]:
         """``recordsTotal`` and ``recordsFiltered``: the total from the store, else counted (and then stored); the
         filtered count is the total when nothing filters (PRD-C8). All rows of an unfiltered request are counted
         afresh, as their count decides the answer."""
-        store = self.total_cache
+        store = self._total_cache
         key = self._total_key(waits.source, statements.total) if store is not None else ''
         fresh = statements.unfiltered and statements.all_rows
         total = await waits.read_total(store, key) if store is not None and not fresh else None
@@ -658,7 +659,7 @@ class SQLTable:
             draw=params.draw,
             recordsTotal=total,
             recordsFiltered=filtered,
-            data=[self.row_hooks.apply(dict(row)) for row in rows],
+            data=[self._row_hooks.apply(dict(row)) for row in rows],
         )
 
 
