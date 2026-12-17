@@ -605,7 +605,7 @@ def pipeline(
                 '$and': [
                     *limits,
                     {'$or': [{field: {'$type': _TYPES[kind]}}, empty]},
-                    {field: {'$not': {'$type': 'array'}}},
+                    {'$expr': {'$not': {'$isArray': f'${field}'}}},
                 ]
             }
         },
@@ -615,7 +615,7 @@ def pipeline(
                 'n': {'$sum': 1},
             }
         },
-        {'$limit': max_options + 2},
+        {'$limit': (3 if kind == 'number' else 1) * max_options + 2},
     ]
 
 
@@ -866,3 +866,36 @@ def test_a_date_column_cannot_declare_options():
     values without the check, and one that still refuses every `options=True` with its old message."""
     with pytest.raises(SchemaError, match='declares options=True but is a date'):
         MongoTable('people', [Column('born', type='date', options=True)])
+
+
+def test_a_nan_or_an_infinity_is_listed_by_its_text():
+    """SPEC-M1.11, PRD-R8: a double NaN and a Decimal128 NaN are one entry `NaN`, listed last of the numbers, and an
+    infinity is `Infinity` or `-Infinity`. Catches a number column holding one of them failing the whole request."""
+    table_ = MongoTable('people', [Column('age', type='number', options=True)])
+    groups = {
+        'age': [
+            group(float('nan'), 1),
+            group(Decimal128('NaN'), 2),
+            group(float('inf'), 3),
+            group(Decimal128('-Infinity'), 4),
+            group(5, 5),
+        ]
+    }
+    response = table_.fetch_sync(request('age', **PANES), Database(groups=answering(groups)))  # type: ignore[arg-type]
+    assert pane_options(response, 'age') == {'-Infinity': (4, 4), '5': (5, 5), 'Infinity': (3, 3), 'NaN': (3, 3)}
+    assert response.searchPanes is not None
+    assert [entry.value for entry in response.searchPanes.options['age']] == ['-Infinity', '5', 'Infinity', 'NaN']
+
+
+def test_numbers_merged_into_max_options_entries_keep_their_list():
+    """SPEC-M1.11, PRD-R8: a number column reads three groups per entry, as an int, a double and a Decimal128 may hold
+    one text; four groups that merge into two entries are a whole list under `max_options` 2, and the `$limit` is 8.
+    Catches the cap counted on groups (no list for a column that fits)."""
+    capped = MongoTable('people', [Column('age', type='number', options=True)], max_options=2)
+    groups = {
+        'age': [group(1.01, 1), group(Decimal128('1.01'), 2), group(1.02, 3), group(Decimal128('1.02'), 4)],
+    }
+    db = Database(groups=answering(groups))
+    response = capped.fetch_sync(request('age', **PANES), db)  # type: ignore[arg-type]
+    assert pane_options(response, 'age') == {'1.01': (3, 3), '1.02': (7, 7)}
+    assert db.aggregates[0][-1] == {'$limit': 8}

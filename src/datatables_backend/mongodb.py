@@ -402,7 +402,7 @@ class MongoTable:
         last = request.last_pane
         clauses = last[1] if last is not None and last[0] == key else request.clauses
         groups = await waits.aggregate(self._collection, _list_pipeline(column, clauses, self._max_options))
-        return kept_list(column, self._counted(groups), self._max_options)
+        return kept_list(column, self._counted(column, groups), self._max_options)
 
     async def _read(self, columns: Sequence[Column], limits: list[_Query], waits: _Waits) -> dict[str, KeptList]:
         """Each column's list under the ``limits``, by its name: from the options cache, else by its ``aggregate``,
@@ -415,16 +415,17 @@ class MongoTable:
             found = lists_of(cache).get(key) if cache is not None else None
             if found is None:
                 found = kept_list(
-                    column, self._counted(await waits.aggregate(self._collection, pipeline)), self._max_options
+                    column, self._counted(column, await waits.aggregate(self._collection, pipeline)), self._max_options
                 )
                 if cache is not None:
                     lists_of(cache).put(key, found)
             kept[column.name] = found
         return kept
 
-    def _counted(self, groups: Sequence[Mapping[str, object]]) -> Counted:
+    def _counted(self, column: Column, groups: Sequence[Mapping[str, object]]) -> Counted:
         """A column's values from its groups: the empty group apart, and the values whose text is one merged, their
-        rows summed (``_list_value``); over the cap with more groups than ``max_options`` and the empty one."""
+        rows summed (``_list_value``); over the cap when the read was cut at ``_group_limit``. A read under the limit
+        holds every value, and ``kept_list`` counts its entries against the cap."""
         values: dict[object, int] = {}
         empty = 0
         for group in groups:
@@ -434,7 +435,7 @@ class MongoTable:
             else:
                 value = _list_value(group['_id'])
                 values[value] = values.get(value, 0) + rows
-        return Counted(list(values.items()), empty, over=len(groups) > self._max_options + 1)
+        return Counted(list(values.items()), empty, over=len(groups) >= _group_limit(column, self._max_options))
 
     def _total_key(self, database: str, limits: Sequence[_Query]) -> str:
         """The total cache's key: the database, the collection and the limits, encoded as BSON so that two values of
@@ -486,33 +487,51 @@ def _unlistable(column: Column) -> str | None:
 
 def _list_pipeline(column: Column, clauses: Sequence[_Query], max_options: int) -> list[_Query]:
     """The ``aggregate`` of a column's list under ``clauses``: the documents whose value is of the column's type or
-    empty, and no array (a stated limit); their values grouped, a missing, null or ``''`` value as the one empty group
-    (PRD-F47); and one group more than a full list can hold, so a list over the cap is told from a full one."""
+    empty, and no array, also none reached through an array of sub-documents (a stated limit); their values grouped, a
+    missing, null or ``''`` value as the one empty group (PRD-F47); and at most ``_group_limit`` groups."""
     field = column.source
     kind = _type_of(column)
     match: _Query = {
         '$and': [
             *clauses,
             {'$or': [{field: {'$type': _LISTED_TYPES[kind]}}, _empty(field, kind)]},
-            {field: {'$not': {'$type': 'array'}}},
+            {'$expr': {'$not': {'$isArray': f'${field}'}}},
         ]
     }
     value = f'${field}'
     empty = {'$in': [{'$ifNull': [value, None]}, [None, '']]}
     group: _Query = {'_id': {'$cond': [empty, None, value]}, 'n': {'$sum': 1}}
-    return [{'$match': match}, {'$group': group}, {'$limit': max_options + 2}]
+    return [{'$match': match}, {'$group': group}, {'$limit': _group_limit(column, max_options)}]
+
+
+def _group_limit(column: Column, max_options: int) -> int:
+    """The most groups a list is read with: one more than a full list can hold, so that a list over the cap is told
+    from a full one, the empty group included. A number's text may be held by three groups (an int, a double and a
+    Decimal128, which ``_list_value`` merges), so a number column reads three for each entry and the empty group: a
+    read cut at the limit then holds more entries than ``max_options``, and one under it holds them all."""
+    per_entry = 3 if _type_of(column) == 'number' else 1
+    return per_entry * max_options + 2
+
+
+#: The one NaN every NaN is listed as: a NaN equals nothing, not even itself, so each would be an entry of its own
+_NAN = Decimal('NaN')
 
 
 def _list_value(value: object) -> object:
-    """A grouped value as the list holds it: a number as the decimal its text names, so an int 1, a double 1.0 and a
-    Decimal128 ``1`` are one entry, and a double 1.01 and a Decimal128 ``1.01`` another; any other value as it is."""
+    """A grouped value as the list holds it: a double or a Decimal128 as the decimal its text names, an int as it is
+    (which equals that decimal and hashes as it does), so an int 1, a double 1.0 and a Decimal128 ``1`` are one entry,
+    and a double 1.01 and a Decimal128 ``1.01`` another. A NaN is the one ``_NAN`` and an infinity its decimal, listed
+    as ``NaN``, ``Infinity`` and ``-Infinity`` (PRD-R8). Any other value as it is."""
     match value:
         case float():
-            return without_trailing_zeros(Decimal(repr(value)))
+            number = Decimal(repr(value))
         case Decimal128():
-            return without_trailing_zeros(value.to_decimal())
+            number = value.to_decimal()
         case _:
             return value
+    if number.is_nan():
+        return _NAN
+    return without_trailing_zeros(number) if number.is_finite() else number
 
 
 def _type_of(column: Column) -> ColumnType:

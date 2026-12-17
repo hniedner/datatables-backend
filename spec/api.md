@@ -203,10 +203,12 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-M1.11** [Mongo] A column declared `options=True` (a string, number or boolean column; a date raises as on
   every backend) has its list (PRD-R8) read by one `aggregate` on the collection: a `$match` of the limits (base
   filter and scope), of the declared type's values or the empty ones (`$type` `'string'`; `'int'`, `'long'`,
-  `'double'` and `'decimal'`; `'bool'`) and of no array; a `$group` by the value counting the documents, a missing,
-  null or `''` value being one empty group; and a `$limit` of `max_options + 2`, more groups than `max_options + 1`
-  giving no list. Numbers whose text is one (an int 1 and a double 1.0, a double 1.01 and a Decimal128 `1.01`) are
-  one entry whose total is their sum, so selecting it finds that total. SearchPanes, ColumnControl and SearchBuilder
+  `'double'` and `'decimal'`; `'bool'`) and of no array, also none reached through an array of sub-documents
+  (`$isArray`); a `$group` by the value counting the documents, a missing, null or `''` value being one empty group;
+  and a `$limit` of `max_options + 2` groups, on a number column `3 * max_options + 2`, a read cut at the limit giving
+  no list. Numbers whose text is one (an int 1 and a double 1.0, a double 1.01 and a Decimal128 `1.01`) are one entry
+  whose total is their sum, so selecting it finds that total; a NaN is one entry `NaN`, an infinity `Infinity` or
+  `-Infinity`. SearchPanes, ColumnControl and SearchBuilder
   read these lists as PRD-R8 says; a refused answer reads ColumnControl's only.
 - **SPEC-M1.12** [Mongo] With `cascade` or `viewTotal` and a request that filters, each listed pane's counts are read
   by the same `aggregate` under the request's whole filter, the pane `searchPanesLast` names under it without that
