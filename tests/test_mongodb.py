@@ -917,3 +917,9 @@ async def test_a_value_only_the_clients_codec_encodes_keys_the_caches(mode: str)
     filtered_request = request(*NAMES, column_search={'name': {'value': 'ann'}})
     assert (await fetch(cached, filtered_request, db, {'owner': owner})).errorCode is None
     assert (await fetch(listed, request('name'), db)).columnControl is not None
+    kept = MongoTable(
+        'people', [Column('name', options=True)], base_filter={'tenant': owner}, options_cache=OptionsCache(60)
+    )
+    for _ in range(2):
+        assert (await fetch(kept, request('name'), db)).columnControl is not None
+    assert len(db.aggregates) == 2  # one for `listed`, one for `kept`: its second answer came from the cache
