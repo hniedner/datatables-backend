@@ -37,6 +37,21 @@ and the versioning policy is in the README.
 - Option lists failed on Oracle Database 23, which reserves the word `ROWS` that their query used as a column label.
 - A `[` in a search no longer fails on Oracle, which refuses an escape before it; SQL Server still gets it escaped.
 
+### Changed
+
+- `RowHooks` takes its hooks by keyword only (`RowHooks(shape=...)`, as every example writes it): `RowHooks(fn)`
+  raises `TypeError`, so a later release can add a hook in any place.
+- A table offers no attributes: `SQLTable` and `SearchTable` keep their options under private names, as the docs
+  already said they were not part of the interface. Read a column list from the declaration you built the table from.
+- `OptionsCache.get` and `OptionsCache.put` are gone from its API (they were documented as for the tables' own use);
+  its API is the constructor, `clear`, `ttl` and `max_values`.
+
+### Documentation
+
+- From 1.0.0 an error code is added only in a major release (the PRD, the README, `docs/rules.md`, `DTResponse`
+  and `docs/usage.md` said "a release that says so" and "a later release may add a code").
+- PRD-A10 says why a malformed request is a 422 with FastAPI's `detail` body, not a 400 or RFC 9457's problem details.
+
 ## [0.9.7] - 2026-12-09
 
 This release changes only the documentation: it is now also a searchable site at

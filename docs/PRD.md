@@ -1545,9 +1545,9 @@ A request the user can fix is answered, not raised: the response carries an `err
 
 The user-error codes are `invalid_filter`, `invalid_character`, `value_too_long`, `too_many_words`,
 `request_too_large`, `invalid_date`, `invalid_number` and `page_out_of_range`, documented and stable. The list is
-closed: a release answers only the codes its documentation lists, and a code is added only in a release that says so. A
-client treats a code it does not know as a refusal of the request and shows `error`. The codes are the type `ErrorCode`
-and, at run time, the set `USER_ERROR_CODES`.
+closed: a release answers only the codes its documentation lists, and from 1.0.0 a code is added only in a major
+release, whose notes say so. A client treats a code it does not know as a refusal of the request and shows `error`. The
+codes are the type `ErrorCode` and, at run time, the set `USER_ERROR_CODES`.
 
 - **Reason:** A frontend maps codes to its own messages; SvelteDT can show the reason at the field. A control character
   has a code of its own because the user cannot see it, so a frontend needs to say more than "invalid filter" (owner's
@@ -1913,7 +1913,11 @@ The FastAPI dependency answers 422 on `MalformedRequestError`. The body carries 
 integer (PRD-P10), and leaves it out when `draw` itself is the malformed part.
 
 - **Reason:** The structural/user split of PRD-E6; a client that matches answers by `draw` can still match a 422.
-  Owner's decision of 2026-11-19.
+  Owner's decision of 2026-11-19. 422 and the `detail` body follow FastAPI, which answers its own request validation
+  that way, so one app answers a malformed request alike on every route. RFC 9110 (section 15.5.21) keeps 422 for
+  content whose syntax is correct, so a body that is not UTF-8 or a form Starlette refuses would be a 400 there; and the
+  body is not RFC 9457's problem details. An app that needs either parses in its own route with `parse_request`
+  (`docs/usage.md`, "A route without FastAPI").
 - **Priority:** must
 
 #### PRD-A11

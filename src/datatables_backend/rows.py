@@ -11,7 +11,7 @@ from typing import Any
 type Row = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # the reason is above
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class RowHooks:
     """Optional hooks applied to each row, keyed by the columns' client-facing names.
 

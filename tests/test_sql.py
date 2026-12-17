@@ -24,6 +24,7 @@ from typing import Any
 from typing import get_args
 import uuid
 import warnings
+import weakref
 
 from pydantic import BaseModel
 import pytest
@@ -1424,11 +1425,11 @@ def test_an_interval_column_declared_a_string_or_a_boolean_or_undeclared_answers
 
 
 @pytest.fixture
-def cased(session: Session) -> SQLTable:
+def tags(session: Session) -> Table:
     """A table whose text columns are case-sensitive on every database: `kind` holds `red` in two cases, `wrapped`
     the same values behind a `TypeDecorator`, `ref` a UUID the type `Guid` converts, `secret` is stored transformed
     (a search-value hook prefixes `enc:`), `size` is an enum (a native type on PostgreSQL and MySQL), and `uid` is
-    the row's UUID in SQLAlchemy's own `Uuid` type, for which the table declares no column."""
+    the row's UUID in SQLAlchemy's own `Uuid` type."""
     collation = CASE_SENSITIVE.get(session.get_bind().dialect.name)
     tags = Table(
         'dtb_test_tags',
@@ -1468,6 +1469,12 @@ def cased(session: Session) -> SQLTable:
         'The column `kind` is not case-sensitive in this database, so the tests of this fixture would pass on it '
         'without the library folding anything.'
     )
+    return tags
+
+
+@pytest.fixture
+def cased(tags: Table) -> SQLTable:
+    """The table `tags` declared: `secret` is searched through a hook that prefixes `enc:`, and `uid` has no column."""
     return SQLTable(
         tags,
         [
@@ -1505,11 +1512,11 @@ def test_an_exact_match_on_a_string_column_ignores_case(
     ('typed', 'value', 'expected'), [(String, 'rEd', [1, 4]), (None, 'rEd', []), (None, 'RED', [1, 4])]
 )
 def test_an_exact_match_on_an_expression_ignores_case_once_it_has_a_string_type(
-    session: Session, cased: SQLTable, typed: type[String] | None, value: str, expected: list[int]
+    session: Session, tags: Table, typed: type[String] | None, value: str, expected: list[int]
 ):
     """PRD-F9 with PRD-D10 (SPEC-F9.12): `upper(kind)` is `RED` for rows 1 and 4. Without a type the library cannot
     know the expression is text, and compares it as sent."""
-    shouted = select(cased.source.c.id, literal_column('upper(kind)', typed).label('up')).subquery()
+    shouted = select(tags.c.id, literal_column('upper(kind)', typed).label('up')).subquery()
     table = SQLTable(shouted, [Column('id'), Column('up')])
     assert ids(table.fetch_sync(request('id', 'up', **criterion('up', '=', value)), session)) == expected
 
@@ -1593,11 +1600,9 @@ def test_an_exact_match_on_an_enum_column_ignores_case(session: Session, cased: 
     assert ids(cased.fetch_sync(params, session)) == [1, 4]
 
 
-def with_blank_rows(session: Session, cased: SQLTable) -> Table:
-    """The `cased` table with two more rows: row 6 holds `''` in `kind` and `wrapped`, row 7 NULL; `ref`, `size`
+def with_blank_rows(session: Session, tags: Table) -> Table:
+    """The `tags` table with two more rows: row 6 holds `''` in `kind` and `wrapped`, row 7 NULL; `ref`, `size`
     and `uid` are NULL in both."""
-    tags = cased.source
-    assert isinstance(tags, Table)
     blank, absent = dict.fromkeys(('kind', 'wrapped', 'nested'), ''), dict.fromkeys(('kind', 'wrapped', 'nested'))
     session.execute(tags.insert(), [{'id': 6, **blank}, {'id': 7, **absent}])
     return tags
@@ -1616,10 +1621,10 @@ def with_blank_rows(session: Session, cased: SQLTable) -> Table:
     ],
 )
 def test_empty_is_the_empty_string_too_where_the_column_stores_text(
-    session: Session, cased: SQLTable, column: str, expected: list[int]
+    session: Session, tags: Table, column: str, expected: list[int]
 ):
     """SPEC-F26.3: what the column stores decides, seen through a `TypeDecorator`."""
-    tags = with_blank_rows(session, cased)
+    with_blank_rows(session, tags)
     stored = SQLTable(
         tags,
         [
@@ -1636,10 +1641,10 @@ def test_empty_is_the_empty_string_too_where_the_column_stores_text(
 
 @pytest.mark.parametrize('column', ['ref', 'uid'])
 def test_an_empty_entry_on_a_column_with_a_type_of_its_own_is_never_sent_as_a_value(
-    session: Session, cased: SQLTable, column: str
+    session: Session, tags: Table, column: str
 ):
     """SPEC-F26.4: both types refuse to convert `''`, so as a value of the list it failed the query."""
-    tags = with_blank_rows(session, cased)
+    with_blank_rows(session, tags)
     typed = SQLTable(tags, [Column('id'), Column('ref'), Column('uid')])
     params = request('id', column, column_search={column: {'multi_values': ['']}})
     assert ids(typed.fetch_sync(params, session)) == [6, 7]
@@ -1647,12 +1652,12 @@ def test_an_empty_entry_on_a_column_with_a_type_of_its_own_is_never_sent_as_a_va
 
 @pytest.mark.parametrize(('column', 'expected'), [('text', [6, 7]), ('day', [7])])
 def test_empty_on_an_expression_without_a_type_follows_its_declaration(
-    session: Session, cased: SQLTable, column: str, expected: list[int]
+    session: Session, tags: Table, column: str, expected: list[int]
 ):
     """SPEC-F26.3: the library cannot know what such an expression stores. Declared a string (the default) it is
     compared with `''`; declared a date it is not, as a date expression would refuse the comparison. Oracle stores
     row 6's `''` as NULL, so there both find it."""
-    tags = with_blank_rows(session, cased)
+    with_blank_rows(session, tags)
     untyped = select(tags.c.id, literal_column('wrapped').label('text')).subquery()
     declared = SQLTable(untyped, [Column('id'), Column('text'), Column('day', field='text', type='date')])
     if session.get_bind().dialect.name == 'oracle':
@@ -5456,20 +5461,19 @@ class Hook:
 
 
 @pytest.mark.parametrize('true', [True, False], ids=['hook', 'hook-false-as-a-bool'])
-def test_a_column_search_calls_the_hook_once_with_what_was_typed(session: Session, cased: SQLTable, true: bool):
+def test_a_column_search_calls_the_hook_once_with_what_was_typed(session: Session, tags: Table, true: bool):
     """SPEC-D9.1: `Alpha` reaches the hook once, and matches the stored `enc:Alpha`. A hook object that is false as a
     bool was skipped, and `Alpha` compared as typed."""
     hook = Hook(true)
-    hooked = SQLTable(cased.source, [Column('id'), Column('secret', search_value=hook)])
+    hooked = SQLTable(tags, [Column('id'), Column('secret', search_value=hook)])
     assert ids(hooked.fetch_sync(request('id', 'secret', column_search={'secret': {'value': 'Alpha'}}), session)) == [1]
     assert hook.seen == ['Alpha']
 
 
-def test_a_column_over_an_expression_is_ordered_and_searched_by_it(session: Session, cased: SQLTable):
+def test_a_column_over_an_expression_is_ordered_and_searched_by_it(session: Session, tags: Table):
     """SPEC-D10.1: a column over `-id` is ordered as the database orders that expression, which is not the order of the
     key on any database (a collation would decide for `lower(kind)`, and PostgreSQL's and SQL Server's order it as
     `kind`); a search on one over `lower(kind)` finds `red` in every case."""
-    tags = cased.source
     over = SQLTable(
         select(tags.c.id, (-tags.c.id).label('neg'), func.lower(tags.c.kind).label('low')).subquery(),
         [Column('id'), Column('neg'), Column('low')],
@@ -5613,10 +5617,9 @@ def test_a_session_and_a_connection_answer_the_base_request(session: Session):
     assert ids(table.fetch_sync(request(*ALL), session.connection())) == [1, 2, 3, 4, 5]
 
 
-def test_a_join_and_a_subquery_are_tables_too(session: Session, cased: SQLTable):
+def test_a_join_and_a_subquery_are_tables_too(session: Session, tags: Table):
     """SPEC-A7.1: a join of `people` to the rows of `dtb_test_tags` whose size is LARGE, its columns named
     `<table>_<column>`, answers the two people it joins; a table over the subquery of the red people answers them."""
-    tags = cased.source
     joined = people.join(tags, and_(people.c.id == tags.c.id, tags.c.size == 'LARGE'))
     over_join = SQLTable(
         joined, [Column('id', field='dtb_test_people_id'), Column('name', field='dtb_test_people_name')]
@@ -6591,6 +6594,10 @@ ITEM_FIELDS = {'colour': 'team', 'price': 'age', 'made': 'born', 'at': 'seen_tz'
 PANE_OPTIONS: dict[str, Any] = {'searchPanes_options': {'cascade': False, 'viewCount': True, 'viewTotal': False}}
 
 
+#: Each `item_table`'s twin with no column declared `options=True` (`unlisted`)
+UNLISTED: weakref.WeakKeyDictionary[SQLTable, SQLTable] = weakref.WeakKeyDictionary()
+
+
 def item_table(
     *,
     options: tuple[str, ...] = ('colour', 'price', 'active', 'note'),
@@ -6606,7 +6613,9 @@ def item_table(
     ]
     columns.append(Column('secret', search_value=lambda text: f'enc:{text}', orderable=False))
     kept = people.c.id > 10 if base_filter is None else and_(people.c.id > 10, base_filter)
-    return SQLTable(people, columns, base_filter=kept, **settings)
+    table = SQLTable(people, columns, base_filter=kept, **settings)
+    UNLISTED[table] = SQLTable(people, [replace(column, options=False) for column in columns], base_filter=kept)
+    return table
 
 
 items = item_table()
@@ -7090,17 +7099,16 @@ def test_options_on_a_column_whose_values_cannot_be_listed_and_selected_fails_wh
 def test_options_on_a_string_enum_integer_numeric_or_boolean_column_builds():
     """SPEC-R8.9: the types PRD-R8 accepts; a rule that refused one would leave a supported column without its list."""
     accepted = [Column(name, options=True) for name in ('text', 'kind', 'whole', 'exact', 'flag')]
-    table = SQLTable(OPTION_TYPES, [Column('id'), *accepted])
-    assert [column.name for column in table.columns if column.options] == ['text', 'kind', 'whole', 'exact', 'flag']
+    SQLTable(OPTION_TYPES, [Column('id'), *accepted])
 
 
 # -- the options cache (PRD-C19) ---
 
 
 def unlisted(table: SQLTable) -> SQLTable:
-    """``table`` with no column declared `options=True`: it runs the same page statements and reads no list."""
-    columns = [replace(column, options=False) for column in table.columns]
-    return SQLTable(table.source, columns, base_filter=table.base_filter)
+    """``table``, made by `item_table`, with no column declared `options=True`: it runs the same page statements and
+    reads no list."""
+    return UNLISTED[table]
 
 
 def lists_read(
