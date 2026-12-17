@@ -1,7 +1,7 @@
 # datatables-backend
 
 Read-only server-side processing for [DataTables](https://datatables.net) in Python, answered from SQLAlchemy (sync or
-async), OpenSearch or Elasticsearch, with a FastAPI dependency included. You declare the columns a table shows; the library turns each
+async), OpenSearch, Elasticsearch or MongoDB, with a FastAPI dependency included. You declare the columns a table shows; the library turns each
 request from the page into one checked query and returns the answer DataTables expects.
 
 [![PyPI](https://img.shields.io/pypi/v/datatables-backend)](https://pypi.org/project/datatables-backend/)
@@ -18,9 +18,10 @@ request from the page into one checked query and returns the answer DataTables e
 - **The whole request DataTables sends:** paging, multi-column sorting, the global and column searches, SearchBuilder,
   SearchPanes (with `cascadePanes` and `viewTotal`) and ColumnControl's filters and lists
   ([what is covered][coverage]).
-- **SQL, OpenSearch and Elasticsearch with one declaration:** SQLAlchemy 2, sync or async, on PostgreSQL, MySQL,
-  MariaDB, SQL Server, Oracle, DuckDB (sync only) and SQLite; OpenSearch 2.19 and 3; and Elasticsearch 8.19 and 9 (CI
-  runs 9.5.7). The column names, the rules and the `fetch` call are the same on each.
+- **SQL, OpenSearch, Elasticsearch and MongoDB with one declaration:** SQLAlchemy 2, sync or async, on PostgreSQL,
+  MySQL, MariaDB, SQL Server, Oracle, DuckDB (sync only) and SQLite; OpenSearch 2.19 and 3; Elasticsearch 8.19 and 9
+  (CI runs 9.5.7); and MongoDB 8.0 and 9.0 through PyMongo, sync or async ([usage][usage-mongodb]). The column names,
+  the rules and the `fetch` call are the same on each.
 - **Secure by default:** a client reaches only the columns you declare, a value never becomes query text, and a page
   has a ceiling ([Safety](#safety)).
 - **A user's mistake is an answer, not a crash:** a bad date, number or filter comes back with one of eight stable
@@ -55,10 +56,11 @@ Pick the extras for your stack:
 | `opensearch-async` | `opensearch-py` and aiohttp | OpenSearch, async |
 | `elasticsearch` | `elasticsearch-py` (add `elasticsearch<9` for an 8.x server) | Elasticsearch, sync |
 | `elasticsearch-async` | `elasticsearch-py` and aiohttp (add `elasticsearch[async]<9` for an 8.x server) | Elasticsearch, async |
+| `mongodb` | PyMongo, whose sync and async clients both come with it | MongoDB, sync and async |
 | `fastapi` | FastAPI and python-multipart | the FastAPI dependency |
 
-Import from `datatables_backend` and from its `sqlalchemy`, `opensearch`, `elasticsearch` and `fastapi` modules; any
-other module is internal. `elasticsearch` offers the `opensearch` module's names: one backend answers both servers
+Import from `datatables_backend` and from its `sqlalchemy`, `opensearch`, `elasticsearch`, `mongodb` and `fastapi`
+modules; any other module is internal. `elasticsearch` offers the `opensearch` module's names: one backend answers both servers
 ([what differs][databases-elasticsearch]).
 
 ## Quickstart
@@ -217,7 +219,8 @@ shows `error`. Any other failure raises.
 - An OpenSearch column declared `text='text'` has no whole string to sort by, so it is unorderable.
 - On PostgreSQL a column that can hold NULL needs its index declared `NULLS FIRST` to serve a sort.
 - A column that carries a time zone is matched by its UTC day; SQLite and MySQL `DATETIME` store no offset.
-- SQLite, OpenSearch before 3.1 and Elasticsearch 8.19 fold ASCII letters only.
+- SQLite, OpenSearch before 3.1 and Elasticsearch 8.19 fold ASCII letters only; MongoDB folds one letter at a time,
+  the Kelvin sign to `k` included ([the entries][databases-mongodb]).
 - DuckDB has no async driver, so only `fetch_sync` runs on it, and a number wider than DuckDB compares with a
   `Numeric` column is refused (`invalid_number`) where DuckDB would fail the query. duckdb-engine reads and writes a
   `Numeric` through a float unless the engine sets `supports_native_decimal` ([the entries][databases]).
@@ -229,8 +232,10 @@ shows `error`. Any other failure raises.
   first and last pages work and SQL serves every page ([paging past the window][rules-opensearch]).
 - An OpenSearch column of analysed text only answers the word search, `contains`, `null`, `!null` and empty lists,
   where SQL answers every condition ([the rule][rules-opensearch]).
-- OpenSearch's global search skips number and date columns, and every backend's skips boolean columns
+- OpenSearch's and MongoDB's global search skips number and date columns, and every backend's skips boolean columns
   ([the rule][rules-types]).
+- On MongoDB a field that holds an array is not supported: a filter matches its elements one by one, a list leaves
+  the document out and an empty array sorts before a missing value ([the entries][databases-mongodb]).
 - On OpenSearch a stored `""` is not empty, where on SQL it is ([the rule][rules-opensearch]).
 - On OpenSearch a searchable number column declares its field's kind,
   `IndexColumn('pages', type='number', number='integer')`, or the table raises `SchemaError`: a number outside the
@@ -248,7 +253,7 @@ shows `error`. Any other failure raises.
 |---|---|
 | Python | 3.12 to 3.15 |
 | Backends | See [the table below](#backends) |
-| Oldest supported | SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, elasticsearch-py 8.19, FastAPI 0.133 |
+| Oldest supported | SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13, FastAPI 0.133 |
 | DataTables 3.1.6 | ColumnControl 2.1.3, Select 4.1.1, SearchPanes 3.0.1, DateTime 2.2.0, SearchBuilder 2.1.1 |
 | DataTables 2.3.8 | jQuery 4.1.0, ColumnControl 1.2.1, Select 3.1.3, SearchPanes 2.3.5, DateTime 1.6.3, SearchBuilder 1.8.4 |
 | SvelteDT | The 14 requests of its connection helper's contract, each as a bracketed form, a dotted form and JSON, on SQLite and OpenSearch |
@@ -279,6 +284,7 @@ Each database or search server, with the drivers the library knows, has one of t
 | Oracle Database | python-oracledb (sync and async) | 23.26.4 | supported |  |
 | OpenSearch | opensearch-py (sync and async) | 3.10.0 and 2.19.7 | supported |  |
 | Elasticsearch | elasticsearch-py (sync and async) | 9.5.7 and 8.19.26 | supported | An 8.x server needs elasticsearch-py 8.19 (`elasticsearch<9`); client 9 refuses it. |
+| MongoDB | pymongo (sync and async) | 9.0.9 and 8.0.40 | supported |  |
 | DuckDB | duckdb-engine (sync only) | 2.0.1 | supported |  |
 | DuckDB | async (none exists) | - | unsupported | DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`). |
 <!-- End of the backend table -->
@@ -354,6 +360,8 @@ Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main
 [rules-errors]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#errors
 [rules-opensearch]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#opensearch
 [databases-elasticsearch]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#elasticsearch
+[databases-mongodb]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#mongodb
+[usage-mongodb]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#mongodb
 [examples]: https://github.com/hniedner/datatables-backend/tree/main/examples
 [ci]: https://github.com/hniedner/datatables-backend/blob/main/.github/workflows/ci.yml
 [release]: https://github.com/hniedner/datatables-backend/blob/main/.github/workflows/release.yml

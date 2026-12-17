@@ -2126,8 +2126,9 @@ A MongoDB backend behind the same contract.
   escaped regular expression with the `i` option, which gives the answers of the other backends but uses no index for
   a substring; MongoDB Search (`$search`, a separate process with other semantics) is not used. A number is sent as
   every BSON number type that can hold it, since a double does not equal a Decimal128 of the same text (MEASURED
-  2026-12-17 on 9.0.9 and 8.0.40). Where MongoDB answers otherwise than the other backends, section 5 is to say so
-  and `docs/databases.md` to give the measurements, once the live suite has run them (#461, #462).
+  2026-12-17 on 9.0.9 and 8.0.40). Where MongoDB answers otherwise than the other backends, section 5 says so and
+  `docs/databases.md` gives the measurements. CI runs the live suite on 9.0.9 and 8.0.40. Not tested: sharded
+  clusters, sessions, Atlas, DocumentDB, Cosmos DB, FerretDB.
 - **Priority:** should
 
 ## 5. Stated differences
@@ -2459,6 +2460,20 @@ decides. Each difference is stated here; every other answer is the same.
   `parameter` when it names one, and the `draw` when it could be read (PRD-A10), and reads both (PRD-A9).
   - **Between:** A plain `DTParams` body and the dependency `DataTablesParams`
   - **Requirement:** PRD-E6, PRD-A9, PRD-A10
+- On MongoDB a substring search and an exact match fold case one letter at a time, letters outside ASCII included:
+  `k` finds the Kelvin sign and `s` the long s, which OpenSearch does not fold in a value without a cased character
+  outside ASCII (on SQL it is not measured), while `ss` does not find `ß` and `i` does not find a dotted capital `İ`
+  (SPEC-M1.16, docs/databases.md).
+  - **Between:** MongoDB and OpenSearch
+  - **Requirement:** PRD-F9
+- On MongoDB, as on OpenSearch, the global search skips number and date columns, and a column search on one takes one
+  number or one date term; on SQL they are searched as text.
+  - **Between:** SQL and MongoDB
+  - **Requirement:** PRD-F23, PRD-F32, PRD-F33, PRD-F34
+- On MongoDB a field that holds an array is not supported: a filter matches its elements one by one, a list leaves
+  the document out, and an empty array sorts before a missing value (SPEC-M1.18, docs/databases.md).
+  - **Between:** MongoDB and the other backends
+  - **Requirement:** PRD-O2, PRD-R8
 
 ## 6. Release criteria for 1.0
 

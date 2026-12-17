@@ -123,8 +123,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-A14.4** [CI tests] The supported SQL entries other than SQLite's are exactly the dialects and drivers of the
   `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` values in `ci.yml`, each entry's versions are its jobs' image tags (for a job
   without a service, the `uv.lock` version of the package named as the dialect), and the
-  OpenSearch and the Elasticsearch entry's versions are the matrix versions of the `opensearch` and the
-  `elasticsearch` job.
+  OpenSearch, the Elasticsearch and the MongoDB entry's versions are the matrix versions of the `opensearch`, the
+  `elasticsearch` and the `mongodb` job.
 - **SPEC-L1.1** [OS] An answer object whose `body` is the answer, as elasticsearch-py's `ObjectApiResponse` is (no
   `Mapping` itself), is read from its `body`: `fetch_sync` and `fetch` answer the base request and a request whose
   counts run first with the rows and counts the plain answers give, and `partial_answer` reads it as it reads its
@@ -225,7 +225,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-M1.16** [Mongo container] A search and an exact match fold case by simple case folding: `É` finds `é`, `k`
   the Kelvin sign and `s` the long s, but `ss` does not find `ß` and `i` does not find a dotted capital `İ`.
 - **SPEC-M1.17** [Mongo container] `= 1.01` finds a double 1.01 and a Decimal128 `1.01`; `= 12345678901234567.89`
-  finds neither a Decimal128 nor an int 12345678901234568, which its nearest double equals.
+  finds the Decimal128 `12345678901234567.89` but neither the Decimal128 nor the int 12345678901234568, which its
+  nearest double equals.
 - **SPEC-M1.18** [Mongo container] An empty array sorts before a missing or null value, an array by its least element
   ascending (a field of arrays is not supported). On a collection whose default collation ignores case, a column
   declared `fold_case=False` matches `abc` and `ABC` alike, and its list holds one entry for both whose selection finds

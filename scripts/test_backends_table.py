@@ -93,8 +93,8 @@ def test_the_supported_sql_entries_are_the_ci_legs_and_run_their_versions():
     assert supported == sql_legs()
 
 
-@pytest.mark.parametrize('engine', ['opensearch', 'elasticsearch'])
+@pytest.mark.parametrize('engine', ['opensearch', 'elasticsearch', 'mongodb'])
 def test_each_search_entry_runs_the_versions_of_its_job(engine: str):
-    """SPEC-A14.4: the OpenSearch and the Elasticsearch entry, each with the job of its name."""
+    """SPEC-A14.4: the OpenSearch, the Elasticsearch and the MongoDB entry, each with the job of its name."""
     (entry,) = (entry for entry in ENTRIES if entry.engine == engine and entry.status == 'supported')
     assert set(entry.versions) == {leg['version'] for leg in JOBS[engine]['strategy']['matrix']['include']}

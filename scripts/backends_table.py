@@ -29,6 +29,7 @@ NAMES = {
     'elasticsearch': 'Elasticsearch',
     'duckdb': 'DuckDB',
     'oracle': 'Oracle Database',
+    'mongodb': 'MongoDB',
 }
 
 
