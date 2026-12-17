@@ -225,7 +225,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-M1.16** [Mongo container] A search and an exact match fold case by simple case folding: `É` finds `é`, `k`
   the Kelvin sign and `s` the long s, but `ss` does not find `ß` and `i` does not find a dotted capital `İ`.
 - **SPEC-M1.17** [Mongo container] `= 1.01` finds a double 1.01 and a Decimal128 `1.01`; `= 12345678901234567.89`
-  finds neither a Decimal128 nor an int 12345678901234568, which its nearest double equals.
+  finds the Decimal128 `12345678901234567.89` but neither the Decimal128 nor the int 12345678901234568, which its
+  nearest double equals.
 - **SPEC-M1.18** [Mongo container] An empty array sorts before a missing or null value, an array by its least element
   ascending (a field of arrays is not supported). On a collection whose default collation ignores case, a column
   declared `fold_case=False` matches `abc` and `ABC` alike, and its list holds one entry for both whose selection finds

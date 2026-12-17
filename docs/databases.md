@@ -1181,7 +1181,7 @@ in CI) unless an entry says otherwise.
   which folds letters outside ASCII one letter at a time: `É` finds `é`, `k` finds the Kelvin sign and `s` the long
   s. It does not fold one letter into several (`ss` does not find `ß`), and `i` does not find a dotted capital `İ`.
   SQLite, OpenSearch before 3.1 and Elasticsearch 8.19 fold ASCII letters only; OpenSearch from 3.1 on does not fold
-  the Kelvin sign or the long s.
+  the Kelvin sign or the long s in a value without a cased character outside ASCII (its entries above).
 - **How it is known:** MEASURED, pinned by `tests/test_mongodb_live.py`
   (`test_a_search_folds_letters_by_simple_case_folding`, SPEC-M1.16).
 - **Requirement:** PRD-F9.
@@ -1207,7 +1207,8 @@ in CI) unless an entry says otherwise.
   double 1.0 and a Decimal128 `1` are equal, but a double 1.01 is not the Decimal128 `1.01` (the double is slightly
   larger). The library compares a fraction, or a whole number beyond 64 bits, with a field's ints, longs and
   Decimal128s exactly and with its doubles as the nearest double, so `= 1.01` finds both, and
-  `= 12345678901234567.89` finds neither a Decimal128 nor an int 12345678901234568 that its nearest double equals. A
+  `= 12345678901234567.89` finds the Decimal128 `12345678901234567.89` but neither the Decimal128 nor the int
+  12345678901234568 that its nearest double equals. A
   list shows numbers of one text as one entry (SPEC-M1.11).
 - **How it is known:** MEASURED, pinned by `tests/test_mongodb_live.py`
   (`test_a_fraction_finds_its_double_and_its_decimal128_and_nothing_it_only_rounds_to`, SPEC-M1.17) and by the
@@ -1278,7 +1279,8 @@ in CI) unless an entry says otherwise.
   that speak MongoDB's protocol (Amazon DocumentDB, Azure Cosmos DB, FerretDB) are not run, and `fetch` takes no
   session, so it runs outside a transaction. Motor is not supported: it is end of life, and PyMongo's own async
   client replaces it.
-- **How it is known:** READ in `.github/workflows/ci.yml` (job `mongodb`).
+- **How it is known:** READ in `.github/workflows/ci.yml` (job `mongodb`, one server per leg), in the signatures of
+  `fetch` and `fetch_sync` (no session) and in `pyproject.toml` (the `mongodb` extra installs PyMongo only).
 - **Requirement:** PRD-M1.
 
 ## Every backend

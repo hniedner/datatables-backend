@@ -2461,9 +2461,10 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** A plain `DTParams` body and the dependency `DataTablesParams`
   - **Requirement:** PRD-E6, PRD-A9, PRD-A10
 - On MongoDB a substring search and an exact match fold case one letter at a time, letters outside ASCII included:
-  `k` finds the Kelvin sign and `s` the long s, which OpenSearch and Elasticsearch do not fold (on SQL it is not
-  measured), while `ss` does not find `ß` and `i` does not find a dotted capital `İ` (SPEC-M1.16, docs/databases.md).
-  - **Between:** MongoDB and OpenSearch, Elasticsearch
+  `k` finds the Kelvin sign and `s` the long s, which OpenSearch does not fold in a value without a cased character
+  outside ASCII (on SQL it is not measured), while `ss` does not find `ß` and `i` does not find a dotted capital `İ`
+  (SPEC-M1.16, docs/databases.md).
+  - **Between:** MongoDB and OpenSearch
   - **Requirement:** PRD-F9
 - On MongoDB, as on OpenSearch, the global search skips number and date columns, and a column search on one takes one
   number or one date term; on SQL they are searched as text.

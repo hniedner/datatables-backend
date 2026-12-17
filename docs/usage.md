@@ -181,8 +181,8 @@ Source: the docstrings of `partial_answer`, `parse_request` and `DTResponse`.
 
 ## One endpoint for either backend
 
-An application is one backend and one style, so most never need this. Code that serves a SQL table and an OpenSearch
-table through one function types the table with `datatables_backend.AsyncTable` (for `fetch`) or `SyncTable` (for
+An application is one backend and one style, so most never need this. Code that serves tables of several backends
+through one function types the table with `datatables_backend.AsyncTable` (for `fetch`) or `SyncTable` (for
 `fetch_sync`). Each is generic over the handle and the scope the table takes, and a type checker infers both from the
 table you pass:
 
@@ -194,10 +194,11 @@ async def answer[H, S](table: AsyncTable[H, S], params: DTParams, handle: H, sco
     return await table.fetch(params, handle, scope=scope)
 ```
 
-`answer(users, params, session)` then accepts only a SQL handle for a `SQLTable`, and `answer(reports, params, client)`
-only an OpenSearch client for a `SearchTable`; a mismatched pair is a type error. Both tables take `params` and the
-handle by position, so `table.fetch(params, handle)` works for either and `table.fetch(params, client=...)` for
-neither (the handle is `source` on one table and `client` on the other). `scope` is by keyword on both.
+`answer(users, params, session)` then accepts only a SQL handle for a `SQLTable`, `answer(reports, params, client)`
+only an OpenSearch client for a `SearchTable`, and `answer(people, params, database)` only a PyMongo database for a
+`MongoTable`; a mismatched pair is a type error. Every table takes `params` and the handle by position, so
+`table.fetch(params, handle)` works for any and `table.fetch(params, client=...)` for none (the handle is `source`,
+`client` or `database`). `scope` is by keyword on every table.
 
 A table offers no attributes: use `fetch`, `fetch_sync` and the constructor options. The tables name their options
 alike (`MongoTable`, whose handle is a database, too), and the test `tests/test_tables.py` fails when one gains an
