@@ -16,8 +16,8 @@ and the versioning policy is in the README.
 
 ### Documentation
 
-- From 1.0.0 an error code is added only in a major release (the PRD, the README, `DTResponse` and `docs/usage.md`
-  said "a release that says so" and "a later release may add a code").
+- From 1.0.0 an error code is added only in a major release (the PRD, the README, `docs/rules.md`, `DTResponse`
+  and `docs/usage.md` said "a release that says so" and "a later release may add a code").
 - PRD-A10 says why a malformed request is a 422 with FastAPI's `detail` body, not a 400 or RFC 9457's problem details.
 
 ## [0.9.7] - 2026-12-09
