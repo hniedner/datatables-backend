@@ -1,0 +1,663 @@
+"""DataTables from a MongoDB collection, with PyMongo's sync or async client (PRD-M1).
+
+    people = MongoTable('people', [Column('name'), Column('city', field='address.city'), Column('born', type='date')])
+    response = await people.fetch(params, AsyncMongoClient(...)['app'])
+
+The handle is a PyMongo database, ``Database`` for ``fetch_sync`` and ``AsyncDatabase`` for ``fetch``; the table reads
+the collection of its name from it on each request. A collection has no schema, so each column's declared ``type``
+decides how it is compared (a string when none is declared).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+from datetime import datetime
+from decimal import ROUND_CEILING
+from decimal import ROUND_FLOOR
+from decimal import Context
+from decimal import Decimal
+from decimal import Inexact
+import re
+from typing import TYPE_CHECKING
+from typing import Protocol
+from typing import TypedDict
+from typing import assert_never
+from typing import cast
+
+import bson
+from bson import Decimal128
+from bson import ObjectId
+from bson import Regex
+
+from ._plan import MAX_OPTIONS
+from ._plan import AnyEquals
+from ._plan import AnyOneOf
+from ._plan import Capabilities
+from ._plan import Contains
+from ._plan import Days
+from ._plan import Empty
+from ._plan import Equals
+from ._plan import Filter
+from ._plan import Group
+from ._plan import Mistakes
+from ._plan import Not
+from ._plan import OneOf
+from ._plan import Part
+from ._plan import Plan
+from ._plan import Range
+from ._plan import check_declaration
+from ._plan import check_max_options
+from ._plan import check_searchbuilder_options
+from ._plan import day_bounds
+from ._plan import declared_key
+from ._plan import plan
+from ._plan import refused
+from ._plan import too_many_rows
+from .cache import AsyncTotalStore
+from .cache import AsyncWaits
+from .cache import OptionsCache
+from .cache import SyncWaits
+from .cache import TotalStore
+from .cache import check_options_cache
+from .cache import check_total_cache
+from .cache import drive
+from .cache import key_digest
+from .cache import require_sync_store
+from .columns import Column
+from .columns import ColumnType
+from .protocol import ALL_ROWS
+from .protocol import DTParams
+from .protocol import DTResponse
+from .protocol import InvalidFilterError
+from .protocol import SchemaError
+from .rows import RowHooks
+from .rows import check_row_hooks
+
+if TYPE_CHECKING:
+    from pymongo.asynchronous.database import AsyncDatabase
+    from pymongo.synchronous.database import Database
+
+__all__ = ['MongoTable']
+
+#: A filter document, a clause of one, or a projection, as PyMongo sends it
+type _Query = dict[str, object]
+
+#: The document id, and the unique key when the table names none: every collection's documents have a unique one
+_DOCUMENT_ID = '_id'
+
+#: The int64 range: a whole number within it is sent as an int, which MongoDB compares exactly with every number type
+_INT64 = (-(2**63), 2**63 - 1)
+
+#: Decimal128's own arithmetic (IEEE 754-2008 decimal128), with no trap: a value it cannot hold is rounded, and the
+#: ``Inexact`` flag says so
+_DECIMAL128 = Context(prec=34, Emin=-6143, Emax=6144, clamp=1, traps=[])
+
+#: The number types other than Decimal128, which a double bound compares with
+_BINARY_NUMBERS = ['int', 'long', 'double']
+
+
+class _Find(TypedDict):
+    """The keywords of one ``find``: the filter, the fields read, the order and the page."""
+
+    filter: _Query
+    projection: _Query
+    sort: list[tuple[str, int]]
+    skip: int
+    limit: int
+
+
+class _Waits(Protocol):
+    """The database a flow sends its calls through, and the total store it reads through."""
+
+    @property
+    def name(self) -> str: ...
+
+    async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]: ...
+
+    async def count(self, collection: str, flt: _Query) -> int: ...
+
+    async def read_total(self, store: TotalStore | AsyncTotalStore, key: str) -> int | None: ...
+
+    async def write_total(self, store: TotalStore | AsyncTotalStore, key: str, total: int) -> None: ...
+
+
+class _SyncMongo[D: Mapping[str, object]](SyncWaits):
+    """``fetch_sync``'s database in the one flow: each call answers at once."""
+
+    def __init__(self, database: Database[D]) -> None:
+        self.database: Database[D] = database
+
+    @property
+    def name(self) -> str:
+        return self.database.name
+
+    async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]:
+        cursor = self.database[collection].find(**query)
+        return list(cursor)
+
+    async def count(self, collection: str, flt: _Query) -> int:
+        return self.database[collection].count_documents(flt)
+
+
+class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
+    """``fetch``'s database in the one flow: each call is awaited."""
+
+    def __init__(self, database: AsyncDatabase[D]) -> None:
+        self.database: AsyncDatabase[D] = database
+
+    @property
+    def name(self) -> str:
+        return self.database.name
+
+    async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]:
+        cursor = self.database[collection].find(**query)
+        return await cursor.to_list()
+
+    async def count(self, collection: str, flt: _Query) -> int:
+        return await self.database[collection].count_documents(flt)
+
+
+@dataclass(frozen=True)
+class _Request:
+    #: The page's ``find``, whose filter is the whole request's: the limits and the user's filters
+    find: _Find
+    #: The limits alone, the base filter and the scope, which ``recordsTotal`` counts
+    within: _Query
+    #: The request narrows the rows beyond the limits
+    filtered: bool
+    #: The total cache's key; empty when the table has no cache. It belongs to the request, since two async requests
+    #: of one table run half way together.
+    key: str
+
+
+class MongoTable:
+    """A DataTables view of a MongoDB collection. Build it once; ``fetch`` answers each request.
+
+    Args:
+        collection: The name of the collection (or view) to read, in the database passed to ``fetch``.
+        columns: The columns the client may see, search and sort on; only their fields are read. A ``field`` may be a
+            dotted path into sub-documents (``address.city``). ``type`` decides each comparison, a string when it is
+            ``None``; a field holding an array is not supported (its elements would match one by one).
+        unique_key: The name of a declared column, or of several, whose values are unique for every document: the
+            tie-breaker of every order (PRD-O3). ``None`` breaks ties on the document id ``_id``, which every
+            document has and which is unique in a collection (a view that repeats it needs a key of its own).
+        base_filter: A filter document that limits the documents the table shows at all; it applies to
+            ``recordsTotal`` too. For a filter that differs per request, such as a user's documents, pass ``scope`` to
+            ``fetch`` instead.
+        row_hooks: Hooks that shape each row and add ``DT_RowId`` / ``DT_RowData``; a ``RowHooks``, else ``TypeError``.
+        total_cache: Keeps ``recordsTotal`` for requests that filter: a ``TotalCache``, or any ``TotalStore``
+            (``AsyncTotalStore`` for ``fetch`` only), PRD-C18; without a callable ``get`` and ``put``, ``TypeError``.
+        max_options: The most entries of one option list (PRD-R8). Raises ``TypeError`` or ``ValueError`` unless a
+            whole number of at least 1.
+        options_cache: Keeps each option list for its TTL (PRD-C19); an ``OptionsCache``, else ``TypeError``.
+        searchbuilder_options: Whether every answer carries SearchBuilder's option lists (PRD-R8). Raises
+            ``TypeError`` unless a bool.
+
+    The table lists no values yet: a column declared ``options=True``, and ``searchbuilder_options=True``, raise
+    ``SchemaError``.
+    """
+
+    def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
+        self,
+        collection: str,
+        columns: Sequence[Column],
+        *,
+        unique_key: str | Sequence[str] | None = None,
+        base_filter: Mapping[str, object] | None = None,
+        row_hooks: RowHooks | None = None,
+        total_cache: TotalStore | AsyncTotalStore | None = None,
+        max_options: int = MAX_OPTIONS,
+        options_cache: OptionsCache | None = None,
+        searchbuilder_options: bool = False,
+    ) -> None:
+        self._options_cache: OptionsCache | None = check_options_cache(options_cache)
+        self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
+        self._collection: str = collection
+        self._columns: tuple[Column, ...] = tuple(columns)
+        self._base_filter: _Query | None = dict(base_filter) if base_filter else None
+        self._row_hooks: RowHooks = check_row_hooks(row_hooks)
+        self._total_cache: TotalStore | AsyncTotalStore | None = check_total_cache(total_cache)
+        self._max_options: int = check_max_options(max_options)
+        check_declaration(self._columns, _describe)
+        for column in self._columns:
+            _check_field(column)
+        if listed := [column.name for column in self._columns if column.options]:
+            raise SchemaError(
+                f'{", ".join(listed)}: MongoTable lists no values yet, so options=True is not offered. Remove it.'
+            )
+        if self._searchbuilder_options:
+            raise SchemaError(
+                'MongoTable lists no values yet, so searchbuilder_options=True is not offered. Remove it.'
+            )
+        self._unique_key: tuple[Column, ...] = (
+            (Column(_DOCUMENT_ID),) if unique_key is None else declared_key(self._columns, unique_key)
+        )
+        self._projection: _Query = _projection(self._columns)
+
+    async def fetch[D: Mapping[str, object]](
+        self, params: DTParams, database: AsyncDatabase[D], /, *, scope: Mapping[str, object] | None = None
+    ) -> DTResponse:
+        """Answer one request on a database of PyMongo's ``AsyncMongoClient``.
+
+        ``scope`` is a filter document that limits the documents for this request only, together with the table's
+        ``base_filter``, to ``recordsTotal``, ``recordsFiltered`` and the page alike (PRD-F31). It is written in the
+        terms of the stored fields, as ``base_filter`` is, and built by the server from the authenticated user and
+        never from the request: a scope taken from the request would let a client choose another user's documents.
+        Column hooks do not apply to it. ``None``, and an empty mapping, add nothing. Requests with equal scopes may
+        share a cached total; those with different ones never do (PRD-C15).
+
+        A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
+        anything is sent. The page is read first, then the counts; a request for all rows (``length`` -1) counts first
+        (PRD-C11) and is answered when at most the ``max_length`` the request was read with match, else refused with
+        ``page_out_of_range`` and the counts. Any other failure raises, as PyMongo raises it.
+        """
+        return await self._fetch(params, _AsyncMongo(database), scope)
+
+    def fetch_sync[D: Mapping[str, object]](
+        self, params: DTParams, database: Database[D], /, *, scope: Mapping[str, object] | None = None
+    ) -> DTResponse:
+        """``fetch`` on a database of PyMongo's ``MongoClient``, with the same ``scope``.
+
+        Raises:
+            TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await.
+        """
+        if self._total_cache is not None:
+            require_sync_store(self._total_cache)
+        return drive(self._fetch(params, _SyncMongo(database), scope))
+
+    async def _fetch(self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None) -> DTResponse:
+        """``fetch`` and ``fetch_sync``, written once: each call to the database goes through ``waits``."""
+        try:
+            request = self._request(params, scope, waits.name)
+        except InvalidFilterError as found:
+            return refused(params, found)
+        if params.length == ALL_ROWS:
+            return await self._all_rows(params, request, waits)
+        documents = await waits.find(self._collection, request.find)
+        filtered, total = await self._counts(waits, request)
+        return self._response(params, documents, total, filtered)
+
+    def _request(self, params: DTParams, scope: Mapping[str, object] | None, database: str) -> _Request:
+        """What one request sends, built before anything is.
+
+        Raises:
+            InvalidFilterError: the one of the user's mistakes that decides the answer, from the plan.
+        """
+        mistakes = Mistakes()
+        request = plan(params, self._columns, _describe, mistakes)
+        clauses: list[_Query] = []
+        for node in request.filters:
+            with mistakes.part():
+                clauses.append(_compile(node))
+        mistakes.raise_first()
+        limits = [limit for limit in (self._base_filter, dict(scope) if scope else None) if limit]
+        whole = _and([*limits, *clauses])
+        find: _Find = {
+            'filter': whole,
+            'projection': self._projection,
+            'sort': _sort(request, self._unique_key),
+            'skip': params.start,
+            'limit': params.length,  # all rows: `_all_rows` sets it from the filtered count
+        }
+        key = self._total_key(database, limits)
+        return _Request(find=find, within=_and(limits), filtered=request.filtered, key=key)
+
+    async def _all_rows(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
+        """All rows (``length`` -1): the counts first (PRD-C11), then the ``filtered - start`` rows from ``start``. The
+        empty page when ``start`` is at or past the end, with no ``find`` (PRD-C3); a refusal with the counts when more
+        rows match than the request's maximum (PRD-C12). PyMongo reads ``limit`` 0 as no limit, so it is never sent."""
+        filtered, total = await self._counts(waits, request)
+        if params.start >= filtered:
+            return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=[])
+        if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
+            return refusal
+        documents = await waits.find(self._collection, {**request.find, 'limit': filtered - params.start})
+        return self._response(params, documents, total, filtered)
+
+    def _response(
+        self, params: DTParams, documents: Sequence[Mapping[str, object]], total: int, filtered: int
+    ) -> DTResponse:
+        data = [self._row_hooks.apply(self._row(document)) for document in documents]
+        return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=data)
+
+    async def _counts(self, waits: _Waits, request: _Request) -> tuple[int, int]:
+        """``recordsFiltered`` and ``recordsTotal``. A request that filters nothing counts once, and that count is
+        written to the total store; one that filters counts its whole filter, and takes the total from the store, else
+        counts the limits and writes it."""
+        if not request.filtered:
+            total = await waits.count(self._collection, request.within)
+            if self._total_cache is not None:
+                await waits.write_total(self._total_cache, request.key, total)
+            return total, total
+        filtered = await waits.count(self._collection, request.find['filter'])
+        if self._total_cache is None:
+            return filtered, await waits.count(self._collection, request.within)
+        cached = await waits.read_total(self._total_cache, request.key)
+        if cached is not None:
+            return filtered, cached
+        total = await waits.count(self._collection, request.within)
+        await waits.write_total(self._total_cache, request.key, total)
+        return filtered, total
+
+    def _total_key(self, database: str, limits: Sequence[_Query]) -> str:
+        """The total cache's key: the database, the collection and the limits, encoded as BSON so that two values of
+        different types (an ObjectId and its text) never share it. Empty when the table has no cache."""
+        if self._total_cache is None:
+            return ''
+        encoded = bson.encode({'limits': list(limits)}).hex()
+        return key_digest(f'{database} {self._collection} {encoded}')
+
+    def _row(self, document: Mapping[str, object]) -> dict[str, object]:
+        return {column.name: _plain(_get(document, column.source)) for column in self._columns}
+
+
+def _check_field(column: Column) -> None:
+    """Raise ``SchemaError`` for a field MongoDB would read as an operator (a part starting with ``$``) or as no field
+    (an empty part of a dotted path)."""
+    parts = column.source.split('.')
+    if any(not part or part.startswith('$') for part in parts):
+        raise SchemaError(
+            f'The column "{column.name}" reads the field {column.source!r}, which MongoDB does not read as a field: '
+            'name it without a leading "$" and without an empty part between dots.'
+        )
+
+
+def _projection(columns: Sequence[Column]) -> _Query:
+    """Each column's field, but one inside another that is read (``a.b`` when ``a`` is): MongoDB refuses the two
+    together. The document id is left out unless a column reads it."""
+    fields = list(dict.fromkeys(column.source for column in columns))
+    kept = [field for field in fields if not any(field.startswith(f'{other}.') for other in fields)]
+    projection: _Query = dict.fromkeys(kept, 1)
+    if not any(field == _DOCUMENT_ID or field.startswith(f'{_DOCUMENT_ID}.') for field in kept):
+        projection[_DOCUMENT_ID] = 0
+    return projection
+
+
+def _type_of(column: Column) -> ColumnType:
+    return column.type or 'string'
+
+
+def _describe(column: Column) -> Capabilities:
+    """Every column can be sorted by unless declared not to, and holds a whole value. Only a string takes part in the
+    global search: a number or a date would be matched as text only through ``$toString``, which no index serves
+    (#463). A column search on a number or a date is one value."""
+    kind = _type_of(column)
+    orderable = True if column.orderable is None else column.orderable
+    return Capabilities(kind, orderable, searched=kind == 'string', whole_string=True)
+
+
+def _and(clauses: Sequence[_Query]) -> _Query:
+    """Every clause; with none, the filter that matches every document."""
+    return {'$and': list(clauses)} if clauses else {}
+
+
+def _folds(column: Column) -> bool:
+    """Whether an exact match ignores case: not when the column is declared ``fold_case=False`` (a SearchPanes
+    selection is too, PRD-F47) or a hook transforms what is searched for (PRD-D21, PRD-F9)."""
+    return column.fold_case and column.search_value is None
+
+
+def _pattern(value: str, *, start: bool, end: bool) -> str:
+    """``value`` as a pattern that matches it and nothing else, anchored at the ``start`` and the ``end`` of the whole
+    string by ``\\A`` and ``\\z``: ``^``, ``$`` and ``\\Z`` also match at a line's end (MEASURED 2026-12-17). Python's
+    ``re.escape`` writes a backslash before every character PCRE reads as syntax, and never before a letter or a
+    digit, where PCRE reads a class."""
+    return f'{r"\A" if start else ""}{re.escape(value)}{r"\z" if end else ""}'
+
+
+def _matches(field: str, value: str, *, start: bool = False, end: bool = False) -> _Query:
+    return {field: {'$regex': _pattern(value, start=start, end=end), '$options': 'i'}}
+
+
+def _compile(node: Filter | Group) -> _Query:
+    """The clause of one node of the plan."""
+    if isinstance(node, Group):
+        return {'$and' if node.logic == 'AND' else '$or': [_compile(item) for item in node.items]}
+    return _filter_clause(node)
+
+
+def _filter_clause(node: Filter) -> _Query:
+    """The clause of one filter: the kind of ``node`` picks the family that builds it, and ``assert_never`` makes a
+    kind the plan gains and no arm handles a type error."""
+    match node:
+        case Not() | Empty():
+            return _wrapper_clause(node)
+        case Contains() | Part():
+            return _text_clause(node)
+        case Equals() | OneOf():
+            return _values_clause(node)
+        case Range() | Days():
+            return _range_clause(node)
+        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
+            assert_never(node)
+
+
+def _wrapper_clause(node: Not | Empty) -> _Query:
+    """A negation or an empty test. "Empty" is a missing or null field, and on a string column ``''`` too (PRD-F26);
+    any other negation keeps the documents its condition does not match, a missing or null value among them
+    (PRD-F37)."""
+    field = node.column.source
+    match node:
+        case Not(node=Empty() as empty):
+            return {field: {'$nin': [None, '']}} if empty.type == 'string' else {field: {'$ne': None}}
+        case Not():
+            return {'$nor': [_compile(node.node)]}
+        case Empty():
+            return _empty(field, node.type)
+        case _:  # pragma: no cover  # unreachable, as in _compile
+            assert_never(node)
+
+
+def _empty(field: str, kind: ColumnType) -> _Query:
+    return {field: {'$in': [None, '']}} if kind == 'string' else {field: {'$eq': None}}
+
+
+def _text_clause(node: Contains | Part) -> _Query:
+    """A word or a part of a string, in any case (PRD-F9): the plan lets no hooked column through to one."""
+    field = node.column.source
+    match node:
+        case Contains():
+            return _matches(field, node.value)
+        case Part():
+            return _matches(field, node.value, start=node.where == 'start', end=node.where == 'end')
+        case _:  # pragma: no cover  # unreachable, as in _compile
+            assert_never(node)
+
+
+def _values_clause(node: AnyEquals | AnyOneOf) -> _Query:
+    match node:
+        case Equals():
+            return _equals_clause(node)
+        case OneOf():
+            return _one_of(node)
+        case _:  # pragma: no cover  # unreachable, as in _filter_clause
+            assert_never(node)
+
+
+def _equals_clause(node: AnyEquals) -> _Query:
+    field = node.column.source
+    match node.type:
+        case 'number':
+            return {field: _number_equals(node.value)}
+        case 'boolean':
+            return {field: {'$eq': node.value}}
+        case 'string' if _folds(node.column):
+            return _matches(field, str(node.value), start=True, end=True)
+        case 'string':  # the hook's result, or the text, as it is (PRD-D15, PRD-D21)
+            return {field: {'$eq': node.value}}
+
+
+def _one_of(node: AnyOneOf) -> _Query:
+    """A list of exact values, and the documents with no value where the list holds an empty entry (PRD-F17,
+    PRD-F20), which is never one of the values."""
+    field = node.column.source
+    clauses = _listed(node) if node.values else []
+    if node.empty:
+        clauses.append(_empty(field, node.type))
+    return clauses[0] if len(clauses) == 1 else {'$or': clauses}
+
+
+def _listed(node: AnyOneOf) -> list[_Query]:
+    """The clauses of a list's values: a day each as ``=`` gives it, else one ``$in``, of every number each value is
+    sent as, or of patterns on a string column that folds."""
+    field = node.column.source
+    match node.type:
+        case 'date':
+            return [_days_clause(field, *day_bounds(day)) for day in node.values]
+        case 'number':
+            return [{field: {'$in': [each for value in node.values for each in _numbers(value)]}}]
+        case 'string' if _folds(node.column):
+            return [{field: {'$in': [Regex(_pattern(str(value), start=True, end=True), 'i') for value in node.values]}}]
+        case _:
+            return [{field: {'$in': list(node.values)}}]
+
+
+def _days_clause(field: str, start: date | None, end: date | None) -> _Query:
+    """The days from ``start``, included, up to ``end``, not included, as BSON dates at UTC midnight; with both open
+    (``<=`` the last day there is, PRD-F24) every document whose field is a date."""
+    if start is None and end is None:
+        return {field: {'$type': 'date'}}
+    bounds: _Query = {}
+    if start is not None:
+        bounds['$gte'] = _midnight(start)
+    if end is not None:
+        bounds['$lt'] = _midnight(end)
+    return {field: bounds}
+
+
+def _midnight(day: date) -> datetime:
+    """``day``'s start as PyMongo sends a date: a naive datetime, read as UTC."""
+    return datetime(day.year, day.month, day.day)  # PyMongo reads a naive datetime as UTC
+
+
+# -- numbers ---
+
+
+def _whole(value: int | Decimal) -> int | None:
+    """``value`` as an int when it is a whole number within int64, which MongoDB compares exactly with every number
+    type; else None."""
+    if isinstance(value, Decimal):
+        if value != value.to_integral_value():
+            return None
+        value = int(value)
+    return value if _INT64[0] <= value <= _INT64[1] else None
+
+
+def _numbers(value: int | Decimal) -> list[object]:
+    """The BSON numbers that equal ``value``: the int, for a whole number within int64; else the nearest double, unless
+    it overflows, and the Decimal128 when 34 digits hold ``value`` exactly. A double does not equal a Decimal128 of
+    the same text (1.01, MEASURED 2026-12-17), so a value is sent as both."""
+    whole = _whole(value)
+    if whole is not None:
+        return [whole]
+    exact = Decimal(value)
+    found: list[object] = []
+    if abs(double := float(exact)) != float('inf'):
+        found.append(double)
+    context = _DECIMAL128.copy()
+    rounded = context.create_decimal(exact)
+    if not context.flags[Inexact]:
+        found.append(Decimal128(rounded))
+    return found
+
+
+def _number_equals(value: int | Decimal) -> _Query:
+    numbers = _numbers(value)
+    return {'$eq': numbers[0]} if _whole(value) is not None else {'$in': numbers}
+
+
+def _range_clause(node: Range | Days) -> _Query:
+    """A range of days (``_days_clause``) or of numbers (``_number_range``)."""
+    if isinstance(node, Days):
+        return _days_clause(node.column.source, node.start, node.end)
+    return _number_range(node)
+
+
+def _number_range(node: Range) -> _Query:
+    """A number between bounds. Whole bounds within int64 are compared exactly, as one condition. A bound of any other
+    number is compared as a Decimal128 with the field's Decimal128 values and as the nearest double with its other
+    numbers, as ``=`` sends both (``_numbers``)."""
+    field = node.column.source
+    bounds = [
+        (bound, op)
+        for bound, op in (
+            (node.lower, '$gte' if node.lower is not None and node.lower.included else '$gt'),
+            (node.upper, '$lte' if node.upper is not None and node.upper.included else '$lt'),
+        )
+        if bound is not None
+    ]
+    if all(_whole(bound.value) is not None for bound, _ in bounds):
+        return {field: {op: _whole(bound.value) for bound, op in bounds}}
+    decimal: _Query = {'$type': 'decimal'}
+    binary: _Query = {'$type': list(_BINARY_NUMBERS)}
+    for bound, op in bounds:
+        whole = _whole(bound.value)
+        if whole is not None:
+            decimal[op] = binary[op] = whole
+            continue
+        exact = Decimal(bound.value)
+        binary[op] = float(exact)
+        decimal_op, decimal_bound = _decimal_bound(exact, op)
+        decimal[decimal_op] = decimal_bound
+    return {'$or': [{field: decimal}, {field: binary}]}
+
+
+def _decimal_bound(value: Decimal, op: str) -> tuple[str, Decimal128]:
+    """``op`` against ``value`` as a condition on Decimal128 values. A value 34 digits do not hold is no Decimal128,
+    so no Decimal128 equals it: a lower bound is the next Decimal128 above it, included, and an upper bound the next
+    one below it, included."""
+    lower = op in {'$gt', '$gte'}
+    context = _DECIMAL128.copy()
+    context.rounding = ROUND_CEILING if lower else ROUND_FLOOR
+    rounded = context.create_decimal(value)
+    if not context.flags[Inexact]:
+        return op, Decimal128(rounded)
+    return ('$gte' if lower else '$lte'), Decimal128(rounded)
+
+
+# -- order and rows ---
+
+
+def _sort(request: Plan, key: tuple[Column, ...]) -> list[tuple[str, int]]:
+    """The user's order, then the unique key (PRD-O3) in the direction of the first applied entry, ascending when
+    there is none (PRD-O4). A field is named once, by its first entry: PyMongo keeps the last pair of a field, so a
+    key on a field the order names (``_id`` under a column that reads it) would undo the direction asked for. MongoDB
+    sorts a missing or null value lowest, as PRD-O2 asks."""
+    descending = bool(request.order) and request.order[0].descending
+    entries = [(item.column.source, item.descending) for item in request.order]
+    entries += [(column.source, descending) for column in key]
+    first = dict(reversed(entries))  # each field with its first entry's direction, in the order of its first entry
+    return [(field, -1 if first.pop(field) else 1) for field, _ in entries if field in first]
+
+
+def _get(document: Mapping[str, object], path: str) -> object:
+    """``document[path]``, or the value at a dotted path through sub-documents; None where it is missing."""
+    if path in document:
+        return document[path]
+    node = document
+    *parents, last = path.split('.')
+    for part in parents:
+        child = node.get(part)
+        if not isinstance(child, Mapping):
+            return None
+        node = cast('Mapping[str, object]', child)  # a BSON document's keys are text
+    return node.get(last)
+
+
+def _plain(value: object) -> object:
+    """``value`` with each ``ObjectId`` as its hex text and each ``Decimal128`` as a ``Decimal``, inside sub-documents
+    and lists too, so the row is plain JSON-ready data."""
+    match value:
+        case ObjectId():
+            return str(value)
+        case Decimal128():
+            return value.to_decimal()
+        case Mapping():
+            return {key: _plain(each) for key, each in cast('Mapping[str, object]', value).items()}
+        case list():
+            return [_plain(each) for each in cast('list[object]', value)]
+        case _:
+            return value

@@ -43,6 +43,8 @@ opensearch = ["opensearch-py>=2.6"]
 opensearch-async = ["opensearch-py[async]>=2.6"]
 elasticsearch = ["elasticsearch>=8.19"]
 elasticsearch-async = ["elasticsearch[async]>=8.19"]
+# One extra for both modes: PyMongo ships its sync and its async client (4.13 is the first with a stable async API).
+mongodb = ["pymongo>=4.13"]
 fastapi = ["fastapi>=0.133", "python-multipart>=0.0.9"]
 
 [project.urls]
@@ -68,6 +70,7 @@ dev = [
     "pytest-asyncio>=0.24",
     "pytest-cov>=5.0",
     "python-multipart>=0.0.9",
+    "pymongo>=4.13",
     "pyyaml>=6.0",
     "ruff>=0.8",
     "sqlalchemy[asyncio]>=2.0.31",
