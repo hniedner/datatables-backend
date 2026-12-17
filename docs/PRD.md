@@ -2105,7 +2105,7 @@ An Elasticsearch backend behind the same contract.
   an 8.x server needs elasticsearch-py 8 (client 9 is refused, MEASURED 2026-12-16), and elasticsearch-py 8.19 is the
   oldest client tested. Where Elasticsearch answers otherwise than OpenSearch, section 5 says so and
   `docs/databases.md` gives the measurements. Not tested: security, Serverless, Elastic Cloud, several nodes.
-- **Priority:** later
+- **Priority:** should
 
 ## 5. Stated differences
 
