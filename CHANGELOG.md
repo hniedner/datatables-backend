@@ -5,6 +5,16 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-18
+
+This release changes only the documentation and the package's metadata. The PyPI page, the README and the
+documentation site now say that 1.4.0's `DjangoTable` answers a DataTable from Django models. The library's code is
+the same as in 1.4.0.
+
+**Upgrade impact:** none; nothing in the Python API or on the wire changes.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Documentation
 
 - The README's first sentence, the package description and the site's description now name Django models.
