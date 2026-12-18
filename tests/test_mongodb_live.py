@@ -285,7 +285,7 @@ def test_a_date_after_the_last_day_is_found_as_that_day_and_one_before_the_first
     instant Python holds keep their own day. PyMongo cannot read the dates outside them back, so each request reads a
     page of one document that holds neither and counts the rest (`recordsFiltered`). Catches a `$dateToString` that is
     not guarded, which fails the whole query on a year outside 0 to 9999 (MEASURED on 9.0.9 and 8.0.40), a later date
-    that is not counted as the last day, and a guard that also takes the first or the last instant."""
+    that is not counted as the last day, and a guard that also takes the first instant."""
     db = holding(
         database,
         {'v': datetime(9999, 12, 31, 12)},

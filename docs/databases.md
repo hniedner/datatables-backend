@@ -1249,9 +1249,8 @@ in CI) unless an entry says otherwise.
 - **What you see:** a number or a date column takes part in the global and column searches as its text, as on SQL
   (PRD-F23): `7` finds 7, 17 and a double 7.0. A double is written as Python's `repr` writes it, a whole one without
   `.0` (`-0`), with an exponent from a magnitude of 1e16 up and below 1e-4 (`1e+16`, `1e-05`), but `NaN`, `Infinity`
-  and `-Infinity` for Python's `nan`, `inf` and `-inf`. A
-  Decimal128 is written as stored, its trailing zeros and its exponent kept: `12.50`, and `1E+3`, which `1000` does
-  not find. A date is its UTC day, `YYYY-MM-DD`; one after 9999-12-31 is searched as that day (PRD-F24), and one
+  and `-Infinity` for Python's `nan`, `inf` and `-inf`. A Decimal128 is written as stored, its trailing zeros and its
+  exponent kept: `12.50`, and `1E+3`, which `1000` does not find. A date is its UTC day, `YYYY-MM-DD`; one after 9999-12-31 is searched as that day (PRD-F24), and one
   before 0001-01-01 has no text. A value of another type in a number or a date field (a string, an array, a
   sub-document) has no text either, so a word does not find it and a negated word keeps it.
 - **What it costs:** the text is computed for every document the other conditions leave, and no index serves it.
