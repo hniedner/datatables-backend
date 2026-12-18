@@ -869,14 +869,6 @@ def test_many_is_a_bool():
         MongoTable('people', [Column('name'), many('tags', many='no')])
 
 
-def test_a_list_of_a_many_column_is_refused_until_lists_read_several_values():
-    """SPEC-D24.6, #489, #493: the lists of a column of several values are not answered yet, so `options=True` on one is
-    refused when the table is built, not answered with the documents that hold one value. Catches a list that leaves out
-    every array, which the pipeline of a column of one value does."""
-    with pytest.raises(SchemaError, match=r'"tags".*many=True'):
-        MongoTable('people', [Column('name'), many('tags', options=True)])
-
-
 # -- the option lists ---
 
 LISTED = [
@@ -1020,6 +1012,24 @@ async def test_lists_are_in_order_with_one_entry_per_text_and_the_empty_entry_la
     assert [entry.value for entry in response.columnControl['age']] == ['1', '1.01', '9', '10', '']
     assert response.searchBuilder is not None
     assert [entry.value for entry in response.searchBuilder.options['age']] == ['1', '1.01', '9', '10']
+
+
+@MODES
+async def test_a_many_column_is_listed_from_its_elements_unwound_after_the_limits(mode: str):
+    """SPEC-D24.12: PRD-D24, PRD-R8, #493: a column of several values declared `options=True` builds, and its list is one
+    `aggregate` that matches the limits first and unwinds the elements before it groups them, so an array is listed
+    by its elements (`tests/test_mongodb_live.py` pins what the server counts); the groups it answers are the entries,
+    the empty group last. Catches the refusal of `options=True` kept, the pipeline of a column of one value, which
+    leaves out every array, and a list read beyond the base filter."""
+    base = {'tenant': 'a'}
+    listed = MongoTable('people', [Column('name'), many('tags', options=True)], base_filter=base)
+    db = database(mode, groups=lambda _: [group('b', 2), group('a', 3), group(None, 1)])
+    response = await fetch(listed, request('name', 'tags', **PANES), db)
+    assert pane_options(response, 'tags') == {'a': (3, 3), 'b': (2, 2), None: (1, 1)}
+    [stages] = db.aggregates
+    operators = [next(iter(stage)) for stage in stages]
+    assert operators[0] == '$match' and base in flat(stages[0]['$match']), stages
+    assert '$unwind' in operators and '$group' in operators[operators.index('$unwind') :], operators
 
 
 def test_a_column_over_max_options_gets_no_list_and_one_warning(caplog: pytest.LogCaptureFixture):

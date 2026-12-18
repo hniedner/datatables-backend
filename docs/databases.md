@@ -1224,13 +1224,15 @@ in CI) unless an entry says otherwise.
   non-empty one by its least element ascending.
 - **What to do:** declare a field of several values `Column(..., many=True)` (PRD-D24): any element then matches, a
   range holds on one element (through `$elemMatch`, beside the same bounds on a scalar, which `$elemMatch` does not
-  match), "empty" is no element that is not empty, and the row value is a list. Such a column is not sorted by, and its
-  option lists are not answered yet (#493). A path through an array of sub-documents and an array of arrays stay
-  unsupported.
+  match), "empty" is no element that is not empty, and the row value is a list. Such a column is not sorted by; its
+  option lists unwind each document's distinct elements (`$setUnion` after a double is read as the decimal its
+  `$toString` text names, so 1, 1.0 and a Decimal128 `1` are one element), and an entry counts documents; such a list
+  took about 3.3 times as long as one of a column of one value (decision 025). A path
+  through an array of sub-documents and an array of arrays stay unsupported.
 - **How it is known:** MEASURED, pinned by `tests/test_mongodb_live.py`
   (`test_an_empty_array_sorts_before_a_missing_value`,
   `test_a_list_leaves_out_arrays_and_merges_a_number_of_three_types`, SPEC-M1.18, SPEC-M1.11; for `many=True`
-  SPEC-D24.7 to SPEC-D24.11 on 9.0.9 and 8.0.40, MEASURED 2026-12-18 UTC).
+  SPEC-D24.7 to SPEC-D24.11 and SPEC-D24.13 to SPEC-D24.17 on 9.0.9 and 8.0.40, MEASURED 2026-12-18 UTC).
 - **Requirement:** PRD-O2, PRD-R8, PRD-D24.
 
 ### An index on a listed field does not serve its list

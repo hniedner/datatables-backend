@@ -11,6 +11,12 @@ documents hold the property's columns as an adopter would store them: `id` and `
 strings, `d` as a date at UTC midnight, `b` as a boolean and `m` as a Decimal128, so the evaluator compares `m`
 exactly (`numeric='exact'`). A NULL cell is a field the document does not hold. Each example replaces the documents.
 
+Columns of several values (PRD-D24, #489, #493) have a property of their own: the same cases with one to four of `s`,
+`t`, `n` and `d` declared `many=True`, their cells arrays, scalars, `[]` or missing; the evaluator reads them as
+lists, and the lists of each such column, SearchPanes' totals and counts, ColumnControl's and SearchBuilder's values,
+are compared with its `option_list` too. Its `n` holds whole numbers only, as an int, a double or a Decimal128: a
+double and a Decimal128 of one fraction in one document are pinned by `tests/test_mongodb_live.py`.
+
 PRD-O6, the order of text: MongoDB's simple collation. The leg measures it once, with a plain `find` sorted on `s` over
 the documents of `STRINGS`, not through the library, and passes that order to the evaluator; it is not asserted.
 """
@@ -33,26 +39,39 @@ from pymongo import MongoClient
 import pytest
 
 from datatables_backend import Column
+from datatables_backend import DTParams
+from datatables_backend import DTResponse
 from datatables_backend import parse_request
 from datatables_backend.mongodb import MongoTable
 
 from .conftest import MONGODB_DATABASE
 from .conftest import MONGODB_URL
+from .conftest import chance
 from .conftest import mongodb_live
 from .conftest import server_examples
+from .reference_evaluator import Answer
 from .reference_evaluator import Declared
 from .reference_evaluator import Engine
+from .reference_evaluator import Kind
+from .reference_evaluator import Refusal
 from .reference_evaluator import evaluate
+from .reference_evaluator import matched
+from .reference_evaluator import option_list
+from .test_reference_properties import DATES
+from .test_reference_properties import NUMBERS
 from .test_reference_properties import PANE_SELECTABLE
+from .test_reference_properties import RANGED
 from .test_reference_properties import STRINGS
 from .test_reference_properties import TYPED_EXAMPLES
 from .test_reference_properties import answer_of
 from .test_reference_properties import cases
+from .test_reference_properties import cleared
 from .test_reference_properties import counting_requests
 from .test_reference_properties import engine_for
 from .test_reference_properties import events
 from .test_reference_properties import extension_options_find_their_rows
 from .test_reference_properties import extension_selection
+from .test_reference_properties import joined
 from .test_reference_properties import options_find_their_counts
 from .test_reference_properties import options_find_their_totals
 from .test_reference_properties import pinned
@@ -85,7 +104,10 @@ class Leg:
 
 
 def stored(value: Any) -> Any:
-    """A cell as the document holds it: a day as a datetime at UTC midnight, a decimal as a Decimal128."""
+    """A cell as the document holds it: a day as a datetime at UTC midnight, a decimal as a Decimal128, a list (a
+    field of several values) element by element."""
+    if isinstance(value, list):
+        return [stored(element) for element in value]  # pyright: ignore[reportUnknownVariableType]
     if isinstance(value, date):
         return datetime(value.year, value.month, value.day)
     if isinstance(value, Decimal):
@@ -166,6 +188,180 @@ def test_the_mongodb_backend_answers_as_the_reference_evaluator(
     assert synced == expected, '`fetch_sync` and the reference evaluator answer differently'
     fetched = answer_of(leg.runner.run(table.fetch(params, leg.async_database)))
     assert fetched == expected, '`fetch` and the reference evaluator answer differently'
+
+
+# -- columns of several values (PRD-D24, #489, #493) ---
+
+#: The columns of the property that may hold several values: the two string columns, the integer one and the date one.
+#: `id` is the key; `b` and `m` stay single
+SEVERAL = ('s', 't', 'n', 'd')
+#: The elements a column of several values draws beside its own cell: its values, null, and on `n` whole numbers
+#: stored as a double or a Decimal128, which a list merges with the int of that value (SPEC-M1.11)
+ELEMENTS: dict[str, list[Any]] = {
+    's': [*STRINGS, None],
+    't': [*STRINGS, None],
+    'n': [*NUMBERS, 7.0, Decimal(7), 0.0, Decimal(-7), 70.0, None],
+    'd': [*DATES, None],
+}
+#: The modes of SearchPanes' counts: equal to the totals, and the two read under the request's filters (PRD-R8)
+PANE_MODES: list[dict[str, bool]] = [{}, {'cascade': True}, {'viewTotal': True}]
+
+
+@st.composite
+def several(draw: st.DrawFn, name: str, cell: Any) -> Any:
+    """A cell of the column ``name`` of several values, from the cell the property drew: mostly an array that holds it
+    beside up to three more elements, now and then one of them twice; else the cell as a scalar, `[]` or a missing
+    field."""
+    form = draw(st.sampled_from(['array', 'array', 'array', 'scalar', 'empty', 'missing']))
+    if form != 'array':
+        return {'scalar': cell, 'empty': [], 'missing': None}[form]
+    elements = [*([] if cell is None else [cell]), *draw(st.lists(st.sampled_from(ELEMENTS[name]), max_size=3))]
+    if elements and draw(chance(3)):
+        elements.append(draw(st.sampled_from(elements)))
+    return elements
+
+
+@st.composite
+def several_cases(draw: st.DrawFn) -> tuple[list[dict[str, Any]], tuple[Declared, ...], dict[str, Any], frozenset[str]]:
+    """The property's case with one to four of `SEVERAL` declared `many=True`: their cells from `several`, the columns
+    unorderable (`orderable=True` raises `SchemaError` on one, PRD-D24) and no order entry on them, and SearchPanes'
+    options in one of `PANE_MODES`."""
+    rows, drawn, body = draw(cases())
+    names: frozenset[str] = frozenset(draw(st.lists(st.sampled_from(SEVERAL), min_size=1, max_size=4, unique=True)))
+    for row in rows:
+        for name in sorted(names):
+            row[name] = draw(several(name, row[name]))
+    decl: tuple[Declared, ...] = tuple(
+        (name, kind, searchable, orderable and name not in names) for name, kind, searchable, orderable in drawn
+    )
+    datas = [column['data'] if isinstance(column['data'], str) else None for column in body['columns']]
+    body['order'] = [entry for entry in body['order'] if datas[entry['column']] not in names]
+    body['searchPanes_options'] = {'viewCount': True, **draw(st.sampled_from(PANE_MODES))}
+    if draw(st.booleans()):
+        aimed(draw, rows, body, draw(st.sampled_from(sorted(names))))
+    return rows, decl, body, names
+
+
+def aimed(draw: st.DrawFn, rows: list[dict[str, Any]], body: dict[str, Any], name: str) -> None:
+    """A criterion on the column ``name`` of several values that only PRD-D24's reading of an array answers right, with
+    no other filter half the time: on a string column `null`, `!null`, `=`, `!=` or `!contains`, which `[]`, `['']`
+    and `['', 'a']` tell apart from a test of each element; on `n` or `d` a range, or a day, that a row's two elements
+    straddle with none of them within it (`[1, 10]` is not between 4 and 6). The random draw reaches such a request in
+    too few examples to catch a range met by two elements, or "empty" as `$in` of the empty values (measured with the
+    two mutants: 300 examples passed)."""
+    if draw(st.booleans()):
+        cleared(body)
+    if name in RANGED:
+        pool = RANGED[name]
+        low = draw(st.integers(1, len(pool) - 2))
+        high = draw(st.integers(low, len(pool) - 2))
+        if rows:
+            draw(st.sampled_from(rows))[name] = [pool[low - 1], pool[high + 1]]
+        condition = draw(st.sampled_from(['between', '!between', *(['='] if name == 'd' else [])]))
+        values = [str(pool[low]), str(pool[high])] if condition != '=' else [str(pool[low])]
+    else:
+        condition = draw(st.sampled_from(['null', '!null', '=', '!=', '!contains']))
+        values = [] if condition.endswith('null') else [draw(st.sampled_from(['a', 'red', 'A', 'b a']))]
+    joined(body, {'origData': name, 'data': name, 'condition': condition, 'value': values})
+
+
+def listed_of(decl: tuple[Declared, ...], names: frozenset[str]) -> dict[str, Kind]:
+    """The columns of several values `several_table` lists, with their kinds: a searchable string or number one."""
+    return {
+        name: kind
+        for name, kind, searchable, _ in decl
+        if name in names and searchable and kind in ('string', 'number')
+    }
+
+
+def several_table(decl: tuple[Declared, ...], names: frozenset[str]) -> MongoTable:
+    """`table_of`'s table with the columns ``names`` declared `many=True`, those `listed_of` names `options=True`, and
+    SearchBuilder's lists on."""
+    listed = listed_of(decl, names)
+    columns = [
+        Column(
+            name,
+            type=None if kind == 'string' else 'number' if kind == 'decimal' else kind,
+            searchable=searchable,
+            orderable=orderable,
+            many=name in names,
+            options=name in listed,
+        )
+        for name, kind, searchable, orderable in decl
+    ]
+    return MongoTable(COLLECTION, columns, unique_key='id', searchbuilder_options=True)
+
+
+def lists_of(response: DTResponse) -> dict[str, dict[str, list[Any]]]:
+    """The lists an answer carries: SearchPanes' as `(value, total, count)`, ColumnControl's and SearchBuilder's as
+    their values."""
+    panes = response.searchPanes.options if response.searchPanes is not None else {}
+    builder = response.searchBuilder.options if response.searchBuilder is not None else {}
+    return {
+        'searchPanes': {
+            key: [(entry.value, entry.total, entry.count) for entry in entries] for key, entries in panes.items()
+        },
+        'columnControl': {
+            key: [option.value for option in entries] for key, entries in (response.columnControl or {}).items()
+        },
+        'searchBuilder': {key: [option.value for option in entries] for key, entries in builder.items()},
+    }
+
+
+def expected_lists(
+    case: tuple[list[dict[str, Any]], tuple[Declared, ...], DTParams, frozenset[str]], reading: Engine, refused: bool
+) -> dict[str, dict[str, list[Any]]]:
+    """PRD-R8, PRD-D24, #493 as the evaluator reads them: each listed column the request names, by its `data`, has
+    its entries over every row (`option_list`); ColumnControl's are their values, the empty one as `''`; a refused
+    answer carries those only. Else SearchPanes' entries with their totals and, in the cascade and view-total modes,
+    each count over the rows the request keeps (`matched`), 0 for a value none of them holds; SearchBuilder's are the
+    values without the empty entry."""
+    rows, decl, params, names = case
+    listed = listed_of(decl, names)
+    keys = [key for key in dict.fromkeys(column.data for column in params.columns) if key in listed]
+    totals = {key: option_list(listed[key], key, rows, reading) for key in keys}
+    controls = {key: ['' if value is None else value for value, _ in entries] for key, entries in totals.items()}
+    if refused:
+        return {'searchPanes': {}, 'columnControl': controls, 'searchBuilder': {}}
+    modes = params.searchPanes_options
+    kept = matched(decl, rows, params, reading, many=names) if modes is not None and modes.counted else None
+    assert not isinstance(kept, Refusal)
+    panes: dict[str, list[Any]] = {}
+    for key, entries in totals.items():
+        counts = dict(option_list(listed[key], key, kept, reading)) if kept is not None else dict(entries)
+        panes[key] = [(value, total, counts.get(value, 0)) for value, total in entries]
+    builder = {key: [value for value, _ in entries if value is not None] for key, entries in totals.items()}
+    return {'searchPanes': panes, 'columnControl': controls, 'searchBuilder': builder}
+
+
+@server_examples(SERVER_EXAMPLES)
+@given(several_cases())
+def test_columns_of_several_values_answer_and_list_as_the_reference_evaluator(
+    leg: Leg, case: tuple[list[dict[str, Any]], tuple[Declared, ...], dict[str, Any], frozenset[str]]
+):
+    """SPEC-D24.17: PRD-D24, PRD-R8, #489, #493: with columns of several values, whose cells are arrays (with duplicate and empty
+    elements, numbers of three types), scalars, `[]` and missing fields, the rows, their order and both counts, or the
+    error code, of `fetch_sync` and of `fetch` equal the evaluator's, and so do the lists of every listed column:
+    SearchPanes' totals, each a value's documents counted once, and its counts under the request's filters,
+    ColumnControl's and SearchBuilder's values. Catches a filter that reads an array otherwise than PRD-D24 (a range met
+    by two elements, a negation of each element, an empty test of each element), a list that leaves out arrays, counts
+    each element or each empty element, and counts read without the request's filters."""
+    rows, decl, body, names = case
+    params = parse_request(body)
+    expected = evaluate(decl, rows, params, engine=leg.reading, many=names)
+    wanted = expected_lists((rows, decl, params, names), leg.reading, refused=isinstance(expected, Refusal))
+    if isinstance(expected, Answer):
+        panes = wanted['searchPanes'].values()
+        if any(sum(total for _, total, _ in entries) > len(rows) for entries in panes):
+            event('several: the totals of a list add up to more than the rows')
+        if any(count not in (0, total) for entries in panes for _, total, count in entries):
+            event('several: a count under the filters is neither 0 nor its total')
+    table = several_table(decl, names)
+    load(leg, rows)
+    synced = table.fetch_sync(params, leg.database)
+    assert (answer_of(synced), lists_of(synced)) == (expected, wanted), '`fetch_sync` and the evaluator part'
+    fetched = leg.runner.run(table.fetch(params, leg.async_database))
+    assert (answer_of(fetched), lists_of(fetched)) == (expected, wanted), '`fetch` and the evaluator part'
 
 
 PANE_COLUMNS = [

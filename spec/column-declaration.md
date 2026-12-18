@@ -327,8 +327,8 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   of several values; a column search `7` on the number one is `$eq` 7, and one day on the date one is that day's span.
 - **SPEC-D24.5** [Mongo] Recording, through `fetch_sync` and `fetch`: a row's value of a column of several values is
   a list: a scalar a list of one, a missing field, null and `[]` `[]`, each element converted as any value is.
-- **SPEC-D24.6** [Mongo] `orderable=True` and `options=True` on a column of several values raise `SchemaError` when
-  the table is built; by default an order on it is refused with `invalid_filter` and nothing is sent.
+- **SPEC-D24.6** [Mongo] `orderable=True` on a column of several values, and `many` that is not a bool, raise
+  `SchemaError` when the table is built; by default an order on it is refused with `invalid_filter` and nothing is sent.
 - **SPEC-D24.7** [Mongo container] A word, `=`, `starts`, `ends`, `multi_values` and a SearchPanes selection on a
   string column of several values find a document when any element matches, a scalar `'RED'` included.
 - **SPEC-D24.8** [Mongo container] A negation keeps a document none of whose elements match, and a missing field.
@@ -337,3 +337,18 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
   is not `> 1.01`), `=` on any element, and `!between` keeps a missing field.
 - **SPEC-D24.11** [Mongo container] A day's span holds on one element of a date column of several values, a scalar
   date included.
+- **SPEC-D24.12** [Mongo] Recording, through `fetch_sync` and `fetch`: `options=True` on a column of several values
+  builds; its list's `aggregate` starts with a `$match` of the base filter and has an `$unwind` before its `$group`,
+  and the groups answered are its entries.
+- **SPEC-D24.13** [Mongo container] The list of a column of several values has one entry per distinct element, and an
+  entry counts the documents its selection finds: `['a', 'a']`, `['a', 'b']`, `'a'` and `['b', 'b', 'c']` give a 3,
+  b 2, c 1, in SearchPanes, ColumnControl and SearchBuilder alike.
+- **SPEC-D24.14** [Mongo container] On a number column of several values, `[1, 1.0, Decimal128('1')]` counts once
+  under `1`, and `[1.01, Decimal128('1.01')]` once under `1.01`.
+- **SPEC-D24.15** [Mongo container] Empty elements are dropped: `['', 'a']` and `['a', None]` count under `a`, and the
+  empty entry counts exactly the documents PRD-D24 calls empty; there is no `''` entry.
+- **SPEC-D24.16** [Mongo container] Cascade and view-total counts count each document once under the request's
+  filters.
+- **SPEC-D24.17** [Mongo container] The reference property, with one to four of its columns declared `many=True` and
+  their cells arrays (duplicate and empty elements, numbers of three types), scalars, `[]` or missing: rows, order,
+  both counts and every list answer as the reference evaluator reads them.

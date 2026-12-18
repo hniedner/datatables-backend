@@ -557,15 +557,46 @@ _LISTED_TYPES: dict[ColumnType, str | list[str]] = {
 
 
 def _unlistable(column: Column) -> str | None:
-    """Why MongoDB cannot list the column's values beyond the reasons every backend has: a column of several values,
-    whose lists are not answered yet (#493)."""
-    return 'holds several values (many=True), which no list reads yet' if column.many else None
+    """Why MongoDB cannot list the column's values beyond the reasons every backend has: none."""
+    del column
+    return None
+
+
+def _many_list_pipeline(column: Column, clauses: Sequence[_Query], max_options: int) -> list[_Query]:
+    """The ``aggregate`` of the list of a column of several values (#493): each document under ``clauses`` gives its
+    distinct elements of the column's type that are not empty, a scalar being one element, so an entry counts the
+    documents its selection finds; a double is read as the decimal its text names (``$toString`` writes its shortest
+    round-trip text, as ``_list_value`` reads it), so it is one element with an int or a Decimal128 of that value; a
+    document with no such element is the one empty group (PRD-D24); and at most ``_group_limit`` groups."""
+    path = f'${column.source}'
+    kind = _type_of(column)
+    types = _LISTED_TYPES[kind]
+    elements = {'$cond': [{'$isArray': path}, path, [path]]}
+    filled = {'$not': [{'$in': ['$$this', [None, '']]}]} if kind == 'string' else {'$ne': ['$$this', None]}
+    typed = {'$in': [{'$type': '$$this'}, types if isinstance(types, list) else [types]]}
+    listed: object = {'$filter': {'input': elements, 'cond': {'$and': [typed, filled]}}}
+    if kind == 'number':
+        as_decimal = {'$toDecimal': {'$toString': '$$this'}}
+        listed = {
+            '$map': {'input': listed, 'in': {'$cond': [{'$eq': [{'$type': '$$this'}, 'double']}, as_decimal, '$$this']}}
+        }
+    empty = {'$eq': [{'$size': {'$filter': {'input': elements, 'cond': filled}}}, 0]}
+    return [
+        {'$match': _and(clauses)},
+        {'$project': {'_id': 0, 'v': {'$cond': [empty, [None], {'$setUnion': [listed]}]}}},
+        {'$unwind': '$v'},
+        {'$group': {'_id': '$v', 'n': {'$sum': 1}}},
+        {'$limit': _group_limit(column, max_options)},
+    ]
 
 
 def _list_pipeline(column: Column, clauses: Sequence[_Query], max_options: int) -> list[_Query]:
     """The ``aggregate`` of a column's list under ``clauses``: the documents whose value is of the column's type or
     empty, and no array, also none reached through an array of sub-documents (a stated limit); their values grouped, a
-    missing, null or ``''`` value as the one empty group (PRD-F47); and at most ``_group_limit`` groups."""
+    missing, null or ``''`` value as the one empty group (PRD-F47); and at most ``_group_limit`` groups. A column of
+    several values has a pipeline of its own (``_many_list_pipeline``)."""
+    if column.many:
+        return _many_list_pipeline(column, clauses, max_options)
     field = column.source
     kind = _type_of(column)
     match: _Query = {

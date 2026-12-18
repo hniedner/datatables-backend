@@ -614,17 +614,20 @@ Only `MongoTable` takes it; `SQLTable` and `SearchTable` raise `SchemaError` for
 holds an array of scalars, and a scalar counts as an array of one. A word, `contains`, `starts`, `ends`, `=` and a list
 match a row when one element matches; a negation keeps a row none of whose elements match, a missing field included
 (PRD-F37); a range (`<`, `between`, a day's span) holds when one element meets every bound. "Empty" (PRD-F26) is a
-missing or null field, `[]`, or an array whose every element is empty. Only a string column of several values takes
-part in the global search and is searched as text; a number or a date one takes one value in a column search, matched
-by an element. Such a column is not orderable, and `orderable=True` on it raises `SchemaError`; its option lists are
-refused (`options=True` raises `SchemaError`) until they read several values (#493). Its row value is always a list: a
-scalar becomes a list of one, a missing or null value `[]`. A path through an array of sub-documents and an array of
-arrays are not supported.
+missing or null field, `[]`, or an array whose every element is empty. Only a string column of several values takes part
+in the global search and is searched as text; a number or a date one takes one value in a column search, matched by an
+element. Such a column is not orderable, and `orderable=True` on it raises `SchemaError`. Its option lists (PRD-R8) have
+one entry per distinct element that is not empty, and an entry's count is the number of rows its selection finds: an
+element is counted once per row, numbers merged as on a column of one value; the empty entry is the rows that are empty
+as above, and the counts of the entries can add up to more than the total. Its row value is always a list: a scalar
+becomes a list of one, a missing or null value `[]`. A path through an array of sub-documents and an array of arrays are
+not supported.
 
 - **Reason:** A field of several values is common in MongoDB, and matching any element is how MongoDB itself reads a
   filter on an array; declared, it is answered alike on every path instead of element by element by accident. MongoDB
   orders an array by its least or greatest element and `[]` before a missing value, which breaks PRD-O2, so the column
-  is not sorted by. One row shape per column lets a client join it in its `render`.
+  is not sorted by. A list entry counts rows, as a SearchPanes count is the rows a selection finds. One row shape per
+  column lets a client join it in its `render`.
 - **Priority:** should
 
 ### 4.3 Filtering and search (F)

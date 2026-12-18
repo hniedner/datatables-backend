@@ -2,8 +2,9 @@
 assume about MongoDB, checked where it decides the answer. The reference property (`tests/test_reference_mongodb.py`)
 covers the rules of the PRD; this module pins the server's own readings: the anchors of an exact match, case folding
 beyond ASCII, numbers of two types, the order of an empty array, arrays in a list, a collection's collation, and the
-text a word finds in a number or a date (PRD-F23), with values of another type and dates beyond Python's range, and
-what a filter on a column of several values (`many=True`, #489) finds in arrays and scalars.
+text a word finds in a number or a date (PRD-F23), with values of another type and dates beyond Python's range,
+what a filter on a column of several values (`many=True`, #489) finds in arrays and scalars, and what the lists of such
+a column count (#493).
 
 Runs only when DTB_MONGODB_URL names a server (`mongodb_live` in `tests/conftest.py`). The collections
 `dtb_test_live` and `dtb_test_live_folded` of the database `dtb_test` are this module's own: dropped first and at the end.
@@ -436,3 +437,126 @@ def test_a_day_holds_on_one_element_of_a_date_column_of_several_values(database:
     assert ids(table, db, **criterion('v', '=', '2024-03-05')) == [2, 3, 6]
     assert ids(table, db, **criterion('v', 'between', '2024-03-04', '2024-03-06')) == [2, 3, 6]
     assert ids(table, db, column_search={'v': {'value': '2024-03-01'}}) == [1]
+
+
+# -- the lists of a column of several values (#493) ---
+
+
+def listed_many(kind: Any = None) -> MongoTable:
+    """`id`, a plain string column `name` and a listed column `v` of several values of ``kind`` (a string when None),
+    with SearchBuilder's lists on; built when a test runs, as `many_table` is."""
+    return MongoTable(
+        COLLECTION,
+        [Column('id', type='number', searchable=False), Column('name'), many('v', type=kind, options=True)],
+        unique_key='id',
+        searchbuilder_options=True,
+    )
+
+
+def entries(table: MongoTable, db: Any, **body: Any) -> dict[str | None, tuple[int, int]]:
+    """The SearchPanes list of `v` as `{value: (total, count)}`, the empty entry's value None."""
+    answer = table.fetch_sync(request('id', 'name', 'v', **body), db)
+    assert answer.error is None, answer.error
+    assert answer.searchPanes is not None, 'the answer carries no SearchPanes lists'
+    return {entry.value: (entry.total, entry.count) for entry in answer.searchPanes.options['v']}
+
+
+def selected(table: MongoTable, db: Any, value: str | None) -> int:
+    """The documents a SearchPanes selection of ``value`` on `v` finds (`recordsFiltered`)."""
+    return table.fetch_sync(request('id', 'name', 'v', searchPanes={'v': [value]}), db).recordsFiltered
+
+
+def test_a_document_counts_once_for_each_distinct_element_and_a_scalar_is_one_element(database: Any):
+    """SPEC-D24.13: PRD-D24, PRD-R8, #493: a list of a string column of several values has one entry per distinct element, and an
+    entry's total is the documents that selecting it finds: `['a', 'a']` counts once, the scalar `'a'` is an element,
+    and the totals add up to more than the documents. ColumnControl's and SearchBuilder's lists are those entries.
+    Catches elements counted one by one (`a` 4, `b` 3: no de-duplication per document), a list that leaves out the
+    arrays (the pipeline of a column of one value: `a` 1), and a scalar left out of the elements."""
+    db = holding(database, {'v': ['a', 'a']}, {'v': ['a', 'b']}, {'v': 'a'}, {'v': ['b', 'b', 'c']})
+    table = listed_many()
+    assert entries(table, db, searchPanes_options={'viewCount': True}) == {'a': (3, 3), 'b': (2, 2), 'c': (1, 1)}
+    assert [selected(table, db, value) for value in ('a', 'b', 'c')] == [3, 2, 1]
+    answer = table.fetch_sync(request('id', 'name', 'v'), db)
+    assert answer.columnControl is not None
+    assert [option.value for option in answer.columnControl['v']] == ['a', 'b', 'c']
+    assert answer.searchBuilder is not None
+    assert [option.value for option in answer.searchBuilder.options['v']] == ['a', 'b', 'c']
+
+
+def test_numbers_of_three_types_in_one_document_are_one_element(database: Any):
+    """SPEC-D24.14: PRD-D24, PRD-R8, #493: on a number column of several values the elements are merged as a list of one value
+    merges them (SPEC-M1.11) before they are counted, per document: `[1, 1.0, Decimal128('1')]` counts once in `1`, and
+    `[1.01, Decimal128('1.01')]`, a double and a Decimal128 MongoDB does not call equal, once in `1.01`; each total is
+    what selecting it finds. Catches a document de-duplicated by MongoDB's equality alone (`1.01` 2: the double and
+    the Decimal128 grouped apart, then merged by their text), and elements counted one by one (`1` 4)."""
+    db = holding(
+        database,
+        {'v': [1, 1.0, Decimal128('1')]},
+        {'v': [1.01, Decimal128('1.01')]},
+        {'v': [Decimal128('1.0'), 2]},
+        {'v': 7},
+        {'v': [7.0]},
+    )
+    table = listed_many('number')
+    assert entries(table, db, searchPanes_options={'viewCount': True}) == {
+        '1': (2, 2),
+        '1.01': (1, 1),
+        '2': (1, 1),
+        '7': (2, 2),
+    }
+    assert [selected(table, db, value) for value in ('1', '1.01', '2', '7')] == [2, 1, 1, 2]
+
+
+def test_empty_elements_are_dropped_and_the_empty_entry_is_the_documents_with_no_element(database: Any):
+    """SPEC-D24.15: PRD-D24, PRD-F26, PRD-R8, #493: empty elements are dropped before the elements are counted, so `['', 'a']` and
+    `['a', None]` are in `a` and not in the empty entry, and no entry is `''`; the empty entry is exactly the documents
+    PRD-D24 calls empty (`['', '']`, `[]`, `[None]`, null, a missing field and the scalar `''`), what selecting it
+    finds. Catches an empty element grouped as the empty entry (a document in both `a` and the empty entry), an empty
+    array that `$unwind` drops from the empty entry, and an empty entry that is not what its selection finds."""
+    db = holding(
+        database,
+        {'v': ['', 'a']},
+        {'v': ['', '']},
+        {'v': []},
+        {'v': None},
+        {},
+        {'v': ''},
+        {'v': ['a', None]},
+        {'v': [None]},
+    )
+    table = listed_many()
+    assert entries(table, db, searchPanes_options={'viewCount': True}) == {'a': (2, 2), None: (6, 6)}
+    assert [selected(table, db, value) for value in ('a', None)] == [2, 6]
+    answer = table.fetch_sync(request('id', 'name', 'v'), db)
+    assert answer.columnControl is not None
+    assert [option.value for option in answer.columnControl['v']] == ['a', '']
+
+
+def test_cascade_and_view_total_counts_count_each_document_once_under_the_requests_filters(database: Any):
+    """SPEC-D24.16: PRD-R8, PRD-D24, #493: the counts of the cascade and the view-total mode are the documents under the request's
+    filters, each once per distinct element: under `name` = `x` `a` counts 2 (`['a', 'a']` once) and `c` 0; under the
+    pane's own selection `a`, `b` counts the 1 document that holds both, which a column of one value never has. The
+    totals stay the whole collection's. Catches counts read without the request's filters (each count its total), and
+    counts that count each element (`a` 3)."""
+    db = holding(
+        database,
+        {'name': 'x', 'v': ['a', 'b']},
+        {'name': 'x', 'v': ['a', 'a']},
+        {'name': 'y', 'v': ['b', 'c']},
+        {'name': 'x', 'v': []},
+    )
+    table = listed_many()
+    cascade = {'searchPanes_options': {'viewCount': True, 'cascade': True}}
+    assert entries(table, db, column_search={'name': {'value': 'x'}}, **cascade) == {
+        'a': (2, 2),
+        'b': (2, 1),
+        'c': (1, 0),
+        None: (1, 1),
+    }
+    view_total = {'searchPanes_options': {'viewCount': True, 'viewTotal': True}}
+    assert entries(table, db, searchPanes={'v': ['a']}, **view_total) == {
+        'a': (2, 2),
+        'b': (2, 1),
+        'c': (1, 0),
+        None: (1, 0),
+    }

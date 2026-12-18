@@ -338,10 +338,12 @@ people = MongoTable('people', [Column('name'), Column('tags', many=True)])
   `render: (tags) => tags.join(', ')`. Write the join in `render`, not in `data` (`data: 'tags[, ]'`): `data` is sent
   as `columns[i][data]`, which the server reads as the column's name when `name` is empty (PRD-P15), and no column is
   declared `tags[, ]`; a `data` holding `[` or `]` is also refused as malformed in a SearchPanes request.
-- It is not sorted by (`orderable=True` raises `SchemaError`), and its option lists are not answered yet
-  (`options=True` raises `SchemaError`, #493). An array in a column not declared so is not supported.
+- It is not sorted by (`orderable=True` raises `SchemaError`). Its option lists (`options=True`) have one entry per
+  distinct element, and an entry counts the documents its selection finds, so the counts can add up to more than the
+  total; the empty entry is the documents with no element that is not empty. An array in a column not declared so is
+  not supported.
 
-Source: `datatables_backend/mongodb.py`; PRD-M1, PRD-D24; SPEC-M1.1 to SPEC-M1.23, SPEC-D24.1 to SPEC-D24.11.
+Source: `datatables_backend/mongodb.py`; PRD-M1, PRD-D24; SPEC-M1.1 to SPEC-M1.23, SPEC-D24.1 to SPEC-D24.17.
 
 ## How an OpenSearch string column is mapped
 
