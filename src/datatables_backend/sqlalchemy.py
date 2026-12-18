@@ -1428,8 +1428,9 @@ def _utc_midnight_oracle(element: _utc_midnight, compiler: SQLCompiler, **kw: ob
 class _DayStart(FunctionElement[datetime]):
     """The midnight that bounds a datetime column's day (``_days``), bound as the column's type. SQLite holds a datetime
     as text, which SQLAlchemy writes with a fraction (``2024-03-05 00:00:00.000000``) but Django, raw SQL and most
-    other writers without one (``2024-03-05 00:00:00``), which sorts before it; so on SQLite the bound is cut to its
-    first 19 characters, which sort at or before every spelling of that midnight (#494)."""
+    other writers without one (``2024-03-05 00:00:00``), which sorts before it; so on SQLite a bound in that default
+    layout loses its fraction, and then sorts at or before every spelling of that midnight. A bound in any other layout,
+    a type's own ``storage_format`` among them, is left as it is (#494)."""
 
     type: TypeEngine[datetime] = DateTime()
     inherit_cache: bool | None = True
@@ -1442,7 +1443,8 @@ def _day_start_default(element: _DayStart, compiler: SQLCompiler, **kw: object) 
 
 @compiles(_DayStart, 'sqlite')
 def _day_start_sqlite(element: _DayStart, compiler: SQLCompiler, **kw: object) -> str:
-    return f'substr({compiler.process(element.clauses, **kw)}, 1, 19)'
+    bound = compiler.process(element.clauses, **kw)
+    return f"CASE WHEN substr({bound}, 20) = '.000000' THEN substr({bound}, 1, 19) ELSE {bound} END"
 
 
 class _day_text(FunctionElement[str]):  # noqa: N801

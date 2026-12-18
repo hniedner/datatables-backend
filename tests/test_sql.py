@@ -3166,6 +3166,31 @@ def test_a_sqlite_datetime_stored_without_a_fraction_keeps_its_day_at_midnight(
     assert ids(shown.fetch_sync(request('id', 'at', **search), session)) == expected
 
 
+def test_a_sqlite_datetime_of_a_storage_format_of_its_own_keeps_its_day(session: Session):
+    """#494: the bound of a day loses its fraction only in SQLAlchemy's own layout; a type with a `storage_format` of
+    its own, here one whose day starts past the 19th character, is compared as its type writes it. Catches a bound cut
+    at 19 characters whatever its layout, which here drops the day and finds the evening before."""
+    if session.get_bind().dialect.name != 'sqlite':
+        pytest.skip('#494 is about the text SQLite stores; the other databases store a datetime as a datetime')
+    stored = sqlite.DATETIME(
+        storage_format='stored at time %(year)04d-%(month)02d-%(day)02d %(hour)02d:%(minute)02d:%(second)02d',
+        regexp=r'stored at time (\d+)-(\d+)-(\d+) (\d+):(\d+):(\d+)',
+    )
+    stamps = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('at', DateTime().with_variant(stored, 'sqlite')),
+    )
+    stamps.create(session.connection())
+    session.execute(
+        stamps.insert(),
+        [{'id': 1, 'at': datetime(2024, 3, 5)}, {'id': 2, 'at': datetime(2024, 3, 4, 23)}],
+    )
+    shown = SQLTable(stamps, [Column('id'), Column('at', type='date')])
+    assert ids(shown.fetch_sync(request('id', 'at', **criterion('at', '=', '2024-03-05')), session)) == [1]
+
+
 def test_a_day_after_the_last_day_is_refused(session: Session):
     """SPEC-F24.1, SPEC-E4.10: `>` 9999-12-31 asks for a day there is not, a mistake of the user's, as a number past
     its column's range is. It is of step 3, so a second value, which `>` does not take (step 4), does not hide it
