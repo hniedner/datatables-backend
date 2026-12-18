@@ -2045,9 +2045,10 @@ The distribution is `datatables-backend` and the import `datatables_backend`.
 #### PRD-Q2
 
 Extras are `[sqlalchemy]`, `[sqlalchemy-async]`, `[opensearch]`, `[opensearch-async]`, `[elasticsearch]`,
-`[elasticsearch-async]` and `[fastapi]`. An async extra adds to its backend what async use needs (`greenlet` for
-SQLAlchemy's asyncio module, `aiohttp` for opensearch-py's and elasticsearch-py's async clients); async SQL still needs
-the database's own async driver.
+`[elasticsearch-async]`, `[mongodb]` and `[fastapi]`. An async extra adds to its backend what async use needs
+(`greenlet` for SQLAlchemy's asyncio module, `aiohttp` for opensearch-py's and elasticsearch-py's async clients); async
+SQL still needs the database's own async driver. `[mongodb]` is one extra for both modes, since PyMongo ships its sync
+and its async client.
 
 - **Reason:** One install per need.
 - **Priority:** must

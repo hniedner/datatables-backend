@@ -292,7 +292,7 @@ Each database or search server, with the drivers the library knows, has one of t
 
 ## Status and versioning
 
-> Status: 1.1.0, stable (PyPI classifier "Development Status :: 5 - Production/Stable"). Releases follow semantic
+> Status: 1.2.0, stable (PyPI classifier "Development Status :: 5 - Production/Stable"). Releases follow semantic
 > versioning: a patch release (1.x.y) only fixes, a minor release (1.x.0) may add features and never breaks, and a major
 > release may break the Python API and lists each such change in [CHANGELOG.md][changelog], so an application can pin
 > `~=1.0` to take every feature and fix and no break. A minor release may raise the minimum version of Python or of a
