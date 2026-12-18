@@ -1321,7 +1321,8 @@ too, whatever its direction: it can change nothing.
 
 `recordsFiltered` counts the rows after every filter.
 
-A table that bounds the filtered count answers the bound in its place when more rows than the bound match (PRD-C20).
+A table that bounds the filtered count answers the bound in its place when more rows than the bound match
+(PRD-C20).
 
 - **Reason:** DataTables' meaning; SvelteDT's table and pager total.
 - **Priority:** must

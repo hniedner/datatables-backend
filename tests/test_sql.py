@@ -317,8 +317,11 @@ def test_the_bounded_filtered_count_reads_at_most_one_row_more_than_the_bound(se
     ]
     bound = list(values.values() if isinstance(values, dict) else values)
     assert 3 in bound or re.search(r'\b3\b', statement), statement
-    [total] = [text for text, _ in sent if 'count(' in text.lower() and 'where' not in text.lower()]
-    assert 'limit' not in total.lower(), total
+    [(total, total_values)] = [
+        (text, values) for text, values in sent if 'count(' in text.lower() and 'where' not in text.lower()
+    ]
+    total_bound = list(total_values.values() if isinstance(total_values, dict) else total_values)
+    assert 3 not in total_bound and not re.search(r'\b3\b', total), total
 
 
 def test_a_request_that_filters_nothing_beyond_the_scope_counts_every_row_and_pages_past_the_bound(session: Session):
@@ -339,7 +342,7 @@ def test_the_pages_of_a_bounded_search_end_at_the_bound(
     session: Session, bound: int, start: int, length: int, rows: list[int]
 ):
     """SPEC-C20.4: the pages of a search 3 rows match (5, 4, 1) are the request's order cut at the bound: bounded at 2,
-    from `start` 1 one row, and from `start` 2, the bound, the empty page with both counts (PRD-C3), though a third row
+    from `start` 1 one row, and from `start` 2, the bound, the empty page with both counts and the key (PRD-C3), though a third row
     matches; a page shorter than the cut keeps its `length`; a middle page (bounded at 3, `start` 1, `length` 1) is its
     own row; and from past the bound (bounded at 1, `start` 2) the page is empty. Catches a page that reads past the
     count it answers with, which a pager could not reach, a cut that ignores `length`, a cut measured from the first row
