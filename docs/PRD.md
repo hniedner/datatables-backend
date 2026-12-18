@@ -314,7 +314,8 @@ SearchBuilder criterion with no column adds nothing (PRD-F30).
 #### PRD-P22
 
 A request of more than 1,024 columns, or of more than 16,384 values under its request parameters (each object, list
-and value at any depth counting one), raises `MalformedRequestError` before any part of it is read.
+and value at any depth counting one), raises `MalformedRequestError` before any part of it is read. A flat request is
+counted first by its keys under a request parameter, each at least one value, before they are put together.
 
 - **Reason:** Each column, order entry, criterion and selection is read into a model, and without a bound memory grew
   about 600 times the size of a JSON body (a 40 KB body of empty columns held 24 MB; MEASURED with `tracemalloc`). The

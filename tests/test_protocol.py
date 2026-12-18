@@ -1729,3 +1729,15 @@ def test_keys_outside_the_request_parameters_are_not_counted():
     """SPEC-P22.2 with SPEC-P3.1: an app's own `ajax.data` key is ignored, whatever it holds."""
     params = parse_request({'draw': 7, 'columns': [{'data': 'a'}], 'appState': list(range(20_000))})
     assert params.draw == 7
+
+
+def test_a_form_of_more_request_keys_than_values_is_refused_before_it_is_unflattened():
+    """SPEC-P22.3: a flat request is counted by its keys under a request parameter before it is put together, each key
+    being at least one value. 100,000 keys (2.3 MB) were first put together into a tree, which held 62 MB and took a
+    second, and only then refused; the bound is a fifth of that. An app's own keys are not counted (SPEC-P3.1)."""
+    pairs = [('draw', '1'), *((f'columns[{index}][data]', 'c') for index in range(100_000))]
+    started = time.perf_counter()
+    with pytest.raises(MalformedRequestError, match='too large'):
+        parse_request(pairs)
+    assert time.perf_counter() - started < 0.2
+    assert parse_request([('draw', '1'), ('columns[0][data]', 'a'), *(('app', 'x') for _ in range(20_000))]).draw == 1

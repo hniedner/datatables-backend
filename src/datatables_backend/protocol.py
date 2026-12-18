@@ -897,7 +897,7 @@ def _what_to_send(error: ErrorDetails) -> str | None:
 
 def _parse(data: _Request, max_length: int) -> DTParams:
     # `_is_flat` is False only for a mapping (pairs and multi-dicts are always flat); its keys stay as sent, text or not
-    body = _unflatten(data) if _is_flat(data) else dict(cast('Mapping[str, object]', data))
+    body = _unflatten(_counted(data)) if _is_flat(data) else dict(cast('Mapping[str, object]', data))
     if not body.keys() & DTParams.model_fields.keys():  # empty, or another protocol (e.g. DataTables 1.9's sEcho)
         raise MalformedRequestError(
             'The table request holds no DataTables parameter: send them as a JSON object or as a form.'
@@ -924,10 +924,23 @@ def _within_size(body: _Tree) -> None:
         raise _malformed('columns', f'the request holds more than {_MAX_COLUMNS} columns. Send at most {_MAX_COLUMNS}.')
     counted = _count([value for key, value in body.items() if key in DTParams.model_fields])
     if counted > _MAX_VALUES:
-        raise MalformedRequestError(
-            f'The table request is too large: it holds more than {_MAX_VALUES} values. Send fewer columns, order '
-            'entries or filter values.'
-        )
+        raise _too_large()
+
+
+def _counted(data: _Request) -> list[tuple[object, object]]:
+    """A flat request's pairs, refused before they are put together when more than ``_MAX_VALUES`` keys are under a
+    request parameter, each being at least one value (PRD-P22)."""
+    pairs = list(_items_of(data))
+    if sum(isinstance(key, str) and _head(key) in DTParams.model_fields for key, _ in pairs) > _MAX_VALUES:
+        raise _too_large()
+    return pairs
+
+
+def _too_large() -> MalformedRequestError:
+    return MalformedRequestError(
+        f'The table request is too large: it holds more than {_MAX_VALUES} values. Send fewer columns, order entries '
+        'or filter values.'
+    )
 
 
 def _count(values: list[object]) -> int:
@@ -1055,13 +1068,13 @@ def _data_segment(head: str, rest: str) -> tuple[list[str], str]:
     return [rest[1:end]], rest[end + 1 :]
 
 
-def _unflatten(data: _Request) -> _Tree:
-    """``{'columns[0][data]': 'a'}`` or ``{'columns.0.data': 'a'}`` as ``{'columns': [{'data': 'a'}]}``.
+def _unflatten(pairs: list[tuple[object, object]]) -> _Tree:
+    """The pairs of ``{'columns[0][data]': 'a'}`` or ``{'columns.0.data': 'a'}`` as ``{'columns': [{'data': 'a'}]}``.
 
     A ``key[]`` repeated is a list. Keys that are not the request's own are left out.
     """
     root: _Tree = {}
-    for key, raw in _items_of(data):
+    for key, raw in pairs:
         _add(root, key, raw)
     # The keys of root are request parameters, never indexes; those of `searchPanes` are columns' `data`, which stay
     # keys even when every one is a number, as they are under a JSON body
