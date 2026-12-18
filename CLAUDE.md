@@ -91,7 +91,8 @@ Don't use `uv run --with ... pytest`: the project's `pytest` script runs the pro
   broken.
 - No application specifics: no field lists, no domain names, no app logging or config.
 - Design test: maximum functionality with maximum portability and no surprise for the adopter. An exception is
-  stated in the PRD and the README with its reason. Nothing asks the consumer to change a schema or a mapping.
+  stated in section 5 of the PRD and, with its reason, on `docs/differences.md`, which the README links. Nothing
+  asks the consumer to change a schema or a mapping.
 - Optimise for the current release of OpenSearch and SQLAlchemy, with a bias to the most used one. An older
   supported release may need configuration or pay a stated performance or feature penalty.
 - A decision that is not a requirement, and the measurements behind a requirement, go to

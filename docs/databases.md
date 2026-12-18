@@ -1332,7 +1332,7 @@ in CI) unless an entry says otherwise.
 
 ### Only the drivers that CI runs are tested
 
-- **What you see:** the drivers and versions CI runs are listed under [Tested with](../README.md#tested-with); a
+- **What you see:** the drivers and versions CI runs are listed in [the backend table](../README.md#backends); a
   driver or a MariaDB server not listed there is not run by this project.
 - **Example:** the `mariadb` connector (`mariadb+mariadbconnector://`) is not run: SQLAlchemy has no async form of it,
   and the sync one needs MariaDB's C connector. MariaDB is run through pymysql and aiomysql, with the

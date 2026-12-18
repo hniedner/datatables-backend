@@ -5,23 +5,21 @@ async), OpenSearch, Elasticsearch or MongoDB, with a FastAPI dependency included
 request from the page into one checked query and returns the answer DataTables expects.
 
 [![PyPI](https://img.shields.io/pypi/v/datatables-backend)](https://pypi.org/project/datatables-backend/)
-[![CI](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml)
-[![CodeQL](https://github.com/hniedner/datatables-backend/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/hniedner/datatables-backend/actions/workflows/github-code-scanning/codeql)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hniedner/datatables-backend/badge)](https://scorecard.dev/viewer/?uri=github.com/hniedner/datatables-backend)
-[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17118/badge)](https://www.bestpractices.dev/projects/17118)
-[![codecov](https://codecov.io/gh/hniedner/datatables-backend/graph/badge.svg)](https://codecov.io/gh/hniedner/datatables-backend)
 [![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https://raw.githubusercontent.com/hniedner/datatables-backend/main/pyproject.toml)](https://github.com/hniedner/datatables-backend/blob/main/pyproject.toml)
+[![CI](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hniedner/datatables-backend/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/hniedner/datatables-backend/graph/badge.svg)](https://codecov.io/gh/hniedner/datatables-backend)
 [![Licence: MIT](https://img.shields.io/github/license/hniedner/datatables-backend)](https://github.com/hniedner/datatables-backend/blob/main/LICENSE)
+
+**Documentation:** <https://hniedner.github.io/datatables-backend/>
 
 ## Features
 
 - **The whole request DataTables sends:** paging, multi-column sorting, the global and column searches, SearchBuilder,
   SearchPanes (with `cascadePanes` and `viewTotal`) and ColumnControl's filters and lists
-  ([what is covered][coverage]).
-- **SQL, OpenSearch, Elasticsearch and MongoDB with one declaration:** SQLAlchemy 2, sync or async, on PostgreSQL,
-  MySQL, MariaDB, SQL Server, Oracle, DuckDB (sync only) and SQLite; OpenSearch 2.19 and 3; Elasticsearch 8.19 and 9
-  (CI runs 9.5.7); and MongoDB 8.0 and 9.0 through PyMongo, sync or async ([usage][usage-mongodb]). The column names,
-  the rules and the `fetch` call are the same on each.
+  ([what is covered][coverage]). DataTables 3 and 2 and [SvelteDT](https://github.com/hniedner/sveltedt) are tested,
+  and any client that sends DataTables' request is answered ([frontends][coverage-frontends]).
+- **SQL, OpenSearch, Elasticsearch and MongoDB with one declaration:** SQLAlchemy 2, sync or async, and the servers in
+  [the backend table](#backends). The column names, the rules and the `fetch` call are the same on each.
 - **Secure by default:** a client reaches only the columns you declare, a value never becomes query text, and a page
   has a ceiling ([Safety](#safety)).
 - **A user's mistake is an answer, not a crash:** a bad date, number or filter comes back with one of eight stable
@@ -29,16 +27,6 @@ request from the page into one checked query and returns the answer DataTables e
 - **Any framework:** a FastAPI dependency is included; a route in any other framework calls `parse_request` and
   `fetch`.
 - **Typed:** Pydantic models for the request and the answer, and type hints throughout (`py.typed`).
-
-## Frontends
-
-Any client that sends DataTables' server-side request, the protocol of DataTables 1.10 and later, is answered:
-
-| Frontend | Status |
-|---|---|
-| [DataTables](https://datatables.net) 3 (without jQuery) and 2 (with jQuery), and its ColumnControl, SearchBuilder and SearchPanes extensions | Tested: the requests the example's pages send ([Tested with](#tested-with)) |
-| [SvelteDT](https://github.com/hniedner/sveltedt), a data table for Svelte 5 (npm [`@coding_doc/sveltedt`](https://www.npmjs.com/package/@coding_doc/sveltedt), before its 1.0) | Tested: the requests its connection helper sends, in each of its forms |
-| DataTables' components for [React](https://datatables.net/manual/components/react) and [Vue](https://github.com/DataTables/Vue), and [angular-datatables](https://github.com/l-lin/angular-datatables) | Each runs DataTables itself, so it sends the same request; not tested on its own |
 
 ## Install
 
@@ -60,8 +48,8 @@ Pick the extras for your stack:
 | `fastapi` | FastAPI and python-multipart | the FastAPI dependency |
 
 Import from `datatables_backend` and from its `sqlalchemy`, `opensearch`, `elasticsearch`, `mongodb` and `fastapi`
-modules; any other module is internal. `elasticsearch` offers the `opensearch` module's names: one backend answers both servers
-([what differs][databases-elasticsearch]).
+modules; any other module is internal. `elasticsearch` offers the `opensearch` module's names: one backend answers
+both servers ([what differs][databases-elasticsearch]).
 
 ## Quickstart
 
@@ -143,11 +131,8 @@ response = await users.fetch(params, client)
 ```
 
 `check_mapping` (`check_mapping_sync` for a sync client) reads the field types once and lists every column whose
-mapping does not fit, with the declaration that does. A user without the privilege `indices:data/read/field_caps` (the
-`search` action group lacks it, `read` has it; on Elasticsearch the index privilege `view_index_metadata` or `read`)
-gets `False` and one warning, and the table works as before
-([usage][usage-check-mapping]). The unique key's rules, the document `_id` and paging past the result window are in
-[the OpenSearch rules][rules-opensearch].
+mapping does not fit, with the declaration that does ([usage][usage-check-mapping]). The unique key's rules, the
+document `_id` and paging past the result window are in [the OpenSearch rules][rules-opensearch].
 
 ## Without FastAPI, and more options
 
@@ -168,9 +153,8 @@ return response.to_dict()
 ```
 
 `parse_request` reads the request in any framework ([a route without FastAPI][usage-no-fastapi]). A filter that differs
-per user goes to `fetch(params, session, scope=...)`, not to the table. [docs/usage.md][usage] covers the other options
-and patterns: a cache for the total and for the option lists, row hooks, page limits, SearchPanes, the option lists of
-ColumnControl and SearchBuilder, one function for both backends, the route's OpenAPI document, logging and timeouts.
+per user goes to `fetch(params, session, scope=...)`, not to the table. [docs/usage.md][usage] covers the other options:
+caches, row hooks, page limits, SearchPanes, the route's OpenAPI document, logging and timeouts.
 
 ## Safety
 
@@ -180,98 +164,20 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]).
 - A client can search, sort or filter only the columns you declared; another name is refused as `invalid_filter`
   ([the rule][rules-columns]).
 - Values reach SQL as bound parameters, and OpenSearch as the values of structured queries, never as query text. A
-  pattern built from a value has its special characters escaped; its limits are in section 5 of [the PRD][prd].
-- A user's mistake is found before the page is queried and answered with a stable error code, which the FastAPI
-  dependency sends as HTTP 200 ([errors][rules-errors]).
-- A page holds at most 1,000 rows by default, and a longer one is refused; `max_length` sets another limit
-  ([page length][usage-length]). A request for all rows is answered when at most that many match, never cut short.
-- The library's own messages and log lines never contain a search value or a name the client sent. A SQL error that
-  passes through lists its bound values unless the engine is made with `hide_parameters=True`, and a message the
-  database or OpenSearch writes itself can still quote a value.
-- The library sets no timeout: bound a slow query on the database or the OpenSearch client
-  ([slow queries and timeouts][usage-timeouts]).
-
-## Documentation
-
-The README and the six guides below are also a searchable site, built from the latest release:
-<https://hniedner.github.io/datatables-backend/>.
-
-- [docs/usage.md][usage]: options and patterns.
-- [docs/rules.md][rules]: what the server decides, rule by rule: columns and ordering, types and matching, errors,
-  requests, OpenSearch and SQL.
-- [docs/databases.md][databases]: what each engine does on its own.
-- [docs/datatables-coverage.md][coverage]: which parts of DataTables and its extensions the server answers, refuses or
-  leaves to the app.
-- [docs/flask.md][flask] and [docs/django.md][django]: a whole route in Flask and in Django.
-- [CHANGELOG.md][changelog], and [docs/PRD.md][prd] for the scope and the requirements.
-
-## What the server decides
-
-The library does not change how a database compares values. The declared type builds the filter, a date is matched by
-day, text matches in any case, NULL is lowest and a descending order is the exact reverse. A user's mistake comes back
-with one of eight error codes ([the list][rules-errors]). The list is closed: from 1.0.0 a code is added only in a major
-release, whose notes say so, and a client that reads a code it does not know treats it as a refusal of the request and
-shows `error`. Any other failure raises.
-
-**Exceptions to "no surprise"**, each with its reason in [the rules][rules]:
-
-- On OpenSearch, an order on a field of several values: descending is not the exact reverse of ascending.
-- An OpenSearch column declared `text='text'` has no whole string to sort by, so it is unorderable.
-- On PostgreSQL a column that can hold NULL needs its index declared `NULLS FIRST` to serve a sort.
-- A column that carries a time zone is matched by its UTC day; SQLite and MySQL `DATETIME` store no offset.
-- SQLite, OpenSearch before 3.1 and Elasticsearch 8.19 fold ASCII letters only; MongoDB folds one letter at a time,
-  the Kelvin sign to `k` included ([the entries][databases-mongodb]).
-- DuckDB has no async driver, so only `fetch_sync` runs on it, and a number wider than DuckDB compares with a
-  `Numeric` column is refused (`invalid_number`) where DuckDB would fail the query. duckdb-engine reads and writes a
-  `Numeric` through a float unless the engine sets `supports_native_decimal` ([the entries][databases]).
-- Oracle stores an empty string as NULL, so "empty" is NULL alone there, and a number an Oracle `NUMBER` cannot hold
-  is refused (`invalid_number`) where its driver would fail the query. python-oracledb writes an aware datetime's wall
-  time in the session's zone, so an app writes UTC under a UTC session ([the entries][databases]).
-- A SQL column with a type of its own, or none, is compared as sent, not folded.
-- On OpenSearch a page in the middle of more than `max_result_window` rows is refused (`page_out_of_range`), where the
-  first and last pages work and SQL serves every page ([paging past the window][rules-opensearch]).
-- An OpenSearch column of analysed text only answers the word search, `contains`, `null`, `!null` and empty lists,
-  where SQL answers every condition ([the rule][rules-opensearch]).
-- OpenSearch's global search skips number and date columns, and every backend's skips boolean columns
-  ([the rule][rules-types]).
-- On MongoDB a field that holds an array is not supported: a filter matches its elements one by one, a list leaves
-  the document out and an empty array sorts before a missing value ([the entries][databases-mongodb]).
-- On OpenSearch a stored `""` is not empty, where on SQL it is ([the rule][rules-opensearch]).
-- On OpenSearch a searchable number column declares its field's kind,
-  `IndexColumn('pages', type='number', number='integer')`, or the table raises `SchemaError`: a number outside the
-  range its mapping holds is then answered with `invalid_number` (a `scaled_float` clamps unless its `scaling_factor`
-  is declared too), and fails the request when the declared kind is wider than the field's, such as `double` over an
-  `integer` field, which `check_mapping` finds ([the entry][db-number-range]).
-- On OpenSearch a `float` or `half_float` field compares the value it stores: a tiny positive number too small for its
-  format, such as `1e-50` on `float`, is stored as 0, so `=` with it also finds rows holding zero, and a row whose
-  source shows it is found by `= 0`. Map such a field as `double` to keep the numbers apart
-  ([the entry][db-float-rounding]).
-
-## Tested with
-
-| | Versions CI runs |
-|---|---|
-| Python | 3.12 to 3.15 |
-| Backends | See [the table below](#backends) |
-| Oldest supported | SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13, FastAPI 0.133 |
-| DataTables 3.1.6 | ColumnControl 2.1.3, Select 4.1.1, SearchPanes 3.0.1, DateTime 2.2.0, SearchBuilder 2.1.1 |
-| DataTables 2.3.8 | jQuery 4.1.0, ColumnControl 1.2.1, Select 3.1.3, SearchPanes 2.3.5, DateTime 1.6.3, SearchBuilder 1.8.4 |
-| SvelteDT | The 14 requests of its connection helper's contract, each as a bracketed form, a dotted form and JSON, on SQLite and OpenSearch |
-
-The DataTables versions are tested through the requests each page of the example sends, captured in jsdom. DataTables
-1.10 and later send the same protocol, but 1.x is not tested. The current major and the one before it are tested, and a
-major leaves once SpryMedia stops releasing it.
+  pattern built from a value has its special characters escaped; its limits are on [the differences page][differences].
+- A page holds at most 1,000 rows by default, and a longer one is refused ([page length][usage-length]); a request
+  for all rows is answered only when at most that many match.
+- The library's own messages and log lines never quote a search value or a name the client sent; a SQL error passes
+  its bound values on unless the engine sets `hide_parameters=True`.
+- The library sets no timeout: bound a slow query on the database or the client ([timeouts][usage-timeouts]).
 
 ## Backends
 
-Each database or search server, with the drivers the library knows, has one of three statuses:
-
-- **supported:** CI runs the whole suite on it at every change, on the versions shown. Another version of it is not
-  warned about.
-- **untested:** it may work. Where the library writes SQL for one engine, this one gets the generic form, which it may
-  answer differently, and the first answer through it in a process logs one WARNING, `datatables_untested_backend`
-  ([the event][usage-untested]). A SQLAlchemy dialect or driver the table does not list is untested.
-- **unsupported:** it cannot work, for the reason given.
+Each backend is **supported** (CI runs the whole suite on it at every change, on the versions shown), **untested** (it
+may work, and the first answer through it logs one warning, [`datatables_untested_backend`][usage-untested]; a dialect
+or driver the table does not list is untested) or **unsupported**. CI runs Python 3.12 to 3.15; the oldest versions
+supported are SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13 and FastAPI
+0.133.
 
 <!-- The backend table: written by scripts/backends_table.py from datatables_backend/_backends.py -->
 | Backend | Drivers | Versions CI runs | Status | Note |
@@ -289,25 +195,32 @@ Each database or search server, with the drivers the library knows, has one of t
 | DuckDB | async (none exists) | - | unsupported | DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`). |
 <!-- End of the backend table -->
 
-## Status and versioning
+## What the server decides
 
-> Status: 1.2.0, stable (PyPI classifier "Development Status :: 5 - Production/Stable"). Releases follow semantic
-> versioning: a patch release (1.x.y) only fixes, a minor release (1.x.0) may add features and never breaks, and a major
-> release may break the Python API and lists each such change in [CHANGELOG.md][changelog], so an application can pin
-> `~=1.0` to take every feature and fix and no break. A minor release may raise the minimum version of Python or of a
-> dependency, and its notes say so. The same holds on the wire: a minor release may answer a request that an earlier one
-> refused; what an accepted request means, the shape of the answer (the 422 and 400 bodies included) and the set of
-> error codes change only in a major release whose notes say so. So do the names of the OpenAPI document's components
-> (such as `DataTablesMalformedRequest`) and the log event names ([usage][usage]). Adding a key to an answer or to the
-> 422 or 400 body is not a change of shape: a minor release may add one, and its notes name it; a key is removed,
-> renamed or given another type only in a major release. Two exceptions, each stated in the notes of the release that
-> makes it: a patch or minor release may refuse a request to close a security hole; and it may correct an answer that
-> was wrong, or refuse a number that the database or the library cannot represent, since such an answer was never
-> promised. Where the documentation says a case is not supported, its answer is not promised, and a minor release may
-> define it; its notes say so.
+The library does not change how a database compares values. The declared type builds the filter, a date is matched by
+day, text matches in any case, NULL is lowest and a descending order is the exact reverse. A user's mistake comes back
+with one of eight error codes ([the list][rules-errors]); any other failure raises. Where a backend cannot keep to
+this, [the differences page][differences] states it with its reason, grouped by backend.
 
-Other backends are not a supported extension point: a backend outside this repository would have to import the plan's
-nodes (`datatables_backend._plan`), which are private and may change in any release.
+## Documentation
+
+The README and the guides below are also [a searchable site](https://hniedner.github.io/datatables-backend/), built
+from the latest release.
+
+- [docs/usage.md][usage]: options and patterns.
+- [docs/rules.md][rules]: what the server decides, rule by rule.
+- [docs/differences.md][differences]: where a backend answers otherwise, and why.
+- [docs/databases.md][databases]: what each engine does on its own.
+- [docs/datatables-coverage.md][coverage]: which parts of DataTables and its extensions the server answers, and the
+  frontends and versions tested.
+- [docs/flask.md][flask] and [docs/django.md][django]: a whole route in Flask and in Django.
+- [docs/versioning.md][versioning]: what a release may change.
+- [CHANGELOG.md][changelog], and [docs/PRD.md][prd] for the scope and the requirements.
+
+## Versioning
+
+Stable since 1.0.0, with semantic versioning: pin `~=1.0` to take every feature and fix and no break. [The versioning
+policy][versioning] says what a patch, a minor and a major release may change, on the wire too.
 
 ## Alternatives
 
@@ -337,18 +250,20 @@ reviewed by the maintainer, who answers for all of it. Each commit made with Cla
 it in a `Co-Authored-By` line; before, only some did, so the commit log understates its part.
 
 What stands between a change and a release can be checked in the repository. The tests send their requests through the
-public API, on the databases and the OpenSearch versions [Tested with](#tested-with) lists, and replay the requests
+public API, on the databases and the OpenSearch versions [the backend table](#backends) lists, and replay the requests
 DataTables itself sent from the example pages, captured in jsdom for each tested major ([examples/][examples]). The type
 checker (basedpyright in its `standard` mode, with further rules turned on), Ruff and the pre-commit hooks fail the
 build ([ci.yml][ci]). A release is published to PyPI from CI by trusted publishing, only after CI passes on the tagged
-commit and the maintainer approves the deployment ([release.yml][release]).
+commit and the maintainer approves the deployment ([release.yml][release]). Its
+[OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/hniedner/datatables-backend), its
+[OpenSSF Best Practices](https://www.bestpractices.dev/projects/17118) entry and its
+[CodeQL scans](https://github.com/hniedner/datatables-backend/actions/workflows/github-code-scanning/codeql) are
+public.
 
 Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main/LICENSE)).
 
 [prd]: https://github.com/hniedner/datatables-backend/blob/main/docs/PRD.md
 [changelog]: https://github.com/hniedner/datatables-backend/blob/main/CHANGELOG.md
-[db-number-range]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#a-number-outside-the-range-of-a-wrongly-declared-field-fails-the-request
-[db-float-rounding]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#a-double-float-or-half_float-field-keeps--00-apart-from-00-float-and-half_float-round-a-tiny-number
 [usage]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md
 [usage-errors]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#show-a-users-error-on-the-page
 [usage-check-mapping]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#check-the-declaration-against-the-mapping
@@ -360,15 +275,15 @@ Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main
 [rules]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md
 [databases]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md
 [coverage]: https://github.com/hniedner/datatables-backend/blob/main/docs/datatables-coverage.md
+[coverage-frontends]: https://github.com/hniedner/datatables-backend/blob/main/docs/datatables-coverage.md#frontends
+[differences]: https://github.com/hniedner/datatables-backend/blob/main/docs/differences.md
+[versioning]: https://github.com/hniedner/datatables-backend/blob/main/docs/versioning.md
 [flask]: https://github.com/hniedner/datatables-backend/blob/main/docs/flask.md
 [django]: https://github.com/hniedner/datatables-backend/blob/main/docs/django.md
 [rules-columns]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#columns-and-ordering
-[rules-types]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#types-and-matching
 [rules-errors]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#errors
 [rules-opensearch]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#opensearch
 [databases-elasticsearch]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#elasticsearch
-[databases-mongodb]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#mongodb
-[usage-mongodb]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#mongodb
 [examples]: https://github.com/hniedner/datatables-backend/tree/main/examples
 [ci]: https://github.com/hniedner/datatables-backend/blob/main/.github/workflows/ci.yml
 [release]: https://github.com/hniedner/datatables-backend/blob/main/.github/workflows/release.yml
