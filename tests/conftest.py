@@ -126,6 +126,61 @@ if SQL_URLS[0] and not SQL_URLS[1] and make_url(SQL_URLS[0]).get_backend_name() 
 for _url in filter(None, SQL_URLS):
     checked_database(_url)
 
+#: The Django tests (tests/test_django.py) run on the leg's database where it is PostgreSQL, and on a SQLite file
+#: otherwise: DjangoTable is built for SQLite and PostgreSQL (#496).
+DJANGO_ON_POSTGRESQL = bool(SQL_URLS[0]) and make_url(SQL_URLS[0]).get_backend_name() == 'postgresql'
+#: The database of Django's alias `other` on the leg's PostgreSQL server: tests/test_django.py creates it when it is
+#: missing, and owns its tables
+DJANGO_OTHER_DATABASE = 'dtb_test_django_other'
+
+
+def django_database(sqlite_path: Path) -> dict[str, Any]:
+    """Django's `DATABASES` entry for the Django tests: the leg's PostgreSQL database, else the SQLite file given."""
+    if not DJANGO_ON_POSTGRESQL:
+        return {'ENGINE': 'django.db.backends.sqlite3', 'NAME': str(sqlite_path)}
+    url = make_url(SQL_URLS[0])
+    return {
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': url.database,
+        'USER': url.username or '',
+        'PASSWORD': url.password or '',
+        'HOST': url.host or '',
+        'PORT': str(url.port or ''),
+    }
+
+
+@pytest.fixture(scope='session')
+def django_configured(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Django, configured once for the run (settings can be configured only once in a process): the URLconf of
+    tests/test_recipes.py, and the app and databases of tests/test_django.py. The aliases `default` and `recorded`
+    name the same database; only the recording test of tests/test_django.py uses `recorded`, so the library's first
+    connection to it runs under that test's recorder. The alias `other` names another database (another SQLite file,
+    or DJANGO_OTHER_DATABASE on the leg's PostgreSQL server, which its test creates). Every connection of the main
+    thread is closed at the end."""
+    # Django ships no type stubs, and the dev group installs none
+    import django
+    from django.conf import settings
+    from django.db import connections
+
+    if not settings.configured:
+        folder = tmp_path_factory.mktemp('django')
+        database = django_database(folder / 'dtb_test.db')
+        other = django_database(folder / 'dtb_test_other.db')
+        if DJANGO_ON_POSTGRESQL:
+            other['NAME'] = DJANGO_OTHER_DATABASE
+        settings.configure(
+            DATABASES={'default': database, 'recorded': dict(database), 'other': other},
+            INSTALLED_APPS=['django.contrib.contenttypes', 'tests.djangoapp'],
+            DEFAULT_AUTO_FIELD='django.db.models.BigAutoField',
+            USE_TZ=True,
+            ROOT_URLCONF='tests.test_recipes',
+            ALLOWED_HOSTS=['testserver'],
+            MIDDLEWARE=[],
+        )
+        django.setup()
+    yield
+    connections.close_all()
+
 
 #: A live OpenSearch or Elasticsearch cluster, for the modules that run against one (the CI jobs start one)
 OPENSEARCH_URL = os.environ.get('DTB_OPENSEARCH_URL', '')
@@ -228,6 +283,7 @@ def pytest_report_header() -> list[str]:
                 version += f', session TimeZone {zone} (sync), {asyncio.run(async_time_zone())} (async)'
         engine.dispose()
         lines.append(f'SQL tests on {engine.dialect.name} {version}')
+        lines.append(f'Django tests on {"postgresql" if DJANGO_ON_POSTGRESQL else "sqlite"}')
     if OPENSEARCH_URL:
         lines.append(f'Search tests on {SEARCH_SERVER} {".".join(map(str, SEARCH_VERSION))}')
     return lines

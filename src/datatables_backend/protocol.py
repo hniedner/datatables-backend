@@ -743,7 +743,8 @@ class PartialResultError(DataTablesError, RuntimeError):
 
 class SchemaError(DataTablesError, RuntimeError):
     """The table's declaration cannot be served (a column the source lacks, analysed text declared orderable): the
-    server's mistake, not the user's, raised when the table is built."""
+    server's mistake, not the user's, raised when the table is built, or, for a table whose source comes with the
+    request (a ``DjangoTable``'s QuerySet), when that source is passed."""
 
 
 #: The most digits of a list index in a flat key (PRD-P7): it bounds the indexes a key may hold

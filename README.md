@@ -57,6 +57,7 @@ Pick the extras for your stack:
 | `elasticsearch` | `elasticsearch-py` (add `elasticsearch<9` for an 8.x server) | Elasticsearch, sync |
 | `elasticsearch-async` | `elasticsearch-py` and aiohttp (add `elasticsearch[async]<9` for an 8.x server) | Elasticsearch, async |
 | `mongodb` | PyMongo, whose sync and async clients both come with it | MongoDB, sync and async |
+| `django` | Django and SQLAlchemy | `DjangoTable`, a Django QuerySet through Django's own connection |
 | `fastapi` | FastAPI and python-multipart | the FastAPI dependency |
 
 Import from `datatables_backend` and from its `sqlalchemy`, `opensearch`, `elasticsearch`, `mongodb` and `fastapi`
@@ -254,7 +255,7 @@ shows `error`. Any other failure raises.
 |---|---|
 | Python | 3.12 to 3.15 |
 | Backends | See [the table below](#backends) |
-| Oldest supported | SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13, FastAPI 0.133 |
+| Oldest supported | SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13, Django 5.2, FastAPI 0.133 |
 | DataTables 3.1.6 | ColumnControl 2.1.3, Select 4.1.1, SearchPanes 3.0.1, DateTime 2.2.0, SearchBuilder 2.1.1 |
 | DataTables 2.3.8 | jQuery 4.1.0, ColumnControl 1.2.1, Select 3.1.3, SearchPanes 2.3.5, DateTime 1.6.3, SearchBuilder 1.8.4 |
 | SvelteDT | The 14 requests of its connection helper's contract, each as a bracketed form, a dotted form and JSON, on SQLite and OpenSearch |

@@ -199,7 +199,7 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.12', '3.15']
-        extra: [core, sqlalchemy, sqlalchemy-async, opensearch, opensearch-async, elasticsearch, elasticsearch-async, mongodb, fastapi]
+        extra: [core, sqlalchemy, sqlalchemy-async, opensearch, opensearch-async, elasticsearch, elasticsearch-async, mongodb, django, fastapi]
     env:
       EXTRA: ${{ matrix.extra }}
       PY: ${{ matrix.python }}
@@ -366,15 +366,15 @@ jobs:
       matrix:
         include:
           - python: '3.12'
-            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0
+            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0 django==5.2
             overrides: starlette==0.40.0
             tools: httpx
           - python: '3.13'
-            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0
+            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0 django==5.2
           - python: '3.14'
-            pins: sqlalchemy==2.0.31 pydantic==2.12.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0
+            pins: sqlalchemy==2.0.31 pydantic==2.12.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0 django==5.2
           - python: '3.15'
-            pins: sqlalchemy==2.0.31 pydantic==2.14.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0
+            pins: sqlalchemy==2.0.31 pydantic==2.14.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0 django==5.2
             overrides: starlette==0.40.0
             tools: httpx
     env:
@@ -469,7 +469,7 @@ jobs:
       - run: uv sync --locked --group containers
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+          tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_django.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-postgresql

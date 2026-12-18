@@ -1,0 +1,136 @@
+"""The models of tests/test_django.py. Their tables are created and dropped by its `books` fixture, not by migrations."""
+
+from typing import Any
+from typing import ClassVar
+
+from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.fields import GenericRelation
+from django.contrib.contenttypes.models import ContentType
+from django.db import models
+
+
+class Author(models.Model):
+    name = models.CharField(max_length=50)
+
+    objects: ClassVar[models.Manager['Author']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_author'
+
+
+class Profile(models.Model):
+    """An author's profile, one to one: a path across it never repeats an author."""
+
+    author = models.OneToOneField(Author, on_delete=models.CASCADE)
+    city = models.CharField(max_length=50)
+
+    objects: ClassVar[models.Manager['Profile']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_profile'
+
+
+class Shelf(models.Model):
+    name = models.CharField(max_length=50)
+
+    objects: ClassVar[models.Manager['Shelf']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_shelf'
+
+
+class Note(models.Model):
+    """A note on any object, through a generic foreign key: Book reaches its notes through a GenericRelation."""
+
+    text = models.CharField(max_length=50)
+    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
+    object_id = models.PositiveIntegerField()
+    content_object = GenericForeignKey('content_type', 'object_id')
+
+    objects: ClassVar[models.Manager['Note']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_note'
+
+
+class Tag(models.Model):
+    name = models.CharField(max_length=50)
+
+    objects: ClassVar[models.Manager['Tag']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_tag'
+
+
+class UpperField(models.CharField):
+    """A field with a converter of its own, as a custom or an encrypted field has: Django runs `from_db_value` on each
+    value it reads, SQL that DjangoTable runs does not."""
+
+    def from_db_value(self, value: str | None, expression: Any, connection: Any) -> str | None:
+        return None if value is None else value.upper()
+
+
+class LowerUpper(UpperField):
+    """A field that inherits its converter: its own class defines no `from_db_value`, its parent does."""
+
+
+class InPrintManager(models.Manager['Book']):
+    """A manager that limits the rows, as a manager or a permission QuerySet of an app does."""
+
+    def get_queryset(self) -> models.QuerySet['Book']:
+        return super().get_queryset().filter(in_print=True)
+
+
+class Book(models.Model):
+    title = models.CharField(max_length=80)
+    author = models.ForeignKey(Author, on_delete=models.CASCADE, null=True)
+    price = models.DecimalField(max_digits=10, decimal_places=2, null=True)
+    published = models.DateField(null=True)
+    stamped = models.DateTimeField(null=True)
+    in_print = models.BooleanField(null=True)
+    pages = models.IntegerField(null=True)
+    tags = models.ManyToManyField(Tag)
+    shelves = models.ManyToManyField(Shelf, through='Placement')
+    notes = GenericRelation(Note)
+    meta = models.JSONField(null=True)
+    code = UpperField(max_length=10, null=True)
+    lower_code = LowerUpper(max_length=10, null=True)
+    took = models.DurationField(null=True)
+    blob = models.BinaryField(null=True)
+
+    objects: ClassVar[models.Manager['Book']] = models.Manager()
+    in_print_books: ClassVar[InPrintManager] = InPrintManager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_book'
+
+
+class Placement(models.Model):
+    """A book on a shelf: the `through` model of Book.shelves."""
+
+    book = models.ForeignKey(Book, on_delete=models.CASCADE)
+    shelf = models.ForeignKey(Shelf, on_delete=models.CASCADE)
+    position = models.IntegerField()
+
+    objects: ClassVar[models.Manager['Placement']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_placement'
+
+
+class Novel(Book):
+    """A book of a kind, by multi-table inheritance: its rows join the book's own."""
+
+    genre = models.CharField(max_length=50)  # its table is the app label's dtb_test_dj_novel (apps.py)
+
+
+class Ghost(models.Model):
+    """A model whose table is never created: a fetch over it fails at the database."""
+
+    name = models.CharField(max_length=50)
+
+    objects: ClassVar[models.Manager['Ghost']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_dj_ghost'
