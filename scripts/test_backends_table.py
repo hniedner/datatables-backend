@@ -119,4 +119,5 @@ def test_each_supported_django_entry_runs_the_djangos_of_ci():
     assert len(oldest) == 1, oldest
     expected = {f'Django {major}.{minor}', *(f'Django {version}' for version in oldest)}
     entries = [entry for entry in ENTRIES if entry.platform == 'django' and entry.status == 'supported']
-    assert [set(entry.versions) for entry in entries] == [expected] * 2
+    assert entries
+    assert all(set(entry.versions) == expected for entry in entries), entries

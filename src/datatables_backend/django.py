@@ -58,6 +58,9 @@ from sqlalchemy import Uuid
 from sqlalchemy import bindparam
 from sqlalchemy import create_engine
 from sqlalchemy import text
+from sqlalchemy.dialects import registry
+from sqlalchemy.dialects.postgresql.psycopg2 import PGDialect_psycopg2
+from sqlalchemy.dialects.postgresql.psycopg2 import PGExecutionContext_psycopg2
 from sqlalchemy.engine import URL
 from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import column as sql_column
@@ -159,7 +162,7 @@ class DjangoTable:
             TypeError: ``queryset`` is no QuerySet.
             SchemaError: the table cannot serve ``queryset``: another model's, a sliced or combined one, one of
                 ``values()``, or one that joins over a many-valued relation without ``distinct()`` or an aggregate; or
-                Django's database is not one the table answers (SQLite, PostgreSQL on psycopg 3).
+                Django's database is not one the table answers (SQLite, PostgreSQL).
         """
         table = self._table(queryset)
         with _engine(queryset.db).connect() as connection:
@@ -482,11 +485,11 @@ def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
     """The SQLAlchemy URL and engine options for Django's database. The URL names the dialect and, as its database,
     a digest of the settings that decide what the database holds (``_IDENTITY``), so the caches' keys, which hold the
     URL, tell two databases apart; the engine never connects by it. SQLite writes ``%s`` binds, which Django's SQLite
-    cursor turns into its own; PostgreSQL uses psycopg 3, as Django does where it is installed, without hstore, which
-    would register a type on Django's connection.
+    cursor turns into its own; PostgreSQL uses the driver Django uses, without hstore, which would register a type on
+    Django's connection; on psycopg2 through ``_DjangoPsycopg2``.
 
     Raises:
-        SchemaError: the database is neither SQLite nor PostgreSQL, or Django runs PostgreSQL on psycopg2.
+        SchemaError: the database is neither SQLite nor PostgreSQL.
     """
     settings_dict = cast('Mapping[str, object]', wrapper.settings_dict)
     identity = repr([settings_dict.get(name) for name in _IDENTITY])
@@ -495,18 +498,43 @@ def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
         case 'sqlite':
             return URL.create('sqlite+pysqlite', database=database), {'paramstyle': 'format'}
         case 'postgresql':
-            if cast('_Backend', cast('object', wrapper)).Database.__name__ != 'psycopg':
-                raise SchemaError(
-                    'DjangoTable answers PostgreSQL through psycopg 3, and this Django runs on psycopg2: install '
-                    'psycopg 3 (pip install "psycopg[binary]"), which Django then uses, or answer the table with '
-                    'SQLTable over SQLAlchemy.'
-                )
-            return URL.create('postgresql+psycopg', database=database), {'use_native_hstore': False}
+            driver = cast('_Backend', cast('object', wrapper)).Database.__name__  # psycopg or psycopg2
+            dialect = 'postgresql+psycopg' if driver == 'psycopg' else f'postgresql+{_PSYCOPG2}'
+            return URL.create(dialect, database=database), {'use_native_hstore': False}
         case vendor:
             raise SchemaError(
                 f'DjangoTable answers from SQLite and PostgreSQL; this database is {vendor}. Answer it with SQLTable '
                 'over SQLAlchemy (docs/django.md).'
             )
+
+
+#: The name ``_DjangoPsycopg2`` is registered under, as the driver of a ``postgresql+...`` URL
+_PSYCOPG2 = 'dtb_django_psycopg2'
+
+
+class _DjangoPsycopg2Context(PGExecutionContext_psycopg2):
+    """The psycopg2 dialect's execution context, but leaving the connection's notices to Django: its ``post_exec``
+    would read and empty them through the cursor's ``connection``."""
+
+    @override
+    def post_exec(self) -> None:
+        return None
+
+
+class _DjangoPsycopg2(PGDialect_psycopg2):
+    """SQLAlchemy's psycopg2 dialect, but for a connection Django set up: its ``on_connect`` would register UUIDs on
+    the connection (``extras.register_uuid``, which psycopg2 refuses on ``_Connection``, and which Django's psycopg2
+    backend does for the whole process itself), a client encoding and JSON loaders, none of which the table may
+    change on Django's connection."""
+
+    execution_ctx_cls: type[PGExecutionContext_psycopg2] = _DjangoPsycopg2Context
+
+    @override
+    def on_connect(self) -> None:
+        return None
+
+
+registry.register(f'postgresql.{_PSYCOPG2}', __name__, _DjangoPsycopg2.__name__)
 
 
 class _Backend(Protocol):

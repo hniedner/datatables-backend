@@ -289,5 +289,6 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-J1.7** [Django] `max_filtered_count`, `unique_key` and `row_hooks` act as on `SQLTable`.
 - **SPEC-J1.8** [Django] One table with a `TotalCache` and an `OptionsCache` keeps the totals and option lists of two
   database aliases apart, and of one alias before and after its database settings change.
-- **SPEC-J1.9** [Django PostgreSQL] A Django that runs PostgreSQL on psycopg2 gets `SchemaError` naming psycopg 3 at
-  the first fetch.
+- **SPEC-J1.9** [Django PostgreSQL] A Django that runs PostgreSQL on psycopg2 (psycopg 3 not installed) gets the
+  answer it gets on psycopg 3, a UUID and a Decimal included, and inside `atomic()` a fetch sees the block's write,
+  which is gone once the block rolls back.

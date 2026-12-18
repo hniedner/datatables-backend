@@ -33,7 +33,7 @@ passes, on Django's own connection, by the library's rules ([django.md](django.m
 
 | | datatables-backend | [djangorestframework-datatables][drf] | [django-datatables-view][ddv] | [django-datatable-view][dtv] | [django-ajax-datatable][dad] |
 |---|---|---|---|---|---|
-| Data source | Django ORM: a QuerySet, on SQLite and PostgreSQL (psycopg 3) | Django ORM, through Django REST framework | Django ORM | Django ORM | Django ORM |
+| Data source | Django ORM: a QuerySet, on SQLite and PostgreSQL | Django ORM, through Django REST framework | Django ORM | Django ORM | Django ORM |
 | Async | yes (`fetch`, in a worker thread, as Django runs its ORM) | no | no | no | no |
 | OpenSearch or Elasticsearch | yes, through its own backend | no | no | no | no |
 | MongoDB | yes, through its own backend | no | no | no | no |
@@ -49,7 +49,7 @@ Two more Django packages in use, [django-serverside-datatable][dsd] (2.1.0, 2023
 ## Which to choose
 
 - **You need editing (DataTables Editor):** SpryMedia's `datatables-server`; datatables-backend is read-only.
-- **Your data is in Django models:** datatables-backend's `DjangoTable` on SQLite or PostgreSQL through psycopg 3;
+- **Your data is in Django models:** datatables-backend's `DjangoTable` on SQLite or PostgreSQL;
   on MySQL, MariaDB or Oracle, one of the Django packages, or datatables-backend's `SQLTable` over SQLAlchemy.
 - **You need async SQLAlchemy, OpenSearch, Elasticsearch or MongoDB:** datatables-backend.
 - **You need SearchBuilder, SearchPanes or ColumnControl on SQLAlchemy:** datatables-backend or datatables-server.

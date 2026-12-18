@@ -1253,6 +1253,9 @@ def django_answer(decl: tuple[Declared, ...], params: DTParams) -> DTResponse:
     """SPEC-J1.4: the request answered by DjangoTable over the model of `dtb_test_tags` (RefRow), on Django's alias `reference`,
     the leg's database: the whole answer must be SQLTable's, so every rule the evaluator checks holds through Django's
     compiler, its connection and its cursor too (#498)."""
+    from django.db import connections
+    from django.test.utils import CaptureQueriesContext
+
     from datatables_backend.django import DjangoTable
     from tests.djangoapp.models import RefRow
 
@@ -1260,7 +1263,10 @@ def django_answer(decl: tuple[Declared, ...], params: DTParams) -> DTResponse:
         Column(name, type=declared_type(kind), searchable=searchable, orderable=orderable)
         for name, kind, searchable, orderable in decl
     ]
-    return DjangoTable(RefRow, columns).fetch_sync(params, RefRow.objects.using('reference').all())
+    # DEBUG's cursor, which formats every statement with its values by Python's `%` (on SQLite), so a statement form of
+    # the library's that holds a `%` of its own fails here (#505)
+    with CaptureQueriesContext(connections['reference']):
+        return DjangoTable(RefRow, columns).fetch_sync(params, RefRow.objects.using('reference').all())
 
 
 def declared_type(kind: Kind) -> Literal['string', 'number', 'date', 'boolean']:
