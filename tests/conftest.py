@@ -155,8 +155,9 @@ def django_configured(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None
     tests/test_recipes.py, and the app and databases of tests/test_django.py. The aliases `default` and `recorded`
     name the same database; only the recording test of tests/test_django.py uses `recorded`, so the library's first
     connection to it runs under that test's recorder. The alias `other` names another database (another SQLite file,
-    or DJANGO_OTHER_DATABASE on the leg's PostgreSQL server, which its test creates). Every connection of the main
-    thread is closed at the end."""
+    or DJANGO_OTHER_DATABASE on the leg's PostgreSQL server, which its test creates). The alias `reference` is the
+    reference property's database (tests/test_reference_properties.py): its own SQLite file, or the leg's PostgreSQL
+    database. Every connection of the main thread is closed at the end."""
     # Django ships no type stubs, and the dev group installs none
     import django
     from django.conf import settings
@@ -169,7 +170,12 @@ def django_configured(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None
         if DJANGO_ON_POSTGRESQL:
             other['NAME'] = DJANGO_OTHER_DATABASE
         settings.configure(
-            DATABASES={'default': database, 'recorded': dict(database), 'other': other},
+            DATABASES={
+                'default': database,
+                'recorded': dict(database),
+                'other': other,
+                'reference': django_database(folder / 'reference.db'),
+            },
             INSTALLED_APPS=['django.contrib.contenttypes', 'tests.djangoapp'],
             DEFAULT_AUTO_FIELD='django.db.models.BigAutoField',
             USE_TZ=True,
