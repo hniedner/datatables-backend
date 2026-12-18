@@ -52,8 +52,13 @@ Django's own connection, and what was measured on the way. Nothing here is a req
   `use_native_hstore=False` keeps psycopg's `initialize` from registering hstore on Django's connection (without it,
   `TypeInfo.fetch` failed on the proxy with `TypeError`).
 - **psycopg2.** SQLAlchemy's psycopg2 dialect calls `extras.register_uuid` on connect, which psycopg2's C code refuses
-  on the proxy (`TypeError: argument 2 must be a connection, cursor or None`). Refused in 1.4.0, naming psycopg 3,
-  which Django prefers when it is installed; #501 records the route (a dialect whose `on_connect` does nothing).
+  on the proxy (`TypeError: argument 2 must be a connection, cursor or None`), and after each statement reads and
+  empties the connection's notices through `cursor.connection`, which Django's cursor wrapper does not offer
+  (`AttributeError`). DjangoTable uses a subclass of that dialect, registered under its own driver name, whose
+  `on_connect` does nothing (Django's psycopg2 backend registers UUIDs for the process itself) and whose execution
+  context leaves the notices to Django (#501). Through it a Django on psycopg2 answers as on psycopg 3, a UUID and a
+  Decimal included, and an `atomic()` block's write is seen and rolled back as there (a test runs it in a process
+  where psycopg 3 cannot be imported).
 - **Other databases.** MySQL and MariaDB were not measured: SQLAlchemy's mysqldb dialect may call
   `set_character_set` through the proxy (INFERRED). Refused in 1.4.0 (#502); Oracle and third-party backends too.
 

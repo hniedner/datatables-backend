@@ -82,22 +82,22 @@ ENTRIES: tuple[Entry, ...] = (
     ),
     # DjangoTable, on Django's own connection: the locked Django on the `tests` and `postgresql` jobs, Django 5.2 on
     # `minimum-versions` and `postgresql-psycopg2-asyncpg`; the versions are Django's
-    Entry('django', 'sqlite', 'pysqlite', 'supported', "Django's SQLite backend", ('Django 6.1', 'Django 5.2')),
+    Entry('django', 'sqlite', 'pysqlite', 'supported', 'sqlite3', ('Django 6.1', 'Django 5.2')),
     Entry(
         'django',
         'postgresql',
         'psycopg',
         'supported',
-        "Django's PostgreSQL backend on psycopg 3 (PostgreSQL 18)",
+        'psycopg 3 (PostgreSQL 18)',
         ('Django 6.1', 'Django 5.2'),
     ),
     Entry(
         'django',
         'postgresql',
         'psycopg2',
-        'unsupported',
-        "Django's PostgreSQL backend on psycopg2",
-        note='Refused (`SchemaError`) at the first fetch: install psycopg 3, which Django then uses.',
+        'supported',
+        'psycopg2 (PostgreSQL 18)',
+        ('Django 6.1', 'Django 5.2'),
     ),
     Entry(
         'django',
@@ -105,7 +105,7 @@ ENTRIES: tuple[Entry, ...] = (
         None,
         'unsupported',
         "Django's MySQL, MariaDB and Oracle backends, and third-party ones",
-        note='Refused (`SchemaError`) at the first fetch: answer them with `SQLTable` over SQLAlchemy.',
+        note='Refused (`SchemaError`) when a request is answered: answer them with `SQLTable` over SQLAlchemy.',
     ),
 )
 

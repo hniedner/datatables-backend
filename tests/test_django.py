@@ -25,6 +25,7 @@ import sys
 from types import ModuleType
 from typing import Any
 from typing import cast
+from uuid import UUID
 
 import pytest
 import sqlalchemy as sa
@@ -38,6 +39,7 @@ from datatables_backend import OptionsCache
 from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
+from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
 from .conftest import DJANGO_ON_POSTGRESQL
@@ -125,7 +127,8 @@ def books(django_configured: None) -> None:
     )
     rows = [
         {'title': '50% off', 'author': pure, 'price': Decimal('12.30'), 'published': date(2024, 3, 5),
-             'stamped': datetime(2024, 3, 5, 0, 0, tzinfo=UTC), 'in_print': True, 'pages': 10, 'meta': {'k': 'v'}, 'code': 'abc'},
+             'stamped': datetime(2024, 3, 5, 0, 0, tzinfo=UTC), 'in_print': True, 'pages': 10, 'meta': {'k': 'v'}, 'code': 'abc',
+             'ref': UUID('6f1c2a4e-9b7d-4e2a-a1f0-3c5d8e9b0a12')},
         {'title': "It's café", 'author': zoe, 'price': Decimal('0.31'), 'published': date(2024, 3, 6),
              'stamped': datetime(2024, 3, 5, 23, 30, 0, 250000, tzinfo=UTC), 'in_print': False, 'pages': 200},
         {'title': 'Plain', 'author': obrien, 'price': None, 'published': None, 'stamped': datetime(2024, 3, 6, 0, 0, tzinfo=UTC),
@@ -1019,9 +1022,22 @@ def test_shared_caches_keep_the_totals_and_lists_of_two_databases_apart(other_bo
         assert total_and_titles(alias) == (len(held[alias]), held[alias]), alias
 
 
-#: Run by `test_django_on_psycopg2_is_refused_naming_psycopg_3` in a process of its own, where psycopg cannot be
-#: imported, so Django's PostgreSQL backend loads psycopg2: it prints the driver Django loaded, then how the first
-#: fetch ended
+#: The columns and the request the psycopg2 test sends both ways: every type the books hold, a UUID among them, a
+#: search that reaches the text of each searchable type, and an order
+PSYCOPG2_COLUMNS = [*COLUMNS, Column('ref')]
+PSYCOPG2_REQUEST: dict[str, Any] = {
+    'draw': 1,
+    'start': 0,
+    'length': 10,
+    'columns': [{'data': column.name, 'searchable': True, 'orderable': True} for column in PSYCOPG2_COLUMNS],
+    'search': {'value': 'a'},
+    'order': [{'column': 3, 'dir': 'desc'}],
+}
+
+#: Run by `test_django_on_psycopg2_answers_as_on_psycopg_3` in a process of its own, where psycopg cannot be imported,
+#: so Django's PostgreSQL backend loads psycopg2: it prints the driver Django loaded, the answer to PSYCOPG2_REQUEST,
+#: and inside `atomic()` whether a fetch sees the block's write and whether the write is gone after the block rolls
+#: back
 ON_PSYCOPG2 = """
 import json
 import os
@@ -1040,36 +1056,42 @@ settings.configure(
 )
 django.setup()
 
-from django.db import connection
+from django.db import connection, transaction
+from django.db.models.functions import Length
 
-from datatables_backend import Column
-from datatables_backend import SchemaError
-from datatables_backend import parse_request
+from datatables_backend import Column, parse_request
 from datatables_backend.django import DjangoTable
 from tests.djangoapp.models import Book
 
 print(connection.Database.__name__)
-table = DjangoTable(Book, [Column('id'), Column('title')])
-columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ('id', 'title')]
-try:
-    answer = table.fetch_sync(parse_request({'draw': 1, 'start': 0, 'length': 10, 'columns': columns}), Book.objects.all())
-except SchemaError as refused:
-    print('refused:', refused)
-else:
-    print('answered:', answer.recordsTotal, answer.error)
+columns = [Column(name, field=field) for name, field in json.loads(os.environ['DTB_DJANGO_COLUMNS'])]
+table = DjangoTable(Book, columns, annotations={'title_len': Length('title')})
+params = parse_request(json.loads(os.environ['DTB_DJANGO_REQUEST']))
+print(table.fetch_sync(params, Book.objects.all()).model_dump_json())
+with transaction.atomic():
+    Book.objects.create(title='written in the block')
+    seen = table.fetch_sync(params, Book.objects.filter(title='written in the block')).recordsTotal
+    transaction.set_rollback(True)
+print(seen, Book.objects.filter(title='written in the block').count())
 """
 
 
 @pytest.mark.skipif(not DJANGO_ON_POSTGRESQL, reason='psycopg2 is a PostgreSQL driver')
-def test_django_on_psycopg2_is_refused_naming_psycopg_3(books: None):
-    """SPEC-J1.9: Django runs PostgreSQL on psycopg2 where psycopg 3 is not installed; the table answers on psycopg 3 only.
-    Breaks when a Django on psycopg2 is answered anyway, or fails otherwise than with a SchemaError that names
-    psycopg 3, the driver to install."""
+def test_django_on_psycopg2_answers_as_on_psycopg_3(books: None):
+    """SPEC-J1.9: Django runs PostgreSQL on psycopg2 where psycopg 3 is not installed, as many projects older than
+    Django 4.2 do. Breaks when such a Django is refused or fails (SQLAlchemy's psycopg2 dialect registers types on the
+    connection it is given), answers otherwise than on psycopg 3 (a UUID read as text, a Decimal as a float), or
+    leaves Django's transaction otherwise than it found it."""
     from django.db import connection
 
     settings = connection.settings_dict
     database = {key: settings[key] for key in ('ENGINE', 'NAME', 'USER', 'PASSWORD', 'HOST', 'PORT')}
-    environment = {**os.environ, 'DTB_DJANGO_DATABASE': json.dumps(database)}
+    environment = {
+        **os.environ,
+        'DTB_DJANGO_DATABASE': json.dumps(database),
+        'DTB_DJANGO_COLUMNS': json.dumps([[column.name, column.field] for column in PSYCOPG2_COLUMNS]),
+        'DTB_DJANGO_REQUEST': json.dumps(PSYCOPG2_REQUEST),
+    }
     root = Path(__file__).resolve().parent.parent
     ran = subprocess.run(  # noqa: S603  # the running interpreter, on the test's own script
         [sys.executable, '-c', ON_PSYCOPG2],
@@ -1083,6 +1105,7 @@ def test_django_on_psycopg2_is_refused_naming_psycopg_3(books: None):
     lines = ran.stdout.splitlines()
     assert lines[:1] == ['psycopg2'], ran.stderr  # the case is real: Django loaded psycopg2
     assert ran.returncode == 0, ran.stderr
-    assert len(lines) == 2, ran.stdout
-    assert lines[1].startswith('refused:'), lines[1]
-    assert 'psycopg 3' in lines[1], lines[1]
+    table = django_table(app().Book, PSYCOPG2_COLUMNS, annotations=annotations())
+    on_psycopg_3 = table.fetch_sync(parse_request(PSYCOPG2_REQUEST), app().Book.objects.all())
+    assert on_psycopg_3.recordsFiltered  # the case is real: the search finds rows
+    assert lines[1:] == [on_psycopg_3.model_dump_json(), '1 0']

@@ -289,10 +289,9 @@ Each database or search server, with the drivers the library knows, has one of t
 | MongoDB | pymongo (sync and async) | 9.0.9 and 8.0.40 | supported |  |
 | DuckDB | duckdb-engine (sync only) | 2.0.1 | supported |  |
 | DuckDB | async (none exists) | - | unsupported | DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`). |
-| Django on SQLite | Django's SQLite backend | Django 6.1 and Django 5.2 | supported |  |
-| Django on PostgreSQL | Django's PostgreSQL backend on psycopg 3 (PostgreSQL 18) | Django 6.1 and Django 5.2 | supported |  |
-| Django on PostgreSQL | Django's PostgreSQL backend on psycopg2 | - | unsupported | Refused (`SchemaError`) at the first fetch: install psycopg 3, which Django then uses. |
-| Django on another database | Django's MySQL, MariaDB and Oracle backends, and third-party ones | - | unsupported | Refused (`SchemaError`) at the first fetch: answer them with `SQLTable` over SQLAlchemy. |
+| Django on SQLite | sqlite3 | Django 6.1 and Django 5.2 | supported |  |
+| Django on PostgreSQL | psycopg 3 (PostgreSQL 18), psycopg2 (PostgreSQL 18) | Django 6.1 and Django 5.2 | supported |  |
+| Django on another database | Django's MySQL, MariaDB and Oracle backends, and third-party ones | - | unsupported | Refused (`SchemaError`) when a request is answered: answer them with `SQLTable` over SQLAlchemy. |
 <!-- End of the backend table -->
 
 ## Status and versioning

@@ -114,13 +114,12 @@ mistake in its declaration, and when a request is answered for one in the QueryS
 - When a request is answered:
   - an argument that is no QuerySet (`TypeError`), or a QuerySet of another model;
   - a sliced, combined or `values()` QuerySet, and one that joins over a many-valued relation without `.distinct()`;
-  - a database other than SQLite and PostgreSQL, and PostgreSQL through psycopg2: install psycopg 3 (Django uses it
-    when it is installed), or answer the table from SQLAlchemy as below.
+  - a database other than SQLite and PostgreSQL: answer the table from SQLAlchemy as below.
 
 ## Limits
 
-- **The databases.** SQLite and PostgreSQL through psycopg 3, on Django 5.2 and later. Django's MySQL, MariaDB and
-  Oracle backends and third-party ones are refused, as is psycopg2.
+- **The databases.** SQLite and PostgreSQL (through psycopg 3 or psycopg2, whichever Django uses), on Django 5.2 and
+  later. Django's MySQL, MariaDB and Oracle backends and third-party ones are refused.
 - **Values as the database holds them.** Rows skip Django's converters (`from_db_value`), which is why such fields are
   refused. On SQLite a datetime comes back naive, in UTC, as `SQLTable` gives it, where the ORM gives it aware; on
   PostgreSQL it is aware when `USE_TZ` is true.

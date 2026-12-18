@@ -97,6 +97,7 @@ class Book(models.Model):
     lower_code = LowerUpper(max_length=10, null=True)
     took = models.DurationField(null=True)
     blob = models.BinaryField(null=True)
+    ref = models.UUIDField(null=True)
 
     objects: ClassVar[models.Manager['Book']] = models.Manager()
     in_print_books: ClassVar[InPrintManager] = InPrintManager()
