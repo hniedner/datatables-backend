@@ -1,0 +1,112 @@
+"""check_api.py: a break of the public API in BASE..HEAD fails unless a commit of the range declares it (#476,
+decision 009).
+
+Each test builds a scratch repository whose first commit holds a small `datatables_backend` package (API of
+test_check_release.py), commits a change to it, and calls the script's `main` the way the workflow does.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import TYPE_CHECKING
+
+import pytest
+
+import check_api
+from test_check_release import API
+from test_check_release import KEYWORD_ONLY
+from test_check_release import PUBLIC
+from test_check_release import REMOVED
+from test_check_release import TABLES
+from test_check_release import commit
+from test_cliff_config import build_repo
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def changed(tmp_path: Path, message: str, files: dict[str, str | None]) -> Path:
+    """The package of API, then one commit with `message` that writes `files`."""
+    repo = build_repo(tmp_path, 'v0.1.0', files={n: t for n, t in API.items() if t is not None})
+    commit(repo, message, files)
+    return repo
+
+
+def run(repo: Path, monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv('GIT_CONFIG_GLOBAL', os.devnull)
+    monkeypatch.setenv('GIT_CONFIG_NOSYSTEM', '1')
+    for name in [n for n in os.environ if n in ('GIT_DIR', 'GIT_WORK_TREE')]:
+        monkeypatch.delenv(name)
+    return check_api.main(list(args))
+
+
+@pytest.mark.parametrize('base', ['HEAD~1', '', '0' * 40], ids=['base', 'no base', 'base not in the clone'])
+def test_an_undeclared_break_fails_naming_each_break_and_the_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], base: str
+) -> None:
+    """#455: a parameter made keyword-only and a public method removed in a `fix:` commit. Each break gets its own
+    line, so the author sees every one; griffe colours its explanation by default, and an escape sequence reaches the
+    CI log as it is. Without a usable base the check runs on HEAD~1..HEAD, not on nothing."""
+    tables = PUBLIC.replace('page(self, start)', 'page(self, *, start)').replace('    def put(self, key): ...\n', '')
+    repo = changed(tmp_path, 'fix: tidy Table', {TABLES: tables})
+    assert run(repo, monkeypatch, 'HEAD', *([base] if base else [])) == 1
+    error = capsys.readouterr().err
+    named = [('Table.page' in line, 'Table.put' in line) for line in error.splitlines()]
+    assert named.count((True, False)) == 1
+    assert named.count((False, True)) == 1
+    assert 'fix!:' in error
+    assert 'BREAKING CHANGE:' in error
+    assert '\x1b' not in error
+
+
+@pytest.mark.parametrize(
+    'message',
+    [
+        'fix!: make Table.page keyword-only',
+        'fix(tables)!: make Table.page keyword-only',
+        'fix: make Table.page keyword-only\n\nBREAKING CHANGE: pass start by keyword',
+        'fix: make Table.page keyword-only\n\nBREAKING-CHANGE: pass start by keyword',
+    ],
+    ids=['bang', 'bang after a scope', 'footer', 'hyphenated footer'],
+)
+def test_a_declared_break_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, message: str) -> None:
+    """The declaration git-cliff reads (decision 009) is the way through; a check that misses one of its forms blocks
+    a correctly marked change."""
+    repo = changed(tmp_path, message, KEYWORD_ONLY)
+    assert run(repo, monkeypatch, 'HEAD', 'HEAD~1') == 0
+
+
+def test_breaking_change_inside_a_sentence_is_no_declaration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """git-cliff reads only a footer, so a body that mentions the words leaves the break unmarked and the version a
+    patch: a substring search would pass it."""
+    message = 'fix: make Table.page keyword-only\n\nThis is no BREAKING CHANGE: for callers, we hope.'
+    repo = changed(tmp_path, message, KEYWORD_ONLY)
+    assert run(repo, monkeypatch, 'HEAD', 'HEAD~1') == 1
+
+
+@pytest.mark.parametrize(
+    'files',
+    [
+        {TABLES: PUBLIC.replace('    def _cache(self, key): ...\n', '')},
+        {'src/datatables_backend/_plan.py': 'def plan(*, request): ...\n'},
+        {TABLES: PUBLIC + '\n\ndef count(table): ...\n', 'src/datatables_backend/extra.py': 'def more(x): ...\n'},
+    ],
+    ids=['private method removed', 'private module changed', 'public names added'],
+)
+def test_a_change_that_breaks_no_public_name_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str | None]
+) -> None:
+    """Private names and modules are free to change and an addition breaks nobody: refusing them would make every
+    refactor declare a break, and the version would climb for nothing."""
+    repo = changed(tmp_path, 'fix: x', files)
+    assert run(repo, monkeypatch, 'HEAD', 'HEAD~1') == 0
+
+
+def test_the_break_is_read_from_the_commits_not_the_working_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A break committed and then undone in the working tree is still in HEAD: reading the files misses it."""
+    repo = changed(tmp_path, 'fix: drop Table.put', REMOVED)
+    (repo / TABLES).write_text(PUBLIC)
+    assert run(repo, monkeypatch, 'HEAD', 'HEAD~1') == 1
