@@ -124,6 +124,25 @@ class Novel(Book):
     genre = models.CharField(max_length=50)  # its table is the app label's dtb_test_dj_novel (apps.py)
 
 
+class RefRow(models.Model):
+    """The reference property's table (tests/test_reference_properties.py, `reference_rows`), which its fixture creates
+    and fills through SQLAlchemy: the property answers each request through DjangoTable over it too."""
+
+    id = models.IntegerField(primary_key=True)
+    s = models.CharField(max_length=20, null=True)
+    t = models.CharField(max_length=20, null=True)
+    n = models.BigIntegerField(null=True)
+    d = models.DateField(null=True)
+    b = models.BooleanField(null=True)
+    m = models.DecimalField(max_digits=20, decimal_places=2, null=True)
+
+    objects: ClassVar[models.Manager['RefRow']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_tags'
+
+
 class Ghost(models.Model):
     """A model whose table is never created: a fetch over it fails at the database."""
 

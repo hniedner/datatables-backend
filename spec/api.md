@@ -124,7 +124,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` values in `ci.yml`, each entry's versions are its jobs' image tags (for a job
   without a service, the `uv.lock` version of the package named as the dialect), and the
   OpenSearch, the Elasticsearch and the MongoDB entry's versions are the matrix versions of the `opensearch`, the
-  `elasticsearch` and the `mongodb` job.
+  `elasticsearch` and the `mongodb` job. Each supported Django entry's versions are the `uv.lock` Django's major and
+  minor version and the Django that the `minimum-versions` and `postgresql-psycopg2-asyncpg` jobs pin.
 - **SPEC-L1.1** [OS] An answer object whose `body` is the answer, as elasticsearch-py's `ObjectApiResponse` is (no
   `Mapping` itself), is read from its `body`: `fetch_sync` and `fetch` answer the base request and a request whose
   counts run first with the rows and counts the plain answers give, and `partial_answer` reads it as it reads its
