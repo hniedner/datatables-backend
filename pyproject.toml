@@ -153,6 +153,7 @@ select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "A
 "scripts/test_cliff_config.py" = ["S607"]
 "scripts/check_release.py" = ["S603", "S607", "T201"]
 "scripts/test_check_release.py" = ["S607"]
+"scripts/test_check_api.py" = ["S607"]
 
 [tool.ruff.lint.mccabe]
 # A function over 5 is refused, as are the default limits of PLR0911 (returns) and PLR0912 (branches), which `PL` selects

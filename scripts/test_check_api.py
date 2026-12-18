@@ -8,6 +8,8 @@ test_check_release.py), commits a change to it, and calls the script's `main` th
 from __future__ import annotations
 
 import os
+import re
+import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
@@ -57,7 +59,7 @@ def test_an_undeclared_break_fails_naming_each_break_and_the_fix(
     assert named.count((False, True)) == 1
     assert 'fix!:' in error
     assert 'BREAKING CHANGE:' in error
-    assert '\x1b' not in error
+    assert not re.search(r'\[[0-9;]*m', error)  # an escape sequence, with or without its ESC
 
 
 @pytest.mark.parametrize(
@@ -67,8 +69,9 @@ def test_an_undeclared_break_fails_naming_each_break_and_the_fix(
         'fix(tables)!: make Table.page keyword-only',
         'fix: make Table.page keyword-only\n\nBREAKING CHANGE: pass start by keyword',
         'fix: make Table.page keyword-only\n\nBREAKING-CHANGE: pass start by keyword',
+        'fix: make Table.page keyword-only\n\nRefs: #1\nBREAKING CHANGE: pass start by keyword\nCo-Authored-By: a',
     ],
-    ids=['bang', 'bang after a scope', 'footer', 'hyphenated footer'],
+    ids=['bang', 'bang after a scope', 'footer', 'hyphenated footer', 'footer among trailers'],
 )
 def test_a_declared_break_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, message: str) -> None:
     """The declaration git-cliff reads (decision 009) is the way through; a check that misses one of its forms blocks
@@ -77,11 +80,21 @@ def test_a_declared_break_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert run(repo, monkeypatch, 'HEAD', 'HEAD~1') == 0
 
 
-def test_breaking_change_inside_a_sentence_is_no_declaration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """git-cliff reads only a footer, so a body that mentions the words leaves the break unmarked and the version a
-    patch: a substring search would pass it."""
-    message = 'fix: make Table.page keyword-only\n\nThis is no BREAKING CHANGE: for callers, we hope.'
-    repo = changed(tmp_path, message, KEYWORD_ONLY)
+@pytest.mark.parametrize(
+    'body',
+    [
+        'This is no BREAKING CHANGE: for callers, we hope.',
+        'We drop the old form.\nBREAKING CHANGE: pass start by keyword',
+    ],
+    ids=['inside a sentence', 'a line after prose'],
+)
+def test_breaking_change_outside_a_footer_is_no_declaration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    """git-cliff reads only a footer, a paragraph of `Token: value` lines (seen with git-cliff 2.14.2), so a body that
+    mentions the words, even at the start of a line after prose, leaves the version a patch: a search of the lines
+    would pass it."""
+    repo = changed(tmp_path, f'fix: make Table.page keyword-only\n\n{body}', KEYWORD_ONLY)
     assert run(repo, monkeypatch, 'HEAD', 'HEAD~1') == 1
 
 
@@ -110,3 +123,25 @@ def test_the_break_is_read_from_the_commits_not_the_working_tree(
     repo = changed(tmp_path, 'fix: drop Table.put', REMOVED)
     (repo / TABLES).write_text(PUBLIC)
     assert run(repo, monkeypatch, 'HEAD', 'HEAD~1') == 1
+
+
+def test_a_break_declared_by_an_earlier_commit_of_the_range_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reviewed pull request often adds `fix: address review` after its `fix!:` commit: a check that reads only the
+    newest commit's header refuses the correctly marked change."""
+    repo = changed(tmp_path, 'fix!: make Table.page keyword-only', KEYWORD_ONLY)
+    commit(repo, 'fix: address review', {'src/datatables_backend/extra.py': 'def more(x): ...\n'})
+    assert run(repo, monkeypatch, 'HEAD', 'HEAD~2') == 0
+
+
+def test_a_pull_request_behind_its_base_is_compared_from_where_it_forked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The base gained a public name after the branch forked: comparing the base's tip with the head reports the name
+    as removed, and tells the author to declare a break the change never made."""
+    repo = changed(tmp_path, 'feat: add count', {TABLES: PUBLIC + '\n\ndef count(table): ...\n'})
+    base = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=repo, capture_output=True, text=True, check=True).stdout
+    subprocess.run(['git', 'checkout', '-q', '-b', 'topic', 'HEAD~1'], cwd=repo, capture_output=True, check=True)
+    commit(repo, 'fix: x', {'src/datatables_backend/extra.py': 'def more(x): ...\n'})
+    assert run(repo, monkeypatch, 'HEAD', base.strip()) == 0

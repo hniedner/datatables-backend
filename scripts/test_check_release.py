@@ -485,3 +485,17 @@ def test_a_marked_break_with_the_minor_bump_passes(tmp_path: Path, monkeypatch: 
     commit(repo, 'fix!: drop Table.put', REMOVED)
     release_commit(repo, '0.10.0')
     assert run(repo, monkeypatch, 'pr', 'HEAD~2') == 0
+
+
+def test_the_break_is_measured_from_the_newest_tag_by_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After 0.10.0 the text order of the tags puts v0.9.7 last: a break after v0.10.0 would be measured from v0.9.7,
+    need only 0.10.0, and a patch 0.10.1 would pass."""
+    repo = make(tmp_path, 'v0.9.7', version='0.9.7', tables=PUBLIC)
+    release_commit(repo, '0.10.0')
+    tag_head(repo, 'v0.10.0')
+    commit(repo, 'fix: drop Table.put', REMOVED)
+    release_commit(repo, '0.10.1')
+    assert run(repo, monkeypatch, 'pr', 'HEAD~1') == 1
+    assert '0.11.0' in capsys.readouterr().err
