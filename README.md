@@ -164,20 +164,22 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]).
 - A client can search, sort or filter only the columns you declared; another name is refused as `invalid_filter`
   ([the rule][rules-columns]).
 - Values reach SQL as bound parameters, and OpenSearch as the values of structured queries, never as query text. A
-  pattern built from a value has its special characters escaped; its limits are on [the differences page][differences].
+  pattern built from a value has its special characters escaped; its limits are in section 5 of [the PRD][prd].
 - A page holds at most 1,000 rows by default, and a longer one is refused ([page length][usage-length]); a request
   for all rows is answered only when at most that many match.
-- The library's own messages and log lines never quote a search value or a name the client sent; a SQL error passes
-  its bound values on unless the engine sets `hide_parameters=True`.
+- The library's own messages and log lines never quote a search value or a name the client sent. A SQL error passes
+  its bound values on unless the engine sets `hide_parameters=True`, and a message the database or OpenSearch writes
+  itself can still quote a value.
 - The library sets no timeout: bound a slow query on the database or the client ([timeouts][usage-timeouts]).
 
 ## Backends
 
 Each backend is **supported** (CI runs the whole suite on it at every change, on the versions shown), **untested** (it
 may work, and the first answer through it logs one warning, [`datatables_untested_backend`][usage-untested]; a dialect
-or driver the table does not list is untested) or **unsupported**. CI runs Python 3.12 to 3.15; the oldest versions
-supported are SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13 and FastAPI
-0.133.
+or driver the table does not list is untested) or **unsupported**. The servers are supported on their release lines,
+OpenSearch 2.19 and 3, Elasticsearch 8.19 and 9 and MongoDB 8.0 and 9.0, and another version of a supported backend is
+not warned about. CI runs Python 3.12 to 3.15; the oldest versions supported are SQLAlchemy 2.0.31, Pydantic 2.10,
+opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13 and FastAPI 0.133.
 
 <!-- The backend table: written by scripts/backends_table.py from datatables_backend/_backends.py -->
 | Backend | Drivers | Versions CI runs | Status | Note |
@@ -199,8 +201,10 @@ supported are SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, elasticsearch
 
 The library does not change how a database compares values. The declared type builds the filter, a date is matched by
 day, text matches in any case, NULL is lowest and a descending order is the exact reverse. A user's mistake comes back
-with one of eight error codes ([the list][rules-errors]); any other failure raises. Where a backend cannot keep to
-this, [the differences page][differences] states it with its reason, grouped by backend.
+with one of eight error codes ([the list][rules-errors]). The list is closed: from 1.0.0 a code is added only in a
+major release, whose notes say so, and a client that reads a code it does not know treats it as a refusal of the
+request and shows `error`. Any other failure raises. Where a backend cannot keep to these rules,
+[the differences page][differences] states it with its reason, grouped by backend.
 
 ## Documentation
 
@@ -254,7 +258,7 @@ public API, on the databases and the OpenSearch versions [the backend table](#ba
 DataTables itself sent from the example pages, captured in jsdom for each tested major ([examples/][examples]). The type
 checker (basedpyright in its `standard` mode, with further rules turned on), Ruff and the pre-commit hooks fail the
 build ([ci.yml][ci]). A release is published to PyPI from CI by trusted publishing, only after CI passes on the tagged
-commit and the maintainer approves the deployment ([release.yml][release]). Its
+commit and the maintainer approves the deployment ([release.yml][release]). The project's
 [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/hniedner/datatables-backend), its
 [OpenSSF Best Practices](https://www.bestpractices.dev/projects/17118) entry and its
 [CodeQL scans](https://github.com/hniedner/datatables-backend/actions/workflows/github-code-scanning/codeql) are
