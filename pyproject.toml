@@ -74,7 +74,10 @@ dev = [
 # git-cliff computes the release version and notes (decision 009); release.yml and ci.yml run it with
 # `--only-group release` (scripts/check_release.py), and scripts/test_cliff_config.py runs it on every pytest leg. It
 # never ships.
-release = ["git-cliff>=2.14.2"]
+release = [
+    "git-cliff>=2.14.2",
+    "griffelib>=2.4.1",
+]
 # The drivers for the container tests (tests/conftest.py, DTB_SQL_URL): one implementation per database for sync and
 # async alike. SQL Server also needs Microsoft's ODBC Driver 18 on the machine.
 containers = [
@@ -139,6 +142,7 @@ select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "A
 "examples/test_*.py" = ["S101", "PLR2004", "ANN401"]
 "scripts/trace_check.py" = ["T201"]
 "scripts/check_commits.py" = ["S603", "S607", "T201"]
+"scripts/check_api.py" = ["S603", "S607", "T201"]
 "scripts/check_dist.py" = ["S603", "S607", "T201"]
 "scripts/docs_site.py" = ["S603", "S607"]
 "scripts/release_tag.py" = ["S603", "S607", "T201"]
@@ -149,6 +153,7 @@ select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "A
 "scripts/test_cliff_config.py" = ["S607"]
 "scripts/check_release.py" = ["S603", "S607", "T201"]
 "scripts/test_check_release.py" = ["S607"]
+"scripts/test_check_api.py" = ["S607"]
 
 [tool.ruff.lint.mccabe]
 # A function over 5 is refused, as are the default limits of PLR0911 (returns) and PLR0912 (branches), which `PL` selects

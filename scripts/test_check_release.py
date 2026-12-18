@@ -38,25 +38,50 @@ def changelog(version: str) -> str:
     return f'# Changelog\n\n## [{version}] - 2026-01-02\n\n{SHAPE}\n### Fixed\n\n- Something users see.\n'
 
 
+TABLES = 'src/datatables_backend/tables.py'
+# A public API in the shapes #455 broke: a method with a positional-or-keyword parameter, a public method, and a
+# private method and a private module, whose changes are never a break.
+PUBLIC = (
+    'class Table:\n'
+    '    def page(self, start): ...\n'
+    '    def put(self, key): ...\n'
+    '    def _cache(self, key): ...\n'
+    '\n\n'
+    'def fetch(request): ...\n'
+)
+API: dict[str, str | None] = {
+    'src/datatables_backend/__init__.py': '',
+    TABLES: PUBLIC,
+    'src/datatables_backend/_plan.py': 'def plan(request): ...\n',
+}
+KEYWORD_ONLY: dict[str, str | None] = {TABLES: PUBLIC.replace('page(self, start)', 'page(self, *, start)')}
+REMOVED: dict[str, str | None] = {TABLES: PUBLIC.replace('    def put(self, key): ...\n', '')}
+
+
 def make(tmp_path: Path, tag: str, *messages: str, version: str = '0.1.1', **files: str | None) -> Path:
     """A repository whose first commit holds the source version, a dated CHANGELOG section and cliff.toml.
 
-    `files` replaces one of the files by its path key (`changelog=`, `cliff=`, `init=`); None leaves it out."""
+    `files` replaces one of the files by its path key (`changelog=`, `cliff=`, `init=`, `tables=`, the public module
+    of API, left out by default); None leaves it out."""
     held: dict[str, str | None] = {
         INIT: f"__version__ = '{version}'\n",
         'CHANGELOG.md': changelog(version),
         'cliff.toml': (ROOT / 'cliff.toml').read_text(),
     }
-    for key, name in {'changelog': 'CHANGELOG.md', 'cliff': 'cliff.toml', 'init': INIT}.items():
+    for key, name in {'changelog': 'CHANGELOG.md', 'cliff': 'cliff.toml', 'init': INIT, 'tables': TABLES}.items():
         if key in files:
             held[name] = files[key]
     return build_repo(tmp_path, tag, *messages, files={n: t for n, t in held.items() if t is not None})
 
 
-def release_commit(repo: Path, version: str, text: str | None = None) -> None:
-    """The commit of a release pull request: the version and its CHANGELOG section (or `text` in its place)."""
-    (repo / INIT).write_text(f"__version__ = '{version}'\n")
-    (repo / 'CHANGELOG.md').write_text(text or changelog(version))
+def commit(repo: Path, message: str, files: dict[str, str | None]) -> None:
+    """A commit with `message` that writes each file of `files` (None deletes it), at a fixed date."""
+    for name, text in files.items():
+        if text is None:
+            (repo / name).unlink()
+        else:
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text)
     stamp = '2026-01-02T00:00:00+00:00'
     env = {
         'PATH': os.environ['PATH'],
@@ -70,8 +95,17 @@ def release_commit(repo: Path, version: str, text: str | None = None) -> None:
         'GIT_AUTHOR_DATE': stamp,
         'GIT_COMMITTER_DATE': stamp,
     }
-    for args in (['add', '-A'], ['commit', '-m', f'chore: release {version}']):
+    for args in (['add', '-A'], ['commit', '--allow-empty', '-m', message]):
         subprocess.run(['git', *args], cwd=repo, env=env, check=True, capture_output=True)
+
+
+def release_commit(repo: Path, version: str, text: str | None = None) -> None:
+    """The commit of a release pull request: the version and its CHANGELOG section (or `text` in its place)."""
+    commit(
+        repo,
+        f'chore: release {version}',
+        {INIT: f"__version__ = '{version}'\n", 'CHANGELOG.md': text or changelog(version)},
+    )
 
 
 def pypi(tmp_path: Path, *versions: str, document: dict[str, object] | None = None) -> str:
@@ -404,3 +438,64 @@ def test_1_0_0_still_needs_its_changelog_section_and_cliff_toml(
     """Skipping git-cliff for 1.0.0 skips nothing else."""
     repo = make(tmp_path, 'v0.9.1', 'test: x', version='1.0.0', **files)
     assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1')) == 1
+
+
+def tag_head(repo: Path, tag: str) -> None:
+    subprocess.run(['git', 'tag', tag], cwd=repo, check=True, capture_output=True)
+
+
+@pytest.mark.parametrize('mode', ['pr', 'release, tag at HEAD'])
+def test_a_patch_release_with_an_unmarked_break_of_the_public_api_fails_naming_the_minor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    """#455: a public method removed in a `fix:` commit made git-cliff compute the patch 0.9.8. The release must stop
+    and name 0.10.0 (a string comparison of versions finds 0.9.8 above it). On the tag run the tag v0.9.8 at HEAD is
+    ignored, or HEAD is compared with itself and no break is seen."""
+    if mode == 'pr':
+        repo = make(tmp_path, 'v0.9.7', version='0.9.7', tables=PUBLIC)
+        commit(repo, 'fix: drop Table.put', REMOVED)
+        release_commit(repo, '0.9.8')
+        assert run(repo, monkeypatch, 'pr', 'HEAD~2') == 1
+    else:
+        repo = make(tmp_path, 'v0.9.7', version='0.9.8', tables=PUBLIC)
+        commit(repo, 'fix: drop Table.put', REMOVED)
+        tag_head(repo, 'v0.9.8')
+        assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.7')) == 1
+    error = capsys.readouterr().err
+    assert '0.10.0' in error
+    assert 'BREAKING CHANGE:' in error
+
+
+def test_a_minor_release_with_an_unmarked_break_after_1_0_fails_naming_the_major(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """From 1.0 a break needs the next major: a `feat:` that also removes a public method makes git-cliff compute
+    1.1.0, and the 0.x rule (the next minor) would pass it."""
+    repo = make(tmp_path, 'v1.0.0', version='1.0.0', tables=PUBLIC)
+    commit(repo, 'feat: add Table.count in place of Table.put', REMOVED)
+    release_commit(repo, '1.1.0')
+    assert run(repo, monkeypatch, 'pr', 'HEAD~2') == 1
+    assert '2.0.0' in capsys.readouterr().err
+
+
+def test_a_marked_break_with_the_minor_bump_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fix the refusal names must pass: a rule that needs more than the next minor at 0.x (the next major, or
+    a refusal of any break) blocks every correct release after a break. It passes today; it guards over-refusal."""
+    repo = make(tmp_path, 'v0.9.7', version='0.9.7', tables=PUBLIC)
+    commit(repo, 'fix!: drop Table.put', REMOVED)
+    release_commit(repo, '0.10.0')
+    assert run(repo, monkeypatch, 'pr', 'HEAD~2') == 0
+
+
+def test_the_break_is_measured_from_the_newest_tag_by_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After 0.10.0 the text order of the tags puts v0.9.7 last: a break after v0.10.0 would be measured from v0.9.7,
+    need only 0.10.0, and a patch 0.10.1 would pass."""
+    repo = make(tmp_path, 'v0.9.7', version='0.9.7', tables=PUBLIC)
+    release_commit(repo, '0.10.0')
+    tag_head(repo, 'v0.10.0')
+    commit(repo, 'fix: drop Table.put', REMOVED)
+    release_commit(repo, '0.10.1')
+    assert run(repo, monkeypatch, 'pr', 'HEAD~1') == 1
+    assert '0.11.0' in capsys.readouterr().err

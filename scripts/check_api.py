@@ -1,0 +1,106 @@
+"""Check that a break of the public Python API is declared by a commit of the change (#476, decision 009): git and
+griffe.
+
+The release version comes from the commit types (git-cliff): only a header with ``!`` before its colon or a
+``BREAKING CHANGE:`` footer (or ``BREAKING-CHANGE:``, or ``#`` for the colon) bumps the minor before 1.0 and the major
+from 1.0. A break in commits typed ``fix:`` would release as a patch.
+
+``check_api.py HEAD [BASE]`` compares the package ``datatables_backend`` under ``src/`` where HEAD forked from BASE
+(their merge base) with HEAD, both read from git (not the working tree), with ``griffe.find_breaking_changes``: a
+removed public name, a removed or renamed parameter, a parameter that changes kind or loses its default, a new required
+parameter, a removed attribute. Private names (a leading underscore, a private module) and additions are never a break.
+griffe 2.4 does not compare annotations, so a changed parameter, attribute or return type, or a Pydantic field made
+required, passes unseen; the notes review is the check there. When BASE is empty or not a commit of the clone it
+compares ``HEAD~1``, as ``check_commits.py`` does. A break that no commit of ``BASE..HEAD`` declares fails: each break
+goes to stderr on a line of its own, then the fix, with exit status 1.
+
+``check_release.py`` asks ``breaks`` the same question against the last final tag, so a release whose bump is smaller
+than a break needs is refused even when the commits were not checked.
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+
+import griffe
+
+PACKAGE = 'datatables_backend'
+ESCAPE = re.compile(r'\x1b\[[0-9;]*m')  # griffe colours its explanation
+CONTROL = re.compile(r'[\x00-\x1f\x7f]')  # no other control character reaches a CI log
+BANG = re.compile(r'^[a-z]+(\([^)]*\))?!: ')
+FOOTER = re.compile(r'^BREAKING[ -]CHANGE(: | #)')
+TOKEN = re.compile(r'^(BREAKING[ -]CHANGE|[A-Za-z0-9_-]+)(: | #)')  # a footer line: `Token: value` or `Token #value`
+
+
+def git(*args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
+    """git's answer; with ``check`` a failure raises, with git's message in the traceback."""
+    return subprocess.run(['git', *args], capture_output=True, text=True, check=check)
+
+
+def breaks(old: str, new: str) -> list[str]:
+    """One line per break of the public API from the commit ``old`` to the commit ``new``."""
+    before, after = (griffe.load_git(PACKAGE, ref=ref, repo='.', search_paths=['src']) for ref in (old, new))
+    return [CONTROL.sub('?', ESCAPE.sub('', b.explain())) for b in griffe.find_breaking_changes(before, after)]
+
+
+def declares_break(message: str) -> bool:
+    """The header has ``!`` before its colon, or a footer paragraph of the body has a breaking-change line. The body
+    starts after a blank line; git-cliff 2.14.2 reads no footer without one."""
+    header = message.split('\n', 1)[0]
+    body = message.partition('\n\n')[2]
+    return bool(BANG.match(header)) or any(is_breaking_footer(p) for p in re.split(r'\n\s*\n', body.strip('\n')))
+
+
+def is_breaking_footer(paragraph: str) -> bool:
+    """The paragraph opens with a footer line (``Token: value`` or ``Token #value``; a value may wrap onto lines of
+    its own) and a line of it opens with ``BREAKING CHANGE``: git-cliff 2.14.2 bumps for these, not for that line after
+    prose."""
+    lines = paragraph.splitlines()
+    return bool(lines) and bool(TOKEN.match(lines[0])) and any(FOOTER.match(line) for line in lines)
+
+
+def declared(base: str, head: str) -> bool:
+    """A commit of ``base..head`` declares a break."""
+    log = git('log', '--format=%B%x00', f'{base}..{head}', check=True).stdout
+    return any(declares_break(message.lstrip('\n')) for message in log.split('\0'))
+
+
+def range_base(head: str, base: str) -> str:
+    """BASE, or ``HEAD~1`` when BASE is empty or not a commit of the clone."""
+    if base and git('cat-file', '-e', f'{base}^{{commit}}').returncode == 0:
+        return base
+    print('This event names no base commit in this clone (a new branch or tag, a manual run):')
+    print(f'checking {head}~1..{head}.')
+    return f'{head}~1'
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description='Check that a break of the public API in BASE..HEAD is declared.')
+    parser.add_argument('head')
+    parser.add_argument('base', nargs='?', default='')
+    args = parser.parse_args(argv)
+    base = range_base(args.head, args.base)
+    fork = git(
+        'merge-base', base, args.head, check=True
+    ).stdout.strip()  # the base's newer commits are not the change's
+    found = breaks(fork, args.head)
+    if not found:
+        print(f'No break of the public API in {base}..{args.head}.')
+        return 0
+    if declared(base, args.head):
+        print(f'{len(found)} break(s) of the public API in {base}..{args.head}, declared by a commit.')
+        return 0
+    for line in found:
+        print(line, file=sys.stderr)
+    print(
+        f'{base}..{args.head} breaks the public API and no commit declares it: mark the commit that breaks it with `!` '
+        'in its header (`fix!: ...`) or a `BREAKING CHANGE: ...` footer, so the release bumps the version '
+        '(decision 009)',
+        file=sys.stderr,
+    )
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

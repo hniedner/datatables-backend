@@ -5,18 +5,15 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-29
+## [1.0.0] - 2026-12-18
 
 This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and
-the answers on the wire break only in a major release. Before that promise, it narrows the Python API by three
-things, so that 1.x does not keep them: a table's attributes and `OptionsCache.get` and `put`, which the docs already
-kept outside it, and `RowHooks` given by position, which no example used. The library's answers do not change from
-0.9.7. Since 0.9.2 the requests that SvelteDT's connection helper sends are read and answered in CI, and SvelteDT's
-own tests read those answers; this was the last gate before 1.0.
+the answers on the wire break only in a major release. Its code is 0.10.0's; only the version, the PyPI classifier and
+the stated policy change. Since 0.9.2 the requests that SvelteDT's connection helper sends are read and answered in CI,
+and SvelteDT's own tests read those answers; this was the last gate before 1.0.
 
-**Upgrade impact:** code that builds `RowHooks` by position, reads or sets a table's attributes (`table.columns`,
-`table.source`, ...) or calls `OptionsCache.get` or `put` changes (see "Changed"); nothing on the wire changes. A pin
-like `~=0.9.0` does not take 1.0.0: change it to `~=1.0`.
+**Upgrade impact:** none from 0.10.0; nothing in the Python API or on the wire changes. A pin like `~=0.10.0` does not
+take 1.0.0: change it to `~=1.0`. From 0.9.x, make 0.10.0's changes first (see its upgrade impact).
 
 **Security:** none; this release fixes no known vulnerability.
 
@@ -30,6 +27,30 @@ like `~=0.9.0` does not take 1.0.0: change it to `~=1.0`.
   or refuse a number that cannot be represented. The wire it covers includes the 422 and 400 bodies, and the policy
   also covers the OpenAPI component names and the log event names.
 - Other backends stay outside the supported API: the plan's nodes are private and may change in any release.
+
+### Added
+
+- Listed here for the first time, in the repository since 0.9.2: tests that read the request fixtures of SvelteDT's
+  connection helper, in every form it sends, and answer each on SQLite and OpenSearch against a checked-in answer set
+  that SvelteDT's tests read at a pinned commit of this repository.
+- CI fails a pull request that breaks the public Python API unless a commit marks the break, and the release check
+  refuses a version smaller than a break needs, so a break cannot ship in a patch or minor release.
+
+## [0.10.0] - 2026-12-17
+
+This release breaks the Python API in three places before 1.0.0 would keep them: a table's attributes and
+`OptionsCache.get` and `put`, which the docs already kept outside it, and `RowHooks` given by position, which no example
+used. It is a minor release because it breaks, as the README's versioning policy says a break before 1.0 is. It ships
+this code before 1.0.0, so that 1.0.0 is not the first release of it. The library's answers do not change from 0.9.7.
+
+**Upgrade impact:** code that builds `RowHooks` by position, reads or sets a table's attributes (`table.columns`,
+`table.source`, ...), calls `OptionsCache.get` or `put`, or assigns `ttl` or `max_values` changes (see "Changed");
+nothing on the wire changes. A pin like `~=0.9.0` does not take 0.10.0: change it to `~=0.10.0` after the change.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Changed
+
 - `RowHooks` takes its hooks by keyword only (`RowHooks(shape=...)`, as every example writes it): `RowHooks(fn)`
   raises `TypeError`, so a later release can add a hook in any place.
 - A table offers no attributes: `SQLTable` and `SearchTable` keep their options under private names, as the docs
@@ -39,9 +60,6 @@ like `~=0.9.0` does not take 1.0.0: change it to `~=1.0`.
 
 ### Added
 
-- Listed here for the first time, in the repository since 0.9.2: tests that read the request fixtures of SvelteDT's
-  connection helper, in every form it sends, and answer each on SQLite and OpenSearch against a checked-in answer set
-  that SvelteDT's tests read at a pinned commit of this repository.
 - CI also runs the SQL tests on SQL Server 2025, beside 2022; the README's table of tested versions names both.
 
 ### Documentation
@@ -51,6 +69,8 @@ like `~=0.9.0` does not take 1.0.0: change it to `~=1.0`.
 - From 1.0.0 an error code is added only in a major release (the PRD, the README, `docs/rules.md`, `DTResponse`
   and `docs/usage.md` said "a release that says so" and "a later release may add a code").
 - PRD-A10 says why a malformed request is a 422 with FastAPI's `detail` body, not a 400 or RFC 9457's problem details.
+- The PRD's release criteria for 1.0 say that 1.0.0's code is published first as a 0.x release, where they asked for
+  four weeks without a break, and that the public API is guaranteed stable from 1.0.0.
 
 ## [0.9.7] - 2026-12-09
 
@@ -1032,6 +1052,7 @@ What it does: see [0.1.0].
 
 [Unreleased]: https://github.com/hniedner/datatables-backend/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/hniedner/datatables-backend/releases/tag/v1.0.0
+[0.10.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.10.0
 [0.9.7]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.7
 [0.9.6]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.6
 [0.9.5]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.5
