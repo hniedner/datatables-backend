@@ -52,7 +52,7 @@ requirements and milestones. Notes about the application this was derived from l
 
 The supported range is Python 3.12+ (tested on 3.12–3.15), Pydantic 2.10+ (2.12+ on 3.14 and 2.14+ on 3.15, the first
 with a wheel for each), SQLAlchemy 2.0.31+ (2.0.30 fails to import on 3.13), opensearch-py 2.6+, elasticsearch-py 8.19+, PyMongo 4.13+,
-FastAPI 0.133+ and python-multipart 0.0.9+. FastAPI 0.133 is the first release without a `starlette<1.0` cap, so it is
+Django 5.2+, FastAPI 0.133+ and python-multipart 0.0.9+. FastAPI 0.133 is the first release without a `starlette<1.0` cap, so it is
 the oldest that runs with starlette 1.2+ (whose TestClient uses `httpx2`, which the dev group asks for). It still allows
 starlette 0.40.0, whose TestClient uses `httpx`. To check the minimum versions, build a resolver-consistent environment
 and run pytest with its own interpreter, as CI's `minimum-versions` job does. Its 3.12 leg, as below, also forces the
@@ -63,10 +63,10 @@ on 3.13 and 3.14 drop the override and `httpx`; on 3.14 pin `pydantic==2.12.0`, 
 uv venv -p 3.12 <scratch>/venv-min
 printf 'starlette==0.40.0\n' > <scratch>/overrides.txt
 uv pip install -p <scratch>/venv-min --override <scratch>/overrides.txt -e . --group dev --group release sqlalchemy==2.0.31 \
-  pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0 httpx
+  pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0 django==5.2 httpx
 uv pip check -p <scratch>/venv-min
 <scratch>/venv-min/bin/python -c 'from importlib.metadata import version as v
-for p in ("sqlalchemy", "pydantic", "fastapi", "python-multipart", "opensearch-py", "elasticsearch", "pymongo", "starlette"): print(p, v(p))'
+for p in ("sqlalchemy", "pydantic", "fastapi", "python-multipart", "opensearch-py", "elasticsearch", "pymongo", "django", "starlette"): print(p, v(p))'
 <scratch>/venv-min/bin/python -m pytest
 ```
 
