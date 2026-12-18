@@ -10,6 +10,29 @@ The sources are DataTables 3.1.6 and 2.3.8, SearchBuilder 2.1.1 and 1.8.4, Searc
 1.2.1, Scroller 3.1.1, Select 4.1.1 and RowGroup 2.1.1, read in their published files. How the table was made is in
 [decision 016](decisions/016-the-datatables-coverage-table.md).
 
+## Frontends
+
+Any client that sends DataTables' server-side request, the protocol of DataTables 1.10 and later, is answered:
+
+| Frontend | Status |
+|---|---|
+| [DataTables](https://datatables.net) 3 (without jQuery) and 2 (with jQuery), and its ColumnControl, SearchBuilder and SearchPanes extensions | Tested: the requests the example's pages send |
+| [SvelteDT](https://github.com/hniedner/sveltedt), a data table for Svelte 5 (npm [`@coding_doc/sveltedt`](https://www.npmjs.com/package/@coding_doc/sveltedt), before its 1.0) | Tested: the requests its connection helper sends, in each of its forms |
+| DataTables' components for [React](https://datatables.net/manual/components/react) and [Vue](https://github.com/DataTables/Vue), and [angular-datatables](https://github.com/l-lin/angular-datatables) | Each runs DataTables itself, so it sends the same request; not tested on its own |
+
+The versions tested:
+
+| Frontend | Versions CI runs |
+|---|---|
+| DataTables 3.1.6 | ColumnControl 2.1.3, Select 4.1.1, SearchPanes 3.0.1, DateTime 2.2.0, SearchBuilder 2.1.1 |
+| DataTables 2.3.8 | jQuery 4.1.0, ColumnControl 1.2.1, Select 3.1.3, SearchPanes 2.3.5, DateTime 1.6.3, SearchBuilder 1.8.4 |
+| SvelteDT | The 14 requests of its connection helper's contract, each as a bracketed form, a dotted form and JSON, on SQLite and OpenSearch |
+
+The DataTables versions are tested through the requests each page of the
+[example](https://github.com/hniedner/datatables-backend/tree/main/examples) sends, captured in jsdom. DataTables 1.10
+and later send the same protocol, but 1.x is not tested. The current major and the one before it are tested, and a
+major leaves once SpryMedia stops releasing it.
+
 ## The request
 
 | What DataTables sends | Library | Decided by |

@@ -1969,8 +1969,8 @@ def test_a_stored_empty_text_is_not_a_missing_field(client: SearchClient, column
 
 # -- SearchPanes: selections (PRD-F47) and option lists (PRD-R8) on the cluster ---
 
-#: An index of its own, so that no count above changes: the spec's `items` rows (spec/README.md) as documents `1` to
-#: `4`, and three more that only the tables naming them read: `5` and `6` hold the colours `0` and `false`
+#: An index of its own, so that no count above changes: the spec's `items` rows (v1.2.0's spec/README.md) as documents
+#: `1` to `4`, and three more that only the tables naming them read: `5` and `6` hold the colours `0` and `false`
 #: (SPEC-F47.7), `7` markup (SPEC-R8.3)
 PANES_INDEX = 'dtb-test-docs-panes'  # owned by this module too: deleted and recreated on every run
 PANES_MAPPING = {

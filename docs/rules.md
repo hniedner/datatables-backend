@@ -165,7 +165,7 @@ before it names the condition.
   the 422 can match the status, `detail.event`, `detail.parameter` and `detail.draw`; the PRD fixes those, and does
   not fix the wording of `message`.
   Like any other wire format, the body may gain a key in a minor release, whose notes name it; a key is removed,
-  renamed or retyped only in a major release (the versioning policy in the status note of the [README](../README.md)).
+  renamed or retyped only in a major release ([the versioning policy](versioning.md)).
 - **A client that disconnects while the body is read is nobody's mistake.** A user who leaves the page, or a proxy that
   times out, is answered HTTP 400 by the FastAPI dependency, where FastAPI answers a body it cannot parse with 400 too,
   and it is no 422:

@@ -618,13 +618,6 @@ def test_rows_values_filters_and_orders_are_sqltables_over_the_same_rows(books: 
     assert answer.model_dump_json() == sqltable_answer(params).model_dump_json()
 
 
-@pytest.mark.xfail(
-    not DJANGO_ON_POSTGRESQL,
-    strict=True,
-    raises=AssertionError,
-    reason='#494: on SQLite a datetime stored at midnight with no fraction (as Django stores it) is placed on the day '
-    'before, since the bound of the day is bound with a fraction',
-)
 @pytest.mark.parametrize(
     ('condition', 'titles'),
     [
