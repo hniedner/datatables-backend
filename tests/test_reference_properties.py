@@ -7,8 +7,9 @@ specification, a defect in the library or an engine fact), reported and never si
 The legs: the database of DTB_SQL_URL and DTB_SQL_ASYNC_URL where they are set (CI's container legs; DTB_SQL_DIALECT
 must name its dialect, so a run that fell back to SQLite fails), else an SQLite file opened by both drivers. Each leg is
 compared with the evaluator's reading of its own database (`engine_for`), never with another leg;
-`tests/test_reference_opensearch.py` runs the same property on OpenSearch. On SQLite and PostgreSQL each request is also
-answered by DjangoTable over the same table (Django's alias `reference`), whose whole answer must be SQLTable's (#498).
+`tests/test_reference_opensearch.py` runs the same property on OpenSearch. On SQLite, and on a PostgreSQL, MySQL or MariaDB
+leg whose driver is Django's (conftest's DJANGO_VENDOR), each request is also answered by DjangoTable over the same table
+(Django's alias `reference`), whose whole answer must be SQLTable's (#498, #502).
 The examples: under the `ci` profile 500 on SQLite (about 3 seconds for both drivers, measured; 4.2 with DjangoTable
 too, measured 2026-12-18) and `SERVER_EXAMPLES`, 300, on a SQL server, where each example
 also pays about eight round trips (a delete and an insert, then three statements for each driver), so that a leg grows

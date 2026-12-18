@@ -47,12 +47,15 @@ from datatables_backend.sqlalchemy import SQLTable
 from .conftest import DJANGO_ON_MYSQL
 from .conftest import DJANGO_ON_POSTGRESQL
 from .conftest import DJANGO_OTHER_DATABASE
+from .conftest import DJANGO_VENDOR
 from .conftest import SQL_URLS
 from .conftest import criterion
 from .conftest import request
 
 #: A case that only PostgreSQL's SQL can state (a `::` cast, a text search configuration)
-ON_POSTGRESQL_ONLY = pytest.mark.skipif(not DJANGO_ON_POSTGRESQL, reason="PostgreSQL's SQL: SQLite has no :: cast")
+ON_POSTGRESQL_ONLY = pytest.mark.skipif(
+    not DJANGO_ON_POSTGRESQL, reason="PostgreSQL's SQL (a :: cast, a text search configuration), which the others lack"
+)
 
 
 def django_table(*args: Any, **kwargs: Any) -> Any:
@@ -256,18 +259,23 @@ def recorder(alias: str) -> Iterator[RecordingConnection]:
 
 
 def in_transaction(raw: Any) -> bool:
-    """Whether the driver connection has a transaction open, as the driver itself tells (sqlite3, psycopg 3), or on
-    MySQL and MariaDB (mysqlclient tells nothing) as the server lists it: InnoDB lists a transaction from its first
-    statement, a read too."""
+    """Whether the driver connection has a transaction open, as the driver itself tells (sqlite3, psycopg 3), or as
+    the server tells on MySQL and MariaDB, where mysqlclient does not: MariaDB's `@@in_transaction`, and on MySQL the
+    session's open transaction outside autocommit in the performance schema (both MEASURED 2026-12-18 on 8.4.13 and
+    12.3.3: 1 after a read under `autocommit(False)` or `START TRANSACTION`, 0 after a commit or rollback and in
+    autocommit). InnoDB's `innodb_trx` lags by up to 0.1 s, so it is not used."""
     if DJANGO_ON_POSTGRESQL:
         return raw.info.transaction_status.name != 'IDLE'
     if DJANGO_ON_MYSQL:
         cursor = raw.cursor()
         try:
             cursor.execute(
-                'SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()'
+                'SELECT @@in_transaction'
+                if DJANGO_VENDOR == 'mariadb'
+                else 'SELECT COUNT(*) FROM performance_schema.events_transactions_current WHERE THREAD_ID = '
+                "PS_CURRENT_THREAD_ID() AND STATE = 'ACTIVE' AND AUTOCOMMIT = 'NO'"
             )
-            return cursor.fetchone()[0] > 0
+            return bool(cursor.fetchone()[0])
         finally:
             cursor.close()
     return raw.in_transaction
@@ -631,8 +639,8 @@ def test_rows_values_filters_and_orders_are_sqltables_over_the_same_rows(books: 
     """SPEC-J1.3: Breaks when a model field is given the wrong SQL type (a Decimal read as a float, a date or datetime left as
     the text SQLite stores or as the object Django's SQLite converters make), or the foreign key's path is joined so
     that a book without an author drops out. It cannot see whether a datetime is declared timezone-aware: Django's
-    PostgreSQL session is in UTC and SQLite stores no offset, so both declarations answer alike here (checked by
-    mutation, 2026-12-18), nor a defect DjangoTable shares with SQLTable (the test below states PRD-F21's rows)."""
+    PostgreSQL session is in UTC and SQLite, MySQL's and MariaDB's `DATETIME` store no offset, so both declarations
+    answer alike here (checked by mutation on SQLite and PostgreSQL, 2026-12-18), nor a defect DjangoTable shares with SQLTable (the test below states PRD-F21's rows)."""
     table = books_table()
     params = every(*NAMES, **body)
     answer = table.fetch_sync(params, app().Book.objects.all())
@@ -1062,6 +1070,12 @@ import os
 import sys
 
 sys.modules['psycopg'] = None  # an import of psycopg fails, as where only psycopg2 is installed
+
+import warnings
+
+from sqlalchemy.exc import SAWarning
+
+warnings.simplefilter('error', SAWarning)  # a dialect SQLAlchemy cannot cache, say, fails the run
 
 import django
 from django.conf import settings

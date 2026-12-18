@@ -469,9 +469,8 @@ def _engine(alias: str) -> Engine:
     """The engine whose every connection is ``_Connection`` over Django's connection of ``alias`` in the calling
     thread: no pool (each ``connect`` asks Django again), and no reset on return, which would roll Django's transaction
     back."""
+    url, options = _dialect(connections[alias])
     with _LOCK:
-        wrapper = connections[alias]
-        url, options = _dialect(wrapper)
         held = _ENGINES.get(alias)
         if held is not None and held[0] == url:
             return held[1]
@@ -507,6 +506,7 @@ def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
             dialect = 'postgresql+psycopg' if driver == 'psycopg' else f'postgresql+{_PSYCOPG2}'
             return URL.create(dialect, database=database), {'use_native_hstore': False}
         case 'mysql':
+            wrapper.ensure_connection()  # `mysql_is_mariadb` reads the open connection, else opens one of its own
             name = 'mariadb' if cast('_MySQLBackend', cast('object', wrapper)).mysql_is_mariadb else 'mysql'
             return URL.create(f'{name}+{_MYSQLDB}', database=database), {}
         case vendor:
@@ -536,6 +536,7 @@ class _DjangoPsycopg2(PGDialect_psycopg2):
     change on Django's connection."""
 
     execution_ctx_cls: type[PGExecutionContext_psycopg2] = _DjangoPsycopg2Context
+    supports_statement_cache: bool = True
 
     @override
     def on_connect(self) -> None:
