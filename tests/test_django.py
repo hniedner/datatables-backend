@@ -91,18 +91,25 @@ def annotations() -> dict[str, Any]:
 
 
 def recreate_tables(alias: str) -> None:
-    """The app's tables on the database of ``alias``, dropped and created again, empty."""
+    """The app's tables and Django's content types on the database of ``alias``, dropped and created again, empty."""
+    from django.contrib.contenttypes.models import ContentType
     from django.db import connections
 
     connection = connections[alias]
     models = app()
+    order = [ContentType, *(getattr(models, name) for name in RELATED_MODELS)]
     tables = connection.introspection.table_names()
     with connection.schema_editor() as editor:
-        for model in (models.Book, models.Tag, models.Author):  # Book's own drops its many-to-many table
+        for model in reversed(order):  # Book's own drops its many-to-many table
             if model._meta.db_table in tables:
                 editor.delete_model(model)
-        for model in (models.Author, models.Tag, models.Book):
+        for model in order:
             editor.create_model(model)
+    ContentType.objects.clear_cache()  # its ids are of the dropped table
+
+
+#: The app's models in the order their tables can be created (each after those it refers to)
+RELATED_MODELS = ('Author', 'Profile', 'Tag', 'Shelf', 'Book', 'Placement', 'Novel', 'Note')
 
 
 @pytest.fixture
@@ -133,6 +140,23 @@ def books(django_configured: None) -> None:
     for row in rows:
         models.Book.objects.create(**row)
     models.Book.objects.get(title='Plain').tags.add(*(models.Tag.objects.create(name=name) for name in ('t1', 't2')))
+
+
+@pytest.fixture
+def relations(books: None) -> None:
+    """The books with a relation of each kind: Plain is on two shelves (a `through` model) and has two notes (a
+    GenericRelation), 50% off is on one shelf and has one note; Zoë and O'Brien have a profile (one to one); and the
+    novel Saga, a book by multi-table inheritance."""
+    models = app()
+    s1, s2 = (models.Shelf.objects.create(name=name) for name in ('s1', 's2'))
+    plain, off = models.Book.objects.get(title='Plain'), models.Book.objects.get(title='50% off')
+    for position, (book, shelf) in enumerate([(plain, s1), (plain, s2), (off, s1)]):
+        models.Placement.objects.create(book=book, shelf=shelf, position=position)
+    for book, text in [(plain, 'n1'), (plain, 'n2'), (off, 'n3')]:
+        models.Note.objects.create(content_object=book, text=text)
+    for name, city in [('Zoë', 'Oslo'), ("O'Brien", 'Cork')]:
+        models.Profile.objects.create(author=models.Author.objects.get(name=name), city=city)
+    models.Novel.objects.create(title='Saga', genre='saga', pages=500)
 
 
 def books_table() -> Any:
@@ -348,10 +372,6 @@ QUERYSETS: list[Any] = [
     ),
     pytest.param(lambda m: m.Book.objects.filter(in_print=False), id='a boolean value'),
     pytest.param(
-        lambda m: m.Book.objects.annotate(n=m.Count('tags')).filter(n__gt=0),
-        id='a filter on an aggregate over a many-valued relation, grouped by the book',
-    ),
-    pytest.param(
         lambda m: m.Book.objects.filter(pages__gt=m.RawSQL('%s::int', (5,))),
         id='a parameter cast with :: in SQL of its own',
         marks=ON_POSTGRESQL_ONLY,
@@ -373,17 +393,18 @@ def english_match(rows: Any, words: str) -> Any:
 
 
 def orm() -> Any:
-    """The names the QuerySets of the tests use: the app's models, Q, F, Count, Length, RawSQL and `english_match`."""
-    from django.db.models import Count
-    from django.db.models import F
-    from django.db.models import Q
+    """The names the QuerySets of the tests use: the app's models, Django's expressions they need and
+    `english_match`."""
+    from django.db import models as db
     from django.db.models.expressions import RawSQL
     from django.db.models.functions import Length
 
     models = app()
-    names = {
-        'Book': models.Book, 'Author': models.Author, 'Q': Q, 'F': F, 'Count': Count, 'Length': Length,
-        'RawSQL': RawSQL, 'english_match': staticmethod(english_match),
+    names: dict[str, Any] = {name: getattr(models, name) for name in RELATED_MODELS}
+    names |= {
+        'Q': db.Q, 'F': db.F, 'Count': db.Count, 'Exists': db.Exists, 'OuterRef': db.OuterRef,
+        'FilteredRelation': db.FilteredRelation, 'Length': Length, 'RawSQL': RawSQL,
+        'english_match': staticmethod(english_match),
     }  # fmt: skip
     return type('Orm', (), names)
 
@@ -395,13 +416,86 @@ def test_the_requests_queryset_gives_the_rows_and_the_total_as_django_evaluates_
     """Breaks when the QuerySet's own SQL is changed on its way to the database (a parameter misplaced, a ``%`` or a
     colon read as a placeholder, a value bound with another type) or replaced (the model's table, the default
     manager), so that rows outside an app's manager or permission filter are shown."""
-    table = books_table()
-    rows = queryset(orm())
+    answers_as_django(queryset(orm()))
+
+
+def answers_as_django(rows: Any) -> None:
+    """The books table answers ``rows`` with Django's rows, each once, and counts them for both totals."""
     expected = list(rows.order_by('pk').values_list('pk', flat=True))
     assert expected  # an empty QuerySet would agree with an answer that dropped every row
-    answer = table.fetch_sync(every(*NAMES), rows)
+    assert len(set(expected)) == len(expected)  # the case is real: Django gives each row once
+    answer = books_table().fetch_sync(every(*NAMES), rows)
     assert answered(answer) == expected
-    assert answer.recordsTotal == len(expected)
+    assert (answer.recordsTotal, answer.recordsFiltered) == (len(expected), len(expected))
+
+
+#: QuerySets across a relation that never repeat a row: Django writes a subquery, joins a single-valued relation,
+#: or groups by the model's fields
+SINGLE_ROW_QUERYSETS: list[Any] = [
+    pytest.param(lambda m: m.Book.objects.exclude(tags__name='t1'), id='exclude across a many-to-many (a subquery)'),
+    pytest.param(
+        lambda m: m.Book.objects.filter(m.Exists(m.Tag.objects.filter(book=m.OuterRef('pk')))),
+        id='a filter with Exists over a many-to-many',
+    ),
+    pytest.param(lambda m: m.Book.objects.filter(pk__in=m.Placement.objects.values('book')), id='pk__in a subquery'),
+    pytest.param(
+        lambda m: m.Book.objects.filter(author__profile__city='Oslo'),
+        id='a forward foreign key, then a reverse one-to-one',
+    ),
+    pytest.param(
+        lambda m: m.Book.objects.filter(novel__genre='saga'), id="multi-table inheritance, from the parent's side"
+    ),
+    pytest.param(lambda m: m.Book.objects.select_related('author').defer('price'), id='select_related and defer'),
+    pytest.param(
+        lambda m: m.Book.objects.annotate(n=m.Count('tags')).filter(n__gt=0),
+        id='a filter on an aggregate over a many-to-many, grouped by the book',
+    ),
+    pytest.param(
+        lambda m: m.Book.objects.annotate(n=m.Count('tags')).filter(n__gt=0, shelves__name__startswith='s'),
+        id='the grouped QuerySet filtered across a many-to-many too: still grouped by the book',
+    ),
+]
+
+
+@pytest.mark.parametrize('queryset', SINGLE_ROW_QUERYSETS)
+def test_a_queryset_across_a_relation_that_gives_each_row_once_is_answered_as_django_evaluates_it(
+    relations: None, queryset: Callable[[Any], Any]
+):
+    """A false refusal costs an adopter as much as a missed one. Breaks when the check for repeated rows refuses a
+    QuerySet whose relation Django turns into a subquery, a single-valued join or a grouping, or when such a QuerySet
+    is answered with other rows or counts than Django's."""
+    answers_as_django(queryset(orm()))
+
+
+@pytest.mark.parametrize(
+    ('model', 'columns', 'queryset'),
+    [
+        pytest.param(
+            'Novel',
+            [Column('id'), Column('title'), Column('genre')],
+            lambda m: m.Novel.objects.all(),
+            id="multi-table inheritance, from the child's side",
+        ),
+        pytest.param(
+            'Profile',
+            [Column('id'), Column('city'), Column('author', field='author__name')],
+            lambda m: m.Profile.objects.all(),
+            id='a forward one-to-one',
+        ),
+    ],
+)
+def test_a_model_over_a_single_valued_relation_is_answered_as_django_evaluates_it(
+    relations: None, model: str, columns: list[Column], queryset: Callable[[Any], Any]
+):
+    """Breaks when a model that joins its parent's table (multi-table inheritance) or reads across a one-to-one is
+    refused as repeating rows, or answered with other rows than Django's."""
+    rows = queryset(orm())
+    names = [column.name for column in columns]
+    expected = [list(row) for row in rows.order_by('pk').values_list(*(column.source for column in columns))]
+    assert expected
+    answer = django_table(getattr(app(), model), columns).fetch_sync(every(*names), rows)
+    assert [[row[name] for name in names] for row in answer.data] == expected
+    assert (answer.recordsTotal, answer.recordsFiltered) == (len(expected), len(expected))
 
 
 @pytest.mark.parametrize(
@@ -600,13 +694,22 @@ def test_an_annotation_whose_output_field_converts_in_python_is_refused_as_a_col
     assert all(name in str(refused.value) for name in ('converted', 'Cast', 'RowHooks')), str(refused.value)
 
 
-def test_an_annotation_django_cannot_select_is_refused_when_the_table_is_built(django_configured: None):
-    """Breaks when an annotation over an unknown field reaches the app as Django's FieldError instead of the
-    SchemaError every other mistake in the declaration raises, naming the field."""
-    from django.db.models import F
+@pytest.mark.parametrize(
+    ('declared', 'named'),
+    [
+        pytest.param(lambda db: {'x': db.F('ghostly')}, 'ghostly', id='an unknown field (FieldError)'),
+        pytest.param(lambda db: {'title': db.Value('a')}, 'title', id="a field's name (ValueError)"),
+    ],
+)
+def test_an_annotation_django_cannot_select_is_refused_when_the_table_is_built(
+    django_configured: None, declared: Callable[[Any], dict[str, Any]], named: str
+):
+    """Breaks when an annotation Django refuses reaches the app as Django's own exception instead of the SchemaError
+    every other mistake in the declaration raises, naming the field."""
+    from django.db import models as db
 
-    with pytest.raises(SchemaError, match='ghostly'):
-        django_table(app().Book, [Column('id'), Column('x')], annotations={'x': F('ghostly')})
+    with pytest.raises(SchemaError, match=named):
+        django_table(app().Book, [Column('id')], annotations=declared(db))
 
 
 @pytest.mark.parametrize(
@@ -653,18 +756,13 @@ def test_a_list_of_rows_is_refused_naming_the_queryset_it_takes(books: None):
         pytest.param(lambda m: m.Book.objects.values('author').annotate(n=m.Count('id')), id='values() grouped'),
     ],
 )
-def test_a_queryset_that_selects_its_own_columns_is_refused_and_one_that_loads_less_is_answered(
-    books: None, queryset: Callable[[Any], Any]
-):
+def test_a_queryset_that_selects_its_own_columns_is_refused(books: None, queryset: Callable[[Any], Any]):
     """A QuerySet of ``values()`` states its own rows (one per title, one per author), which the table, selecting the
     declared columns and the key itself, would read as the model's rows again. Breaks when such a QuerySet is
-    answered (silently re-projected: a distinct or a grouping dropped), or when a QuerySet that only loads its model
-    otherwise (``select_related``, ``defer``) is refused too."""
-    table = books_table()
+    answered (silently re-projected: a distinct or a grouping dropped). A QuerySet that only loads its model otherwise
+    (``select_related``, ``defer``) is answered (SINGLE_ROW_QUERYSETS)."""
     with pytest.raises(SchemaError, match='values'):
-        table.fetch_sync(every(*NAMES), queryset(orm()))
-    loaded = app().Book.objects.select_related('author').defer('price')
-    assert answered(table.fetch_sync(every(*NAMES), loaded)) == list(loaded.order_by('pk').values_list('pk', flat=True))
+        books_table().fetch_sync(every(*NAMES), queryset(orm()))
 
 
 # -- to-many joins in the request's QuerySet (#497) ----------------------------------------------------------------
@@ -683,20 +781,38 @@ def test_a_queryset_that_selects_its_own_columns_is_refused_and_one_that_loads_l
             'Book', lambda m: m.Book.objects.annotate(tag=m.F('tags__name')), id='annotate across a many-to-many'
         ),
         pytest.param('Book', lambda m: m.Book.objects.extra(tables=['dtb_test_dj_tag']), id='a table of its own'),
+        pytest.param(
+            'Book',
+            lambda m: m.Book.objects.filter(shelves__name__startswith='s'),
+            id='filter across a many-to-many through a model of its own',
+        ),
+        pytest.param(
+            'Book', lambda m: m.Book.objects.filter(notes__text__startswith='n'), id='filter across a GenericRelation'
+        ),
+        pytest.param(
+            'Book',
+            lambda m: m.Book.objects.annotate(
+                tagged=m.FilteredRelation('tags', condition=m.Q(tags__name__startswith='t'))
+            ).filter(tagged__isnull=False),
+            id='a FilteredRelation over a many-to-many',
+        ),
+        pytest.param(
+            'Book',
+            lambda m: m.Book.objects.annotate(n=m.Count('tags'), tag=m.F('shelves__name')),
+            id='grouped by an aggregate, with a value across a many-to-many beside it',
+        ),
     ],
 )
 def test_a_queryset_that_repeats_rows_is_refused_naming_distinct_and_answers_each_row_once_when_distinct(
-    books: None, model: str, queryset: Callable[[Any], Any]
+    relations: None, model: str, queryset: Callable[[Any], Any]
 ):
     """A QuerySet joined over a many-valued relation gives a row once for each related row, so the primary key no
-    longer tells the rows apart (PRD-O3) and the counts and pages are wrong. Breaks when such a QuerySet is answered
-    with its repeated rows, or when ``.distinct()``, the fix the message names with ``Exists``, is refused too."""
-    from django.db.models import F
-
+    longer tells the rows apart (PRD-O3) and the counts and pages are wrong. Each case takes another path through
+    Django's query. Breaks when such a QuerySet is answered with its repeated rows, or when ``.distinct()``, the fix
+    the message names with ``Exists``, is refused too."""
     models = app()
-    names = type('Orm', (), {'Book': models.Book, 'Author': models.Author, 'F': F})
-    rows = queryset(names)
-    keys = list(rows.values_list('pk', flat=True))
+    rows = queryset(orm())
+    keys = [row.pk for row in rows]  # the objects, as the app reads them (values_list would group otherwise)
     assert len(keys) > len(set(keys))  # the case is real: the ORM gives a row twice
     table = django_table(getattr(models, model), [Column('id'), Column('name' if model == 'Author' else 'title')])
     with pytest.raises(SchemaError, match=r'(?s)(?=.*\.distinct\(\)).*Exists'):
@@ -709,16 +825,18 @@ def test_a_queryset_that_repeats_rows_is_refused_naming_distinct_and_answers_eac
 def test_an_annotation_across_a_many_valued_relation_is_refused_and_an_aggregate_over_it_is_answered(books: None):
     """The table's own annotation ``F('tags__name')`` joins the tags, so a book with two tags comes twice, and
     ``.distinct()`` on the QuerySet cannot help: the tag differs. Breaks when such an annotation is answered with
-    the repeated rows (only the request's QuerySet is checked for joins, not the table's annotations), or when an
-    aggregate over the relation (``Count('tags')``, one row per book) is refused too."""
+    the repeated rows (only the request's QuerySet is checked for joins, not the table's annotations; or an aggregate
+    beside it is taken to make every row one), or when an aggregate over the relation (``Count('tags')``, one row per
+    book) is refused too."""
     from django.db.models import Count
     from django.db.models import F
 
     book = app().Book
     assert book.objects.annotate(tag=F('tags__name')).count() > book.objects.count()  # the case is real
-    with pytest.raises(SchemaError, match='tags'):
-        tagged = django_table(book, [Column('id'), Column('tag')], annotations={'tag': F('tags__name')})
-        tagged.fetch_sync(every('id', 'tag'), book.objects.all())
+    for declared in ({'tag': F('tags__name')}, {'n': Count('tags'), 'tag': F('tags__name')}):
+        with pytest.raises(SchemaError, match='tags'):  # beside an aggregate too, which groups by the tag
+            tagged = django_table(book, [Column('id'), Column('tag')], annotations=declared)
+            tagged.fetch_sync(every('id', 'tag'), book.objects.all())
     counted = django_table(book, [Column('id'), Column('tag_count')], annotations={'tag_count': Count('tags')})
     answer = counted.fetch_sync(every('id', 'tag_count'), book.objects.all())
     expected = book.objects.annotate(tag_count=Count('tags')).order_by('pk').values_list('pk', 'tag_count')
@@ -821,6 +939,27 @@ def other_books(books: None) -> None:
         app().Book.objects.using('other').create(title=title)
 
 
+def test_an_alias_whose_database_changes_is_answered_and_cached_as_the_database_it_names(other_books: None):
+    """An app that points an alias at another database while it runs (a database per tenant) changes its settings
+    between two fetches. Breaks when the table keeps the engine of the alias's first settings, whose cache keys then
+    answer the new database's total from the old one's."""
+    from django.db import connections
+
+    book = app().Book
+    table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
+    assert table.fetch_sync(every('id'), book.objects.using('other').all()).recordsTotal == 2
+    settings = connections['other'].settings_dict
+    named = settings['NAME']
+    connections['other'].close()
+    settings['NAME'] = connections['default'].settings_dict['NAME']
+    try:
+        answer = table.fetch_sync(every('id'), book.objects.using('other').all())
+    finally:
+        connections['other'].close()
+        settings['NAME'] = named
+    assert answer.recordsTotal == book.objects.count()
+
+
 def test_shared_caches_keep_the_totals_and_lists_of_two_databases_apart(other_books: None):
     """One table, its `TotalCache` and its `OptionsCache` serve the QuerySets of two database aliases whose tables
     hold other rows. Breaks when the caches' keys do not tell the databases apart (the statements are the same), so
@@ -864,7 +1003,7 @@ from django.conf import settings
 
 settings.configure(
     DATABASES={'default': json.loads(os.environ['DTB_DJANGO_DATABASE'])},
-    INSTALLED_APPS=['tests.djangoapp'],
+    INSTALLED_APPS=['django.contrib.contenttypes', 'tests.djangoapp'],
     DEFAULT_AUTO_FIELD='django.db.models.BigAutoField',
     USE_TZ=True,
 )

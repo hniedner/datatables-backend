@@ -175,10 +175,7 @@ class DjangoTable:
         _check_queryset(self._model, queryset)
         expressions: dict[str, object] = {self._aliases[column.name]: F(column.source) for column in self._columns}
         expressions[_KEY] = F('pk')
-        try:
-            return cast('QuerySet[Model]', queryset.order_by().annotate(**self._annotations).values(**expressions))
-        except FieldError as found:
-            raise SchemaError(f'The QuerySet cannot select the declared columns: {found}') from None
+        return cast('QuerySet[Model]', queryset.order_by().annotate(**self._annotations).values(**expressions))
 
 
 # -- the declaration ---
@@ -206,7 +203,7 @@ def _annotated(model: type[Model], annotations: Mapping[str, Expression]) -> dic
     try:
         query = cast('_Query', cast('object', model._default_manager.annotate(**annotations).query))
         fields = {name: cast('_Selected', query.annotations[name]).output_field for name in annotations}
-    except FieldError as found:
+    except (FieldError, ValueError) as found:  # ValueError: a name that is a field's
         raise SchemaError(f'The annotations cannot be selected: {found}') from None
     if _repeats_rows(query):
         named = ', '.join(f'{name}={expression}' for name, expression in annotations.items())
@@ -293,12 +290,32 @@ def _reshaped(queryset: object, query: _Query) -> str | None:
 
 
 def _repeats_rows(query: _Query) -> bool:
-    """Whether ``query`` can give a row of its model more than once: it joins over a many-valued relation, or tables
-    of its own (``extra()``), and is neither distinct nor grouped (an aggregate annotation groups by the model's
-    fields, so each row of the model stays one row)."""
-    if query.distinct or query.group_by is not None:
+    """Whether ``query`` can give a row of its model more than once. A distinct one cannot. One grouped by an
+    aggregate annotation groups by the model's fields and by each annotation that is no aggregate, so it repeats a row
+    only for such an annotation that reads across a many-valued relation. Any other repeats a row when it joins over
+    a many-valued relation, or tables of its own (``extra()``)."""
+    if query.distinct:
         return False
+    if query.group_by is not None:
+        return any(
+            _reads_across(query, annotation)
+            for annotation in query.annotations.values()
+            if not cast('_Selected', annotation).contains_aggregate
+        )
     return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
+
+
+def _reads_across(query: _Query, annotation: object) -> bool:
+    """Whether ``annotation`` reads a column of a table that ``query`` reaches over a many-valued relation: one of
+    its columns' tables, or a table on the way to it, is joined over one."""
+    for column in cast('_Selected', annotation).get_group_by_cols():
+        alias = cast('str | None', getattr(column, 'alias', None))
+        while alias is not None:
+            join = query.alias_map.get(alias)
+            if _repeats(join):
+                return True
+            alias = cast('str | None', getattr(join, 'parent_alias', None))
+    return False
 
 
 def _repeats(join: object) -> bool:
@@ -361,6 +378,9 @@ class _Selected(Protocol):
     """A selected expression of a query: its type is its output field's."""
 
     output_field: Field[object, object]
+    contains_aggregate: bool
+
+    def get_group_by_cols(self) -> Sequence[object]: ...
 
 
 class _Related(Protocol):

@@ -170,7 +170,7 @@ def django_configured(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None
             other['NAME'] = DJANGO_OTHER_DATABASE
         settings.configure(
             DATABASES={'default': database, 'recorded': dict(database), 'other': other},
-            INSTALLED_APPS=['tests.djangoapp'],
+            INSTALLED_APPS=['django.contrib.contenttypes', 'tests.djangoapp'],
             DEFAULT_AUTO_FIELD='django.db.models.BigAutoField',
             USE_TZ=True,
             ROOT_URLCONF='tests.test_recipes',

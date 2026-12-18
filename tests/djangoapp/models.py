@@ -3,6 +3,9 @@
 from typing import Any
 from typing import ClassVar
 
+from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.fields import GenericRelation
+from django.contrib.contenttypes.models import ContentType
 from django.db import models
 
 
@@ -13,6 +16,41 @@ class Author(models.Model):
 
     class Meta:
         db_table = 'dtb_test_dj_author'
+
+
+class Profile(models.Model):
+    """An author's profile, one to one: a path across it never repeats an author."""
+
+    author = models.OneToOneField(Author, on_delete=models.CASCADE)
+    city = models.CharField(max_length=50)
+
+    objects: ClassVar[models.Manager['Profile']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_profile'
+
+
+class Shelf(models.Model):
+    name = models.CharField(max_length=50)
+
+    objects: ClassVar[models.Manager['Shelf']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_shelf'
+
+
+class Note(models.Model):
+    """A note on any object, through a generic foreign key: Book reaches its notes through a GenericRelation."""
+
+    text = models.CharField(max_length=50)
+    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
+    object_id = models.PositiveIntegerField()
+    content_object = GenericForeignKey('content_type', 'object_id')
+
+    objects: ClassVar[models.Manager['Note']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_note'
 
 
 class Tag(models.Model):
@@ -52,6 +90,8 @@ class Book(models.Model):
     in_print = models.BooleanField(null=True)
     pages = models.IntegerField(null=True)
     tags = models.ManyToManyField(Tag)
+    shelves = models.ManyToManyField(Shelf, through='Placement')
+    notes = GenericRelation(Note)
     meta = models.JSONField(null=True)
     code = UpperField(max_length=10, null=True)
     lower_code = LowerUpper(max_length=10, null=True)
@@ -63,6 +103,25 @@ class Book(models.Model):
 
     class Meta:
         db_table = 'dtb_test_dj_book'
+
+
+class Placement(models.Model):
+    """A book on a shelf: the `through` model of Book.shelves."""
+
+    book = models.ForeignKey(Book, on_delete=models.CASCADE)
+    shelf = models.ForeignKey(Shelf, on_delete=models.CASCADE)
+    position = models.IntegerField()
+
+    objects: ClassVar[models.Manager['Placement']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_placement'
+
+
+class Novel(Book):
+    """A book of a kind, by multi-table inheritance: its rows join the book's own."""
+
+    genre = models.CharField(max_length=50)  # its table is the app label's dtb_test_dj_novel (apps.py)
 
 
 class Ghost(models.Model):
