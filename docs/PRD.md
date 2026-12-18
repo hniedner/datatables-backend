@@ -732,7 +732,10 @@ folds as the field's analyser does; on a column with a search-value hook (PRD-D9
 matches of a column declared with `fold_case=False` (PRD-D21), whose searches fold as on any column, the library adds no
 case folding: the comparison follows the column's collation or the field's mapping. In SQL the library folds a column
 whose own SQL type is a string type or an `Enum`; a column with a type of its own (a `TypeDecorator`, SQLAlchemy's
-`Uuid`) and an expression declared without a type are compared and searched as sent. A number, boolean, date, time or
+`Uuid`) and an expression declared without a type are compared and searched as sent, but an exact match on a `Uuid`
+column sends the UUID its value reads as in any case and spelling Python's `uuid.UUID` reads, and refuses a value that
+is no UUID with `invalid_filter` (sent as text, it fails the query where the type stores 32 hex digits, and its case and
+dashes would decide the match). A number, boolean, date, time or
 PostgreSQL `INTERVAL` column declared `string` is compared as its text, folded as a string column is (SPEC-D22.4), and
 on PostgreSQL a native `Enum` compared as sent finds no row for a value that is none of its labels (SPEC-D21.4).
 

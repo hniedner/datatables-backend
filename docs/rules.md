@@ -75,7 +75,8 @@ engine.
   `type='string'`, which is compared as its text, the text a search reads (compared as stored, PostgreSQL could not
   compare it with text at all). **The exceptions:** a column with a type of its own (a `TypeDecorator`, SQLAlchemy's
   `Uuid`) compares as that type compares, since it converts values in its own way; an expression declared without a
-  type is compared as sent. On PostgreSQL a native
+  type is compared as sent. An exact match on a `Uuid` column takes a UUID in any case and spelling Python's
+  `uuid.UUID` reads, and answers any other value with `invalid_filter`. On PostgreSQL a native
   `Enum` compared as sent (`fold_case=False`, a SearchPanes selection) finds no row for a value that is none of its
   labels, which PostgreSQL would refuse. To have an expression folded, give it a
   string type: `func.upper(users.c.name, type_=String)` or `literal_column('upper(name)', String)`. A SQL function
@@ -117,7 +118,7 @@ The codes, in the order of precedence above:
 | `request_too_large` | The request holds more than 960 conditions. | "Search for fewer words, search fewer columns, or select fewer values." |
 | `invalid_number` | A value a number column cannot read or hold. | "written like 42 or -3.5." |
 | `invalid_date` | A value a date column cannot read or hold. | "written as YYYY-MM-DD, like 2024-03-05." |
-| `invalid_filter` | Any other mistake: an unknown column, a value that is not a boolean, a condition the column's type does not take, a regex search. | The `error` text says which and how to fix it. |
+| `invalid_filter` | Any other mistake: an unknown column, a value that is not a boolean (or not a UUID on a SQL `Uuid` column), a condition the column's type does not take, a regex search. | The `error` text says which and how to fix it. |
 | `page_out_of_range` | An OpenSearch page beyond the result window that the last-page read does not reach. | "Go back to an earlier page, or narrow the search so fewer rows match." |
 | `page_out_of_range` | All rows (`length` -1, paging off or "All") when more match than `max_length`. | "Narrow the search so fewer rows match." |
 

@@ -669,6 +669,17 @@ def test_the_day_of_an_aware_datetime_is_its_utc_day_with_its_midnight(books: No
     assert sorted(answered(answer)) == sorted(titles)
 
 
+def test_an_exact_match_on_a_uuid_field_finds_its_row(books: None):
+    """#517: Django stores a `UUIDField` as 32 hex digits where the database has no UUID type (SQLite, MySQL). Breaks
+    when the field's type does not take the client's text as a UUID: the query fails there."""
+    book = app().Book
+    table = django_table(book, [Column('title'), Column('ref')])
+    answer = table.fetch_sync(
+        every('title', 'ref', **criterion('ref', '=', '6F1C2A4E-9B7D-4E2A-A1F0-3C5D8E9B0A12')), book.objects.all()
+    )
+    assert answered(answer) == ['50% off']
+
+
 # -- what the table refuses when it is built (#497) -----------------------------------------------------------------
 
 
