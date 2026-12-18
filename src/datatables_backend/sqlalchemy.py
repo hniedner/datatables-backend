@@ -1458,7 +1458,9 @@ def _day_text_default(element: _day_text, compiler: SQLCompiler, **kw: object) -
 
 @compiles(_day_text, 'sqlite')
 def _day_text_sqlite(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
-    return f"strftime('%Y-%m-%d', {compiler.process(element.clauses, **kw)})"
+    """``date(x)``, which SQLite documents as ``strftime('%Y-%m-%d', x)``: no ``%`` in the SQL, which a driver or
+    wrapper with ``%s`` placeholders would read as one (Django's query log formats it, #499)."""
+    return f'date({compiler.process(element.clauses, **kw)})'
 
 
 @compiles(_day_text, 'mssql')

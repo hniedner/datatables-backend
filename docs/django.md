@@ -72,8 +72,8 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   (`annotate(n=Count('tags')).filter(n__gt=0)`) gives each row once and is answered as it is.
 - **The connection.** Every statement runs through Django's own cursor on the QuerySet's database (`using()`
   included). Inside `transaction.atomic()` a fetch sees the block's writes, a database error reaches the app as
-  Django's `DatabaseError`, and Django's query log, `connection.execute_wrapper` and the test client's
-  `assertNumQueries` see the statements. The table never commits, rolls back or closes Django's connection.
+  Django's `DatabaseError`, and Django's query log (`connection.queries` under `DEBUG`, which `TestCase.assertNumQueries`
+  reads) and `connection.execute_wrapper` see the statements. The table never commits, rolls back or closes Django's connection.
 - **Async views.** `await users.fetch(params, queryset)` runs `fetch_sync` in a worker thread, as Django runs its ORM
   from async code. A `total_cache` must then be a `TotalStore` (such as `TotalCache`); an `AsyncTotalStore` is refused
   when the table is built.
@@ -98,7 +98,7 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
 ## What the table refuses
 
 Each refusal raises `SchemaError` (`TypeError` where noted), with the fix in its message: when the table is built for a
-mistake in its declaration, and at the first fetch for one in the QuerySet or the database.
+mistake in its declaration, and when a request is answered for one in the QuerySet or the database.
 
 - When the table is built:
   - a column path that is unknown, or that crosses a many-valued relation (`tags__name`): show such values through
@@ -123,7 +123,7 @@ mistake in its declaration, and at the first fetch for one in the QuerySet or th
   Oracle backends and third-party ones are refused, as is psycopg2.
 - **Values as the database holds them.** Rows skip Django's converters (`from_db_value`), which is why such fields are
   refused. On SQLite a datetime comes back naive, in UTC, as `SQLTable` gives it, where the ORM gives it aware; on
-  PostgreSQL it is aware.
+  PostgreSQL it is aware when `USE_TZ` is true.
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
   primary key is not unique in its rows (an unmanaged model over a view) is not supported: declare a `unique_key`
   whose values are.

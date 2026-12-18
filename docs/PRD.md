@@ -2202,8 +2202,9 @@ A Django ORM backend behind the same contract.
   declared columns and the primary key, and `SQLTable` answers over it, so every rule of the SQL backend holds
   unchanged: the reference property runs through it on SQLite and PostgreSQL, on Django 6.1 and 5.2. The extra
   installs SQLAlchemy, which only writes the SQL: it opens no connection or pool of its own, and every statement runs
-  through Django's cursor inside Django's transaction, behind a proxy that passes cursors and refuses any other call
-  (it would roll back, close or change Django's connection). Django's own lookups are not used, since they search a
+  through Django's cursor inside Django's transaction, behind a proxy that passes cursors and attribute reads, drops
+  the calls that would end or change Django's connection (`commit`, `rollback`, `close`) and refuses any other call
+  by name. Django's own lookups are not used, since they search a
   value as each database's `LIKE` does and know neither words nor the text of a number or a date; the library's rules
   give the answers of the other backends ([decision 027](decisions/027-the-django-backend.md)). It answers from SQLite
   and from PostgreSQL through psycopg 3; psycopg2 and every other database are refused when a request is answered, as

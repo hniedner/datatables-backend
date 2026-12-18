@@ -305,10 +305,12 @@ def test_a_fetch_reaches_djangos_connection_only_for_cursors_runs_only_reads_and
 
 
 def test_django_sees_every_statement_a_fetch_runs(books: None):
-    """SPEC-J1.2: Every statement the fetch runs on Django's driver connection passes Django's cursor, so `execute_wrapper`,
-    `connection.queries` under DEBUG, `assertNumQueries` and the debug toolbar see the library's queries. Breaks when
-    the library runs its statements on a cursor of the driver's own."""
+    """SPEC-J1.2: Every statement the fetch runs on Django's driver connection passes Django's cursor, so
+    `execute_wrapper` and Django's query log (`connection.queries`, which `CaptureQueriesContext` and
+    `TestCase.assertNumQueries` read) see the library's queries. Breaks when the library runs its statements on a
+    cursor of the driver's own."""
     from django.db import connection
+    from django.test.utils import CaptureQueriesContext
 
     seen: list[str] = []
 
@@ -317,11 +319,15 @@ def test_django_sees_every_statement_a_fetch_runs(books: None):
         return execute(sql, params, many, context)
 
     table = books_table()
+    params = every(*NAMES, search={'value': 'café'})  # a date column's text is searched too: SQL holding no `%`
     with recorder('default') as recording, connection.execute_wrapper(wrapper):
-        answer = table.fetch_sync(every(*NAMES, search={'value': 'café'}), app().Book.objects.all())
+        answer = table.fetch_sync(params, app().Book.objects.all())
     assert answered(answer) == [2]
     assert recording.statements
     assert seen == recording.statements
+    with CaptureQueriesContext(connection) as logged:  # DEBUG's cursor, which formats each statement with its values
+        assert answered(table.fetch_sync(params, app().Book.objects.all())) == [2]
+    assert len(logged.captured_queries) == len(seen)
 
 
 def test_a_database_error_in_a_fetch_reaches_the_app_as_djangos_and_the_atomic_block_rolls_back(books: None):

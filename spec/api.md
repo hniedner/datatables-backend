@@ -261,7 +261,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   counts 0; `fetch` answers as `fetch_sync`.
 - **SPEC-J1.2** [Django] Every statement of a fetch runs through Django's cursor: inside `atomic()` a fetch sees the
   block's uncommitted write, and Django commits or rolls back the block as it decides; Django's `execute_wrapper`
-  sees every statement; a database error reaches the app as Django's `DatabaseError`, and the block's write is not
+  sees every statement, and its query log (`CaptureQueriesContext`, as under `DEBUG`) logs each, a search of a date
+  column's text included; a database error reaches the app as Django's `DatabaseError`, and the block's write is not
   committed; a recording connection shows that only `cursor()` reaches Django's connection, that the statements only
   read, and that the connection is left as found.
 - **SPEC-J1.3** [Django] Over the same rows, the rows, values, filters and orders of every request of the SQL tests'

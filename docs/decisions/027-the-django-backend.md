@@ -86,5 +86,12 @@ it does with `SQLTable`.
 
 On a table Django wrote, a datetime at exactly midnight is stored as `2024-03-05 00:00:00`, with no fraction, while
 SQLAlchemy binds midnight as `2024-03-05 00:00:00.000000`, which sorts after it: `stamped = 2024-03-05` gave the wrong
-rows on plain `SQLTable` too. It is a defect of the SQL backend on SQLite, #494, fixed by #495 for 1.2.1; until then
-`tests/test_django.py` pins it as a strict xfail.
+rows on plain `SQLTable` too. It is a defect of the SQL backend on SQLite, open as #494 with its fix in #495;
+`tests/test_django.py` pins it as a strict xfail, which fails the day the fix lands.
+
+## Django's query log
+
+Under `DEBUG` (and `CaptureQueriesContext`) Django's SQLite cursor formats each statement with its values by Python's
+`%`, so a `%` the SQL holds as text fails the statement (`ValueError: unsupported format character 'Y'`, the
+`strftime('%Y-%m-%d', ...)` of a date column's search text). The SQL backend writes that text as SQLite's `date(...)`,
+which SQLite documents as the same, so its SQL holds no `%` (#499).
