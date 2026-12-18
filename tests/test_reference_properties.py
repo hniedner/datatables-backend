@@ -1019,8 +1019,8 @@ def engine_for(
 ) -> Engine:
     """The evaluator's reading of a backend, by the name SQLAlchemy gives its dialect, or `opensearch`. The flags
     follow the requirements and the measured engine facts:
-    - `typed_search` (PRD-F32, PRD-F33, PRD-F34): OpenSearch only; SQL searches a number or a date as its text
-      (PRD-F23).
+    - `typed_search` (PRD-F32, PRD-F33, PRD-F34): OpenSearch only; SQL and MongoDB search a number or a date as its
+      text (PRD-F23).
     - `empty_string_is_empty` (PRD-F26): every SQL database; on OpenSearch only a missing field is empty.
     - `pad_space` (PRD section 5, `docs/databases.md`, `docs/decisions/004-numbers-and-the-empty-string-on-the-sql-
       servers.md`): SQL Server (MEASURED on 2022) and MariaDB's default collation (MEASURED on 12.3); not PostgreSQL,
@@ -1033,10 +1033,13 @@ def engine_for(
     - `numeric` (PRD-F25, PRD section 5, `docs/decisions/010-decimal-numbers.md`): `exact` on PostgreSQL, MySQL,
       MariaDB and SQL Server; `sqlite` on SQLite; `double` on OpenSearch, whose `m` is a `double` field.
     - `decimal_digits` (PRD-F25, PRD-E3): 38 on SQL Server, no bound elsewhere.
-    - `mongodb`: as OpenSearch's typed search (PRD-F32 to PRD-F34), but a stored `''` is empty (SPEC-M1.7), `m` is a
-      Decimal128 compared exactly, and a whole number outside 64 bits is compared, not refused (`integer_range`).
+    - `mongodb`: as SQL's text search (PRD-F23), a stored `''` empty (SPEC-M1.7); `m` is a Decimal128 compared
+      exactly, and a whole number outside 64 bits is compared, not refused (`integer_range`). `m`'s text is
+      `$toString` of the Decimal128, IEEE 754's to-scientific-string as Python's `str` of a `Decimal` writes it
+      (MEASURED on 9.0.9 and 8.0.40 for each value of `DECIMALS`, `0.30` and `12345678901234568.00` among them;
+      SPEC-M1.19's live test pins `12.50` and `1E+3`).
     - `decimal_text` (PRD-F23, PRD section 5): the leg's measured spelling, passed as ``decimal_text``; on a SQL
-      dialect, by default its documented one (`DECIMAL_TEXT`).
+      dialect, by default its documented one (`DECIMAL_TEXT`), on MongoDB `str`.
     A leg that measured PAD SPACE passes it as ``pad_space``, which then wins over the dialect's documented one."""
     if dialect not in PAD_SPACE:
         raise ValueError(f'no reading of the backend {dialect}')
@@ -1046,7 +1049,9 @@ def engine_for(
             typed_search=True, empty_string_is_empty=False, pad_space=pads, order_key=order_key, numeric='double'
         )
     if dialect == 'mongodb':  # a Decimal128 `m`, compared exactly (SPEC-M1.5); no column type bounds `n`
-        return Engine(typed_search=True, pad_space=pads, order_key=order_key, numeric='exact', integer_range=False)
+        return Engine(
+            pad_space=pads, order_key=order_key, numeric='exact', integer_range=False, decimal_text=decimal_text or str
+        )
     spelled = decimal_text or DECIMAL_TEXT[dialect]
     return Engine(
         pad_space=pads,

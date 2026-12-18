@@ -232,7 +232,7 @@ shows `error`. Any other failure raises.
   first and last pages work and SQL serves every page ([paging past the window][rules-opensearch]).
 - An OpenSearch column of analysed text only answers the word search, `contains`, `null`, `!null` and empty lists,
   where SQL answers every condition ([the rule][rules-opensearch]).
-- OpenSearch's and MongoDB's global search skips number and date columns, and every backend's skips boolean columns
+- OpenSearch's global search skips number and date columns, and every backend's skips boolean columns
   ([the rule][rules-types]).
 - On MongoDB a field that holds an array is not supported: a filter matches its elements one by one, a list leaves
   the document out and an empty array sorts before a missing value ([the entries][databases-mongodb]).
@@ -303,7 +303,8 @@ Each database or search server, with the drivers the library knows, has one of t
 > renamed or given another type only in a major release. Two exceptions, each stated in the notes of the release that
 > makes it: a patch or minor release may refuse a request to close a security hole; and it may correct an answer that
 > was wrong, or refuse a number that the database or the library cannot represent, since such an answer was never
-> promised.
+> promised. Where the documentation says a case is not supported, its answer is not promised, and a minor release may
+> define it; its notes say so.
 
 Other backends are not a supported extension point: a backend outside this repository would have to import the plan's
 nodes (`datatables_backend._plan`), which are private and may change in any release.

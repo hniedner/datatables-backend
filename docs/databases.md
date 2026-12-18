@@ -1244,14 +1244,26 @@ in CI) unless an entry says otherwise.
   (`docs/decisions/025-the-cost-of-mongodb.md`, #478).
 - **Requirement:** PRD-R8, PRD-C19.
 
-### The global search skips number and date columns
+### A number's search text is `$toString`'s, and a search of it reads every document
 
-- **What you see:** as on OpenSearch, only string columns take part in the global search, and a column search on a
-  number or a date column takes one number or one date term. Matching a number or a date as text would need
-  `$toString`, which no index serves (#463).
-- **How it is known:** READ in `src/datatables_backend/mongodb.py` (`_describe`); the reference property runs it on
-  both versions (SPEC-M1.14).
-- **Requirement:** PRD-F32, PRD-F33, PRD-F34.
+- **What you see:** a number or a date column takes part in the global and column searches as its text, as on SQL
+  (PRD-F23): `7` finds 7, 17 and a double 7.0. A double is written as Python's `repr` writes it, a whole one without
+  `.0` (`-0`), with an exponent from a magnitude of 1e16 up and below 1e-4 (`1e+16`, `1e-05`), but `NaN`, `Infinity`
+  and `-Infinity` for Python's `nan`, `inf` and `-inf`. A Decimal128 is written as stored, its trailing zeros and its
+  exponent kept: `12.50`, and `1E+3`, which `1000` does not find. A date is its UTC day, `YYYY-MM-DD`; one after 9999-12-31 is searched as that day (PRD-F24), and one
+  before 0001-01-01 has no text. A value of another type in a number or a date field (a string, an array, a
+  sub-document) has no text either, so a word does not find it and a negated word keeps it.
+- **What it costs:** the text is computed for every document the other conditions leave, and no index serves it.
+  At 1 and 10 million documents a global search for a word of digits over two number columns and a date column took
+  about 3 times as long as one over the string columns alone, and a column search on a number 6 times as long as the
+  exact match an index served before; a word that no number or date can hold (`bravo`) is not tested against them and
+  costs what it did (`docs/decisions/025-the-cost-of-mongodb.md`).
+- **What to do:** for an exact, indexed match on a number or a date, filter by SearchBuilder `=`, a SearchPanes
+  selection or a `multi_values` list; limit the documents with `base_filter` or `scope` on indexed fields.
+- **How it is known:** MEASURED 2026-12-18 (UTC) on 9.0.9 and 8.0.40, pinned by `tests/test_mongodb_live.py`
+  (SPEC-M1.19 to SPEC-M1.23) and by the reference property (SPEC-M1.14); unguarded, `$dateToString` fails the whole query on a
+  year outside 0 to 9999, and `$toString` on an array on 8.0.40.
+- **Requirement:** PRD-F23, PRD-F24.
 
 ### A collection's default collation decides an exact match that does not fold
 
