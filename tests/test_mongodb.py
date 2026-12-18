@@ -396,10 +396,10 @@ def bounded(count: int) -> MongoTable:
 async def test_a_bounded_search_counts_at_most_one_more_than_the_bound(
     mode: str, bound: int, answer: tuple[int, int, bool]
 ):
-    """SPEC-C20.1, SPEC-C20.2: The filtered count of a search is sent `limit` one more than the bound, so it reads no more matches than it
-    needs; the total's count is sent none. 3 matches, bounded at 2, answer `recordsFiltered` 2 and the key true;
-    bounded at 3 the exact count and false. Catches a full count, a bounded total, a limit at the bound itself, which
-    could not tell N matches from more, and an off-by-one that calls exactly N bounded."""
+    """SPEC-C20.1, SPEC-C20.2: the filtered count of a search is sent `limit` one more than the bound, so it reads no
+    more matches than it needs; the total's count is sent none. 3 matches, bounded at 2, answer `recordsFiltered` 2 and
+    the key true; bounded at 3 the exact count and false. Catches a full count, a bounded total, a limit at the bound
+    itself, which could not tell N matches from more, and an off-by-one that calls exactly N bounded."""
     db = database(mode)
     response = (await fetch(bounded(bound), request(*NAMES, **SEARCH), db)).to_dict()
     sent = [(query == {}, options) for query, options in zip(db.counts, db.count_options, strict=True)]
@@ -411,9 +411,9 @@ async def test_a_bounded_search_counts_at_most_one_more_than_the_bound(
 async def test_a_request_that_filters_nothing_beyond_the_scope_counts_once_without_a_limit_and_pages_past_the_bound(
     mode: str,
 ):
-    """SPEC-C20.3: PRD-C8: with nothing beyond the base filter and the scope, the one count is the total, sent no limit, and the key
-    says it is not cut; a page past the bound is read as asked. Catches a bound on the total, a scope taken for a
-    search, and a page cut at the bound when the count was not."""
+    """SPEC-C20.3, PRD-C8: with nothing beyond the base filter and the scope, the one count is the total, sent no limit,
+    and the key says it is not cut; a page past the bound is read as asked. Catches a bound on the total, a scope taken
+    for a search, and a page cut at the bound when the count was not."""
     db = database(mode, {'name': 'Ann'})
     response = (await fetch(bounded(2), request(*NAMES, start=5, length=10), db, {'tenant': 'a'})).to_dict()
     assert db.count_options == [{}]
@@ -423,24 +423,28 @@ async def test_a_request_that_filters_nothing_beyond_the_scope_counts_once_witho
 
 @MODES
 @pytest.mark.parametrize(
-    ('start', 'length', 'limit'), [(1, 10, 1), (0, 1, 1)], ids=['cut-at-the-bound', 'shorter-than-the-bound']
+    ('bound', 'start', 'length', 'limit'),
+    [(2, 1, 10, 1), (2, 0, 1, 1), (3, 1, 1, 1)],
+    ids=['cut-at-the-bound', 'shorter-than-the-bound', 'a-middle-page'],
 )
-async def test_the_find_of_a_search_ends_at_the_bound(mode: str, start: int, length: int, limit: int):
-    """SPEC-C20.4: A search's page, read before its count, is cut at the bound: bounded at 2, from `start` 1 it reads 1 document,
-    and a page shorter than the cut keeps its `length`. Catches a page that reads past the count it answers with, which
-    a pager could not reach, and a cut that ignores `length`."""
+async def test_the_find_of_a_search_ends_at_the_bound(mode: str, bound: int, start: int, length: int, limit: int):
+    """SPEC-C20.4: a search's page is cut at the bound: bounded at 2, from `start` 1 it reads 1 document; a page shorter
+    than the cut keeps its `length`; a middle page (bounded at 3, `start` 1, `length` 1) reads its one document. Catches
+    a page that reads past the count it answers with, which a pager could not reach, a cut that ignores `length`, and a
+    cut measured from the first document instead of `start`."""
     db = database(mode)
-    await fetch(bounded(2), request(*NAMES, start=start, length=length, **SEARCH), db)
+    await fetch(bounded(bound), request(*NAMES, start=start, length=length, **SEARCH), db)
     assert (db.finds[0]['skip'], db.finds[0]['limit']) == (start, limit)
 
 
 @MODES
-async def test_a_page_of_a_search_at_the_bound_is_empty_and_reads_no_documents(mode: str):
-    """SPEC-C20.4: PRD-C3: `start` 2 on a search bounded at 2 is the empty page with both counts and the key, though more documents
-    match, and no `find` is sent. Catches the documents past the bound answered, and a `find` with the limit 0, which
-    MongoDB reads as no limit."""
+@pytest.mark.parametrize('start', [2, 3], ids=['at-the-bound', 'past-the-bound'])
+async def test_a_page_of_a_search_at_the_bound_is_empty_and_reads_no_documents(mode: str, start: int):
+    """SPEC-C20.4, PRD-C3: `start` 2 or 3 on a search bounded at 2 is the empty page with both counts and the key,
+    though more documents match, and no `find` is sent. Catches the documents past the bound answered, and a `find` with
+    the limit 0, which MongoDB reads as no limit, or a negative one."""
     db = database(mode, {'name': 'Ann'})
-    response = (await fetch(bounded(2), request(*NAMES, start=2, length=10, **SEARCH), db)).to_dict()
+    response = (await fetch(bounded(2), request(*NAMES, start=start, length=10, **SEARCH), db)).to_dict()
     assert db.finds == []
     assert (response['data'], response['recordsTotal'], response['recordsFiltered'], response.get(BOUNDED)) == (
         [],
@@ -459,9 +463,9 @@ async def test_a_page_of_a_search_at_the_bound_is_empty_and_reads_no_documents(m
 async def test_all_rows_of_a_bounded_search_are_refused_and_of_an_exact_one_answered(
     mode: str, bound: int, answer: tuple[str | None, int, bool, list[int]]
 ):
-    """SPEC-C20.5: PRD-P13: all rows (`length` -1) are never cut short, so a search whose count was cut at 2 is refused with
-    `page_out_of_range`, the counts and the key, and no `find`, though 2 rows are far below the request's maximum of
-    1000; one whose exact 3 fit reads them. Catches all rows answered with the first N matches, and all rows refused
+    """SPEC-C20.5, PRD-P13: all rows (`length` -1) are never cut short, so a search whose count was cut at 2 is refused
+    with `page_out_of_range`, the counts and the key, and no `find`, though 2 rows are far below the request's maximum
+    of 1000; one whose exact 3 fit reads them. Catches all rows answered with the first N matches, and all rows refused
     whenever the table is bounded."""
     db = database(mode, {'name': 'Ann'})
     response = (await fetch(bounded(bound), request(*NAMES, length=-1, **SEARCH), db)).to_dict()

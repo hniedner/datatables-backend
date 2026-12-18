@@ -401,7 +401,8 @@ class MongoTable:
     async def _all_rows(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """All rows (``length`` -1): the counts first (PRD-C11), then the ``filtered - start`` rows from ``start``. The
         empty page when ``start`` is at or past the end, with no ``find`` (PRD-C3); a refusal with the counts when more
-        rows match than the request's maximum (PRD-C12). PyMongo reads ``limit`` 0 as no limit, so it is never sent."""
+        rows match than the request's maximum, or when the count is bounded (PRD-C12, PRD-C20). PyMongo reads
+        ``limit`` 0 as no limit, so it is never sent."""
         counted, total = await self._counts(waits, request)
         filtered, bounded = self._bounded(request, counted)
         if params.start >= filtered:

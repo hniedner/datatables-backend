@@ -296,18 +296,18 @@ def ids_of(answer: dict[str, Any]) -> list[int]:
 def test_a_search_that_more_rows_match_than_the_bound_answers_the_bound_and_says_so(
     session: Session, bound: int, answer: tuple[int, int, bool, list[int]]
 ):
-    """SPEC-C20.1: A search 3 rows match, on a table bounded at 2, answers `recordsFiltered` 2 and `recordsFilteredBounded` true,
-    and its page is the first 2 matches in the request's order; bounded at 3 it is the exact count and false. Catches
-    the bound ignored, one applied to `recordsTotal`, a key that does not say whether the count was cut, and an
-    off-by-one that calls exactly N matches bounded."""
+    """SPEC-C20.1: A search 3 rows match, on a table bounded at 2, answers `recordsFiltered` 2 and
+    `recordsFilteredBounded` true, and its page is the first 2 matches in the request's order; bounded at 3 it is the
+    exact count and false. Catches the bound ignored, one applied to `recordsTotal`, a key that does not say whether the
+    count was cut, and an off-by-one that calls exactly N matches bounded."""
     response = bounded(bound).fetch_sync(request(*ALL, **EXAMPLE), session).to_dict()
     assert (response['recordsTotal'], response['recordsFiltered'], response.get(BOUNDED), ids_of(response)) == answer
 
 
 def test_the_bounded_filtered_count_reads_at_most_one_row_more_than_the_bound(session: Session):
-    """SPEC-C20.2: The filtered count of a table bounded at 2 is a count of at most 3 matching rows, so a broad search over a large
-    table costs what its page costs: it binds 3 (`LIMIT`, `TOP` or `FETCH FIRST`, bound or written in), and a full
-    count, or one cut at the bound itself, which could not tell 2 matches from more, fails here. The count with a
+    """SPEC-C20.2: The filtered count of a table bounded at 2 is a count of at most 3 matching rows, so a broad search
+    over a large table costs what its page costs: it binds 3 (`LIMIT`, `TOP` or `FETCH FIRST`, bound or written in), and
+    a full count, or one cut at the bound itself, which could not tell 2 matches from more, fails here. The count with a
     `WHERE` is the filtered one; the total has none."""
     sent: list[tuple[str, Any]] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append((args[2], args[3])))
@@ -317,29 +317,36 @@ def test_the_bounded_filtered_count_reads_at_most_one_row_more_than_the_bound(se
     ]
     bound = list(values.values() if isinstance(values, dict) else values)
     assert 3 in bound or re.search(r'\b3\b', statement), statement
+    [total] = [text for text, _ in sent if 'count(' in text.lower() and 'where' not in text.lower()]
+    assert 'limit' not in total.lower(), total
 
 
 def test_a_request_that_filters_nothing_beyond_the_scope_counts_every_row_and_pages_past_the_bound(session: Session):
-    """SPEC-C20.3: PRD-C8: with nothing beyond the base filter and the scope, the filtered count is the total, exact whatever the
-    bound, and the key says it is not cut; the pages past the bound are read. Catches a bound on the total, a scope
-    taken for a search, and a page cut at the bound when the count was not."""
+    """SPEC-C20.3: PRD-C8: with nothing beyond the base filter and the scope, the filtered count is the total, exact
+    whatever the bound, and the key says it is not cut; the pages past the bound are read. Catches a bound on the total,
+    a scope taken for a search, and a page cut at the bound when the count was not."""
     response = bounded(2).fetch_sync(request(*ALL, start=3, length=2), session, scope=people.c.id > 0).to_dict()
     assert (response['recordsTotal'], response['recordsFiltered'], response.get(BOUNDED)) == (5, 5, False)
     assert ids_of(response) == [4, 5]
 
 
 @pytest.mark.parametrize(
-    ('start', 'length', 'rows'),
-    [(1, 10, [4]), (2, 10, []), (0, 1, [5])],
-    ids=['cut-at-the-bound', 'start-at-the-bound', 'shorter-than-the-bound'],
+    ('bound', 'start', 'length', 'rows'),
+    [(2, 1, 10, [4]), (2, 2, 10, []), (2, 0, 1, [5]), (3, 1, 1, [4]), (1, 2, 10, [])],
+    ids=['cut-at-the-bound', 'start-at-the-bound', 'shorter-than-the-bound', 'a-middle-page', 'start-past-the-bound'],
 )
-def test_the_pages_of_a_bounded_search_end_at_the_bound(session: Session, start: int, length: int, rows: list[int]):
-    """SPEC-C20.4: The pages of a search 3 rows match, bounded at 2, are the request's order cut at the second match: from `start`
-    1 one row, and from `start` 2, the bound, the empty page with both counts and the key (PRD-C3), though a third row
-    matches; a page shorter than the cut keeps its `length`. Catches a page that reads past the count it answers with,
-    which a pager could not reach, and a cut that ignores `length`."""
-    response = bounded(2).fetch_sync(request(*ALL, start=start, length=length, **EXAMPLE), session).to_dict()
-    assert (response['recordsTotal'], response['recordsFiltered'], response.get(BOUNDED)) == (5, 2, True)
+def test_the_pages_of_a_bounded_search_end_at_the_bound(
+    session: Session, bound: int, start: int, length: int, rows: list[int]
+):
+    """SPEC-C20.4: the pages of a search 3 rows match (5, 4, 1) are the request's order cut at the bound: bounded at 2,
+    from `start` 1 one row, and from `start` 2, the bound, the empty page with both counts (PRD-C3), though a third row
+    matches; a page shorter than the cut keeps its `length`; a middle page (bounded at 3, `start` 1, `length` 1) is its
+    own row; and from past the bound (bounded at 1, `start` 2) the page is empty. Catches a page that reads past the
+    count it answers with, which a pager could not reach, a cut that ignores `length`, a cut measured from the first row
+    instead of `start`, and a negative limit, which SQLite reads as none."""
+    response = bounded(bound).fetch_sync(request(*ALL, start=start, length=length, **EXAMPLE), session).to_dict()
+    counts = (response['recordsTotal'], response['recordsFiltered'], response.get(BOUNDED))
+    assert counts == (5, bound, bound < 3)
     assert ids_of(response) == rows
 
 
@@ -351,10 +358,10 @@ def test_the_pages_of_a_bounded_search_end_at_the_bound(session: Session, start:
 def test_all_rows_of_a_bounded_search_are_refused_and_of_an_exact_one_answered(
     session: Session, bound: int, answer: tuple[str | None, int, bool, list[int]]
 ):
-    """SPEC-C20.5: PRD-P13: all rows (`length` -1) are never cut short, so a search whose count was cut at 2 is refused with
-    `page_out_of_range`, the counts and the key, though 2 rows are far below the request's maximum of 1000; one whose
-    exact 3 fit is answered with every row. Catches all rows answered with the first N matches, and all rows refused
-    whenever the table is bounded."""
+    """SPEC-C20.5: PRD-P13: all rows (`length` -1) are never cut short, so a search whose count was cut at 2 is refused
+    with `page_out_of_range`, the counts and the key, though 2 rows are far below the request's maximum of 1000; one
+    whose exact 3 fit is answered with every row. Catches all rows answered with the first N matches, and all rows
+    refused whenever the table is bounded."""
     response = bounded(bound).fetch_sync(every_row(1000, search={'value': 'example'}), session).to_dict()
     found = (response.get('errorCode'), response['recordsFiltered'], response.get(BOUNDED))
     assert (*found, [row['id'] for row in response['data']]) == answer
@@ -362,25 +369,29 @@ def test_all_rows_of_a_bounded_search_are_refused_and_of_an_exact_one_answered(
 
 
 def test_all_rows_of_a_bounded_search_from_the_bound_on_are_the_empty_page(session: Session):
-    """SPEC-C20.5: PRD-C3 wins over PRD-C12: all rows of a search bounded at 2, from `start` 2, are the empty page with both counts
-    and the key, as a page from there is. Catches the refusal sent where the client can only page back."""
+    """SPEC-C20.5: PRD-C3 wins over PRD-C12: all rows of a search bounded at 2, from `start` 2, are the empty page with
+    both counts and the key, as a page from there is. Catches the refusal sent where the client can only page back."""
     response = bounded(2).fetch_sync(every_row(1000, start=2, search={'value': 'example'}), session).to_dict()
     assert (response['recordsFiltered'], response.get(BOUNDED), ids_of(response)) == (2, True, [])
 
 
 def test_a_cached_total_that_answers_both_counts_carries_the_key(session: Session):
-    """SPEC-C20.6: PRD-C8, PRD-C14: the second request that filters nothing reads both counts from the total cache and runs no
-    count, yet its answer carries the table's counts, so the key, false. Catches a key tied to a count having run."""
+    """SPEC-C20.6: PRD-C8, PRD-C14: the second request that filters nothing reads both counts from the total cache and
+    runs no count, yet its answer carries the table's counts, so the key, false. Catches a key tied to a count having
+    run."""
     cached = bounded(2, total_cache=TotalCache(ttl=60))
     cached.fetch_sync(request(*ALL), session)
+    sent: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
     response = cached.fetch_sync(request(*ALL), session).to_dict()
+    assert [text for text in sent if 'count(' in text.lower()] == []
     assert (response['recordsFiltered'], response.get(BOUNDED)) == (5, False)
 
 
 def test_the_bounded_key_is_left_out_where_no_count_ran_and_by_a_table_without_the_bound(session: Session):
-    """SPEC-C20.6: The key goes with a count: a bounded table's answer to a mistake, which runs no count and carries 0 and 0, has
-    none, and a table without the bound never sends it, so the wire is unchanged by default; its refusal of all rows
-    included, whose counts a shared refusal builds. Catches a key that defaults to false on every answer."""
+    """SPEC-C20.6: The key goes with a count: a bounded table's answer to a mistake, which runs no count and carries 0
+    and 0, has none, and a table without the bound never sends it, so the wire is unchanged by default; its refusal of
+    all rows included, whose counts a shared refusal builds. Catches a key that defaults to false on every answer."""
     mistake = bounded(2).fetch_sync(request(*ALL, **criterion('age', '=', 'abc')), session).to_dict()
     assert (mistake['errorCode'], mistake['recordsFiltered']) == ('invalid_number', 0)
     assert BOUNDED not in mistake

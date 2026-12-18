@@ -169,9 +169,9 @@ def built(table: type, **options: Any) -> object:
 def test_a_max_filtered_count_that_is_no_positive_whole_number_fails_when_the_table_is_built(
     table: type, count: object, error: type[Exception]
 ):
-    """SPEC-C20.7: A bound below 1 would answer every search as cut, and `'5'`, `5.0` or `True` would compare as something other
-    than the bound the integrator meant; found at start-up, not on a user's request. A bound of 1 builds, so the
-    errors are the option's own, not Python's for a keyword the table does not take."""
+    """SPEC-C20.7: A bound below 1 would answer every search as cut, and `'5'`, `5.0` or `True` would compare as
+    something other than the bound the integrator meant; found at start-up, not on a user's request. A bound of 1
+    builds, so the errors are the option's own, not Python's for a keyword the table does not take."""
     built(table, max_filtered_count=1)
     with pytest.raises(error, match='max_filtered_count'):
         built(table, max_filtered_count=count)

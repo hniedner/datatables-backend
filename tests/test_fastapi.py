@@ -472,9 +472,9 @@ def test_a_route_annotated_dtresponse_answers_a_success_with_only_the_four_keys(
 
 
 def test_a_route_annotated_dtresponse_answers_a_bounded_count_with_its_key(session: Session):
-    """SPEC-C20.8: A table bounded at 1 answers a search 2 rows match with `recordsFiltered` 1 and `recordsFilteredBounded` true in
-    the body FastAPI sends, beside the four keys. Catches the key left out of the model's serializer, which FastAPI
-    calls instead of `to_dict`."""
+    """SPEC-C20.8: A table bounded at 1 answers a search 2 rows match with `recordsFiltered` 1 and
+    `recordsFilteredBounded` true in the body FastAPI sends, beside the four keys. Catches the key left out of the
+    model's serializer, which FastAPI calls instead of `to_dict`."""
     options: dict[str, Any] = {'max_filtered_count': 1}
     response = TestClient(people_app(session, **options)).post(
         '/people', json={'draw': 7, 'columns': PEOPLE_COLUMNS, **criterion('age', '=', '31')}
@@ -492,10 +492,10 @@ def test_a_route_annotated_dtresponse_answers_a_bounded_count_with_its_key(sessi
 
 
 def test_a_route_annotated_dtresponse_still_documents_the_left_out_keys_as_optional(session: Session):
-    """SPEC-R5.4: leaving the unset keys out of the dump must not take them out of the route's OpenAPI answer, which a
-    client generator types from: it catches a serializer whose return type (`dict[str, Any]`, say) replaces the
-    model's schema, and one that marks a left-out key required. `recordsFilteredBounded`, sent only by a table with a
-    bound on its filtered count, is one of them."""
+    """SPEC-R5.4, SPEC-C20.8: leaving the unset keys out of the dump must not take them out of the route's OpenAPI
+    answer, which a client generator types from: it catches a serializer whose return type (`dict[str, Any]`, say)
+    replaces the model's schema, and one that marks a left-out key required. `recordsFilteredBounded`, sent only by a
+    table with a bound on its filtered count, is one of them."""
     document = people_app(session).openapi()
     schema = document['paths']['/people']['post']['responses']['200']['content']['application/json']['schema']
     if '$ref' in schema:  # an inline schema, which a serializer's return type gives, is checked as it is

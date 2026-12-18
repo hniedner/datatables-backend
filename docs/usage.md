@@ -84,8 +84,8 @@ people = SQLTable(people_table, columns, max_filtered_count=10_000)
   are the first 10,000 matches in the request's order, and a page from `start` 10,000 on is empty. With 10,000 matches
   or fewer the count is exact and the key is `false`. A request that filters nothing beyond the base filter and the
   scope is not bounded: its count is the total (PRD-C8).
-- A request for all rows (`length` -1) of a bounded search is refused with `page_out_of_range`, as its rows would be cut
-  short.
+- A request for all rows (`length` -1) of a bounded search, from a `start` before 10,000, is refused with
+  `page_out_of_range`, as its rows would be cut short.
 - Only the filtered count is bounded. `recordsTotal`, the total cache and the counts of SearchPanes and ColumnControl
   stay exact, and cost what they did (decision [021](decisions/021-the-cost-of-the-option-lists.md)), so a pane can
   show a count above the bound.

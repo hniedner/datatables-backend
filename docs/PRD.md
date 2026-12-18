@@ -208,8 +208,8 @@ outside the request's columns (PRD-O1) names `order`.
 `length` is between 1 and a configured maximum (default 1000), or `-1` for all rows; any other value raises
 `MalformedRequestError`. All rows are answered with every row from `start` when `recordsFiltered` minus `start` is at
 most the maximum the request was read with, and otherwise refused with `page_out_of_range` and the real counts
-(PRD-C12); they are never cut short, so a bounded filtered count (PRD-C20) refuses them from any `start` before the
-bound. A `DTParams` validated without `parse_request` is held by Pydantic's own validation
+(PRD-C12); they are never cut short, so a bounded filtered count (PRD-C20) refuses them, with the bound as
+`recordsFiltered`, from any `start` before the bound. A `DTParams` validated without `parse_request` is held by Pydantic's own validation
 to the default maximum, for a page and for all rows alike, and so is the `model_dump()` of one read with another
 maximum, validated anew; one that `parse_request` read keeps its length and its maximum when it is validated again. A
 key of the request never sets the maximum. A configured maximum that is no whole number of at least 1 raises `TypeError`
@@ -1321,7 +1321,7 @@ too, whatever its direction: it can change nothing.
 
 `recordsFiltered` counts the rows after every filter.
 
-A table that bounds the filtered count answers the bound in its place (PRD-C20).
+A table that bounds the filtered count answers the bound in its place when more rows than the bound match (PRD-C20).
 
 - **Reason:** DataTables' meaning; SvelteDT's table and pager total.
 - **Priority:** must
