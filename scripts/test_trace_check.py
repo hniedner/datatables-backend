@@ -99,8 +99,10 @@ def test_a_complete_trace_passes_and_counts(tmp_path: Path) -> None:
 
 
 def test_an_enforced_requirement_no_test_names_fails(tmp_path: Path) -> None:
-    """A behaviour no test names must not pass the gate; a marker of another requirement (F12) does not name F1."""
-    result = run(tmp_path, tests={'test_a.py': '# SPEC-F12.1, PRD-F21\n', 'sub/test_b.py': '# SPEC-F2.01\n'})
+    """A behaviour no test names must not pass the gate. A marker of another requirement (F12), an id glued to a word
+    (`xPRD-F1`, `PRD-F1a`) and a marker without its number (`SPEC-F1`) do not name F1."""
+    tests = {'test_a.py': '# SPEC-F12.1, PRD-F21\n', 'sub/test_b.py': '# SPEC-F2.01 xPRD-F1 PRD-F1a SPEC-F1\n'}
+    result = run(tmp_path, tests=tests)
     assert result.returncode == 1
     assert result.stdout == ''
     assert result.stderr == (

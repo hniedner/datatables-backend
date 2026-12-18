@@ -12,7 +12,8 @@
   and the PR body lists each such change for the owner to read. New facts about a database engine go to
   `docs/databases.md`, not into this document.
 - **Order of work:** PRD (approved) -> behavioural tests from the outside in -> code by TDD. A test names the
-  requirement it checks, and every *must* and *should* is named by a test (`scripts/trace_check.py`).
+  requirement it checks, and every *must* and *should* of an enforced group is named by a test
+  (`scripts/trace_check.py`); section Q is checked in CI and in review.
 - **Fact labels:** READ (a document or source read on 2026-11-19), MEASURED (a command run on 2026-11-19), INFERRED
   (reasoning; to be checked before relying on it). A requirement without a label states a decision, not a fact.
 
@@ -708,8 +709,8 @@ whose own SQL type is a string type or an `Enum`; a column with a type of its ow
 PostgreSQL `INTERVAL` column declared `string` is compared as its text, folded as a string column is (SPEC-D22.4), and
 on PostgreSQL a native `Enum` compared as sent finds no row for a value that is none of its labels (SPEC-D21.4).
 
-- **Reason:** Case-insensitivity is portable, and the spec picks each database's means; SQLite's LIKE folds ASCII only
-  (MEASURED: `'ÄPFEL' LIKE '%äpfel%'` is false). On a `term` and a `wildcard` query OpenSearch's `case_insensitive`
+- **Reason:** Case-insensitivity is portable, and `docs/databases.md` records each database's means; SQLite's LIKE
+  folds ASCII only (MEASURED: `'ÄPFEL' LIKE '%äpfel%'` is false). On a `term` and a `wildcard` query OpenSearch's `case_insensitive`
   folds ASCII letters only, on every version measured; on a `regexp` query it folds letters outside ASCII from 3.1.0 on,
   and not on 3.0.0 or 2.19.7 (MEASURED 2026-11-21 against a stored `ÄPFEL` on 2.19.7 and 3.0.0 to 3.10.0, CI run
   44942700768). So a value of at most 255 code points with a cased character outside ASCII is sent as a case-insensitive
@@ -807,9 +808,9 @@ An empty alternative in a categorical filter means empty, as PRD-F26 defines it,
 
 #### PRD-F18
 
-Any other regex, an unescaped metacharacter included, is refused. A search with `regex: true` whose value is empty,
-or reduced to nothing by PRD-F6, is idle, the global search and a column search alike: the flag has nothing to apply
-to, and a client configured for regex sends it on every request.
+Any other regex, an unescaped metacharacter included, is refused. A global search with `regex: true` whose value is
+empty, or reduced to nothing by PRD-F6, is idle, and so is a column search with `regex: true` and an empty value: the
+flag has nothing to apply to, and a client configured for regex sends it on every request.
 
 - **Reason:** Regular-expression search is a non-goal. DataTables' manual leaves it to the server: "normally
   server-side processing scripts will not perform regular expression searching for performance reasons on large data
@@ -2067,8 +2068,8 @@ Fully typed (`py.typed`), checked with basedpyright and ruff.
 
 Tests go through the public API (`parse_request`, then `fetch` or `fetch_sync`): SQL on SQLite (sync and aiosqlite) by
 default, PostgreSQL, SQL Server, MySQL, MariaDB and Oracle in CI containers and DuckDB (sync) in a CI job of its own, OpenSearch
-on the request bodies built and against a container. A test skips only with its reason: a behaviour of another
-engine, or an async test on a database with no async driver.
+on the request bodies built and against a container. On a CI leg that runs a database or a search server, a test
+skips only with its reason: a behaviour of another engine, or an async test on a database with no async driver.
 
 - **Reason:** Behaviour, not implementation, is what users rely on; dialect differences only show on real databases, and
   the code already has a MySQL path.

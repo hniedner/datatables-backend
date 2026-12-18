@@ -22,8 +22,10 @@ that the work is not wasted.
    and found nothing either. Fuzzing with Atheris was considered and left out (#207): the Hypothesis properties, checked
    against the reference evaluator, search the parser's input, and the library's own parsing code is pure Python (its
    validation is Pydantic's). On OpenSearch the default tests use a recording client, which checks the request bodies
-   sent and the answer built from the hits it is given; every test that names rows also runs against a live cluster
-   (`tests/test_opensearch_live.py`), and the reference evaluator's property runs on every live backend.
+   sent and the answer built from the hits it is given. A behaviour whose rows such a test names also runs against a
+   live cluster (`tests/test_opensearch_live.py`); a request equal to the body of a filter pinned live is checked by
+   that equality and names the filter; hits a test scripts are checked on the recording client only. The reference
+   evaluator's property runs on every live backend.
 2. **Checks.** `uv run ruff format . && uv run ruff check .`, `uv run basedpyright` and `uv run pytest` pass. CI also
    runs the SQL, OpenSearch and MongoDB tests on real servers (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle
    Database, OpenSearch, Elasticsearch and MongoDB) and on DuckDB.
@@ -32,8 +34,9 @@ that the work is not wasted.
    public Python API declares it with `!` or a `BREAKING CHANGE:` footer, or the `commits` job fails
    (`scripts/check_api.py`). A commit made with an AI assistant names it in a `Co-Authored-By` line.
 4. **Docs.** [docs/PRD.md](docs/PRD.md) defines the behaviour. A change of behaviour updates it, and its tests name
-   the requirement (`PRD-F21`); `scripts/trace_check.py` fails when a *must* or *should* requirement is named by no
-   test. An id `SPEC-F21.3` in a test or a document names a statement of the specs the project kept until 1.2.0
+   the requirement (`PRD-F21`); `scripts/trace_check.py` fails when a *must* or *should* requirement of an enforced
+   group (its `ENFORCED`; not Q, which CI and review check, nor L) is named by no test. An id `SPEC-F21.3` in a test
+   or a document names a statement of the specs the project kept until 1.2.0
    ([`spec/` at v1.2.0](https://github.com/hniedner/datatables-backend/tree/v1.2.0/spec)); the tests that carry an
    id state its behaviour.
 

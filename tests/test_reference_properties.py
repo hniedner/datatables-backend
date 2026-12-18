@@ -1,8 +1,8 @@
 """The library against a reference evaluator (issues #205, #206 and #217): generated rows and requests, answered by
 `fetch_sync` and by `fetch` over the same loaded rows, and by `tests/reference_evaluator.py`, which is written from
 `docs/PRD.md` and `spec/` (the v1.2.0 tree) and never from `src`. Each of the two gives the same rows in the same
-order with the same counts as the evaluator, or the same error code. A difference is a finding (a gap in the specification, a defect in
-the library or an engine fact), reported and never silenced by narrowing the generator.
+order with the same counts as the evaluator, or the same error code. A difference is a finding (a gap in the
+specification, a defect in the library or an engine fact), reported and never silenced by narrowing the generator.
 
 The legs: the database of DTB_SQL_URL and DTB_SQL_ASYNC_URL where they are set (CI's container legs; DTB_SQL_DIALECT
 must name its dialect, so a run that fell back to SQLite fails), else an SQLite file opened by both drivers. Each leg is
