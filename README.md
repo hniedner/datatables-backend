@@ -57,6 +57,7 @@ Pick the extras for your stack:
 | `elasticsearch` | `elasticsearch-py` (add `elasticsearch<9` for an 8.x server) | Elasticsearch, sync |
 | `elasticsearch-async` | `elasticsearch-py` and aiohttp (add `elasticsearch[async]<9` for an 8.x server) | Elasticsearch, async |
 | `mongodb` | PyMongo, whose sync and async clients both come with it | MongoDB, sync and async |
+| `django` | Django and SQLAlchemy | `DjangoTable`, a Django QuerySet through Django's own connection |
 | `fastapi` | FastAPI and python-multipart | the FastAPI dependency |
 
 Import from `datatables_backend` and from its `sqlalchemy`, `opensearch`, `elasticsearch`, `mongodb` and `fastapi`

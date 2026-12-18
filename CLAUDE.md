@@ -41,7 +41,8 @@ requirements and milestones. Notes about the application this was derived from l
   `DTB_OPENSEARCH_URL` naming an OpenSearch or an Elasticsearch cluster (the tests pick the client from its answer; an
   8.x Elasticsearch needs `uv pip install 'elasticsearch[async]<9'` and `uv run --no-sync`). SQL Server also needs
   Microsoft's ODBC Driver 18. The SQL tests own the tables `dtb_test_people`, `dtb_test_tags`, `dtb_test_stamps` and
-  `dtb_test_panes` (with its PostgreSQL enum type `dtb_test_pane_level`), and the live OpenSearch tests own the indices
+  `dtb_test_panes` (with its PostgreSQL enum type `dtb_test_pane_level`), `tests/test_django.py` owns `dtb_test_dj_author`,
+  `dtb_test_dj_tag`, `dtb_test_dj_book` and `dtb_test_dj_book_tags`, and the live OpenSearch tests own the indices
   `dtb-test-docs`, `dtb-test-docs-phrases`, `dtb-test-docs-lines`, `dtb-test-docs-panes`, `dtb-test-docs-oracle` and
   `dtb-test-docs-sveltedt`: each run drops them first. MongoDB: `uv run pytest tests/test_mongodb_live.py
   tests/test_reference_mongodb.py` with `DTB_MONGODB_URL` naming a server (e.g. `mongodb://localhost:27017`; the tests use its database `dtb_test`;

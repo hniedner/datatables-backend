@@ -64,6 +64,7 @@ dev = [
     "basedpyright>=1.29",
     "diff-cover>=11",
     "django>=5.2",
+    "django-types>=0.25",
     "elasticsearch[async]>=8.19",
     "fastapi>=0.133",
     "httpx2>=2.16",

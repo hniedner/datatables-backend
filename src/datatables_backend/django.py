@@ -1,0 +1,507 @@
+"""DataTables from a Django QuerySet, answered by the SQL backend on Django's own connection (PRD-J1, #442).
+
+    books = DjangoTable(Book, [Column('title'), Column('author', field='author__name')])
+    response = books.fetch_sync(params, Book.objects.filter(owner=request.user))
+
+The request's QuerySet is the source: its managers, filters and permissions apply, and the table compiles it as a
+subquery of the declared columns and runs ``SQLTable`` over it, so every SQL rule of the library holds alike. The
+statements run through Django's own cursor, so Django's transaction, exception types and query log see them, and
+nothing of SQLAlchemy reaches Django's connection but cursors (``_Connection``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from collections.abc import Mapping
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import date
+from datetime import datetime
+from datetime import time
+from functools import partial
+import re
+import threading
+from typing import TYPE_CHECKING
+from typing import Protocol
+from typing import cast
+from typing import override
+
+from asgiref.sync import sync_to_async
+from django.conf import settings
+from django.core.exceptions import FieldDoesNotExist
+from django.core.exceptions import FieldError
+from django.db import connections
+from django.db.models import Expression
+from django.db.models import F
+from django.db.models import Field
+from django.db.models import ForeignObjectRel
+from django.db.models import Model
+from django.db.models import QuerySet
+from sqlalchemy import BigInteger
+from sqlalchemy import Boolean
+from sqlalchemy import Column as SQLColumn
+from sqlalchemy import Date
+from sqlalchemy import DateTime
+from sqlalchemy import Engine
+from sqlalchemy import Float
+from sqlalchemy import Integer
+from sqlalchemy import Numeric
+from sqlalchemy import SmallInteger
+from sqlalchemy import String
+from sqlalchemy import Time
+from sqlalchemy import Uuid
+from sqlalchemy import bindparam
+from sqlalchemy import create_engine
+from sqlalchemy import text
+from sqlalchemy.pool import NullPool
+from sqlalchemy.sql import column as sql_column
+from sqlalchemy.types import NullType
+
+from ._plan import MAX_OPTIONS
+from .protocol import DTParams
+from .protocol import DTResponse
+from .protocol import SchemaError
+from .sqlalchemy import SQLTable
+
+if TYPE_CHECKING:
+    from types import ModuleType
+
+    from django.db.backends.base.base import BaseDatabaseWrapper
+    from sqlalchemy import FromClause
+    from sqlalchemy.types import TypeEngine
+
+    from .cache import AsyncTotalStore
+    from .cache import OptionsCache
+    from .cache import TotalStore
+    from .columns import Column
+    from .rows import RowHooks
+
+__all__ = ['DjangoTable']
+
+#: The column of the subquery that holds the row's primary key: the tie-breaker of every order (PRD-O3) unless the
+#: table names a unique key
+_KEY = 'dtb_key'
+
+_REPEATS = (
+    'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
+    'Exists() instead of across the relation.'
+)
+
+#: Django's SQL placeholders: ``%s`` for a parameter and ``%%`` for a percent sign
+_DJANGO_PLACEHOLDER = re.compile(r'%(%|s)')
+#: What SQLAlchemy's ``text()`` would read as a bind: a colon before a name, not after another colon or a backslash
+_TEXT_BIND = re.compile(r'(?<![:\w\\]):(\w+)(?!:)')
+
+
+class DjangoTable:
+    """A DataTables view of a Django model's rows, as each request's QuerySet selects them. Build it once;
+    ``fetch_sync`` (or ``fetch``) answers each request with the QuerySet the view passes.
+
+    Args:
+        model: The model whose rows the table shows; every QuerySet passed to it must be of this model.
+        columns: The columns the client may see, search and sort on. A ``field`` is a Django field path, across
+            forward relations (``author__name``), or the name of one of ``annotations``. A path through a many-valued
+            relation, an unknown one, or a field that converts its values in Python (``from_db_value``, such as a
+            ``JSONField``) raises ``SchemaError``.
+        annotations: Expressions to select under a name, as ``QuerySet.annotate`` takes them, for a column to read.
+        unique_key: The name of a declared column, or of several, whose values are unique for every row; ``None``
+            breaks ties on the model's primary key.
+        row_hooks, total_cache, max_options, options_cache, searchbuilder_options, max_filtered_count: As for
+            ``SQLTable``.
+    """
+
+    def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
+        self,
+        model: type[Model],
+        columns: Sequence[Column],
+        *,
+        annotations: Mapping[str, Expression] | None = None,
+        unique_key: str | Sequence[str] | None = None,
+        row_hooks: RowHooks | None = None,
+        total_cache: TotalStore | AsyncTotalStore | None = None,
+        max_options: int = MAX_OPTIONS,
+        options_cache: OptionsCache | None = None,
+        searchbuilder_options: bool = False,
+        max_filtered_count: int | None = None,
+    ) -> None:
+        self._model: type[Model] = model
+        self._annotations: dict[str, Expression] = dict(annotations or {})
+        self._columns: tuple[Column, ...] = tuple(columns)
+        self._aliases: dict[str, str] = {column.name: f'dtb_c{index}' for index, column in enumerate(self._columns)}
+        for column in self._columns:
+            _check_path(model, column, self._annotations)
+        self._sql_table: Callable[[FromClause, Sequence[Column]], SQLTable] = partial(
+            SQLTable,
+            unique_key=unique_key,
+            row_hooks=row_hooks,
+            total_cache=total_cache,
+            max_options=max_options,
+            options_cache=options_cache,
+            searchbuilder_options=searchbuilder_options,
+            max_filtered_count=max_filtered_count,
+        )
+        _ = self._table(model._default_manager.all())  # the declaration is checked once, as SQLTable checks it
+
+    def fetch_sync(self, params: DTParams, queryset: QuerySet[Model], /) -> DTResponse:
+        """Answer one request from ``queryset``, which selects the rows the request may see.
+
+        Raises:
+            TypeError: ``queryset`` is no QuerySet.
+            SchemaError: the table cannot serve ``queryset``: another model's, a sliced or combined one, or one that
+                joins over a many-valued relation without ``distinct()``.
+        """
+        table = self._table(queryset)
+        with _engine(queryset.db).connect() as connection:
+            return table.fetch_sync(params, connection)
+
+    async def fetch(self, params: DTParams, queryset: QuerySet[Model], /) -> DTResponse:
+        """``fetch_sync`` in a worker thread, as Django runs its own ORM from async code."""
+        return await sync_to_async(self.fetch_sync)(params, queryset)
+
+    def _table(self, queryset: QuerySet[Model]) -> SQLTable:
+        columns = [replace(column, field=self._aliases[column.name]) for column in self._columns]
+        return self._sql_table(_selectable(self._values(queryset)), columns)
+
+    def _values(self, queryset: QuerySet[Model]) -> QuerySet[Model]:
+        """``queryset``'s rows as the declared columns' values and the key, under their aliases."""
+        _check_queryset(self._model, queryset)
+        expressions: dict[str, object] = {self._aliases[column.name]: F(column.source) for column in self._columns}
+        expressions[_KEY] = F('pk')
+        try:
+            return cast('QuerySet[Model]', queryset.order_by().annotate(**self._annotations).values(**expressions))
+        except FieldError as found:
+            raise SchemaError(f'The QuerySet cannot select the declared columns: {found}') from None
+
+
+# -- the declaration ---
+
+
+def _check_path(model: type[Model], column: Column, annotations: Mapping[str, Expression]) -> None:
+    """Raise ``SchemaError`` for a column whose ``field`` is no path of single-valued fields from ``model``, or ends at
+    a field that converts its values in Python, which the SQL the library runs does not. An annotation's name is
+    the annotation's."""
+    path = column.source
+    if path in annotations:
+        return
+    field = _last_field(model, column, path.split('__'))
+    if type(field).__dict__.get('from_db_value') is not None or any(
+        'from_db_value' in vars(base) for base in type(field).__mro__[1:] if base is not Field
+    ):
+        raise SchemaError(
+            f'The column "{column.name}" reads {path!r}, a field that converts its values in Python (from_db_value), '
+            'which the table does not run: annotate it with a Cast to a plain type, or shape the value in RowHooks.'
+        )
+
+
+def _last_field(model: type[Model], column: Column, parts: Sequence[str]) -> Field[object, object]:
+    """The field ``parts`` names, walking single-valued relations from ``model``."""
+    current = model
+    field: Field[object, object] | ForeignObjectRel | None = None
+    for index, part in enumerate(parts):
+        field = _field(current, column, part)
+        if field.many_to_many or field.one_to_many:
+            raise SchemaError(
+                f'The column "{column.name}" reads {column.source!r} across a many-valued relation, which holds '
+                'several values per row: name a single-valued path, or show the values through RowHooks.'
+            )
+        if index < len(parts) - 1:
+            related = field.related_model if field.is_relation else None
+            if not isinstance(related, type):
+                raise _unknown(column, model)
+            current = cast('type[Model]', related)
+    return cast('Field[object, object]', field)
+
+
+def _field(model: type[Model], column: Column, part: str) -> Field[object, object] | ForeignObjectRel:
+    meta = model._meta
+    try:
+        found = meta.pk if part == 'pk' else meta.get_field(part)
+    except FieldDoesNotExist:
+        raise _unknown(column, model) from None
+    if found is None:
+        raise _unknown(column, model)
+    return cast('Field[object, object] | ForeignObjectRel', found)
+
+
+def _unknown(column: Column, model: type[Model]) -> SchemaError:
+    return SchemaError(
+        f'The column "{column.name}" reads {column.source!r}, which is no field path of {model.__name__}: name a '
+        'field, a path across forward relations (author__name), or an annotation.'
+    )
+
+
+def _check_queryset(model: type[Model], queryset: object) -> None:
+    """Raise ``TypeError`` for an argument that is no QuerySet, and ``SchemaError`` for one the table cannot serve."""
+    if not isinstance(queryset, QuerySet):
+        raise TypeError(f'DjangoTable takes a QuerySet of {model.__name__}, not {type(queryset).__name__}.')
+    query = cast('_Query', cast('object', queryset.query))
+    if queryset.model is not model:
+        raise SchemaError(f'The QuerySet is of {queryset.model.__name__}; this table shows {model.__name__}.')
+    if query.is_sliced or query.combinator:
+        raise SchemaError('The QuerySet is sliced or combined: pass the QuerySet itself; the table pages it.')
+    if not query.distinct and (query.extra_tables or any(_repeats(join) for join in query.alias_map.values())):
+        raise SchemaError(_REPEATS)
+
+
+def _repeats(join: object) -> bool:
+    """Whether a join of a query can give a row of the model more than once: one over a many-valued relation."""
+    field = cast('object', getattr(join, 'join_field', None))
+    if field is None:
+        return False
+    many = bool(getattr(field, 'many_to_many', False) or getattr(field, 'one_to_many', False))
+    return many or (bool(getattr(field, 'multiple', False)) and not bool(getattr(field, 'concrete', True)))
+
+
+class _Query(Protocol):
+    """What the table reads of a QuerySet's ``query`` (Django's ``Query``, which its stubs leave thin)."""
+
+    is_sliced: bool
+    combinator: str | None
+    distinct: bool
+    extra_tables: tuple[str, ...]
+    alias_map: Mapping[str, object]
+    annotations: Mapping[str, object]
+
+    def get_compiler(self, using: str) -> _Compiler: ...
+
+
+class _Compiler(Protocol):
+    def as_sql(self) -> tuple[str, Sequence[object]]: ...
+
+
+# -- the source ---
+
+
+def _selectable(values: QuerySet[Model]) -> FromClause:
+    """``values``'s SQL as a subquery of typed columns: Django's ``%s`` placeholders become named binds sent as they
+    are (``NullType``), so each parameter reaches the driver as Django would send it; ``%%`` becomes ``%``; and a colon
+    that ``text()`` would read as a bind is escaped. The key column is the primary key, the tie-breaker of
+    ``SQLTable``."""
+    query = cast('_Query', cast('object', values.query))
+    sql, params = query.get_compiler(using=values.db).as_sql()
+    names = iter(f'dtb_p{index}' for index in range(len(params)))
+    sql = _DJANGO_PLACEHOLDER.sub(lambda found: '%' if found.group(1) == '%' else f':{next(names)}', _escape(sql))
+    binds = [bindparam(f'dtb_p{index}', value, type_=NullType()) for index, value in enumerate(params)]
+    typed = [
+        SQLColumn(alias, _sql_type(query.annotations[alias]), primary_key=alias == _KEY)
+        if alias == _KEY
+        else sql_column(alias, _sql_type(query.annotations[alias]))
+        for alias in query.annotations
+        if alias.startswith('dtb_')
+    ]
+    return text(sql).bindparams(*binds).columns(*typed).subquery('dtb_rows')
+
+
+def _escape(sql: str) -> str:
+    return _TEXT_BIND.sub(r'\\:\1', sql)
+
+
+class _Selected(Protocol):
+    """A selected expression of a query: its type is its output field's."""
+
+    output_field: Field[object, object]
+
+
+class _Related(Protocol):
+    """A relation's field: its values are those of the field it targets."""
+
+    target_field: Field[object, object]
+
+
+def _sql_type(expression: object) -> TypeEngine[object]:
+    """The SQLAlchemy type of a selected expression, from its Django output field."""
+    field = cast('_Selected', expression).output_field
+    if field.is_relation:
+        field = cast('_Related', cast('object', field)).target_field
+    kind = field.get_internal_type()
+    maker = _TYPES.get(kind)
+    if maker is None:
+        raise SchemaError(f'A {kind} is not a type DjangoTable reads: annotate it with a Cast to a plain type.')
+    return maker(field)
+
+
+def _decimal(field: Field[object, object]) -> TypeEngine[object]:
+    digits = cast('int | None', getattr(field, 'max_digits', None))
+    places = cast('int | None', getattr(field, 'decimal_places', None))
+    return cast('TypeEngine[object]', Numeric(digits, places))
+
+
+def _string(field: Field[object, object]) -> TypeEngine[object]:
+    return cast('TypeEngine[object]', String(field.max_length))
+
+
+def _plain(kind: type[TypeEngine[object]]) -> Callable[[Field[object, object]], TypeEngine[object]]:
+    return lambda _: kind()
+
+
+def _datetime(_: Field[object, object]) -> TypeEngine[object]:
+    return cast('TypeEngine[object]', DateTime(timezone=bool(getattr(settings, 'USE_TZ', False))))
+
+
+#: Django's internal types the table reads, and the SQLAlchemy type of each
+_TYPES: dict[str, Callable[[Field[object, object]], TypeEngine[object]]] = {
+    'CharField': _string,
+    'TextField': _string,
+    'SlugField': _string,
+    'EmailField': _string,
+    'URLField': _string,
+    'AutoField': _plain(cast('type[TypeEngine[object]]', Integer)),
+    'IntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
+    'PositiveIntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
+    'SmallAutoField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
+    'SmallIntegerField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
+    'PositiveSmallIntegerField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
+    'BigAutoField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
+    'BigIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
+    'PositiveBigIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
+    'DecimalField': _decimal,
+    'FloatField': _plain(cast('type[TypeEngine[object]]', Float)),
+    'BooleanField': _plain(cast('type[TypeEngine[object]]', Boolean)),
+    'NullBooleanField': _plain(cast('type[TypeEngine[object]]', Boolean)),
+    'DateField': _plain(cast('type[TypeEngine[object]]', Date)),
+    'DateTimeField': _datetime,
+    'TimeField': _plain(cast('type[TypeEngine[object]]', Time)),
+    'UUIDField': _plain(cast('type[TypeEngine[object]]', Uuid)),
+}
+
+
+# -- Django's connection ---
+
+_ENGINES: dict[str, Engine] = {}
+_LOCK = threading.Lock()
+
+
+def _engine(alias: str) -> Engine:
+    """The engine whose every connection is ``_Connection`` over Django's connection of ``alias`` in the calling
+    thread: no pool (each ``connect`` asks Django again), and no reset on return, which would roll Django's transaction
+    back."""
+    with _LOCK:
+        engine = _ENGINES.get(alias)
+        if engine is None:
+            wrapper = connections[alias]
+            url, options = _dialect(wrapper)
+
+            def creator() -> _Connection:
+                connections[alias].ensure_connection()
+                return _Connection(alias)
+
+            engine = create_engine(url, creator=creator, poolclass=NullPool, pool_reset_on_return=None, **options)
+            _ENGINES[alias] = engine
+        return engine
+
+
+def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:
+    """The SQLAlchemy URL and engine options for Django's database: SQLite writes ``%s`` binds, which Django's SQLite
+    cursor turns into its own; PostgreSQL uses the driver Django uses, without hstore, which would register a type on
+    Django's connection."""
+    match wrapper.vendor:
+        case 'sqlite':
+            return 'sqlite+pysqlite://', {'paramstyle': 'format'}
+        case 'postgresql':
+            driver = cast('_Backend', cast('object', wrapper)).Database.__name__.partition('.')[0]  # psycopg(2)
+            return f'postgresql+{driver}://', {'use_native_hstore': False}
+        case vendor:
+            raise SchemaError(
+                f'DjangoTable answers from SQLite and PostgreSQL; this database is {vendor}. Answer it with SQLTable '
+                'over SQLAlchemy (docs/django.md).'
+            )
+
+
+class _Backend(Protocol):
+    """A Django database backend's wrapper: ``Database`` is its driver module."""
+
+    Database: ModuleType
+
+
+class _Connection:
+    """What SQLAlchemy is given as its DBAPI connection: cursors are Django's own (``connections[alias].cursor()``), so
+    Django's transaction, error wrapping and query log see every statement; a call that would end, close or change
+    Django's connection is dropped (SQLAlchemy's rollback on first connect and on close, a SQLite ``create_function``,
+    a psycopg notice handler), and any other call is refused by name, so a SQLAlchemy that starts calling something
+    new fails loudly instead of reaching Django's connection."""
+
+    _DROPPED: frozenset[str] = frozenset({'commit', 'rollback', 'close', 'create_function', 'add_notice_handler'})
+
+    def __init__(self, alias: str) -> None:
+        object.__setattr__(self, '_alias', alias)
+
+    def cursor(self, *_args: object, **_kwargs: object) -> _Cursor:
+        wrapper = connections[cast('str', object.__getattribute__(self, '_alias'))]
+        return _Cursor(wrapper.cursor(), sqlite=wrapper.vendor == 'sqlite')
+
+    def __getattr__(self, name: str) -> object:
+        if name in self._DROPPED:
+            return _dropped
+        wrapper = connections[cast('str', object.__getattribute__(self, '_alias'))]
+        value = cast('object', getattr(cast('object', wrapper.connection), name))
+        if callable(value):
+            raise AttributeError(f"DjangoTable does not pass {name}() to Django's connection")
+        return value
+
+    @override
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(f"DjangoTable does not set {name} on Django's connection")
+
+
+def _dropped(*_args: object, **_kwargs: object) -> None:
+    """A call on Django's connection the table does not pass on."""
+
+
+class _DjangoCursor(Protocol):
+    description: object
+    rowcount: int
+
+    def execute(self, sql: str, params: object = ...) -> object: ...
+    def fetchone(self) -> Sequence[object] | None: ...
+    def fetchmany(self, size: int = ...) -> Sequence[Sequence[object]]: ...
+    def fetchall(self) -> Sequence[Sequence[object]]: ...
+    def close(self) -> None: ...
+
+
+class _Cursor:
+    """Django's cursor as SQLAlchemy reads it. On SQLite Django reads dates and datetimes into Python values itself
+    (``detect_types``), where SQLAlchemy's SQLite types read text: they are given back as their ISO text."""
+
+    def __init__(self, cursor: object, *, sqlite: bool) -> None:
+        self._cursor: _DjangoCursor = cast('_DjangoCursor', cursor)
+        self._sqlite: bool = sqlite
+
+    @property
+    def description(self) -> object:
+        return self._cursor.description
+
+    @property
+    def rowcount(self) -> int:
+        return self._cursor.rowcount
+
+    def execute(self, sql: str, params: object = None) -> object:
+        return self._cursor.execute(sql) if params is None else self._cursor.execute(sql, params)
+
+    def fetchone(self) -> Sequence[object] | None:
+        row = self._cursor.fetchone()
+        return _as_text(row) if self._sqlite and row is not None else row
+
+    def fetchmany(self, size: int | None = None) -> Sequence[Sequence[object]]:
+        rows = self._cursor.fetchmany() if size is None else self._cursor.fetchmany(size)
+        return [_as_text(row) for row in rows] if self._sqlite else rows
+
+    def fetchall(self) -> Sequence[Sequence[object]]:
+        rows = self._cursor.fetchall()
+        return [_as_text(row) for row in rows] if self._sqlite else rows
+
+    def close(self) -> None:
+        self._cursor.close()
+
+
+def _as_text(row: Sequence[object]) -> tuple[object, ...]:
+    return tuple(_iso(value) for value in row)
+
+
+def _iso(value: object) -> object:
+    match value:
+        case datetime():
+            return value.isoformat(' ')
+        case date() | time():
+            return value.isoformat()
+        case _:
+            return value

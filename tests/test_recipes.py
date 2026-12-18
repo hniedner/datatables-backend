@@ -101,18 +101,11 @@ def flask_client(tmp_path: Path) -> Iterator[Any]:
     scope['engine'].dispose()
 
 
-@pytest.fixture(scope='module')
-def django_settings() -> None:
-    settings = pytest.importorskip('django.conf', reason='Django is not installed: uv sync --group recipes').settings
-    if not settings.configured:
-        settings.configure(ROOT_URLCONF=__name__, ALLOWED_HOSTS=['testserver'], MIDDLEWARE=[])
-
-
-urlpatterns: list[Any] = []  # Django's URLconf for these tests: the page's view, added by the fixture
+urlpatterns: list[Any] = []  # Django's URLconf for these tests (tests/conftest.py, django_configured): the page's view
 
 
 @pytest.fixture
-def django_client(django_settings: None, tmp_path: Path) -> Iterator[Any]:
+def django_client(django_configured: None, tmp_path: Path) -> Iterator[Any]:
     urls = pytest.importorskip('django.urls')
     scope = page_scope('django.md', tmp_path)
     urlpatterns[:] = [urls.path('users/table', scope['users_table_view'])]
