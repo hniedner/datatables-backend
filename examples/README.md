@@ -130,8 +130,9 @@ The numbers beside the arrows are drawn by the page, for the eyes only; each hea
 text, as its tooltip and as the `aria-describedby` of its arrows, that says its state and place ("sorted ascending,
 priority 2. Shift+click or Shift+Enter adds this column to the sort."). DataTables itself sets `aria-sort` on the first
 sorted column only. Neither page's own script is run by `uv run pytest` (no browser and no node in CI): in jsdom, on
-2026-11-29, both pages showed the same ranks and texts after a click on Colour and two Shift+clicks on Size, and step 5
-above is the check by hand (where the arrows' colour and the numbers' places can be seen).
+2026-11-29 (DataTables 3.1.6 and 2.3.8), both pages showed the same ranks and texts after a click on Colour and two
+Shift+clicks on Size, as `dt3.html` did again on 3.1.8 on 2026-12-18, and step 5 above is the check by hand (where the
+arrows' colour and the numbers' places can be seen).
 
 ColumnControl's own `order` button needs `ordering: { handler: false }` on the table (its documentation says so):
 with DataTables' header click still on, one click on the button orders twice. Both pages keep the header click.
