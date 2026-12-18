@@ -18,14 +18,15 @@ request from the page into one checked query and returns the answer DataTables e
   SearchPanes (with `cascadePanes` and `viewTotal`) and ColumnControl's filters and lists
   ([what is covered][coverage]). DataTables 3 and 2 and [SvelteDT](https://github.com/hniedner/sveltedt) are tested,
   and any client that sends DataTables' request is answered ([frontends][coverage-frontends]).
-- **SQL, OpenSearch, Elasticsearch and MongoDB with one declaration:** SQLAlchemy 2, sync or async, and the servers in
-  [the backend table](#backends). The column names, the rules and the `fetch` call are the same on each.
+- **SQL, Django, OpenSearch, Elasticsearch and MongoDB with one declaration:** SQLAlchemy 2, sync or async, a Django
+  QuerySet ([on Django](#the-same-table-on-django)), and the servers in [the backend table](#backends). The column
+  names, the rules and the `fetch` call are the same on each.
 - **Secure by default:** a client reaches only the columns you declare, a value never becomes query text, and a page
   has a ceiling ([Safety](#safety)).
 - **A user's mistake is an answer, not a crash:** a bad date, number or filter comes back with one of eight stable
   error codes and a message that says how to fix it.
-- **Any framework:** a FastAPI dependency is included; a route in any other framework calls `parse_request` and
-  `fetch`.
+- **Any framework:** a FastAPI dependency is included; a Django view, a Flask route or a route in any other framework
+  calls `parse_request` and `fetch` ([Django][django], [Flask][flask]).
 - **Typed:** Pydantic models for the request and the answer, and type hints throughout (`py.typed`).
 
 ## Install
@@ -135,6 +136,12 @@ response = await users.fetch(params, client)
 mapping does not fit, with the declaration that does ([usage][usage-check-mapping]). The unique key's rules, the
 document `_id` and paging past the result window are in [the OpenSearch rules][rules-opensearch].
 
+## The same table on Django
+
+`DjangoTable(Member, [Column('id'), Column('email'), Column('joined')])` declares the table on a model, and the view
+answers with `users.fetch_sync(params, Member.objects.filter(is_active=True))`: the QuerySet it passes decides which
+rows the table shows, and every statement runs on Django's own connection. [docs/django.md][django] is the whole view.
+
 ## Without FastAPI, and more options
 
 ```python
@@ -164,7 +171,8 @@ pass `scope` to `fetch` for one user ([usage][usage-scope]).
 
 - A client can search, sort or filter only the columns you declared; another name is refused as `invalid_filter`
   ([the rule][rules-columns]).
-- Values reach SQL as bound parameters, and OpenSearch as the values of structured queries, never as query text. A
+- Values reach SQL as bound parameters, OpenSearch and Elasticsearch as the values of structured queries, and MongoDB
+  as the values of query documents, never as query text. A
   pattern built from a value has its special characters escaped; its limits are in section 5 of [the PRD][prd].
 - A page holds at most 1,000 rows by default, and a longer one is refused ([page length][usage-length]); a request
   for all rows is answered only when at most that many match.
