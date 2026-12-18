@@ -60,9 +60,10 @@ past 9999).
 
 ## Django
 
-`DjangoTable` answers as `SQLTable` does on the same database. Where that differs from what the Django ORM gives:
+`DjangoTable` answers as `SQLTable` does on the same database. Where that differs from what the Django ORM gives, or
+`DjangoTable` from `SQLTable`:
 
-- A search follows the library's rules (words, the text of a number or a date, case as above), not Django's lookups,
+- A search follows the library's rules (words, the text of a number or a date, in any case), not Django's lookups,
   which search as each database's `LIKE` does; so a value can find other rows than an `icontains` filter
   ([the guide](django.md)).
 - The request orders the rows, not the QuerySet's `order_by` or `Meta.ordering`; with no order they come in the
@@ -70,11 +71,14 @@ past 9999).
 - A value is read as the database holds it, since the table's SQL runs no Django converter: a field or an annotation
   Django converts in Python (`from_db_value`, a `JSONField`) is refused, and on SQLite, MySQL and MariaDB a datetime
   comes back naive, in UTC, where the ORM gives it aware ([the limits](django.md#limits)).
-- A QuerySet that cannot be answered one row per model row is refused: a sliced, combined or `values()` one, and one
-  that joins over a many-valued relation without `distinct()`
+- A QuerySet the table cannot answer row by row is refused: one of another model, a sliced, combined or `values()`
+  one, and one that joins over a many-valued relation without `distinct()`
   ([what the table refuses](django.md#what-the-table-refuses)).
 - A model whose primary key is not unique in its rows (an unmanaged model over a view) needs a `unique_key` whose
   values are ([the limits](django.md#limits)).
+- A shared `TotalCache` or `OptionsCache` tells databases apart by the alias's settings (engine, host, port, name, user,
+  options); where the same settings see other rows per request (a schema search path, row-level-security variables),
+  give each such scope a cache of its own, as with `SQLTable` ([the limits](django.md#limits)).
 - Only SQLite, PostgreSQL, MySQL and MariaDB are answered; any other database is refused, and `SQLTable` answers it.
   `fetch` runs `fetch_sync` in a worker thread, as Django runs its ORM from async code, so an `AsyncTotalStore` is
   refused when the table is built ([the guide](django.md)).
