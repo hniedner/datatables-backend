@@ -212,7 +212,8 @@ outside the request's columns (PRD-O1) names `order`.
 `length` is between 1 and a configured maximum (default 1000), or `-1` for all rows; any other value raises
 `MalformedRequestError`. All rows are answered with every row from `start` when `recordsFiltered` minus `start` is at
 most the maximum the request was read with, and otherwise refused with `page_out_of_range` and the real counts
-(PRD-C12); they are never cut short. A `DTParams` validated without `parse_request` is held by Pydantic's own validation
+(PRD-C12); they are never cut short, so a bounded filtered count (PRD-C20) refuses them, with the bound as
+`recordsFiltered`, from any `start` before the bound. A `DTParams` validated without `parse_request` is held by Pydantic's own validation
 to the default maximum, for a page and for all rows alike, and so is the `model_dump()` of one read with another
 maximum, validated anew; one that `parse_request` read keeps its length and its maximum when it is validated again. A
 key of the request never sets the maximum. A configured maximum that is no whole number of at least 1 raises `TypeError`
@@ -607,6 +608,31 @@ values, naming the column, what was written and the accepted values; so does a `
   as 2^64-1. The names are the mapping's own, so the rule stays "write your field's type". The kind is required, since
   a column without it fails in the same way (#285).
 - **Priority:** must
+
+#### PRD-D24
+
+A column declared `many=True` reads a field that holds several values, and a filter on it matches a row when any of
+them matches.
+
+Only `MongoTable` takes it; `SQLTable` and `SearchTable` raise `SchemaError` for it when the table is built. The field
+holds an array of scalars, and a scalar counts as an array of one. A word, `contains`, `starts`, `ends`, `=` and a list
+match a row when one element matches; a negation keeps a row none of whose elements match, a missing field included
+(PRD-F37); a range (`<`, `between`, a day's span) holds when one element meets every bound. "Empty" (PRD-F26) is a
+missing or null field, `[]`, or an array whose every element is empty. Only a string column of several values takes part
+in the global search and is searched as text; a number or a date one takes one value in a column search, matched by an
+element. Such a column is not orderable, and `orderable=True` on it raises `SchemaError`. Its option lists (PRD-R8) have
+one entry per distinct element that is not empty, and an entry's count is the number of rows its selection finds: an
+element is counted once per row, numbers merged as on a column of one value; the empty entry is the rows that are empty
+as above, and the counts of the entries can add up to more than the number of rows. Its row value is always a list: a scalar
+becomes a list of one, a missing or null value `[]`. A path through an array of sub-documents and an array of arrays are
+not supported.
+
+- **Reason:** A field of several values is common in MongoDB, and matching any element is how MongoDB itself reads a
+  filter on an array; declared, it is answered alike on every path instead of element by element by accident. MongoDB
+  orders an array by its least or greatest element and `[]` before a missing value, which breaks PRD-O2, so the column
+  is not sorted by. A list entry counts rows, as a SearchPanes count is the rows a selection finds. One row shape per
+  column lets a client join it in its `render`.
+- **Priority:** should
 
 ### 4.3 Filtering and search (F)
 
@@ -1328,6 +1354,9 @@ too, whatever its direction: it can change nothing.
 
 `recordsFiltered` counts the rows after every filter.
 
+A table that bounds the filtered count answers the bound in its place when more rows than the bound match
+(PRD-C20).
+
 - **Reason:** DataTables' meaning; SvelteDT's table and pager total.
 - **Priority:** must
 
@@ -1341,6 +1370,8 @@ A `start` at or past the end answers an empty page with both counts; this wins o
 #### PRD-C4
 
 SQL counts with `COUNT(*)`.
+
+A bounded filtered count (PRD-C20) counts a subquery cut at one row past the bound.
 
 - **Reason:** Exact counts.
 - **Priority:** must
@@ -1538,6 +1569,30 @@ is built.
   (`docs/decisions/021-the-cost-of-the-option-lists.md`). It is off unless given, as `total_cache` is, since a
   cached list can be stale. Only the in-process class is accepted: a cached list holds stored values, and no store protocol
   is added until an application asks for one (adding it later widens the accepted type, which breaks no caller).
+- **Priority:** should
+
+#### PRD-C20
+
+A table may bound the filtered count: with `max_filtered_count` set to N, a search that more than N rows match answers
+`recordsFiltered` N and `recordsFilteredBounded` true, and its pages are the first N matches in the request's order.
+
+`SQLTable` and `MongoTable` take the option; `SearchTable` does not (section 5). It is off by default (`None`); any
+other value that is not a whole number of at least 1 raises `TypeError` or `ValueError` when the table is built. The
+bound applies to a request that filters beyond the base filter and the scope: the count reads at most N + 1 matches, and
+N or fewer are answered exactly, with the key false. A request that filters nothing answers the total as its filtered
+count (PRD-C8), exact and uncut, with the key false. A page of a bounded search ends at the Nth match, and one from
+`start` N on is the empty page with both counts (PRD-C3); all rows (PRD-P13) from a `start` before N are refused with
+`page_out_of_range`, the counts and the key, as they would be cut short. The key is on every answer of such a table
+that carries its counts, a cached total's included, and on no other answer: not on a refusal that carries 0 and 0, and
+never from a table without the option, whose answers are unchanged. `recordsTotal`, the total cache and the option lists'
+counts (PRD-R8) stay exact, so a pane can show a count above N.
+
+- **Reason:** On SQL a search that matches many rows is as slow as its filtered count, which reads every match: about
+  0.4 s per million rows, while its page takes about 1 ms (`docs/decisions/019-the-filtered-count-on-large-tables.md`);
+  cut at N + 1 the count costs what the page does (`docs/decisions/026-the-bounded-filtered-count.md`). DataTables has
+  no count that means "at least", so the key lets a page say "more than N" (`docs/usage.md`). It is opt-in, as it
+  changes what a count means. An OpenSearch exact count costs milliseconds (decision 019), and its reversed last page
+  (PRD-C10) counts from the true end, so `SearchTable` takes no bound.
 - **Priority:** should
 
 ### 4.6 Errors (E)
@@ -2335,6 +2390,10 @@ decides. Each difference is stated here; every other answer is the same.
   them.
   - **Between:** SQL and OpenSearch
   - **Requirement:** PRD-F23, PRD-F32
+- `SearchTable` takes no `max_filtered_count`: its exact filtered count costs milliseconds, and its reversed last page
+  (PRD-C10) counts from the true end, which a bound would not be.
+  - **Between:** SQL and MongoDB, and OpenSearch
+  - **Requirement:** PRD-C20
 - An OpenSearch number column search, other than a categorical filter or `multi_values` list, is an exact match; on SQL
   it matches the number's text.
   - **Between:** SQL and OpenSearch
@@ -2484,8 +2543,9 @@ decides. Each difference is stated here; every other answer is the same.
   no text (docs/databases.md).
   - **Between:** MongoDB and SQL
   - **Requirement:** PRD-F23, PRD-F24
-- On MongoDB a field that holds an array is not supported: a filter matches its elements one by one, a list leaves
-  the document out, and an empty array sorts before a missing value (SPEC-M1.18, docs/databases.md).
+- On MongoDB a field that holds an array is not supported unless its column is declared `many=True` (PRD-D24): a
+  filter matches its elements one by one, a list leaves the document out, and an empty array sorts before a missing
+  value (SPEC-M1.18, docs/databases.md).
   - **Between:** MongoDB and the other backends
   - **Requirement:** PRD-O2, PRD-R8
 

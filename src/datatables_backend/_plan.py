@@ -194,24 +194,63 @@ def refused(params: DTParams, found: InvalidFilterError) -> DTResponse:
     return DTResponse(draw=params.draw, error=str(found), errorCode=found.code)
 
 
-def refused_with_counts(params: DTParams, found: InvalidFilterError, total: int, filtered: int) -> DTResponse:
-    """``refused``, carrying the real counts: a page the counts decided, which a client can still offer a way back
-    from (PRD-C12)."""
-    return refused(params, found).model_copy(update={'recordsTotal': total, 'recordsFiltered': filtered})
+def refused_with_counts(
+    params: DTParams, found: InvalidFilterError, total: int, filtered: int, bounded: bool | None = None
+) -> DTResponse:
+    """``refused``, carrying the real counts, and whether the filtered count is bounded where the table bounds it
+    (PRD-C20): a page the counts decided, which a client can still offer a way back from (PRD-C12)."""
+    counts = {'recordsTotal': total, 'recordsFiltered': filtered, 'recordsFilteredBounded': bounded}
+    return refused(params, found).model_copy(update=counts)
 
 
-def too_many_rows(params: DTParams, total: int, filtered: int, maximum: int) -> DTResponse | None:
+def too_many_rows(
+    params: DTParams, total: int, filtered: int, maximum: int, bounded: bool | None = None
+) -> DTResponse | None:
     """The refusal of a request for all rows (``length`` -1) when more than ``maximum`` match from ``start``, with
     the counts (PRD-C12); None for one whose rows fit, one past the end (PRD-C3) and any other length. All rows are
-    never cut short: with paging off, the rows past a cut could not be reached. The text offers no page length, which
-    a table with paging off does not have."""
-    if params.length != ALL_ROWS or filtered - params.start <= maximum:
+    never cut short: with paging off, the rows past a cut could not be reached. So a ``bounded`` count (PRD-C20), whose
+    ``filtered`` is the bound and not every match, refuses them from any ``start`` before it, and the text names the
+    smaller of the two numbers, which is then the most rows all rows are answered for. The text offers no page length,
+    which a table with paging off does not have."""
+    if params.length != ALL_ROWS or params.start >= filtered:
+        return None
+    if bounded:
+        maximum = min(maximum, filtered)
+    elif filtered - params.start <= maximum:
         return None
     found = mistake(
         'datatables_all_rows_refused',
         f'This table shows all its rows only when at most {maximum:,} match. Narrow the search so fewer rows match.',
     )
-    return refused_with_counts(params, found, total, filtered)
+    return refused_with_counts(params, found, total, filtered, bounded)
+
+
+def check_max_filtered_count(max_filtered_count: object) -> int | None:
+    """``max_filtered_count``, None (every match is counted) or a whole number of at least 1: a setting of the
+    server, raised when the table is built (PRD-C20)."""
+    if max_filtered_count is None:
+        return None
+    return check_at_least_one('max_filtered_count', max_filtered_count, 'the most matches a search counts, or None')
+
+
+def bounded_count(counted: int, bound: int | None, *, filters: bool) -> tuple[int, bool | None]:
+    """``recordsFiltered`` and ``recordsFilteredBounded`` of a filtered count that read at most ``bound`` + 1 matches
+    (PRD-C20): past the bound, the bound and True; else the count and False, and so whenever the request ``filters``
+    nothing beyond the base filter and the scope, whose count is the total (PRD-C8). None for a table with no bound,
+    whose answer has no such key."""
+    if bound is None:
+        return counted, None
+    if filters and counted > bound:
+        return bound, True
+    return counted, False
+
+
+def bounded_length(length: int, start: int, bound: int | None, *, filters: bool) -> int:
+    """How many rows a page of ``length`` from ``start`` reads when its search's pages end at the ``bound``
+    (PRD-C20): none from the bound on. A request that ``filters`` nothing is not bounded."""
+    if bound is None or not filters:
+        return length
+    return max(0, min(length, bound - start))
 
 
 _STRING_CONDITIONS = frozenset(
@@ -498,20 +537,31 @@ def check_name(column: Column) -> None:
 
 
 def check_flags(column: Column) -> None:
-    """Raise ``SchemaError`` for a ``searchable``, ``orderable``, ``fold_case`` or ``options`` that is not a bool
-    (``orderable`` may be ``None`` too): a dataclass field checks nothing at run time, and a truthy or falsy stand-in
-    such as ``'no'`` or ``0`` would build a table that reads it as the opposite or silently as a bool."""
+    """Raise ``SchemaError`` for a ``searchable``, ``orderable``, ``fold_case``, ``options`` or ``many`` that is not a
+    bool (``orderable`` may be ``None`` too): a dataclass field checks nothing at run time, and a truthy or falsy
+    stand-in such as ``'no'`` or ``0`` would build a table that reads it as the opposite or silently as a bool."""
     flags = (
         ('searchable', column.searchable, False),
         ('orderable', column.orderable, True),
         ('fold_case', column.fold_case, False),
         ('options', column.options, False),
+        ('many', column.many, False),
     )
     for name, value, may_be_none in flags:
         if not isinstance(value, bool) and not (may_be_none and value is None):
             accepted = 'True, False or None' if may_be_none else 'True or False'
             raise SchemaError(
                 f'The column "{column.name}" declares {name}={value!r}, which is not a bool. Declare {accepted}.'
+            )
+
+
+def check_single_values(columns: Sequence[Column]) -> None:
+    """Raise ``SchemaError`` for a column declared ``many=True`` on a table that reads one value per field (#489)."""
+    for column in columns:
+        if column.many:
+            raise SchemaError(
+                f'The column "{column.name}" declares many=True, which only a MongoTable takes. Remove it, or show the '
+                'values from a column the table does not search, through a row hook.'
             )
 
 

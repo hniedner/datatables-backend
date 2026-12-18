@@ -70,6 +70,49 @@ With the sync client (`redis.Redis`), the same methods without `async` and `awai
 - The scope caveat above applies, and a store that several processes share widens it: rows scoped by session state
   share a total across every process that uses the store, so give each such scope a store of its own.
 
+## A bounded filtered count
+
+On SQL a search that many rows match is as slow as its filtered count: the count reads every match, about 0.4 s per
+million rows, while the page stops at its last row. `max_filtered_count` bounds that count on an `SQLTable` or a
+`MongoTable`:
+
+```python
+people = SQLTable(people_table, columns, max_filtered_count=10_000)
+```
+
+- Past 10,000 matches, `recordsFiltered` is 10,000 and the answer carries `"recordsFilteredBounded": true`; the pages
+  are the first 10,000 matches in the request's order, and a page from `start` 10,000 on is empty. With 10,000 matches
+  or fewer the count is exact and the key is `false`. A request that filters nothing beyond the base filter and the
+  scope is not bounded: its count is the total (PRD-C8).
+- A request for all rows (`length` -1) of a bounded search, from a `start` before 10,000, is refused with
+  `page_out_of_range`, as its rows would be cut short.
+- Only the filtered count is bounded. `recordsTotal`, the total cache and the counts of SearchPanes and ColumnControl
+  stay exact, and cost what they did (decision [021](decisions/021-the-cost-of-the-option-lists.md)), so a pane can
+  show a count above the bound.
+- A search that few rows match is not made faster: its page reads the table to find them.
+- The key is not sent by a table without the option, nor on a refusal that carries no counts.
+
+DataTables has no count that means "at least", so its info line would say "of 10,000 entries". The info callback can
+say more:
+
+```js
+new DataTable('#people', {
+  serverSide: true,
+  ajax: { url: '/people', type: 'POST' },
+  infoCallback: function (settings, start, end, max, total, pre) {
+    const json = new DataTable.Api(settings).ajax.json();
+    return json && json.recordsFilteredBounded
+      ? `Showing ${start} to ${end} of more than ${total.toLocaleString()} entries`
+      : pre;
+  },
+});
+```
+
+The snippet follows DataTables' reference for `infoCallback` and `ajax.json()`; it was not run in a browser.
+
+Source: PRD-C20; decision [026](decisions/026-the-bounded-filtered-count.md); the docstrings of `SQLTable` and
+`MongoTable`.
+
 ## Row hooks
 
 `RowHooks` changes the rows a table returns. Each hook takes the row as a dict keyed by the columns' client-facing
@@ -276,11 +319,31 @@ response = await people.fetch(params, AsyncMongoClient('mongodb://localhost:2701
 ```
 
 `scope` and `base_filter` are filter documents, as `find` takes them. A row shows each declared field, a dotted path
-read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Decimal`. A field that holds an array is
-not supported, and a date is matched only when it is stored as a BSON date. MongoDB's own answers, its case folding
-among them, are in [databases.md](databases.md#mongodb). CI runs MongoDB 9.0.9 and 8.0.40.
+read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Decimal`. A date is matched only when it
+is stored as a BSON date. MongoDB's own answers, its case folding among them, are in
+[databases.md](databases.md#mongodb). CI runs MongoDB 9.0.9 and 8.0.40.
 
-Source: `datatables_backend/mongodb.py`; PRD-M1 and its tests.
+A field that holds several values, an array of scalars, is declared `many=True`:
+
+```python
+people = MongoTable('people', [Column('name'), Column('tags', many=True)])
+```
+
+- A filter matches a document when any element matches: `red` finds `['red', 'blue']`, and a scalar `'red'` counts
+  as an array of one. A negation keeps a document none of whose elements match. A range holds when one element meets
+  every bound, so `[1, 10]` is not between 4 and 6. "Empty" is a missing or null field, `[]`, or only empty elements.
+- Only a string column of several values is in the global search; a number or a date one takes one value in a column
+  search, matched by an element.
+- The row value is always a list, so DataTables can join it in the column's `render`, for example
+  `render: (tags) => tags.join(', ')`. Write the join in `render`, not in `data` (`data: 'tags[, ]'`): `data` is sent
+  as `columns[i][data]`, which the server reads as the column's name when `name` is empty (PRD-P15), and no column is
+  declared `tags[, ]`; a `data` holding `[` or `]` is also refused as malformed in a SearchPanes request.
+- It is not sorted by (`orderable=True` raises `SchemaError`). Its option lists (`options=True`) have one entry per
+  distinct element, and an entry counts the documents its selection finds, so the counts can add up to more than the
+  number of documents; the empty entry is the documents with no element that is not empty. An array in a column not declared so is
+  not supported.
+
+Source: `datatables_backend/mongodb.py`; PRD-M1, PRD-D24 and their tests.
 
 ## How an OpenSearch string column is mapped
 

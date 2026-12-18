@@ -35,6 +35,7 @@ from datatables_backend import parse_request
 from datatables_backend.mongodb import MongoTable
 
 from .conftest import criterion
+from .conftest import many
 from .conftest import request
 
 COLUMNS = [
@@ -84,6 +85,7 @@ class Calls:
         self.collections: list[str] = []
         self.calls: list[tuple[str, Any]] = []
         self.aggregate_options: list[dict[str, Any]] = []  # the keyword options of each `aggregate`, in order
+        self.count_options: list[dict[str, Any]] = []  # the keyword options of each `count_documents`, in order
 
     @property
     def finds(self) -> list[dict[str, Any]]:
@@ -114,12 +116,15 @@ class Collection:
     def cursor(self) -> Any:
         return iter(self.calls.documents)
 
-    def count(self, query: Mapping[str, Any]) -> int:
+    def count(self, query: Mapping[str, Any], options: dict[str, Any]) -> int:
+        """The counter's number, at most the ``limit`` the count was sent with, as MongoDB answers it (0 is none)."""
         self.calls.calls.append(('count', query))
-        return self.calls.counter(query)
+        self.calls.count_options.append(options)
+        counted, limit = self.calls.counter(query), options.get('limit')
+        return min(counted, limit) if limit else counted
 
-    def count_documents(self, query: Mapping[str, Any]) -> int:
-        return self.count(query)
+    def count_documents(self, query: Mapping[str, Any], **options: Any) -> int:
+        return self.count(query, options)
 
     def aggregate(self, pipeline: list[dict[str, Any]], **options: Any) -> Any:
         self.calls.calls.append(('aggregate', pipeline))
@@ -142,8 +147,8 @@ class AsyncCollection(Collection):
     def cursor(self) -> Any:
         return AsyncCursor(self.calls.documents)
 
-    async def count_documents(self, query: Mapping[str, Any]) -> int:  # type: ignore[override]
-        return self.count(query)
+    async def count_documents(self, query: Mapping[str, Any], **options: Any) -> int:  # type: ignore[override]
+        return self.count(query, options)
 
     async def aggregate(self, pipeline: list[dict[str, Any]], **options: Any) -> Any:  # type: ignore[override]
         """PyMongo 4.13+: awaiting `aggregate` gives the cursor, whose `to_list` is awaited again."""
@@ -369,6 +374,105 @@ async def test_a_total_cache_is_shared_only_by_the_same_limits(mode: str):
     other = database(mode, name='other')
     await fetch(mine, params, other, {'t': 1})
     assert len(other.limits_counts()) == 1
+
+
+# -- a bounded filtered count (`max_filtered_count`) ---
+
+#: A search: `no_search_counter` counts 3 matches for it, of 40 documents
+SEARCH: dict[str, Any] = {'search': {'value': 'ann'}}
+BOUNDED = 'recordsFilteredBounded'
+
+
+def bounded(count: int) -> MongoTable:
+    """`table`'s columns, its filtered count bounded at ``count``. The option goes in through a mapping so that a table
+    without it fails each test at this one call, with Python's own ``unexpected keyword argument``."""
+    options: dict[str, Any] = {'max_filtered_count': count}
+    return MongoTable('people', COLUMNS, **options)
+
+
+@MODES
+@pytest.mark.parametrize(
+    ('bound', 'answer'), [(2, (40, 2, True)), (3, (40, 3, False))], ids=['more-than-the-bound', 'exactly-the-bound']
+)
+async def test_a_bounded_search_counts_at_most_one_more_than_the_bound(
+    mode: str, bound: int, answer: tuple[int, int, bool]
+):
+    """SPEC-C20.1, SPEC-C20.2: the filtered count of a search is sent `limit` one more than the bound, so it reads no
+    more matches than it needs; the total's count is sent none. 3 matches, bounded at 2, answer `recordsFiltered` 2 and
+    the key true; bounded at 3 the exact count and false. Catches a full count, a bounded total, a limit at the bound
+    itself, which could not tell N matches from more, and an off-by-one that calls exactly N bounded."""
+    db = database(mode)
+    response = (await fetch(bounded(bound), request(*NAMES, **SEARCH), db)).to_dict()
+    sent = [(query == {}, options) for query, options in zip(db.counts, db.count_options, strict=True)]
+    assert sorted(sent, key=lambda pair: pair[0]) == [(False, {'limit': bound + 1}), (True, {})]
+    assert (response['recordsTotal'], response['recordsFiltered'], response.get(BOUNDED)) == answer
+
+
+@MODES
+async def test_a_request_that_filters_nothing_beyond_the_scope_counts_once_without_a_limit_and_pages_past_the_bound(
+    mode: str,
+):
+    """SPEC-C20.3, PRD-C8: with nothing beyond the base filter and the scope, the one count is the total, sent no limit,
+    and the key says it is not cut; a page past the bound is read as asked. Catches a bound on the total, a scope taken
+    for a search, and a page cut at the bound when the count was not."""
+    db = database(mode, {'name': 'Ann'})
+    response = (await fetch(bounded(2), request(*NAMES, start=5, length=10), db, {'tenant': 'a'})).to_dict()
+    assert db.count_options == [{}]
+    assert [(find['skip'], find['limit']) for find in db.finds] == [(5, 10)]
+    assert (response['recordsTotal'], response['recordsFiltered'], response.get(BOUNDED)) == (40, 40, False)
+
+
+@MODES
+@pytest.mark.parametrize(
+    ('bound', 'start', 'length', 'limit'),
+    [(2, 1, 10, 1), (2, 0, 1, 1), (3, 1, 1, 1)],
+    ids=['cut-at-the-bound', 'shorter-than-the-bound', 'a-middle-page'],
+)
+async def test_the_find_of_a_search_ends_at_the_bound(mode: str, bound: int, start: int, length: int, limit: int):
+    """SPEC-C20.4: a search's page is cut at the bound: bounded at 2, from `start` 1 it reads 1 document; a page shorter
+    than the cut keeps its `length`; a middle page (bounded at 3, `start` 1, `length` 1) reads its one document. Catches
+    a page that reads past the count it answers with, which a pager could not reach, a cut that ignores `length`, and a
+    cut measured from the first document instead of `start`."""
+    db = database(mode)
+    await fetch(bounded(bound), request(*NAMES, start=start, length=length, **SEARCH), db)
+    assert (db.finds[0]['skip'], db.finds[0]['limit']) == (start, limit)
+
+
+@MODES
+@pytest.mark.parametrize('start', [2, 3], ids=['at-the-bound', 'past-the-bound'])
+async def test_a_page_of_a_search_at_the_bound_is_empty_and_reads_no_documents(mode: str, start: int):
+    """SPEC-C20.4, PRD-C3: `start` 2 or 3 on a search bounded at 2 is the empty page with both counts and the key,
+    though more documents match, and no `find` is sent. Catches the documents past the bound answered, and a `find` with
+    the limit 0, which MongoDB reads as no limit, or a negative one."""
+    db = database(mode, {'name': 'Ann'})
+    response = (await fetch(bounded(2), request(*NAMES, start=start, length=10, **SEARCH), db)).to_dict()
+    assert db.finds == []
+    assert (response['data'], response['recordsTotal'], response['recordsFiltered'], response.get(BOUNDED)) == (
+        [],
+        40,
+        2,
+        True,
+    )
+
+
+@MODES
+@pytest.mark.parametrize(
+    ('bound', 'answer'),
+    [(2, ('page_out_of_range', 2, True, [])), (3, (None, 3, False, [3]))],
+    ids=['bounded', 'exact'],
+)
+async def test_all_rows_of_a_bounded_search_are_refused_and_of_an_exact_one_answered(
+    mode: str, bound: int, answer: tuple[str | None, int, bool, list[int]]
+):
+    """SPEC-C20.5, PRD-P13: all rows (`length` -1) are never cut short, so a search whose count was cut at 2 is refused
+    with `page_out_of_range`, the counts and the key, and no `find`, though 2 rows are far below the request's maximum
+    of 1000; one whose exact 3 fit reads them. Catches all rows answered with the first N matches, and all rows refused
+    whenever the table is bounded."""
+    db = database(mode, {'name': 'Ann'})
+    response = (await fetch(bounded(bound), request(*NAMES, length=-1, **SEARCH), db)).to_dict()
+    found = (response.get('errorCode'), response['recordsFiltered'], response.get(BOUNDED))
+    assert (*found, [find['limit'] for find in db.finds]) == answer
+    assert response['recordsTotal'] == 40
 
 
 # -- the clauses ---
@@ -608,6 +712,163 @@ async def test_a_row_reads_each_field_by_its_path_and_turns_bson_values_into_pyt
     ]
 
 
+# -- a column of several values (`many=True`, #489) ---
+
+#: The test of the scalar branch: a field that holds a value that is no array (a missing one included)
+NOT_ARRAY = {'$not': {'$type': 'array'}}
+MANY_NAMES = ('name', 'tags', 'n', 'd')
+
+
+def many_table() -> MongoTable:
+    """A string, a number and a date column of several values beside a plain string column, built when a test runs: a
+    table without `many` then fails that test at `many`, not the module's collection."""
+    return MongoTable('people', [Column('name'), many('tags'), many('n', type='number'), many('d', type='date')])
+
+
+async def many_filtered(**body: Any) -> list[Any]:
+    """The clauses of a request for `many_table`'s columns."""
+    db = database('sync')
+    await fetch(many_table(), request(*MANY_NAMES, **body), db)
+    return [unordered(clause) for clause in clauses(db)]
+
+
+def one_element(field: str, ops: dict[str, Any]) -> list[dict[str, Any]]:
+    """The two branches that hold ``ops`` on one value of a field of several (#489): one element of an array, through
+    `$elemMatch`, or the field itself when it is no array, as `$elemMatch` matches no scalar."""
+    return [{field: {'$elemMatch': ops}}, {field: {**ops, **NOT_ARRAY}}]
+
+
+def alternatives(items: list[Any]) -> list[Any]:
+    """The branches of an `$or` or a `$nor`, an `$or` among them read as its own branches."""
+    nested = [item['$or'] if isinstance(item, dict) and set(item) == {'$or'} else None for item in items]
+    return [
+        branch
+        for item, inner in zip(items, nested, strict=True)
+        for branch in (alternatives(inner) if inner else [item])
+    ]
+
+
+def unordered(clause: Any) -> Any:
+    """``clause`` with the alternatives of each `$or` and `$nor` flattened (`alternatives`) and in a fixed order: which
+    branch comes first, and how they nest, decides nothing."""
+    if isinstance(clause, list):
+        return [unordered(item) for item in clause]
+    if not isinstance(clause, dict):
+        return clause
+    return {
+        key: sorted(map(unordered, alternatives(value)), key=repr) if key in ('$or', '$nor') else unordered(value)
+        for key, value in clause.items()
+    }
+
+
+def either(*branches: dict[str, Any]) -> Any:
+    return unordered({'$or': list(branches)})
+
+
+async def test_a_range_on_a_many_column_holds_on_one_element_or_on_a_scalar():
+    """SPEC-D24.2, #489: `between` on a number or date column of several values is `$elemMatch` of both bounds, so one
+    element holds both ([1, 10] is not between 4 and 6), beside the same bounds on a field that is no array, as a scalar
+    is an array of one and `$elemMatch` matches no scalar; a fractional bound keeps the two number branches (SPEC-M1.5),
+    each inside its own `$elemMatch`; a date's `=` and each day of a list are spans and so ranges too. Catches bounds
+    that two elements meet apart, a type test met by one element and a bound by another, and a scalar left out."""
+    assert await many_filtered(**criterion('n', 'between', '4', '6')) == [
+        either(*one_element('n', {'$gte': 4, '$lte': 6}))
+    ]
+    exact = {'$type': EXACT, '$gte': Decimal128('1.5'), '$lte': Decimal128('5.25')}
+    double = {'$type': 'double', '$gte': 1.5, '$lte': 5.25}
+    assert await many_filtered(**criterion('n', 'between', '1.5', '5.25')) == [
+        either(*one_element('n', exact), *one_element('n', double))
+    ]
+    assert await many_filtered(**criterion('d', 'between', '2024-03-05', '2024-03-07')) == [
+        either(*one_element('d', {'$gte': day(5), '$lt': day(8)}))
+    ]
+    assert await many_filtered(**criterion('d', '=', '2024-03-05')) == [
+        either(*one_element('d', {'$gte': day(5), '$lt': day(6)}))
+    ]
+    assert await many_filtered(column_search={'d': {'multi_values': ['2024-03-05', '2024-03-09']}}) == [
+        either(*one_element('d', {'$gte': day(5), '$lt': day(6)}), *one_element('d', {'$gte': day(9), '$lt': day(10)}))
+    ]
+
+
+async def test_empty_on_a_many_column_is_no_element_that_is_not_empty():
+    """SPEC-D24.3, #489, PRD-F26: "empty" on a column of several values is the complement of "not empty", which is one element that
+    is not empty or a scalar that is not: so missing, null, `[]` and an array of `''` only are empty, and `['', 'a']` is
+    not. A list's empty entry is the same test. Catches `{field: {'$in': [None, '']}}`, which finds `['', 'a']` by its
+    `''` and misses `[]`, and a not-empty that keeps `[]` (`$nin` holds on an empty array)."""
+    filled = either(*one_element('tags', {'$nin': [None, '']}))
+    empty = unordered({'$nor': one_element('tags', {'$nin': [None, '']})})
+    assert await many_filtered(**criterion('tags', 'null')) == [empty]
+    assert await many_filtered(**criterion('tags', '!null')) == [filled]
+    assert await many_filtered(**criterion('n', 'null')) == [unordered({'$nor': one_element('n', {'$ne': None})})]
+    assert await many_filtered(**criterion('n', '!null')) == [either(*one_element('n', {'$ne': None}))]
+    assert await many_filtered(column_search={'tags': {'multi_values': ['x', '']}}) == [
+        either({'tags': {'$in': [folded('\\Ax\\z')]}}, empty)
+    ]
+
+
+async def test_the_global_search_skips_a_number_or_date_many_column_whose_column_search_is_one_exact_value():
+    """SPEC-D24.4, #489: the text search of a number or a date (PRD-F23, #463) is not applied to a column of several
+    values in this version: the global search reaches only the string columns, and a column search takes one number,
+    matched by an element equal to it, or one day, matched by an element within it. Catches a `$toString` or
+    `$dateToString` of an array (which fails the query on 8.0 or finds nothing) and a number column search read as text.
+    """
+    assert await many_filtered(search={'value': '7'}) == [either({'name': rx('7')}, {'tags': rx('7')})]
+    assert await many_filtered(column_search={'n': {'value': '7'}}) == [{'n': {'$eq': 7}}]
+    assert await many_filtered(column_search={'d': {'value': '2024-03-05'}}) == [
+        either(*one_element('d', {'$gte': day(5), '$lt': day(6)}))
+    ]
+
+
+@MODES
+async def test_the_value_of_a_many_column_is_always_a_list(mode: str):
+    """SPEC-D24.5, #489: in a row a column of several values is a list: a scalar is a list of one, a missing field, null
+    and `[]` are `[]`, and each element is converted as any value is (an `ObjectId` to its text, a `Decimal128` to a
+    `Decimal`). Catches a scalar or a None handed on as it is, which a client's join in `render` cannot read, and
+    elements left as BSON types."""
+    key = ObjectId()
+    documents = [
+        {'name': 'a', 'tags': 'x', 'n': Decimal128('2.5')},
+        {'name': 'b'},
+        {'name': 'c', 'tags': None, 'n': None},
+        {'name': 'd', 'tags': [key, 'y'], 'n': [Decimal128('1.5'), 3]},
+        {'name': 'e', 'tags': [], 'n': []},
+    ]
+    response = await fetch(many_table(), request(*MANY_NAMES), database(mode, *documents))
+    assert response.error is None, response.error
+    assert [(row['tags'], row['n'], row['d']) for row in response.data] == [
+        (['x'], [Decimal('2.5')], []),
+        ([], [], []),
+        ([], [], []),
+        ([str(key), 'y'], [Decimal('1.5'), 3], []),
+        ([], [], []),
+    ]
+
+
+async def test_a_many_column_is_not_orderable_and_declaring_it_orderable_is_refused():
+    """SPEC-D24.6, #489: MongoDB orders an array by its least or greatest element and `[]` before a missing value
+    (SPEC-M1.18), which breaks PRD-O2, so `orderable=True` on a column of several values is refused when the table is
+    built, and the default leaves it unorderable: an order on it, which DataTables marks orderable unless told
+    otherwise, is refused as on any unorderable column (`invalid_filter`) and nothing is sent. `orderable=False` builds.
+    Catches a column sorted by MongoDB's array order, declared or by default."""
+    MongoTable('people', [Column('name'), many('tags', orderable=False)])
+    with pytest.raises(SchemaError, match=r'"tags".*orderable=True'):
+        MongoTable('people', [Column('name'), many('tags', orderable=True)])
+    db = database('sync')
+    response = await fetch(
+        MongoTable('people', [Column('name'), many('tags')]),
+        request('name', 'tags', order=[{'column': 1, 'dir': 'asc'}]),
+        db,
+    )
+    assert (response.errorCode, db.calls) == ('invalid_filter', [])
+
+
+def test_many_is_a_bool():
+    """SPEC-D24.6: `many='no'` would build a column of several values, as `'no'` is truthy; it is refused when the
+    table is built, as the other flags are (SPEC-D23.20). Catches `many` left out of the flags checked."""
+    with pytest.raises(SchemaError, match=r'"tags" declares many=.no., which is not a bool'):
+        MongoTable('people', [Column('name'), many('tags', many='no')])
+
+
 # -- the option lists ---
 
 LISTED = [
@@ -751,6 +1012,24 @@ async def test_lists_are_in_order_with_one_entry_per_text_and_the_empty_entry_la
     assert [entry.value for entry in response.columnControl['age']] == ['1', '1.01', '9', '10', '']
     assert response.searchBuilder is not None
     assert [entry.value for entry in response.searchBuilder.options['age']] == ['1', '1.01', '9', '10']
+
+
+@MODES
+async def test_a_many_column_is_listed_from_its_elements_unwound_after_the_limits(mode: str):
+    """SPEC-D24.12: PRD-D24, PRD-R8, #493: a column of several values declared `options=True` builds, and its list is one
+    `aggregate` that matches the limits first and unwinds the elements before it groups them, so an array is listed
+    by its elements (`tests/test_mongodb_live.py` pins what the server counts); the groups it answers are the entries,
+    the empty group last. Catches the refusal of `options=True` kept, the pipeline of a column of one value, which
+    leaves out every array, and a list read beyond the base filter."""
+    base = {'tenant': 'a'}
+    listed = MongoTable('people', [Column('name'), many('tags', options=True)], base_filter=base)
+    db = database(mode, groups=lambda _: [group('b', 2), group('a', 3), group(None, 1)])
+    response = await fetch(listed, request('name', 'tags', **PANES), db)
+    assert pane_options(response, 'tags') == {'a': (3, 3), 'b': (2, 2), None: (1, 1)}
+    [stages] = db.aggregates
+    operators = [next(iter(stage)) for stage in stages]
+    assert operators[0] == '$match' and base in flat(stages[0]['$match']), stages
+    assert '$unwind' in operators and '$group' in operators[operators.index('$unwind') :], operators
 
 
 def test_a_column_over_max_options_gets_no_list_and_one_warning(caplog: pytest.LogCaptureFixture):

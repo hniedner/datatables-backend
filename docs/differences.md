@@ -54,7 +54,8 @@ past 9999).
 ## MongoDB
 
 - Case is folded one letter at a time, the Kelvin sign to `k` included ([the entries](databases.md#mongodb)).
-- A field that holds an array is not supported: a filter matches its elements one by one, a list leaves the document
+- A field that holds an array is not supported unless its column is declared `many=True`, which matches any element,
+  shows a list and is not sorted by; undeclared, a filter matches its elements one by one, a list leaves the document
   out and an empty array sorts before a missing value ([the entries](databases.md#mongodb)).
 
 [prd]: https://github.com/hniedner/datatables-backend/blob/main/docs/PRD.md

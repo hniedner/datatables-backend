@@ -19,9 +19,15 @@ tie-breaker of PRD-O3, and every row holds every declared name. The type `number
 `BigInteger`'s range (whole numbers only); `decimal` is a number column the evaluator alone names, a `Numeric` column on
 SQL (a `double` field on OpenSearch) whose cells are `Decimal`s (#217), which a test declares to the library as
 `type='number'` (on OpenSearch with `number='double'`).
+
+A cell that is a list is a field of several values (PRD-D24, `Column(many=True)`, MongoDB only): every filter and
+search reads its elements as that requirement says, and `evaluate`'s ``many`` names those columns, as a number or a
+date one is then searched as one value. `matched` gives the rows a request keeps, and `option_list` a listed column's
+entries with each value's rows counted once (PRD-R8, #493), so a test can check the lists and their counts.
 """
 
 from collections.abc import Callable
+from collections.abc import Collection
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -391,10 +397,20 @@ def _as_operand(kind: Kind, value: Any, engine: Engine) -> Any:
 
 def _empty(kind: Kind, value: Any, engine: Engine) -> bool:
     """PRD-F26: empty is NULL, and on a column that stores text also `''` where the engine says so; under PAD SPACE a
-    value of spaces only equals `''`."""
+    value of spaces only equals `''`. PRD-D24: a list, a field of several values, is empty when every element is (`[]`
+    included)."""
+    if isinstance(value, list):
+        return all(_empty(kind, element, engine) for element in value)
     if value is None:
         return True
     return kind == 'string' and engine.empty_string_is_empty and _exactly(value, engine) == ''
+
+
+def _elements(value: Any) -> list[Any]:
+    """A cell's values that are not NULL, each tested on its own: PRD-D24, a list is a field of several values,
+    matched when any element matches; any other cell is one value."""
+    values = value if isinstance(value, list) else [value]
+    return [element for element in values if element is not None]
 
 
 def _exactly(text: str, engine: Engine) -> str:
@@ -444,20 +460,24 @@ def _word(token: str) -> tuple[bool, str]:
     return negate, word
 
 
+def _texts(kind: Kind, cell: Any, engine: Engine) -> list[str]:
+    """The folded texts a search reads in a cell: one, none for NULL, and one per element of a list (PRD-D24)."""
+    return [_fold(text) for element in _elements(cell) if (text := _text(kind, element, engine)) is not None]
+
+
 def _searched(kind: Kind, column: str, text: str, engine: Engine) -> Predicate | None:
     """PRD-F2: every word must be found in this one column, and no negated word (PRD-F5: NULL holds no word). PRD-F11:
-    a word matches as a substring, wildcards as text. None when the text holds no word (PRD-F6)."""
+    a word matches as a substring, wildcards as text. PRD-D24: in a list each word in some element, no negated word in
+    any. None when the text holds no word (PRD-F6)."""
     positive, negated = words(text)
     if not positive and not negated:
         return None
     wanted, unwanted = [_fold(word) for word in positive], [_fold(word) for word in negated]
 
     def matches(row: Row) -> bool:
-        cell = _text(kind, row[column], engine)
-        if cell is None:
-            return not wanted
-        folded = _fold(cell)
-        return all(word in folded for word in wanted) and not any(word in folded for word in unwanted)
+        texts = _texts(kind, row[column], engine)
+        found = all(any(word in text for text in texts) for word in wanted)
+        return found and not any(word in text for word in unwanted for text in texts)
 
     return matches
 
@@ -475,12 +495,12 @@ def _typed(kind: Kind, column: str, text: str, reading: '_Reading') -> Predicate
         if number is _NO_VALUE:
             return None
         operand = _as_operand(kind, number, reading.engine)
-        return lambda row: row[column] is not None and _as_cell(kind, row[column], reading.engine) == operand
+        return lambda row: any(_as_cell(kind, cell, reading.engine) == operand for cell in _elements(row[column]))
     span = reading.read(_span, text)
     if span is _NO_VALUE:
         return None
     first, last = span
-    return lambda row: row[column] is not None and first <= row[column] <= last
+    return lambda row: any(first <= cell <= last for cell in _elements(row[column]))
 
 
 # -- categorical filters (PRD-F16, PRD-F17, PRD-F18, PRD-F19) ---
@@ -592,7 +612,8 @@ def _reader(kind: Kind, condition: str, engine: Engine) -> Callable[[str], Any]:
 
 def _compared(kind: Kind, column: str, condition: str, values: Sequence[Any], engine: Engine) -> Predicate:
     """A condition that fits the column, over read values. `null` and `!null` test emptiness (PRD-F26), which NULL is;
-    PRD-F37: NULL satisfies every other negative condition and no other positive one."""
+    PRD-F37: NULL satisfies every other negative condition and no other positive one. PRD-D24: a list meets a positive
+    condition when one element does (a range on that one element), a negative one when none meets its positive."""
     if condition in ('null', '!null'):
         return lambda row: _empty(kind, row[column], engine) == (condition == 'null')
     negated = condition.startswith('!')
@@ -600,10 +621,7 @@ def _compared(kind: Kind, column: str, condition: str, values: Sequence[Any], en
     test = _test(kind, base, values, engine)
 
     def matches(row: Row) -> bool:
-        cell = row[column]
-        if cell is None:
-            return negated
-        return test(_as_cell(kind, cell, engine)) != negated
+        return any(test(_as_cell(kind, cell, engine)) for cell in _elements(row[column])) != negated
 
     return matches
 
@@ -641,15 +659,25 @@ def _test(kind: Kind, base: str, values: Sequence[Any], engine: Engine) -> Calla
 # -- the walk over a request, in PRD-E3's read order ---
 
 
+#: The kinds searched as one value where `typed_search` (or PRD-D24) says so
+_TYPED = ('number', 'decimal', 'date')
+
+
 class _Reading:
     """The mistakes found while a request is read. Each part of the request (the global search, each
     column's plain search, ColumnControl search and list, each criterion, each order entry) has a place in PRD-E3's
     read order; a mistake is kept with its step and that place."""
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, many: Collection[str]) -> None:
         self.mistakes: list[tuple[float, int, str]] = []
         self.place = 0
         self.engine = engine
+        self.many = many
+
+    def typed(self, column: str, kind: Kind) -> bool:
+        """Whether a number or a date column is searched as one value (`_typed`): on a typed-search engine, and PRD-D24
+        on a column of several values."""
+        return kind in _TYPED and (self.engine.typed_search or column in self.many)
 
     def next_part(self) -> None:
         self.place += 1
@@ -678,9 +706,10 @@ def _key(column: DTColumn, declared: Mapping[str, Declared]) -> str | None:
 def _exact(
     kind: Kind, column: str, values: Sequence[str], reading: _Reading, *, control: bool = False
 ) -> Predicate | None:
-    """A categorical filter's values or a list (`multi_values`, ColumnControl's list) matched exactly (`_wanted`).
-    PRD-F45: the empty entry of a ColumnControl list (``control``) also matches a stored `''` on a string column where
-    PRD-F26 does not call it empty (every searchable string column of the OpenSearch property has a keyword field)."""
+    """A categorical filter's values or a list (`multi_values`, ColumnControl's list) matched exactly (`_wanted`), by
+    any element of a list (PRD-D24). PRD-F45: the empty entry of a ColumnControl list (``control``) also matches a
+    stored `''` on a string column where PRD-F26 does not call it empty (every searchable string column of the
+    OpenSearch property has a keyword field)."""
     engine = reading.engine
     wanted, empty, failed = _wanted(kind, values, reading)
     if failed:
@@ -690,9 +719,10 @@ def _exact(
         cell = row[column]
         if empty and (_empty(kind, cell, engine) or (control and kind == 'string' and cell == '')):
             return True
-        if cell is None:
-            return False
-        return (_exactly(cell, engine) if kind == 'string' else _as_cell(kind, cell, engine)) in wanted
+        return any(
+            (_exactly(each, engine) if kind == 'string' else _as_cell(kind, each, engine)) in wanted
+            for each in _elements(cell)
+        )
 
     return matches
 
@@ -736,17 +766,17 @@ def _global(params: DTParams, declared: Mapping[str, Declared], reading: _Readin
     """PRD-F1: every word is found in some searchable column of the row, and no negated word in any (PRD-F5). PRD-F41:
     the columns are those the request names that both sides mark searchable and the server declares; PRD-F38: a column
     the request names twice is covered if any of its entries is searchable. PRD-F44 leaves out boolean columns, PRD-P21
-    nameless ones, and PRD-F32 number and date columns on a typed-search engine. PRD-F6: text that reduces to no word
-    is idle, also with no usable column; otherwise PRD-F13: a search over no usable column is refused. PRD-F18: any
-    regex in the global search is refused, unless the text holds no word (the reviewer's decision of 2026-11-20).
-    PRD-F40: a list is refused, an empty one idle."""
+    nameless ones, and PRD-F32 number and date columns on a typed-search engine, as PRD-D24 those of several values.
+    PRD-F6: text that reduces to no word is idle, also with no usable column; otherwise PRD-F13: a search over no
+    usable column is refused. PRD-F18: any regex in the global search is refused, unless the text holds no word (the
+    reviewer's decision of 2026-11-20). PRD-F40: a list is refused, an empty one idle."""
     reading.next_part()
     search = params.search
     if search.multi_values:
         reading.refuse()
         return None
     positive, negated = words(search.value)
-    columns = _global_columns(params, declared, reading.engine)
+    columns = _global_columns(params, declared, reading)
     if not positive and not negated:
         return None
     if search.regex or not columns:
@@ -755,13 +785,16 @@ def _global(params: DTParams, declared: Mapping[str, Declared], reading: _Readin
     return _global_match(columns, declared, reading.engine, positive, negated)
 
 
-def _global_columns(params: DTParams, declared: Mapping[str, Declared], engine: Engine) -> list[str]:
-    """The columns the global search reads (PRD-F41, PRD-F38, PRD-F44, PRD-P21, PRD-F32), in the request's order."""
+def _global_columns(params: DTParams, declared: Mapping[str, Declared], reading: _Reading) -> list[str]:
+    """The columns the global search reads (PRD-F41, PRD-F38, PRD-F44, PRD-P21, PRD-F32, PRD-D24), in the request's
+    order."""
     flags: dict[str, list[bool]] = {}
     for column in params.columns:
         key = _key(column, declared)
-        skipped = ('boolean', 'number', 'decimal', 'date') if engine.typed_search else ('boolean',)
-        if key is not None and key in declared and declared[key][2] and declared[key][1] not in skipped:
+        if key is None or key not in declared:
+            continue
+        kind = declared[key][1]
+        if declared[key][2] and kind != 'boolean' and not reading.typed(key, kind):
             flags.setdefault(key, []).append(column.searchable)
     return [key for key, marks in flags.items() if any(marks)]
 
@@ -773,8 +806,7 @@ def _global_match(
     wanted, unwanted = [_fold(word) for word in positive], [_fold(word) for word in negated]
 
     def matches(row: Row) -> bool:
-        texts = [_fold(text) for key in columns
-                 if (text := _text(declared[key][1], row[key], engine)) is not None]  # fmt: skip
+        texts = [text for key in columns for text in _texts(declared[key][1], row[key], engine)]
         found = all(any(word in text for text in texts) for word in wanted)
         return found and not any(word in text for word in unwanted for text in texts)
 
@@ -819,11 +851,11 @@ def _plain_filter(kind: Kind, key: str, search: Search, values: list[str], readi
 
 def _column_searched(kind: Kind, column: str, text: str, reading: _Reading) -> Predicate | None:
     """The column search of PRD-F2 on a column of any type (and ColumnControl's `contains`, PRD-F45): PRD-F44 on a
-    boolean column, PRD-F33 and PRD-F34 on a number or a date column of a typed-search engine, else the smart search
-    of the column's text (PRD-F23)."""
+    boolean column, PRD-F33 and PRD-F34 on a number or a date column of a typed-search engine or of several values
+    (PRD-D24), else the smart search of the column's text (PRD-F23)."""
     if kind == 'boolean':
         return _boolean_searched(column, text, reading)
-    if reading.engine.typed_search and kind in ('number', 'decimal', 'date'):
+    if reading.typed(column, kind):
         return _typed(kind, column, text, reading)
     return _searched(kind, column, text, reading.engine)
 
@@ -1015,7 +1047,7 @@ def _control(text: str) -> bool:
 
 
 def _step_one_filters(
-    params: DTParams, declared: Mapping[str, Declared], engine: Engine
+    params: DTParams, declared: Mapping[str, Declared], reading: _Reading
 ) -> Iterator[tuple[list[str], list[str], list[str]]]:
     """The filters of the request in PRD-E3's read order, each as the values a control character is looked for in,
     the values whose length is measured and the texts whose words are counted. PRD-F14 measures each value a condition
@@ -1026,17 +1058,17 @@ def _step_one_filters(
     (PRD-F14, PRD-F30). PRD-F14 measures a categorical filter's alternatives "after unescaping and not
     the raw pattern", and PRD-F18 refuses any other regex, so that one is not measured. Words are counted in search
     text, ColumnControl's `contains` included, which is the column search of PRD-F2 (PRD-F45), so PRD-F14's word cap
-    applies to it; not in a list, nor in a value read as one (a boolean, and on a typed-search engine a number or a
-    date, PRD-F33, PRD-F34). PRD-F40: the entries of a list on the global search are
-    not read, so PRD-F14 and PRD-F15 do not apply to them and PRD-F38's bounds on lists do not count them (those
+    applies to it; not in a list, nor in a value read as one (a boolean, and on a typed-search engine or a column of
+    several values a number or a date, PRD-F33, PRD-F34, PRD-D24). PRD-F40: the entries of a list on the global search
+    are not read, so PRD-F14 and PRD-F15 do not apply to them and PRD-F38's bounds on lists do not count them (those
     bounds are out of scope here, so nothing counts them)."""
     search = params.search
     yield [search.value], [search.value], [search.value]
     for column in params.columns:
         key = _key(column, declared)
         kind = declared[key][1] if key is not None and key in declared else 'string'
-        one_value = ('boolean', 'number', 'decimal', 'date') if engine.typed_search else ('boolean',)
-        yield from _column_filters(column, kind, one_value)
+        one_value = kind == 'boolean' or (key is not None and reading.typed(key, kind))
+        yield from _column_filters(column, one_value=one_value)
     if params.searchBuilder is not None:
         for criterion in _criteria(params.searchBuilder):
             if criterion.condition is not None and criterion.origData:
@@ -1044,22 +1076,20 @@ def _step_one_filters(
                 yield taken, taken, []
 
 
-def _column_filters(
-    column: DTColumn, kind: str, one_value: tuple[str, ...]
-) -> Iterator[tuple[list[str], list[str], list[str]]]:
+def _column_filters(column: DTColumn, *, one_value: bool) -> Iterator[tuple[list[str], list[str], list[str]]]:
     """A column's three filters for step 1, as `_step_one_filters` says: its plain search, ColumnControl's search and
-    ColumnControl's list."""
+    ColumnControl's list; ``one_value`` when the column's search is read as one value, whose words are not counted."""
     plain = column.search
     values = plain.multi_values or []
     measured = [plain.value, *values]
     if plain.regex and plain.value:
         measured = [*(categorical(plain.value) or []), *values]
-    texts = [] if plain.regex or kind in one_value else [plain.value]
+    texts = [] if plain.regex or one_value else [plain.value]
     yield [plain.value, *values], measured, texts
     control = column.columnControl.search
     active = control.logic not in ('empty', 'notEmpty') and control.value
     searched = [control.value] if active else []
-    yield searched, searched, searched if control.logic == 'contains' and kind not in one_value else []
+    yield searched, searched, searched if control.logic == 'contains' and not one_value else []
     yield column.columnControl.list, column.columnControl.list, []
 
 
@@ -1071,11 +1101,11 @@ def _criteria(group: BuilderGroup) -> Iterator[BuilderCriterion]:
             yield node
 
 
-def _step_one(params: DTParams, declared: Mapping[str, Declared], engine: Engine) -> str | None:
+def _step_one(params: DTParams, declared: Mapping[str, Declared], reading: _Reading) -> str | None:
     """PRD-E3 step 1: the first filter in read order with a mistake answers; within one filter a control character in
     any value comes first (PRD-F15), then any value over 255 code points, then more than 16 words (PRD-F14). The
     bounds of PRD-F38 and PRD-C17 are left out: the generator stays far within them."""
-    for checked, measured, texts in _step_one_filters(params, declared, engine):
+    for checked, measured, texts in _step_one_filters(params, declared, reading):
         if any(_control(value) for value in checked):
             return 'invalid_character'
         if any(len(value) > 255 for value in measured):
@@ -1093,17 +1123,51 @@ def _stored(rows: Sequence[Row], engine: Engine) -> Sequence[Row]:
 
 
 def evaluate(
-    decl: Sequence[Declared], rows: Sequence[Row], params: DTParams, engine: Engine = SQLITE
+    decl: Sequence[Declared],
+    rows: Sequence[Row],
+    params: DTParams,
+    engine: Engine = SQLITE,
+    *,
+    many: Collection[str] = (),
 ) -> Answer | Refusal:
     """The answer the requirements give `params` over `rows`. PRD-E3: a mistake of step 1 in read order, else the
     mistake of the lowest step, the first in read order within it. PRD-F12: every filter joins with AND. PRD-C1,
     PRD-C2: the counts before and after the filters. PRD-C3: a start at or past the end gives an empty page and both
-    counts. ``engine`` says what the requirements leave to the backend; the default is SQLite's reading."""
+    counts. ``engine`` says what the requirements leave to the backend; the default is SQLite's reading. ``many``
+    names the declared columns of several values (PRD-D24, `Column(many=True)`, MongoDB only), whose cells may be
+    lists; none is orderable."""
+    read = _read(decl, rows, params, engine, many)
+    if isinstance(read, Refusal):
+        return read
+    stored, kept, applied = read
+    declared = {column[0]: column for column in decl}
+    page = _sorted(kept, applied, declared, decl[0][0], engine)[params.start : params.start + params.length]
+    return Answer(tuple(row[decl[0][0]] for row in page), len(stored), len(kept))
+
+
+def matched(
+    decl: Sequence[Declared],
+    rows: Sequence[Row],
+    params: DTParams,
+    engine: Engine = SQLITE,
+    *,
+    many: Collection[str] = (),
+) -> Sequence[Row] | Refusal:
+    """The rows every filter of `params` keeps (`evaluate`'s `recordsFiltered`), in no order, or the refusal."""
+    read = _read(decl, rows, params, engine, many)
+    return read if isinstance(read, Refusal) else read[1]
+
+
+def _read(
+    decl: Sequence[Declared], rows: Sequence[Row], params: DTParams, engine: Engine, many: Collection[str]
+) -> tuple[Sequence[Row], list[Row], list[tuple[str, bool]]] | Refusal:
+    """`evaluate`'s reading of a request: the rows as stored, those the filters keep and the applied order, or the
+    refusal."""
     declared = {column[0]: column for column in decl}
     rows = _stored(rows, engine)
-    if (code := _step_one(params, declared, engine)) is not None:
+    reading = _Reading(engine, many)
+    if (code := _step_one(params, declared, reading)) is not None:
         return Refusal(code)
-    reading = _Reading(engine)
     clauses = [_global(params, declared, reading)]
     for column in params.columns:
         key = _key(column, declared)
@@ -1116,6 +1180,37 @@ def evaluate(
     if reading.mistakes:
         return Refusal(min(reading.mistakes, key=lambda mistake: mistake[:2])[2])
     kept = [clause for clause in clauses if clause is not None]
-    matched = [row for row in rows if all(clause(row) for clause in kept)]
-    page = _sorted(matched, applied, declared, decl[0][0], engine)[params.start : params.start + params.length]
-    return Answer(tuple(row[decl[0][0]] for row in page), len(rows), len(matched))
+    return rows, [row for row in rows if all(clause(row) for clause in kept)], applied
+
+
+# -- option lists (PRD-R8, PRD-D24) ---
+
+
+def option_list(kind: Kind, column: str, rows: Sequence[Row], engine: Engine) -> tuple[tuple[str | None, int], ...]:
+    """PRD-R8: a listed string or number column's entries, each value's text with the rows that selecting it finds,
+    values in their order (text by code point, numbers by value) and the empty entry (None) last, when a row is empty
+    (PRD-F26). Values are told apart as MongoDB's simple collation groups them: text exactly as stored, numbers by
+    value, a double as the decimal its shortest text names (so 7, 7.0 and a decimal 7 are one value). PRD-D24, #493:
+    on a column of several values each row counts once for each distinct value among its elements, empty ones left
+    out, so the totals can add up to more than the rows; the empty entry counts the rows PRD-D24 calls empty."""
+    if kind not in ('string', 'number', 'decimal'):
+        raise OutOfScopeError('a list of a column that is neither text nor a number')
+    totals: dict[Any, int] = {}
+    empty = 0
+    for row in rows:
+        if _empty(kind, row[column], engine):
+            empty += 1
+            continue
+        for value in {_listed(element) for element in _elements(row[column]) if not _empty(kind, element, engine)}:
+            totals[value] = totals.get(value, 0) + 1
+    ordered = sorted(totals.items(), key=lambda item: item[0])
+    texts = [(value if isinstance(value, str) else format(value.normalize(), 'f'), total) for value, total in ordered]
+    return (*texts, *([(None, empty)] if empty else []))
+
+
+def _listed(value: Any) -> Any:
+    """A listed value as a list tells it apart: text as it is, a number as a `Decimal` (a double by its shortest text,
+    `repr`)."""
+    if isinstance(value, str):
+        return value
+    return Decimal(repr(value)) if isinstance(value, float) else Decimal(value)

@@ -424,10 +424,11 @@ def test_a_request_over_the_budget_answers_http_200_with_its_code():
     assert (response.json()['draw'], response.json()['errorCode']) == (4, 'request_too_large')
 
 
-def people_app(session: Session) -> FastAPI:
-    """An app whose route returns the answer itself, annotated `-> DTResponse`, rather than `to_dict()`."""
+def people_app(session: Session, **options: Any) -> FastAPI:
+    """An app whose route returns the answer itself, annotated `-> DTResponse`, rather than `to_dict()`; its table is
+    built with ``options``."""
     sql_app = FastAPI()
-    people_table = SQLTable(people, [Column('id'), Column('age')])
+    people_table = SQLTable(people, [Column('id'), Column('age')], **options)
 
     @sql_app.post('/people')
     def answer_people(params: DataTablesParams) -> DTResponse:
@@ -470,15 +471,36 @@ def test_a_route_annotated_dtresponse_answers_a_success_with_only_the_four_keys(
     )
 
 
+def test_a_route_annotated_dtresponse_answers_a_bounded_count_with_its_key(session: Session):
+    """SPEC-C20.8: A table bounded at 1 answers a search 2 rows match with `recordsFiltered` 1 and
+    `recordsFilteredBounded` true in the body FastAPI sends, beside the four keys. Catches the key left out of the
+    model's serializer, which FastAPI calls instead of `to_dict`."""
+    options: dict[str, Any] = {'max_filtered_count': 1}
+    response = TestClient(people_app(session, **options)).post(
+        '/people', json={'draw': 7, 'columns': PEOPLE_COLUMNS, **criterion('age', '=', '31')}
+    )
+    assert (response.status_code, response.json()) == (
+        200,
+        {
+            'draw': 7,
+            'recordsTotal': 5,
+            'recordsFiltered': 1,
+            'data': [{'id': 1, 'age': 31}],
+            'recordsFilteredBounded': True,
+        },
+    )
+
+
 def test_a_route_annotated_dtresponse_still_documents_the_left_out_keys_as_optional(session: Session):
-    """SPEC-R5.4: leaving the unset keys out of the dump must not take them out of the route's OpenAPI answer, which a
-    client generator types from: it catches a serializer whose return type (`dict[str, Any]`, say) replaces the
-    model's schema, and one that marks a left-out key required."""
+    """SPEC-R5.4, SPEC-C20.8: leaving the unset keys out of the dump must not take them out of the route's OpenAPI
+    answer, which a client generator types from: it catches a serializer whose return type (`dict[str, Any]`, say)
+    replaces the model's schema, and one that marks a left-out key required. `recordsFilteredBounded`, sent only by a
+    table with a bound on its filtered count, is one of them."""
     document = people_app(session).openapi()
     schema = document['paths']['/people']['post']['responses']['200']['content']['application/json']['schema']
     if '$ref' in schema:  # an inline schema, which a serializer's return type gives, is checked as it is
         schema = document['components']['schemas'][schema['$ref'].removeprefix('#/components/schemas/')]
-    left_out = {'error', 'errorCode', 'searchPanes', 'columnControl', 'searchBuilder'}
+    left_out = {'error', 'errorCode', 'searchPanes', 'columnControl', 'searchBuilder', 'recordsFilteredBounded'}
     assert left_out <= set(schema.get('properties', {})), schema
     assert not left_out & set(schema.get('required', []))
 
@@ -612,6 +634,7 @@ def test_the_documented_answer_is_the_response_with_its_error_code():
         'draw',
         'recordsTotal',
         'recordsFiltered',
+        'recordsFilteredBounded',
         'data',
         'error',
         'errorCode',

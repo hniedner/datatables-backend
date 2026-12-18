@@ -56,6 +56,7 @@ from ._plan import check_name
 from ._plan import check_one_of
 from ._plan import check_options
 from ._plan import check_searchbuilder_options
+from ._plan import check_single_values
 from ._plan import check_type
 from ._plan import counts_asked
 from ._plan import day_bounds
@@ -460,6 +461,7 @@ class SearchTable:
         )
         self._max_options: int = check_max_options(max_options)
         check_declaration(self._columns, _describe)
+        check_single_values(self._columns)
         if unique_key is None:
             raise SchemaError(
                 'An index has no primary key to break ties with. Declare one: SearchTable(..., unique_key="id") with '
