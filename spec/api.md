@@ -170,7 +170,12 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   database name never shares that total.
 - **SPEC-M1.3** [Mongo] A word of the global search or a column search on a string column is a `$regex` of the word
   as `re.escape` writes it, with the option `i`: the words are joined by `$and` and the columns of one word by `$or`.
-  The global search reaches string columns only; a number, date or boolean column is not searched by it.
+  On a number or a date column it is an `$expr` substring test (`$indexOfCP` at 0 or later) of the lowercased word in
+  the field's text (PRD-F23), lowercased by `$toLower` only for a word that holds a letter: a number's text is
+  `$toString` and a date's its day (`SPEC-M1.19`, `SPEC-M1.20`), a value of any other type none. A word the text
+  cannot hold (on a number other than ASCII digits, `.`, `-`, `+` and `e` or a part of `nan` or `-infinity`; on a
+  date other than digits and `-`) is `{'$expr': False}`. The global search reaches string, number and date columns;
+  a boolean column is not searched by it.
 - **SPEC-M1.4** [Mongo] SearchBuilder's `starts` and `ends` anchor the escaped value with `\A` and `\z` (`$` and `\Z`
   also match before a final newline, MEASURED 2026-12-17), and `=` anchors it at both ends, each with the option `i`;
   a list of such values is an `$in` of `bson.Regex` patterns. A column declared `fold_case=False`, one with a
@@ -218,10 +223,11 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   stages, and the limits of the total cache's key, are encoded with the database's codec options, so a scope or a
   base filter PyMongo sends (a UUID under the client's `uuidRepresentation`) keys a cache and lists its values.
 - **SPEC-M1.14** [Mongo container] On a live MongoDB, `fetch_sync` and `fetch` answer the requests and rows of the
-  reference property as the reference evaluator reads MongoDB (`engine_for('mongodb')`): the global search skips
-  number, date and boolean columns, a stored `''` is empty, a Decimal128 is compared exactly, and a whole number
-  outside 64 bits is compared, not refused. Every listed option finds its total, every count its rows, and every
-  ColumnControl and SearchBuilder option its documents.
+  reference property as the reference evaluator reads MongoDB (`engine_for('mongodb')`): a number or a date column is
+  searched as its text (PRD-F23), a Decimal128 as `$toString` spells it, which is Python's `str` of its `Decimal`; a
+  stored `''` is empty, a Decimal128 is compared exactly, and a whole number outside 64 bits is compared, not refused.
+  Every listed option finds its total, every count its rows, and every ColumnControl and SearchBuilder option its
+  documents.
 - **SPEC-M1.15** [Mongo container] `=` and `ends` anchor at the end of the whole string: `abc` does not find `abc`
   followed by a newline.
 - **SPEC-M1.16** [Mongo container] A search and an exact match fold case by simple case folding: `É` finds `é`, `k`
@@ -233,3 +239,15 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   ascending (a field of arrays is not supported). On a collection whose default collation ignores case, a column
   declared `fold_case=False` matches `abc` and `ABC` alike, and its list holds one entry for both whose selection finds
   both.
+- **SPEC-M1.19** [Mongo container] A word finds a number by its `$toString` text, in the global and the column
+  search: `7` finds the ints 7 and 17, the double 7.0 (`7`), a long 2**40 and the double 17.5; `12.50` finds the
+  Decimal128 `12.50` and not the double 12.5, `2.5` both; `1E+3` finds the Decimal128 `1E+3`, which `1000` does not.
+- **SPEC-M1.20** [Mongo container] A word finds a date by its day `YYYY-MM-DD` in UTC, in the global and the column
+  search: `2024-03` finds 2024-03-05T23:59:59 UTC, `03-05` finds 2023-03-05 too, and no word finds the time of day.
+- **SPEC-M1.21** [Mongo container] ColumnControl's `contains` and a column's fixed term on a number column find by
+  the number's text, as its column search does (PRD-F45, PRD-F46).
+- **SPEC-M1.22** [Mongo container] In a number or a date field a value of another type (a string, an array, a
+  sub-document, null, a missing field) has no text: no word finds it, no query fails, and a negated word keeps it
+  (PRD-F37).
+- **SPEC-M1.23** [Mongo container] A stored date after 9999-12-31 is found by `9999-12-31` (PRD-F24), and one before
+  0001-01-01 has no text; neither fails a query, though `$dateToString` fails on a year outside 0 to 9999.

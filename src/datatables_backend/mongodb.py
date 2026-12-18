@@ -109,6 +109,12 @@ _DECIMAL128 = Context(prec=34, Emin=-6143, Emax=6144, clamp=1, traps=[])
 #: The number types a Decimal128 compares with exactly; a double is compared with a double
 _EXACT_NUMBERS = ['int', 'long', 'decimal']
 
+_DIGITS = '0123456789'
+
+#: The last instant of 9999-12-31 a BSON date holds, and the first of 0001-01-01, which Python's dates span
+_LAST_INSTANT = datetime(9999, 12, 31, 23, 59, 59, 999000)
+_FIRST_INSTANT = datetime(1, 1, 1)
+
 
 class _Find(TypedDict):
     """The keywords of one ``find``: the filter, the fields read, the order and the page."""
@@ -237,7 +243,8 @@ class MongoTable:
         collection: The name of the collection (or view) to read, in the database passed to ``fetch``.
         columns: The columns the client may see, search and sort on; only their fields are read. A ``field`` may be a
             dotted path into sub-documents (``address.city``). ``type`` decides each comparison, a string when it is
-            ``None``; a field holding an array is not supported (its elements would match one by one).
+            ``None``, and a number or a date is searched as its text (PRD-F23); a field holding an array is not
+            supported (its elements would match one by one).
         unique_key: The name of a declared column, or of several, whose values are unique for every document: the
             tie-breaker of every order (PRD-O3). ``None`` breaks ties on the document id ``_id``, which every
             document has and which is unique in a collection (a view that repeats it needs a key of its own).
@@ -560,12 +567,11 @@ def _type_of(column: Column) -> ColumnType:
 
 
 def _describe(column: Column) -> Capabilities:
-    """Every column can be sorted by unless declared not to, and holds a whole value. Only a string takes part in the
-    global search: a number or a date would be matched as text only through ``$toString``, which no index serves
-    (#463). A column search on a number or a date is one value."""
+    """Every column can be sorted by unless declared not to, holds a whole value, and is searched as its text, as on
+    SQL (PRD-F23), unless it is a boolean, whose text is nothing a user reads in the cell."""
     kind = _type_of(column)
     orderable = True if column.orderable is None else column.orderable
-    return Capabilities(kind, orderable, searched=kind == 'string', whole_string=True)
+    return Capabilities(kind, orderable, searched=kind != 'boolean', whole_string=True)
 
 
 def _and(clauses: Sequence[_Query]) -> _Query:
@@ -638,12 +644,59 @@ def _text_clause(node: Contains | Part) -> _Query:
     """A word or a part of a string, in any case (PRD-F9): the plan lets no hooked column through to one."""
     field = node.column.source
     match node:
+        case Contains() if _type_of(node.column) in ('number', 'date'):
+            return _in_text(field, _type_of(node.column), node.value)
         case Contains():
             return _matches(field, node.value)
         case Part():
             return _matches(field, node.value, start=node.where == 'start', end=node.where == 'end')
         case _:  # pragma: no cover  # unreachable, as in _compile
             assert_never(node)
+
+
+def _in_text(field: str, kind: ColumnType, value: str) -> _Query:
+    """A word in the text of a number or a date (PRD-F23), in any case: a number as ``$toString`` writes it, a date as
+    its UTC day, ``YYYY-MM-DD``. A word that text cannot hold matches nothing and is not tested against it. The test
+    is ``$indexOfCP``, which took half the time ``$regexMatch`` did; no index serves either (decision 025)."""
+    word = value.lower()
+    if not _can_hold(kind, word):
+        return {'$expr': False}
+    path = f'${field}'
+    text = _number_text(path) if kind == 'number' else _day_text(path)
+    if word.strip(_DIGITS + '.-+'):  # a letter, of an exponent, ``NaN`` or ``Infinity``, which may be upper case
+        text = {'$toLower': text}
+    return {'$expr': {'$gte': [{'$indexOfCP': [text, word]}, 0]}}
+
+
+def _can_hold(kind: ColumnType, word: str) -> bool:
+    """Whether the text of a ``kind`` value can hold ``word``, lowercased: a number's holds digits, a point, a sign and
+    the ``e`` of an exponent, or is ``nan``, ``infinity`` or ``-infinity``; a date's holds digits and dashes."""
+    if not word.isascii():
+        return False
+    if kind == 'date':
+        return not word.strip(_DIGITS + '-')
+    return not word.strip(_DIGITS + '.-+e') or any(word in special for special in ('nan', '-infinity'))
+
+
+def _number_text(path: str) -> _Query:
+    """A number's text as ``$toString`` writes it; none for a value of another type, which it would convert or fail
+    on (an array, on 8.0)."""
+    return {'$cond': [{'$isNumber': path}, {'$toString': path}, None]}
+
+
+def _day_text(path: str) -> _Query:
+    """A date's UTC day as ``YYYY-MM-DD``: a day after 9999-12-31 as that day (PRD-F24), and none for a day before
+    0001-01-01 or a value of another type. ``$dateToString`` fails the whole command on a year outside 0 to 9999."""
+    return {
+        '$switch': {
+            'branches': [
+                {'case': {'$ne': [{'$type': path}, 'date']}, 'then': None},
+                {'case': {'$gt': [path, _LAST_INSTANT]}, 'then': '9999-12-31'},
+                {'case': {'$lt': [path, _FIRST_INSTANT]}, 'then': None},
+            ],
+            'default': {'$dateToString': {'date': path, 'format': '%Y-%m-%d'}},
+        }
+    }
 
 
 def _values_clause(node: AnyEquals | AnyOneOf) -> _Query:

@@ -104,7 +104,8 @@ class Engine:
     """What the requirements leave to a backend, as properties: every rule reads a flag, never an engine's name. The
     default is SQLite's reading, which the property against SQLite uses."""
 
-    #: False, PRD-F23: on SQL a number or a date column takes part in the global and column searches as its text.
+    #: False, PRD-F23: on SQL and MongoDB a number or a date column takes part in the global and column searches as
+    #: its text.
     #: True: PRD-F32, the global search skips number and date columns; PRD-F33, a column search on a number column
     #: takes one number and matches it exactly; PRD-F34, one on a date column takes one date term, PRD-F22's span. Each
     #: is read as one value: several words, `!` or quotes are refused at step 2 (PRD-E3), and no word cap applies

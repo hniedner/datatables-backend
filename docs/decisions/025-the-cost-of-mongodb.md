@@ -82,3 +82,44 @@ the listed field had an index and the clause's field had none, which an index on
 `MongoTable` sends a list's `aggregate` with `hint={'$natural': 1}` when the list has no clause, and without a hint
 otherwise (#478). `tests/test_mongodb.py` pins which lists are hinted; `tests/test_mongodb_live.py` pins, on each
 server CI runs, that the unfiltered list of an indexed field examines no index keys.
+
+## A number or a date searched as its text (#463)
+
+MEASURED 2026-12-18, on the same server, VM and collections as above (PyMongo 4.20.3), through `fetch_sync` with the
+columns `id` and `team` (numbers), `name` and `city` (strings), `joined` (a date) and `active` (a boolean); "before" is
+release/1.2.0 at `27823bb`, where the global search reached the string columns only and a column search on a number
+or a date was one value, "after" the change. Milliseconds, best of three; "indexed" has an index on `id`, `name`,
+`city`, `team` and `joined`.
+
+| Request | 1M before | 1M after | 1M indexed, before | 1M indexed, after | 10M before | 10M after | 10M indexed, before | 10M indexed, after |
+|---|---|---|---|---|---|---|---|---|
+| global search `bravo` | 768 | 771 | 476 | 474 | 7,997 | 7,863 | 7,066 | 7,150 |
+| global search `12345` | 757 | 2,567 | 603 | 1,719 | 7,934 | 26,348 | 4,862 | 15,680 |
+| global search `bravo 2010` | 850 | 1,097 | 727 | 845 | 8,925 | 11,259 | 8,786 | 10,679 |
+| column search `team` `7` | 264 | 778 | 68 | 419 | 2,705 | 7,916 | 702 | 4,222 |
+| column search `joined` `2010-05` | 305 | 844 | 67 | 456 | 3,131 | 8,590 | 683 | 4,527 |
+
+The answers differ where the rule did: `12345` and `bravo 2010` now also find `id`s and days, and the column search
+`7` finds 17 as well (100,643 documents at 1M, 50,412 before).
+
+How the text is tested, `count_documents` at 1 million documents with no index:
+
+| Expression | Time |
+|---|---|
+| a case-insensitive `$regex` on the string field `name` | 212 ms |
+| `$regexMatch` of `$toString` of `team` | 651 ms |
+| the same with `$isNumber` around it and the `i` option | 684 ms |
+| `$indexOfCP` of `$toString` of `team` | 327 ms |
+| `$regexMatch` of `$dateToString` of `joined` | 391 ms |
+| `$regexMatch` of the guarded date text (a `$switch`) | 821 ms |
+| `$indexOfCP` of `$dateToString` of `joined` | 337 ms |
+| `$indexOfCP` of the guarded date text | 385 ms |
+| `$expr: true` (the floor of an expression) | 65 ms |
+
+Decided: the word is tested by `$indexOfCP` of the lowercased word in the text, lowercased by `$toLower` only for a
+word that holds a letter (an exponent's `e`, `NaN`, `Infinity`), which took half the time of `$regexMatch`; a word
+the text cannot hold (any word with a letter other than those) is `{'$expr': False}` and not tested at all, so a
+global search for a name costs what it did (an earlier draft without that test took 4,234 ms for `bravo` at 1M).
+The text is guarded by type, as an unguarded `$dateToString` fails the whole command on a year outside 0 to 9999 and
+`$toString` on an array on 8.0.40. The way out for an exact, indexed match is SearchBuilder `=`, a SearchPanes
+selection or a `multi_values` list, which stay as they were (`docs/databases.md`).

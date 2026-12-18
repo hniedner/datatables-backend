@@ -868,7 +868,7 @@ it included.
 
 #### PRD-F23
 
-On SQL, a number or a date column takes part in the global and column searches as text (categorical filters and
+On SQL and MongoDB, a number or a date column takes part in the global and column searches as text (categorical filters and
 `multi_values` lists on a number or date column excepted, PRD-F21, PRD-F33): a whole number as its digits, any other
 number as the database spells it, a date as `YYYY-MM-DD`; "7" finds 17. A search for a number as the table shows it
 finds its row on a float or decimal column; how a database spells an exponent, a trailing `.0` or a decimal's
@@ -2319,8 +2319,9 @@ decides. Each difference is stated here; every other answer is the same.
   in a node model, decision 015).
   - **Between:** Server and DataTables' client
   - **Requirement:** PRD-F7
-- On SQL, number and date columns take part in the global and column searches as text (categorical filters and
-  `multi_values` lists excepted, which match as `=` on every backend); OpenSearch's global search skips them.
+- On SQL and MongoDB, number and date columns take part in the global and column searches as text (categorical
+  filters and `multi_values` lists excepted, which match as `=` on every backend); OpenSearch's global search skips
+  them.
   - **Between:** SQL and OpenSearch
   - **Requirement:** PRD-F23, PRD-F32
 - An OpenSearch number column search, other than a categorical filter or `multi_values` list, is an exact match; on SQL
@@ -2466,10 +2467,12 @@ decides. Each difference is stated here; every other answer is the same.
   (SPEC-M1.16, docs/databases.md).
   - **Between:** MongoDB and OpenSearch
   - **Requirement:** PRD-F9
-- On MongoDB, as on OpenSearch, the global search skips number and date columns, and a column search on one takes one
-  number or one date term; on SQL they are searched as text.
-  - **Between:** SQL and MongoDB
-  - **Requirement:** PRD-F23, PRD-F32, PRD-F33, PRD-F34
+- On MongoDB a number's search text is `$toString`'s: a double of magnitude 1e16 or more, or below 1e-4, has an
+  exponent (`1e+16`, `1e-07`), and a Decimal128 keeps its trailing zeros and its exponent as stored (`12.50`;
+  `1E+3`, which `1000` does not find); a date after 9999-12-31 is searched as that day, and one before 0001-01-01 has
+  no text (docs/databases.md).
+  - **Between:** MongoDB and SQL
+  - **Requirement:** PRD-F23, PRD-F24
 - On MongoDB a field that holds an array is not supported: a filter matches its elements one by one, a list leaves
   the document out, and an empty array sorts before a missing value (SPEC-M1.18, docs/databases.md).
   - **Between:** MongoDB and the other backends
