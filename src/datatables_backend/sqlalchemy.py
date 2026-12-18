@@ -198,7 +198,9 @@ _untested_logged: set[tuple[str, str]] = set()
 class _Statements:
     total: Select[int]
     filtered: Select[int]
-    page: _Rows
+    #: None when the page holds no row, a bounded search's from the bound on (PRD-C20): SQL Server refuses a FETCH of
+    #: 0 rows (error 10744, MEASURED in CI on 2022 and 2025)
+    page: _Rows | None
     #: Nothing narrows the rows beyond the base filter and the scope: the total is the filtered count too (PRD-C8)
     unfiltered: bool
     #: A request for all rows: its filtered count decides whether every row is answered (PRD-P13), so it is never read
@@ -357,8 +359,10 @@ class SQLTable:
         filtered, bounded = bounded_count(counted, self._bound, filters=not statements.unfiltered)
         if (refusal := too_many_rows(params, total, filtered, params.max_length, bounded)) is not None:
             return await self._with_lists(refusal, waits, lists, statements.plain, {})
-        result = await waits.execute(statements.page)
-        response = self._response(params, total, filtered, result.mappings().all())
+        rows: Sequence[RowMapping] = (
+            () if statements.page is None else (await waits.execute(statements.page)).mappings().all()
+        )
+        response = self._response(params, total, filtered, rows)
         response.recordsFilteredBounded = bounded
         response.searchPanes, kept = await self._option_lists(params, waits, statements, lists.panes)
         return await self._with_lists(response, waits, lists, statements.plain, kept)
@@ -393,7 +397,7 @@ class SQLTable:
         all_rows = params.length == ALL_ROWS
         length = params.max_length if all_rows else params.length
         length = bounded_length(length, params.start, self._bound, filters=bool(conditions))
-        page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(length)
+        page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(length) if length else None
         last_key, last = request.last_pane or (None, None)
         without_last = [condition for node, condition in built if node is not last]
         counts = {
