@@ -314,8 +314,9 @@ SearchBuilder criterion with no column adds nothing (PRD-F30).
 #### PRD-P22
 
 A request of more than 1,024 columns, or of more than 16,384 values under its request parameters (each object, list
-and value at any depth counting one), raises `MalformedRequestError` before any part of it is read. A flat request is
-counted first by its keys under a request parameter, each at least one value, before they are put together.
+and value at any depth counting one; a tuple from a caller in the process counts as a list), raises
+`MalformedRequestError` before a model is built for any part of it. A flat request is counted first by its keys under a
+request parameter, each at least one value, before they are put together.
 
 - **Reason:** Each column, order entry, criterion and selection is read into a model, and without a bound memory grew
   about 600 times the size of a JSON body (a 40 KB body of empty columns held 24 MB; MEASURED with `tracemalloc`). The
@@ -1971,7 +1972,8 @@ request bodies, with no DSL dependency.
 
 An optional FastAPI dependency parses the request from a non-empty body when there is one, otherwise from the query
 string; the two are never merged. A body that decodes to a JSON object is read as JSON whatever its Content-Type; any
-other body is read as a form. A JSON object that repeats a key is answered 422, as colliding form keys are (PRD-P6).
+other body is read as a form. A JSON body in which any object repeats a key, an app's own keys included, is answered
+422, as colliding form keys are (PRD-P6).
 
 A client that disconnects while the body is read is answered HTTP 400 with a text that names no value, and no exception
 leaves the dependency; it is no 422, since a disconnect is neither the integrator's nor the user's mistake (PRD-E6).

@@ -920,7 +920,7 @@ def _within_size(body: _Tree) -> None:
     this bound memory grew about 600 times the size of a JSON body (PRD-P22). Keys that are not request parameters
     are not counted (PRD-P3)."""
     columns = body.get('columns')
-    if isinstance(columns, list) and len(cast('list[object]', columns)) > _MAX_COLUMNS:
+    if isinstance(columns, list | tuple) and len(cast('list[object] | tuple[object, ...]', columns)) > _MAX_COLUMNS:
         raise _malformed('columns', f'the request holds more than {_MAX_COLUMNS} columns. Send at most {_MAX_COLUMNS}.')
     counted = _count([value for key, value in body.items() if key in DTParams.model_fields])
     if counted > _MAX_VALUES:
@@ -948,8 +948,8 @@ def _count(values: list[object]) -> int:
     counted = len(values)
     while values and counted <= _MAX_VALUES:
         node = values.pop()
-        if isinstance(node, dict | list):
-            inner = cast('dict[object, object] | list[object]', node)
+        if isinstance(node, dict | list | tuple):  # a caller in the process may pass a tuple, which Pydantic reads
+            inner = cast('dict[object, object] | list[object] | tuple[object, ...]', node)
             counted += len(inner)
             if counted <= _MAX_VALUES:  # a larger object or list is not copied
                 values.extend(inner.values() if isinstance(inner, dict) else inner)
