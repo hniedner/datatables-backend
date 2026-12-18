@@ -18,9 +18,10 @@ row stored as `2024-03-05 00:00:00` or `2024-03-05` on its own day.
 
 ### Fixed
 
-- On SQLite a day condition (`=`, `<`, `>=`, `between` and a list) on a `DateTime` column put a row stored at midnight
-  without SQLAlchemy's fraction (`2024-03-05 00:00:00`, as Django and raw SQL write it, or the bare day `2024-03-05`)
-  on the day before: `=` missed it and found the next day's midnight instead. A day's bound in SQLAlchemy's own layout
+- On SQLite a day condition on a `DateTime` column (`=`, the comparisons, `between`, a list, a year, month or day
+  `contains`, and their negations) put a row stored at midnight without SQLAlchemy's fraction (`2024-03-05 00:00:00`,
+  as Django and raw SQL write it, or the bare day `2024-03-05`) on the day before: `=` missed it and found the next
+  day's midnight instead. A day's bound in SQLAlchemy's own layout
   is now cut to its day, which sorts at or before every spelling of that midnight; a type with a `storage_format` of
   its own is compared as before (#494).
 
