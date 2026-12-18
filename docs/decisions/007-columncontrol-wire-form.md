@@ -2,7 +2,8 @@
 
 This is the record behind issue #106, step 1: the request fields ColumnControl adds to a server-side request, and what
 the library does with each today. The requirements are in `docs/PRD.md` (PRD-P5 refuses ColumnControl's filters), the
-statements in `spec/parsing.md`. Nothing here is a requirement, and what the library should do instead is in the issue.
+statements in [`spec/parsing.md`](https://github.com/hniedner/datatables-backend/blob/v1.2.0/spec/parsing.md).
+Nothing here is a requirement, and what the library should do instead is in the issue.
 
 Every fact carries a label. RUN: a command was run and printed it. READ: it is in the downloaded source and was not
 run. Where the two disagreed, the entry says so.

@@ -29,10 +29,12 @@ PAGES = {
     'docs/usage.md': 'usage.md',
     'docs/rules.md': 'rules.md',
     'docs/databases.md': 'databases.md',
+    'docs/differences.md': 'differences.md',
     'docs/datatables-coverage.md': 'datatables-coverage.md',
     'docs/flask.md': 'flask.md',
     'docs/django.md': 'django.md',
     'docs/comparison.md': 'comparison.md',
+    'docs/versioning.md': 'versioning.md',
 }
 
 #: The home page's title, which a search result shows: the README's heading is only the package name. Front matter would

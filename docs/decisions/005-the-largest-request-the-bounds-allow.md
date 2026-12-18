@@ -57,7 +57,10 @@ filtered statement, where the worst request under 960 binds 1,536.
 Read from the code and checked by `test_a_condition_binds_at_most_two_parameters` (every kind, on SQLite,
 PostgreSQL, MySQL and SQL Server, compiled): a condition binds one parameter, except a range and a day of a list on a
 column that may hold a time, which bind two. The worst request under the budget binds 512 x 2 (days) + 64 x 2
-(ranges) + 384 = 1,536 parameters in the filter and 1,538 in the page.
+(ranges) + 384 = 1,536 parameters in the filter and 1,538 in the page. On SQLite each bound of a day or of a range of
+days is written three times in the SQL (#494), so it sends six positional values, not two; the worst request sends
+512 x 6 + 64 x 6 + 384 = 3,840, far under SQLite's limit (32,766 variables by default since 3.32.0), and SQL Server,
+which set the budget, is unchanged.
 
 ### SQL Server 2022, ODBC Driver 18, the parameters of one statement
 
