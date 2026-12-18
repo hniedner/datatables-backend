@@ -103,10 +103,7 @@ def numbers(tag: str) -> tuple[int, ...]:
 def break_findings(tag: str, release: str) -> list[str]:
     """The finding when the public API breaks since the newest final tag on HEAD's history (``tag`` aside) and the
     release part of the version is below the version the break needs."""
-    finals = [t for t in git('tag', '--merged', 'HEAD').split() if FINAL_TAG.match(t) and t != tag]
-    if not finals:
-        return []
-    last = max(finals, key=numbers)
+    last = max((t for t in git('tag', '--merged', 'HEAD').split() if FINAL_TAG.match(t) and t != tag), key=numbers)
     major, minor, _ = numbers(last)
     needed = (major + 1, 0, 0) if major else (0, minor + 1, 0)
     if numbers(f'v{release}') >= needed:

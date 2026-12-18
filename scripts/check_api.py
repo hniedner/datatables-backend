@@ -33,8 +33,9 @@ FOOTER = re.compile(r'^BREAKING[ -]CHANGE(: | #)')
 TOKEN = re.compile(r'^(BREAKING[ -]CHANGE|[A-Za-z0-9_-]+)(: | #)')  # a footer line: `Token: value` or `Token #value`
 
 
-def git(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(['git', *args], capture_output=True, text=True, check=False)
+def git(*args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
+    """git's answer; with ``check`` a failure raises, with git's message in the traceback."""
+    return subprocess.run(['git', *args], capture_output=True, text=True, check=check)
 
 
 def breaks(old: str, new: str) -> list[str]:
@@ -61,10 +62,8 @@ def is_breaking_footer(paragraph: str) -> bool:
 
 def declared(base: str, head: str) -> bool:
     """A commit of ``base..head`` declares a break."""
-    log = git('log', '--format=%B%x00', f'{base}..{head}')
-    if log.returncode != 0:
-        sys.exit(f'git log {base}..{head} failed:\n{log.stderr}')
-    return any(declares_break(message.lstrip('\n')) for message in log.stdout.split('\0'))
+    log = git('log', '--format=%B%x00', f'{base}..{head}', check=True).stdout
+    return any(declares_break(message.lstrip('\n')) for message in log.split('\0'))
 
 
 def range_base(head: str, base: str) -> str:
@@ -82,10 +81,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('base', nargs='?', default='')
     args = parser.parse_args(argv)
     base = range_base(args.head, args.base)
-    fork = git('merge-base', base, args.head)  # the base's newer commits are not the change's
-    if fork.returncode != 0:
-        sys.exit(f'git merge-base {base} {args.head} failed:\n{fork.stderr}')
-    found = breaks(fork.stdout.strip(), args.head)
+    fork = git(
+        'merge-base', base, args.head, check=True
+    ).stdout.strip()  # the base's newer commits are not the change's
+    found = breaks(fork, args.head)
     if not found:
         print(f'No break of the public API in {base}..{args.head}.')
         return 0

@@ -8,9 +8,10 @@ test_check_release.py), commits a change to it, and calls the script's `main` th
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import re
 import subprocess
-from typing import TYPE_CHECKING
+import sys
 
 import pytest
 
@@ -22,9 +23,6 @@ from test_check_release import REMOVED
 from test_check_release import TABLES
 from test_check_release import commit
 from test_cliff_config import build_repo
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def changed(tmp_path: Path, message: str, files: dict[str, str | None]) -> Path:
@@ -158,3 +156,15 @@ def test_a_pull_request_behind_its_base_is_compared_from_where_it_forked(
     subprocess.run(['git', 'checkout', '-q', '-b', 'topic', 'HEAD~1'], cwd=repo, capture_output=True, check=True)
     commit(repo, 'fix: x', {'src/datatables_backend/extra.py': 'def more(x): ...\n'})
     assert run(repo, monkeypatch, 'HEAD', base.strip()) == 0
+
+
+def test_the_script_run_as_ci_runs_it_fails_on_an_undeclared_break(tmp_path: Path) -> None:
+    """CI runs the file, not `main`: a lost `sys.exit(main())` would let every break through with exit status 0."""
+    repo = changed(tmp_path, 'fix: drop Table.put', REMOVED)
+    script = Path(check_api.__file__)
+    env = {**os.environ, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}
+    run = subprocess.run(
+        [sys.executable, script, 'HEAD', 'HEAD~1'], cwd=repo, env=env, capture_output=True, check=False
+    )
+    assert run.returncode == 1
+    assert b'Table.put' in run.stderr
