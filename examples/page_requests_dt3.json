@@ -1,10 +1,10 @@
 {
-  "captured_with": "examples/dt3.html in jsdom 31.0.1 on node v26.13.1, each pinned CDN file replaced by the npm package's own file (its sha384 equal to the page's integrity); the requests are DataTables' own, the answers were faked",
+  "captured_with": "examples/dt3.html in jsdom 31.0.1 on node v26.15.1, each pinned CDN file replaced by the npm package's own file (its sha384 equal to the page's integrity); the requests are DataTables' own, the answers were faked",
   "versions": {
-    "datatables.net": "3.1.6",
+    "datatables.net": "3.1.8",
     "datatables.net-columncontrol": "2.1.3"
   },
-  "captured_on": "2026-11-29",
+  "captured_on": "2026-12-18",
   "gestures": [
     "load (first_draw), then choose the colour red (colour_red), then tick Open in the Status list (colour_red_and_status_open)",
     "a fresh load, then a click on Colour and two Shift+clicks on Size (colour_asc_size_desc, the fourth request)"

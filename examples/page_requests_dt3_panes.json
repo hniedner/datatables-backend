@@ -1,11 +1,11 @@
 {
-  "captured_with": "examples/dt3_panes.html in jsdom 31.0.1 on node v26.13.1, each pinned CDN file replaced by the npm package's own file (its sha384 equal to the page's integrity), its requests answered by this application over HTTP",
+  "captured_with": "examples/dt3_panes.html in jsdom 31.0.1 on node v26.15.1, each pinned CDN file replaced by the npm package's own file (its sha384 equal to the page's integrity), its requests answered by this application over HTTP",
   "versions": {
-    "datatables.net": "3.1.6",
+    "datatables.net": "3.1.8",
     "datatables.net-select": "4.1.1",
     "datatables.net-searchpanes": "3.0.1"
   },
-  "captured_on": "2026-11-30",
+  "captured_on": "2026-12-18",
   "gestures": [
     "load (first_draw), click red in the Colour pane (colour_red), Ctrl+click blue there (colour_red_or_blue), then click open in the Status pane (colour_red_or_blue_and_status_open)"
   ],
