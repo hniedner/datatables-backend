@@ -13,8 +13,10 @@ runs and whether it is supported. A process that answers from a database CI does
 It also adds a common base for the library's errors, public names for the handle types the tables take, and two keys
 in the 422 body that tell a client which mistake it made. Nothing that worked in 1.0.0 changes.
 
-**Upgrade impact:** none; no change to your code is needed. A client that checks the 422 body's exact keys sees two
-more (`detail.event`, `detail.parameter`); the README's versioning section says a minor release may add a key.
+**Upgrade impact:** nothing that runs changes. A client that checks the 422 body's exact keys sees two
+more (`detail.event`, `detail.parameter`); the README's versioning section says a minor release may add a key. Code
+typed against `TotalStore` or `AsyncTotalStore` that calls `get` or `put` with `key=` gets a type-checker error (never
+one at run time); pass the arguments by position, as the library does.
 
 **Security:** none; this release fixes no known vulnerability.
 
