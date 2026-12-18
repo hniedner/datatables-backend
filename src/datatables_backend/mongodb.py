@@ -671,8 +671,6 @@ def _in_text(field: str, kind: ColumnType, value: str) -> _Query:
 def _can_hold(kind: ColumnType, word: str) -> bool:
     """Whether the text of a ``kind`` value can hold ``word``, lowercased: a number's holds digits, a point, a sign and
     the ``e`` of an exponent, or is ``nan``, ``infinity`` or ``-infinity``; a date's holds digits and dashes."""
-    if not word.isascii():
-        return False
     if kind == 'date':
         return not word.strip(_DIGITS + '-')
     return not word.strip(_DIGITS + '.-+e') or any(word in special for special in ('nan', '-infinity'))

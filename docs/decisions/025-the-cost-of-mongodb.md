@@ -85,7 +85,7 @@ server CI runs, that the unfiltered list of an indexed field examines no index k
 
 ## A number or a date searched as its text (#463)
 
-MEASURED 2026-12-18, on the same server, VM and collections as above (PyMongo 4.20.3), through `fetch_sync` with the
+MEASURED 2026-12-18 (UTC), on the same server, VM and collections as above (PyMongo 4.20.3), through `fetch_sync` with the
 columns `id` and `team` (numbers), `name` and `city` (strings), `joined` (a date) and `active` (a boolean); "before" is
 release/1.2.0 at `27823bb`, where the global search reached the string columns only and a column search on a number
 or a date was one value, "after" the change. Milliseconds, best of three; "indexed" has an index on `id`, `name`,

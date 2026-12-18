@@ -241,13 +241,15 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   both.
 - **SPEC-M1.19** [Mongo container] A word finds a number by its `$toString` text, in the global and the column
   search: `7` finds the ints 7 and 17, the double 7.0 (`7`), a long 2**40 and the double 17.5; `12.50` finds the
-  Decimal128 `12.50` and not the double 12.5, `2.5` both; `1E+3` finds the Decimal128 `1E+3`, which `1000` does not.
+  Decimal128 `12.50` and not the double 12.5, `2.5` both; `1E+3` finds the Decimal128 `1E+3`, which `1000` does not;
+  `nan` finds NaN, `INF` both infinities and `-inf` the negative one.
 - **SPEC-M1.20** [Mongo container] A word finds a date by its day `YYYY-MM-DD` in UTC, in the global and the column
   search: `2024-03` finds 2024-03-05T23:59:59 UTC, `03-05` finds 2023-03-05 too, and no word finds the time of day.
 - **SPEC-M1.21** [Mongo container] ColumnControl's `contains` and a column's fixed term on a number column find by
   the number's text, as its column search does (PRD-F45, PRD-F46).
 - **SPEC-M1.22** [Mongo container] In a number or a date field a value of another type (a string, an array, a
   sub-document, null, a missing field) has no text: no word finds it, no query fails, and a negated word keeps it
-  (PRD-F37).
+  (PRD-F37), as the negation of a word no number's or date's text can hold keeps every document.
 - **SPEC-M1.23** [Mongo container] A stored date after 9999-12-31 is found by `9999-12-31` (PRD-F24), and one before
-  0001-01-01 has no text; neither fails a query, though `$dateToString` fails on a year outside 0 to 9999.
+  0001-01-01 has no text; neither fails a query, though `$dateToString` fails on a year outside 0 to 9999. 0001-01-01
+  and 9999-12-31T23:59:59.999 keep their own day.

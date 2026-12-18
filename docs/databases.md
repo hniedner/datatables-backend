@@ -1248,7 +1248,8 @@ in CI) unless an entry says otherwise.
 
 - **What you see:** a number or a date column takes part in the global and column searches as its text, as on SQL
   (PRD-F23): `7` finds 7, 17 and a double 7.0. A double is written as Python's `repr` writes it, a whole one without
-  `.0`: an exponent from a magnitude of 1e16 up and below 1e-4 (`1e+16`, `1e-05`), `NaN`, `Infinity`, `-0`. A
+  `.0` (`-0`), with an exponent from a magnitude of 1e16 up and below 1e-4 (`1e+16`, `1e-05`), but `NaN`, `Infinity`
+  and `-Infinity` for Python's `nan`, `inf` and `-inf`. A
   Decimal128 is written as stored, its trailing zeros and its exponent kept: `12.50`, and `1E+3`, which `1000` does
   not find. A date is its UTC day, `YYYY-MM-DD`; one after 9999-12-31 is searched as that day (PRD-F24), and one
   before 0001-01-01 has no text. A value of another type in a number or a date field (a string, an array, a
@@ -1260,7 +1261,7 @@ in CI) unless an entry says otherwise.
   costs what it did (`docs/decisions/025-the-cost-of-mongodb.md`).
 - **What to do:** for an exact, indexed match on a number or a date, filter by SearchBuilder `=`, a SearchPanes
   selection or a `multi_values` list; limit the documents with `base_filter` or `scope` on indexed fields.
-- **How it is known:** MEASURED 2026-12-18 on 9.0.9 and 8.0.40, pinned by `tests/test_mongodb_live.py`
+- **How it is known:** MEASURED 2026-12-18 (UTC) on 9.0.9 and 8.0.40, pinned by `tests/test_mongodb_live.py`
   (SPEC-M1.19 to SPEC-M1.23) and by the reference property (SPEC-M1.14); unguarded, `$dateToString` fails the whole query on a
   year outside 0 to 9999, and `$toString` on an array on 8.0.40.
 - **Requirement:** PRD-F23, PRD-F24.

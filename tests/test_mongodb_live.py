@@ -193,9 +193,10 @@ def test_a_number_is_searched_as_the_text_mongodb_writes_for_it(database: Any):
     """SPEC-M1.19, PRD-F23: a word finds a number by `$toString`'s text, in the global and the column search: `7`
     finds the ints 7 and 17, the double 7.0 (`7`), a long 2**40 (`1099511627776`) and the double 17.5; `12.50` finds
     the Decimal128 `12.50` and not the double 12.5 (`12.5`), and `2.5` both; `1E+3` finds the Decimal128 `1E+3`, which
-    `1000` does not, as it finds the Decimal128 `1000`. Catches a number column left out of the global search, a column
-    search that still reads one number (`12.50` would find the double, `1000` both Decimal128s), and a text other than
-    the server's (a double spelt `7.0`, a Decimal128 without its trailing zeros or its exponent)."""
+    `1000` does not, as it finds the Decimal128 `1000`; `nan` finds NaN, `INF` both infinities and `-inf` the negative
+    one. Catches a number column left out of the global search, a column search that still reads one number (`12.50`
+    would find the double, `1000` both Decimal128s), a text other than the server's (a double spelt `7.0`, a Decimal128
+    without its trailing zeros or its exponent), and a word of `NaN` or `-Infinity` taken for one no number holds."""
     db = holding(
         database,
         {'v': 7},
@@ -208,6 +209,9 @@ def test_a_number_is_searched_as_the_text_mongodb_writes_for_it(database: Any):
         {'v': Decimal128('1E+3')},
         {'v': Decimal128('1000')},
         {'v': 25},
+        {'v': float('nan')},
+        {'v': float('inf')},
+        {'v': float('-inf')},
     )
     assert ids(SEARCHED, db, search={'value': '7'}) == [1, 2, 3, 4, 5]
     assert ids(SEARCHED, db, column_search={'v': {'value': '7'}}) == [1, 2, 3, 4, 5]
@@ -215,6 +219,9 @@ def test_a_number_is_searched_as_the_text_mongodb_writes_for_it(database: Any):
     assert ids(SEARCHED, db, search={'value': '2.5'}) == [6, 7]
     assert ids(SEARCHED, db, column_search={'v': {'value': '1E+3'}}) == [8]
     assert ids(SEARCHED, db, column_search={'v': {'value': '1000'}}) == [9]
+    assert ids(SEARCHED, db, search={'value': 'nan'}) == [11]
+    assert ids(SEARCHED, db, column_search={'v': {'value': 'INF'}}) == [12, 13]
+    assert ids(SEARCHED, db, column_search={'v': {'value': '-inf'}}) == [13]
 
 
 def test_a_date_is_searched_as_its_day_in_utc(database: Any):
@@ -250,13 +257,14 @@ def test_a_value_of_another_type_fails_nothing_no_word_finds_it_and_a_negated_wo
 ):
     """SPEC-M1.22, PRD-F23, PRD-F37: in a number or a date field, a string `text17`, an array `[17]`, a sub-document,
     null and a missing field have no text: `17` finds the number 17 or the date 2017-07-07 only, without the query
-    failing, and `!17` keeps every one of them (a negated word of one character excludes nothing, PRD-F35). Catches a
-    `$toString` or `$dateToString` that reads such a value (`text17` found, or a query that fails: `$toString` of an
-    array fails on 8.0, `$dateToString` of a non-date everywhere) and a negated word that drops the documents with no
-    text."""
+    failing; `!17` leaves out that 17 or that date and keeps every one of them, and `!abc`, which no number's or date's
+    text can hold, keeps all. Catches a `$toString` or `$dateToString` that reads such a value (`text17` found, or a
+    query that fails: `$toString` of an array fails on 8.0, `$dateToString` of a non-date everywhere), a negated word
+    that drops the documents with no text, and a negation of a word that matches nothing which drops documents."""
     db = holding(database, {'v': value}, *STRAYS)
     assert ids(table, db, search={'value': '17'}) == [1]
     assert ids(table, db, column_search={'v': {'value': '!17'}}) == [2, 3, 4, 5, 6]
+    assert ids(table, db, column_search={'v': {'value': '!abc'}}) == [1, 2, 3, 4, 5, 6]
 
 
 def milliseconds(moment: datetime) -> int:
@@ -273,16 +281,19 @@ BEFORE_THE_FIRST_DAY = DatetimeMS(milliseconds(datetime(1, 1, 1)) - 4000 * DAY_M
 
 def test_a_date_after_the_last_day_is_found_as_that_day_and_one_before_the_first_fails_nothing(database: Any):
     """SPEC-M1.23, PRD-F24: a stored date after 9999-12-31 is found by `9999-12-31`, and one before 0001-01-01 has no
-    text, so `-` (in every day's text) does not find it and `!9999` keeps it; no query fails. PyMongo cannot read
-    either date back, so each request reads a page of one document that holds neither and counts the rest
-    (`recordsFiltered`). Catches a `$dateToString` that is not guarded, which fails the whole query on a year outside 0
-    to 9999 (MEASURED on 9.0.9 and 8.0.40), and a later date that is not counted as the last day."""
+    text, so `-` (in every day's text) does not find it and `!9999` keeps it; no query fails. The first and the last
+    instant Python holds keep their own day. PyMongo cannot read the dates outside them back, so each request reads a
+    page of one document that holds neither and counts the rest (`recordsFiltered`). Catches a `$dateToString` that is
+    not guarded, which fails the whole query on a year outside 0 to 9999 (MEASURED on 9.0.9 and 8.0.40), a later date
+    that is not counted as the last day, and a guard that also takes the first or the last instant."""
     db = holding(
         database,
         {'v': datetime(9999, 12, 31, 12)},
         {'v': AFTER_THE_LAST_DAY},
         {'v': BEFORE_THE_FIRST_DAY},
         {'v': datetime(2024, 3, 5)},
+        {'v': datetime(1, 1, 1)},
+        {'v': datetime(9999, 12, 31, 23, 59, 59, 999000)},
     )
 
     def counted(order: str, **body: Any) -> tuple[int, list[int]]:
@@ -290,9 +301,10 @@ def test_a_date_after_the_last_day_is_found_as_that_day_and_one_before_the_first
         assert answer.error is None, answer.error
         return answer.recordsFiltered, [row['id'] for row in answer.data]
 
-    assert counted('asc', search={'value': '9999-12-31'}) == (2, [1])
-    assert counted('desc', column_search={'v': {'value': '-'}}) == (3, [4])
-    assert counted('desc', column_search={'v': {'value': '!9999'}}) == (2, [4])
+    assert counted('asc', search={'value': '9999-12-31'}) == (3, [1])
+    assert counted('asc', search={'value': '0001-01-01'}) == (1, [5])
+    assert counted('desc', column_search={'v': {'value': '-'}}) == (5, [6])
+    assert counted('desc', column_search={'v': {'value': '!9999'}}) == (3, [5])
 
 
 def test_a_collections_collation_decides_an_exact_match_that_does_not_fold(database: Any):
