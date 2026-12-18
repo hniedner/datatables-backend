@@ -246,3 +246,26 @@ means a SQL connection that records each statement it runs, or an OpenSearch cli
   an empty entry, and every SearchBuilder condition on a string, a number, a date and a datetime), compiled on SQLite,
   PostgreSQL, MySQL and SQL Server, the filtered statement binds at most two parameters for each condition and the
   page's statement two more.
+- **SPEC-C20.1** [SQL] Given `people` (5 rows) and a search 3 of them match (rows 5, 4, 1 in the request's order): a
+  table with `max_filtered_count` 2 answers `recordsTotal` 5, `recordsFiltered` 2, `recordsFilteredBounded` true and
+  rows 5, 4; with 3, `recordsFiltered` 3, the key false and rows 5, 4, 1. [Mongo] Recording, a count of 40 and a
+  search: bound 2 answers 40, 2, true; bound 3 with 3 matches answers 40, 3, false.
+- **SPEC-C20.2** [SQL] The filtered count of a table bounded at 2 binds or writes 3, the bound plus one; the total's
+  count has no `WHERE`. [Mongo] The search's `count_documents` is sent `limit` 3 and the total's none, through
+  `fetch_sync` and `fetch`.
+- **SPEC-C20.3** [SQL, Mongo] A request with a scope and no search, on a table bounded at 2, answers the total as
+  `recordsFiltered`, the key false, and pages past 2 (`start` 3 → rows 4, 5); [Mongo] one `count_documents` with no
+  limit, and the `find` keeps its `skip` and `limit`.
+- **SPEC-C20.4** [SQL, Mongo] The pages of a search 3 rows match, bounded at 2: `start` 1, `length` 10 → one row;
+  `start` 0, `length` 1 → one row; `start` 2 → the empty page with 5 (40), 2 and the key true. [Mongo] The `find`'s
+  `limit` is the cut, and from `start` 2 no `find` is sent.
+- **SPEC-C20.5** [SQL, Mongo] All rows (`length` -1, maximum 1000) of that search: bounded at 2, refused with
+  `page_out_of_range`, `recordsFiltered` 2 and the key true, and no rows; bounded at 3, answered with the 3 rows and
+  the key false. [SQL] From `start` 2, bounded at 2, the empty page with the counts and the key true (PRD-C3).
+- **SPEC-C20.6** [SQL] A bounded table's `invalid_number` answer (0 and 0) has no `recordsFilteredBounded`, and a
+  table without the option never sends it, its all-rows refusal included; a bounded table whose total cache answers
+  both counts of a request that filters nothing sends it false.
+- **SPEC-C20.7** [core] `max_filtered_count` 0 or -1 raises `ValueError`, and `'3'`, 2.5 or True `TypeError`, each
+  naming `max_filtered_count`, when an `SQLTable` or a `MongoTable` is built; `SearchTable` has no such option.
+- **SPEC-C20.8** [FastAPI] A route annotated `-> DTResponse` sends `recordsFilteredBounded` true with a bounded count,
+  and the documented `DTResponse` lists the key as optional.
