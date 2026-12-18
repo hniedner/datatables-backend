@@ -8,10 +8,11 @@ and the versioning policy is in the README.
 ## [1.2.0] - 2026-12-17
 
 This release adds a MongoDB backend: `MongoTable` answers DataTables' server-side requests from a MongoDB collection
-through PyMongo's sync and async clients, with the same search, order, paging, counts and option lists (SearchPanes,
-ColumnControl, SearchBuilder) as the SQL and OpenSearch backends, and CI runs its live tests on MongoDB 9.0.9 and
-8.0.40. `docs/databases.md` lists what MongoDB does on its own, and decision 025 what it costs on 1 and 10 million
-documents. Nothing in the other backends changes.
+through PyMongo's sync and async clients, behind the same contract as the other backends: search, order, paging, counts
+and option lists (SearchPanes, ColumnControl, SearchBuilder), with the differences `docs/databases.md` states (the
+global search skips number and date columns, a field that holds an array is not supported). CI runs its live tests on
+MongoDB 9.0.9 and 8.0.40, and decision 025 says what it costs on 1 and 10 million documents. Nothing in the other
+backends changes.
 
 **Upgrade impact:** none; no change to your code is needed. MongoDB needs the new extra `mongodb` (PyMongo 4.13 or
 later).
