@@ -445,9 +445,9 @@ unless an entry says otherwise.
 
 - **What you see:** the library folds an exact match only on a column whose SQL type is a string type or an `Enum`, or
   one that holds no text (a number, a boolean, a date, a time, a PostgreSQL `INTERVAL`) declared `string`, which is
-  compared as its text. A `TypeDecorator`, `Uuid` and an expression declared without a type are compared as sent, as
-  the database compares them. The rule, and how to give an expression a string type, are in
-  [Types and matching](rules.md#types-and-matching).
+  compared as its text. A `TypeDecorator` and an expression declared without a type are compared as sent, as the
+  database compares them, and a `Uuid` as the UUID its value reads as. The rule, and how to give an expression a
+  string type, are in [Types and matching](rules.md#types-and-matching).
 - **Example:** `upper(kind)` over a column with a case-sensitive collation, declared without a type: `=` `rEd` finds no
   row holding `RED`; given `String`, it finds them.
 - **How it is known:** pinned by `tests/test_sql.py`
@@ -495,7 +495,7 @@ This is a limit of the databases, not of the library: the library sends the numb
   search matches the text the database casts it to. PostgreSQL stores an interval and writes it as `1 day 02:00:00`;
   the other databases have no interval type, so SQLAlchemy stores the date-time that far after 1970-01-01, and its
   text is matched: `1970` finds every row there. On PostgreSQL, an exact match (`=`) with a text that is not an
-  interval is sent to the database, which may refuse it, as with a `Uuid`. Declare the column `searchable=False` if a
+  interval is sent to the database, which may refuse it. Declare the column `searchable=False` if a
   search on it would mislead, or declare an expression that yields a number from it, such as its seconds, as `number`.
 - **Example:** an `Interval` column holding 1 day 2 hours is matched as `1970-01-02 02:00:00.000000` on SQLite, so
   the global search `1970` finds it, and as `1 day 02:00:00` on PostgreSQL, where it does not.

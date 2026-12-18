@@ -141,6 +141,7 @@ MISTAKES: Mapping[str, tuple[ErrorCode, int]] = {
     'datatables_condition_refused': ('invalid_filter', 4),
     'datatables_value_surplus': ('invalid_filter', 4),  # more values than the condition takes
     'datatables_boolean_unreadable': ('invalid_filter', 4),
+    'datatables_uuid_unreadable': ('invalid_filter', 4),  # a value of a SQL `Uuid` column that is no UUID
     'datatables_page_out_of_range': ('page_out_of_range', 5),
     'datatables_all_rows_refused': ('page_out_of_range', 5),  # more rows match than `length` -1 is answered with
 }
@@ -1536,7 +1537,7 @@ def _within_the_fraction_limit(number: Decimal, column: Column, *, listed: bool)
     return number
 
 
-def filter_needs(column: Column, kind: Literal['number', 'date'], *, listed: bool, article: str = 'a') -> str:
+def filter_needs(column: Column, kind: Literal['number', 'date', 'UUID'], *, listed: bool, article: str = 'a') -> str:
     """The opening of a reason that asks for a ``kind`` in a filter on ``column``: for each value where it holds several
     (``listed``: a list, or the two of a ``between``), else for its one value, with ``article`` before ``kind``."""
     if listed:

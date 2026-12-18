@@ -22,6 +22,7 @@ import math
 from typing import TYPE_CHECKING
 from typing import assert_never
 from typing import cast
+import uuid
 
 from sqlalchemy import DOUBLE_PRECISION
 from sqlalchemy import TIMESTAMP
@@ -40,6 +41,7 @@ from sqlalchemy import SQLColumnExpression
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Time
+from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import case
 from sqlalchemy import cast as sql_cast
@@ -987,7 +989,8 @@ def _equals_condition(node: AnyEquals, column: _Expr, dialect: Dialect) -> Colum
     if _folds(node.column, column):
         return _lower(column) == func.lower(node.value)
     compared, labels = _as_sent(node.column, column, dialect)
-    return compared == node.value if labels is None or node.value in labels else false()
+    sent = _typed(node.column, column, node.value, listed=False)
+    return compared == sent if labels is None or node.value in labels else false()
 
 
 def _list_condition(node: AnyOneOf, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
@@ -1371,8 +1374,34 @@ def _values_in(node: AnyOneOf, column: _Expr, values: Sequence[object], dialect:
     if _folds(node.column, column):
         return _lower(column).in_([func.lower(value) for value in values])
     compared, labels = _as_sent(node.column, column, dialect)
-    held = [value for value in values if labels is None or value in labels]
+    held = [_typed(node.column, column, value, listed=True) for value in values if labels is None or value in labels]
     return compared.in_(held) if held else false()
+
+
+def _typed(declared: Column, column: _Expr, value: object, *, listed: bool) -> object:
+    """``value`` of an exact match as a ``Uuid`` column's type takes it (#517): the ``uuid.UUID`` it reads as, or
+    that UUID's text where the type takes text (``as_uuid=False``), so a UUID in any case and spelling Python's
+    ``uuid`` reads is compared as the one UUID. Sent as text, it fails the query where the type stores 32 hex digits
+    (SQLite, MySQL), and its case and dashes would decide the match. A value of any other column, and a hook's
+    result, go as sent (PRD-D15).
+
+    Raises:
+        InvalidFilterError: the value is no UUID: no row holds it, and a database's own UUID type fails the query on
+            it.
+    """
+    sql_type = column.type
+    if not isinstance(sql_type, Uuid) or declared.search_value is not None or not isinstance(value, str):
+        return value
+    try:
+        read = uuid.UUID(value)
+    except ValueError:
+        needed = filter_needs(declared, 'UUID', listed=listed)
+        raise mistake('datatables_uuid_unreadable', f'{needed}, such as {_A_UUID}.', declared) from None
+    return read if sql_type.as_uuid else str(read)
+
+
+#: The UUID a refusal shows as an example: RFC 4122's own
+_A_UUID = 'f81d4fae-7dec-11d0-a765-00a0c91e6bf6'
 
 
 def _aware(sql_type: TypeEngine[object]) -> bool:
