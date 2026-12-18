@@ -26,7 +26,8 @@ take 1.0.0: change it to `~=1.0`. From 0.9.x, make 0.10.0's changes first (see i
   makes it: a patch or minor release may refuse a request to close a security hole, and it may correct a wrong answer
   or refuse a number that cannot be represented. The wire it covers includes the 422 and 400 bodies, and the policy
   also covers the OpenAPI component names and the log event names.
-- Other backends stay outside the supported API: the plan's nodes are private and may change in any release.
+- A backend outside this repository stays outside the supported API: it would have to import the plan's nodes
+  (`datatables_backend._plan`), which are private and may change in any release.
 
 ### Added
 
@@ -34,7 +35,8 @@ take 1.0.0: change it to `~=1.0`. From 0.9.x, make 0.10.0's changes first (see i
   connection helper, in every form it sends, and answer each on SQLite and OpenSearch against a checked-in answer set
   that SvelteDT's tests read at a pinned commit of this repository.
 - CI fails a pull request that breaks the public Python API unless a commit marks the break, and the release check
-  refuses a version smaller than a break needs, so a break cannot ship in a patch or minor release.
+  refuses a version smaller than a break needs, so a break it detects cannot ship in a patch or minor release; a change
+  of a type annotation is not detected.
 
 ## [0.10.0] - 2026-12-17
 
