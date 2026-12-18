@@ -5138,9 +5138,9 @@ def test_a_declared_key_breaks_ties_on_a_join_without_a_primary_key(session: Ses
 
 def test_a_key_of_several_columns_follows_the_first_entrys_direction(session: Session):
     """SPEC-D11.4: ties on `active` are broken by `team`, then `id`, in the direction `active` runs. The declared key
-    wins over the primary key (spec/README.md, "Declared key"): Ann (red, 1) and Cy (green, 4) tie on `active`, and
-    `team` puts Cy first ascending, which the primary key `id` would not. Bob (2) and Dee (5) tie on `team` as well,
-    so only the second name of the key tells them apart."""
+    wins over the primary key (v1.2.0's spec/README.md, "Declared key"): Ann (red, 1) and Cy (green, 4) tie on
+    `active`, and `team` puts Cy first ascending, which the primary key `id` would not. Bob (2) and Dee (5) tie on
+    `team` as well, so only the second name of the key tells them apart."""
     several = keyed(people, [Column('id'), Column('active'), Column('team')], ('team', 'id'))
     for direction, expected in (('asc', [3, 2, 5, 4, 1]), ('desc', [1, 4, 5, 2, 3])):
         params = request('id', 'active', 'team', order=[{'column': 1, 'dir': direction}])
@@ -6640,8 +6640,9 @@ def test_a_search_none_of_whose_columns_can_be_searched_for_text_is_refused(sess
 
 # -- SearchPanes: selections (PRD-F47) and option lists (PRD-R8) ---
 
-#: The spec's `items` rows (spec/README.md) on `dtb_test_people`, from id 11, so that the base filter `id > 10` keeps
-#: them apart from ROWS: `colour` is `team`, `price` `age`, `made` `born`, `at` `seen_tz`, `note` `email_address`.
+#: The spec's `items` rows (v1.2.0's spec/README.md) on `dtb_test_people`, from id 11, so that the base filter
+#: `id > 10` keeps them apart from ROWS: `colour` is `team`, `price` `age`, `made` `born`, `at` `seen_tz`, `note`
+#: `email_address`.
 #: Row n of the spec is id 10 + n.
 ITEM_ROWS: list[dict[str, Any]] = [
     {'id': 11, 'name': 'Red Apple', 'team': 'red', 'age': 7, 'born': date(2024, 3, 5),

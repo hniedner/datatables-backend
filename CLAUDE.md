@@ -18,8 +18,8 @@ requirements and milestones. Notes about the application this was derived from l
   `scripts/test_backends_table.py`'s CI-leg check needs.
 - `uv run --frozen python scripts/backends_table.py` rewrites the README's backend table from
   `src/datatables_backend/_backends.py` (`--check` only compares; `scripts/test_backends_table.py` runs it in CI).
-- `uv run --frozen python scripts/trace_check.py` checks that the specs in `spec/` trace to the PRD; its
-  docstring lists every check.
+- `uv run --frozen python scripts/trace_check.py` checks that a test names every enforced requirement of the PRD and
+  that each xfail is strict; its docstring lists every check.
 - `uv run pre-commit install` once per clone (it installs the pre-commit and commit-msg hooks);
   `uv run pre-commit run --all-files` runs every hook by hand.
 - `uv run pytest --cov=datatables_backend --cov=scripts --cov-branch --cov-report=xml && uv run diff-cover coverage.xml

@@ -1,8 +1,8 @@
 """The library against a reference evaluator (issues #205, #206 and #217): generated rows and requests, answered by
 `fetch_sync` and by `fetch` over the same loaded rows, and by `tests/reference_evaluator.py`, which is written from
-`docs/PRD.md` and `spec/` and never from `src`. Each of the two gives the same rows in the same order with the same
-counts as the evaluator, or the same error code. A difference is a finding (a gap in the specification, a defect in
-the library or an engine fact), reported and never silenced by narrowing the generator.
+`docs/PRD.md` and `spec/` (the v1.2.0 tree) and never from `src`. Each of the two gives the same rows in the same
+order with the same counts as the evaluator, or the same error code. A difference is a finding (a gap in the
+specification, a defect in the library or an engine fact), reported and never silenced by narrowing the generator.
 
 The legs: the database of DTB_SQL_URL and DTB_SQL_ASYNC_URL where they are set (CI's container legs; DTB_SQL_DIALECT
 must name its dialect, so a run that fell back to SQLite fails), else an SQLite file opened by both drivers. Each leg is
@@ -2228,7 +2228,7 @@ def extension_options_find_their_rows(answer: DTResponse, select: Callable[[str,
     ColumnControl's list, or with SearchBuilder's `=`) finds at least the `total` rows of the entry, and ColumnControl's
     empty entry exactly its `total`: a ColumnControl list answers as `multi_values` does and SearchBuilder's `=` as
     PRD-F9 says, both ignoring case, so `red` also finds `RED`, which a list keeps apart where the database tells case
-    apart (spec/README.md's `colour`)."""
+    apart (v1.2.0's spec/README.md, `colour`)."""
     assert answer.error is None, answer.error
     panes = answer.searchPanes.options if answer.searchPanes is not None else {}
     column_control = {
