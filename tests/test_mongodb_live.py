@@ -5,6 +5,7 @@ beyond ASCII, numbers of two types, the order of an empty array, arrays in a lis
 
 Runs only when DTB_MONGODB_URL names a server (`mongodb_live` in `tests/conftest.py`). The collections
 `dtb_test_live` and `dtb_test_live_folded` of the database `dtb_test` are this module's own: dropped first and at the end.
+One test switches on the database's profiler for its own request and reads `system.profile`, which it drops first.
 """
 
 from collections.abc import Iterator
@@ -146,6 +147,32 @@ def test_a_list_leaves_out_arrays_and_merges_a_number_of_three_types(database: A
     assert [(entry.value, entry.total) for entry in lists['v']] == [('x', 1), ('y', 1)]
     assert [(entry.value, entry.total) for entry in lists['n']] == [('7', 3)]
     assert LISTED.fetch_sync(request(*names, searchPanes={'n': ['7']}), db).recordsFiltered == 3
+
+
+def test_a_list_with_no_clause_reads_the_collection_and_not_the_index_of_its_field(database: Any):
+    """#478 on the server: with an index on a listed field and no base filter, scope or filter, the list's `aggregate`
+    examines no index key: walking the whole index and fetching each document was 4 times slower than reading the
+    collection. The profiler records the `aggregate` the table sent, so what is measured is the table's own read; the
+    list is still right. Catches a hint the server ignores or reads otherwise, and a list read through the index."""
+    db = holding(database, *({'v': f'v{key % 3}'} for key in range(20)))
+    db[COLLECTION].create_index('v')
+    table = MongoTable(COLLECTION, [Column('id', type='number'), Column('v', options=True)], unique_key='id')
+    db.drop_collection('system.profile')
+    db.command('profile', 2)
+    try:
+        answer = table.fetch_sync(request('id', 'v', searchPanes_options={'viewCount': True}), db)
+    finally:
+        db.command('profile', 0)
+        db[COLLECTION].drop_index('v_1')
+    aggregates = db['system.profile'].find({'ns': f'{db.name}.{COLLECTION}', 'command.aggregate': COLLECTION})
+    [read] = [entry for entry in aggregates if '$cond' in repr(entry['command']['pipeline'])]  # not a count's
+    assert (read['planSummary'], read['keysExamined']) == ('COLLSCAN', 0)
+    assert answer.searchPanes is not None
+    assert [(entry.value, entry.total) for entry in answer.searchPanes.options['v']] == [
+        ('v0', 7),
+        ('v1', 7),
+        ('v2', 6),
+    ]
 
 
 def test_a_collections_collation_decides_an_exact_match_that_does_not_fold(database: Any):

@@ -131,11 +131,20 @@ class _Waits(Protocol):
 
     async def count(self, collection: str, flt: _Query) -> int: ...
 
-    async def aggregate(self, collection: str, pipeline: list[_Query]) -> Sequence[Mapping[str, object]]: ...
+    async def aggregate(
+        self, collection: str, pipeline: list[_Query], *, natural: bool
+    ) -> Sequence[Mapping[str, object]]: ...
 
     async def read_total(self, store: TotalStore | AsyncTotalStore, key: str) -> int | None: ...
 
     async def write_total(self, store: TotalStore | AsyncTotalStore, key: str, total: int) -> None: ...
+
+
+# A list's ``aggregate`` with no clause reads the collection in its natural order: its ``$match`` (the field's type or
+# empty value) can use an index on the field, and the planner then walks that whole index and fetches every document
+# through it, four times slower than a scan of the collection; a clause keeps the planner, which an index on the
+# clause's field serves (#478, decision 025).
+_NATURAL: _Query = {'$natural': 1}
 
 
 def _cache_key(database: str, collection: str, encoded: bytes) -> str:
@@ -164,8 +173,11 @@ class _SyncMongo[D: Mapping[str, object]](SyncWaits):
     async def count(self, collection: str, flt: _Query) -> int:
         return self.database[collection].count_documents(flt)
 
-    async def aggregate(self, collection: str, pipeline: list[_Query]) -> Sequence[Mapping[str, object]]:
-        return list(self.database[collection].aggregate(pipeline))
+    async def aggregate(
+        self, collection: str, pipeline: list[_Query], *, natural: bool
+    ) -> Sequence[Mapping[str, object]]:
+        found = self.database[collection]
+        return list(found.aggregate(pipeline, hint=_NATURAL) if natural else found.aggregate(pipeline))
 
 
 class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
@@ -186,8 +198,11 @@ class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
     async def count(self, collection: str, flt: _Query) -> int:
         return await self.database[collection].count_documents(flt)
 
-    async def aggregate(self, collection: str, pipeline: list[_Query]) -> Sequence[Mapping[str, object]]:
-        cursor = await self.database[collection].aggregate(pipeline)
+    async def aggregate(
+        self, collection: str, pipeline: list[_Query], *, natural: bool
+    ) -> Sequence[Mapping[str, object]]:
+        found = self.database[collection]
+        cursor = await (found.aggregate(pipeline, hint=_NATURAL) if natural else found.aggregate(pipeline))
         return await cursor.to_list()
 
 
@@ -412,7 +427,8 @@ class MongoTable:
         selection."""
         last = request.last_pane
         clauses = last[1] if last is not None and last[0] == key else request.clauses
-        groups = await waits.aggregate(self._collection, _list_pipeline(column, clauses, self._max_options))
+        pipeline = _list_pipeline(column, clauses, self._max_options)
+        groups = await waits.aggregate(self._collection, pipeline, natural=not clauses)
         return kept_list(column, self._counted(column, groups), self._max_options)
 
     async def _read(self, columns: Sequence[Column], limits: list[_Query], waits: _Waits) -> dict[str, KeptList]:
@@ -426,7 +442,9 @@ class MongoTable:
             found = lists_of(cache).get(key) if cache is not None else None
             if found is None:
                 found = kept_list(
-                    column, self._counted(column, await waits.aggregate(self._collection, pipeline)), self._max_options
+                    column,
+                    self._counted(column, await waits.aggregate(self._collection, pipeline, natural=not limits)),
+                    self._max_options,
                 )
                 if cache is not None:
                     lists_of(cache).put(key, found)
