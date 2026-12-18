@@ -58,6 +58,27 @@ past 9999).
   shows a list and is not sorted by; undeclared, a filter matches its elements one by one, a list leaves the document
   out and an empty array sorts before a missing value ([the entries](databases.md#mongodb)).
 
+## Django
+
+`DjangoTable` answers as `SQLTable` does on the same database. Where that differs from what the Django ORM gives:
+
+- A search follows the library's rules (words, the text of a number or a date, case as above), not Django's lookups,
+  which search as each database's `LIKE` does; so a value can find other rows than an `icontains` filter
+  ([the guide](django.md)).
+- The request orders the rows, not the QuerySet's `order_by` or `Meta.ordering`; with no order they come in the
+  primary key's order, which breaks every tie ([the limits](django.md#limits)).
+- A value is read as the database holds it, since the table's SQL runs no Django converter: a field or an annotation
+  Django converts in Python (`from_db_value`, a `JSONField`) is refused, and on SQLite, MySQL and MariaDB a datetime
+  comes back naive, in UTC, where the ORM gives it aware ([the limits](django.md#limits)).
+- A QuerySet that cannot be answered one row per model row is refused: a sliced, combined or `values()` one, and one
+  that joins over a many-valued relation without `distinct()`
+  ([what the table refuses](django.md#what-the-table-refuses)).
+- A model whose primary key is not unique in its rows (an unmanaged model over a view) needs a `unique_key` whose
+  values are ([the limits](django.md#limits)).
+- Only SQLite, PostgreSQL, MySQL and MariaDB are answered; any other database is refused, and `SQLTable` answers it.
+  `fetch` runs `fetch_sync` in a worker thread, as Django runs its ORM from async code, so an `AsyncTotalStore` is
+  refused when the table is built ([the guide](django.md)).
+
 [prd]: https://github.com/hniedner/datatables-backend/blob/main/docs/PRD.md
 [number-opensearch]: databases.md#a-number-outside-the-range-of-a-wrongly-declared-field-fails-the-request
 [number-elasticsearch]: databases.md#a-number-outside-the-range-of-a-wrongly-declared-field-finds-nothing
