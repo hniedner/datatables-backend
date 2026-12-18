@@ -29,7 +29,7 @@ PACKAGE = 'datatables_backend'
 ESCAPE = re.compile(r'\x1b\[[0-9;]*m')  # griffe colours its explanation
 CONTROL = re.compile(r'[\x00-\x1f\x7f]')  # no other control character reaches a CI log
 BANG = re.compile(r'^[a-z]+(\([^)]*\))?!: ')
-FOOTER = re.compile(r'^BREAKING[ -]CHANGE: ')
+FOOTER = re.compile(r'^BREAKING[ -]CHANGE(: | #)')
 TOKEN = re.compile(r'^(BREAKING[ -]CHANGE|[A-Za-z0-9-]+)(: | #)')  # a footer line: `Token: value` or `Token #value`
 
 
@@ -44,20 +44,19 @@ def breaks(old: str, new: str) -> list[str]:
 
 
 def declares_break(message: str) -> bool:
-    """The header has ``!`` before its colon, or a paragraph of the body opens with footer lines (``Token: value``)
-    of which one is a breaking-change footer: git-cliff 2.14.2 bumps for these, not for that line after prose."""
-    header, _, body = message.partition('\n')
-    return bool(BANG.match(header)) or any(opens_with_break(p) for p in re.split(r'\n\s*\n', body.strip()))
+    """The header has ``!`` before its colon, or a footer paragraph of the body has a breaking-change line. The body
+    starts after a blank line; git-cliff 2.14.2 reads no footer without one."""
+    header = message.split('\n', 1)[0]
+    body = message.partition('\n\n')[2]
+    return bool(BANG.match(header)) or any(is_breaking_footer(p) for p in re.split(r'\n\s*\n', body.strip()))
 
 
-def opens_with_break(paragraph: str) -> bool:
-    """A breaking-change footer comes before the paragraph's first line that is not a footer line."""
-    for line in paragraph.splitlines():
-        if not TOKEN.match(line):
-            return False
-        if FOOTER.match(line):
-            return True
-    return False
+def is_breaking_footer(paragraph: str) -> bool:
+    """The paragraph opens with a footer line (``Token: value`` or ``Token #value``; a value may wrap onto lines of
+    its own) and a line of it opens with ``BREAKING CHANGE``: git-cliff 2.14.2 bumps for these, not for that line after
+    prose."""
+    lines = paragraph.splitlines()
+    return bool(lines) and bool(TOKEN.match(lines[0])) and any(FOOTER.match(line) for line in lines)
 
 
 def declared(base: str, head: str) -> bool:

@@ -2,7 +2,8 @@
 section 13) and has a dated CHANGELOG section (decision 009).
 
 Run from the top of a checkout with full history and tags, by the environment that holds git-cliff
-(``uv run --frozen --only-group release python scripts/check_release.py ...``). Standard library, git and git-cliff.
+(``uv run --frozen --only-group release python scripts/check_release.py ...``). Standard library, git, git-cliff and
+griffe (through ``check_api``).
 
 ``release PYPI_JSON`` is the tag run and the rehearsal. PYPI_JSON is https://pypi.org/pypi/datatables-backend/json. If
 the tag ``v<__version__>`` exists on a commit other than HEAD, no release is pending (main after a release): it prints

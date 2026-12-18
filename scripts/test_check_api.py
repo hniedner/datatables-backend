@@ -70,8 +70,20 @@ def test_an_undeclared_break_fails_naming_each_break_and_the_fix(
         'fix: make Table.page keyword-only\n\nBREAKING CHANGE: pass start by keyword',
         'fix: make Table.page keyword-only\n\nBREAKING-CHANGE: pass start by keyword',
         'fix: make Table.page keyword-only\n\nRefs: #1\nBREAKING CHANGE: pass start by keyword\nCo-Authored-By: a',
+        'fix: make Table.page keyword-only\n\nCloses #12\nBREAKING CHANGE: pass start by keyword',
+        'fix: make Table.page keyword-only\n\nRefs: a long value\nwrapped on\nBREAKING CHANGE: pass start by keyword',
+        'fix: make Table.page keyword-only\n\nWhy it changes.\n\nBREAKING CHANGE: pass start by keyword',
     ],
-    ids=['bang', 'bang after a scope', 'footer', 'hyphenated footer', 'footer among trailers'],
+    ids=[
+        'bang',
+        'bang after a scope',
+        'footer',
+        'hyphenated footer',
+        'footer among trailers',
+        'footer after a Token #value line',
+        'footer after a wrapped value',
+        'footer after a prose paragraph',
+    ],
 )
 def test_a_declared_break_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, message: str) -> None:
     """The declaration git-cliff reads (decision 009) is the way through; a check that misses one of its forms blocks
@@ -81,20 +93,21 @@ def test_a_declared_break_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.parametrize(
-    'body',
+    'message',
     [
-        'This is no BREAKING CHANGE: for callers, we hope.',
-        'We drop the old form.\nBREAKING CHANGE: pass start by keyword',
+        'fix: make Table.page keyword-only\n\nThis is no BREAKING CHANGE: for callers, we hope.',
+        'fix: make Table.page keyword-only\n\nWe drop the old form.\nBREAKING CHANGE: pass start by keyword',
+        'fix: make Table.page keyword-only\nBREAKING CHANGE: pass start by keyword',
     ],
-    ids=['inside a sentence', 'a line after prose'],
+    ids=['inside a sentence', 'a line after prose', 'no blank line after the header'],
 )
 def test_breaking_change_outside_a_footer_is_no_declaration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, message: str
 ) -> None:
-    """git-cliff reads only a footer, a paragraph of `Token: value` lines (seen with git-cliff 2.14.2), so a body that
-    mentions the words, even at the start of a line after prose, leaves the version a patch: a search of the lines
-    would pass it."""
-    repo = changed(tmp_path, f'fix: make Table.page keyword-only\n\n{body}', KEYWORD_ONLY)
+    """git-cliff reads only a footer, a paragraph after the header's blank line that opens with a `Token: value` line
+    (seen with git-cliff 2.14.2), so a message that has the words elsewhere, even at the start of a line, leaves the
+    version a patch: a search of the lines would pass it."""
+    repo = changed(tmp_path, message, KEYWORD_ONLY)
     assert run(repo, monkeypatch, 'HEAD', 'HEAD~1') == 1
 
 
