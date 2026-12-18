@@ -33,12 +33,15 @@ from django.conf import settings
 from django.core.exceptions import FieldDoesNotExist
 from django.core.exceptions import FieldError
 from django.db import connections
+from django.db.models import Aggregate
 from django.db.models import Expression
 from django.db.models import F
 from django.db.models import Field
 from django.db.models import ForeignObjectRel
 from django.db.models import Model
 from django.db.models import QuerySet
+from django.db.models import Subquery
+from django.db.models.expressions import Col
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
@@ -205,7 +208,11 @@ def _annotated(model: type[Model], annotations: Mapping[str, Expression]) -> dic
         fields = {name: cast('_Selected', query.annotations[name]).output_field for name in annotations}
     except (FieldError, ValueError) as found:  # ValueError: a name that is a field's
         raise SchemaError(f'The annotations cannot be selected: {found}') from None
-    if _repeats_rows(query):
+    if (
+        any(_reads_across(query, annotation) for annotation in query.annotations.values())
+        if query.group_by is not None  # an aggregate among them groups by the others
+        else _repeats_rows(query)
+    ):
         named = ', '.join(f'{name}={expression}' for name, expression in annotations.items())
         raise SchemaError(
             f'An annotation reads across a many-valued relation, so it repeats rows ({named}): aggregate the '
@@ -290,32 +297,28 @@ def _reshaped(queryset: object, query: _Query) -> str | None:
 
 
 def _repeats_rows(query: _Query) -> bool:
-    """Whether ``query`` can give a row of its model more than once. A distinct one cannot. One grouped by an
-    aggregate annotation groups by the model's fields and by each annotation that is no aggregate, so it repeats a row
-    only for such an annotation that reads across a many-valued relation. Any other repeats a row when it joins over
-    a many-valued relation, or tables of its own (``extra()``)."""
-    if query.distinct:
+    """Whether ``query`` can give a row of its model more than once in the table's rows: it joins over a many-valued
+    relation, or tables of its own (``extra()``), and is neither distinct nor grouped. A grouped one (by an aggregate
+    annotation) is grouped by the model's fields and the columns the table selects, which ``_annotated`` checks, not
+    by a request QuerySet's own annotations: the table does not select those."""
+    if query.distinct or query.group_by is not None:
         return False
-    if query.group_by is not None:
-        return any(
-            _reads_across(query, annotation)
-            for annotation in query.annotations.values()
-            if not cast('_Selected', annotation).contains_aggregate
-        )
     return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
 
 
-def _reads_across(query: _Query, annotation: object) -> bool:
-    """Whether ``annotation`` reads a column of a table that ``query`` reaches over a many-valued relation: one of
-    its columns' tables, or a table on the way to it, is joined over one."""
-    for column in cast('_Selected', annotation).get_group_by_cols():
-        alias = cast('str | None', getattr(column, 'alias', None))
-        while alias is not None:
-            join = query.alias_map.get(alias)
-            if _repeats(join):
-                return True
-            alias = cast('str | None', getattr(join, 'parent_alias', None))
-    return False
+def _reads_across(query: _Query, expression: object) -> bool:
+    """Whether ``expression`` reads, outside an aggregate or a subquery, a column of a table that ``query`` reaches
+    over a many-valued relation: the column's table, or one on the way to it, is joined over one."""
+    if isinstance(expression, Aggregate | Subquery):
+        return False
+    alias = cast('str | None', getattr(expression, 'alias', None)) if isinstance(expression, Col) else None
+    while alias is not None:
+        join = query.alias_map.get(alias)
+        if _repeats(join):
+            return True
+        alias = cast('str | None', getattr(join, 'parent_alias', None))
+    sources = cast('_Selected', expression).get_source_expressions()
+    return any(_reads_across(query, source) for source in sources if source is not None)
 
 
 def _repeats(join: object) -> bool:
@@ -378,9 +381,8 @@ class _Selected(Protocol):
     """A selected expression of a query: its type is its output field's."""
 
     output_field: Field[object, object]
-    contains_aggregate: bool
 
-    def get_group_by_cols(self) -> Sequence[object]: ...
+    def get_source_expressions(self) -> Sequence[object | None]: ...
 
 
 class _Related(Protocol):

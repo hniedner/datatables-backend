@@ -454,6 +454,15 @@ SINGLE_ROW_QUERYSETS: list[Any] = [
         lambda m: m.Book.objects.annotate(n=m.Count('tags')).filter(n__gt=0, shelves__name__startswith='s'),
         id='the grouped QuerySet filtered across a many-to-many too: still grouped by the book',
     ),
+    pytest.param(
+        lambda m: m.Book.objects.annotate(n=m.Count('tags'), shelf=m.F('shelves__name')),
+        id="grouped, with a value across a many-to-many beside it that the table does not select (Django's objects "
+        'repeat; the table groups by the book and its own columns)',
+    ),
+    pytest.param(
+        lambda m: m.Book.objects.alias(shelf=m.F('shelves__name')).annotate(n=m.Count('tags')),
+        id='grouped, with an alias() across a many-to-many',
+    ),
 ]
 
 
@@ -796,11 +805,6 @@ def test_a_queryset_that_selects_its_own_columns_is_refused(books: None, queryse
             ).filter(tagged__isnull=False),
             id='a FilteredRelation over a many-to-many',
         ),
-        pytest.param(
-            'Book',
-            lambda m: m.Book.objects.annotate(n=m.Count('tags'), tag=m.F('shelves__name')),
-            id='grouped by an aggregate, with a value across a many-to-many beside it',
-        ),
     ],
 )
 def test_a_queryset_that_repeats_rows_is_refused_naming_distinct_and_answers_each_row_once_when_distinct(
@@ -830,13 +834,23 @@ def test_an_annotation_across_a_many_valued_relation_is_refused_and_an_aggregate
     book) is refused too."""
     from django.db.models import Count
     from django.db.models import F
+    from django.db.models.functions import Upper
 
     book = app().Book
     assert book.objects.annotate(tag=F('tags__name')).count() > book.objects.count()  # the case is real
-    for declared in ({'tag': F('tags__name')}, {'n': Count('tags'), 'tag': F('tags__name')}):
-        with pytest.raises(SchemaError, match='tags'):  # beside an aggregate too, which groups by the tag
+    for declared in (
+        {'tag': F('tags__name')},
+        {'n': Count('tags'), 'tag': F('tags__name')},  # beside an aggregate, which groups by the tag
+        {'n': Count('tags'), 'tag': Upper('tags__name')},  # inside an expression
+    ):
+        with pytest.raises(SchemaError, match='tags'):
             tagged = django_table(book, [Column('id'), Column('tag')], annotations=declared)
             tagged.fetch_sync(every('id', 'tag'), book.objects.all())
+    beside = {'n': Count('tags'), 'who': Upper('author__name')}  # across a single-valued relation: one row per book
+    grouped = django_table(book, [Column('id'), Column('n'), Column('who')], annotations=beside)
+    answer = grouped.fetch_sync(every('id', 'n', 'who'), book.objects.all())
+    expected = book.objects.annotate(**beside).order_by('pk').values_list('pk', 'n', 'who')
+    assert [(row['id'], row['n'], row['who']) for row in answer.data] == list(expected)
     counted = django_table(book, [Column('id'), Column('tag_count')], annotations={'tag_count': Count('tags')})
     answer = counted.fetch_sync(every('id', 'tag_count'), book.objects.all())
     expected = book.objects.annotate(tag_count=Count('tags')).order_by('pk').values_list('pk', 'tag_count')
