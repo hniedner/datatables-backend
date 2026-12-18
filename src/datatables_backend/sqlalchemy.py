@@ -102,6 +102,7 @@ from ._plan import check_max_options
 from ._plan import check_name
 from ._plan import check_options
 from ._plan import check_searchbuilder_options
+from ._plan import check_single_values
 from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
@@ -310,6 +311,7 @@ class SQLTable:
         if missing:
             raise SchemaError(f'{source} has no column {", ".join(missing)}')
         check_declaration(self._columns, self._describe)  # after the missing columns: a type is read from the source
+        check_single_values(self._columns)
         _check_declared_types(self._columns, source)
         check_options(self._columns, self._describe, self._unlistable)
         self._tie_breakers = _tie_breakers_of(self._columns, source, unique_key)

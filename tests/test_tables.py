@@ -13,10 +13,13 @@ from typing import Any
 import pytest
 
 from datatables_backend import Column
+from datatables_backend import SchemaError
 from datatables_backend.mongodb import MongoTable
+from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
 from datatables_backend.sqlalchemy import SQLTable
 
+from .conftest import many
 from .conftest import people
 
 if TYPE_CHECKING:
@@ -175,6 +178,18 @@ def test_a_max_filtered_count_that_is_no_positive_whole_number_fails_when_the_ta
     built(table, max_filtered_count=1)
     with pytest.raises(error, match='max_filtered_count'):
         built(table, max_filtered_count=count)
+
+
+def test_only_a_mongodb_table_takes_a_column_of_several_values():
+    """SPEC-D24.1, #489: a column declared `many=True` reads a field that holds several values; SQL and OpenSearch do
+    not answer one yet, so their tables refuse it when built, naming the column and the keyword, instead of matching the
+    cell as one value. A MongoDB table of the same column builds, and the column is one each table takes without `many`.
+    Catches a `many` that SQL or OpenSearch silently ignore, and a refusal that reaches MongoDB too."""
+    MongoTable('people', [Column('id'), many('name')])
+    with pytest.raises(SchemaError, match=r'"name".*many=True'):
+        SQLTable(people, [Column('id'), many('name')])
+    with pytest.raises(SchemaError, match=r'"name".*many=True'):
+        SearchTable('docs', [IndexColumn('id', text='keyword'), many('name')], unique_key='id')
 
 
 @pytest.mark.parametrize('table', TABLES)

@@ -506,12 +506,29 @@ class MongoTable:
         return Counted(list(values.items()), empty, over=len(groups) >= _group_limit(column, self._max_options))
 
     def _row(self, document: Mapping[str, object]) -> dict[str, object]:
-        return {column.name: _plain(_get(document, column.source)) for column in self._columns}
+        return {column.name: _cell(column, _get(document, column.source)) for column in self._columns}
+
+
+def _cell(column: Column, value: object) -> object:
+    """A row's value of ``column``: on a column of several values always a list, a scalar as a list of one and a
+    missing or null value as none (#489)."""
+    if not column.many:
+        return _plain(value)
+    if value is None:
+        return []
+    values: list[object] = cast('list[object]', value) if isinstance(value, list) else [value]
+    return _plain(values)
 
 
 def _check_field(column: Column) -> None:
     """Raise ``SchemaError`` for a field MongoDB would read as an operator (a part starting with ``$``) or as no field
-    (an empty part of a dotted path)."""
+    (an empty part of a dotted path), and for a column of several values declared orderable (#489)."""
+    if column.many and column.orderable:
+        raise SchemaError(
+            f'The column "{column.name}" declares many=True and orderable=True, but MongoDB orders a field of several '
+            'values by its least or greatest element and an empty array before a missing value: declare it without '
+            'orderable=True.'
+        )
     parts = column.source.split('.')
     if any(not part or part.startswith('$') for part in parts):
         raise SchemaError(
@@ -540,9 +557,9 @@ _LISTED_TYPES: dict[ColumnType, str | list[str]] = {
 
 
 def _unlistable(column: Column) -> str | None:
-    """Why MongoDB cannot list the column's values beyond the reasons every backend has: none."""
-    del column
-    return None
+    """Why MongoDB cannot list the column's values beyond the reasons every backend has: a column of several values,
+    whose lists are not answered yet (#493)."""
+    return 'holds several values (many=True), which no list reads yet' if column.many else None
 
 
 def _list_pipeline(column: Column, clauses: Sequence[_Query], max_options: int) -> list[_Query]:
@@ -554,7 +571,7 @@ def _list_pipeline(column: Column, clauses: Sequence[_Query], max_options: int) 
     match: _Query = {
         '$and': [
             *clauses,
-            {'$or': [{field: {'$type': _LISTED_TYPES[kind]}}, _empty(field, kind)]},
+            {'$or': [{field: {'$type': _LISTED_TYPES[kind]}}, _empty(column, kind)]},
             {'$expr': {'$not': {'$isArray': f'${field}'}}},
         ]
     }
@@ -600,10 +617,12 @@ def _type_of(column: Column) -> ColumnType:
 
 def _describe(column: Column) -> Capabilities:
     """Every column can be sorted by unless declared not to, holds a whole value, and is searched as its text, as on
-    SQL (PRD-F23), unless it is a boolean, whose text is nothing a user reads in the cell."""
+    SQL (PRD-F23), unless it is a boolean, whose text is nothing a user reads in the cell. A column of several values
+    is not sorted by, and only a string one is searched as text: a number or a date one takes one value (#489)."""
     kind = _type_of(column)
-    orderable = True if column.orderable is None else column.orderable
-    return Capabilities(kind, orderable, searched=kind != 'boolean', whole_string=True)
+    orderable = not column.many if column.orderable is None else column.orderable
+    searched = kind == 'string' if column.many else kind != 'boolean'
+    return Capabilities(kind, orderable, searched=searched, whole_string=True)
 
 
 def _and(clauses: Sequence[_Query]) -> _Query:
@@ -630,10 +649,39 @@ def _matches(field: str, value: str, *, start: bool = False, end: bool = False) 
 
 
 def _compile(node: Filter | Group) -> _Query:
-    """The clause of one node of the plan."""
+    """The clause of one node of the plan; on a column of several values a range, a span or a typed number holds on
+    one element (``_on_one_element``)."""
     if isinstance(node, Group):
         return {'$and' if node.logic == 'AND' else '$or': [_compile(item) for item in node.items]}
-    return _filter_clause(node)
+    clause = _filter_clause(node)
+    if node.column.many and isinstance(node, Range | Days | Equals | OneOf):
+        return _on_one_element(clause, node.column.source)
+    return clause
+
+
+#: The operators of a condition that must hold on one element of a field of several values together: a bound, and the
+#: type test of a number's branch (SPEC-M1.5)
+_ONE_ELEMENT = frozenset({'$gt', '$gte', '$lt', '$lte', '$type'})
+
+
+def _on_one_element(clause: _Query, field: str) -> _Query:
+    """``clause`` with each condition on ``field`` that holds bounds or a type test held by one element of an array,
+    through ``$elemMatch``, or by the field itself when it holds no array, as ``$elemMatch`` matches no scalar (#489):
+    so ``[1, 10]`` is not between 4 and 6. An equality or a list (``$eq``, ``$in``) already matches any element."""
+    if set(clause) == {'$or'}:
+        return {
+            '$or': [_on_one_element(cast('_Query', branch), field) for branch in cast('list[object]', clause['$or'])]
+        }
+    ops = clause.get(field)
+    if isinstance(ops, dict) and _ONE_ELEMENT & ops.keys():
+        return {'$or': _one_element(field, cast('_Query', ops))}
+    return clause
+
+
+def _one_element(field: str, ops: _Query) -> list[_Query]:
+    """The two branches that hold ``ops`` on one value of a field of several: an element of an array, or the field
+    when it is a scalar."""
+    return [{field: {'$elemMatch': ops}}, {field: {**ops, '$not': {'$type': 'array'}}}]
 
 
 def _filter_clause(node: Filter) -> _Query:
@@ -656,20 +704,35 @@ def _wrapper_clause(node: Not | Empty) -> _Query:
     """A negation or an empty test. "Empty" is a missing or null field, and on a string column ``''`` too (PRD-F26);
     any other negation keeps the documents its condition does not match, a missing or null value among them
     (PRD-F37)."""
-    field = node.column.source
     match node:
         case Not(node=Empty() as empty):
-            return {field: {'$nin': [None, '']}} if empty.type == 'string' else {field: {'$ne': None}}
+            return _filled(empty.column, empty.type)
         case Not():
             return {'$nor': [_compile(node.node)]}
         case Empty():
-            return _empty(field, node.type)
+            return _empty(node.column, node.type)
         case _:  # pragma: no cover  # unreachable, as in _compile
             assert_never(node)
 
 
-def _empty(field: str, kind: ColumnType) -> _Query:
+def _empty(column: Column, kind: ColumnType) -> _Query:
+    """A missing or null value, and ``''`` on a string column (PRD-F26); on a column of several values no element that
+    is not empty (#489), so ``[]`` and ``['']`` are empty and ``['', 'a']`` is not."""
+    field = column.source
+    if column.many:
+        return {'$nor': _one_element(field, _filled_ops(kind))}
     return {field: {'$in': [None, '']}} if kind == 'string' else {field: {'$eq': None}}
+
+
+def _filled(column: Column, kind: ColumnType) -> _Query:
+    """The complement of ``_empty``: a value that is not empty, on a column of several values one such element."""
+    if column.many:
+        return {'$or': _one_element(column.source, _filled_ops(kind))}
+    return {column.source: _filled_ops(kind)}
+
+
+def _filled_ops(kind: ColumnType) -> _Query:
+    return {'$nin': [None, '']} if kind == 'string' else {'$ne': None}
 
 
 def _text_clause(node: Contains | Part) -> _Query:
@@ -756,10 +819,9 @@ def _equals_clause(node: AnyEquals) -> _Query:
 def _one_of(node: AnyOneOf) -> _Query:
     """A list of exact values, and the documents with no value where the list holds an empty entry (PRD-F17,
     PRD-F20), which is never one of the values."""
-    field = node.column.source
     clauses = _listed(node) if node.values else []
     if node.empty:
-        clauses.append(_empty(field, node.type))
+        clauses.append(_empty(node.column, node.type))
     return clauses[0] if len(clauses) == 1 else {'$or': clauses}
 
 

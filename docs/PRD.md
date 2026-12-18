@@ -605,6 +605,28 @@ values, naming the column, what was written and the accepted values; so does a `
   a column without it fails in the same way (#285).
 - **Priority:** must
 
+#### PRD-D24
+
+A column declared `many=True` reads a field that holds several values, and a filter on it matches a row when any of
+them matches.
+
+Only `MongoTable` takes it; `SQLTable` and `SearchTable` raise `SchemaError` for it when the table is built. The field
+holds an array of scalars, and a scalar counts as an array of one. A word, `contains`, `starts`, `ends`, `=` and a list
+match a row when one element matches; a negation keeps a row none of whose elements match, a missing field included
+(PRD-F37); a range (`<`, `between`, a day's span) holds when one element meets every bound. "Empty" (PRD-F26) is a
+missing or null field, `[]`, or an array whose every element is empty. Only a string column of several values takes
+part in the global search and is searched as text; a number or a date one takes one value in a column search, matched
+by an element. Such a column is not orderable, and `orderable=True` on it raises `SchemaError`; its option lists are
+refused (`options=True` raises `SchemaError`) until they read several values (#493). Its row value is always a list: a
+scalar becomes a list of one, a missing or null value `[]`. A path through an array of sub-documents and an array of
+arrays are not supported.
+
+- **Reason:** A field of several values is common in MongoDB, and matching any element is how MongoDB itself reads a
+  filter on an array; declared, it is answered alike on every path instead of element by element by accident. MongoDB
+  orders an array by its least or greatest element and `[]` before a missing value, which breaks PRD-O2, so the column
+  is not sorted by. One row shape per column lets a client join it in its `render`.
+- **Priority:** should
+
 ### 4.3 Filtering and search (F)
 
 #### PRD-F1
@@ -2507,8 +2529,9 @@ decides. Each difference is stated here; every other answer is the same.
   no text (docs/databases.md).
   - **Between:** MongoDB and SQL
   - **Requirement:** PRD-F23, PRD-F24
-- On MongoDB a field that holds an array is not supported: a filter matches its elements one by one, a list leaves
-  the document out, and an empty array sorts before a missing value (SPEC-M1.18, docs/databases.md).
+- On MongoDB a field that holds an array is not supported unless its column is declared `many=True` (PRD-D24): a
+  filter matches its elements one by one, a list leaves the document out, and an empty array sorts before a missing
+  value (SPEC-M1.18, docs/databases.md).
   - **Between:** MongoDB and the other backends
   - **Requirement:** PRD-O2, PRD-R8
 

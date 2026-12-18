@@ -234,8 +234,9 @@ shows `error`. Any other failure raises.
   where SQL answers every condition ([the rule][rules-opensearch]).
 - OpenSearch's global search skips number and date columns, and every backend's skips boolean columns
   ([the rule][rules-types]).
-- On MongoDB a field that holds an array is not supported: a filter matches its elements one by one, a list leaves
-  the document out and an empty array sorts before a missing value ([the entries][databases-mongodb]).
+- On MongoDB a field that holds an array is not supported unless its column is declared `many=True`, which matches any
+  element, shows a list and is not sorted by; undeclared, a filter matches its elements one by one, a list leaves the
+  document out and an empty array sorts before a missing value ([the entries][databases-mongodb]).
 - On OpenSearch a stored `""` is not empty, where on SQL it is ([the rule][rules-opensearch]).
 - On OpenSearch a searchable number column declares its field's kind,
   `IndexColumn('pages', type='number', number='integer')`, or the table raises `SchemaError`: a number outside the

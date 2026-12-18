@@ -51,6 +51,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateColumn
 from sqlalchemy.sql.compiler import DDLCompiler
 
+from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import RowHooks
 from datatables_backend import parse_request
@@ -489,6 +490,13 @@ def criterion(column: str, condition: str, *values: str) -> dict[str, Any]:
             'criteria': [{'condition': condition, 'origData': column, 'value': list(values)}],
         }
     }
+
+
+def many(name: str, **options: Any) -> Column:
+    """A column declared ``many=True`` (#489): its field holds several values. The keyword goes in through a mapping so
+    that, without it, each test fails at this one call with Python's own ``unexpected keyword argument``."""
+    declared: dict[str, Any] = {'many': True, **options}
+    return Column(name, **declared)
 
 
 def columncontrol(column: str, logic: str, value: str = '', **extra: Any) -> dict[str, dict[str, Any]]:

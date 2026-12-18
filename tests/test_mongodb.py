@@ -35,6 +35,7 @@ from datatables_backend import parse_request
 from datatables_backend.mongodb import MongoTable
 
 from .conftest import criterion
+from .conftest import many
 from .conftest import request
 
 COLUMNS = [
@@ -709,6 +710,163 @@ async def test_a_row_reads_each_field_by_its_path_and_turns_bson_values_into_pyt
             'missing': None,
         }
     ]
+
+
+# -- a column of several values (`many=True`, #489) ---
+
+#: The test of the scalar branch: a field that holds a value that is no array (a missing one included)
+NOT_ARRAY = {'$not': {'$type': 'array'}}
+MANY_NAMES = ('name', 'tags', 'n', 'd')
+
+
+def many_table() -> MongoTable:
+    """A string, a number and a date column of several values beside a plain string column, built when a test runs: a
+    table without `many` then fails that test at `many`, not the module's collection."""
+    return MongoTable('people', [Column('name'), many('tags'), many('n', type='number'), many('d', type='date')])
+
+
+async def many_filtered(**body: Any) -> list[Any]:
+    """The clauses of a request for `many_table`'s columns."""
+    db = database('sync')
+    await fetch(many_table(), request(*MANY_NAMES, **body), db)
+    return [unordered(clause) for clause in clauses(db)]
+
+
+def one_element(field: str, ops: dict[str, Any]) -> list[dict[str, Any]]:
+    """The two branches that hold ``ops`` on one value of a field of several (#489): one element of an array, through
+    `$elemMatch`, or the field itself when it is no array, as `$elemMatch` matches no scalar."""
+    return [{field: {'$elemMatch': ops}}, {field: {**ops, **NOT_ARRAY}}]
+
+
+def alternatives(items: list[Any]) -> list[Any]:
+    """The branches of an `$or` or a `$nor`, an `$or` among them read as its own branches."""
+    nested = [item['$or'] if isinstance(item, dict) and set(item) == {'$or'} else None for item in items]
+    return [
+        branch
+        for item, inner in zip(items, nested, strict=True)
+        for branch in (alternatives(inner) if inner else [item])
+    ]
+
+
+def unordered(clause: Any) -> Any:
+    """``clause`` with the alternatives of each `$or` and `$nor` flattened (`alternatives`) and in a fixed order: which
+    branch comes first, and how they nest, decides nothing."""
+    if isinstance(clause, list):
+        return [unordered(item) for item in clause]
+    if not isinstance(clause, dict):
+        return clause
+    return {
+        key: sorted(map(unordered, alternatives(value)), key=repr) if key in ('$or', '$nor') else unordered(value)
+        for key, value in clause.items()
+    }
+
+
+def either(*branches: dict[str, Any]) -> Any:
+    return unordered({'$or': list(branches)})
+
+
+async def test_a_range_on_a_many_column_holds_on_one_element_or_on_a_scalar():
+    """SPEC-D24.2, #489: `between` on a number or date column of several values is `$elemMatch` of both bounds, so one
+    element holds both ([1, 10] is not between 4 and 6), beside the same bounds on a field that is no array, as a scalar
+    is an array of one and `$elemMatch` matches no scalar; a fractional bound keeps the two number branches (SPEC-M1.5),
+    each inside its own `$elemMatch`; a date's `=` and each day of a list are spans and so ranges too. Catches bounds
+    that two elements meet apart, a type test met by one element and a bound by another, and a scalar left out."""
+    assert await many_filtered(**criterion('n', 'between', '4', '6')) == [
+        either(*one_element('n', {'$gte': 4, '$lte': 6}))
+    ]
+    exact = {'$type': EXACT, '$gte': Decimal128('1.5'), '$lte': Decimal128('5.25')}
+    double = {'$type': 'double', '$gte': 1.5, '$lte': 5.25}
+    assert await many_filtered(**criterion('n', 'between', '1.5', '5.25')) == [
+        either(*one_element('n', exact), *one_element('n', double))
+    ]
+    assert await many_filtered(**criterion('d', 'between', '2024-03-05', '2024-03-07')) == [
+        either(*one_element('d', {'$gte': day(5), '$lt': day(8)}))
+    ]
+    assert await many_filtered(**criterion('d', '=', '2024-03-05')) == [
+        either(*one_element('d', {'$gte': day(5), '$lt': day(6)}))
+    ]
+    assert await many_filtered(column_search={'d': {'multi_values': ['2024-03-05', '2024-03-09']}}) == [
+        either(*one_element('d', {'$gte': day(5), '$lt': day(6)}), *one_element('d', {'$gte': day(9), '$lt': day(10)}))
+    ]
+
+
+async def test_empty_on_a_many_column_is_no_element_that_is_not_empty():
+    """SPEC-D24.3, #489, PRD-F26: "empty" on a column of several values is the complement of "not empty", which is one element that
+    is not empty or a scalar that is not: so missing, null, `[]` and an array of `''` only are empty, and `['', 'a']` is
+    not. A list's empty entry is the same test. Catches `{field: {'$in': [None, '']}}`, which finds `['', 'a']` by its
+    `''` and misses `[]`, and a not-empty that keeps `[]` (`$nin` holds on an empty array)."""
+    filled = either(*one_element('tags', {'$nin': [None, '']}))
+    empty = unordered({'$nor': one_element('tags', {'$nin': [None, '']})})
+    assert await many_filtered(**criterion('tags', 'null')) == [empty]
+    assert await many_filtered(**criterion('tags', '!null')) == [filled]
+    assert await many_filtered(**criterion('n', 'null')) == [unordered({'$nor': one_element('n', {'$ne': None})})]
+    assert await many_filtered(column_search={'tags': {'multi_values': ['x', '']}}) == [
+        either({'tags': {'$in': [folded('\\Ax\\z')]}}, empty)
+    ]
+
+
+async def test_the_global_search_skips_a_number_or_date_many_column_whose_column_search_is_one_exact_value():
+    """SPEC-D24.4, #489: the text search of a number or a date (PRD-F23, #463) is not applied to a column of several
+    values in this version: the global search reaches only the string columns, and a column search takes one number,
+    matched by an element equal to it, or one day, matched by an element within it. Catches a `$toString` or
+    `$dateToString` of an array (which fails the query on 8.0 or finds nothing) and a number column search read as text.
+    """
+    assert await many_filtered(search={'value': '7'}) == [either({'name': rx('7')}, {'tags': rx('7')})]
+    assert await many_filtered(column_search={'n': {'value': '7'}}) == [{'n': {'$eq': 7}}]
+    assert await many_filtered(column_search={'d': {'value': '2024-03-05'}}) == [
+        either(*one_element('d', {'$gte': day(5), '$lt': day(6)}))
+    ]
+
+
+@MODES
+async def test_the_value_of_a_many_column_is_always_a_list(mode: str):
+    """SPEC-D24.5, #489: in a row a column of several values is a list: a scalar is a list of one, a missing field, null
+    and `[]` are `[]`, and each element is converted as any value is (an `ObjectId` to its text, a `Decimal128` to a
+    `Decimal`). Catches a scalar or a None handed on as it is, which a client's join in `render` cannot read, and
+    elements left as BSON types."""
+    key = ObjectId()
+    documents = [
+        {'name': 'a', 'tags': 'x', 'n': Decimal128('2.5')},
+        {'name': 'b'},
+        {'name': 'c', 'tags': None, 'n': None},
+        {'name': 'd', 'tags': [key, 'y'], 'n': [Decimal128('1.5'), 3]},
+        {'name': 'e', 'tags': [], 'n': []},
+    ]
+    response = await fetch(many_table(), request(*MANY_NAMES), database(mode, *documents))
+    assert response.error is None, response.error
+    assert [(row['tags'], row['n'], row['d']) for row in response.data] == [
+        (['x'], [Decimal('2.5')], []),
+        ([], [], []),
+        ([], [], []),
+        ([str(key), 'y'], [Decimal('1.5'), 3], []),
+        ([], [], []),
+    ]
+
+
+async def test_a_many_column_is_not_orderable_and_declaring_it_orderable_is_refused():
+    """SPEC-D24.6, #489: MongoDB orders an array by its least or greatest element and `[]` before a missing value
+    (SPEC-M1.18), which breaks PRD-O2, so `orderable=True` on a column of several values is refused when the table is
+    built, and the default leaves it unorderable: an order on it, which DataTables marks orderable unless told
+    otherwise, is refused as on any unorderable column (`invalid_filter`) and nothing is sent. `orderable=False` builds.
+    Catches a column sorted by MongoDB's array order, declared or by default."""
+    MongoTable('people', [Column('name'), many('tags', orderable=False)])
+    with pytest.raises(SchemaError, match=r'"tags".*orderable=True'):
+        MongoTable('people', [Column('name'), many('tags', orderable=True)])
+    db = database('sync')
+    response = await fetch(
+        MongoTable('people', [Column('name'), many('tags')]),
+        request('name', 'tags', order=[{'column': 1, 'dir': 'asc'}]),
+        db,
+    )
+    assert (response.errorCode, db.calls) == ('invalid_filter', [])
+
+
+def test_a_list_of_a_many_column_is_refused_until_lists_read_several_values():
+    """SPEC-D24.6, #489, #493: the lists of a column of several values are not answered yet, so `options=True` on one is
+    refused when the table is built, not answered with the documents that hold one value. Catches a list that leaves out
+    every array, which the pipeline of a column of one value does."""
+    with pytest.raises(SchemaError, match=r'"tags".*many=True'):
+        MongoTable('people', [Column('name'), many('tags', options=True)])
 
 
 # -- the option lists ---

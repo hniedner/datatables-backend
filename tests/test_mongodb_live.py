@@ -2,7 +2,8 @@
 assume about MongoDB, checked where it decides the answer. The reference property (`tests/test_reference_mongodb.py`)
 covers the rules of the PRD; this module pins the server's own readings: the anchors of an exact match, case folding
 beyond ASCII, numbers of two types, the order of an empty array, arrays in a list, a collection's collation, and the
-text a word finds in a number or a date (PRD-F23), with values of another type and dates beyond Python's range.
+text a word finds in a number or a date (PRD-F23), with values of another type and dates beyond Python's range, and
+what a filter on a column of several values (`many=True`, #489) finds in arrays and scalars.
 
 Runs only when DTB_MONGODB_URL names a server (`mongodb_live` in `tests/conftest.py`). The collections
 `dtb_test_live` and `dtb_test_live_folded` of the database `dtb_test` are this module's own: dropped first and at the end.
@@ -27,6 +28,7 @@ from .conftest import MONGODB_DATABASE
 from .conftest import MONGODB_URL
 from .conftest import columncontrol
 from .conftest import criterion
+from .conftest import many
 from .conftest import mongodb_live
 from .conftest import request
 
@@ -322,3 +324,115 @@ def test_a_collections_collation_decides_an_exact_match_that_does_not_fold(datab
     [entry, other] = answer.searchPanes.options['v']
     assert (entry.total, other.value) == (2, 'x')
     assert ids(table, db, searchPanes={'v': [entry.value]}) == [1, 2]
+
+
+# -- a column of several values (`many=True`, #489) ---
+
+
+def many_table(kind: Any = None) -> MongoTable:
+    """`id` and a column `v` of several values of ``kind`` (a string when None), built when a test runs: a table
+    without `many` then fails that test at `many`, not the module's collection."""
+    return MongoTable(
+        COLLECTION, [Column('id', type='number', searchable=False), many('v', type=kind)], unique_key='id'
+    )
+
+
+def test_a_word_an_exact_value_and_a_list_find_a_document_when_any_element_matches(database: Any):
+    """SPEC-D24.7, #489: on a string column of several values a word, `=`, `starts`, `ends`, a `multi_values` list and a
+    SearchPanes selection find a document when any element matches, in any case where the scalar column folds, and a
+    scalar is an array of one (`RED`); `[]` and a missing field match none. Catches a filter that reads the array as one
+    value, and one that reads arrays only (`$elemMatch` alone, which matches no scalar)."""
+    db = holding(database, {'v': ['Red', 'blue']}, {'v': ['green']}, {'v': 'RED'}, {'v': []}, {}, {'v': ['reddish']})
+    table = many_table()
+    assert ids(table, db, search={'value': 'red'}) == [1, 3, 6]
+    assert ids(table, db, column_search={'v': {'value': 'BLU'}}) == [1]
+    assert ids(table, db, **criterion('v', '=', 'red')) == [1, 3]
+    assert ids(table, db, **criterion('v', 'starts', 'GR')) == [2]
+    assert ids(table, db, **criterion('v', 'ends', 'dish')) == [6]
+    assert ids(table, db, column_search={'v': {'multi_values': ['BLUE', 'green']}}) == [1, 2]
+    assert ids(table, db, searchPanes={'v': ['green']}) == [2]
+
+
+def test_a_negation_keeps_a_document_none_of_whose_elements_match_and_a_missing_field(database: Any):
+    """SPEC-D24.8, #489, PRD-F37: `!word`, `!=` and `!contains` on a string column of several values keep a document
+    none of whose elements match, `[]` and a missing field among them, and drop one with a single matching element.
+    Catches a negation of each element (`$not` inside `$elemMatch`, which keeps `['Red', 'blue']` by `blue` and drops
+    `[]`), and one that drops the documents with no value."""
+    db = holding(database, {'v': ['Red', 'blue']}, {'v': ['green']}, {'v': 'RED'}, {'v': []}, {}, {'v': ['reddish']})
+    table = many_table()
+    assert ids(table, db, column_search={'v': {'value': '!red'}}) == [2, 4, 5]
+    assert ids(table, db, **criterion('v', '!=', 'red')) == [2, 4, 5, 6]
+    assert ids(table, db, **criterion('v', '!contains', 'blu')) == [2, 3, 4, 5, 6]
+
+
+def test_empty_is_a_field_with_no_element_that_is_not_empty(database: Any):
+    """SPEC-D24.9, #489, PRD-F26: "empty" on a string column of several values finds a missing field, null, `[]`, an array of `''`
+    only and the scalar `''`, and not `['', 'a']`; `!null` finds the rest; a list's empty entry finds what `null` does,
+    beside its values. Catches `$in: [None, '']`, which finds `['', 'a']` by its `''` and misses `[]`, a not-empty that
+    keeps `[]`, and a scalar left out of either."""
+    db = holding(
+        database,
+        {'v': ['', '']},
+        {'v': ['', 'a']},
+        {'v': []},
+        {'v': None},
+        {},
+        {'v': ''},
+        {'v': 'a'},
+        {'v': ['b', 'c']},
+    )
+    table = many_table()
+    assert ids(table, db, **criterion('v', 'null')) == [1, 3, 4, 5, 6]
+    assert ids(table, db, **criterion('v', '!null')) == [2, 7, 8]
+    assert ids(table, db, column_search={'v': {'multi_values': ['', 'C']}}) == [1, 3, 4, 5, 6, 8]
+
+
+def test_a_number_range_holds_on_one_element_and_an_exact_number_on_any(database: Any):
+    """SPEC-D24.10, #489: on a number column of several values `between` finds a document when one element is within
+    both bounds ([1, 10] is not between 4 and 6), with whole and fractional bounds; a fractional bound compares each
+    element with the branch of its own type ([0, 1.01] is not above 1.01: its int is no double, its double is not
+    above); `=`, a list and a column search find a document when any element equals the number (`5` does not find 15);
+    `!between` keeps the documents with no element within the bounds; the scalar 5 is an array of one. Catches bounds
+    that two elements meet apart, a type test met by one element and a bound by another, and a column search read as
+    text."""
+    db = holding(
+        database,
+        {'v': [1, 10]},
+        {'v': [5]},
+        {'v': 5},
+        {'v': [1, 5.5]},
+        {'v': [Decimal128('4.5'), 100]},
+        {'v': []},
+        {},
+        {'v': [3, 7]},
+        {'v': [Decimal128('1'), 6.0]},
+        {'v': [15]},
+        {'v': [0, 1.01]},
+    )
+    table = many_table('number')
+    assert ids(table, db, **criterion('v', 'between', '4', '6')) == [2, 3, 4, 5, 9]
+    assert ids(table, db, **criterion('v', 'between', '1.5', '5.25')) == [2, 3, 5, 8]
+    assert ids(table, db, **criterion('v', '>', '1.01')) == [1, 2, 3, 4, 5, 8, 9, 10]
+    assert ids(table, db, **criterion('v', '!between', '4', '6')) == [1, 6, 7, 8, 10, 11]
+    assert ids(table, db, **criterion('v', '=', '5.5')) == [4]
+    assert ids(table, db, column_search={'v': {'multi_values': ['7', '100']}}) == [5, 8]
+    assert ids(table, db, column_search={'v': {'value': '5'}}) == [2, 3]
+
+
+def test_a_day_holds_on_one_element_of_a_date_column_of_several_values(database: Any):
+    """SPEC-D24.11, #489: on a date column of several values `=` a day and `between` two days find a document when one
+    element is within the span (2024-03-01 and 2024-03-10 together are not on 2024-03-05), a scalar date is an array of
+    one, and a column search takes one day. Catches a span whose start and end two elements meet apart."""
+    db = holding(
+        database,
+        {'v': [datetime(2024, 3, 1), datetime(2024, 3, 10)]},
+        {'v': [datetime(2024, 3, 5)]},
+        {'v': datetime(2024, 3, 5)},
+        {'v': []},
+        {},
+        {'v': [datetime(2024, 3, 5, 23, 59, 59)]},
+    )
+    table = many_table('date')
+    assert ids(table, db, **criterion('v', '=', '2024-03-05')) == [2, 3, 6]
+    assert ids(table, db, **criterion('v', 'between', '2024-03-04', '2024-03-06')) == [2, 3, 6]
+    assert ids(table, db, column_search={'v': {'value': '2024-03-01'}}) == [1]

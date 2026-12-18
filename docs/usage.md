@@ -319,11 +319,28 @@ response = await people.fetch(params, AsyncMongoClient('mongodb://localhost:2701
 ```
 
 `scope` and `base_filter` are filter documents, as `find` takes them. A row shows each declared field, a dotted path
-read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Decimal`. A field that holds an array is
-not supported, and a date is matched only when it is stored as a BSON date. MongoDB's own answers, its case folding
-among them, are in [databases.md](databases.md#mongodb). CI runs MongoDB 9.0.9 and 8.0.40.
+read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Decimal`. A date is matched only when it
+is stored as a BSON date. MongoDB's own answers, its case folding among them, are in
+[databases.md](databases.md#mongodb). CI runs MongoDB 9.0.9 and 8.0.40.
 
-Source: `datatables_backend/mongodb.py`; PRD-M1; SPEC-M1.1 to SPEC-M1.23.
+A field that holds several values, an array of scalars, is declared `many=True`:
+
+```python
+people = MongoTable('people', [Column('name'), Column('tags', many=True)])
+```
+
+- A filter matches a document when any element matches: `red` finds `['red', 'blue']`, and a scalar `'red'` counts
+  as an array of one. A negation keeps a document none of whose elements match. A range holds when one element meets
+  every bound, so `[1, 10]` is not between 4 and 6. "Empty" is a missing or null field, `[]`, or only empty elements.
+- Only a string column of several values is in the global search; a number or a date one takes one value in a column
+  search, matched by an element.
+- The row value is always a list, so DataTables can join it in the column's `render`, for example
+  `render: (tags) => tags.join(', ')`. Write the join in `render`, not in `data` (`data: 'tags[, ]'`): `data` is sent
+  as the column's name, which no declared column has.
+- It is not sorted by (`orderable=True` raises `SchemaError`), and its option lists are not answered yet
+  (`options=True` raises `SchemaError`, #493). An array in a column not declared so is not supported.
+
+Source: `datatables_backend/mongodb.py`; PRD-M1, PRD-D24; SPEC-M1.1 to SPEC-M1.23, SPEC-D24.1 to SPEC-D24.11.
 
 ## How an OpenSearch string column is mapped
 

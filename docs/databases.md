@@ -1215,18 +1215,23 @@ in CI) unless an entry says otherwise.
   reference property on a Decimal128 column; the nearest-double case was found by that property.
 - **Requirement:** PRD-F25.
 
-### A field that holds an array is not supported
+### A field that holds an array is not supported unless its column is declared `many=True`
 
-- **What you see:** the library's own limit: a filter on a field that holds an array matches its elements one by one,
+- **What you see:** the library's own limit, for a column not declared `many=True`: a filter on a field that holds an
+  array matches its elements one by one,
   so a document can match `=` `x` and `=` `y` at once; a list leaves such a document out, also one reached through an
   array of sub-documents (`a.b` where `a` is an array); and an order puts an empty array before a missing value and a
   non-empty one by its least element ascending.
-- **What to do:** declare columns on fields of one value. A field of several values is shown by a row hook from a
-  column the table does not search.
+- **What to do:** declare a field of several values `Column(..., many=True)` (PRD-D24): any element then matches, a
+  range holds on one element (through `$elemMatch`, beside the same bounds on a scalar, which `$elemMatch` does not
+  match), "empty" is no element that is not empty, and the row value is a list. Such a column is not sorted by, and its
+  option lists are not answered yet (#493). A path through an array of sub-documents and an array of arrays stay
+  unsupported.
 - **How it is known:** MEASURED, pinned by `tests/test_mongodb_live.py`
   (`test_an_empty_array_sorts_before_a_missing_value`,
-  `test_a_list_leaves_out_arrays_and_merges_a_number_of_three_types`, SPEC-M1.18, SPEC-M1.11).
-- **Requirement:** PRD-O2, PRD-R8.
+  `test_a_list_leaves_out_arrays_and_merges_a_number_of_three_types`, SPEC-M1.18, SPEC-M1.11; for `many=True`
+  SPEC-D24.7 to SPEC-D24.11 on 9.0.9 and 8.0.40, MEASURED 2026-12-18 UTC).
+- **Requirement:** PRD-O2, PRD-R8, PRD-D24.
 
 ### An index on a listed field does not serve its list
 

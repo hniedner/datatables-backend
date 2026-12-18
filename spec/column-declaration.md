@@ -316,3 +316,24 @@ Statements for PRD section 4.2. Form, backends, answers and the `items` fixture:
 - **SPEC-D23.22** [OS] `scaling_factor` on a column declared `number='double'`, and on a string column, raises
   `SchemaError` at construction, naming the column and `scaled_float`; so does a factor of 0, -1, NaN, infinity,
   `True` or `'100'` on a `scaled_float` column, saying `positive`.
+- **SPEC-D24.1** [core] A column declared `many=True` raises `SchemaError` naming the column and `many=True` when an
+  `SQLTable` or a `SearchTable` is built; a `MongoTable` builds.
+- **SPEC-D24.2** [Mongo] Recording: `between` on a number or date column of several values is `$elemMatch` of both
+  bounds beside the same bounds on a field that is no array, one pair per number branch for a fractional bound; a
+  day's `=` and each day of a list are such spans.
+- **SPEC-D24.3** [Mongo] Recording: "empty" on a column of several values is the `$nor` of one element that is not
+  empty or a scalar that is not; "not empty" is that pair; a list's empty entry is the same test.
+- **SPEC-D24.4** [Mongo] Recording: the global search `7` reaches the string columns only, not a number or date column
+  of several values; a column search `7` on the number one is `$eq` 7, and one day on the date one is that day's span.
+- **SPEC-D24.5** [Mongo] Recording, through `fetch_sync` and `fetch`: a row's value of a column of several values is
+  a list: a scalar a list of one, a missing field, null and `[]` `[]`, each element converted as any value is.
+- **SPEC-D24.6** [Mongo] `orderable=True` and `options=True` on a column of several values raise `SchemaError` when
+  the table is built; by default an order on it is refused with `invalid_filter` and nothing is sent.
+- **SPEC-D24.7** [Mongo container] A word, `=`, `starts`, `ends`, `multi_values` and a SearchPanes selection on a
+  string column of several values find a document when any element matches, a scalar `'RED'` included.
+- **SPEC-D24.8** [Mongo container] A negation keeps a document none of whose elements match, and a missing field.
+- **SPEC-D24.9** [Mongo container] "Empty" finds a missing or null field, `[]` and `['', '']`, not `['', 'a']`.
+- **SPEC-D24.10** [Mongo container] A number range holds on one element (`[1, 10]` is not between 4 and 6; `[0, 1.01]`
+  is not `> 1.01`), `=` on any element, and `!between` keeps a missing field.
+- **SPEC-D24.11** [Mongo container] A day's span holds on one element of a date column of several values, a scalar
+  date included.

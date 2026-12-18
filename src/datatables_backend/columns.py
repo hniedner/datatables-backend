@@ -45,6 +45,10 @@ class Column:
             the request asks for them, for ColumnControl on every answer, and for SearchBuilder when the table is built
             with ``searchbuilder_options=True`` (PRD-R8). So every request whose columns include it reads every row of
             the column (or every entry of its index): give the table an ``options_cache`` (PRD-C19).
+        many: Whether its field holds several values, an array of scalars (a scalar counting as an array of one): a
+            filter then matches a row when any of them matches, and the row shows them as a list. Only a
+            ``MongoTable`` takes it (the other tables raise ``SchemaError``); such a column is not orderable, and
+            declaring it ``orderable=True`` raises ``SchemaError`` (#489).
     """
 
     name: str
@@ -56,6 +60,7 @@ class Column:
     search_value: Callable[[str], object] | None = None
     fold_case: bool = True
     options: bool = False
+    many: bool = False
 
     @property
     def source(self) -> str:
