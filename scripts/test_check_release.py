@@ -444,3 +444,10 @@ def test_the_break_is_measured_from_the_newest_tag_by_version(
     release_commit(repo, '0.10.1')
     assert run(repo, monkeypatch, 'pr', 'HEAD~1') == 1
     assert '0.11.0' in capsys.readouterr().err
+
+
+def test_a_pre_release_tag_in_the_history_is_not_a_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The history holds rc tags (v0.1.0rc1 and others): read as a final release, one would be the base of the
+    API-break rule and of the notes, or fail to parse as a version and stop every release."""
+    repo = make(tmp_path, 'v0.9.1', 'fix: x', 'TAG:v0.10.0rc1', 'fix: y', version='0.9.2')
+    assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1', '0.10.0rc1')) == 0

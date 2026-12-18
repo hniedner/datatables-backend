@@ -26,11 +26,10 @@ The checks, each finding a line on stderr that names the condition and the fix, 
   ``v<version>`` aside) has a version of at least that tag's next minor while it is 0.x, its next major from 1.x
   (#476): a break in commits that do not declare it makes git-cliff compute a patch;
 - cliff.toml exists (without it git-cliff silently applies its default rules);
-- ``git-cliff --bumped-version`` is ``v`` and the release part of the version (1.0.0, which no commit computes, was
-  declared; decision 009, section 13, until it shipped). The tag ``v<version>`` is ignored when it points at HEAD,
-  since git-cliff would otherwise count that tag as released. "Nothing to bump" is not an error for git-cliff: it prints
-  the last releasing tag and exits 0, so an answer that is an existing tag is never the version of a release, not even
-  of a pre-release of that tag's version.
+- ``git-cliff --bumped-version`` is ``v`` and the release part of the version. The tag ``v<version>`` is ignored when
+  it points at HEAD, since git-cliff would otherwise count that tag as released. "Nothing to bump" is not an error for
+  git-cliff: it prints the last releasing tag and exits 0, so an answer that is an existing tag is never the version of
+  a release, not even of a pre-release of that tag's version.
 """
 
 import argparse
