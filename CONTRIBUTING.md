@@ -68,8 +68,9 @@ A short paragraph on what changes for adopters.
 ```
 
 - The summary comes first. The two lines start at the beginning of a line, exactly as written, with text after them:
-  whether the upgrade breaks anything and what an adopter must change (normally nothing in a patch, per the README's
-  status line), and the vulnerabilities the release fixes with their advisory or CVE ids, or "none".
+  whether the upgrade breaks anything and what an adopter must change (normally nothing in a patch, per
+  [docs/versioning.md](docs/versioning.md)), and the vulnerabilities the release fixes with their advisory or CVE
+  ids, or "none".
 - A release is refused without the summary or either line, and the message says which one to add. The rule is
   `check_shape` in `scripts/changelog_notes.py`; `scripts/check_release.py` applies it where a release is pending: on
   the release pull request, in the rehearsal of a pending release and in the tag run, before anything is built.
