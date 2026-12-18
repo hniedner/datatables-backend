@@ -1,9 +1,38 @@
 # Changelog
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com),
-and the versioning policy is in the README.
+and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
+
+## [1.2.1] - 2026-12-18
+
+This release fixes a SQLite day filter that put a datetime stored at midnight on the day before when a writer other
+than SQLAlchemy stored it, as Django and raw SQL do. The README is now a shorter first read, and the differences
+between the backends and the versioning policy have pages of their own.
+
+**Upgrade impact:** none; no change to your code is needed. On SQLite a day condition on a datetime column now finds a
+row stored as `2024-03-05 00:00:00` or `2024-03-05` on its own day.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Fixed
+
+- On SQLite a day condition (`=`, `<`, `>=`, `between` and a list) on a `DateTime` column put a row stored at midnight
+  without SQLAlchemy's fraction (`2024-03-05 00:00:00`, as Django and raw SQL write it, or the bare day `2024-03-05`)
+  on the day before: `=` missed it and found the next day's midnight instead. A day's bound in SQLAlchemy's own layout
+  is now cut to its day, which sorts at or before every spelling of that midnight; a type with a `storage_format` of
+  its own is compared as before (#494).
+
+### Documentation
+
+- The README is a shorter first read. `docs/differences.md` lists, by backend, where a backend cannot keep to the
+  library's rules, each with its reason; `docs/versioning.md` holds the versioning policy; and
+  `docs/datatables-coverage.md` gains the frontends and the DataTables versions tested. Both new pages are on the
+  documentation site.
+- `spec/` is retired: the PRD states the behaviour, and each test names the requirement it checks. The PRD drops its
+  history sections (the release criteria for 1.0, the changes from draft 1, the closed questions and the trace from
+  draft 1), which stay in the v1.2.0 tree (#480).
 
 ## [1.2.0] - 2026-12-17
 
@@ -1146,7 +1175,8 @@ The first release, a release candidate: install it with `pip install --pre datat
 
 What it does: see [0.1.0].
 
-[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/hniedner/datatables-backend/releases/tag/v1.2.1
 [1.2.0]: https://github.com/hniedner/datatables-backend/releases/tag/v1.2.0
 [1.1.0]: https://github.com/hniedner/datatables-backend/releases/tag/v1.1.0
 [1.0.0]: https://github.com/hniedner/datatables-backend/releases/tag/v1.0.0
