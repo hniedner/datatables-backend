@@ -39,7 +39,8 @@ Source: the docstring of `TotalCache`; decision [008](decisions/008-total-cache-
 ### A store of your own
 
 `total_cache=` takes any object with `get(key) -> int | None` and `put(key, total)` (a `TotalStore`; PRD-C18), so the
-totals can live in Redis or another cache that several processes share. With coroutine methods it is an
+totals can live in Redis or another cache that several processes share. The library passes both by position, so the
+parameters may have any names. With coroutine methods it is an
 `AsyncTotalStore`, for `fetch`; `fetch_sync` raises a `TypeError` for one: before it queries anything when `get` or
 `put` is a coroutine function, at the first store call when a plain method returns an awaitable.
 
@@ -155,7 +156,15 @@ PRD-E6 for the refusal, PRD-C12 for the refusal of all rows and PRD section 5 fo
 
 ## Names for code around the table
 
-Three names serve code that sits beside a table, not inside `fetch`:
+These names serve code that sits beside a table, not inside `fetch`:
+
+- `datatables_backend.DataTablesError` is the base of `MalformedRequestError`, `PartialResultError` and `SchemaError`
+  (which keep `ValueError` and `RuntimeError` as bases too), so one `except DataTablesError` catches what the library
+  raises for its own reasons; a database's or a client's own error is not one.
+- `SyncSource` and `AsyncSource` (`datatables_backend.sqlalchemy`), and `SearchClient`, `AsyncSearchClient`,
+  `MappingClient` and `AsyncMappingClient` (`datatables_backend.opensearch`, and the same in
+  `datatables_backend.elasticsearch`) are the handles `fetch_sync`, `fetch` and `check_mapping[_sync]` take, for an
+  app that types a wrapper or a test fake around them.
 
 - `datatables_backend.MAX_PAGE_LENGTH` is the default `max_length` of `parse_request` (1000), for a route of your own
   that bounds a page by the same number.
@@ -221,6 +230,27 @@ PostgreSQL's); see [a date stored as a number](databases.md#a-date-stored-as-a-n
 
 Source: PRD-D22; `datatables_backend/sqlalchemy.py` (`_check_declared_types`).
 
+## Elasticsearch
+
+The OpenSearch backend answers Elasticsearch too. Install the `elasticsearch` extra (`elasticsearch-async` for
+`AsyncElasticsearch`), import from `datatables_backend.elasticsearch`, and pass an Elasticsearch client where the
+sections below pass an OpenSearch one:
+
+```python
+from elasticsearch import AsyncElasticsearch
+from datatables_backend.elasticsearch import IndexColumn, SearchTable
+
+columns = [IndexColumn('id', text='keyword'), IndexColumn('title', text='text')]
+reports = SearchTable('reports', columns, unique_key='id')
+response = await reports.fetch(params, AsyncElasticsearch('http://localhost:9200'))
+```
+
+The names are the `opensearch` module's own objects, so everything this guide says of OpenSearch holds for
+Elasticsearch, except where [databases.md](databases.md#elasticsearch) says otherwise. elasticsearch-py 9 refuses an
+Elasticsearch 8 server, so for 8.x pin the client to `elasticsearch<9`. CI runs Elasticsearch 9.5.7 and 8.19.26.
+
+Source: `datatables_backend/elasticsearch.py`; SPEC-L1.1 to SPEC-L1.7.
+
 ## How an OpenSearch string column is mapped
 
 `IndexColumn.text` says how the field of a string column is mapped: `'keyword'`, `'text'` or `'text+keyword'`. `None`,
@@ -259,12 +289,15 @@ is on, a user who may read none of the matching indices is answered the same way
 (INFERRED from the plugin's documentation, not run).
 
 [databases-wildcard]: databases.md#a-wildcard-field-sorts-wrongly-and-a-string-field-that-is-not-indexed-finds-no-substring
+[databases-elasticsearch-privilege]: databases.md#the-start-up-check-needs-a-privilege-to-read-field-types
 
-The check needs the privilege `indices:data/read/field_caps`. The `read` action group has it and the `search` group
-has not (MEASURED, decision 013). Without it the server answers 403, and the check returns `False` and logs one
-warning on the `datatables_backend` logger, `datatables_mapping_not_checked`, that names the index and the
-privilege. opensearch-py logs the 403 on its own logger too. Any other failure, such as a missing index or a cluster
-out of reach, raises. Nothing else depends on the check, so a table whose user may only search works as before.
+The check needs the privilege `indices:data/read/field_caps`. The `read` action group has it and the `search` group has
+not (MEASURED, decision 013). On Elasticsearch it needs the index privilege `view_index_metadata` or `read`
+([databases.md][databases-elasticsearch-privilege]). Without it the server answers 403, and the check returns `False`
+and logs one warning on the `datatables_backend` logger, `datatables_mapping_not_checked`, that names the index and the
+privilege of the server that refused. The client logs the 403 on its own logger too. Any other failure, such as a
+missing index or a cluster out of reach, raises. Nothing else depends on the check, so a table whose user may only
+search works as before.
 
 Source: the docstring of `SearchTable.check_mapping`; SPEC-D8.4 to SPEC-D8.9.
 
@@ -412,8 +445,9 @@ async def users_table_route(params: DataTablesParams, session: SessionDep) -> di
 ```
 
 - `DATATABLES_OPENAPI_RESPONSES` documents the 200 as `DTResponse` (a user's mistake included, with `error` and
-  `errorCode`), the 422 for a malformed request as the object it is (`{"detail": {"message": ..., "draw": ...}}`, not
-  FastAPI's list of validation errors), and the 400 for a client that disconnected.
+  `errorCode`), the 422 for a malformed request as the object it is
+  (`{"detail": {"message": ..., "event": ..., "parameter": ..., "draw": ...}}`, not FastAPI's list of validation
+  errors), and the 400 for a client that disconnected.
 - `DATATABLES_OPENAPI_REQUEST` documents the body: the JSON object field by field, and a form
   (`application/x-www-form-urlencoded`, `multipart/form-data`) as text fields only. OpenAPI cannot type DataTables'
   bracketed keys (`columns[0][search][value]`): its `deepObject` style leaves a nested object or a list undefined
@@ -449,12 +483,14 @@ def users_table_answer(body: bytes, query_string: str, session: Session) -> tupl
     try:
         params = parse_request(request_data(body, query_string))
     except MalformedRequestError as exc:  # not a request the library can read: its message names no value
-        detail: dict[str, Any] = {'message': str(exc)}
+        detail: dict[str, Any] = {'message': str(exc), 'event': exc.event}
+        if exc.parameter is not None:  # the request parameter the message names
+            detail['parameter'] = exc.parameter
         if exc.draw is not None:  # the request's own draw, when that part could be read
             detail['draw'] = exc.draw
         return 422, {'detail': detail}
     except (ValueError, RecursionError):  # a form not UTF-8 or over 1,000 fields; a request nested too deep to read
-        return 422, {'detail': {'message': MALFORMED}}
+        return 422, {'detail': {'message': MALFORMED, 'event': MalformedRequestError.event}}
     return 200, users.fetch_sync(params, session).to_dict()
 
 
@@ -474,7 +510,7 @@ def request_data(body: bytes, query_string: str) -> dict[str, Any] | list[tuple[
 
 - Answer with the returned status and the body as JSON. A user's mistake (`invalid_filter` and the other codes) is a
   200 with `error` and `errorCode`, as with the adapter; only a request the library cannot read is a 422, with the
-  message and the request's `draw` in `{"detail": {...}}`.
+  message, its event, the parameter it names and the request's `draw` in `{"detail": {...}}`.
 - Put nothing else of the request into the 422: its message names at most a parameter, never a value. The 1,000-field
   limit is the one Starlette's form parser holds the adapter to.
 - `request_data` reads a URL-encoded form, which is what DataTables posts. A `multipart/form-data` body is not:
@@ -556,16 +592,90 @@ The library has no background jobs, polling or webhooks. A DataTables request is
 answer whose `draw` is stale. Jobs need storage, workers and authorisation. Those belong to the application, as
 exports do (a non-goal of the PRD).
 
+## An untested database or driver
+
+The first time a process answers from a SQL dialect and driver that CI does not run, the library logs one WARNING on
+the `datatables_backend` logger (one line, wrapped here):
+
+```text
+datatables_untested_backend: the SQL dialect 'ibm_db_sa' with the driver 'ibm_db' is not one the library's tests
+run. Where the library writes SQL for one engine, this one gets the generic form, which it may answer differently.
+The backends the library supports: https://github.com/hniedner/datatables-backend#backends
+```
+
+The record's `extra` holds `dialect` and `driver`. The key is SQLAlchemy's `dialect.name` and `dialect.driver`, so
+`postgresql+psycopg_async` is `postgresql` with `psycopg`. The server's version is not compared, so another version of a
+supported database logs nothing. Two fetches that start at the same moment in a fresh process may both log it.
+
+Once you have checked your database yourself, drop the record with a filter on the library's logger:
+
+```python
+import logging
+
+
+class KnownBackend(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not record.getMessage().startswith('datatables_untested_backend')
+
+
+logging.getLogger('datatables_backend').addFilter(KnownBackend())
+```
+
+Source: PRD-A14; SPEC-A14.1 and SPEC-A14.2.
+
+## DuckDB in an async app
+
+DuckDB has no async driver, so `fetch` cannot run on it ([the entry](databases.md#only-fetch_sync-runs)). It runs
+inside the app's process, so an async driver would only move each query to a thread, which the app does itself: a route
+hands `fetch_sync` to a thread with `asyncio.to_thread`, and each call opens its own `Session`, so no connection is
+used by two threads at once:
+
+```python
+import asyncio
+from typing import Any
+
+from fastapi import FastAPI
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from datatables_backend import Column, DTParams
+from datatables_backend.fastapi import DataTablesParams
+from datatables_backend.sqlalchemy import SQLTable
+
+engine = create_engine('duckdb:///analytics.duckdb')
+engine.dialect.supports_native_decimal = True  # before first use: rows keep every digit (docs/databases.md)
+events = SQLTable(events_table, [Column('id'), Column('kind'), Column('amount')])
+
+app = FastAPI()
+
+
+def events_answer(params: DTParams) -> dict[str, Any]:
+    with Session(engine) as session:  # its own session, and so its own connection, for each call
+        return events.fetch_sync(params, session).to_dict()
+
+
+@app.post('/events/table')
+async def events_table_route(params: DataTablesParams) -> dict[str, Any]:
+    return await asyncio.to_thread(events_answer, params)
+```
+
+`events_table` is your SQLAlchemy `Table`. A route declared with `def` instead of `async def` gets the same from
+FastAPI, which runs it in its thread pool. `tests/test_usage.py` runs this block on a DuckDB file, eight requests at
+once.
+
+Source: PRD section 5 (DuckDB runs `fetch_sync` only); `docs/databases.md`.
+
 ## The library's log in structlog
 
 The library logs through the standard library's `logging`, under the logger `datatables_backend`: a user's mistake, a
-malformed request and a mapping check that could not run at WARNING, and an OpenSearch answer that is partial or cannot
-be verified at ERROR. Each record's message starts with a fixed event name (such as `datatables_number_unreadable`) and
-its fields are record attributes (such as `error_code`, `column`, `parameter`, `index`), never a value the client
-sent. The attribute keeps Python's `error_code`, where the answer's key is `errorCode`. The event names are stable
-from 1.0, like the error codes, so renaming one is a breaking change. The attributes are not promised, nor the level
-beyond a refusal's WARNING (PRD-E13), and a release may add an event. An app on structlog renders them with its own
-processors through `ProcessorFormatter`, with `ExtraAdder` to keep the fields:
+malformed request, a mapping check that could not run and an untested backend at WARNING, and an OpenSearch or
+Elasticsearch answer that is partial or cannot be verified at ERROR (the `opensearch_answer_*` events, under those names
+for both). Each record's message starts with a fixed event name (such as
+`datatables_number_unreadable`) and its fields are record attributes (such as `error_code`, `column`, `parameter`,
+`index`), never a value the client sent. The attribute keeps Python's `error_code`, where the answer's key is
+`errorCode`. The event names are stable from 1.0, like the error codes, so renaming one is a breaking change. The
+attributes are not promised, nor the level beyond a refusal's WARNING (PRD-E13), and a release may add an event. An app
+on structlog renders them with its own processors through `ProcessorFormatter`, with `ExtraAdder` to keep the fields:
 
 ```python
 import logging

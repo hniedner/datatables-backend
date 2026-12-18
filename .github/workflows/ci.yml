@@ -62,10 +62,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
-      # Flask and Django run the views of docs/flask.md and docs/django.md (tests/test_recipes.py); the other legs
-      # skip those tests.
+      # Flask and Django run the views of docs/flask.md and docs/django.md (tests/test_recipes.py), and duckdb-engine
+      # lets scripts/test_backends_table.py read the duckdb job's URL; the other legs skip those tests.
       - if: matrix.python == '3.14'
-        run: uv sync --locked --group recipes
+        run: uv sync --locked --group recipes --group duckdb
       - name: The environment runs the matrix Python
         env:
           PY: ${{ matrix.python }}
@@ -190,14 +190,14 @@ jobs:
   # guarded by try/except; a guarded import of a transitive dependency (e.g. starlette, urllib3) is not caught. The
   # extras and their direct requirements come from the wheel's metadata, and the matrix must list every declared extra.
   # An async extra's leg also runs what the extra is for: greenlet starts SQLAlchemy's asyncio module, aiohttp gives
-  # opensearch-py its AsyncOpenSearch.
+  # opensearch-py its AsyncOpenSearch and elasticsearch-py its AsyncElasticsearch's transport.
   install-isolation:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python: ['3.12', '3.15']
-        extra: [core, sqlalchemy, sqlalchemy-async, opensearch, opensearch-async, fastapi]
+        extra: [core, sqlalchemy, sqlalchemy-async, opensearch, opensearch-async, elasticsearch, elasticsearch-async, fastapi]
     env:
       EXTRA: ${{ matrix.extra }}
       PY: ${{ matrix.python }}
@@ -262,6 +262,9 @@ jobs:
               assert asyncio.run(greenlet_spawn(lambda: 1)) == 1
           if extra == 'opensearch-async':  # aiohttp came with the extra: the async client exists
               from opensearchpy import AsyncOpenSearch
+          if extra == 'elasticsearch-async':  # aiohttp came with the extra: the async client has its transport
+              import aiohttp
+              from elasticsearch import AsyncElasticsearch
           print(f'{extra} on {sys.version.split()[0]}, only its own extra installed: imports')
           EOF
       - name: Imports with only its own extra installed
@@ -361,15 +364,15 @@ jobs:
       matrix:
         include:
           - python: '3.12'
-            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0
+            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0
             overrides: starlette==0.40.0
             tools: httpx
           - python: '3.13'
-            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0
+            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0
           - python: '3.14'
-            pins: sqlalchemy==2.0.31 pydantic==2.12.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0
+            pins: sqlalchemy==2.0.31 pydantic==2.12.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0
           - python: '3.15'
-            pins: sqlalchemy==2.0.31 pydantic==2.14.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0
+            pins: sqlalchemy==2.0.31 pydantic==2.14.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0
             overrides: starlette==0.40.0
             tools: httpx
     env:
@@ -635,6 +638,76 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # DuckDB, embedded like SQLite: the database is a file the job creates, so there is no service. Its Python package
+  # has no async driver, so DTB_SQL_ASYNC_URL is not set and the async tests skip, saying so (tests/conftest.py).
+  duckdb:
+    runs-on: ubuntu-latest
+    env:
+      DTB_SQL_URL: duckdb:///dtb_test.duckdb
+      DTB_SQL_DIALECT: duckdb
+      # Python's and DuckDB's local zone far from UTC, so a timezone-aware column's UTC day is tested.
+      TZ: America/Adak
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.14'
+      - run: uv sync --locked --group duckdb
+      - run: >-
+          uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-duckdb
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  # Oracle Database Free, the free edition of Oracle's current release, from gvenzl/oracle-free, a community build of
+  # it. Its faststart tag holds a database already created, so the job does not wait for one to be made, and APP_USER
+  # creates the user dtb_test, whose schema holds the tables (tests/conftest.py checks the user's name). The digest is
+  # the multi-architecture index of 23.26.4-slim-faststart.
+  oracle:
+    runs-on: ubuntu-latest
+    services:
+      oracle:
+        image: gvenzl/oracle-free:23.26.4-slim-faststart@sha256:cebd977833411a42170777d8e9ccf616a028a2bb137ae96498354ab6c7510268
+        env:
+          ORACLE_PASSWORD: Dtb-test-only-1
+          APP_USER: dtb_test
+          APP_USER_PASSWORD: Dtb-test-only-1
+        ports: ['1521:1521']
+        # The image's own script, once the database is open
+        options: >-
+          --health-cmd healthcheck.sh --health-interval 5s --health-timeout 5s --health-retries 60
+    env:
+      DTB_SQL_URL: oracle+oracledb://dtb_test:Dtb-test-only-1@127.0.0.1:1521/?service_name=FREEPDB1
+      DTB_SQL_ASYNC_URL: oracle+oracledb_async://dtb_test:Dtb-test-only-1@127.0.0.1:1521/?service_name=FREEPDB1
+      DTB_SQL_DIALECT: oracle
+      # Python's local zone, which python-oracledb gives the session, far from UTC, as on the mysql leg.
+      TZ: America/Adak
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.14'
+      - run: uv sync --locked --group containers
+      - run: >-
+          uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_sql.py tests/test_sql_search.py tests/test_reference_properties.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-oracle
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
   # One leg per SQL Server release the library is tested on: 2025, the current one, and 2022.
   sqlserver:
     runs-on: ubuntu-latest
@@ -770,12 +843,80 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The OpenSearch backend's live suite on Elasticsearch, through elasticsearch-py (#448): the current release with
+  # uv.lock's client, and 8.19, the last 8.x line, with the newest 8.x client, as client 9 refuses an 8.x server
+  # (MEASURED 2026-12-16: client 9.6.2 gets a 400 from 8.19.26; client 8.19.0 answers both 8.19.26 and 9.5.7). The
+  # tests read which server answers (tests/conftest.py) and expect its own answers where the two differ (SPEC-L1.6,
+  # SPEC-L1.7). Security is off, so the check's 403 path is not run here.
+  elasticsearch:
+    name: elasticsearch (${{ matrix.version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '9.5.7'
+            image: elasticsearch:9.5.7@sha256:6a49bc82dbe14b1619032578b0769e0ae56f0ddec5e4fe9e3eea1bf468e22500
+            client: ''
+            client-major: '9'
+          - version: '8.19.26'
+            image: elasticsearch:8.19.26@sha256:7c241dfffb830f9603c8734dbc8d93e6e010e28bd75fececdf609736c7daeefe
+            client: elasticsearch[async]>=8.19,<9
+            client-major: '8'
+    services:
+      elasticsearch:
+        image: ${{ matrix.image }}
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: 'false'
+          ES_JAVA_OPTS: -Xms512m -Xmx512m
+        ports: ['9200:9200']
+    env:
+      DTB_OPENSEARCH_URL: http://localhost:9200
+      DTB_REQUIRE_OPENSEARCH: '1'  # without the URL the module fails instead of skipping every test
+      DTB_OPENSEARCH_VERSION: ${{ matrix.version }}  # a test fails unless the server reports this version
+      CLIENT: ${{ matrix.client }}
+      CLIENT_MAJOR: ${{ matrix.client-major }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.14'
+      - run: uv sync --locked
+      - name: Install the client of an older server
+        if: matrix.client != ''
+        run: uv pip install "$CLIENT"
+      - name: The client is the one this leg is for
+        run: uv run --no-sync python -c 'import os, elasticsearch as e; print(e.__versionstr__); assert e.__versionstr__.split(".")[0] == os.environ["CLIENT_MAJOR"]'
+      - name: Wait for the cluster
+        run: |
+          for _ in $(seq 90); do
+            if curl -fsS "$DTB_OPENSEARCH_URL/_cluster/health?wait_for_status=yellow&timeout=2s"; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      # --no-sync keeps the older client installed above; -v names each test and its outcome on this leg's server.
+      - run: >-
+          uv run --no-sync pytest -v --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-elasticsearch-${{ matrix.version }}
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
   # The coverage of the library and scripts/ as the 3.14 tests leg and every container leg measured it, combined, so a
   # line that only a database or OpenSearch runs counts as covered. The total is reported, and the lines this change
   # touches must be 95 % covered. The change is the pull request against its base, or a push against the commit
   # before it.
   coverage:
-    needs: [tests, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, sqlserver, opensearch]
+    needs:
+      [tests, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, duckdb, oracle, sqlserver,
+       opensearch, elasticsearch]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -815,8 +956,8 @@ jobs:
     if: always()
     needs:
       [lint, types, tests, pre-commit, commits, release-version, docs-site, secrets, install-isolation, dist, dist-check,
-       minimum-versions, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, sqlserver,
-       opensearch, coverage]
+       minimum-versions, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, duckdb, oracle,
+       sqlserver, opensearch, elasticsearch, coverage]
     runs-on: ubuntu-latest
     outputs:
       passed: ${{ steps.passed.outputs.passed }}

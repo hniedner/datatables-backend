@@ -48,7 +48,7 @@ What exists (READ, researched 2026-11-19):
 **Goals**
 
 1. One request model and one column declaration for every source; each source is a small backend: SQL through
-   SQLAlchemy 2 (async and sync), OpenSearch (async and sync clients), and later Elasticsearch behind the same
+   SQLAlchemy 2 (async and sync), OpenSearch (async and sync clients), and Elasticsearch behind the same
    contract.
 2. A search, filter and order mean the same on every backend, and the same as DataTables' client-side search, except
    where the database decides (section 5).
@@ -78,7 +78,7 @@ Priority: **must** (in 1.0), **should** (in 1.0 unless the owner moves it), **la
 
 Ids: `PRD-P` parsing, `PRD-D` column declaration (the server's schema, which every other group reads), `PRD-F`
 filtering and search, `PRD-O` ordering, `PRD-C` counts and paging, `PRD-E` errors, `PRD-R` rows and the response,
-`PRD-A` API, `PRD-Q` packaging and quality, `PRD-L` later. Each id holds one behaviour.
+`PRD-A` API, `PRD-Q` packaging and quality, `PRD-L` Elasticsearch. Each id holds one behaviour.
 
 A **request parameter** is one of `draw`, `start`, `length`, `columns`, `order`, `search`, `searchBuilder`,
 `searchPanes`, `searchPanes_options` and `searchPanesLast`. A flat key's **first segment** is its text before the first `.`, `[` or `]`.
@@ -391,7 +391,8 @@ reaches, and one `SchemaError` lists every column whose field does not fit, with
 
 A column that only shows its field is not checked, and an index pattern that matches no index raises. When the server
 refuses the call because the user lacks `indices:data/read/field_caps`, the check returns False and logs one warning
-that names the index and that privilege; it returns True when the mapping fits. Any other failure of the call raises.
+that names the index and that privilege (on Elasticsearch, its index privilege `view_index_metadata` or `read`); it
+returns True when the mapping fits. Any other failure of the call raises.
 
 - **Reason:** Most SQL columns carry their type; an index mapping is not read at request time, and a user allowed to
   search may not be allowed to read it (the `search` action group lacks `indices:data/read/field_caps`, MEASURED
@@ -833,18 +834,20 @@ column of any other type; so is such an alternative of a categorical filter.
 Dates are matched by day: `=`, `<`, `<=`, `>`, `>=` and `between` refer to whole days, for date and datetime columns
 alike. For a timezone-aware column the day is its UTC day, on every backend (OpenSearch included). A timezone-aware
 column is a SQL column whose type carries a time zone (e.g. `DateTime(timezone=True)`), or any OpenSearch date column,
-which OpenSearch stores as a UTC instant. On SQLite and in a MySQL `DATETIME`, which store no offset, the stored time is
-read as UTC, so the app must write UTC there: SQLAlchemy and PyMySQL drop an aware value's offset without converting it
-(SQLite MEASURED; PyMySQL INFERRED). A MySQL `TIMESTAMP` is read through the session `time_zone`, so it gives the UTC
-day only when the app sets that zone to `+00:00` (MEASURED by SPEC-F21.12's test on MySQL and MariaDB). A non-empty
-categorical value or `multi_values` entry on a date column
-is a day (`YYYY-MM-DD`) and matches as `=` does, on every backend; an unreadable one is `invalid_date`; an empty one,
-or one of only white space, means empty, as PRD-F26 defines it (PRD-F17, PRD-F20). A day is written `YYYY-MM-DD` in
-ASCII digits. A time of day may follow it after a space or a `T` (`HH:MM` or `HH:MM:SS`, the seconds with an optional
-fraction): it must exist and is then ignored, since SearchBuilder sends
-`YYYY-MM-DD HH:mm:ss` for a column of its `moment`, `luxon` or `datetime` type (READ in its source, not run in a
-browser). White space around the value is ignored. Any other spelling is `invalid_date`, among them a digit outside
-ASCII, `20240305`, a week date, a zone or offset after the time and any other text after the day.
+which OpenSearch stores as a UTC instant. On SQLite, in a MySQL `DATETIME` and in the Oracle `DATE` SQLAlchemy creates
+for a `DateTime(timezone=True)`, which store no offset, the stored time is read as UTC, so the app must write UTC there:
+SQLAlchemy, PyMySQL and python-oracledb drop an aware value's offset without converting it (SQLite and Oracle MEASURED;
+PyMySQL INFERRED). python-oracledb drops it for an Oracle `TIMESTAMP WITH TIME ZONE` too, which then stores the
+session's zone, so the app writes UTC under a UTC session there. A MySQL `TIMESTAMP` is read through the session
+`time_zone`, so it gives the UTC day only when the app sets that zone to `+00:00` (MEASURED by SPEC-F21.12's test on
+MySQL and MariaDB). A non-empty categorical value or `multi_values` entry on a date column is a day (`YYYY-MM-DD`) and
+matches as `=` does, on every backend; an unreadable one is `invalid_date`; an empty one, or one of only white space,
+means empty, as PRD-F26 defines it (PRD-F17, PRD-F20). A day is written `YYYY-MM-DD` in ASCII digits. A time of day may
+follow it after a space or a `T` (`HH:MM` or `HH:MM:SS`, the seconds with an optional fraction): it must exist and is
+then ignored, since SearchBuilder sends `YYYY-MM-DD HH:mm:ss` for a column of its `moment`, `luxon` or `datetime` type
+(READ in its source, not run in a browser). White space around the value is ignored. Any other spelling is
+`invalid_date`, among them a digit outside ASCII, `20240305`, a week date, a zone or offset after the time and any other
+text after the day.
 
 - **Reason:** A user filters by calendar day, not by instant. The MySQL `TIMESTAMP` behaviour is documented by MySQL and
   MEASURED through the library by the test of SPEC-F21.12. One stated spelling is answered alike on every backend; an
@@ -893,25 +896,30 @@ integer range. A number with a fraction is compared as that number against an in
 finds nothing), never cut to a whole one, and exactly on every database: a bound is the whole number next to it inside
 the range (`< 7.5` is `<= 7`, `> 7.5` is `>= 8`, and so checked against the column's range), and `=` or a list entry
 matches nothing, so the database never gets the fraction (not through a `TypeDecorator`, whose number goes as the
-nearest float, since it may convert it). An unsigned MySQL integer column is bounded by its
-unsigned range. On SQL Server a number with more than 38 digits in all, before and after the decimal point (a fraction's
-trailing zeros not counted, nor a leading zero, the zero before the point of a number below one, for one; a zero between
-the point and the first digit counts), is out of range on a `Numeric` column, whatever precision the column declares
-(MEASURED 2026-11-22 for a whole number and 2026-11-24 for a fraction: its driver refuses a longer number; the boundary
-of 38 is pinned by the tests, not measured); no other database bounds
-a `Numeric` column, and a declared precision bounds nothing. On a SQL column that is not an integer, a number written
-with a decimal point or an exponent, and a whole number outside the signed 64-bit range, is compared as the column
-compares: exactly on a `Numeric` column (see section 5 for SQLite), and as the nearest floating-point number on a
-`Float` column and on an expression without a type. A number is finite when a floating-point number holds it, so `1e400`
-is refused, and so is a number whose exponent is beyond what a decimal holds, or one of more than 16,383 digits after
-the point (PostgreSQL's limit), a fraction's trailing zeros being left out and zero having no digits after the point. A
-number is a value like any other (PRD-F14), so one of more than 255 characters is `value_too_long`. A number is written
-in ASCII: an optional sign, digits with an optional decimal point (`7`, `7.5`, `.5`, `5.`) and an optional exponent
-(`1e3`); white space around it is ignored. Any other spelling is `invalid_number`, among them a digit outside ASCII, a
-digit separator (`1_000`, `1,000`) and a second sign. A zero written with a sign (`-0.00`) is the number zero. On
-OpenSearch a whole number is sent as written, and one written with a point or an exponent as the nearest double, or as
-`0` when that double is zero, as a SQL `Float` column compares it; a `float` or `half_float` field then rounds it to its
-own format (`docs/databases.md`).
+nearest float, since it may convert it). An unsigned MySQL integer column is bounded by its unsigned range. On SQL
+Server a number with more than 38 digits in all, before and after the decimal point (a fraction's trailing zeros not
+counted, nor a leading zero, the zero before the point of a number below one, for one; a zero between the point and the
+first digit counts), is out of range on a `Numeric` column, whatever precision the column declares (MEASURED 2026-11-22
+for a whole number and 2026-11-24 for a fraction: its driver refuses a longer number; the boundary of 38 is pinned by
+the tests, not measured). On DuckDB, which compares two decimals in one type of at most 38 digits, a number is out of
+range on a `Numeric` column when the more digits before the point of the number and the column, and the more after it,
+are over 38 together (MEASURED 2026-12-15 on DuckDB 2.0.1: the query fails); a `Numeric` without a precision counts as
+DuckDB's `DECIMAL(18, 3)`. On Oracle a number an Oracle `NUMBER` cannot hold is out of range on a number column other
+than a `BINARY_DOUBLE` or `BINARY_FLOAT`: a size of 1e126 or more, a nonzero size below 1e-130, or, on a `Numeric`
+column, more than 40 significant digits (MEASURED 2026-12-16 on Oracle Database Free 23.26.4: python-oracledb refuses to
+bind it). No other database bounds a `Numeric` column, and there a declared precision bounds nothing. On a SQL column
+that is not an integer, a number written with a decimal point or an exponent, and a whole number outside the signed
+64-bit range, is compared as the column compares: exactly on a `Numeric` column (see section 5 for SQLite), and as the
+nearest floating-point number on a `Float` column and on an expression without a type. A number is finite when a
+floating-point number holds it, so `1e400` is refused, and so is a number whose exponent is beyond what a decimal holds,
+or one of more than 16,383 digits after the point (PostgreSQL's limit), a fraction's trailing zeros being left out and
+zero having no digits after the point. A number is a value like any other (PRD-F14), so one of more than 255 characters
+is `value_too_long`. A number is written in ASCII: an optional sign, digits with an optional decimal point (`7`, `7.5`,
+`.5`, `5.`) and an optional exponent (`1e3`); white space around it is ignored. Any other spelling is `invalid_number`,
+among them a digit outside ASCII, a digit separator (`1_000`, `1,000`) and a second sign. A zero written with a sign
+(`-0.00`) is the number zero. On OpenSearch a whole number is sent as written, and one written with a point or an
+exponent as the nearest double, or as `0` when that double is zero, as a SQL `Float` column compares it; a `float` or
+`half_float` field then rounds it to its own format (`docs/databases.md`).
 
 - **Reason:** A database error on an out-of-range number is a user mistake surfacing late. One stated spelling is
   answered alike on every backend. The reading and the comparison with the earlier behaviour are in
@@ -923,7 +931,8 @@ own format (`docs/databases.md`).
 
 "Empty" means NULL on SQL, and also `''` on a SQL column that stores text, whatever type the column is declared as: one
 whose SQL type is a string type (also behind a `TypeDecorator`; an `Enum` only when `''` is one of its values), or an
-expression without a SQL type that is declared a string. On OpenSearch it is a missing field.
+expression without a SQL type that is declared a string. Oracle stores `''` as NULL, so there it is NULL alone. On
+OpenSearch it is a missing field.
 
 - **Reason:** Users do not tell NULL from an empty string. What each database answers when a column that stores no
   text is compared with `''` is in docs/decisions/004-numbers-and-the-empty-string-on-the-sql-servers.md.
@@ -1561,7 +1570,7 @@ fixed; (2) a value whose format a date or number column cannot read is `invalid_
 several words, `!` or quotes on an OpenSearch date column (PRD-F34) or number column (PRD-F33); (3) a readable value
 outside the range is `invalid_date` for a day after the last day (PRD-F24) and `invalid_number` for a number its SQL
 column does not take (PRD-F25: outside an integer's range, signed or unsigned, or of more than 38 digits in all on SQL
-Server on a `Numeric` column, or of more than 16,383 digits after the decimal point on any backend); (4) every other
+Server on a `Numeric` column, or wider than DuckDB compares with the column, or outside an Oracle `NUMBER`, or of more than 16,383 digits after the decimal point on any backend); (4) every other
 filter error, a boolean value outside PRD-F43's set included, is `invalid_filter`; (5) only then, a page of PRD-C12 is
 `page_out_of_range`, since it needs a valid count.
 
@@ -1570,7 +1579,7 @@ the column searches in the request's order (within one column the plain search, 
 the ColumnControl list), then the SearchBuilder tree's criteria in document order. Within step 3, a mistake against a
 limit of every column comes before a number the column's own type does not take: a day after the last day of PRD-F24
 or a number with more digits after the point than PRD-F25 allows, in read order, then a whole number outside an
-SQL integer column's range or more than 38 digits on SQL Server (PRD-F25), or a number an OpenSearch field type refuses
+SQL integer column's range, more than 38 digits on SQL Server, wider than DuckDB compares or outside an Oracle `NUMBER` (PRD-F25), or a number an OpenSearch field type refuses
 (PRD-D23), in read order.
 A refused order entry (PRD-O1, PRD-D6) is a mistake of step 4, so a mistake of step 1, 2 or 3 anywhere in the request
 is answered before it.
@@ -1901,7 +1910,8 @@ leaves the dependency; it is no 422, since a disconnect is neither the integrato
 #### PRD-A10
 
 The FastAPI dependency answers 422 on `MalformedRequestError`. The body carries `draw` whenever `draw` parsed as a valid
-integer (PRD-P10), and leaves it out when `draw` itself is the malformed part.
+integer (PRD-P10), and leaves it out when `draw` itself is the malformed part. It carries the error's `event` always,
+and its `parameter` when it names one, so a client tells the mistakes apart without reading `message`.
 
 - **Reason:** The structural/user split of PRD-E6; a client that matches answers by `draw` can still match a 422.
   Owner's decision of 2026-11-19. 422 and the `detail` body follow FastAPI, which answers its own request validation
@@ -1955,6 +1965,19 @@ reference that does not resolve.
   2026-11-29.
 - **Priority:** should
 
+#### PRD-A14
+
+The first time a process answers from a SQL dialect and driver that the library's tests do not run, it logs one
+WARNING, `datatables_untested_backend`, that names them. The README's table of supported, untested and unsupported
+backends is generated from the same list, and a check fails when they differ.
+
+- **Reason:** An adopter on a combination nobody ran gets no other signal that the engine-specific SQL falls back to
+  generic forms. It is a log event, as the library's other events are, and it is logged once per process, since
+  neither SQLAlchemy nor Django warns on an untested combination. The server's version is not matched: it is unknown
+  before the first connect, and matching it would warn most adopters on every start
+  ([decision 024](decisions/024-the-backend-registry.md)). Owner's decision of 2026-12-15 (issue #443).
+- **Priority:** should
+
 ### 4.9 Packaging and quality (Q)
 
 #### PRD-Q1
@@ -1966,9 +1989,10 @@ The distribution is `datatables-backend` and the import `datatables_backend`.
 
 #### PRD-Q2
 
-Extras are `[sqlalchemy]`, `[sqlalchemy-async]`, `[opensearch]`, `[opensearch-async]` and `[fastapi]`. An async extra
-adds to its backend what async use needs (`greenlet` for SQLAlchemy's asyncio module, `aiohttp` for opensearch-py's
-async client); async SQL still needs the database's own async driver.
+Extras are `[sqlalchemy]`, `[sqlalchemy-async]`, `[opensearch]`, `[opensearch-async]`, `[elasticsearch]`,
+`[elasticsearch-async]` and `[fastapi]`. An async extra adds to its backend what async use needs (`greenlet` for
+SQLAlchemy's asyncio module, `aiohttp` for opensearch-py's and elasticsearch-py's async clients); async SQL still needs
+the database's own async driver.
 
 - **Reason:** One install per need.
 - **Priority:** must
@@ -2034,8 +2058,8 @@ Fully typed (`py.typed`), checked with basedpyright and ruff.
 #### PRD-Q11
 
 Tests go through the public API (`parse_request`, then `fetch` or `fetch_sync`): SQL on SQLite (sync and aiosqlite) by
-default, PostgreSQL, SQL Server and MySQL in CI containers, OpenSearch on the request bodies built and against a
-container.
+default, PostgreSQL, SQL Server, MySQL, MariaDB and Oracle in CI containers and DuckDB (sync) in a CI job of its own, OpenSearch
+on the request bodies built and against a container.
 
 - **Reason:** Behaviour, not implementation, is what users rely on; dialect differences only show on real databases, and
   the code already has a MySQL path.
@@ -2074,14 +2098,19 @@ by a live leg of CI that runs the whole live suite. OpenSearch before 2.19 is no
   The other measurements are in `docs/decisions/001-opensearch-case-folding-beyond-ascii.md`.
 - **Priority:** must
 
-### 4.10 Later (L)
+### 4.10 Elasticsearch (L)
 
 #### PRD-L1
 
 An Elasticsearch backend behind the same contract.
 
-- **Reason:** Same users as OpenSearch; the 8.x/9.x clients changed the `body=` API, so it needs a thin client adapter.
-- **Priority:** later
+- **Reason:** Same users as OpenSearch. The OpenSearch backend answers it through elasticsearch-py, whose clients kept
+  `body=` on `search` and `count`; what differed was the answer object (no `Mapping`, read from its `body`) and
+  `field_caps` (a list of `fields`, no `params`), SPEC-L1.1 and SPEC-L1.2. CI runs the live suite on 9.5.7 and 8.19.26;
+  an 8.x server needs elasticsearch-py 8 (client 9 is refused, MEASURED 2026-12-16), and elasticsearch-py 8.19 is the
+  oldest client tested. Where Elasticsearch answers otherwise than OpenSearch, section 5 says so and
+  `docs/databases.md` gives the measurements. Not tested: security, Serverless, Elastic Cloud, several nodes.
+- **Priority:** should
 
 ## 5. Stated differences
 
@@ -2104,10 +2133,13 @@ decides. Each difference is stated here; every other answer is the same.
   DataTables' client searches it.
   - **Between:** Server and DataTables' client
   - **Requirement:** PRD-F41
-- A timezone-aware column on SQLite or in a MySQL `DATETIME` stores no offset, so its stored time is read as UTC and the
-  app must write UTC; a MySQL `TIMESTAMP` gives the UTC day only under a `+00:00` session `time_zone` (documented by
-  MySQL, MEASURED by SPEC-F21.12's test); PostgreSQL and SQL Server store the instant.
-  - **Between:** SQLite and MySQL, and the other backends
+- A timezone-aware column on SQLite, in a MySQL `DATETIME` or in the Oracle `DATE` SQLAlchemy creates for a
+  `DateTime(timezone=True)` stores no offset, so its stored time is read as UTC and the app must write UTC; a MySQL
+  `TIMESTAMP` gives the UTC day only under a `+00:00` session `time_zone` (documented by MySQL, MEASURED by
+  SPEC-F21.12's test); PostgreSQL, SQL Server and an Oracle `TIMESTAMP WITH TIME ZONE` store the instant
+  (python-oracledb writes an aware value's wall time in the session's zone, so the app writes UTC under a UTC session
+  there).
+  - **Between:** SQLite, MySQL and Oracle, and the other backends
   - **Requirement:** PRD-F21
 - The global search skips a boolean column; DataTables' client and SvelteDT's local source search its rendered text.
   - **Between:** Server, and DataTables' client and SvelteDT's local source
@@ -2156,6 +2188,32 @@ decides. Each difference is stated here; every other answer is the same.
 - On SQLite, case folds for ASCII letters only.
   - **Between:** SQLite and PostgreSQL, MySQL, SQL Server
   - **Requirement:** PRD-F9
+- On DuckDB only `fetch_sync` runs: DuckDB has no async driver, and SQLAlchemy refuses an async engine over
+  duckdb-engine. The README lists DuckDB async as unsupported.
+  - **Between:** DuckDB and the other SQL databases
+  - **Requirement:** PRD-A12
+- On DuckDB a number is `invalid_number` on a `Numeric` column when the more digits before the point of the number and
+  the column, and the more after it, are over 38 together: on a `Numeric(20, 2)`, `0.` followed by 21 digits, or 37
+  digits before the point. DuckDB compares two decimals in one type of at most 38 digits and fails the query past it;
+  PostgreSQL, MySQL and MariaDB answer.
+  - **Between:** DuckDB and PostgreSQL, MySQL, MariaDB
+  - **Requirement:** PRD-F25
+- On Oracle an empty string is NULL: Oracle stores a `''` as NULL, so a row written with one reads `None`, and
+  "empty" is NULL alone.
+  - **Between:** Oracle and the other SQL databases
+  - **Requirement:** PRD-F26
+- On Oracle a decimal keeps no trailing zeros in its search text (`12.5` for 12.50, as on SQLite), and a
+  `BINARY_DOUBLE` or `BINARY_FLOAT` is searched as its value rounded to 15 or 7 significant digits, so 0.1 + 0.2 is
+  `0.3`: Oracle has no shortest text of a binary float. A binary float that a `NUMBER` cannot hold, and NaN or
+  infinity, keep Oracle's own text (`9.9999999999999997E+199`, `Nan`, `Inf`).
+  - **Between:** Oracle and PostgreSQL, MySQL, MariaDB, SQL Server
+  - **Requirement:** PRD-F23
+- On Oracle a number is `invalid_number` on a number column other than a `BINARY_DOUBLE` or `BINARY_FLOAT` (an untyped
+  expression and a type of the app's own over an integer included) when an Oracle `NUMBER` cannot hold it: a size of
+  1e126 or more, a nonzero size below 1e-130, or more than 40 significant digits. python-oracledb refuses to bind it;
+  PostgreSQL, MySQL and MariaDB answer.
+  - **Between:** Oracle and PostgreSQL, MySQL, MariaDB
+  - **Requirement:** PRD-F25
 - On OpenSearch 3.0 and 2.19, case folds for ASCII letters only in a substring search and in an exact match; from 3.1 on
   it folds letters outside ASCII too. So `äpf` and `=` `äpfel` find `ÄPFEL` from 3.1 on and not before. A whole word on
   an analysed column folds as its analyser does on every version: the word `äpfel` finds `ÄPFEL` everywhere.
@@ -2257,8 +2315,8 @@ decides. Each difference is stated here; every other answer is the same.
 - A number's search text is spelled by the database: SQLite writes a whole float as `17.0`, exponents read `1.0e+20`,
   `1e+20`, `1e20` or `1E+20`, MySQL writes 1e-7 as `0.0000001` and a single-precision `FLOAT` with six digits
   (1234567 as `1234570`, which the table shows too; so does MariaDB), and a decimal keeps its trailing zeros
-  except on SQLite.
-  - **Between:** SQLite, PostgreSQL, MySQL, MariaDB and SQL Server
+  except on SQLite and Oracle (Oracle's entry above).
+  - **Between:** SQLite, PostgreSQL, MySQL, MariaDB, SQL Server and Oracle
   - **Requirement:** PRD-F23
 - SearchBuilder's values are read with their HTML escapes turned back (PRD-F27), as DataTables 3's SearchBuilder 2
   sends them. DataTables 2's SearchBuilder 1 turns them into characters itself, so a value that still holds `&amp;`,
@@ -2320,6 +2378,22 @@ decides. Each difference is stated here; every other answer is the same.
   docs/decisions/011-opensearch-number-kinds.md.
   - **Between:** SQL and OpenSearch
   - **Requirement:** PRD-F25, PRD-E7, PRD-D23
+- On Elasticsearch a number column whose declared kind does not match its field's mapping sends a number outside the
+  field's range as on OpenSearch, and Elasticsearch answers it with no row and no error where OpenSearch refuses the
+  request; `-1` in a list on an `unsigned_long` declared another kind finds nothing where OpenSearch finds the document
+  holding 2^64-1. With the right kind both answer `invalid_number` (SPEC-L1.6).
+  - **Between:** OpenSearch and Elasticsearch
+  - **Requirement:** PRD-F25, PRD-D23
+- On Elasticsearch a `keyword` field mapped `index: false` answers a substring search from its doc values, a scan of
+  every document, where OpenSearch finds nothing and the start-up check refuses the column; a `wildcard` field sorts
+  right, so the check lets a column sort by it on Elasticsearch only (SPEC-L1.3, SPEC-L1.7).
+  - **Between:** OpenSearch and Elasticsearch
+  - **Requirement:** PRD-D8
+- On Elasticsearch 8.19 case folds for ASCII letters only in a substring search and in an exact match, as on OpenSearch
+  before 3.1; Elasticsearch 9.5.7 folds letters outside ASCII too (SPEC-L1.7; 9.0 to 9.4 are not run, INFERRED to fold
+  as 9.5.7 does).
+  - **Between:** Elasticsearch 8.19 and Elasticsearch 9; Elasticsearch 8.19 and OpenSearch from 3.1 on
+  - **Requirement:** PRD-F9
 - On OpenSearch a `float` or `half_float` field rounds a tiny positive number (`1e-50` on `float`) to zero, so `=` and a
   list with it find a document holding 0.0; a `float` range rounds the bound to the nearest float, a `half_float` range
   in the direction of the range. A document indexed with such a number holds 0.0 in the field while its row shows the
@@ -2363,8 +2437,8 @@ decides. Each difference is stated here; every other answer is the same.
 - A route that takes `DTParams` as its plain body answers any refusal with FastAPI's own 422, which echoes what it
   refuses as `input`, the whole request or one field of it, search text included, and reads only a body sent as
   `application/json`: neither a form nor DataTables' `submitAs: 'json'` request, which keeps the form Content-Type.
-  `DataTablesParams` answers 422 with a message that names at most a parameter, never a value, and the `draw` when it
-  could be read (PRD-A10), and reads both (PRD-A9).
+  `DataTablesParams` answers 422 with a message that names at most a parameter, never a value, its `event`, the
+  `parameter` when it names one, and the `draw` when it could be read (PRD-A10), and reads both (PRD-A9).
   - **Between:** A plain `DTParams` body and the dependency `DataTablesParams`
   - **Requirement:** PRD-E6, PRD-A9, PRD-A10
 

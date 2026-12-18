@@ -14,7 +14,7 @@ and the entry gives one line and a link. How an entry is known is one of:
 - **unknown:** nobody has measured it or found a source for it; it is listed so that nobody assumes.
 
 PRD section 5 lists the same differences from the requirements' side. Each of its differences that names an engine
-or an OpenSearch setting has an entry below.
+or an OpenSearch or Elasticsearch setting has an entry below.
 
 ## PostgreSQL
 
@@ -292,6 +292,127 @@ or an OpenSearch setting has an entry below.
   error text (`docs/decisions/005-the-largest-request-the-bounds-allow.md`).
 - **Requirement:** PRD-C17.
 
+## DuckDB
+
+CI's `duckdb` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on a
+DuckDB file through duckdb-engine, at the versions `uv.lock` pins (DuckDB 2.0.1, duckdb-engine 0.17.0 on 2026-12-15).
+A day of a `DateTime` is its date and a timezone-aware column's day is its UTC day, by DuckDB's own forms
+(`src/datatables_backend/sqlalchemy.py`, `_day_text_duckdb` and `_utc`); the generic ones kept a timestamp's time
+and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the run on issue #440).
+
+### Only `fetch_sync` runs
+
+- **What you see:** DuckDB's Python package has no async driver, so `fetch` cannot run on it: SQLAlchemy's
+  `create_async_engine('duckdb:///data.db')` raises `InvalidRequestError`. The README lists DuckDB async as
+  unsupported. An async app runs `fetch_sync` in a worker thread.
+- **Example:** `await table.fetch(params, session)` has no `AsyncSession` over DuckDB to run on.
+- **How it is known:** READ in SQLAlchemy 2.0's `AsyncEngine.__init__` (`sqlalchemy/ext/asyncio/engine.py`), which
+  requires `dialect.is_async`; MEASURED in the run on #440 (every async test errored). The `duckdb` job leaves
+  `DTB_SQL_ASYNC_URL` unset, and the async tests skip there with the reason.
+- **Requirement:** PRD-A12.
+
+### A number wider than DuckDB compares with the column is refused
+
+- **What you see:** DuckDB compares two decimals in one type of at most 38 digits, with the more digits before the
+  point of the two and the more after it, and fails the query when that needs more. The library answers such a number
+  with `invalid_number`, naming the column's digits. A `Numeric` without a precision is DuckDB's `DECIMAL(18, 3)`.
+- **Example:** on a `Numeric(20, 2)`, `=` `0.` followed by 21 ones is refused (18 + 21 digits); 20 ones are answered.
+- **How it is known:** MEASURED 2026-12-15 on DuckDB 2.0.1 (`Casting value "12345678901234567.89" to type
+  DECIMAL(38,38) failed`); pinned by SPEC-F25.17 in the `duckdb` job.
+- **Requirement:** PRD-F25.
+
+### duckdb-engine passes a `Decimal` through a float, both ways
+
+- **What you see:** duckdb-engine leaves SQLAlchemy's `supports_native_decimal` off, so a `Numeric` value goes through
+  a float when it is written and when it is read: 12345678901234567.89 written to a `DECIMAL(20, 2)` is stored as
+  12345678901234567.68, and a row holding it comes back in `data` as 12345678901234568. The library sends its own
+  search numbers as text cast to `DECIMAL`, so a search compares exactly either way. For exact rows, set
+  `engine.dialect.supports_native_decimal = True` right after `create_engine`, before the engine's first statement:
+  set later, it changes nothing, as SQLAlchemy has cached the conversions (the tests set it on the dialect class).
+  Reported upstream as [duckdb_engine#1411](https://github.com/Mause/duckdb_engine/issues/1411).
+- **Example:** with the flag off, `=` `12345678901234567.89` finds the row holding it and not the one holding
+  12345678901234567.90, and the row it finds shows `12345678901234568`.
+- **How it is known:** MEASURED 2026-12-15 on DuckDB 2.0.1, duckdb-engine 0.17.0 and SQLAlchemy 2.1.9, both with the
+  flag set before the first statement (exact) and after it (unchanged); READ in duckdb-engine's `Dialect`, which does
+  not set the flag and maps `Numeric` to SQLAlchemy's plain `Numeric`. SPEC-F25.17's test pins the search and today's read in the `duckdb` job.
+- **Requirement:** PRD-F25, PRD-R1.
+
+### Reflection fails on SQLAlchemy 2.1
+
+- **What you see:** a table loaded with `autoload_with=` fails under SQLAlchemy 2.1, as duckdb-engine's reflection
+  queries `pg_catalog.pg_collation`, which DuckDB lacks. Declare the table's columns instead.
+- **Example:** `Table('people', MetaData(), autoload_with=connection)` raises `ProgrammingError`.
+- **How it is known:** MEASURED 2026-12-15 on duckdb-engine 0.17.0 with SQLAlchemy 2.1.9; the two reflecting tests are
+  a strict xfail in the `duckdb` job.
+- **Requirement:** PRD-A7.
+
+## Oracle
+
+CI's `oracle` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on
+Oracle Database Free 23.26.4 through python-oracledb, sync and async (`oracle+oracledb` and `oracle+oracledb_async`).
+The measurements below are of that release with python-oracledb 26.2.0 and SQLAlchemy 2.1.9, MEASURED 2026-12-16
+unless an entry says otherwise.
+
+### An empty string is NULL
+
+- **What you see:** Oracle stores `''` in a text column as NULL. A row written with `''` comes back with `None`, and
+  "empty" (PRD-F26) is NULL alone: `null` finds those rows, and an option list has one empty entry for them. Where
+  another database tells `''` from NULL, Oracle cannot.
+- **Example:** a row written with `email = ''` shows `email: None` in `data`, and `= ''` is never true in Oracle's SQL,
+  so the library writes "empty" as `IS NULL` there (`_empty` in `src/datatables_backend/sqlalchemy.py`).
+- **How it is known:** MEASURED in the `oracle` job: a row written with `''` reads back `None`, and
+  `NOT (x IS NULL OR x = '')` dropped every row of an option list before the library wrote `IS NULL` alone. Pinned by SPEC-R7.1's and SPEC-F26.3's
+  tests and the reference property there.
+- **Requirement:** PRD-F26.
+
+### A date and a number are searched by a fixed text, not by `CAST`
+
+- **What you see:** Oracle's `CAST` to text follows the session's NLS settings and writes a date as `05-MAR-24`, a
+  number below one without its zero (`.7`) and a `BINARY_DOUBLE` with an exponent (`1.7E+001`). The library writes
+  each itself with `TO_CHAR`: a date as `YYYY-MM-DD`, a date-time as `YYYY-MM-DD HH24:MI:SS`, a number whole with its
+  zero (`0.7`, `12.5`), so the search finds what the table shows. A `NUMBER(10, 2)` keeps no trailing zeros: 12.50 is
+  `12.5`, as on SQLite. A `BINARY_DOUBLE` is rounded to 15 significant digits and a `BINARY_FLOAT` to 7 first, as
+  Oracle has no shortest text of a binary float: a value that needs 16 or 17 digits, such as 0.1 + 0.2, which the
+  table shows as 0.30000000000000004, is searched as `0.3`. A binary float a `NUMBER` cannot hold (a size above 1e125
+  or below 1e-125), NaN and infinity keep Oracle's own text: 1e200 is `9.9999999999999997E+199`. Oracle's `FLOAT`,
+  `REAL` and `DOUBLE PRECISION` are decimal numbers and are written whole.
+- **Example:** a `BINARY_DOUBLE` holding 0.7 is found by `0.7`; its full text is `.69999999999999996`.
+- **How it is known:** MEASURED (`CAST`, `TO_CHAR(x, 'TM9')` and the session's `NLS_DATE_FORMAT` of `DD-MON-RR`);
+  pinned by `test_a_number_as_the_table_shows_it_finds_its_row` and the date searches of `tests/test_sql.py` in the
+  `oracle` job.
+- **Requirement:** PRD-F23.
+
+### A number an Oracle `NUMBER` cannot hold is refused
+
+- **What you see:** a `NUMBER`, which Oracle's `FLOAT` is too, holds no size of 1e126 or more, none nearer to zero than
+  1e-130 but zero, and 40 significant digits. python-oracledb refuses to bind such a number (`DPY-4003`), a float too,
+  so the library answers it with `invalid_number` on any number column but a `BINARY_DOUBLE` or `BINARY_FLOAT`, which
+  takes any number a request may carry. An untyped expression and a type of the app's own over an integer, whose
+  bounds go as floats, are bounded alike.
+- **Example:** on a `Numeric(32, 2)` column `=` 41 ones is refused, and 40 ones are answered; on a `FLOAT` column `=`
+  `1e126` and `=` `1e-131` are refused.
+- **How it is known:** MEASURED by binding each bound through python-oracledb; pinned by SPEC-F25.18 in the `oracle`
+  job.
+- **Requirement:** PRD-F25.
+
+### An aware value is written without its offset
+
+- **What you see:** python-oracledb writes an aware datetime's wall time and drops its offset, without converting it.
+  SQLAlchemy creates a `DateTime(timezone=True)` column as a `DATE` on Oracle, which stores no offset, so 23:30 at
+  +02:00 is stored as 23:30 and the app must write UTC, as on SQLite and a MySQL `DATETIME`. A column of Oracle's
+  `TIMESTAMP WITH TIME ZONE` (SQLAlchemy's `oracle.TIMESTAMP(timezone=True)`) stores an offset, but the one Oracle
+  gives the written wall time is the session's: 23:59 UTC written from a session at -10:00 is stored as 23:59 -10:00.
+  Such a column is matched by its UTC day (`SYS_EXTRACT_UTC`), as on PostgreSQL, so the app writes UTC under a UTC
+  session, or writes the offset in SQL (`FROM_TZ`). The library's own day bounds are given UTC with `FROM_TZ`, so a
+  filter compares the instant the column stores. Rows come back as naive datetimes.
+- **Example:** `Column('seen', DateTime(timezone=True).with_variant(oracle.TIMESTAMP(timezone=True), 'oracle'))`
+  keeps an offset on Oracle and the generic type elsewhere; the tests write their UTC times and then set the offset
+  with `FROM_TZ(CAST(seen AS TIMESTAMP), '+00:00')` (`tests/conftest.py`, `zones_back_on_oracle`).
+- **How it is known:** MEASURED (`user_tab_columns` lists the generic column as `DATE`; the values above read back
+  through `TO_CHAR(..., 'TZH:TZM')`); the UTC-day tests run on the zoned column in the `oracle` job, among them
+  SPEC-F42.2's test, with a value stored at -05:00.
+- **Requirement:** PRD-F21, PRD-F42.
+
 ## Every SQL database
 
 ### What a database folds beyond ASCII letters and accents
@@ -342,9 +463,10 @@ or an OpenSearch setting has an entry below.
   `17.0` for a whole float on SQLite only, an exponent as `1.0e+20`, `1e+20`, `1e20` or `1E+20`, `0.0000001` for
   1e-7 on MySQL, and a decimal's trailing zeros (`12.50`), which SQLite drops. A search for `17.0` finds the float
   17.0 on SQLite and a decimal 17.00 elsewhere. MySQL and MariaDB show a single precision `FLOAT` with six digits
-  (see its entry). The rule is in [Types and matching](rules.md#types-and-matching).
+  (see its entry). Oracle's spelling is the library's own, as its `CAST` follows the session (see its entry). The
+  rule is in [Types and matching](rules.md#types-and-matching).
 - **Example:** a `Numeric(10, 2)` column holding 12.50: the search `12.50` finds it on PostgreSQL, MySQL and SQL
-  Server and not on SQLite, which writes `12.5`; the search `12.5` finds it on all four.
+  Server and not on SQLite or Oracle, which write `12.5`; the search `12.5` finds it on all five.
 - **How it is known:** MEASURED 2026-11-23 on SQLite 3.53.1, PostgreSQL 18.7 and MySQL 8.4.13, and 2026-11-24 on
   SQL Server 2022 (`docs/decisions/006-number-search-text.md`); the double, the single precision and the decimal case
   are pinned by `tests/test_sql.py` (`test_a_number_as_the_table_shows_it_finds_its_row`), which every SQL job of CI
@@ -950,6 +1072,101 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
   3.10.0 and 2.19.7.
 - **Requirement:** PRD-F11.
 
+## Elasticsearch
+
+The OpenSearch backend answers Elasticsearch through elasticsearch-py, with the same `SearchTable` and `IndexColumn`
+(`datatables_backend.elasticsearch` offers them under that name, the same objects). Every entry under
+[OpenSearch](#opensearch) holds for Elasticsearch too, unless an entry below says otherwise. CI's `elasticsearch` job
+runs `tests/test_opensearch_live.py`, `tests/test_reference_opensearch.py` and `tests/test_sveltedt_fixtures.py` on
+Elasticsearch 9.5.7 with elasticsearch-py 9.6.2 and on 8.19.26 with the newest 8.x client (8.19.3 on 2026-12-16),
+security off. The measurements below are of those releases, MEASURED 2026-12-16 unless an entry says otherwise. The
+log events `opensearch_answer_partial`, `opensearch_answer_unverifiable` and `opensearch_answer_no_shard` fire for
+Elasticsearch too, under those names.
+
+### An 8.x server needs elasticsearch-py 8
+
+- **What you see:** elasticsearch-py 9 fails on an Elasticsearch 8 server: the first request is answered 400. The client
+  sends `compatible-with=9` (READ, elasticsearch-py 9.6.2's `_sync/client/_base.py`), which an 8.x server does not
+  serve (INFERRED from the 400). elasticsearch-py 8.19 answers both 8.19 and 9.x. The `elasticsearch`
+  extra installs the newest client, 9 today.
+- **What to do:** on an 8.x server, pin the client: `pip install 'datatables-backend[elasticsearch]' 'elasticsearch<9'`
+  (`elasticsearch[async]<9` for the async client). Elasticsearch before 8.19 is not tested.
+- **How it is known:** MEASURED 2026-12-16 on dtb-vm: client 9.6.2 against 8.19.26 fails every test at the first index
+  creation (`BadRequestError(400)`); client 8.19.0 passes the live suite on 8.19.26 and on 9.5.7 (466 tests each).
+  CI's 8.19.26 leg runs client 8.x and checks it.
+- **Requirement:** PRD-L1, PRD-Q2.
+
+### A number outside the range of a wrongly declared field finds nothing
+
+This is the [OpenSearch entry](#a-number-outside-the-range-of-a-wrongly-declared-field-fails-the-request) with
+Elasticsearch's answers. The library refuses the same numbers with the right kind declared.
+
+- **What you see:** a column whose declared kind does not match the field, such as `double` over an `integer` field,
+  sends a number the field cannot hold; Elasticsearch answers it with no row and no error, where OpenSearch fails the
+  request with a 400. A 255-digit number on a `float` field finds nothing the same way. `-1` in a list on an
+  `unsigned_long` field declared another kind finds nothing, where OpenSearch finds the document holding 2^64-1.
+- **What to do:** declare the field's own kind (PRD-D23); the start-up check `check_mapping` finds a wrong one.
+- **How it is known:** pinned by `tests/test_opensearch_live.py` (SPEC-L1.6), which CI's `elasticsearch` job runs on
+  9.5.7 and 8.19.26.
+- **Requirement:** PRD-F25, PRD-D23.
+
+### A wildcard field sorts right, and a keyword field that is not indexed is searched from its doc values
+
+This is the [OpenSearch entry](#a-wildcard-field-sorts-wrongly-and-a-string-field-that-is-not-indexed-finds-no-substring)
+with Elasticsearch's answers.
+
+- **What you see:**
+  - A `wildcard` field sorts right in both directions, so `check_mapping` lets an orderable column and the key sort
+    by one when the answer comes from Elasticsearch (it reads the `x-elastic-product` header elasticsearch-py checks).
+    A `wildcard` field still takes no `doc_values` parameter: its doc values are always on. An option list
+    (`options=True`) on one is still refused, as its counts are not tested on Elasticsearch.
+  - A `keyword` field mapped `index: false` answers `contains`, `starts` and `ends` from its doc values, so it finds
+    what an indexed field finds, and `check_mapping` lets a searchable column read it (`_field_caps` calls it
+    searchable). Such a search reads the doc values of every document: it costs a scan of the index.
+- **What to do:** nothing for the sort. Index a `keyword` field that is searched often by substring. A proxy that
+  drops the `x-elastic-product` header, or a client wrapper that returns plain dicts, makes the check read the answer
+  as OpenSearch's: it then refuses a sort on a `wildcard` field. An unindexed `keyword` still fits: the check reads
+  whether it is searchable from `_field_caps`, which says it is on Elasticsearch, header or not.
+- **How it is known:** pinned by `tests/test_opensearch_live.py` (SPEC-L1.3, SPEC-L1.7), which CI's `elasticsearch`
+  job runs on 9.5.7 and 8.19.26. The cost of the scan: INFERRED, not measured.
+- **Requirement:** PRD-D8.
+
+### Elasticsearch 8.19 folds ASCII letters only
+
+- **What you see:** as on OpenSearch 3.0 and 2.19, Elasticsearch 8.19 folds ASCII letters only in a substring search
+  and an exact match, so `äpf` and `=` `äpfel` do not find `ÄPFEL`; Elasticsearch 9 folds them, as OpenSearch 3.1 does.
+  The [OpenSearch entry](#opensearch-30-and-219-fold-ascii-letters-only-and-219-is-slow-on-long-exact-matches) gives
+  the rule; how fast 8.19 is on long exact matches is not measured.
+- **How it is known:** pinned by `tests/test_opensearch_live.py`, which CI's `elasticsearch` job runs on 9.5.7 and
+  8.19.26. 9.0 to 9.4: INFERRED to fold as 9.5.7 does, not run.
+- **Requirement:** PRD-F9.
+
+### The start-up check needs a privilege to read field types
+
+- **What you see:** `check_mapping` calls `_field_caps`, which Elasticsearch allows a user with the index privilege
+  `view_index_metadata` or `read` on the index. Without one the server answers 403, and the check returns
+  `False` and logs `datatables_mapping_not_checked`, as on OpenSearch; its message names `view_index_metadata or
+  read`, because the refusal came through elasticsearch-py. Elasticsearch's 403 carries no `x-elastic-product`
+  header, so the header does not decide which privilege the message names.
+- **How it is known:** MEASURED 2026-12-17 on 9.5.7 with security on, through elasticsearch-py 9.6.2, a one-off run
+  outside CI (CI runs with security off): a user whose role holds only `monitor` on the index gets 403
+  `security_exception` without `x-elastic-product` (which the 200 answers carry), and the check returns `False` and
+  logs the message above; a user holding only `view_index_metadata`, or only `read`, gets `True`. The privileges are
+  also those of the "Required privileges" of Elasticsearch's field capabilities API page (READ 2026-12-16,
+  https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-field-caps). The 403 path and its message:
+  pinned by `tests/test_opensearch_mapping.py` (SPEC-L1.8).
+- **Requirement:** PRD-D8.
+
+### Not tested: security, Serverless, Elastic Cloud and cross-cluster search
+
+- **What you see:** nothing is known to differ, and nothing is run in CI, beyond the one-off run of the start-up
+  check's 403 above. CI's clusters have security off, run one node and
+  are no Serverless or Elastic Cloud deployment. A cross-cluster answer that reports a failed remote cluster
+  (`_clusters.failed`) is partial and raises `PartialResultError`, as a skipped one does on both servers (READ,
+  `opensearch.py`'s `_lost_clusters`; pinned by `tests/test_opensearch.py` with a recorded answer).
+- **How it is known:** unknown, beyond the recorded answer.
+- **Requirement:** PRD-L1, PRD-E9.
+
 ## Every backend
 
 ### An exact match on a column that is not folded follows the collation or the mapping
@@ -978,7 +1195,7 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
   `mariadb+pymysql` and `mariadb+aiomysql` URLs, which make SQLAlchemy's dialect name `mariadb`; the `mysql+` URLs
   against a MariaDB server name it `mysql` and are not run. `mysqlclient` is run sync only, against MySQL 8.4.
 - **How it is known:** READ in `.github/workflows/ci.yml` (jobs `tests`, `postgresql`, `postgresql-psycopg2-asyncpg`,
-  `mysql`, `mysql-mysqlclient`, `mariadb`, `sqlserver`, `opensearch`).
+  `mysql`, `mysql-mysqlclient`, `mariadb`, `duckdb`, `oracle`, `sqlserver`, `opensearch`).
 - **Requirement:** PRD-Q2 (the database's own driver is the adopter's to install).
 
 ### The library sets no timeout; each engine has its own
@@ -993,6 +1210,8 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
   | MySQL | `max_execution_time` (session or global), or the `MAX_EXECUTION_TIME(N)` hint | ms | the statement is stopped with an error; it applies to `SELECT` only, which is all the library sends |
   | MariaDB | `max_statement_time` (session or global) | s | the statement is stopped with an error |
   | SQL Server | pyodbc's `Connection.timeout`, set on each new connection (SQLAlchemy's `connect` event) | s | `OperationalError` with SQLSTATE HYT00 or HYT01 |
+  | Oracle | python-oracledb's `Connection.call_timeout`, set on each new connection (SQLAlchemy's `connect` event) | ms | `DatabaseError`; in thin mode the driver closes the connection (`DPY-4011`) |
+  | DuckDB | none; `DuckDBPyConnection.interrupt()` from another thread stops the running query | | unknown: not run |
   | SQLite | none; a progress handler (`set_progress_handler` on each new connection) can stop a query | | `sqlite3.OperationalError: interrupted` |
   | OpenSearch, client | opensearch-py's `timeout` (default 10) | s | `ConnectionTimeout` |
   | OpenSearch, cluster | `search.default_search_timeout`; `search.cancel_after_time_interval` stops the request and cancels its tasks | time unit | a search that timed out answers with `timed_out: true` and part of the hits; `fetch` raises `PartialResultError` |
@@ -1000,12 +1219,15 @@ both. OpenSearch before 2.19 is not tested. The suite also passed once on each o
 - **Example:** on SQLite with 400,000 rows, a progress handler that stops a query after 10 ms made `fetch_sync` of a
   global search raise SQLAlchemy's `OperationalError` wrapping `sqlite3.OperationalError: interrupted`, after 0.01 s.
 - **How it is known:** the SQLite row is MEASURED 2026-11-29 (SQLAlchemy 2.1.9, Python 3.14, a scratch run of
-  `fetch_sync`). That psycopg's `QueryCanceled` is an `OperationalError` is READ in psycopg 3.3.9, and asyncpg's
-  mapping in SQLAlchemy 2.1.9 (`dialects/postgresql/asyncpg.py`, `_asyncpg_error_translate`). That `fetch` raises
+  `fetch_sync`). That psycopg's `QueryCanceled` is an `OperationalError` is READ in psycopg 3.3.9, and asyncpg's mapping
+  in SQLAlchemy 2.1.9 (`dialects/postgresql/asyncpg.py`, `_asyncpg_error_translate`). That `fetch` raises
   `PartialResultError` for `timed_out: true` is READ in `src/datatables_backend/opensearch.py` (`partial_answer`) and
-  pinned by `tests/test_opensearch.py` (SPEC-E9.4). That opensearch-py's `timeout` defaults to 10 seconds and raises
-  `ConnectionTimeout` is READ in opensearch-py 3.2.0 (`connection/base.py`, `exceptions.py`). The rest is documented,
-  not run: https://www.postgresql.org/docs/current/runtime-config-client.html (`statement_timeout`),
+  pinned by `tests/test_opensearch.py` (SPEC-E9.4). The Oracle row is MEASURED 2026-12-16 (python-oracledb 26.2.0 thin
+  mode, Oracle Database Free 23.26.4: `call_timeout = 200` stopped a two-second `DBMS_SESSION.SLEEP` after 0.4 s with
+  `DPY-4011`). That DuckDB 2.0.1's connection has `interrupt` is READ (its Python package), not run. That
+  opensearch-py's `timeout` defaults to 10 seconds and raises `ConnectionTimeout` is READ in opensearch-py 3.2.0
+  (`connection/base.py`, `exceptions.py`). The rest is documented, not run:
+  https://www.postgresql.org/docs/current/runtime-config-client.html (`statement_timeout`),
   https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html (`max_execution_time`),
   https://mariadb.com/docs/server/server-management/variables-and-modes/server-system-variables.md
   (`max_statement_time`), https://github.com/mkleehammer/pyodbc/wiki/Connection (`timeout`), and

@@ -14,7 +14,10 @@ requirements and milestones. Notes about the application this was derived from l
   mode (a broken link or anchor fails it); `docs/zensical.toml` lists its pages. Preview with
   `python -m http.server -d <new dir>/site`.
 - `uv sync --group recipes` installs Flask and Django for `tests/test_recipes.py` (the views of `docs/flask.md` and
-  `docs/django.md`); without it those tests skip. CI's 3.14 tests leg installs it.
+  `docs/django.md`); without it those tests skip. CI's 3.14 tests leg installs it, and the `duckdb` group, which
+  `scripts/test_backends_table.py`'s CI-leg check needs.
+- `uv run --frozen python scripts/backends_table.py` rewrites the README's backend table from
+  `src/datatables_backend/_backends.py` (`--check` only compares; `scripts/test_backends_table.py` runs it in CI).
 - `uv run --frozen python scripts/trace_check.py` checks that the specs in `spec/` trace to the PRD; its
   docstring lists every check.
 - `uv run pre-commit install` once per clone (it installs the pre-commit and commit-msg hooks);
@@ -30,31 +33,35 @@ requirements and milestones. Notes about the application this was derived from l
   `DTB_SQL_ASYNC_URL` naming a database called `dtb`, `dtb_test` or `dtb_test_...` (e.g. `postgresql+psycopg://...` and
   `postgresql+psycopg_async://...`) and `DTB_SQL_DIALECT` its dialect, and `TZ` naming a zone far from UTC on every
   database (CI uses `America/Adak`) and on PostgreSQL `PGTZ` too (CI uses `Pacific/Kiritimati`), or the timezone test
-  fails; or
-  `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py`
-  with `DTB_OPENSEARCH_URL`. SQL Server also needs Microsoft's ODBC Driver 18. The SQL tests own the tables
-  `dtb_test_people`, `dtb_test_tags`, `dtb_test_stamps` and `dtb_test_panes` (with its PostgreSQL enum type
-  `dtb_test_pane_level`), and the live OpenSearch tests own the indices `dtb-test-docs`, `dtb-test-docs-phrases`,
-  `dtb-test-docs-lines`, `dtb-test-docs-panes`, `dtb-test-docs-oracle` and `dtb-test-docs-sveltedt`: each run drops
-  them first.
+  fails; on Oracle the user is the database the name check reads (CI runs
+  `oracle+oracledb://dtb_test:...@127.0.0.1:1521/?service_name=FREEPDB1` and `oracle+oracledb_async://...`); DuckDB
+  needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has no async
+  driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; or
+  `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py` with
+  `DTB_OPENSEARCH_URL` naming an OpenSearch or an Elasticsearch cluster (the tests pick the client from its answer; an
+  8.x Elasticsearch needs `uv pip install 'elasticsearch[async]<9'` and `uv run --no-sync`). SQL Server also needs
+  Microsoft's ODBC Driver 18. The SQL tests own the tables `dtb_test_people`, `dtb_test_tags`, `dtb_test_stamps` and
+  `dtb_test_panes` (with its PostgreSQL enum type `dtb_test_pane_level`), and the live OpenSearch tests own the indices
+  `dtb-test-docs`, `dtb-test-docs-phrases`, `dtb-test-docs-lines`, `dtb-test-docs-panes`, `dtb-test-docs-oracle` and
+  `dtb-test-docs-sveltedt`: each run drops them first.
 
 The supported range is Python 3.12+ (tested on 3.12–3.15), Pydantic 2.10+ (2.12+ on 3.14 and 2.14+ on 3.15, the first
-with a wheel for each), SQLAlchemy 2.0.31+ (2.0.30 fails to import on 3.13), opensearch-py 2.6+, FastAPI 0.133+ and
-python-multipart 0.0.9+. FastAPI 0.133 is the first release without a `starlette<1.0` cap, so it is the oldest that runs
-with starlette 1.2+ (whose TestClient uses `httpx2`, which the dev group asks for). It still allows starlette 0.40.0,
-whose TestClient uses `httpx`. To check the minimum versions, build a resolver-consistent environment and run pytest
-with its own interpreter, as CI's `minimum-versions` job does. Its 3.12 leg, as below, also forces the lowest starlette
-through an override and adds `httpx`, as the 3.15 leg does. For another Python, change `-p 3.12` to it; on 3.13 and 3.14
-drop the override and `httpx`; on 3.14 pin `pydantic==2.12.0`, on 3.15 `pydantic==2.14.0`:
+with a wheel for each), SQLAlchemy 2.0.31+ (2.0.30 fails to import on 3.13), opensearch-py 2.6+, elasticsearch-py 8.19+,
+FastAPI 0.133+ and python-multipart 0.0.9+. FastAPI 0.133 is the first release without a `starlette<1.0` cap, so it is
+the oldest that runs with starlette 1.2+ (whose TestClient uses `httpx2`, which the dev group asks for). It still allows
+starlette 0.40.0, whose TestClient uses `httpx`. To check the minimum versions, build a resolver-consistent environment
+and run pytest with its own interpreter, as CI's `minimum-versions` job does. Its 3.12 leg, as below, also forces the
+lowest starlette through an override and adds `httpx`, as the 3.15 leg does. For another Python, change `-p 3.12` to it;
+on 3.13 and 3.14 drop the override and `httpx`; on 3.14 pin `pydantic==2.12.0`, on 3.15 `pydantic==2.14.0`:
 
 ```sh
 uv venv -p 3.12 <scratch>/venv-min
 printf 'starlette==0.40.0\n' > <scratch>/overrides.txt
 uv pip install -p <scratch>/venv-min --override <scratch>/overrides.txt -e . --group dev --group release sqlalchemy==2.0.31 \
-  pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 httpx
+  pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 httpx
 uv pip check -p <scratch>/venv-min
 <scratch>/venv-min/bin/python -c 'from importlib.metadata import version as v
-for p in ("sqlalchemy", "pydantic", "fastapi", "python-multipart", "opensearch-py", "starlette"): print(p, v(p))'
+for p in ("sqlalchemy", "pydantic", "fastapi", "python-multipart", "opensearch-py", "elasticsearch", "starlette"): print(p, v(p))'
 <scratch>/venv-min/bin/python -m pytest
 ```
 
@@ -73,10 +80,10 @@ Don't use `uv run --with ... pytest`: the project's `pytest` script runs the pro
 - A message or log line never contains a search value or a name the client sent. A name is logged only when the
   server declared it.
 - Tests go through the public API: `parse_request`, then `fetch` or `fetch_sync`. They run on real SQLite (sync and
-  aiosqlite) and against a recording OpenSearch client; CI also runs the SQL tests on PostgreSQL, MySQL and SQL
-  Server (`DTB_SQL_URL`, `DTB_SQL_ASYNC_URL`, `DTB_SQL_DIALECT`) and `tests/test_opensearch_live.py` on OpenSearch
-  (`DTB_OPENSEARCH_URL`); the reference-evaluator property runs on each of them. A backend gap the PRD has yet to
-  close is pinned as today's result, or as a `strict=True` xfail naming the expected exception, citing the PRD
+  aiosqlite) and against a recording OpenSearch client; CI also runs the SQL tests on PostgreSQL, MySQL and SQL Server
+  (`DTB_SQL_URL`, `DTB_SQL_ASYNC_URL`, `DTB_SQL_DIALECT`) and `tests/test_opensearch_live.py` on OpenSearch and
+  Elasticsearch (`DTB_OPENSEARCH_URL`); the reference-evaluator property runs on each of them. A backend gap the PRD has
+  yet to close is pinned as today's result, or as a `strict=True` xfail naming the expected exception, citing the PRD
   requirement; nothing is skipped silently. Before relying on a new test, check that it fails when the behaviour is
   broken.
 - No application specifics: no field lists, no domain names, no app logging or config.

@@ -25,7 +25,14 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from datatables_backend import AsyncTable
+    from datatables_backend import DTParams
     from datatables_backend import SyncTable
+    from datatables_backend.opensearch import AsyncMappingClient
+    from datatables_backend.opensearch import AsyncSearchClient
+    from datatables_backend.opensearch import MappingClient
+    from datatables_backend.opensearch import SearchClient
+    from datatables_backend.sqlalchemy import AsyncSource
+    from datatables_backend.sqlalchemy import SyncSource
 
 TABLES = [SQLTable, SearchTable]
 
@@ -51,6 +58,25 @@ def conforming(sql: SQLTable, search: SearchTable):
     sql_async: AsyncTable[AsyncSession | AsyncConnection, ColumnElement[bool]] = sql
     search_sync: SyncTable[OpenSearch, Mapping[str, Any]] = search
     search_async: AsyncTable[AsyncOpenSearch, Mapping[str, Any]] = search
+    return sql_sync, sql_async, search_sync, search_async
+
+
+def adopter_wrappers(sql: SQLTable, search: SearchTable, params: 'DTParams'):
+    """Never called: basedpyright checks that an adopter annotates a wrapper (or a test fake) with the public handle
+    names and passes it to `fetch`, `fetch_sync` and `check_mapping`, with no private name imported (SPEC-A12.5)."""
+
+    def sql_sync(source: 'SyncSource'):
+        return sql.fetch_sync(params, source)
+
+    async def sql_async(source: 'AsyncSource'):
+        return await sql.fetch(params, source)
+
+    def search_sync(client: 'SearchClient', mapping: 'MappingClient'):
+        return search.fetch_sync(params, client), search.check_mapping_sync(mapping)
+
+    async def search_async(client: 'AsyncSearchClient', mapping: 'AsyncMappingClient'):
+        return await search.fetch(params, client), await search.check_mapping(mapping)
+
     return sql_sync, sql_async, search_sync, search_async
 
 

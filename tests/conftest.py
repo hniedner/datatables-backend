@@ -2,18 +2,31 @@ import asyncio
 from collections.abc import AsyncIterator
 from collections.abc import Callable
 from collections.abc import Iterator
+from collections.abc import Mapping
 from datetime import UTC
 from datetime import date
 from datetime import datetime
 import gc
 import os
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import cast
 
+from elastic_transport import ApiResponseMeta
+from elastic_transport import HttpHeaders
+from elastic_transport import NodeConfig
+from elastic_transport import ObjectApiResponse
+from elasticsearch import AsyncElasticsearch
+from elasticsearch import BadRequestError
+from elasticsearch import Elasticsearch
 from hypothesis import HealthCheck
 from hypothesis import settings
 from hypothesis import strategies as st
+from opensearchpy import AsyncOpenSearch
+from opensearchpy import OpenSearch
+from opensearchpy.exceptions import RequestError
 from pydantic import BaseModel
 import pytest
 from sqlalchemy import Boolean
@@ -26,11 +39,17 @@ from sqlalchemy import SmallInteger
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import create_engine
+from sqlalchemy import text
+from sqlalchemy.dialects import oracle
+from sqlalchemy.engine import Connection
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
+from sqlalchemy.schema import CreateColumn
+from sqlalchemy.sql.compiler import DDLCompiler
 
 from datatables_backend import DTParams
 from datatables_backend import RowHooks
@@ -73,8 +92,14 @@ def rarely[T](common: st.SearchStrategy[T], rare: st.SearchStrategy[T], one_in: 
 
 def checked_database(url: str) -> str:
     """The database a URL names, if the tests may drop and create tables in it: `dtb` (CI's), `dtb_test` or
-    `dtb_test_...`."""
-    name = make_url(url).database or ''
+    `dtb_test_...`. For a database in a file (DuckDB), the file's name without its suffix; on Oracle, where a user's
+    tables are its schema, the user."""
+    parsed = make_url(url)
+    name = parsed.database or ''
+    if parsed.get_backend_name() == 'duckdb':
+        name = Path(name).stem
+    elif parsed.get_backend_name() == 'oracle':
+        name = (parsed.username or '').lower()
     if not (name in ('dtb', 'dtb_test') or name.startswith('dtb_test_')):
         raise RuntimeError(
             'The SQL tests drop and create tables: DTB_SQL_URL and DTB_SQL_ASYNC_URL must name a database called dtb, '
@@ -83,18 +108,63 @@ def checked_database(url: str) -> str:
     return name
 
 
-#: A real database instead of SQLite: a sync URL and an async URL for the same database, both or neither (the
-#: container jobs in CI set them). Both must name a database the tests own (`checked_database`), checked here,
-#: before anything connects; before each test, the tables the tests create (TEST_TABLES) are dropped there.
+#: The databases that have no async driver (the README lists their async use as unsupported): their leg sets
+#: DTB_SQL_URL alone, and each async test skips with NO_ASYNC_DRIVER as its reason.
+SYNC_ONLY = frozenset({'duckdb'})
+NO_ASYNC_DRIVER = "this leg's database has no async driver, so fetch() cannot run on it"
+
+#: A real database instead of SQLite: a sync URL and an async URL for the same database, both or neither, or the sync
+#: URL alone for a database of SYNC_ONLY (the container and DuckDB jobs in CI set them). Each must name a database the
+#: tests own (`checked_database`), checked here, before anything connects; before each test, the tables the tests
+#: create (TEST_TABLES) are dropped there.
 SQL_URLS = (os.environ.get('DTB_SQL_URL', ''), os.environ.get('DTB_SQL_ASYNC_URL', ''))
-if any(SQL_URLS) and not all(SQL_URLS):
+if SQL_URLS[1] and not SQL_URLS[0]:
+    raise RuntimeError('DTB_SQL_ASYNC_URL needs DTB_SQL_URL.')
+if SQL_URLS[0] and not SQL_URLS[1] and make_url(SQL_URLS[0]).get_backend_name() not in SYNC_ONLY:
     raise RuntimeError('Set both DTB_SQL_URL and DTB_SQL_ASYNC_URL, or neither.')
 for _url in filter(None, SQL_URLS):
     checked_database(_url)
 
 
-#: A live OpenSearch cluster, for the modules that run against one (the CI job starts one)
+#: A live OpenSearch or Elasticsearch cluster, for the modules that run against one (the CI jobs start one)
 OPENSEARCH_URL = os.environ.get('DTB_OPENSEARCH_URL', '')
+
+#: Either client, as the live modules hold it; both fit the backend's client types (SPEC-L1.2)
+type SearchClient = OpenSearch | Elasticsearch
+type AsyncSearchClient = AsyncOpenSearch | AsyncElasticsearch
+
+
+def _server() -> tuple[str, tuple[int, int]]:
+    """Which server answers at DTB_OPENSEARCH_URL and its major and minor version, from `GET /`, read once while the
+    tests are collected: Elasticsearch's answer has no `version.distribution`, OpenSearch's says `opensearch`. The
+    client is chosen by it, as elasticsearch-py refuses OpenSearch; the probe is opensearch-py's, which checks no
+    product and reads the URL as the tests' clients do (credentials, TLS)."""
+    probe = OpenSearch(hosts=[OPENSEARCH_URL])
+    try:
+        version = probe.info()['version']
+    except Exception as error:
+        raise RuntimeError(f'No server answers GET / at DTB_OPENSEARCH_URL: {error!r}') from error
+    finally:
+        probe.close()
+    major, minor = version['number'].split('.')[:2]
+    return version.get('distribution', 'elasticsearch'), (int(major), int(minor))
+
+
+SEARCH_SERVER, SEARCH_VERSION = _server() if OPENSEARCH_URL else ('opensearch', (0, 0))
+#: The live cluster is Elasticsearch: where it answers otherwise than OpenSearch, the expected answer says so
+ELASTIC = SEARCH_SERVER == 'elasticsearch'
+#: The client's error for a request the server refuses with 400, as the live tests expect it
+BAD_REQUEST: type[Exception] = BadRequestError if ELASTIC else RequestError
+
+
+def search_client() -> SearchClient:
+    """A sync client of the live cluster's own kind."""
+    return Elasticsearch(OPENSEARCH_URL) if ELASTIC else OpenSearch(hosts=[OPENSEARCH_URL])
+
+
+def async_search_client() -> AsyncSearchClient:
+    """An async client of the live cluster's own kind."""
+    return AsyncElasticsearch(OPENSEARCH_URL) if ELASTIC else AsyncOpenSearch(hosts=[OPENSEARCH_URL])
 
 
 def opensearch_live() -> pytest.MarkDecorator:
@@ -107,9 +177,12 @@ def opensearch_live() -> pytest.MarkDecorator:
 
 
 def async_engine(url: str) -> AsyncEngine:
-    """The async engine of the tests. asyncpg does not read ``PGTZ`` (libpq's variable, which psycopg and psycopg2 read):
-    the first run on CI showed its session in UTC beside the sync one in the zone ``PGTZ`` names. So where ``PGTZ`` is
-    set, it is asked for that zone as asyncpg takes a setting, and the async leg runs in the same far-from-UTC zone."""
+    """The async engine of the tests; on a leg without an async driver (an empty ``url``), the test skips. asyncpg
+    does not read ``PGTZ`` (libpq's variable, which psycopg and psycopg2 read): the first run on CI showed its session
+    in UTC beside the sync one in the zone ``PGTZ`` names. So where ``PGTZ`` is set, it is asked for that zone as
+    asyncpg takes a setting, and the async leg runs in the same far-from-UTC zone."""
+    if not url:
+        pytest.skip(NO_ASYNC_DRIVER)
     connect_args: dict[str, Any] = {}
     if make_url(url).get_driver_name() == 'asyncpg' and (zone := os.environ.get('PGTZ')):
         connect_args['server_settings'] = {'timezone': zone}
@@ -140,12 +213,27 @@ def pytest_report_header() -> list[str]:
         engine.dispose()
         lines.append(f'SQL tests on {engine.dialect.name} {version}')
     if OPENSEARCH_URL:
-        from opensearchpy import OpenSearch  # only for a live run
-
-        client = OpenSearch(hosts=[OPENSEARCH_URL])
-        lines.append(f'OpenSearch tests on {client.info()["version"]["number"]}')
-        client.close()
+        lines.append(f'Search tests on {SEARCH_SERVER} {".".join(map(str, SEARCH_VERSION))}')
     return lines
+
+
+@compiles(CreateColumn, 'duckdb')
+def _no_serial(element: CreateColumn[Any], compiler: DDLCompiler, **kw: Any) -> str:
+    """duckdb-engine writes an integer primary key as PostgreSQL's SERIAL, a type DuckDB lacks; the tests insert every
+    id, so a plain integer column does."""
+    text = compiler.visit_create_column(element, **kw) or ''
+    return re.sub(
+        r'\b(SMALL|BIG)?SERIAL\b',
+        lambda serial: {'SMALL': 'SMALLINT', 'BIG': 'BIGINT'}.get(serial[1] or '', 'INTEGER'),
+        text,
+    )
+
+
+if SQL_URLS[0] and make_url(SQL_URLS[0]).get_backend_name() == 'duckdb':
+    # duckdb-engine leaves SQLAlchemy's `supports_native_decimal` False, so a Decimal bound through a Numeric goes as
+    # a float and 12345678901234567.89 is stored as 12345678901234567.8152597504 (MEASURED, duckdb-engine 0.17.0). The
+    # tests' rows must hold what they say; the library's own bound numbers do not rely on this (SPEC-F25.17).
+    make_url(SQL_URLS[0]).get_dialect().supports_native_decimal = True
 
 
 metadata = MetaData()
@@ -162,9 +250,13 @@ people = Table(
     SQLColumn('age', SmallInteger, nullable=True),
     SQLColumn('born', Date, nullable=True),
     SQLColumn('seen', DateTime, nullable=True),
+    # TIMESTAMPTZ, DATETIMEOFFSET, TIMESTAMP WITH TIME ZONE (DATETIME on MySQL and SQLite). SQLAlchemy writes this type
+    # as a DATE on Oracle, which stores no offset, so Oracle gets its own type
     SQLColumn(
-        'seen_tz', DateTime(timezone=True), nullable=True
-    ),  # TIMESTAMPTZ, DATETIMEOFFSET (DATETIME on MySQL and SQLite)
+        'seen_tz',
+        DateTime(timezone=True).with_variant(oracle.TIMESTAMP(timezone=True), 'oracle'),
+        nullable=True,
+    ),
     SQLColumn('team', String(20)),
     SQLColumn('secret', String(50)),
     SQLColumn('active', Boolean, nullable=True),  # BOOLEAN (SQLite stores 1 and 0), BIT, TINYINT(1)
@@ -198,6 +290,17 @@ ROWS: list[dict[str, Any]] = [
 ]  # fmt: skip
 
 
+def zones_back_on_oracle(connection: Connection | Session, offset: str = '+00:00', from_id: int = 0) -> None:
+    """python-oracledb writes an aware datetime's wall time without its offset, which Oracle then reads in the session's
+    zone (docs/databases.md): on Oracle, `seen_tz`'s wall times get ``offset`` back, in the rows from ``from_id`` on."""
+    bind = connection.get_bind() if isinstance(connection, Session) else connection
+    if bind.dialect.name == 'oracle':
+        update = (
+            'UPDATE dtb_test_people SET seen_tz = FROM_TZ(CAST(seen_tz AS TIMESTAMP), :offset) WHERE id >= :from_id'
+        )
+        connection.execute(text(update), {'offset': offset, 'from_id': from_id})
+
+
 @pytest.fixture
 def database(tmp_path: Path) -> tuple[str, str]:
     """The sync and async URL of a database where the tests' tables (TEST_TABLES) were dropped and
@@ -206,11 +309,12 @@ def database(tmp_path: Path) -> tuple[str, str]:
     urls = SQL_URLS if SQL_URLS[0] else (f'sqlite:///{path}', f'sqlite+aiosqlite:///{path}')
     engine = create_engine(urls[0])
     with engine.begin() as connection:
-        existing = MetaData()
-        existing.reflect(connection, only=lambda name, _: name in TEST_TABLES)  # what an earlier test left
-        existing.drop_all(connection)
+        # What an earlier test left, dropped by name: duckdb-engine cannot reflect a table under SQLAlchemy 2.1
+        for name in sorted(TEST_TABLES):
+            Table(name, MetaData()).drop(connection, checkfirst=True)
         metadata.create_all(connection)
         connection.execute(people.insert(), ROWS)
+        zones_back_on_oracle(connection)
     engine.dispose()
     return urls
 
@@ -237,8 +341,45 @@ def no_full_collection() -> Iterator[None]:
         gc.enable()
 
 
+class Awaitable:
+    """A sync ``Session`` or ``Connection`` behind the awaitable methods the tests call on an ``AsyncSession``, for a leg
+    whose database has no async driver (SYNC_ONLY): `fetch`'s flow then runs its statements on the database, though no
+    async driver does. Everything else is the wrapped object's own."""
+
+    def __init__(self, wrapped: Session | Connection) -> None:
+        self.wrapped = wrapped
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.wrapped, name)
+
+    async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        return self.wrapped.execute(statement, *args, **kwargs)
+
+    async def connection(self) -> 'Awaitable':
+        return Awaitable(cast('Session', self.wrapped).connection())
+
+    async def run_sync(self, function: Callable[[Any], Any]) -> Any:
+        return function(self.wrapped)
+
+    @property
+    def sync_session(self) -> Session | Connection:
+        return self.wrapped
+
+
+def as_async_session(awaitable: object) -> AsyncSession:
+    """An `Awaitable` where the tests are typed for an ``AsyncSession``: they call only what it provides."""
+    return cast('AsyncSession', awaitable)
+
+
 @pytest.fixture
 async def async_session(database: tuple[str, str]) -> AsyncIterator[AsyncSession]:
+    """An ``AsyncSession`` on the leg's database; where it has no async driver, its sync session as an `Awaitable`."""
+    if not database[1]:
+        engine = create_engine(database[0])
+        with Session(engine) as session:
+            yield as_async_session(Awaitable(session))
+        engine.dispose()
+        return
     engine = async_engine(database[1])
     async with AsyncSession(engine) as session:
         yield session
@@ -519,3 +660,14 @@ NUMBER_EDGES = [
 def number_edge(name: str) -> Any:
     """The `NUMBER_EDGES` pair with this id, for a test that wants a few of them."""
     return next(edge for edge in NUMBER_EDGES if edge.id == name)
+
+
+def elastic_answer(body: Mapping[str, Any], *, product: str | None = 'Elasticsearch') -> ObjectApiResponse[Any]:
+    """``body`` as elasticsearch-py answers it: an ``ObjectApiResponse``, which is no ``Mapping``, whose ``meta``
+    carries the response headers; ``product`` is the ``x-elastic-product`` header, which Elasticsearch sends and
+    OpenSearch does not (None leaves it out)."""
+    headers = HttpHeaders(
+        {'content-type': 'application/json'} | ({} if product is None else {'x-elastic-product': product})
+    )
+    meta = ApiResponseMeta(200, '1.1', headers, 0.0, NodeConfig('http', 'localhost', 9200))
+    return ObjectApiResponse(body=body, meta=meta)

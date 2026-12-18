@@ -57,6 +57,14 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-A10.1** [FastAPI] The base request with `draw` 5 and `length` `abc` → HTTP 422 in FastAPI's default shape,
   with `draw` inside `detail`: `{"detail": {"draw": 5, ...}}` (the owner's decision of 2026-11-20); the same request
   with `draw` `x` → HTTP 422 whose `detail` holds no `draw` key.
+- **SPEC-A10.2** [FastAPI] The 422 body's `detail` has `event` beside `message` and `draw`:
+  `datatables_request_malformed`, or `datatables_length_refused` for `length` 1001 on the default limit; and
+  `parameter`, the request parameter the message names (`length` for `length` `abc`, `order` for an order column out
+  of range), the very values of `MalformedRequestError.event` and `.parameter`.
+- **SPEC-A10.3** [FastAPI] A 422 whose error names no request parameter (a body of `{}`, a body that is not UTF-8) has
+  `detail.event` `datatables_request_malformed` and no `parameter` key.
+- **SPEC-A10.4** [FastAPI] A `length` of `VALUE-MARK` and an extra key `KEY-MARK` sent → a 422 whose body holds
+  neither marker, with `detail.parameter` `length`.
 - **SPEC-A11.1** [FastAPI] SearchBuilder `=` `abc` on `price` → HTTP 200 with `error`, `errorCode`
   `invalid_number`, `draw`, `recordsTotal` 0, `recordsFiltered` 0 and `data` `[]`.
 - **SPEC-A11.2** [FastAPI] Through an app over an OpenSearch table whose client is never asked (each case is refused
@@ -81,9 +89,17 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-A12.3** [review] Each table is assignable to `SyncTable` and `AsyncTable` with its own handle and scope types
   (`Session | Connection` and `ColumnElement[bool]`; `OpenSearch` and `Mapping[str, Any]`, and the async forms):
   basedpyright checks `tests/test_tables.py`.
+- **SPEC-A12.4** [all] `datatables_backend.DataTablesError` is a base of `MalformedRequestError`, `PartialResultError`
+  and `SchemaError`, which keep `ValueError` (the first) and `RuntimeError` (the other two) as bases too:
+  `parse_request` of a `length` `abc` and `SQLTable` of a column the source lacks are each caught by
+  `except DataTablesError` and by their builtin base.
+- **SPEC-A12.5** [review] An adopter annotates a wrapper with `SyncSource` and `AsyncSource` (from
+  `datatables_backend.sqlalchemy`) or `SearchClient`, `AsyncSearchClient`, `MappingClient` and `AsyncMappingClient`
+  (from `datatables_backend.opensearch`, the same objects in `datatables_backend.elasticsearch`) and passes it to
+  `fetch_sync`, `fetch` and `check_mapping[_sync]`: basedpyright checks `tests/test_tables.py`.
 - **SPEC-A13.1** [FastAPI] On a route given both descriptions, a malformed request, with `draw` 5 and with `draw` `x`,
-  gets a 422 body that the documented 422 schema accepts (`detail` an object with `message`, and `draw` when it was
-  read), and that schema refuses FastAPI's default list of validation errors.
+  gets a 422 body that the documented 422 schema accepts (`detail` an object with `message` and `event`, and
+  `parameter` and `draw` when present), and that schema refuses FastAPI's default list of validation errors.
 - **SPEC-A13.2** [FastAPI] On that route, annotated `-> dict[str, Any]`, the document lists the statuses 200, 400 and
   422; the 200 schema has exactly `draw`, `recordsTotal`, `recordsFiltered`, `data`, `error`, `errorCode`,
   `searchPanes`, `columnControl` and `searchBuilder`, and the 400 schema accepts the disconnect's body.
@@ -94,3 +110,49 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   `searchable`, `orderable` and `search`, and a SearchBuilder criterion `condition`, `origData` and `value`; a group
   inside a group is an object with no properties; `draw` has a `maximum`, as `length` does; and no key of the document
   is `ge`, `gt`, `le` or `lt`.
+- **SPEC-A13.5** [FastAPI] The documented 422 `detail` has `message`, `draw`, `event` and `parameter`, of which only
+  `message` and `event` are required.
+- **SPEC-A14.1** [SQL] A fetch through the leg's sync driver and one through its async driver, where it has one, log
+  no `datatables_untested_backend`: every dialect and driver a test leg runs is a supported entry of the list.
+- **SPEC-A14.2** [SQLite] With SQLite's pysqlite dialect registered under a driver name the list does not hold, and
+  under another the list holds as untested, two tables answering a fetch through each driver, one after the other,
+  log exactly one WARNING `datatables_untested_backend` per driver on the `datatables_backend` logger, and its message
+  names the dialect and that driver.
+- **SPEC-A14.3** [CI tests] The README's backend table, between its two markers, is the one the list renders, and the
+  check fails on a README with one row changed.
+- **SPEC-A14.4** [CI tests] The supported SQL entries other than SQLite's are exactly the dialects and drivers of the
+  `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` values in `ci.yml`, each entry's versions are its jobs' image tags (for a job
+  without a service, the `uv.lock` version of the package named as the dialect), and the
+  OpenSearch and the Elasticsearch entry's versions are the matrix versions of the `opensearch` and the
+  `elasticsearch` job.
+- **SPEC-L1.1** [OS] An answer object whose `body` is the answer, as elasticsearch-py's `ObjectApiResponse` is (no
+  `Mapping` itself), is read from its `body`: `fetch_sync` and `fetch` answer the base request and a request whose
+  counts run first with the rows and counts the plain answers give, and `partial_answer` reads it as it reads its
+  `body`. An answer that is no `Mapping` and whose `body` is none stays unverifiable (`PartialResultError`).
+- **SPEC-L1.2** [OS] `check_mapping_sync` and `check_mapping` with a client whose `field_caps` declares `fields`, as
+  elasticsearch-py's does, ask with `fields` as a list of the fields of `SPEC-D8.4` and `include_unmapped=True`,
+  never with `params`; a client whose `field_caps` does not declare it is asked through `params` as before. The
+  answer object is read from its `body`. elasticsearch-py's `Elasticsearch` and `AsyncElasticsearch` fit the client
+  types of `fetch_sync`, `fetch`, `check_mapping_sync` and `check_mapping` (checked by basedpyright).
+- **SPEC-L1.3** [OS] A `field_caps` answer whose headers say `x-elastic-product: Elasticsearch` fits an orderable
+  column and the key whose sort field is `wildcard` (Elasticsearch 9.5.7 and 8.19.26 sort it right both ways,
+  MEASURED 2026-12-16); without that header such a column raises as `SPEC-D8.7` says. A wildcard field still raises
+  for a column declared `options=True` on both.
+- **SPEC-L1.4** [OS] A search answer with `_clusters.failed` 1 and `_clusters.skipped` 0, every shard of `_shards`
+  successful, → `PartialResultError` raised (Elasticsearch reports a remote cluster that failed there).
+- **SPEC-L1.5** [OS] `datatables_backend.elasticsearch` exports `SearchTable`, `IndexColumn`, `TextKind`,
+  `NumberKind` and `partial_answer`, each the same object as `datatables_backend.opensearch`'s.
+- **SPEC-L1.6** [OS container] On Elasticsearch, a number past the edge of its field's kind, sent through a column
+  declared `double`, finds nothing without an error where OpenSearch answers 400, and so does a 255-digit number on a
+  `float` field; `-1` in a `multi_values` list on an `unsigned_long` field finds nothing where OpenSearch finds the
+  document holding 2^64-1. The declared kind refuses each with `invalid_number` on both (MEASURED 2026-12-16 on 9.5.7
+  and 8.19.26).
+- **SPEC-L1.7** [OS container] On Elasticsearch, a `keyword` field mapped `index: false` answers `contains` from its
+  doc values (`apple` finds a1 and d4), and the check fits a `text="keyword"` column on it; on OpenSearch the
+  substring finds nothing and the check raises (`SPEC-D8.9`). Elasticsearch 9 folds a letter outside ASCII in a
+  case-insensitive search as OpenSearch 3.1 does, and 8.19 folds ASCII letters only (PRD-F9), and both sort a
+  `wildcard` field right both ways (`SPEC-L1.3`).
+- **SPEC-L1.8** [OS] A 403 that elasticsearch-py raises from `field_caps` returns False and logs
+  `datatables_mapping_not_checked` naming Elasticsearch's index privilege `view_index_metadata` or `read` (its
+  `privilege` attribute too), not OpenSearch's action `indices:data/read/field_caps`, which opensearch-py's 403 names,
+  as `SPEC-D8.6` says. Elasticsearch's 403 carries no `x-elastic-product` header, so the header does not decide.

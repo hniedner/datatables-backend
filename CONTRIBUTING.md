@@ -23,7 +23,8 @@ that the work is not wasted.
    against the reference evaluator, search the parser's input, and the library's own parsing code is pure Python (its
    validation is Pydantic's).
 2. **Checks.** `uv run ruff format . && uv run ruff check .`, `uv run basedpyright` and `uv run pytest` pass. CI also
-   runs the SQL and OpenSearch tests on real servers (PostgreSQL, MySQL, MariaDB, SQL Server and OpenSearch).
+   runs the SQL and OpenSearch tests on real servers (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle Database,
+   OpenSearch and Elasticsearch) and on DuckDB.
 3. **Commit headers** are conventional, `type(scope)!: subject` of at most 100 characters (types feat, fix, docs, test,
    ci, build, refactor, chore, style); the commit-msg hook and CI's `commits` job check them. A commit that breaks the
    public Python API declares it with `!` or a `BREAKING CHANGE:` footer, or the `commits` job fails

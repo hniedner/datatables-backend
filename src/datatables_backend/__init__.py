@@ -21,6 +21,7 @@ from .protocol import BuilderLists
 from .protocol import ColumnControl
 from .protocol import ColumnControlSearch
 from .protocol import Condition
+from .protocol import DataTablesError
 from .protocol import DTColumn
 from .protocol import DTOrder
 from .protocol import DTParams
@@ -58,6 +59,7 @@ __all__ = [
     'DTOrder',
     'DTParams',
     'DTResponse',
+    'DataTablesError',
     'ErrorCode',
     'FixedSearch',
     'GroupedSearch',

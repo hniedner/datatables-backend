@@ -1,7 +1,7 @@
 # datatables-backend
 
 Read-only server-side processing for [DataTables](https://datatables.net) in Python, answered from SQLAlchemy (sync or
-async) or OpenSearch, with a FastAPI dependency included. You declare the columns a table shows; the library turns each
+async), OpenSearch or Elasticsearch, with a FastAPI dependency included. You declare the columns a table shows; the library turns each
 request from the page into one checked query and returns the answer DataTables expects.
 
 [![PyPI](https://img.shields.io/pypi/v/datatables-backend)](https://pypi.org/project/datatables-backend/)
@@ -18,8 +18,9 @@ request from the page into one checked query and returns the answer DataTables e
 - **The whole request DataTables sends:** paging, multi-column sorting, the global and column searches, SearchBuilder,
   SearchPanes (with `cascadePanes` and `viewTotal`) and ColumnControl's filters and lists
   ([what is covered][coverage]).
-- **SQL and OpenSearch with one declaration:** SQLAlchemy 2, sync or async, on PostgreSQL, MySQL, MariaDB, SQL Server
-  and SQLite, and OpenSearch 2.19 and 3. The column names, the rules and the `fetch` call are the same on each.
+- **SQL, OpenSearch and Elasticsearch with one declaration:** SQLAlchemy 2, sync or async, on PostgreSQL, MySQL,
+  MariaDB, SQL Server, Oracle, DuckDB (sync only) and SQLite; OpenSearch 2.19 and 3; and Elasticsearch 8.19 and 9 (CI
+  runs 9.5.7). The column names, the rules and the `fetch` call are the same on each.
 - **Secure by default:** a client reaches only the columns you declare, a value never becomes query text, and a page
   has a ceiling ([Safety](#safety)).
 - **A user's mistake is an answer, not a crash:** a bad date, number or filter comes back with one of eight stable
@@ -52,10 +53,13 @@ Pick the extras for your stack:
 | `sqlalchemy-async` | SQLAlchemy 2 and greenlet (install your async driver too, e.g. aiosqlite or asyncpg) | SQL, async |
 | `opensearch` | `opensearch-py` | OpenSearch, sync |
 | `opensearch-async` | `opensearch-py` and aiohttp | OpenSearch, async |
+| `elasticsearch` | `elasticsearch-py` (add `elasticsearch<9` for an 8.x server) | Elasticsearch, sync |
+| `elasticsearch-async` | `elasticsearch-py` and aiohttp (add `elasticsearch[async]<9` for an 8.x server) | Elasticsearch, async |
 | `fastapi` | FastAPI and python-multipart | the FastAPI dependency |
 
-Import from `datatables_backend` and from its `sqlalchemy`, `opensearch` and `fastapi` modules; any other module is
-internal.
+Import from `datatables_backend` and from its `sqlalchemy`, `opensearch`, `elasticsearch` and `fastapi` modules; any
+other module is internal. `elasticsearch` offers the `opensearch` module's names: one backend answers both servers
+([what differs][databases-elasticsearch]).
 
 ## Quickstart
 
@@ -138,7 +142,8 @@ response = await users.fetch(params, client)
 
 `check_mapping` (`check_mapping_sync` for a sync client) reads the field types once and lists every column whose
 mapping does not fit, with the declaration that does. A user without the privilege `indices:data/read/field_caps` (the
-`search` action group lacks it, `read` has it) gets `False` and one warning, and the table works as before
+`search` action group lacks it, `read` has it; on Elasticsearch the index privilege `view_index_metadata` or `read`)
+gets `False` and one warning, and the table works as before
 ([usage][usage-check-mapping]). The unique key's rules, the document `_id` and paging past the result window are in
 [the OpenSearch rules][rules-opensearch].
 
@@ -212,7 +217,13 @@ shows `error`. Any other failure raises.
 - An OpenSearch column declared `text='text'` has no whole string to sort by, so it is unorderable.
 - On PostgreSQL a column that can hold NULL needs its index declared `NULLS FIRST` to serve a sort.
 - A column that carries a time zone is matched by its UTC day; SQLite and MySQL `DATETIME` store no offset.
-- SQLite, and OpenSearch before 3.1, fold ASCII letters only.
+- SQLite, OpenSearch before 3.1 and Elasticsearch 8.19 fold ASCII letters only.
+- DuckDB has no async driver, so only `fetch_sync` runs on it, and a number wider than DuckDB compares with a
+  `Numeric` column is refused (`invalid_number`) where DuckDB would fail the query. duckdb-engine reads and writes a
+  `Numeric` through a float unless the engine sets `supports_native_decimal` ([the entries][databases]).
+- Oracle stores an empty string as NULL, so "empty" is NULL alone there, and a number an Oracle `NUMBER` cannot hold
+  is refused (`invalid_number`) where its driver would fail the query. python-oracledb writes an aware datetime's wall
+  time in the session's zone, so an app writes UTC under a UTC session ([the entries][databases]).
 - A SQL column with a type of its own, or none, is compared as sent, not folded.
 - On OpenSearch a page in the middle of more than `max_result_window` rows is refused (`page_out_of_range`), where the
   first and last pages work and SQL serves every page ([paging past the window][rules-opensearch]).
@@ -236,9 +247,8 @@ shows `error`. Any other failure raises.
 | | Versions CI runs |
 |---|---|
 | Python | 3.12 to 3.15 |
-| SQL | SQLite (sync, and async with aiosqlite); PostgreSQL 18 (psycopg 3, sync and async; psycopg2 with asyncpg); MySQL 8.4 (pymysql, aiomysql; also mysqlclient 2.3, sync only); MariaDB 12.3 (pymysql, aiomysql); SQL Server 2025 and 2022 (pyodbc, aioodbc, ODBC Driver 18) |
-| OpenSearch | 3.10.0 and 2.19.7 |
-| Oldest supported | SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, FastAPI 0.133 |
+| Backends | See [the table below](#backends) |
+| Oldest supported | SQLAlchemy 2.0.31, Pydantic 2.10, opensearch-py 2.6, elasticsearch-py 8.19, FastAPI 0.133 |
 | DataTables 3.1.6 | ColumnControl 2.1.3, Select 4.1.1, SearchPanes 3.0.1, DateTime 2.2.0, SearchBuilder 2.1.1 |
 | DataTables 2.3.8 | jQuery 4.1.0, ColumnControl 1.2.1, Select 3.1.3, SearchPanes 2.3.5, DateTime 1.6.3, SearchBuilder 1.8.4 |
 | SvelteDT | The 14 requests of its connection helper's contract, each as a bracketed form, a dotted form and JSON, on SQLite and OpenSearch |
@@ -246,6 +256,32 @@ shows `error`. Any other failure raises.
 The DataTables versions are tested through the requests each page of the example sends, captured in jsdom. DataTables
 1.10 and later send the same protocol, but 1.x is not tested. The current major and the one before it are tested, and a
 major leaves once SpryMedia stops releasing it.
+
+## Backends
+
+Each database or search server, with the drivers the library knows, has one of three statuses:
+
+- **supported:** CI runs the whole suite on it at every change, on the versions shown. Another version of it is not
+  warned about.
+- **untested:** it may work. Where the library writes SQL for one engine, this one gets the generic form, which it may
+  answer differently, and the first answer through it in a process logs one WARNING, `datatables_untested_backend`
+  ([the event][usage-untested]). A SQLAlchemy dialect or driver the table does not list is untested.
+- **unsupported:** it cannot work, for the reason given.
+
+<!-- The backend table: written by scripts/backends_table.py from datatables_backend/_backends.py -->
+| Backend | Drivers | Versions CI runs | Status | Note |
+|---|---|---|---|---|
+| SQLite | sqlite3, aiosqlite | the one Python ships | supported |  |
+| PostgreSQL | psycopg 3 (sync and async), psycopg2, asyncpg | 18 | supported |  |
+| MySQL | pymysql, aiomysql, mysqlclient 2.3 (sync only) | 8.4 | supported |  |
+| MariaDB | pymysql, aiomysql | 12.3 | supported |  |
+| SQL Server | pyodbc (ODBC Driver 18), aioodbc (ODBC Driver 18) | 2025 and 2022 | supported |  |
+| Oracle Database | python-oracledb (sync and async) | 23.26.4 | supported |  |
+| OpenSearch | opensearch-py (sync and async) | 3.10.0 and 2.19.7 | supported |  |
+| Elasticsearch | elasticsearch-py (sync and async) | 9.5.7 and 8.19.26 | supported | An 8.x server needs elasticsearch-py 8.19 (`elasticsearch<9`); client 9 refuses it. |
+| DuckDB | duckdb-engine (sync only) | 2.0.1 | supported |  |
+| DuckDB | async (none exists) | - | unsupported | DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`). |
+<!-- End of the backend table -->
 
 ## Status and versioning
 
@@ -256,10 +292,12 @@ major leaves once SpryMedia stops releasing it.
 > dependency, and its notes say so. The same holds on the wire: a minor release may answer a request that an earlier one
 > refused; what an accepted request means, the shape of the answer (the 422 and 400 bodies included) and the set of
 > error codes change only in a major release whose notes say so. So do the names of the OpenAPI document's components
-> (such as `DataTablesMalformedRequest`) and the log event names ([usage][usage]). Two exceptions, each stated in the
-> notes of the release that makes it: a patch or minor release may refuse a request to close a security hole; and it may
-> correct an answer that was wrong, or refuse a number that the database or the library cannot represent, since such an
-> answer was never promised.
+> (such as `DataTablesMalformedRequest`) and the log event names ([usage][usage]). Adding a key to an answer or to the
+> 422 or 400 body is not a change of shape: a minor release may add one, and its notes name it; a key is removed,
+> renamed or given another type only in a major release. Two exceptions, each stated in the notes of the release that
+> makes it: a patch or minor release may refuse a request to close a security hole; and it may correct an answer that
+> was wrong, or refuse a number that the database or the library cannot represent, since such an answer was never
+> promised.
 
 Other backends are not a supported extension point: a backend outside this repository would have to import the plan's
 nodes (`datatables_backend._plan`), which are private and may change in any release.
@@ -311,6 +349,7 @@ Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main
 [usage-length]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#page-length
 [usage-timeouts]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#slow-queries-and-timeouts
 [usage-no-fastapi]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-route-without-fastapi
+[usage-untested]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#an-untested-database-or-driver
 [rules]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md
 [databases]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md
 [coverage]: https://github.com/hniedner/datatables-backend/blob/main/docs/datatables-coverage.md
@@ -320,6 +359,7 @@ Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main
 [rules-types]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#types-and-matching
 [rules-errors]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#errors
 [rules-opensearch]: https://github.com/hniedner/datatables-backend/blob/main/docs/rules.md#opensearch
+[databases-elasticsearch]: https://github.com/hniedner/datatables-backend/blob/main/docs/databases.md#elasticsearch
 [examples]: https://github.com/hniedner/datatables-backend/tree/main/examples
 [ci]: https://github.com/hniedner/datatables-backend/blob/main/.github/workflows/ci.yml
 [release]: https://github.com/hniedner/datatables-backend/blob/main/.github/workflows/release.yml

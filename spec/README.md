@@ -47,8 +47,9 @@ table), as long as it asserts the behaviour the statement states.
 ## Tags
 
 - `[all]`: every backend, SQL and OpenSearch.
-- `[SQL]`: SQLite (sync and aiosqlite), PostgreSQL, SQL Server and MySQL. A named database (`[SQLite]`,
-  `[PostgreSQL]`, ...) narrows it, with any collation or locale the statement needs.
+- `[SQL]`: SQLite (sync and aiosqlite), PostgreSQL, SQL Server, MySQL, MariaDB, Oracle and DuckDB (sync only, since
+  it has no async driver). A named database (`[SQLite]`, `[PostgreSQL]`, ...) narrows it, with any collation or locale the
+  statement needs.
 - `[OS]`: OpenSearch through a recording client (async and sync), which answers from the fixture or as the
   statement says. On it a statement checks the request bodies sent and the answer built from the hits given; the
   row answers are checked on the live cluster (decided below).

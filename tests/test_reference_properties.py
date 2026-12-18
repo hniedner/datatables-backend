@@ -22,8 +22,9 @@ equal code-point order (its `BINARY` collation); on every database the measured 
 
 PRD-F23, a decimal's search text, is the database's own spelling. Each leg measures it once: the values of `DECIMALS`,
 stored in `m`, read back by the dialect's own `CAST(m AS ...)` written in raw SQL (`measured_decimal_text`, never the
-library's expression), and asserts it against the documented spelling (`DECIMAL_TEXT`: fixed scale on PostgreSQL,
-MySQL, MariaDB and SQL Server, `0.30`; SQLite's text of what it stores, `0.3` for 0.30, `0` for 0.00 and
+library's expression; on Oracle, whose `CAST` follows the session, the library's form in raw SQL), and asserts it
+against the documented spelling (`DECIMAL_TEXT`: fixed scale on PostgreSQL, MySQL, MariaDB, SQL Server and DuckDB,
+`0.30`; Oracle's text without trailing zeros, `0.3`; SQLite's text of what it stores, `0.3` for 0.30, `0` for 0.00 and
 `12345678901234568` for each of the first three; PRD section 5, `docs/databases.md`). A mismatch is a finding to
 report, not to model. The measured text is the evaluator's.
 
@@ -213,6 +214,7 @@ from .reference_evaluator import categorical
 from .reference_evaluator import code_points
 from .reference_evaluator import evaluate
 from .reference_evaluator import fixed_scale
+from .reference_evaluator import oracle_text
 from .reference_evaluator import sqlite_text
 from .reference_evaluator import words
 
@@ -223,6 +225,10 @@ KINDS: dict[str, Kind] = {'id': 'number', 's': 'string', 't': 'string', 'n': 'nu
                          'm': 'decimal'}  # fmt: skip
 NAMES = list(KINDS)
 
+#: The decimal column's digits before and after the point: DuckDB's limit on a compared number depends on them
+#: (`Engine.decimal_column`)
+M_PLACES = (18, 2)
+M_TYPE = Numeric(sum(M_PLACES), M_PLACES[1])
 #: The SQL tests' own table (tests/conftest.py, TEST_TABLES), dropped and created by the module fixture `leg`, which
 #: replaces its rows per example. The key is no IDENTITY on SQL Server, so an example inserts its own keys.
 reference_rows = Table(
@@ -234,7 +240,7 @@ reference_rows = Table(
     SQLColumn('n', BigInteger),
     SQLColumn('d', Date),
     SQLColumn('b', Boolean),
-    SQLColumn('m', Numeric(20, 2)),
+    SQLColumn('m', M_TYPE),
 )
 #: The examples of the property on a SQL server leg under the `ci` profile; SQLite runs the profile's 500
 SERVER_EXAMPLES = 300
@@ -1044,6 +1050,9 @@ def engine_for(
         order_key=order_key or (code_points if dialect == 'sqlite' else None),
         numeric='sqlite' if dialect == 'sqlite' else 'exact',
         decimal_digits=38 if dialect == 'mssql' else None,
+        decimal_column=M_PLACES if dialect == 'duckdb' else None,
+        decimal_range=(Decimal('1e126'), Decimal('1e-130'), 40) if dialect == 'oracle' else None,
+        empty_string_is_null=dialect == 'oracle',
         decimal_text=spelled,
     )
 
@@ -1051,7 +1060,16 @@ def engine_for(
 #: PRD section 5 and `docs/databases.md`: whether a backend's default comparison of text ignores trailing spaces. SQL
 #: Server (MEASURED on 2022) and MariaDB's default collation (MEASURED on 12.3) are PAD SPACE; MySQL's default
 #: collation is NO PAD; PostgreSQL and SQLite tell `'a '` from `'a'`; OpenSearch compares a `keyword` as stored.
-PAD_SPACE = {'sqlite': False, 'postgresql': False, 'mysql': False, 'mariadb': True, 'mssql': True, 'opensearch': False}
+PAD_SPACE = {
+    'sqlite': False,
+    'postgresql': False,
+    'mysql': False,
+    'mariadb': True,
+    'mssql': True,
+    'duckdb': False,
+    'oracle': False,
+    'opensearch': False,
+}
 #: PRD-F23 and PRD section 5 ("a decimal keeps its trailing zeros except on SQLite"), `docs/databases.md`: a decimal's
 #: search text as each SQL dialect documents it
 DECIMAL_TEXT: dict[str, Callable[[Decimal], str]] = {
@@ -1060,6 +1078,8 @@ DECIMAL_TEXT: dict[str, Callable[[Decimal], str]] = {
     'mysql': fixed_scale,
     'mariadb': fixed_scale,
     'mssql': fixed_scale,
+    'duckdb': fixed_scale,
+    'oracle': oracle_text,
 }
 #: Each dialect's own SQL that reads `m` back as text, for `measured_decimal_text`
 DECIMAL_AS_TEXT = {
@@ -1068,6 +1088,9 @@ DECIMAL_AS_TEXT = {
     'mysql': 'SELECT id, CAST(m AS CHAR) FROM dtb_test_tags',
     'mariadb': 'SELECT id, CAST(m AS CHAR) FROM dtb_test_tags',
     'mssql': 'SELECT id, CAST(m AS VARCHAR(60)) FROM dtb_test_tags',
+    'duckdb': 'SELECT id, CAST(m AS VARCHAR) FROM dtb_test_tags',
+    # Its CAST writes 0.3 as `.3`, which the library does not (docs/databases.md): the form the library writes
+    'oracle': "SELECT id, REGEXP_REPLACE(TO_CHAR(m, 'TM9'), '^(-?)\\.', '\\10.') FROM dtb_test_tags",
 }
 
 
@@ -1103,9 +1126,12 @@ def collation_ranks(connection: Connection) -> dict[str, int]:
     library that added a COLLATE of its own would order otherwise, and the property would find it."""
     connection.execute(reference_rows.insert(), [{'id': key, 's': value} for key, value in enumerate(STRINGS, 1)])
     query = sql_text('SELECT s, DENSE_RANK() OVER (ORDER BY s) FROM dtb_test_tags')
-    ranks: dict[str, int] = {row[0]: row[1] for row in connection.execute(query)}
+    rows = connection.execute(query).all()
     connection.execute(reference_rows.delete())
-    assert sorted(ranks) == sorted(STRINGS), 'the database did not return every value of STRINGS as stored'
+    # Oracle stores `''` as NULL (PRD section 5), so the evaluator never orders it there
+    stored = sorted(value for value in STRINGS if value or connection.dialect.name != 'oracle')
+    ranks: dict[str, int] = {row[0]: row[1] for row in rows if row[0] is not None}
+    assert sorted(ranks) == stored, 'the database did not return every value of STRINGS as stored'
     return ranks
 
 
@@ -1114,7 +1140,8 @@ class Leg:
     """The database a run reads, through both the sync and the async drivers, and the evaluator's reading of it."""
 
     sync: SQLEngine
-    async_: AsyncEngine
+    #: None on a leg whose database has no async driver (conftest's SYNC_ONLY): only `fetch_sync` runs there
+    async_: AsyncEngine | None
     #: The one event loop of the module: an async engine's connections belong to the loop they were opened in
     runner: asyncio.Runner
     reading: Engine
@@ -1154,12 +1181,14 @@ def leg(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Leg]:
             if dialect == 'sqlite':
                 # SQLite's BINARY collation is code-point order, the evaluator's default
                 assert ranks == {value: rank for rank, value in enumerate(sorted(STRINGS), 1)}
-            async_ = async_engine(urls[1])  # its connections are opened inside `runner`'s loop, on first use
+            # its connections are opened inside `runner`'s loop, on first use
+            async_ = async_engine(urls[1]) if urls[1] else None
             runner = asyncio.Runner()
             try:
                 yield Leg(sync, async_, runner, engine_for(dialect, ranks.__getitem__, pads, spelled.__getitem__))
             finally:
-                runner.run(async_.dispose())
+                if async_ is not None:
+                    runner.run(async_.dispose())
                 runner.close()
         finally:
             with sync.begin() as connection:
@@ -1185,9 +1214,12 @@ def library(
             connection.execute(reference_rows.insert(), rows)
     with Session(leg.sync) as session:
         synced = answer_of(table.fetch_sync(params, session))
+    engine = leg.async_
+    if engine is None:  # no async driver: `fetch_sync`'s answer stands for both
+        return synced, synced
 
     async def fetched() -> DTResponse:
-        async with AsyncSession(leg.async_) as session:
+        async with AsyncSession(engine) as session:
             return await table.fetch(params, session)
 
     return synced, answer_of(leg.runner.run(fetched()))
@@ -2067,7 +2099,7 @@ def pane_request(**body: Any) -> DTParams:
 @dataclass(frozen=True)
 class PaneLeg:
     sync: SQLEngine
-    async_: AsyncEngine
+    async_: AsyncEngine | None  # as in Leg
     runner: asyncio.Runner
 
 
@@ -2084,17 +2116,31 @@ def pane_leg(tmp_path_factory: pytest.TempPathFactory) -> Iterator[PaneLeg]:
             PANE_LEVEL.drop(connection, checkfirst=True)
             pane_rows_table.create(connection)
         runner = asyncio.Runner()
-        async_ = async_engine(urls[1])
+        async_ = async_engine(urls[1]) if urls[1] else None
         try:
             yield PaneLeg(sync, async_, runner)
         finally:
-            runner.run(async_.dispose())
+            if async_ is not None:
+                runner.run(async_.dispose())
             runner.close()
             with sync.begin() as connection:
                 pane_rows_table.drop(connection, checkfirst=True)
                 PANE_LEVEL.drop(connection, checkfirst=True)
     finally:
         sync.dispose()
+
+
+def async_answer(pane_leg: PaneLeg, params: DTParams, synced: DTResponse) -> DTResponse:
+    """`fetch`'s answer to ``params`` on the leg, or ``synced`` (`fetch_sync`'s) where the leg has no async driver."""
+    engine = pane_leg.async_
+    if engine is None:
+        return synced
+
+    async def fetched() -> DTResponse:
+        async with AsyncSession(engine) as session:
+            return await PANE_TABLE.fetch(params, session)
+
+    return pane_leg.runner.run(fetched())
 
 
 def options_find_their_totals(
@@ -2138,11 +2184,9 @@ def test_every_listed_option_finds_exactly_its_total(pane_leg: PaneLeg, rows: li
             lambda name, value: PANE_TABLE.fetch_sync(pane_request(searchPanes={name: [value]}), session),
         )
 
-    async def fetched() -> DTResponse:
-        async with AsyncSession(pane_leg.async_) as session:
-            return await PANE_TABLE.fetch(pane_request(searchPanes_options={'viewCount': True}), session)
-
-    assert pane_leg.runner.run(fetched()).searchPanes == answer.searchPanes
+    assert async_answer(pane_leg, pane_request(searchPanes_options={'viewCount': True}), answer).searchPanes == (
+        answer.searchPanes
+    )
 
 
 # -- ColumnControl and SearchBuilder: every option finds its rows (SPEC-R8.18, SPEC-R8.21) ---
@@ -2304,8 +2348,4 @@ def test_every_count_finds_its_rows_when_its_pane_selects_it(
             lambda name, value: PANE_TABLE.fetch_sync(pane_request(**selected_instead(body, name, value)), session),
         )
 
-    async def fetched() -> DTResponse:
-        async with AsyncSession(pane_leg.async_) as session:
-            return await PANE_TABLE.fetch(pane_request(**body), session)
-
-    assert pane_leg.runner.run(fetched()).searchPanes == answer.searchPanes
+    assert async_answer(pane_leg, pane_request(**body), answer).searchPanes == answer.searchPanes

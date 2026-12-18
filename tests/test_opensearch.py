@@ -15,10 +15,12 @@ import logging
 import math
 import re
 import time
+from types import SimpleNamespace
 from typing import Any
 from typing import cast
 from typing import get_args
 
+from elastic_transport import ObjectApiResponse
 from opensearchpy.exceptions import ConnectionError as NoConnection
 import pytest
 
@@ -34,6 +36,7 @@ from datatables_backend import parse_request
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import NumberKind
 from datatables_backend.opensearch import SearchTable
+from datatables_backend.opensearch import partial_answer
 
 from .conftest import ERROR_CODES
 from .conftest import KIND_BOUNDS
@@ -45,6 +48,7 @@ from .conftest import Store
 from .conftest import columncontrol
 from .conftest import columncontrol_list
 from .conftest import criterion
+from .conftest import elastic_answer
 from .conftest import exact_values
 from .conftest import flat
 from .conftest import form_request
@@ -215,20 +219,24 @@ NOT_COVERED = [
     {'_clusters': {'total': 2, 'successful': 1, 'skipped': 1}},  # SPEC-E9.6: a remote cluster skipped
     # SPEC-E9.6: no shard, because the one cluster that holds the indices was skipped, not because none match
     {'_shards': {'total': 0, 'successful': 0, 'skipped': 0, 'failed': 0}, '_clusters': {'total': 1, 'skipped': 1}},
+    # SPEC-L1.4: Elasticsearch counts a remote cluster that failed as `failed`, not `skipped`, and its shards in no
+    # count of `_shards`, every one of which answered
+    {'_clusters': {'total': 2, 'successful': 1, 'skipped': 0, 'running': 0, 'partial': 0, 'failed': 1}},
 ]
 
 
 @pytest.mark.parametrize('answer', NOT_COVERED)
 def test_an_answer_not_known_to_cover_every_shard_raises(answer: dict[str, Any]):
-    """SPEC-E9.1, SPEC-E9.4."""
+    """SPEC-E9.1, SPEC-E9.4, SPEC-E9.6, SPEC-L1.4."""
     with pytest.raises(PartialResultError):
         table.fetch_sync(request(*NAMES), Client(**answer))
 
 
 @pytest.mark.parametrize('answer', NOT_COVERED)
 async def test_the_async_fetch_raises_on_an_answer_not_known_to_cover_every_shard(answer: dict[str, Any]):
-    """SPEC-E9.1, SPEC-E9.4 through `fetch`, whose normal page search reads its answer apart from `fetch_sync`'s: the
-    request filters nothing, so the search's own count is the total, and a partial one must not become the answer."""
+    """SPEC-E9.1, SPEC-E9.4, SPEC-L1.4 through `fetch`, whose normal page search reads its answer apart from
+    `fetch_sync`'s: the request filters nothing, so the search's own count is the total, and a partial one must not
+    become the answer."""
     with pytest.raises(PartialResultError):
         await table.fetch(request(*NAMES), AsyncClient(**answer))
 
@@ -289,10 +297,21 @@ async def test_a_pattern_that_matches_no_index_is_answered_as_the_empty_table_wi
     assert 'MARKER' not in repr([vars(record) for record in records])
 
 
-def test_a_cross_cluster_answer_that_skipped_no_cluster_is_answered(caplog: pytest.LogCaptureFixture):
-    """SPEC-E9.6: a cross-cluster search that skipped no cluster carries `_clusters` with `skipped` 0, and it is
-    complete; read as partial, every request on a cross-cluster index would raise."""
-    client = Client(hits=[{'_source': {'id': 'a'}}], _clusters={'total': 2, 'successful': 2, 'skipped': 0})
+@pytest.mark.parametrize(
+    'clusters',
+    [
+        {'total': 2, 'successful': 2, 'skipped': 0},
+        {'total': 2, 'successful': 2, 'skipped': 0, 'running': 0, 'partial': 0, 'failed': 0},
+    ],
+    ids=['opensearch', 'elasticsearch'],
+)
+def test_a_cross_cluster_answer_that_skipped_no_cluster_is_answered(
+    caplog: pytest.LogCaptureFixture, clusters: dict[str, int]
+):
+    """SPEC-E9.6, SPEC-L1.4: a cross-cluster search that skipped no cluster carries `_clusters` with `skipped` 0 (and,
+    on Elasticsearch, `failed` 0, and no `failed` on OpenSearch), and it is complete; read as partial, every request
+    on a cross-cluster index would raise."""
+    client = Client(hits=[{'_source': {'id': 'a'}}], _clusters=clusters)
     with caplog.at_level(logging.DEBUG):
         response = table.fetch_sync(request(*NAMES), client)
     assert [row['id'] for row in response.data] == ['a']
@@ -1595,6 +1614,54 @@ async def test_a_partial_answer_to_an_async_reversed_page_raises():
         await bounded(3).fetch(request(*NAMES, start=9, length=1), client)
 
 
+# -- elasticsearch-py's answers: an object whose `body` is the answer (PRD-L1) ---
+
+
+class Elastic:
+    """Answers as elasticsearch-py does: each of `client`'s answers inside an `ObjectApiResponse`, no `Mapping`."""
+
+    def __init__(self, client: Client):
+        self.client = client
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> ObjectApiResponse[Any]:
+        return elastic_answer(self.client.search(index=index, body=body))
+
+    def count(self, *, index: str, body: Mapping[str, Any]) -> ObjectApiResponse[Any]:
+        return elastic_answer(self.client.count(index=index, body=body))
+
+
+class AsyncElastic(Elastic):
+    async def search(self, *, index: str, body: Mapping[str, Any]) -> ObjectApiResponse[Any]:  # type: ignore[override]
+        return Elastic.search(self, index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, Any]) -> ObjectApiResponse[Any]:  # type: ignore[override]
+        return Elastic.count(self, index=index, body=body)
+
+
+@pytest.mark.parametrize('start', [0, 8], ids=['one-search', 'counts-first'])
+async def test_an_answer_object_is_read_from_its_body_by_both_fetches(start: int):
+    """SPEC-L1.1: elasticsearch-py answers with an `ObjectApiResponse`, which is no `Mapping`; read as one, every
+    request raises `PartialResultError`. The page within the window is one search; the one past it counts first and
+    reads the reversed page (SPEC-C12.8). Both answer what the plain answers give."""
+    params = request(*NAMES, start=start, length=2)
+    expected = bounded(3).fetch_sync(params, Docs(10))
+    assert row_ids(expected) == (['1', '2'] if start == 0 else ['9', '10'])  # rows, not two empty answers alike
+    assert not isinstance(elastic_answer({}), Mapping)
+    assert bounded(3).fetch_sync(params, Elastic(Docs(10))) == expected
+    assert await bounded(3).fetch(params, AsyncElastic(Docs(10))) == expected
+
+
+def test_partial_answer_reads_an_answer_object_from_its_body():
+    """SPEC-L1.1: `partial_answer` judges an `ObjectApiResponse` by its `body`, the complete one and the partial one,
+    and an object with no `body` to read stays unverifiable. Catches the object taken for unverifiable, and its body
+    taken for complete without being read."""
+    complete = {'timed_out': False, '_shards': SHARDS}
+    assert partial_answer(elastic_answer(complete), index='docs') is False
+    assert partial_answer(elastic_answer({**complete, '_shards': PARTIAL}), index='docs') is True
+    assert partial_answer(SimpleNamespace(body=None), index='docs') is True
+    assert partial_answer(object(), index='docs') is True
+
+
 # -- the document id: shown, never searched, sorted or used as the key (PRD-D11, issue #96) ---
 #
 # OpenSearch deprecates sorting on `_id` (field data): its log says so on 3.10.0 and on 2.19.7, so it is no key. A
@@ -1623,7 +1690,7 @@ def test_a_column_of_the_document_id_cannot_be_the_unique_key(columns: list[Colu
     """SPEC-D11.5: a sort on it is the deprecated one, so the error says what to do instead."""
     with pytest.raises(SchemaError) as raised:
         keyed(columns[0].name, columns)
-    assert str(raised.value) == f'OpenSearch deprecates sorting on `_id` (field data). {ID_ADVICE}'
+    assert str(raised.value) == f'The server deprecates sorting on `_id` (field data). {ID_ADVICE}'
 
 
 def test_a_column_declared_for_the_document_id_reads_the_hits_id():
@@ -1654,7 +1721,7 @@ def test_a_column_of_the_document_id_declared_orderable_is_a_schema_error():
     with pytest.raises(SchemaError) as raised:
         keyed('pages', [Column('_id', orderable=True), IndexColumn('pages', type='number', number='integer')])
     assert str(raised.value) == (
-        'The column "_id" shows the document id and cannot be orderable: OpenSearch deprecates sorting on `_id` '
+        'The column "_id" shows the document id and cannot be orderable: the server deprecates sorting on `_id` '
         '(field data). Order by a `keyword` field instead.'
     )
     keyed('pages', [Column('_id', orderable=False), IndexColumn('pages', type='number', number='integer')])

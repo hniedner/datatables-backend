@@ -1,8 +1,9 @@
 """The OpenSearch backend against a real cluster: the bodies the recording tests pin down, evaluated for real.
 
-Runs only when DTB_OPENSEARCH_URL names a cluster (the CI job starts one); otherwise every test here is skipped, and
-the reason shows in the summary, unless DTB_REQUIRE_OPENSEARCH=1 (the CI job), which makes a missing URL an error. The
-index holds five synthetic documents with one field of each mapping kind.
+Runs only when DTB_OPENSEARCH_URL names a cluster, OpenSearch or Elasticsearch, through the client of its kind (the CI
+jobs start one); otherwise every test here is skipped, and the reason shows in the summary, unless
+DTB_REQUIRE_OPENSEARCH=1 (the CI jobs), which makes a missing URL an error. Where Elasticsearch answers otherwise,
+`ELASTIC` picks the expected answer. The index holds five synthetic documents with one field of each mapping kind.
 
 The rows asserted are what the backend answers today. Left untested on purpose: the query syntax's OR (a `should` of
 words) in a column search, which PRD v2 drops. A negated condition keeps a document whose field is missing (PRD-F37),
@@ -19,10 +20,6 @@ import re
 import time
 from typing import Any
 
-from opensearchpy import AsyncOpenSearch
-from opensearchpy import OpenSearch
-from opensearchpy.exceptions import ConnectionError as NoConnection
-from opensearchpy.exceptions import RequestError
 import pytest
 
 from datatables_backend import Column
@@ -35,30 +32,25 @@ from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import NumberKind
 from datatables_backend.opensearch import SearchTable
 
+from .conftest import BAD_REQUEST
+from .conftest import ELASTIC
 from .conftest import NUMBER_EDGES
 from .conftest import OPENSEARCH_URL as URL
+from .conftest import SEARCH_VERSION
+from .conftest import AsyncSearchClient
+from .conftest import SearchClient
+from .conftest import async_search_client
 from .conftest import criterion
 from .conftest import opensearch_live
 from .conftest import request
+from .conftest import search_client
 
 pytestmark = opensearch_live()
 
 
-def server_version() -> tuple[int, int]:
-    """The server's major and minor version, asked once while the module is read: what a case-insensitive `regexp`
-    folds depends on it (PRD-F9), so some expected rows do."""
-    probe = OpenSearch(hosts=[URL])
-    try:
-        major, minor = probe.info()['version']['number'].split('.')[:2]
-    except NoConnection:
-        raise RuntimeError('No OpenSearch server answers at the address DTB_OPENSEARCH_URL names') from None
-    finally:
-        probe.close()
-    return int(major), int(minor)
-
-
-# From OpenSearch 3.1 on, a case-insensitive `regexp` folds letters outside ASCII; 3.0 and 2.19 fold ASCII only.
-FOLDS_BEYOND_ASCII = bool(URL) and server_version() >= (3, 1)
+# From OpenSearch 3.1 on, a case-insensitive `regexp` folds letters outside ASCII; 3.0 and 2.19 fold ASCII only. So
+# does Elasticsearch 9 (MEASURED on 9.5.7), and 8.19 folds ASCII only (MEASURED on 8.19.26) (PRD-F9).
+FOLDS_BEYOND_ASCII = bool(URL) and ((9, 0) if ELASTIC else (3, 1)) <= SEARCH_VERSION
 
 INDEX = 'dtb-test-docs'  # owned by this module: deleted and recreated on every run
 KEYWORD_TEXT = {'type': 'text', 'fields': {'keyword': {'type': 'keyword'}}}  # what dynamic mapping gives a string
@@ -91,7 +83,8 @@ MAPPING = {
         # `n_off`, `d_off` and `b_off` hold the values of `pages`, `created` and `active`
         'k': {'type': 'keyword'},
         'w': {'type': 'wildcard'},
-        'wd': {'type': 'wildcard', 'doc_values': True},
+        # Elasticsearch has no `doc_values` parameter on a `wildcard` field (a 400): its doc values are always on
+        'wd': {'type': 'wildcard'} if ELASTIC else {'type': 'wildcard', 'doc_values': True},
         'k_off': {'type': 'keyword', 'index': False},
         'n_off': {'type': 'integer', 'index': False},
         'd_off': {'type': 'date', 'format': 'strict_date', 'index': False},
@@ -203,8 +196,8 @@ hooked_lines = SearchTable(
 
 
 @pytest.fixture(scope='module')
-def client() -> Iterator[OpenSearch]:
-    client = OpenSearch(hosts=[URL])
+def client() -> Iterator[SearchClient]:
+    client = search_client()
     for index in (INDEX, PHRASE_INDEX, LINES_INDEX):
         if client.indices.exists(index=index):  # left by an interrupted run
             client.indices.delete(index=index)
@@ -234,8 +227,8 @@ def client() -> Iterator[OpenSearch]:
 
 
 @pytest.fixture
-async def async_client(client: OpenSearch) -> AsyncIterator[AsyncOpenSearch]:  # the index exists once `client` ran
-    async_client = AsyncOpenSearch(hosts=[URL])
+async def async_client(client: SearchClient) -> AsyncIterator[AsyncSearchClient]:  # the index exists once `client` ran
+    async_client = async_search_client()
     yield async_client
     await async_client.close()
 
@@ -251,15 +244,15 @@ def found(response: DTResponse) -> list[str]:
     return sorted(ids(response))
 
 
-def test_the_cluster_is_the_one_asked_for(client: OpenSearch):
+def test_the_cluster_is_the_one_asked_for(client: SearchClient):
     """SPEC-Q14.1: DTB_OPENSEARCH_VERSION (the CI job sets it for each leg) names the server the run must be on: an
     image pinned by digest runs that digest, whatever version its tag says."""
     version = client.info()['version']
-    assert version['distribution'] == 'opensearch'
+    assert version.get('distribution') == (None if ELASTIC else 'opensearch')
     assert version['number'] == os.environ.get('DTB_OPENSEARCH_VERSION', version['number'])
 
 
-def test_an_unfiltered_draw_counts_every_document_and_reads_dotted_fields(client: OpenSearch):
+def test_an_unfiltered_draw_counts_every_document_and_reads_dotted_fields(client: SearchClient):
     """SPEC-C1.1: no filter, the total is every document."""
     response = table.fetch_sync(request(*NAMES, order=[{'column': 0, 'dir': 'asc'}]), client)
     assert (response.recordsTotal, response.recordsFiltered) == (5, 5)
@@ -270,7 +263,7 @@ def test_an_unfiltered_draw_counts_every_document_and_reads_dotted_fields(client
     assert response.data[2]['author'] is None
 
 
-def test_a_filtered_draw_counts_the_total_apart(client: OpenSearch):
+def test_a_filtered_draw_counts_the_total_apart(client: SearchClient):
     """SPEC-C1.2, SPEC-C8.2: a search narrows the filtered count; the total is a count of its own."""
     response = table.fetch_sync(request(*NAMES, search={'value': 'apple'}), client)
     assert (response.recordsTotal, response.recordsFiltered) == (5, 2)
@@ -297,7 +290,7 @@ def test_a_filtered_draw_counts_the_total_apart(client: OpenSearch):
     ids=['unfiltered', 'filtered', 'empty-page-with-a-base-filter'],
 )
 def test_the_counts_before_a_refusal_are_the_ones_the_search_reports(
-    client: OpenSearch,
+    client: SearchClient,
     narrowed: dict[str, Any],
     asked: dict[str, Any],
     expected: tuple[str | None, tuple[int, int]],
@@ -313,7 +306,7 @@ def test_the_counts_before_a_refusal_are_the_ones_the_search_reports(
     assert (response.recordsTotal, response.recordsFiltered) == counts
 
 
-def test_a_page_within_a_scope_is_read_from_the_end_or_refused_by_the_counts_of_the_scope(client: OpenSearch):
+def test_a_page_within_a_scope_is_read_from_the_end_or_refused_by_the_counts_of_the_scope(client: SearchClient):
     """SPEC-C12.5: the scope `exists pages` holds 4 of the 5 documents (a1, b2, d4, e5), the window is 2, ordered by
     id. `start` 3 and `length` 1 is the reversed last page: row e5, counts 4 and 4. `start` 1 and `length` 2 ends 3 rows
     from the last one, beyond the window: `page_out_of_range` with the total 4 and the filtered count 4, not the
@@ -327,7 +320,7 @@ def test_a_page_within_a_scope_is_read_from_the_end_or_refused_by_the_counts_of_
     assert (refused.recordsTotal, refused.recordsFiltered) == (4, 4)
 
 
-def test_the_base_filter_limits_the_total_too(client: OpenSearch):
+def test_the_base_filter_limits_the_total_too(client: SearchClient):
     """SPEC-C1.1: a base filter limits the total. SPEC-F31.1: with no search the rows and both counts are its own."""
     long_reads = SearchTable(INDEX, COLUMNS, unique_key='id', base_filter={'range': {'pages': {'gte': 30}}})
     everything = long_reads.fetch_sync(request(*NAMES), client)
@@ -342,7 +335,7 @@ def test_the_base_filter_limits_the_total_too(client: OpenSearch):
     ids=['no-search', 'bread', 'apple'],
 )
 def test_a_scope_and_the_base_filter_apply_together_in_the_search_and_in_the_count(
-    client: OpenSearch, search: str, expected: list[str], counts: tuple[int, int]
+    client: SearchClient, search: str, expected: list[str], counts: tuple[int, int]
 ):
     """SPEC-F31.2 on the cluster: the base filter `pages >= 30` alone finds b2 and e5, the scope `body` matches
     `green` alone b2 and d4; together only b2. The cluster accepts `must: [base, scope, ...]` in the search and in the
@@ -354,7 +347,7 @@ def test_a_scope_and_the_base_filter_apply_together_in_the_search_and_in_the_cou
     assert (found(response), (response.recordsTotal, response.recordsFiltered)) == (expected, counts)
 
 
-def test_an_empty_scope_is_no_scope_on_the_cluster_too(client: OpenSearch):
+def test_an_empty_scope_is_no_scope_on_the_cluster_too(client: SearchClient):
     """SPEC-F31.3 on the cluster: an empty mapping adds no clause, so it answers as no scope does; an empty clause
     in `must` is refused by OpenSearch (INFERRED, not run)."""
     params = request(*NAMES, search={'value': 'apple'}, order=[{'column': 0, 'dir': 'asc'}])
@@ -362,12 +355,12 @@ def test_an_empty_scope_is_no_scope_on_the_cluster_too(client: OpenSearch):
     assert table.fetch_sync(params, client, scope=None) == table.fetch_sync(params, client)
 
 
-async def test_the_async_client_answers_like_the_sync_one(client: OpenSearch, async_client: AsyncOpenSearch):
+async def test_the_async_client_answers_like_the_sync_one(client: SearchClient, async_client: AsyncSearchClient):
     params = request(*NAMES, search={'value': 'apple'}, order=[{'column': 0, 'dir': 'desc'}])
     assert await table.fetch(params, async_client) == table.fetch_sync(params, client)
 
 
-def test_a_page_is_a_slice_of_the_order(client: OpenSearch):
+def test_a_page_is_a_slice_of_the_order(client: SearchClient):
     response = table.fetch_sync(request(*NAMES, start=1, length=2, order=[{'column': 0, 'dir': 'asc'}]), client)
     assert ids(response) == ['b2', 'c3']
 
@@ -398,7 +391,7 @@ across = SearchTable(
     ids=['string', 'number', 'date', 'boolean'],
 )
 def test_an_order_on_a_field_an_index_does_not_map_puts_its_documents_with_those_without_a_value(
-    client: OpenSearch, column: int, ascending: list[str]
+    client: SearchClient, column: int, ascending: list[str]
 ):
     """SPEC-O2.5: l1's index maps none of the sorted fields, so its document has no value for them, as c3 has none
     for `pages`, `created` and `active`: first ascending, last descending, ties broken by the key. The sort named no
@@ -410,7 +403,7 @@ def test_an_order_on_a_field_an_index_does_not_map_puts_its_documents_with_those
         assert ids(response) == expected, direction
 
 
-def test_a_key_an_index_does_not_map_fails_every_search(client: OpenSearch):
+def test_a_key_an_index_does_not_map_fails_every_search(client: SearchClient):
     """SPEC-O2.7, PRD section 5: the key's sort names no type for an index without its field, so the shard of
     `dtb-test-docs-lines`, which does not map `title`, fails, and the answer raises instead of leaving the order of its
     documents to chance. `check_mapping` names the index (SPEC-D8.11)."""
@@ -447,7 +440,7 @@ def test_a_key_an_index_does_not_map_fails_every_search(client: OpenSearch):
         ('apple 12', []),  # SPEC-F1.3: a1's title holds `apple` and its pages 12, but the number column takes no part
     ],
 )
-def test_the_global_search(client: OpenSearch, text: str, expected: list[str]):
+def test_the_global_search(client: SearchClient, text: str, expected: list[str]):
     assert found(table.fetch_sync(request(*NAMES, search={'value': text}), client)) == expected
 
 
@@ -470,7 +463,7 @@ def _fixed(*terms: str) -> list[dict[str, str]]:
     ],
 )
 def test_a_fixed_search_narrows_the_rows_as_one_more_global_search(
-    client: OpenSearch, search: str, fixed: list[str], expected: list[str]
+    client: SearchClient, search: str, fixed: list[str], expected: list[str]
 ):
     """SPEC-F46.2, SPEC-F46.12 on the cluster: the rows of the body the recording tests pin as the global search's."""
     response = table.fetch_sync(request(*NAMES, search={'value': search, 'fixed': _fixed(*fixed)}), client)
@@ -485,14 +478,14 @@ def test_a_fixed_search_narrows_the_rows_as_one_more_global_search(
     ],
 )
 def test_a_fixed_search_of_a_column_needs_every_word_in_that_column(
-    client: OpenSearch, column: str, term: str, expected: list[str]
+    client: SearchClient, column: str, term: str, expected: list[str]
 ):
     """SPEC-F46.3, SPEC-F2.2 on the cluster."""
     response = table.fetch_sync(request(*NAMES, column_search={column: {'fixed': _fixed(term)}}), client)
     assert found(response) == expected
 
 
-def test_a_fixed_search_of_a_column_is_anded_with_a_column_search(client: OpenSearch):
+def test_a_fixed_search_of_a_column_is_anded_with_a_column_search(client: SearchClient):
     """SPEC-F46.3 on the cluster: `apple` in the title is a1 and d4; `ann` in the author is a1."""
     column_search = {'title': {'fixed': _fixed('apple')}, 'author': {'value': 'ann'}}
     assert found(table.fetch_sync(request(*NAMES, column_search=column_search), client)) == ['a1']
@@ -508,14 +501,14 @@ def test_a_fixed_search_of_a_column_is_anded_with_a_column_search(client: OpenSe
     ],
 )
 def test_a_group_is_a_global_search_over_only_its_columns(
-    client: OpenSearch, kind: str, term: str, columns: tuple[str, ...], expected: list[str]
+    client: SearchClient, kind: str, term: str, columns: tuple[str, ...], expected: list[str]
 ):
     """SPEC-F46.4 on the cluster: a `groupsFixed` entry answers as a `groups` one."""
     response = table.fetch_sync(request(*NAMES, search=_group(kind, term, *columns)), client)
     assert found(response) == expected
 
 
-def test_a_group_and_a_fixed_term_combine_with_the_global_search_with_and(client: OpenSearch):
+def test_a_group_and_a_fixed_term_combine_with_the_global_search_with_and(client: SearchClient):
     """SPEC-F46.4 on the cluster: the group over `title` and `body` with `apple` finds a1 and d4; with the global
     search `green` (b2, d4) it is d4, and with the global search `ann` (a1) it is a1; a fixed term `green` beside the
     group is d4 too."""
@@ -541,7 +534,7 @@ def test_a_group_and_a_fixed_term_combine_with_the_global_search_with_and(client
         (4, '2026-07-15 10:00:00', ['a1']),  # a day with a time after it is that day, one date term, not two words
     ],
 )
-def test_a_column_search(client: OpenSearch, column: int, value: str, expected: list[str]):
+def test_a_column_search(client: SearchClient, column: int, value: str, expected: list[str]):
     """SPEC-F11.6 (the text-only `body`), SPEC-F22.4 (a month, and a year, on a date column), SPEC-F33.1 (a number is
     matched exactly), SPEC-F34.1 (a day with a time after it)."""
     params = request(*NAMES)
@@ -560,7 +553,7 @@ def test_a_column_search(client: OpenSearch, column: int, value: str, expected: 
     ],
 )
 def test_a_word_the_analyser_splits_is_a_phrase_of_its_tokens(
-    client: OpenSearch, column: str, text: str, expected: list[str]
+    client: SearchClient, column: str, text: str, expected: list[str]
 ):
     """SPEC-F11.7. As a `match` (any token) `a-b` also found p1, p2 and p4, and `!a-b` left only a row without them."""
     params = request(*PHRASE_NAMES)
@@ -574,14 +567,14 @@ def test_a_word_the_analyser_splits_is_a_phrase_of_its_tokens(
     [('contains', ['p3', 'p5']), ('!contains', ['p1', 'p2', 'p4'])],
 )
 def test_searchbuilder_contains_on_analysed_text_is_the_same_phrase(
-    client: OpenSearch, column: str, condition: str, expected: list[str]
+    client: SearchClient, column: str, condition: str, expected: list[str]
 ):
     """SPEC-F11.7: SearchBuilder `contains` and a word of a column search find the same rows."""
     assert found(phrases.fetch_sync(request(*PHRASE_NAMES, **criterion(column, condition, 'a-b')), client)) == expected
 
 
 @pytest.mark.parametrize('column', ['only_text', 'both'])
-def test_searchbuilder_contains_with_padding_finds_the_text_inside_it(client: OpenSearch, column: str):
+def test_searchbuilder_contains_with_padding_finds_the_text_inside_it(client: SearchClient, column: str):
     """SPEC-F11.7 on a value sent as typed (#68): the analyser drops the spaces of ` a-b `, and on text+keyword the
     wildcard `* a-b *` finds nothing, so the rows are those of `a-b`."""
     response = phrases.fetch_sync(request(*PHRASE_NAMES, **criterion(column, 'contains', ' a-b ')), client)
@@ -593,7 +586,7 @@ def test_searchbuilder_contains_with_padding_finds_the_text_inside_it(client: Op
     # analysed text holds no space; the wildcard `* *` finds the rows holding one, as SQL's substring does
     [('only_text', []), ('both', ['p4', 'p5'])],
 )
-def test_searchbuilder_contains_of_one_space(client: OpenSearch, column: str, expected: list[str]):
+def test_searchbuilder_contains_of_one_space(client: SearchClient, column: str, expected: list[str]):
     """SPEC-F11.7 on a blank value sent as typed (#68): the phrase has no token, the wildcard `* *` is a space."""
     response = phrases.fetch_sync(request(*PHRASE_NAMES, **criterion(column, 'contains', ' ')), client)
     assert found(response) == expected
@@ -646,7 +639,7 @@ def in_label(text: str) -> dict[str, Any]:
     ],
 )
 def test_the_smart_search_finds_a_document_by_the_rule_its_statement_gives(
-    client: OpenSearch, title: str, body: dict[str, Any], expected: bool
+    client: SearchClient, title: str, body: dict[str, Any], expected: bool
 ):
     """SPEC-F4.1, SPEC-F4.2, SPEC-F4.4, SPEC-F4.5, SPEC-F4.9, SPEC-F7.1, SPEC-F7.2, SPEC-F8.3, SPEC-F8.4, SPEC-F8.6,
     SPEC-F11.2 (named in the comments), on a text+keyword column: the document f6 holds the text as its title, and is
@@ -693,7 +686,7 @@ whole = SearchTable(
     ],
 )
 def test_what_an_analyser_drops_tells_rows_apart_on_a_keyword_column(
-    client: OpenSearch, text: str, body: dict[str, Any], expected: bool
+    client: SearchClient, text: str, body: dict[str, Any], expected: bool
 ):
     """SPEC-F4.3, SPEC-F4.6, SPEC-F4.7, SPEC-F4.8, SPEC-F8.2, SPEC-F11.1, SPEC-F11.4 on OpenSearch: the column is a
     keyword column."""
@@ -712,7 +705,7 @@ def test_what_an_analyser_drops_tells_rows_apart_on_a_keyword_column(
     ],
 )
 def test_what_the_analyser_drops_does_not_tell_rows_apart_on_text_and_keyword(
-    client: OpenSearch, searched: str, other: str, body: dict[str, Any]
+    client: SearchClient, searched: str, other: str, body: dict[str, Any]
 ):
     """SPEC-F11.9: both rows are found, as the analysed half of the word matches the tokens (SPEC-F11.7). It pins
     today's result: the text of a row is its title, one row at a time."""
@@ -721,7 +714,7 @@ def test_what_the_analyser_drops_does_not_tell_rows_apart_on_text_and_keyword(
             assert 'f6' in found(table.fetch_sync(request(*NAMES, **body), client))
 
 
-def test_a_negation_leaves_every_other_document_and_a_missing_field_passes(client: OpenSearch):
+def test_a_negation_leaves_every_other_document_and_a_missing_field_passes(client: SearchClient):
     """SPEC-F6.5: `!pipe` and `!pipe ""` find the same, all five, c3 (no author) among them (missing on OpenSearch is
     a NULL; an empty word kept as a condition would drop it)."""
     plain = found(table.fetch_sync(request(*NAMES, column_search={'author': {'value': '!pipe'}}), client))
@@ -734,7 +727,7 @@ def test_a_negation_leaves_every_other_document_and_a_missing_field_passes(clien
     [('Alpha', ['p1']), (f' {chr(0xA0)}Alpha{chr(0x3000)}', ['p1']), ('Alph', []), ('alpha', ['p4'])],
 )
 def test_a_column_search_on_a_hooked_column_matches_the_whole_stored_value(
-    client: OpenSearch, text: str, expected: list[str]
+    client: SearchClient, text: str, expected: list[str]
 ):
     """SPEC-D17.1: the `term` on the keyword field finds `enc:Alpha` only: not the superset `enc:Alphabet` (p2), not
     the padded `enc: Alpha ` (p3) and, case-sensitive as a hooked column is (PRD-D21), not `enc:alpha` (p4), which
@@ -749,7 +742,7 @@ def test_a_column_search_on_a_hooked_column_matches_the_whole_stored_value(
     [('Alpha', ['p1']), (f' {chr(0xA0)}Alpha{chr(0x3000)}', ['p1']), ('Alph', []), ('alpha', ['p4'])],
 )
 def test_the_global_search_on_a_hooked_column_matches_the_whole_stored_value(
-    client: OpenSearch, text: str, expected: list[str]
+    client: SearchClient, text: str, expected: list[str]
 ):
     """SPEC-D12.1, SPEC-D12.3: the same `term` as the column search, so the same four documents: not the superset
     `enc:Alphabet` (p2) nor the padded `enc: Alpha ` (p3), where a wildcard finds them, and `alpha` finds `enc:alpha`
@@ -763,7 +756,7 @@ def test_the_global_search_on_a_hooked_column_matches_the_whole_stored_value(
     ids=['int', 'bool', 'float'],
 )
 def test_a_hook_result_that_is_no_string_finds_the_same_rows_by_equality_and_in_a_list(
-    client: OpenSearch, hook: Callable[[str], object], expected: list[str]
+    client: SearchClient, hook: Callable[[str], object], expected: list[str]
 ):
     """SPEC-D15.2 on a real server: the hook's result is sent as the JSON value it is, and a keyword field reads the
     number 5 as the text `5`, `true` as the JSON `true` it holds, and 1.5 as `1.5`. `=` sent the Python text, whose
@@ -787,7 +780,7 @@ def test_a_hook_result_that_is_no_string_finds_the_same_rows_by_equality_and_in_
         ('^(Apple pie|Date loaf)$', ['a1', 'e5']),
     ],
 )
-def test_a_multi_select_matches_whole_values(client: OpenSearch, value: str, expected: list[str]):
+def test_a_multi_select_matches_whole_values(client: SearchClient, value: str, expected: list[str]):
     """SPEC-F16.1, SPEC-F16.2."""
     params = request(*NAMES)
     params.columns[1].search.value = value
@@ -799,7 +792,7 @@ def test_a_multi_select_matches_whole_values(client: OpenSearch, value: str, exp
     ('column', 'values', 'expected'),
     [(0, ['a1', 'e5'], ['a1', 'e5']), (3, ['12', '60'], ['a1', 'd4', 'e5']), (4, ['2026-07-16'], ['b2'])],
 )
-def test_multi_values_match_exactly(client: OpenSearch, column: int, values: list[str], expected: list[str]):
+def test_multi_values_match_exactly(client: SearchClient, column: int, values: list[str], expected: list[str]):
     """SPEC-F20.1: a list of values is an exact match for each."""
     params = request(*NAMES)
     params.columns[column].search.multi_values = values
@@ -856,15 +849,15 @@ def test_multi_values_match_exactly(client: OpenSearch, column: int, values: lis
     ],
 )
 def test_searchbuilder_conditions(
-    client: OpenSearch, column: str, condition: str, values: list[str], expected: list[str]
+    client: SearchClient, column: str, condition: str, values: list[str], expected: list[str]
 ):
     """SPEC-F9.4 for `ends` and `!starts` too: the value is in another case than stored. SPEC-F21.1: the six conditions
     on a date, SPEC-F27.6: `<`, `between` and `!between` on a number, SPEC-F25.10, SPEC-F37.3."""
     assert found(table.fetch_sync(request(*NAMES, **criterion(column, condition, *values)), client)) == expected
 
 
-def test_a_day_on_a_date_time_field_is_its_utc_day(client: OpenSearch):
-    """SPEC-F21.2 on a date-time field, measured: OpenSearch holds an instant, and a day bounds it in UTC
+def test_a_day_on_a_date_time_field_is_its_utc_day(client: SearchClient):
+    """SPEC-F21.2 on a date-time field, measured: SearchClient holds an instant, and a day bounds it in UTC
     (PRD-F21). e5 was written on the 1st at -05:00, which is the 2nd in UTC; d4 was written on the 2nd, which is
     the 3rd in UTC, so a day read as written answers d4 instead. An entry of a list sends the same range
     (tests/test_opensearch.py)."""
@@ -883,7 +876,7 @@ def test_a_day_on_a_date_time_field_is_its_utc_day(client: OpenSearch):
     ],
 )
 def test_a_condition_that_reaches_the_last_day_has_no_upper_bound_on_opensearch(
-    client: OpenSearch, condition: str, values: list[str], expected: list[str]
+    client: SearchClient, condition: str, values: list[str], expected: list[str]
 ):
     """SPEC-F24.1 on the server: f6 holds the open-end marker 9999-12-31, so `=` and a year span find it with no upper
     bound, and `<=` it, sent as `exists`, finds every document with a `seen`. It catches a range OpenSearch reads
@@ -903,7 +896,9 @@ def test_a_condition_that_reaches_the_last_day_has_no_upper_bound_on_opensearch(
         ({'column_search': {'title': {'multi_values': ['APPLE PIE', 'date LOAF']}}}, ['a1', 'e5']),  # SPEC-F9.3
     ],
 )
-def test_an_exact_match_on_a_string_column_ignores_case(client: OpenSearch, body: dict[str, Any], expected: list[str]):
+def test_an_exact_match_on_a_string_column_ignores_case(
+    client: SearchClient, body: dict[str, Any], expected: list[str]
+):
     assert found(table.fetch_sync(request(*NAMES, **body), client)) == expected
 
 
@@ -927,9 +922,10 @@ labelled = SearchTable(
     ],
 )
 def test_a_letter_outside_ascii_is_folded_from_opensearch_3_1_on(
-    client: OpenSearch, body: dict[str, Any], expected: list[str]
+    client: SearchClient, body: dict[str, Any], expected: list[str]
 ):
-    """PRD-F9: a substring and an exact match in another case find `ÄPFEL` from OpenSearch 3.1 on, whose
+    """PRD-F9, SPEC-L1.7 on Elasticsearch (9 folds, 8.19 does not): a substring and an exact match in another case find
+    `ÄPFEL` from OpenSearch 3.1 on, whose
     case-insensitive `regexp` folds letters outside ASCII (measured on 3.1.0 to 3.10.0); on 3.0 and 2.19 it folds
     ASCII letters only (measured on 3.0.0 and 2.19.7), and they miss it. A row turning red means the server folds
     differently, and PRD-F9 says so no longer."""
@@ -944,7 +940,7 @@ whole_label = SearchTable(
 
 
 @pytest.mark.parametrize('condition', ['=', 'contains'])
-def test_the_longest_search_text_is_answered_in_any_case(client: OpenSearch, condition: str):
+def test_the_longest_search_text_is_answered_in_any_case(client: SearchClient, condition: str):
     """PRD-F14, PRD-F9 (SPEC-F9.17): a measurement of the server, not of the `regexp` form: what it does with the
     longest text of ASCII letters a search may hold, as a case-insensitive `term` (`=`) and a case-insensitive
     `wildcard` (`contains`; `starts` and `ends` are the same kind of query). OpenSearch's documentation warns that
@@ -962,7 +958,7 @@ def test_the_longest_search_text_is_answered_in_any_case(client: OpenSearch, con
         pytest.param(LONGEST_PATTERN, id='longest-pattern'),
     ],
 )
-def test_a_regular_expression_of_255_code_points_is_answered(client: OpenSearch, value: str):
+def test_a_regular_expression_of_255_code_points_is_answered(client: SearchClient, value: str):
     """PRD-F14, PRD-F9 (SPEC-F9.17): a value with a cased letter outside ASCII is a `regexp` query, up to 255 code
     points; each row is that long, as a substring, open at both ends. One letter repeated is the text a server
     refuses earliest of those measured (at 400 letters, where it answers 500 of the alphabet in turn). The dots
@@ -975,14 +971,14 @@ def test_a_regular_expression_of_255_code_points_is_answered(client: OpenSearch,
 
 
 @pytest.mark.parametrize('operator', OPERATORS)
-def test_a_character_of_the_regular_expression_syntax_in_a_value_is_that_character(client: OpenSearch, operator: str):
+def test_a_character_of_the_regular_expression_syntax_in_a_value_is_that_character(client: SearchClient, operator: str):
     """SPEC-F9.16: a1 holds Ä, the character, Z. Without its backslash the server rejects the pattern (`\\`) or
     finds b2 as well (`@`, and `~` on OpenSearch 2.19 only: the 2.19 leg is the one that turns red for it)."""
     params = request(*LABEL_NAMES, **criterion('label', '=', f'Ä{operator}Z'))
     assert found(whole_label.fetch_sync(params, client)) == ['a1']
 
 
-def test_punctuation_in_a_value_is_matched_as_written(client: OpenSearch):
+def test_punctuation_in_a_value_is_matched_as_written(client: SearchClient):
     """SPEC-F9.16: every ASCII character that is not a letter or a digit, in one value. It turns red when a server
     rejects or misreads a backslash before a punctuation mark, or the line feed, carriage return or space that are
     sent without one, or when one of twelve operators has lost its backslash:
@@ -1004,7 +1000,7 @@ folded = SearchTable(INDEX, [IndexColumn('id', text='keyword'), IndexColumn('fol
     ],
 )
 def test_a_fullwidth_mark_is_searched_as_the_character_its_field_folds_it_to(
-    client: OpenSearch, mark: str, expected: list[str]
+    client: SearchClient, mark: str, expected: list[str]
 ):
     """SPEC-F9.20: `folded` is a keyword field whose normalizer makes the mark an ASCII `*`, `?` or `\\`, in what
     is stored and in what is searched. a1 and b2 hold `a*b`, with the ASCII and with the fullwidth asterisk; c3 and
@@ -1035,32 +1031,37 @@ def numbers_in(field: str, kind: NumberKind) -> SearchTable:
 
 @pytest.mark.parametrize(('kind', 'last', 'first'), NUMBER_EDGES)
 def test_a_declared_kind_refuses_where_the_server_does_and_answers_where_it_answers(
-    client: OpenSearch, kind: NumberKind, last: str, first: str
+    client: SearchClient, kind: NumberKind, last: str, first: str
 ):
     """SPEC-D23.1 on a real server: a value the server answers is answered through the declared column, a value it
     refuses is `invalid_number` before the query, and the same value through a column declared `double` is the
-    server's own 400. So the edge the kind carries is the server's, including the exact edge of `byte` and `short` (an
-    integer's) and the rounding edge of `float`, which the measurement of decision 011 only bracketed; the
+    server's own 400 on OpenSearch and no row on Elasticsearch (SPEC-L1.6). So the edge the kind carries is the
+    server's, including the exact edge of `byte` and `short` (an integer's) and the rounding edge of `float`, which the
+    measurement of decision 011 only bracketed; the
     `half_float` pair through a float straddles its edge."""
     field = NUMBER_FIELDS[kind]
     assert numbers_in(field, kind).fetch_sync(request('id', 'n', **criterion('n', '=', last)), client).error is None
     params = request('id', 'n', **criterion('n', '=', first))
     assert numbers_in(field, kind).fetch_sync(params, client).errorCode == 'invalid_number'
-    with pytest.raises(RequestError):
+    if ELASTIC:  # SPEC-L1.6: Elasticsearch finds nothing for it, without an error
+        assert ids(numbers_in(field, 'double').fetch_sync(params, client)) == []
+        return
+    with pytest.raises(BAD_REQUEST):
         numbers_in(field, 'double').fetch_sync(params, client)
 
 
 def test_a_declared_unsigned_long_refuses_minus_one_in_a_list_where_the_server_answers_the_largest_number(
-    client: OpenSearch,
+    client: SearchClient,
 ):
     """SPEC-D23.2, PRD section 5: a `terms` query reads -1 on an `unsigned_long` as 2^64-1 and answers the document that
     holds it, without an error, so a column declared `double` returns c3 for a list of -1. The right kind refuses it."""
     params = request('id', 'n', column_search={'n': {'multi_values': ['-1']}})
-    assert ids(numbers_in('n_unsigned', 'double').fetch_sync(params, client)) == ['c3']
+    # SPEC-L1.6: Elasticsearch finds nothing for -1 there
+    assert ids(numbers_in('n_unsigned', 'double').fetch_sync(params, client)) == ([] if ELASTIC else ['c3'])
     assert numbers_in('n_unsigned', 'unsigned_long').fetch_sync(params, client).errorCode == 'invalid_number'
 
 
-def test_a_declared_scaling_factor_refuses_where_a_scaled_float_clamps(client: OpenSearch):
+def test_a_declared_scaling_factor_refuses_where_a_scaled_float_clamps(client: SearchClient):
     """SPEC-D23.21 on a real server: `n_scaled` (factor 100) clamps a number whose scaled value passes 2^63 to the
     largest value it holds, c3's, so without the factor the next double past the edge and 1e300 find c3, a wrong match
     without an error. With `scaling_factor=100` both are `invalid_number`, and the edge itself, c3's own value, still
@@ -1077,12 +1078,15 @@ def test_a_declared_scaling_factor_refuses_where_a_scaled_float_clamps(client: O
     assert ids(declared.fetch_sync(request('id', 'n', **criterion('n', '=', repr(edge))), client)) == ['c3']
 
 
-def test_a_255_digit_number_is_answered_by_a_double_and_refused_by_a_float_field(client: OpenSearch):
+def test_a_255_digit_number_is_answered_by_a_double_and_refused_by_a_float_field(client: SearchClient):
     """SPEC-D23.7 on a real server: the floor of every number column, a number of at most 255 characters, is finite as a
     double, which `double` takes; a `float` field refuses it, which is why `float` has a kind."""
     params = request('id', 'n', **criterion('n', '=', '9' * 255))
     assert numbers_in('n_float', 'float').fetch_sync(params, client).errorCode == 'invalid_number'
-    with pytest.raises(RequestError):
+    if ELASTIC:  # SPEC-L1.6: Elasticsearch finds nothing for it, without an error
+        assert ids(numbers_in('n_float', 'double').fetch_sync(params, client)) == []
+        return
+    with pytest.raises(BAD_REQUEST):
         numbers_in('n_float', 'double').fetch_sync(params, client)
 
 
@@ -1104,7 +1108,7 @@ TINY_NUMBER_COUNTS = [
 
 @pytest.mark.parametrize(('field', 'kind', 'text', 'counts'), TINY_NUMBER_COUNTS)
 def test_what_a_tiny_number_finds_of_a_zero_through_each_kind_of_field(
-    client: OpenSearch, field: str, kind: NumberKind, text: str, counts: tuple[int, ...]
+    client: SearchClient, field: str, kind: NumberKind, text: str, counts: tuple[int, ...]
 ):
     """SPEC-F25.15 on a real server: b2 is the only document with a value, 0.0, in each of `n_double`, `n_float` and
     `n_half`, so the counts are its answers (another document with one would change them). A number whose double is
@@ -1124,7 +1128,7 @@ def test_what_a_tiny_number_finds_of_a_zero_through_each_kind_of_field(
     assert found == counts
 
 
-def test_a_date_field_declared_as_a_string_fails_a_global_search_with_the_clients_error(client: OpenSearch):
+def test_a_date_field_declared_as_a_string_fails_a_global_search_with_the_clients_error(client: SearchClient):
     """PRD-D8 today's result: a column is a string column unless declared, and the global search puts a string column's
     text on its field. `created` is a `date` field, so the server refuses the text with a 400 that reaches the
     application as the client's `RequestError` (docs/databases.md, "A date or number field takes part in the global
@@ -1133,18 +1137,18 @@ def test_a_date_field_declared_as_a_string_fails_a_global_search_with_the_client
     undeclared = SearchTable(
         INDEX, [IndexColumn('id', text='keyword'), IndexColumn('title'), Column('created')], unique_key='id'
     )
-    with pytest.raises(RequestError):
+    with pytest.raises(BAD_REQUEST):
         undeclared.fetch_sync(request('id', 'title', 'created', search={'value': 'apple'}), client)
 
 
-def test_the_declaration_of_the_live_tables_fits_their_mapping(client: OpenSearch):
+def test_the_declaration_of_the_live_tables_fits_their_mapping(client: SearchClient):
     """SPEC-D8.4 on a real server: the answer of `_field_caps` is read as the recording client's is, a nested field, a
     `.keyword` sub-field and the document id included, so a fitting declaration returns True."""
     assert table.check_mapping_sync(client) is True
     assert timed.check_mapping_sync(client) is True
 
 
-def test_a_plain_column_on_a_keyword_field_finds_nothing_and_the_check_names_the_fix(client: OpenSearch):
+def test_a_plain_column_on_a_keyword_field_finds_nothing_and_the_check_names_the_fix(client: SearchClient):
     """PRD-D8 today's result (#264): a plain `Column` is read as `text+keyword`, so `=` on it terms on `id.keyword`,
     which a `keyword` field has not: no row, no error (as the key, its sort fails every search instead). The start-up
     check finds it, with the other mismatches of #264, in one `SchemaError`: a date and a boolean field declared as
@@ -1175,7 +1179,7 @@ nothing = SearchTable(
 
 
 async def test_a_pattern_that_matches_no_index_is_the_empty_table_and_the_check_says_so(
-    client: OpenSearch, async_client: AsyncOpenSearch
+    client: SearchClient, async_client: AsyncSearchClient
 ):
     """SPEC-E9.6 on a real server: a search, a count and a search with aggregations on a pattern that matches no index
     answer no shard and, the last, no `aggregations` (RUN on 3.10.0 and 2.19.7). The table is empty, its list empty,
@@ -1193,7 +1197,7 @@ async def test_a_pattern_that_matches_no_index_is_the_empty_table_and_the_check_
     assert str(raised.value).startswith(f'No index matches "{NO_INDEX}"')
 
 
-async def test_the_async_check_reads_the_live_mapping(async_client: AsyncOpenSearch):
+async def test_the_async_check_reads_the_live_mapping(async_client: AsyncSearchClient):
     """SPEC-D8.4 on a real server, through `AsyncOpenSearch`."""
     assert await table.check_mapping(async_client) is True
 
@@ -1202,7 +1206,7 @@ async def test_the_async_check_reads_the_live_mapping(async_client: AsyncOpenSea
 
 # The descending sort of the wildcard field `wd` (doc values on) came back in ascending order on 3.10.0 (MEASURED
 # 2026-11-30, that version only; 3.0 to 3.9 were not tried) and in descending order on 2.19.7.
-WILDCARD_DESCENDS_ASCENDING = bool(URL) and server_version() >= (3, 0)
+WILDCARD_DESCENDS_ASCENDING = bool(URL) and not ELASTIC and SEARCH_VERSION >= (3, 0)  # ES sorts it right
 
 
 def string_table(field: str, **column: Any) -> SearchTable:
@@ -1239,7 +1243,7 @@ STRING_SEARCHES = [
 @pytest.mark.parametrize('field', ['k', 'w', 'wd'])
 @pytest.mark.parametrize(('build', 'expected'), STRING_SEARCHES)
 def test_a_wildcard_field_answers_every_search_of_a_keyword_column_as_a_keyword_field_does(
-    client: OpenSearch, field: str, build: Callable[[str], DTParams], expected: list[str]
+    client: SearchClient, field: str, build: Callable[[str], DTParams], expected: list[str]
 ):
     """SPEC-D8.9, MEASURED 2026-11-30 on 3.10.0 and 2.19.7: the rows are those of the `keyword` field `k` holding the
     same values, which the rows listed also name, so a wildcard field is no worse than a keyword one for a search."""
@@ -1248,7 +1252,7 @@ def test_a_wildcard_field_answers_every_search_of_a_keyword_column_as_a_keyword_
 
 @pytest.mark.parametrize('field', ['w', 'wd'])
 def test_the_check_returns_true_for_a_keyword_column_on_a_wildcard_field_that_is_not_sorted_by(
-    client: OpenSearch, field: str
+    client: SearchClient, field: str
 ):
     """SPEC-D8.9: the false finding was "mapped as wildcard, which no column type reads", on a field that answers
     every search. The column is declared `orderable=False`, as a wildcard field cannot be sorted by (SPEC-D8.7)."""
@@ -1260,9 +1264,10 @@ def test_the_check_returns_true_for_a_keyword_column_on_a_wildcard_field_that_is
 )
 @pytest.mark.parametrize('field', ['k', 'wd'])
 def test_a_wildcard_field_with_doc_values_sorted_descending_comes_back_ascending_on_opensearch_3(
-    client: OpenSearch, field: str, direction: str, normal: list[str]
+    client: SearchClient, field: str, direction: str, normal: list[str]
 ):
-    """SPEC-D8.9, MEASURED on 3.10.0 only (not on 3.0 to 3.9) and on 2.19.7: the `keyword` field `k` is ordered as
+    """SPEC-D8.9, SPEC-L1.7 (Elasticsearch orders `wd` as asked both ways), MEASURED on 3.10.0 only (not on 3.0 to
+    3.9) and on 2.19.7: the `keyword` field `k` is ordered as
     asked on both; `wd` ascending is too, but descending it comes back in ascending order on OpenSearch 3, with no
     error. That is why SPEC-D8.7 refuses a wildcard field to sort by."""
     params = request('id', field, order=[{'column': 1, 'dir': direction}])
@@ -1272,17 +1277,22 @@ def test_a_wildcard_field_with_doc_values_sorted_descending_comes_back_ascending
     assert ids(string_table(field).fetch_sync(params, client)) == expected
 
 
-def test_a_keyword_field_that_is_not_indexed_answers_equals_and_finds_no_substring(client: OpenSearch):
+def test_a_keyword_field_that_is_not_indexed_answers_equals_and_finds_no_substring(client: SearchClient):
     """SPEC-D8.9, MEASURED 2026-11-30 on 3.10.0 and 2.19.7: `=` is read from the doc values, but a substring search
     (a wildcard query) needs the index and finds nothing, without an error: today's result, silent."""
     unindexed = string_table('k_off')
     assert found(unindexed.fetch_sync(request('id', 'k_off', **criterion('k_off', '=', 'apple pie')), client)) == ['a1']
-    assert found(unindexed.fetch_sync(request('id', 'k_off', **criterion('k_off', 'contains', 'apple')), client)) == []
+    # SPEC-L1.7: Elasticsearch answers the substring from the doc values
+    contains = criterion('k_off', 'contains', 'apple')
+    assert found(unindexed.fetch_sync(request('id', 'k_off', **contains), client)) == (['a1', 'd4'] if ELASTIC else [])
 
 
-def test_the_check_raises_for_a_keyword_column_on_a_field_that_is_not_indexed(client: OpenSearch):
+def test_the_check_raises_for_a_keyword_column_on_a_field_that_is_not_indexed(client: SearchClient):
     """SPEC-D8.9: the silent mistake of the test above is the one the check names, with the column, the field and the
-    declaration that fits."""
+    declaration that fits. On Elasticsearch it is no mistake, and the check fits it (SPEC-L1.7)."""
+    if ELASTIC:
+        assert string_table('k_off').check_mapping_sync(client) is True
+        return
     with pytest.raises(SchemaError) as raised:
         string_table('k_off').check_mapping_sync(client)
     assert re.search(r'"k_off".*not indexed.*searchable=False', str(raised.value), re.DOTALL)
@@ -1362,7 +1372,7 @@ UNINDEXED_CASES = [
 
 @pytest.mark.parametrize(('field', 'column', 'build', 'expected'), UNINDEXED_CASES)
 def test_a_number_date_or_boolean_field_that_is_not_indexed_answers_as_the_indexed_field_does(
-    client: OpenSearch,
+    client: SearchClient,
     field: str,
     column: Callable[[str], Column],
     build: Callable[[str], DTParams],
@@ -1379,7 +1389,7 @@ def test_a_number_date_or_boolean_field_that_is_not_indexed_answers_as_the_index
     ('copy', 'column'), [('n_off', number_column), ('d_off', date_column), ('b_off', boolean_column)]
 )
 def test_the_check_returns_true_for_a_number_date_or_boolean_field_that_is_not_indexed(
-    client: OpenSearch, copy: str, column: Callable[[str], Column]
+    client: SearchClient, copy: str, column: Callable[[str], Column]
 ):
     """SPEC-D8.9: such a field answers every filter and order (the test above), so the check must not raise for it."""
     flagged = SearchTable(INDEX, [IndexColumn('id', text='keyword'), column(copy)], unique_key='id')
@@ -1392,7 +1402,7 @@ def test_the_check_returns_true_for_a_number_date_or_boolean_field_that_is_not_i
 
 
 @pytest.mark.parametrize('value', ['1', 'true', 'abc'])
-def test_searchbuilder_equality_on_a_boolean_field_matches_nothing_today(client: OpenSearch, value: str):
+def test_searchbuilder_equality_on_a_boolean_field_matches_nothing_today(client: SearchClient, value: str):
     """A string column on a boolean mapping: the column is a default (text+keyword) string column, and `=` queries its
     keyword subfield `active.keyword`, which a boolean mapping does not have: no document matches, whatever the value.
     PRD-D8/PRD-F43 apply once the column is declared boolean."""
@@ -1400,7 +1410,7 @@ def test_searchbuilder_equality_on_a_boolean_field_matches_nothing_today(client:
     assert found(flagged.fetch_sync(request('id', 'active', **criterion('active', '=', value)), client)) == []
 
 
-def test_searchbuilder_equality_on_a_boolean_field_itself(client: OpenSearch):
+def test_searchbuilder_equality_on_a_boolean_field_itself(client: SearchClient):
     """A keyword-kind string column on a boolean mapping terms on `active` itself, which a boolean field answers for
     `true`. The adopter's fix for the refusals below is to declare the column boolean."""
     flagged = SearchTable(
@@ -1413,14 +1423,14 @@ def test_searchbuilder_equality_on_a_boolean_field_itself(client: OpenSearch):
 
 
 @pytest.mark.parametrize('value', ['1', 'abc'])
-def test_a_keyword_column_on_a_boolean_field_fails_for_a_term_that_is_no_boolean(client: OpenSearch, value: str):
-    """Today's result: OpenSearch rejects a term other than true/false on a boolean field, so the search raises. An
+def test_a_keyword_column_on_a_boolean_field_fails_for_a_term_that_is_no_boolean(client: SearchClient, value: str):
+    """Today's result: SearchClient rejects a term other than true/false on a boolean field, so the search raises. An
     adopter who declares a keyword column on a boolean mapping declares it wrong; declared boolean (PRD-D8, PRD-F43)
     `1` is answered (`test_searchbuilder_on_a_declared_boolean_column`) and `abc` is refused with `invalid_filter`."""
     flagged = SearchTable(
         INDEX, [IndexColumn('id', text='keyword'), IndexColumn('active', text='keyword')], unique_key='id'
     )
-    with pytest.raises(RequestError):
+    with pytest.raises(BAD_REQUEST):
         flagged.fetch_sync(request('id', 'active', **criterion('active', '=', value)), client)
 
 
@@ -1440,14 +1450,14 @@ flags = SearchTable(INDEX, [IndexColumn('id', text='keyword'), Column('active', 
     ],
 )
 def test_searchbuilder_on_a_declared_boolean_column(
-    client: OpenSearch, condition: str, values: list[str], expected: list[str]
+    client: SearchClient, condition: str, values: list[str], expected: list[str]
 ):
     """SPEC-F43.1, SPEC-F43.2: what the cluster answers to the JSON booleans the backend sends."""
     params = request(*FLAG_NAMES, **criterion('active', condition, *values))
     assert found(flags.fetch_sync(params, client)) == expected
 
 
-def test_a_categorical_filter_on_a_declared_boolean_column(client: OpenSearch):
+def test_a_categorical_filter_on_a_declared_boolean_column(client: SearchClient):
     """SPEC-F44.3: a `terms` query of both JSON booleans on the boolean field."""
     params = request(*FLAG_NAMES)
     params.columns[1].search.value = '^(true|0)$'
@@ -1458,7 +1468,7 @@ def test_a_categorical_filter_on_a_declared_boolean_column(client: OpenSearch):
 @pytest.mark.parametrize(
     ('direction', 'expected'), [('asc', ['b2', 'e5', 'a1', 'd4']), ('desc', ['a1', 'd4', 'b2', 'e5'])]
 )
-def test_false_sorts_before_true(client: OpenSearch, direction: str, expected: list[str]):
+def test_false_sorts_before_true(client: SearchClient, direction: str, expected: list[str]):
     """The boolean part of SPEC-O2.3, SPEC-O8.1 and SPEC-O8.2, measured: `active`, then `id` ascending, over the
     documents that have the field. Where a missing value goes and which way the key runs are PRD-O2's and PRD-O3's."""
     params = request(*FLAG_NAMES, order=[{'column': 1, 'dir': direction}, {'column': 0, 'dir': 'asc'}])
@@ -1470,7 +1480,7 @@ def test_false_sorts_before_true(client: OpenSearch, direction: str, expected: l
     [('asc', ['c3', 'a1', 'd4', 'b2', 'e5']), ('desc', ['e5', 'b2', 'd4', 'a1', 'c3'])],
 )
 def test_the_declared_key_breaks_ties_and_the_descending_order_is_the_exact_reverse(
-    client: OpenSearch, direction: str, expected: list[str]
+    client: SearchClient, direction: str, expected: list[str]
 ):
     """SPEC-O3.4, measured: a1 and d4 tie on `pages` (12), and the key runs in the direction of the order; c3 has no
     `pages` and is the lowest value. The sort body, with `missing` on the key field too, is one the cluster accepts."""
@@ -1479,7 +1489,7 @@ def test_the_declared_key_breaks_ties_and_the_descending_order_is_the_exact_reve
     assert ids(response) == expected
 
 
-def test_searchbuilder_groups_nest(client: OpenSearch):
+def test_searchbuilder_groups_nest(client: SearchClient):
     tree = {'logic': 'OR', 'criteria': [
         {'logic': 'AND', 'criteria': [
             {'condition': '=', 'origData': 'pages', 'value': ['12']},
@@ -1504,7 +1514,7 @@ def test_searchbuilder_groups_nest(client: OpenSearch):
         (4, 'asc', ['c3', 'd4', 'e5', 'a1', 'b2']),
     ],
 )
-def test_order(client: OpenSearch, column: int, direction: str, expected: list[str]):
+def test_order(client: SearchClient, column: int, direction: str, expected: list[str]):
     response = table.fetch_sync(request(*NAMES, order=[{'column': column, 'dir': direction}]), client)
     assert ids(response) == expected
 
@@ -1512,7 +1522,7 @@ def test_order(client: OpenSearch, column: int, direction: str, expected: list[s
 BUDGET = 960  # PRD-C17: measured in docs/decisions/005
 
 
-def test_a_request_of_the_budget_is_answered(client: OpenSearch):
+def test_a_request_of_the_budget_is_answered(client: SearchClient):
     """SPEC-C17.1, PRD-C17, a guard: one word of the global search over BUDGET text+keyword columns, which reach one
     field so that the index's own limit of fields is not what is tried (docs/databases.md). The widest `bool` holds
     BUDGET clauses (tests/test_opensearch.py), within the default `indices.query.bool.max_clause_count` of 1,024. It
@@ -1523,7 +1533,7 @@ def test_a_request_of_the_budget_is_answered(client: OpenSearch):
     assert response.error is None
 
 
-def test_a_column_declared_for_the_document_id_shows_the_real_id(client: OpenSearch):
+def test_a_column_declared_for_the_document_id_shows_the_real_id(client: SearchClient):
     """SPEC-D11.6, measured (issue #96): the documents were indexed with the ids 1 to 5, which no `_source` holds.
     The table is ordered by its keyword key, never by the id."""
     shown = SearchTable(INDEX, [Column('_id'), IndexColumn('id', text='keyword')], unique_key='id')
@@ -1577,7 +1587,7 @@ FLAGGED = [
     ],
 )
 def test_a_page_read_by_the_reversed_sort_is_the_page_the_ordinary_way_gives(
-    client: OpenSearch, names: tuple[str, ...], columns: list[Column], column: int, direction: str
+    client: SearchClient, names: tuple[str, ...], columns: list[Column], column: int, direction: str
 ):
     """SPEC-C10.3, measured: with a table window of 3 over the 5 documents (the cluster's setting is untouched), every
     page the reversed sort serves equals the same request on a table of the default window, and every other page
@@ -1611,7 +1621,7 @@ def test_a_page_read_by_the_reversed_sort_is_the_page_the_ordinary_way_gives(
     ids=['every-row', 'reversed', 'refused'],
 )
 def test_all_rows_are_answered_by_the_cluster_or_refused_with_its_counts(
-    client: OpenSearch, window: int | None, start: int, expected: tuple[str | None, list[str]]
+    client: SearchClient, window: int | None, start: int, expected: tuple[str | None, list[str]]
 ):
     """SPEC-C12.9, measured: a request for all rows (`length` -1) runs the count first, then a search of `size`
     `filtered - start`, ordinary or reversed. The recording client cannot show that the cluster takes that size or
@@ -1624,7 +1634,7 @@ def test_all_rows_are_answered_by_the_cluster_or_refused_with_its_counts(
     assert (response.recordsTotal, response.recordsFiltered) == (5, 5)
 
 
-def test_a_renamed_column_is_searched_by_its_stored_field_and_reaches_the_client_by_its_name(client: OpenSearch):
+def test_a_renamed_column_is_searched_by_its_stored_field_and_reaches_the_client_by_its_name(client: SearchClient):
     """SPEC-D2.1: `author` reads `meta.author`: a column search on it finds Bob's document, and the row has `author`,
     never `meta` nor the dotted field."""
     response = table.fetch_sync(request(*NAMES, column_search={'author': {'value': 'bob'}}), client)
@@ -1637,19 +1647,19 @@ def test_a_renamed_column_is_searched_by_its_stored_field_and_reaches_the_client
 ALL_IDS = ['a1', 'b2', 'c3', 'd4', 'e5']
 
 
-def test_a_sync_client_answers_the_base_request(client: OpenSearch):
+def test_a_sync_client_answers_the_base_request(client: SearchClient):
     """SPEC-A5.1: every document, in the key's order."""
     assert ids(table.fetch_sync(request(*NAMES), client)) == ALL_IDS
 
 
-async def test_an_async_client_answers_the_base_request(async_client: AsyncOpenSearch):
+async def test_an_async_client_answers_the_base_request(async_client: AsyncSearchClient):
     """SPEC-A4.1: the same rows through `AsyncOpenSearch`."""
     assert ids(await table.fetch(request(*NAMES), async_client)) == ALL_IDS
 
 
 @pytest.mark.parametrize('length', range(1, 7))
 def test_the_page_walk_of_an_order_with_ties_holds_every_row_once_and_descending_is_its_reverse(
-    client: OpenSearch, length: int
+    client: SearchClient, length: int
 ):
     """SPEC-O3.2: a1 and d4 tie on `pages` (12) and c3 has none; the pages joined give each document once, in the order
     of one big page, and descending is exactly the reverse."""
@@ -1671,26 +1681,26 @@ def test_the_page_walk_of_an_order_with_ties_holds_every_row_once_and_descending
     assert walk('desc') == whole['desc']
 
 
-def test_a_page_shorter_than_the_filtered_set_still_counts_the_whole_set(client: OpenSearch):
+def test_a_page_shorter_than_the_filtered_set_still_counts_the_whole_set(client: SearchClient):
     """SPEC-C2.1: `apple` finds two documents; with a length of 1 the page holds one and `recordsFiltered` stays 2."""
     page = table.fetch_sync(request(*NAMES, search={'value': 'apple'}, length=1), client)
     assert (page.recordsTotal, page.recordsFiltered, ids(page)) == (5, 2, ['a1'])
 
 
-def test_a_search_that_finds_nothing_has_filtered_zero_and_the_total_intact(client: OpenSearch):
+def test_a_search_that_finds_nothing_has_filtered_zero_and_the_total_intact(client: SearchClient):
     """SPEC-C2.2."""
     response = table.fetch_sync(request(*NAMES, search={'value': 'zzzzz'}), client)
     assert (response.recordsTotal, response.recordsFiltered, response.data, response.error) == (5, 0, [], None)
 
 
-def test_a_start_equal_to_the_document_count_is_an_empty_page_with_both_counts(client: OpenSearch):
+def test_a_start_equal_to_the_document_count_is_an_empty_page_with_both_counts(client: SearchClient):
     """SPEC-C3.1."""
     response = table.fetch_sync(request(*NAMES, start=5, length=10), client)
     assert (response.recordsTotal, response.recordsFiltered, response.data, response.error) == (5, 5, [], None)
 
 
 @contextmanager
-def added_document(client: OpenSearch, **fields: Any) -> Iterator[None]:
+def added_document(client: SearchClient, **fields: Any) -> Iterator[None]:
     """A sixth document, in the index for the length of the block: `client` is shared by every test of the module, so
     a test that adds one leaves the index as it found it, whatever the test does. It holds a `title` and a `body`,
     unless `fields` replace them."""
@@ -1703,7 +1713,7 @@ def added_document(client: OpenSearch, **fields: Any) -> Iterator[None]:
         client.indices.refresh(index=INDEX)
 
 
-def test_the_cached_total_is_counted_again_after_the_ttl(client: OpenSearch):
+def test_the_cached_total_is_counted_again_after_the_ttl(client: SearchClient):
     """SPEC-C14.2: a document added at once is not seen; a request after the TTL (2 s, waited out) counts again. The
     TTL spans the cluster's index and refresh of the document, which took over 0.3 s on CI's 2.19.7 leg."""
     cached = SearchTable(INDEX, COLUMNS, unique_key='id', total_cache=TotalCache(ttl=2))
@@ -1715,7 +1725,7 @@ def test_the_cached_total_is_counted_again_after_the_ttl(client: OpenSearch):
         assert cached.fetch_sync(params, client).recordsTotal == 6
 
 
-def test_clear_makes_the_next_request_count_the_cluster_again(client: OpenSearch):
+def test_clear_makes_the_next_request_count_the_cluster_again(client: SearchClient):
     """SPEC-C16.1: a document added after the first request is not in the total until `clear()`."""
     cache = TotalCache(ttl=3600)
     cached = SearchTable(INDEX, COLUMNS, unique_key='id', total_cache=cache)
@@ -1740,7 +1750,7 @@ def test_clear_makes_the_next_request_count_the_cluster_again(client: OpenSearch
     ],
 )
 def test_an_empty_alternative_or_entry_matches_the_documents_without_the_field(
-    client: OpenSearch, column: str, search: dict[str, Any], expected: list[str]
+    client: SearchClient, column: str, search: dict[str, Any], expected: list[str]
 ):
     """SPEC-F17.1, SPEC-F17.2, SPEC-F17.3, SPEC-F17.4, SPEC-F20.2: "empty" on OpenSearch is a field that is missing, so
     the rows are c3's, which the recording tests' `must_not` `exists` clause only promises."""
@@ -1749,7 +1759,7 @@ def test_an_empty_alternative_or_entry_matches_the_documents_without_the_field(
 
 
 @pytest.mark.parametrize('pattern', ['^(a-b/c)$', r'^(a\-b\/c)$', r'^(\/\.\*\+\?\|\(\)\[\]\{\}\\\$\^\-)$'])
-def test_a_categorical_value_with_every_mark_of_the_escape_set_finds_its_document(client: OpenSearch, pattern: str):
+def test_a_categorical_value_with_every_mark_of_the_escape_set_finds_its_document(client: SearchClient, pattern: str):
     """SPEC-F16.3, SPEC-F19.1: the document's title is `a-b/c` or the whole set `/.*+?|()[]{}\\$^-`, which no pattern
     here may read as an operator (the `-` and `/` either way); f6 is the one document the pattern finds."""
     title = 'a-b/c' if pattern.startswith('^(a') else '/.*+?|()[]{}\\$^-'
@@ -1778,13 +1788,13 @@ def test_a_categorical_value_with_every_mark_of_the_escape_set_finds_its_documen
     ],
 )
 def test_a_column_search_and_the_searchbuilder_tree_combine_with_and(
-    client: OpenSearch, body: dict[str, Any], expected: list[str]
+    client: SearchClient, body: dict[str, Any], expected: list[str]
 ):
     """SPEC-F12.3: `apple` finds a1 and d4, the criterion a1, the group d4 and c3; the answer is the intersection."""
     assert found(table.fetch_sync(request(*NAMES, **body), client)) == expected
 
 
-def test_two_column_searches_keep_the_documents_both_find(client: OpenSearch):
+def test_two_column_searches_keep_the_documents_both_find(client: SearchClient):
     """SPEC-F12.1: `apple` in the title is a1 and d4, `green` in the body is b2 and d4; both → d4."""
     title, body = {'title': {'value': 'apple'}}, {'body': {'value': 'green'}}
     answers = [found(table.fetch_sync(request(*NAMES, column_search=search), client)) for search in (title, body)]
@@ -1794,7 +1804,7 @@ def test_two_column_searches_keep_the_documents_both_find(client: OpenSearch):
 
 @pytest.mark.parametrize(('search', 'expected'), [('green', ['d4']), ('bread', [])])
 def test_a_column_search_and_the_global_search_keep_the_documents_both_find(
-    client: OpenSearch, search: str, expected: list[str]
+    client: SearchClient, search: str, expected: list[str]
 ):
     """SPEC-F12.2: `apple` in the title is a1 and d4. The global search finds b2 and d4 for `green` and b2 for
     `bread`, so the answer is the intersection, never the union."""
@@ -1806,7 +1816,7 @@ def test_a_column_search_and_the_global_search_keep_the_documents_both_find(
     'search', [{'multi_values': ['Alpha', 'Alphabet']}, {'value': '^(Alpha|Alphabet)$', 'regex': True}]
 )
 def test_a_list_of_values_on_a_hooked_column_finds_the_documents_of_each_hooked_value(
-    client: OpenSearch, search: dict[str, Any]
+    client: SearchClient, search: dict[str, Any]
 ):
     """SPEC-D15.1: p1 holds `enc:Alpha` and p2 `enc:Alphabet`, which `terms` finds whole; not p3 (`enc: Alpha `) nor p4
     (`enc:alpha`), which the hooked column's case-sensitive equality leaves out (PRD-D21)."""
@@ -1817,7 +1827,7 @@ def test_a_list_of_values_on_a_hooked_column_finds_the_documents_of_each_hooked_
 @pytest.mark.parametrize('where', ['column_search', 'search'])
 @pytest.mark.parametrize(('text', 'expected'), [('a\nb', ['l1']), ('a b', [])])
 def test_a_line_feed_in_a_hooked_value_is_matched_as_it_is_stored(
-    client: OpenSearch, where: str, text: str, expected: list[str]
+    client: SearchClient, where: str, text: str, expected: list[str]
 ):
     """SPEC-D17.3 (column search), SPEC-D12.7 (global search): the keyword field holds `enc:a`, a line feed and `b`
     whole, and the `term` for `a`, a line feed and `b` finds it, while `a b` (a space for the line feed) finds nothing.
@@ -1832,7 +1842,7 @@ def test_a_line_feed_in_a_hooked_value_is_matched_as_it_is_stored(
 
 @pytest.mark.parametrize(('condition', 'expected'), [('=', ['p1']), ('!=', ['p2', 'p3', 'p4', 'p5'])])
 def test_a_searchbuilder_equality_on_a_hooked_column_keeps_a_document_without_the_field_in_the_negation(
-    client: OpenSearch, condition: str, expected: list[str]
+    client: SearchClient, condition: str, expected: list[str]
 ):
     """SPEC-D18.1: `=` `Alpha` finds p1 (`enc:Alpha`) only; `!=` finds the other four, p5 among them, which has no
     `secret` field at all: a `must_not` keeps a document without the field (PRD-F37), which only the server can show."""
@@ -1859,12 +1869,12 @@ LONG_ANSWERED = [
 
 
 @pytest.mark.parametrize('body', [body for _, body in LONG_ANSWERED], ids=[name for name, _ in LONG_ANSWERED])
-def test_a_value_of_255_code_points_is_answered_by_the_cluster(client: OpenSearch, body: dict[str, Any]):
+def test_a_value_of_255_code_points_is_answered_by_the_cluster(client: SearchClient, body: dict[str, Any]):
     """SPEC-F14.4, SPEC-F14.2 (16 words in a column): the longest value is sent and no document matches it."""
     assert ids(table.fetch_sync(request(*NAMES, **body), client)) == []
 
 
-def test_a_boolean_of_255_code_points_is_answered_by_the_cluster(client: OpenSearch):
+def test_a_boolean_of_255_code_points_is_answered_by_the_cluster(client: SearchClient):
     """SPEC-F14.4: `true` and 251 spaces are read as `true`: a1 and d4."""
     params = request(*FLAG_NAMES, **criterion('active', '=', 'true' + ' ' * 251))
     assert found(flags.fetch_sync(params, client)) == ['a1', 'd4']
@@ -1875,7 +1885,7 @@ def test_a_boolean_of_255_code_points_is_answered_by_the_cluster(client: OpenSea
     [{'value': '^(12|60)$', 'regex': True}, {'multi_values': ['12', '60']}],
     ids=['categorical', 'multi_values'],
 )
-def test_a_categorical_filter_on_a_number_column_matches_its_numbers(client: OpenSearch, search: dict[str, Any]):
+def test_a_categorical_filter_on_a_number_column_matches_its_numbers(client: SearchClient, search: dict[str, Any]):
     """SPEC-F33.3: the documents whose pages are 12 or 60."""
     assert found(table.fetch_sync(request(*NAMES, column_search={'pages': search}), client)) == ['a1', 'd4', 'e5']
 
@@ -1912,7 +1922,7 @@ def test_a_categorical_filter_on_a_number_column_matches_its_numbers(client: Ope
     ],
 )
 def test_searchbuilder_groups_join_their_criteria_by_their_logic(
-    client: OpenSearch, tree: dict[str, Any], expected: list[str]
+    client: SearchClient, tree: dict[str, Any], expected: list[str]
 ):
     """SPEC-F28.1, SPEC-F28.2."""
     assert found(table.fetch_sync(request(*NAMES, searchBuilder=tree), client)) == expected
@@ -1930,7 +1940,7 @@ def test_searchbuilder_groups_join_their_criteria_by_their_logic(
     ],
 )
 def test_a_range_on_a_date_time_field_compares_the_utc_day(
-    client: OpenSearch, condition: str, values: list[str], expected: list[str]
+    client: SearchClient, condition: str, values: list[str], expected: list[str]
 ):
     """SPEC-F21.11: e5 was written on the 1st at -05:00 and d4 on the 2nd at -05:00, which are the 2nd and the 3rd in
     UTC; read as written, the days would be the other way round."""
@@ -1943,7 +1953,7 @@ def test_a_range_on_a_date_time_field_compares_the_utc_day(
     [('author', {'meta': {'author': ''}}), ('folded', {'folded': ''})],
     ids=['text-and-keyword', 'keyword'],
 )
-def test_a_stored_empty_text_is_not_a_missing_field(client: OpenSearch, column: str, fields: dict[str, Any]):
+def test_a_stored_empty_text_is_not_a_missing_field(client: SearchClient, column: str, fields: dict[str, Any]):
     """SPEC-F26.2: the document f6 stores `''`, which `null` does not find, and `!null` does. c3 has no author and is
     the only missing one; every document has a `folded` value, so none of them is missing."""
     searched = folded if column == 'folded' else table
@@ -2018,8 +2028,8 @@ def panes_table(
 
 
 @pytest.fixture(scope='module')
-def panes_client() -> Iterator[OpenSearch]:
-    client = OpenSearch(hosts=[URL])
+def panes_client() -> Iterator[SearchClient]:
+    client = search_client()
     if client.indices.exists(index=PANES_INDEX):  # left by an interrupted run
         client.indices.delete(index=PANES_INDEX)
     client.indices.create(index=PANES_INDEX, body={'mappings': PANES_MAPPING, 'settings': SETTINGS})
@@ -2031,7 +2041,9 @@ def panes_client() -> Iterator[OpenSearch]:
     client.close()
 
 
-def panes_found(client: OpenSearch, panes: dict[str, Any], table: SearchTable | None = None, **body: Any) -> list[str]:
+def panes_found(
+    client: SearchClient, panes: dict[str, Any], table: SearchTable | None = None, **body: Any
+) -> list[str]:
     return found((table or panes_table()).fetch_sync(request(*PANES_NAMES, searchPanes=panes, **body), client))
 
 
@@ -2074,7 +2086,7 @@ def listed_option(value: str, total: int = 1, label: str | None = None) -> dict[
     ],
 )
 def test_a_pane_selection_finds_its_rows_on_the_cluster(
-    panes_client: OpenSearch, panes: dict[str, Any], body: dict[str, Any], expected: list[str]
+    panes_client: SearchClient, panes: dict[str, Any], body: dict[str, Any], expected: list[str]
 ):
     """SPEC-F47.1 to SPEC-F47.5, SPEC-F47.7 on the cluster: the rows of the bodies the recording tests pin."""
     assert panes_found(panes_client, panes, **body) == expected
@@ -2082,13 +2094,13 @@ def test_a_pane_selection_finds_its_rows_on_the_cluster(
 
 @pytest.mark.parametrize(('value', 'expected'), [(0, ['5']), (False, ['6'])])
 def test_a_json_number_or_boolean_on_a_string_column_is_its_json_text_on_the_cluster(
-    panes_client: OpenSearch, value: Any, expected: list[str]
+    panes_client: SearchClient, value: Any, expected: list[str]
 ):
     """SPEC-F47.7: `0` and `false` are colours here, not the empty option."""
     assert panes_found(panes_client, {'colour': [value]}, panes_table('5', '6')) == expected
 
 
-def test_option_lists_on_the_cluster(panes_client: OpenSearch):
+def test_option_lists_on_the_cluster(panes_client: SearchClient):
     """SPEC-R8.1, SPEC-R8.2 on the cluster: the aggregations' answer read as the recording tests assume."""
     lists = option_lists(panes_table().fetch_sync(request(*PANES_NAMES, **PANES_OPTIONS), panes_client))
     empty = {'label': '', 'value': None}
@@ -2104,7 +2116,7 @@ def test_option_lists_on_the_cluster(panes_client: OpenSearch):
     }
 
 
-def test_a_listed_markup_value_is_escaped_and_selects_its_row_on_the_cluster(panes_client: OpenSearch):
+def test_a_listed_markup_value_is_escaped_and_selects_its_row_on_the_cluster(panes_client: SearchClient):
     """SPEC-R8.3 on the cluster: document 7 is the spec's fifth row."""
     marked = panes_table('7')
     lists = option_lists(marked.fetch_sync(request(*PANES_NAMES, **PANES_OPTIONS), panes_client))
@@ -2115,7 +2127,7 @@ def test_a_listed_markup_value_is_escaped_and_selects_its_row_on_the_cluster(pan
 @pytest.mark.parametrize('limited_by', ['base-filter', 'scope'])
 @pytest.mark.parametrize('search', ['', 'apple'])
 def test_option_lists_read_the_base_filter_and_the_scope_on_the_cluster(
-    panes_client: OpenSearch, limited_by: str, search: str
+    panes_client: SearchClient, limited_by: str, search: str
 ):
     """SPEC-R8.4 on the cluster."""
     above = {'range': {'price': {'gt': 7}}}
@@ -2146,7 +2158,7 @@ def extension_lists(lists: dict[str, Any] | None) -> dict[str, list[dict[str, An
     return {key: [option.model_dump() for option in entries] for key, entries in lists.items()}
 
 
-def test_column_control_and_searchbuilder_lists_on_the_cluster(panes_client: OpenSearch):
+def test_column_control_and_searchbuilder_lists_on_the_cluster(panes_client: SearchClient):
     """SPEC-R8.18, SPEC-R8.21 on the cluster: the list search's answer read as the recording tests assume, without
     `searchPanes_options`; `''` and a missing `note` are the one empty entry."""
     table = panes_table(options=EXTENSION_LISTED, searchbuilder_options=True)
@@ -2166,7 +2178,7 @@ def test_column_control_and_searchbuilder_lists_on_the_cluster(panes_client: Ope
     ids=['undeclared-pane', 'searchbuilder-number'],
 )
 def test_a_refused_answer_carries_column_controls_lists_under_the_scope_on_the_cluster(
-    panes_client: OpenSearch, body: dict[str, Any], code: str
+    panes_client: SearchClient, body: dict[str, Any], code: str
 ):
     """SPEC-R8.20 on the cluster: the refusal's list search keeps the scope, `price` above 7: `blue` and `reddish`."""
     table = panes_table(options=('colour',))
@@ -2197,7 +2209,7 @@ def colour_and_active_counts(response: DTResponse) -> dict[str, dict[str | None,
 
 
 @pytest.mark.parametrize('mode', sorted(PANES_MODES))
-def test_an_option_counts_its_rows_under_the_request_on_the_cluster(panes_client: OpenSearch, mode: str):
+def test_an_option_counts_its_rows_under_the_request_on_the_cluster(panes_client: SearchClient, mode: str):
     """SPEC-R8.11 on the cluster: the counts search's answer read as the recording tests assume (SPEC-R8.16)."""
     params = request(*PANES_NAMES, searchPanes={'active': ['true']}, searchPanesLast='active', **PANES_MODES[mode])
     response = panes_table().fetch_sync(params, panes_client)
@@ -2229,7 +2241,7 @@ def test_an_option_counts_its_rows_under_the_request_on_the_cluster(panes_client
     ids=['global-search', 'searchbuilder'],
 )
 def test_every_filter_of_the_request_counts_on_the_cluster(
-    panes_client: OpenSearch, body: dict[str, Any], expected: dict[str, Any]
+    panes_client: SearchClient, body: dict[str, Any], expected: dict[str, Any]
 ):
     """SPEC-R8.12 on the cluster."""
     params = request(*PANES_NAMES, **body, **PANES_MODES['cascade'])
@@ -2265,7 +2277,7 @@ LAST_PANE_COUNTS: dict[str, dict[str, dict[str | None, tuple[int, int]]]] = {
     ids=['colour', 'active', 'absent', 'no-such-pane', 'other-case'],
 )
 def test_only_the_pane_searchpanes_last_names_leaves_out_its_own_selection_on_the_cluster(
-    panes_client: OpenSearch, last: dict[str, Any], expected: str
+    panes_client: SearchClient, last: dict[str, Any], expected: str
 ):
     """SPEC-R8.13, SPEC-F47.9 on the cluster: the counts search (SPEC-R8.16) and the page agree with SQL's."""
     panes = {'colour': ['red', 'reddish'], 'active': ['true']}

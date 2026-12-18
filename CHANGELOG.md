@@ -5,6 +5,49 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Added
+
+- `DataTablesError`, the base of `MalformedRequestError`, `PartialResultError` and `SchemaError` (which keep their
+  `ValueError` and `RuntimeError` bases), so one `except` catches what the library raises for its own reasons.
+- Public names for the handles the tables take: `SyncSource` and `AsyncSource` in `datatables_backend.sqlalchemy`;
+  `SearchClient`, `AsyncSearchClient`, `MappingClient` and `AsyncMappingClient` in `datatables_backend.opensearch`
+  and `datatables_backend.elasticsearch`. A wrapper or a test fake is typed without a private name.
+- The FastAPI dependency's 422 body carries `detail.event` (`datatables_request_malformed` or
+  `datatables_length_refused`) and `detail.parameter` when the error names one, so a client tells the mistakes apart
+  without reading `message`; the OpenAPI description, `docs/rules.md` and the Flask, Django and plain-route recipes
+  carry them too. SvelteDT's answer set gains the two keys on its 422. A client that checks the body's exact keys
+  sees two more; the README's versioning section now says a minor release may add a key and never removes one.
+- `TotalStore` and `AsyncTotalStore` take their parameters by position, so a store may name them as it likes.
+- The SQL backend logs one WARNING, `datatables_untested_backend`, the first time a process answers from a dialect and
+  driver that CI does not run, naming them; its engine-specific SQL falls back to generic forms there. The server's
+  version is not compared. docs/usage.md says how to filter it (PRD-A14).
+- The README's backend table lists each database and search server with its drivers, the versions CI runs and its
+  status (supported, untested or unsupported), DuckDB included. It is written from the same list the warning reads,
+  and CI fails when they differ.
+- DuckDB is supported through duckdb-engine, sync only (DuckDB has no async driver): a CI job runs the SQL suite on
+  it. A day search reads a `DateTime`'s date and a timezone-aware column's UTC day by DuckDB's own forms, and a number
+  reaches DuckDB exactly though duckdb-engine binds a `Decimal` as a float. A number wider than DuckDB can compare with
+  a `Numeric` column is `invalid_number` instead of a failed query. `docs/databases.md` lists what differs.
+- Oracle Database is supported through python-oracledb, sync and async: a CI job runs the SQL suite on Oracle
+  Database Free 23.26.4. "Empty" is NULL alone there, as Oracle stores `''` as NULL. A date and a number are
+  searched by a fixed text (`YYYY-MM-DD`, `0.7`), not by Oracle's `CAST`, which follows the session's NLS settings;
+  a `BINARY_DOUBLE` or `BINARY_FLOAT` by its value rounded to 15 or 7 digits. A timezone-aware
+  `TIMESTAMP WITH TIME ZONE` is matched by its UTC day. A number an Oracle `NUMBER` cannot hold is `invalid_number`
+  instead of a failed query. `docs/databases.md` lists what differs.
+- The OpenSearch backend takes elasticsearch-py's `Elasticsearch` and `AsyncElasticsearch` clients too, which
+  `datatables_backend.elasticsearch` offers under its own name (the same objects), with the extras `elasticsearch` and
+  `elasticsearch-async`: an answer object is read from its `body`, and the mapping check asks with `fields` where the
+  client's `field_caps` declares it. On Elasticsearch, which sorts a `wildcard` field right, the check lets one be
+  sorted by. A cross-cluster answer with a failed remote cluster is partial. Messages that named OpenSearch name the
+  server, and the mapping check's 403 warning names Elasticsearch's own privilege (`view_index_metadata` or `read`)
+  there. Elasticsearch is supported: CI runs the live suite on 9.5.7 and on 8.19.26, which needs elasticsearch-py 8.19
+  (`elasticsearch<9`), as client 9 refuses an 8.x server.
+
+### Fixed
+
+- Option lists failed on Oracle Database 23, which reserves the word `ROWS` that their query used as a column label.
+- A `[` in a search no longer fails on Oracle, which refuses an escape before it; SQL Server still gets it escaped.
+
 ## [1.0.0] - 2026-12-17
 
 This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and

@@ -1,7 +1,10 @@
 """docs/usage.md's route without FastAPI runs as written: it is the whole route for every other framework, so a renamed
-export or a changed refusal fails here. The block runs on SQLite (sync), with the table it calls `users` supplied."""
+export or a changed refusal fails here. The block runs on SQLite (sync), with the table it calls `users` supplied.
+Its DuckDB route in an async app runs too, where the `duckdb` group is installed."""
 
+import asyncio
 from collections.abc import Iterator
+from decimal import Decimal
 import json
 from pathlib import Path
 import re
@@ -13,6 +16,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from datatables_backend import Column
+from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
 USAGE = (Path(__file__).parents[1] / 'docs' / 'usage.md').read_text()
@@ -68,9 +72,21 @@ def test_a_form_a_json_body_and_a_query_string_get_the_same_answer(answer: Any):
 def test_a_request_the_library_cannot_read_is_a_422_with_its_draw_and_no_value(answer: Any):
     assert answer(json.dumps({**REQUEST, 'length': 'many'}).encode()) == (
         422,
-        {'detail': {'message': 'Invalid length parameter: send a whole number, as DataTables does.', 'draw': 7}},
+        {
+            'detail': {
+                'message': 'Invalid length parameter: send a whole number, as DataTables does.',
+                'event': 'datatables_request_malformed',
+                'parameter': 'length',
+                'draw': 7,
+            }
+        },
     )
-    malformed = {'detail': {'message': 'The table request is malformed: send it as a JSON object or as a form.'}}
+    malformed = {
+        'detail': {
+            'message': 'The table request is malformed: send it as a JSON object or as a form.',
+            'event': 'datatables_request_malformed',
+        }
+    }
     assert answer(b'\xff=1') == (422, malformed)  # not UTF-8
     assert answer('&'.join(['a=1'] * 1001).encode()) == (422, malformed)  # over the field limit
     nested = b'{"a":' * 100_000 + b'1' + b'}' * 100_000  # too deep for json.loads: read as a form, as the adapter does
@@ -78,7 +94,46 @@ def test_a_request_the_library_cannot_read_is_a_422_with_its_draw_and_no_value(a
         422,
         {
             'detail': {
-                'message': 'The table request holds no DataTables parameter: send them as a JSON object or as a form.'
+                'message': 'The table request holds no DataTables parameter: send them as a JSON object or as a form.',
+                'event': 'datatables_request_malformed',
             }
         },
     )
+
+
+DUCKDB_SECTION = USAGE.split('## DuckDB in an async app\n', 1)[1].split('\n## ', 1)[0]
+(DUCKDB_BLOCK,) = re.findall(r'```python\n(.*?)```', DUCKDB_SECTION, re.DOTALL)
+
+
+async def test_the_duckdb_route_answers_eight_requests_at_once_each_in_its_own_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """docs/usage.md's DuckDB route as written, on a DuckDB file of two events: eight calls of the route at once, each in
+    a thread of its own, each answered whole, so no call trips over another's connection; then one request through the
+    app. `amount` is a DECIMAL past a float's digits, so the block's `supports_native_decimal` line is what keeps it in
+    the row. It needs the `duckdb` group (CI's 3.14 tests leg)."""
+    pytest.importorskip('duckdb_engine', reason='docs/usage.md runs its DuckDB block with the duckdb group')
+    from fastapi.testclient import TestClient
+
+    metadata = sa.MetaData()
+    events_table = sa.Table(
+        'events',
+        metadata,
+        sa.Column('id', sa.Integer, primary_key=True, autoincrement=False),
+        sa.Column('kind', sa.String),
+        sa.Column('amount', sa.Numeric(20, 2)),
+    )
+    monkeypatch.chdir(tmp_path)  # the block's `analytics.duckdb` is made there
+    scope: dict[str, Any] = {'__name__': 'routes', 'events_table': events_table}
+    exec(compile(DUCKDB_BLOCK, 'docs/usage.md', 'exec'), scope)  # noqa: S102
+    engine: sa.Engine = scope['engine']
+    metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(sa.text("INSERT INTO events VALUES (1, 'open', 12345678901234567.89), (2, 'close', 0.50)"))
+    body = {'draw': 1, 'start': 0, 'length': 10, 'columns': [{'data': name} for name in ('id', 'kind', 'amount')]}
+    answers = await asyncio.gather(*(scope['events_table_route'](parse_request(body)) for _ in range(8)))
+    assert [row['amount'] for row in answers[0]['data']] == [Decimal('12345678901234567.89'), Decimal('0.50')]
+    assert all(answer == answers[0] for answer in answers)
+    with TestClient(scope['app']) as client:
+        assert client.post('/events/table', json=body).json()['recordsTotal'] == 2
+    engine.dispose()

@@ -16,6 +16,7 @@ APPROVED = {
         'AsyncTotalStore',
         'SyncTable',  # owner-approved on #245
         'AsyncTable',
+        'DataTablesError',  # #456: the base of the three below
         'SchemaError',
         'MalformedRequestError',  # renamed from MalformedRequest (N818)
         'PartialResultError',
@@ -40,8 +41,29 @@ APPROVED = {
         'ListOption',  # owner-approved on #343
         'BuilderLists',
     },
-    'datatables_backend.sqlalchemy': {'SQLTable'},
-    'datatables_backend.opensearch': {'SearchTable', 'IndexColumn', 'TextKind', 'NumberKind', 'partial_answer'},
+    'datatables_backend.sqlalchemy': {'SQLTable', 'SyncSource', 'AsyncSource'},  # #456: the handle types
+    'datatables_backend.opensearch': {
+        'SearchTable',
+        'IndexColumn',
+        'TextKind',
+        'NumberKind',
+        'partial_answer',
+        'SearchClient',  # #456: the handle types
+        'AsyncSearchClient',
+        'MappingClient',
+        'AsyncMappingClient',
+    },
+    'datatables_backend.elasticsearch': {
+        'SearchTable',
+        'IndexColumn',
+        'TextKind',
+        'NumberKind',
+        'partial_answer',
+        'SearchClient',
+        'AsyncSearchClient',
+        'MappingClient',
+        'AsyncMappingClient',
+    },
     'datatables_backend.fastapi': {
         'DataTablesParams',
         'parse_datatables_request',
@@ -64,6 +86,16 @@ def test_every_offered_name_exists(module: str):
     namespace: dict[str, object] = {}
     exec(f'from {module} import *', namespace)  # noqa: S102
     assert set(namespace) - {'__builtins__'} == APPROVED[module]
+
+
+def test_the_elasticsearch_module_offers_the_opensearch_modules_own_objects():
+    """SPEC-L1.5: an adopter of Elasticsearch imports from `datatables_backend.elasticsearch` and gets the very objects
+    of the OpenSearch backend; a copy or a subclass would be a second backend to keep in step, and an `isinstance`
+    check against one module's class would refuse the other's."""
+    elastic = importlib.import_module('datatables_backend.elasticsearch')
+    opensearch = importlib.import_module('datatables_backend.opensearch')
+    for name in APPROVED['datatables_backend.opensearch']:
+        assert getattr(elastic, name) is getattr(opensearch, name), name
 
 
 def test_the_version_is_reachable_but_not_offered():

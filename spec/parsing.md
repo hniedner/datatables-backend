@@ -145,7 +145,8 @@ Statements tagged `[core]` check `parse_request` or `DTParams` alone; those tagg
   `length` 5000 as a field of an app's model and through `DTParams.model_validate`; its `model_dump`, validated
   anew, → `ValidationError` of type `page_too_long`.
 - **SPEC-P13.5** [FastAPI] `length` 1001 through `DataTablesParams`, with `draw` 6 → HTTP 422 whose `detail` is
-  `{"message": "Invalid length parameter: at most 1000 rows per request.", "draw": 6}`.
+  `{"message": "Invalid length parameter: at most 1000 rows per request.", "event": "datatables_length_refused",
+  "parameter": "length", "draw": 6}`.
 - **SPEC-P13.6** [core] `parse_request` with `max_length` 0 or -1 → `ValueError`, and with `True`, 1.5, `"1000"` or
   `None` → `TypeError`, each saying `max_length must be a whole number of at least 1`, none a `MalformedRequestError`,
   and nothing is logged.
