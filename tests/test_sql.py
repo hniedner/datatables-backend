@@ -3129,6 +3129,74 @@ def test_a_condition_that_reaches_the_last_day_has_no_upper_bound(
     assert ids(shown.fetch_sync(request('id', 'at', **search), session)) == expected
 
 
+@pytest.mark.parametrize('field', ['naive', 'aware'])
+@pytest.mark.parametrize(
+    ('search', 'expected'),
+    [
+        (criterion('at', '=', '2024-03-05'), [1, 2, 5]),
+        (criterion('at', '<', '2024-03-05'), [4]),
+        (criterion('at', '>=', '2024-03-06'), [3, 6]),
+        (criterion('at', 'between', '2024-03-05', '2024-03-06'), [1, 2, 3, 5, 6]),
+        ({'column_search': {'at': {'multi_values': ['2024-03-05']}}}, [1, 2, 5]),
+    ],
+)
+def test_a_sqlite_datetime_stored_without_a_fraction_keeps_its_day_at_midnight(
+    session: Session, field: str, search: dict[str, Any], expected: list[int]
+):
+    """#494, PRD-F21: SQLite holds a datetime as text, and writers spell midnight three ways: SQLAlchemy as
+    `2024-03-05 00:00:00.000000`, Django and raw SQL as `2024-03-05 00:00:00`, some as the bare day `2024-03-05`.
+    Rows 1 and 3 hold midnight with no fraction, row 5 with one, row 6 as the bare day, row 2 noon and row 4 the
+    evening before; each must fall on its own day, on a naive and an aware column. Catches a day's bound sent as
+    `00:00:00.000000`, which sorts after the shorter spellings and moves their midnight to the day before."""
+    if session.get_bind().dialect.name != 'sqlite':
+        pytest.skip('#494 is about the text SQLite stores; the other databases store a datetime as a datetime')
+    stamps = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('naive', DateTime),
+        SQLColumn('aware', DateTime(timezone=True)),
+    )
+    stamps.create(session.connection())
+    stored = [
+        '2024-03-05 00:00:00',
+        '2024-03-05 12:00:00',
+        '2024-03-06 00:00:00',
+        '2024-03-04 23:00:00',
+        '2024-03-05 00:00:00.000000',
+        '2024-03-06',
+    ]
+    for key, at in enumerate(stored, 1):
+        session.execute(text('INSERT INTO dtb_test_stamps VALUES (:id, :at, :at)'), {'id': key, 'at': at})
+    shown = SQLTable(stamps, [Column('id'), Column('at', field=field)])
+    assert ids(shown.fetch_sync(request('id', 'at', **search), session)) == expected
+
+
+def test_a_sqlite_datetime_of_a_storage_format_of_its_own_keeps_its_day(session: Session):
+    """#494: the bound of a day is cut to its day only in SQLAlchemy's own layout; a type with a `storage_format` of
+    its own, here one whose day starts past the 10th character, is compared as its type writes it. Catches a bound cut
+    whatever its layout, which here cuts both bounds of the day to the same text and finds no row."""
+    if session.get_bind().dialect.name != 'sqlite':
+        pytest.skip('#494 is about the text SQLite stores; the other databases store a datetime as a datetime')
+    stored = sqlite.DATETIME(
+        storage_format='stored at time %(year)04d-%(month)02d-%(day)02d %(hour)02d:%(minute)02d:%(second)02d',
+        regexp=r'stored at time (\d+)-(\d+)-(\d+) (\d+):(\d+):(\d+)',
+    )
+    stamps = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('at', DateTime().with_variant(stored, 'sqlite')),
+    )
+    stamps.create(session.connection())
+    session.execute(
+        stamps.insert(),
+        [{'id': 1, 'at': datetime(2024, 3, 5)}, {'id': 2, 'at': datetime(2024, 3, 4, 23)}],
+    )
+    shown = SQLTable(stamps, [Column('id'), Column('at', type='date')])
+    assert ids(shown.fetch_sync(request('id', 'at', **criterion('at', '=', '2024-03-05')), session)) == [1]
+
+
 def test_a_day_after_the_last_day_is_refused(session: Session):
     """SPEC-F24.1, SPEC-E4.10: `>` 9999-12-31 asks for a day there is not, a mistake of the user's, as a number past
     its column's range is. It is of step 3, so a second value, which `>` does not take (step 4), does not hide it
@@ -5070,9 +5138,9 @@ def test_a_declared_key_breaks_ties_on_a_join_without_a_primary_key(session: Ses
 
 def test_a_key_of_several_columns_follows_the_first_entrys_direction(session: Session):
     """SPEC-D11.4: ties on `active` are broken by `team`, then `id`, in the direction `active` runs. The declared key
-    wins over the primary key (spec/README.md, "Declared key"): Ann (red, 1) and Cy (green, 4) tie on `active`, and
-    `team` puts Cy first ascending, which the primary key `id` would not. Bob (2) and Dee (5) tie on `team` as well,
-    so only the second name of the key tells them apart."""
+    wins over the primary key (v1.2.0's spec/README.md, "Declared key"): Ann (red, 1) and Cy (green, 4) tie on
+    `active`, and `team` puts Cy first ascending, which the primary key `id` would not. Bob (2) and Dee (5) tie on
+    `team` as well, so only the second name of the key tells them apart."""
     several = keyed(people, [Column('id'), Column('active'), Column('team')], ('team', 'id'))
     for direction, expected in (('asc', [3, 2, 5, 4, 1]), ('desc', [1, 4, 5, 2, 3])):
         params = request('id', 'active', 'team', order=[{'column': 1, 'dir': direction}])
@@ -6572,8 +6640,9 @@ def test_a_search_none_of_whose_columns_can_be_searched_for_text_is_refused(sess
 
 # -- SearchPanes: selections (PRD-F47) and option lists (PRD-R8) ---
 
-#: The spec's `items` rows (spec/README.md) on `dtb_test_people`, from id 11, so that the base filter `id > 10` keeps
-#: them apart from ROWS: `colour` is `team`, `price` `age`, `made` `born`, `at` `seen_tz`, `note` `email_address`.
+#: The spec's `items` rows (v1.2.0's spec/README.md) on `dtb_test_people`, from id 11, so that the base filter
+#: `id > 10` keeps them apart from ROWS: `colour` is `team`, `price` `age`, `made` `born`, `at` `seen_tz`, `note`
+#: `email_address`.
 #: Row n of the spec is id 10 + n.
 ITEM_ROWS: list[dict[str, Any]] = [
     {'id': 11, 'name': 'Red Apple', 'team': 'red', 'age': 7, 'born': date(2024, 3, 5),

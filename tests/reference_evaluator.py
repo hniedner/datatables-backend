@@ -1,5 +1,5 @@
 """A reference evaluator: the answer a request should get, computed over rows held in memory from the requirements of
-`docs/PRD.md` and the statements of `spec/`, never from the library's code (issue #205).
+`docs/PRD.md` and the statements of `spec/` (the v1.2.0 tree), never from the library's code (issue #205).
 
 `evaluate(decl, rows, params)` gives the page's row keys in order with both counts (`Answer`), or the code of the user's
 mistake (`Refusal`). Where the requirements leave an answer open it must not guess: it would raise a marked gap,

@@ -251,7 +251,7 @@ The names are the `opensearch` module's own objects, so everything this guide sa
 Elasticsearch, except where [databases.md](databases.md#elasticsearch) says otherwise. elasticsearch-py 9 refuses an
 Elasticsearch 8 server, so for 8.x pin the client to `elasticsearch<9`. CI runs Elasticsearch 9.5.7 and 8.19.26.
 
-Source: `datatables_backend/elasticsearch.py`; SPEC-L1.1 to SPEC-L1.7.
+Source: `datatables_backend/elasticsearch.py`; PRD-L1 and its tests.
 
 ## MongoDB
 
@@ -280,7 +280,7 @@ read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Dec
 not supported, and a date is matched only when it is stored as a BSON date. MongoDB's own answers, its case folding
 among them, are in [databases.md](databases.md#mongodb). CI runs MongoDB 9.0.9 and 8.0.40.
 
-Source: `datatables_backend/mongodb.py`; PRD-M1; SPEC-M1.1 to SPEC-M1.23.
+Source: `datatables_backend/mongodb.py`; PRD-M1 and its tests.
 
 ## How an OpenSearch string column is mapped
 
@@ -289,7 +289,7 @@ the default, means the column does not say, and a string column is then read as 
 mapping makes of a string. A `text` other than `None` on a column that is not a string column (a number, date or boolean
 column) raises `SchemaError` when the table is built: nothing would read it.
 
-Source: the docstring of `IndexColumn`; SPEC-D23.12 and SPEC-D23.13.
+Source: the docstring of `IndexColumn`; PRD-D23 and its tests.
 
 ## Check the declaration against the mapping
 
@@ -330,7 +330,7 @@ privilege of the server that refused. The client logs the 403 on its own logger 
 missing index or a cluster out of reach, raises. Nothing else depends on the check, so a table whose user may only
 search works as before.
 
-Source: the docstring of `SearchTable.check_mapping`; SPEC-D8.4 to SPEC-D8.9.
+Source: the docstring of `SearchTable.check_mapping`; PRD-D8 and its tests.
 
 ## The result window of OpenSearch
 
@@ -409,7 +409,7 @@ passed at 500). Send JSON for a table that wide.
 A JSON body has no such limit, and nothing here limits the size of a body: 4.5 MB of JSON (40,000 columns) was read in
 0.35 s through the test client. A limit on the body belongs to the server or the proxy in front of the app.
 
-Source: `parse_datatables_request` in `datatables_backend/fastapi.py`; SPEC-A9.1 to A9.8; `tests/test_readme.py`.
+Source: `parse_datatables_request` in `datatables_backend/fastapi.py`; PRD-A9 and its tests; `tests/test_readme.py`.
 
 ## Show a user's error on the page
 
@@ -487,7 +487,7 @@ async def users_table_route(params: DataTablesParams, session: SessionDep) -> di
   untyped object. Leave it out of a GET route, which reads the query string; OpenAPI 3.1, which FastAPI writes, has
   no parameter for a whole query string.
 
-Source: `datatables_backend/fastapi.py`; SPEC-A13.1 to A13.3.
+Source: `datatables_backend/fastapi.py`; PRD-A13 and its tests.
 
 ## A route without FastAPI
 
@@ -652,7 +652,7 @@ class KnownBackend(logging.Filter):
 logging.getLogger('datatables_backend').addFilter(KnownBackend())
 ```
 
-Source: PRD-A14; SPEC-A14.1 and SPEC-A14.2.
+Source: PRD-A14 and its tests.
 
 ## DuckDB in an async app
 

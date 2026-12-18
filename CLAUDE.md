@@ -18,8 +18,8 @@ requirements and milestones. Notes about the application this was derived from l
   `scripts/test_backends_table.py`'s CI-leg check needs.
 - `uv run --frozen python scripts/backends_table.py` rewrites the README's backend table from
   `src/datatables_backend/_backends.py` (`--check` only compares; `scripts/test_backends_table.py` runs it in CI).
-- `uv run --frozen python scripts/trace_check.py` checks that the specs in `spec/` trace to the PRD; its
-  docstring lists every check.
+- `uv run --frozen python scripts/trace_check.py` checks that a test names every enforced requirement of the PRD and
+  that each xfail is strict; its docstring lists every check.
 - `uv run pre-commit install` once per clone (it installs the pre-commit and commit-msg hooks);
   `uv run pre-commit run --all-files` runs every hook by hand.
 - `uv run pytest --cov=datatables_backend --cov=scripts --cov-branch --cov-report=xml && uv run diff-cover coverage.xml
@@ -91,7 +91,8 @@ Don't use `uv run --with ... pytest`: the project's `pytest` script runs the pro
   broken.
 - No application specifics: no field lists, no domain names, no app logging or config.
 - Design test: maximum functionality with maximum portability and no surprise for the adopter. An exception is
-  stated in the PRD and the README with its reason. Nothing asks the consumer to change a schema or a mapping.
+  stated in the PRD and, with its reason, on `docs/differences.md`, which the README links. Nothing asks the consumer
+  to change a schema or a mapping.
 - Optimise for the current release of OpenSearch and SQLAlchemy, with a bias to the most used one. An older
   supported release may need configuration or pay a stated performance or feature penalty.
 - A decision that is not a requirement, and the measurements behind a requirement, go to
