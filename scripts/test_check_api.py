@@ -184,8 +184,15 @@ PROTOCOLS = (
         (('def put(self, key, total)', 'def put(self, key, total, /)'), 0),
         (('class OtherStore:\n    def get(self, key)', 'class OtherStore:\n    def get(self, key, /)'), 1),
         (('    def put(self, key, total): ...\n', ''), 1),
+        (('class TotalStore:\n    def get(self, key)', 'class TotalStore:\n    def get(self, *, key)'), 1),
     ],
-    ids=['accepted: get positional-only', 'accepted: put positional-only', 'same change elsewhere', 'put removed'],
+    ids=[
+        'accepted: get positional-only',
+        'accepted: put positional-only',
+        'same change elsewhere',
+        'put removed',
+        'get keyword-only',
+    ],
 )
 def test_only_the_accepted_change_passes_undeclared(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: tuple[str, str], status: int

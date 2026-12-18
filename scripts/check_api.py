@@ -56,10 +56,11 @@ def breaks(old: str, new: str) -> list[str]:
 
 
 def accepted(breakage: griffe.Breakage) -> bool:
-    """A parameter of a method in ``POSITIONAL_ONLY`` that became positional-only."""
+    """A parameter of a method in ``POSITIONAL_ONLY`` that went from positional-or-keyword to positional-only."""
     return (
         breakage.kind is griffe.BreakageKind.PARAMETER_CHANGED_KIND
         and breakage.obj.path in POSITIONAL_ONLY
+        and breakage.old_value.kind is griffe.ParameterKind.positional_or_keyword
         and breakage.new_value.kind is griffe.ParameterKind.positional_only
     )
 
