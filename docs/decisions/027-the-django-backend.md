@@ -10,6 +10,8 @@ Django's own connection, and what was measured on the way. Nothing here is a req
   Django 5.2.0 with SQLAlchemy 2.0.31, Pydantic 2.10.0 and psycopg 3.2 on Python 3.12: first a one-day spike (a
   prototype of about 250 lines), then the build with its tests (`tests/test_django.py`) and the reference property.
 - PostgreSQL ran in a container on an arm64 Linux VM, the client on the host.
+- MySQL 8.4.13 and MariaDB 12.3.3 (CI's images by digest), on 2026-12-18 (UTC), each in a container on the same VM,
+  through mysqlclient 2.3.2, on Django 6.1.4 with SQLAlchemy 2.1.10 and on Django 5.2 with SQLAlchemy 2.0.31 (#502).
 
 ## The design: a QuerySet compiled into a subquery, answered by SQLTable
 
@@ -59,8 +61,17 @@ Django's own connection, and what was measured on the way. Nothing here is a req
   context leaves the notices to Django (#501). Through it a Django on psycopg2 answers as on psycopg 3, a UUID and a
   Decimal included, and an `atomic()` block's write is seen and rolled back as there (a test runs it in a process
   where psycopg 3 cannot be imported).
-- **Other databases.** MySQL and MariaDB were not measured: SQLAlchemy's mysqldb dialect may call
-  `set_character_set` through the proxy (INFERRED). Refused in 1.4.0 (#502); Oracle and third-party backends too.
+- **MySQL and MariaDB.** Django's MySQL backend serves both through mysqlclient, and tells which one it reached
+  (`mysql_is_mariadb`), so the URL names SQLAlchemy's `mysql` or `mariadb` dialect. SQLAlchemy's mysqldb dialect
+  calls `character_set_name()` on the connection and then sends `SET NAMES` on connect, and reads the character set
+  through `character_set_name()` again in `initialize`: the proxy refuses the call (`AttributeError`), and the
+  dialect would warn and assume latin1. DjangoTable uses a subclass of that dialect, registered under its own driver
+  name for both dialects, whose `on_connect` does nothing and which reads the character set as
+  `SELECT @@character_set_client`, the session variable mysqlclient's call reads. Every other step of the first
+  connect is a read through a cursor. The Django tests and the reference property pass on both servers; a title's
+  length is one place where the ORM and SQLAlchemy differ, not the table: Django's `Length` is `CHAR_LENGTH` there,
+  SQLAlchemy's `func.length` is `LENGTH`, which counts bytes (`Zoë again` is 9 and 10).
+- **Other databases.** Oracle and third-party backends were not measured and are refused.
 
 ## What it refuses, and why
 

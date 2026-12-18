@@ -166,7 +166,7 @@ class DjangoTable:
             TypeError: ``queryset`` is no QuerySet.
             SchemaError: the table cannot serve ``queryset``: another model's, a sliced or combined one, one of
                 ``values()``, or one that joins over a many-valued relation without ``distinct()`` or an aggregate; or
-                Django's database is not one the table answers (SQLite, PostgreSQL).
+                Django's database is not one the table answers (SQLite, PostgreSQL, MySQL, MariaDB).
         """
         table = self._table(queryset)
         with _engine(queryset.db).connect() as connection:
@@ -490,10 +490,11 @@ def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
     a digest of the settings that decide what the database holds (``_IDENTITY``), so the caches' keys, which hold the
     URL, tell two databases apart; the engine never connects by it. SQLite writes ``%s`` binds, which Django's SQLite
     cursor turns into its own; PostgreSQL uses the driver Django uses, without hstore, which would register a type on
-    Django's connection; on psycopg2 through ``_DjangoPsycopg2``.
+    Django's connection; on psycopg2 through ``_DjangoPsycopg2``. MySQL and MariaDB, which Django's MySQL backend serves
+    through mysqlclient alone, use ``_DjangoMySQLdb`` under the dialect of the server Django connected to.
 
     Raises:
-        SchemaError: the database is neither SQLite nor PostgreSQL.
+        SchemaError: the database is not SQLite, PostgreSQL, MySQL or MariaDB.
     """
     settings_dict = cast('Mapping[str, object]', wrapper.settings_dict)
     identity = repr([settings_dict.get(name) for name in _IDENTITY])

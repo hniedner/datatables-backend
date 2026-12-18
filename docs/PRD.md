@@ -2210,16 +2210,17 @@ A Django ORM backend behind the same contract.
   model and its columns, and answers each request from the QuerySet the view passes, so the app's managers, filters
   and permission QuerySets decide the rows. It compiles that QuerySet with Django's compiler into a subquery of the
   declared columns and the primary key, and `SQLTable` answers over it, so every rule of the SQL backend holds
-  unchanged: the reference property runs through it on SQLite and PostgreSQL, on Django 6.1 and 5.2. The extra
+  unchanged: the reference property runs through it on SQLite, PostgreSQL, MySQL and MariaDB, on Django 6.1 and 5.2. The extra
   installs SQLAlchemy, which only writes the SQL: it opens no connection or pool of its own, and every statement runs
   through Django's cursor inside Django's transaction, behind a proxy that passes cursors and attribute reads, drops
   the calls that would end or change Django's connection (`commit`, `rollback`, `close`) and refuses any other call
   by name. Django's own lookups are not used, since they search a value as each database's `LIKE` does and know
   neither words nor the text of a number or a date; the library's rules give the answers of the other backends
-  ([decision 027](decisions/027-the-django-backend.md)). It answers from SQLite and from PostgreSQL, through psycopg 3
-  or psycopg2, whichever Django uses; every other database is refused when a request is answered, as a QuerySet it
-  cannot answer row by row is, and section 5 states what differs from the ORM. Not tested: Oracle, SQL Server, MySQL
-  and MariaDB (#502), ASGI's thread-sensitive mode.
+  ([decision 027](decisions/027-the-django-backend.md)). It answers from SQLite, from PostgreSQL, through psycopg 3
+  or psycopg2, whichever Django uses, and from MySQL and MariaDB, through mysqlclient, the driver of Django's MySQL
+  backend (#502); every other database is refused when a request is answered, as a QuerySet it cannot answer row by
+  row is, and section 5 states what differs from the ORM. Not tested: Oracle, SQL Server, ASGI's thread-sensitive
+  mode.
 - **Priority:** should
 
 ## 5. Stated differences
@@ -2602,8 +2603,8 @@ decides. Each difference is stated here; every other answer is the same.
   variables), each such scope needs a cache of its own, as with `SQLTable`.
   - **Between:** `DjangoTable` and the Django ORM
   - **Requirement:** PRD-J1, PRD-C15
-- `DjangoTable` answers from SQLite and from PostgreSQL; MySQL and MariaDB (#502) and every other database are
-  refused, not answered wrongly; `SQLTable` answers them. Its `fetch`
+- `DjangoTable` answers from SQLite, PostgreSQL, MySQL and MariaDB; every other database is refused, not answered
+  wrongly; `SQLTable` answers it. Its `fetch`
   runs `fetch_sync` in a worker thread, as Django runs its ORM from async code, so an `AsyncTotalStore` is refused when
   the table is built.
   - **Between:** `DjangoTable` and `SQLTable`

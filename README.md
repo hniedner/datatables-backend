@@ -188,7 +188,7 @@ opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13, Django 5.2 and FastAPI 0
 | SQLite | sqlite3, aiosqlite | the one Python ships | supported |  |
 | PostgreSQL | psycopg 3 (sync and async), psycopg2, asyncpg | 18 | supported |  |
 | MySQL | pymysql, aiomysql, mysqlclient 2.3 (sync only) | 8.4 | supported |  |
-| MariaDB | pymysql, aiomysql | 12.3 | supported |  |
+| MariaDB | pymysql, aiomysql, mysqlclient 2.3 (sync only) | 12.3 | supported |  |
 | SQL Server | pyodbc (ODBC Driver 18), aioodbc (ODBC Driver 18) | 2025 and 2022 | supported |  |
 | Oracle Database | python-oracledb (sync and async) | 23.26.4 | supported |  |
 | OpenSearch | opensearch-py (sync and async) | 3.10.0 and 2.19.7 | supported |  |
@@ -198,7 +198,9 @@ opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13, Django 5.2 and FastAPI 0
 | DuckDB | async (none exists) | - | unsupported | DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`). |
 | Django on SQLite | sqlite3 | Django 6.1 and Django 5.2 | supported |  |
 | Django on PostgreSQL | psycopg 3 (PostgreSQL 18), psycopg2 (PostgreSQL 18) | Django 6.1 and Django 5.2 | supported |  |
-| Django on another database | Django's MySQL, MariaDB and Oracle backends, and third-party ones | - | unsupported | Refused (`SchemaError`) when a request is answered: answer them with `SQLTable` over SQLAlchemy. |
+| Django on MySQL | mysqlclient (MySQL 8.4) | Django 6.1 and Django 5.2 | supported |  |
+| Django on MariaDB | mysqlclient (MariaDB 12.3) | Django 6.1 and Django 5.2 | supported |  |
+| Django on another database | Django's Oracle backend, and third-party ones | - | unsupported | Refused (`SchemaError`) when a request is answered: answer them with `SQLTable` over SQLAlchemy. |
 <!-- End of the backend table -->
 
 ## What the server decides
