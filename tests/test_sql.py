@@ -3169,7 +3169,7 @@ def test_a_sqlite_datetime_stored_without_a_fraction_keeps_its_day_at_midnight(
 def test_a_sqlite_datetime_of_a_storage_format_of_its_own_keeps_its_day(session: Session):
     """#494: the bound of a day loses its fraction only in SQLAlchemy's own layout; a type with a `storage_format` of
     its own, here one whose day starts past the 19th character, is compared as its type writes it. Catches a bound cut
-    at 19 characters whatever its layout, which here drops the day and finds the evening before."""
+    at 19 characters whatever its layout, which here cuts both bounds of the day to the same text and finds no row."""
     if session.get_bind().dialect.name != 'sqlite':
         pytest.skip('#494 is about the text SQLite stores; the other databases store a datetime as a datetime')
     stored = sqlite.DATETIME(
