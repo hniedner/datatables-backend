@@ -3129,6 +3129,43 @@ def test_a_condition_that_reaches_the_last_day_has_no_upper_bound(
     assert ids(shown.fetch_sync(request('id', 'at', **search), session)) == expected
 
 
+@pytest.mark.parametrize('field', ['naive', 'aware'])
+@pytest.mark.parametrize(
+    ('search', 'expected'),
+    [
+        (criterion('at', '=', '2024-03-05'), [1, 2]),
+        (criterion('at', '<', '2024-03-05'), [4]),
+        (criterion('at', '>=', '2024-03-06'), [3]),
+        (criterion('at', 'between', '2024-03-05', '2024-03-05'), [1, 2]),
+        ({'column_search': {'at': {'multi_values': ['2024-03-05']}}}, [1, 2]),
+    ],
+)
+def test_a_sqlite_datetime_stored_without_a_fraction_keeps_its_day_at_midnight(
+    session: Session, field: str, search: dict[str, Any], expected: list[int]
+):
+    """#494, PRD-F21: SQLite holds a datetime as text, and a writer other than SQLAlchemy (Django, raw SQL) stores
+    midnight as `2024-03-05 00:00:00`, with no fraction, where SQLAlchemy writes `.000000`. Rows 1 and 3 hold midnight so
+    written, row 2 noon and row 4 the evening before; each must fall on its own day, on a naive and an aware column.
+    Catches a day's bound sent as `00:00:00.000000`, which sorts after the stored text and moves midnight to the day
+    before."""
+    if session.get_bind().dialect.name != 'sqlite':
+        pytest.skip('#494 is about the text SQLite stores; the other databases store a datetime as a datetime')
+    stamps = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('naive', DateTime),
+        SQLColumn('aware', DateTime(timezone=True)),
+    )
+    stamps.create(session.connection())
+    for key, stored in enumerate(
+        ['2024-03-05 00:00:00', '2024-03-05 12:00:00', '2024-03-06 00:00:00', '2024-03-04 23:00:00'], 1
+    ):
+        session.execute(text('INSERT INTO dtb_test_stamps VALUES (:id, :at, :at)'), {'id': key, 'at': stored})
+    shown = SQLTable(stamps, [Column('id'), Column('at', field=field)])
+    assert ids(shown.fetch_sync(request('id', 'at', **search), session)) == expected
+
+
 def test_a_day_after_the_last_day_is_refused(session: Session):
     """SPEC-F24.1, SPEC-E4.10: `>` 9999-12-31 asks for a day there is not, a mistake of the user's, as a number past
     its column's range is. It is of step 3, so a second value, which `>` does not take (step 4), does not hide it

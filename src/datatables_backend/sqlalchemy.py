@@ -1288,11 +1288,13 @@ def _days(column: _Expr, start: date | None, end: date | None) -> ColumnElement[
     carries a zone."""
     sql_type = _stored_type(column)
 
-    def at(day: date) -> date | datetime | _utc_midnight:
+    def at(day: date) -> date | _DayStart:
         if not isinstance(sql_type, DateTime):
             return day
         midnight = datetime(day.year, day.month, day.day)
-        return _utc_midnight(literal(midnight.replace(tzinfo=UTC), column.type)) if _aware(sql_type) else midnight
+        aware = _aware(sql_type)
+        bound = literal(midnight.replace(tzinfo=UTC) if aware else midnight, column.type)
+        return _DayStart(_utc_midnight(bound) if aware else bound)
 
     parts: list[ColumnElement[bool]] = []
     if start is not None:
@@ -1421,6 +1423,26 @@ def _utc_midnight_default(element: _utc_midnight, compiler: SQLCompiler, **kw: o
 def _utc_midnight_oracle(element: _utc_midnight, compiler: SQLCompiler, **kw: object) -> str:
     midnight = compiler.process(element.clauses, **kw)
     return f"FROM_TZ(CAST({midnight} AS TIMESTAMP), '+00:00')" if _zoned_on_oracle(element, compiler) else midnight
+
+
+class _DayStart(FunctionElement[datetime]):
+    """The midnight that bounds a datetime column's day (``_days``), bound as the column's type. SQLite holds a datetime
+    as text, which SQLAlchemy writes with a fraction (``2024-03-05 00:00:00.000000``) but Django, raw SQL and most
+    other writers without one (``2024-03-05 00:00:00``), which sorts before it; so on SQLite the bound is cut to its
+    first 19 characters, which sort at or before every spelling of that midnight (#494)."""
+
+    type: TypeEngine[datetime] = DateTime()
+    inherit_cache: bool | None = True
+
+
+@compiles(_DayStart)
+def _day_start_default(element: _DayStart, compiler: SQLCompiler, **kw: object) -> str:
+    return compiler.process(element.clauses, **kw)
+
+
+@compiles(_DayStart, 'sqlite')
+def _day_start_sqlite(element: _DayStart, compiler: SQLCompiler, **kw: object) -> str:
+    return f'substr({compiler.process(element.clauses, **kw)}, 1, 19)'
 
 
 class _day_text(FunctionElement[str]):  # noqa: N801
