@@ -14,10 +14,11 @@ It runs on Django 5.2 and later, on SQLite, PostgreSQL (psycopg 3 or psycopg2) a
 The release also fixes an exact match on a SQLAlchemy `Uuid` column, which failed the query where the database has no
 UUID type.
 
-**Upgrade impact:** none; no change to your code is needed. An exact match on a SQLAlchemy `Uuid` column with a value
-that is no UUID is now answered with `invalid_filter`, where it raised or found no row. On SQLite the search text of a
-date is now written `date(x)` instead of `strftime('%Y-%m-%d', x)`, with the same answers; an expression index on the
-old form no longer serves that search.
+**Upgrade impact:** none; no change to your code is needed. An exact match, a `multi_values` list or a SearchPanes
+selection on a SQLAlchemy `Uuid` column with a value that is no UUID is now answered with `invalid_filter`, where it
+raised or found no row, and a `Uuid(as_uuid=False)` column now matches a UUID in any case and spelling. On SQLite the
+search text of a date is now written `date(x)` instead of `strftime('%Y-%m-%d', x)`, with the same answers; an
+expression index on the old form no longer serves that search.
 
 **Security:** none; this release fixes no known vulnerability.
 
@@ -27,13 +28,15 @@ old form no longer serves that search.
   QuerySet of a model: `DjangoTable(Book, [Column('title'), Column('author', field='author__name')])`, then
   `fetch_sync(params, Book.objects.filter(...))`. A column names a model field or a path across forward relations, an
   expression goes into `annotations`, and a column's type comes from the model field or the annotation's output field.
-  Every other option of `SQLTable` works as there. The table compiles the QuerySet with Django's compiler into a
-  subquery of `SQLTable`, which writes the SQL; every statement runs through Django's own cursor on the QuerySet's
-  database, so inside `transaction.atomic()` a fetch sees the block's writes, a database error is Django's
-  `DatabaseError`, and Django's query log and `execute_wrapper` see the statements. The table never commits, rolls back
-  or closes Django's connection. `fetch` runs `fetch_sync` in a worker thread, as Django runs its ORM from async code.
-  A mistake in the declaration raises `SchemaError` when the table is built, and a QuerySet or database it cannot
-  answer when a request is answered (PRD-J1, decision 027; #442, #496, #497).
+  Every column option and every table option of `SQLTable` works as there, except `base_filter` and `fetch`'s `scope`,
+  whose place the QuerySet takes. The table compiles the QuerySet with Django's compiler into a subquery of `SQLTable`,
+  which writes the SQL; every statement runs through Django's own cursor on the QuerySet's database, so inside
+  `transaction.atomic()` a fetch sees the block's writes, a database error is Django's `DatabaseError`, and Django's
+  query log and `execute_wrapper` see the statements. The table never commits, rolls back or closes Django's connection.
+  `fetch` runs `fetch_sync` in a worker thread, as Django runs its ORM from async code. A mistake in the declaration
+  raises `SchemaError` when the table is built, and a QuerySet or database it cannot answer when a request is answered
+  (`TypeError` for an `AsyncTotalStore` and for an argument that is no QuerySet; PRD-J1, decision 027; #442, #496,
+  #497).
 - `DjangoTable` answers through each driver Django uses: psycopg 3 or psycopg2 on PostgreSQL (#501), and mysqlclient
   on MySQL and MariaDB (#502). The reference property runs through it on SQLite, PostgreSQL, MySQL and MariaDB, on
   Django 6.1 and 5.2 (#498).
