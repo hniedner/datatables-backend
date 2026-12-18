@@ -1,8 +1,9 @@
 # A DataTables server-side view in Django
 
-datatables-backend queries through SQLAlchemy or OpenSearch, not through the Django ORM: a Django view answers a
-DataTable from a table that SQLAlchemy reaches, on the database Django uses or any other. The view reads the request,
-hands it to `parse_request`, and answers with what `fetch_sync` returns. This page is the whole view.
+`DjangoTable` answers a DataTable from a Django model. Each request is answered from the QuerySet the view passes, so
+the app's managers, filters and permission checks decide which rows the table shows. The table pages, searches,
+orders and counts those rows by the library's SQL rules, on Django's own database connection. The view reads the
+request, hands it to `parse_request`, and answers with what `fetch_sync` returns. This page is the whole view.
 [A route without FastAPI](usage.md#a-route-without-fastapi) describes the same steps for any framework.
 
 ```python
@@ -11,13 +12,17 @@ from typing import Any
 
 from django.http import HttpRequest, HttpResponse, JsonResponse, QueryDict
 from django.views.decorators.http import require_http_methods
-from sqlalchemy.orm import Session
 
-from datatables_backend import Column, MalformedRequestError, parse_request
-from datatables_backend.sqlalchemy import SQLTable
+from datatables_backend import Column, DTParams, DTResponse, MalformedRequestError, parse_request
+from datatables_backend.django import DjangoTable
 
-users = SQLTable(users_table, [Column('id'), Column('email'), Column('joined')])
+users = DjangoTable(Member, [Column('id'), Column('email'), Column('joined')])
 MALFORMED = 'The table request is malformed: send it as a JSON object or as a form.'
+
+
+def answer(params: DTParams) -> DTResponse:
+    """The rows the request asks for, out of those the view lets it see."""
+    return users.fetch_sync(params, Member.objects.filter(is_active=True))
 
 
 @require_http_methods(['GET', 'POST'])
@@ -33,9 +38,7 @@ def users_table_view(request: HttpRequest) -> HttpResponse:
         return JsonResponse({'detail': detail}, status=422)
     except RecursionError:  # a JSON body nested too deep to decode
         return JsonResponse({'detail': {'message': MALFORMED, 'event': MalformedRequestError.event}}, status=422)
-    with Session(engine) as session:
-        answer = users.fetch_sync(params, session)
-    return HttpResponse(answer.model_dump_json(), content_type='application/json')
+    return HttpResponse(answer(params).model_dump_json(), content_type='application/json')
 
 
 def request_data(request: HttpRequest) -> dict[str, Any] | QueryDict:
@@ -50,12 +53,30 @@ def request_data(request: HttpRequest) -> dict[str, Any] | QueryDict:
     return data if isinstance(data, dict) else request.POST
 ```
 
-`users_table` is a SQLAlchemy `Table` and `engine` a SQLAlchemy `Engine`. For a table Django created, SQLAlchemy can
-read the table's columns from the database (`Table('app_user', MetaData(), autoload_with=engine)`); give the engine
-the database Django's `DATABASES` setting names. Route the view in `urls.py` as any other, for example
-`path('users/table', users_table_view)`, and point a DataTable at it as the
+`Member` is a model of the app, with the fields `email`, `joined` and `is_active`. Install the extra
+(`pip install 'datatables-backend[django]'`, Django 5.2 or later), route the view in `urls.py` as any other, for
+example `path('users/table', users_table_view)`, and point a DataTable at it as the
 [README's quickstart](../README.md#quickstart) does.
 
+- **The columns.** A column's `field`, or its name, is a field of the model or a path across forward relations
+  (`Column('author', field='author__name')`). An expression goes into `annotations`, under the name a column reads:
+  `DjangoTable(Book, [Column('title'), Column('title_len')], annotations={'title_len': Length('title')})`. The
+  column's type comes from the model field or the annotation's output field. Everything else a column declares works
+  as on `SQLTable` ([the usage guide](usage.md)), and so do the table's options (`unique_key`, `row_hooks`,
+  `total_cache`, `options_cache`, `max_filtered_count` and the others).
+- **The QuerySet.** Pass a QuerySet of the table's model, as the view would list it: filtered, through a manager,
+  with `select_related` or `defer` if you like. The table selects the declared columns itself and pages, orders and
+  counts the rows, so pass the QuerySet whole: not sliced, not combined (`union`) and not `values()`. A QuerySet that
+  joins over a many-valued relation (`filter(tags__name='x')`) gives a row once for each related row; add
+  `.distinct()`, or filter with `Exists()`, which Django writes as a subquery. A QuerySet grouped by an aggregate
+  (`annotate(n=Count('tags')).filter(n__gt=0)`) gives each row once and is answered as it is.
+- **The connection.** Every statement runs through Django's own cursor on the QuerySet's database (`using()`
+  included). Inside `transaction.atomic()` a fetch sees the block's writes, a database error reaches the app as
+  Django's `DatabaseError`, and Django's query log (`connection.queries` under `DEBUG`, which `TestCase.assertNumQueries`
+  reads) and `connection.execute_wrapper` see the statements. The table never commits, rolls back or closes Django's connection.
+- **Async views.** `await users.fetch(params, queryset)` runs `fetch_sync` in a worker thread, as Django runs its ORM
+  from async code. A `total_cache` must then be a `TotalStore` (such as `TotalCache`); an `AsyncTotalStore` is refused
+  when the table is built.
 - **What Django's request gives, and what `parse_request` takes.** `request.POST` holds the pairs of a form body
   (Django parses it only when the Content-Type is a form's), `request.GET` the pairs of the query string, and
   `request.body` the raw body, which the view decodes as JSON itself. `parse_request` takes each of them as it is: a
@@ -74,4 +95,65 @@ the database Django's `DATABASES` setting names. Route the view in `urls.py` as 
 - **Other failures.** A failure that is not the user's (a lost connection, a missing table) raises out of `fetch_sync`;
   [A failure that is not the user's](usage.md#a-failure-that-is-not-the-users) says how to answer it to the page too.
 
-`tests/test_recipes.py` runs this block with Django's test client on SQLite.
+## What the table refuses
+
+Each refusal raises `SchemaError` (`TypeError` where noted), with the fix in its message: when the table is built for a
+mistake in its declaration, and when a request is answered for one in the QuerySet or the database.
+
+- When the table is built:
+  - a column path that is unknown, or that crosses a many-valued relation (`tags__name`): show such values through
+    `RowHooks`, or an aggregate in `annotations`;
+  - a field or annotation whose values Django converts in Python (a `JSONField`, a custom or encrypted field with
+    `from_db_value`): the table's SQL does not run the converter, so annotate the field with a `Cast` to a plain type,
+    or shape the value in `RowHooks`;
+  - a field type the table has no SQL type for (`DurationField`, `BinaryField`): annotate it with a `Cast`;
+  - an annotation across a many-valued relation that does not aggregate it (`F('tags__name')`, also inside an
+    expression or beside an aggregate), which repeats rows even with `.distinct()`: aggregate it (`Count`, `ArrayAgg`,
+    `StringAgg`) or select one value with a `Subquery`;
+  - an `AsyncTotalStore` (`TypeError`).
+- When a request is answered:
+  - an argument that is no QuerySet (`TypeError`), or a QuerySet of another model;
+  - a sliced, combined or `values()` QuerySet, and one that joins over a many-valued relation without `.distinct()`;
+  - a database other than SQLite, PostgreSQL, MySQL and MariaDB: answer the table from SQLAlchemy as below.
+
+## Limits
+
+- **The databases.** SQLite, PostgreSQL (through psycopg 3 or psycopg2, whichever Django uses), and MySQL and MariaDB
+  (through mysqlclient, the driver of Django's MySQL backend), on Django 5.2 and later. Django's Oracle backend and
+  third-party ones are refused.
+- **Values as the database holds them.** Rows skip Django's converters (`from_db_value`), which is why such fields are
+  refused. On SQLite, MySQL and MariaDB a datetime comes back naive, in UTC, as `SQLTable` gives it, where the ORM
+  gives it aware; on PostgreSQL it is aware when `USE_TZ` is true.
+- **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
+  primary key is not unique in its rows (an unmanaged model over a view) is not supported: declare a `unique_key`
+  whose values are.
+- **The caches.** A shared `TotalCache` or `OptionsCache` tells two databases apart by the alias's settings (its
+  engine, host, port, name, user and options). Where the same settings see other rows from one request to the next (a
+  schema search path or row-level-security variables set per request), give each such scope a cache of its own, as
+  [the usage guide](usage.md) says for `SQLTable`.
+
+## Answering from SQLAlchemy instead
+
+A table on a database `DjangoTable` does not answer from, or one Django does not model, is answered by `SQLTable`
+over SQLAlchemy, on the database Django uses or any other. Keep the view above and replace `users` and `answer`:
+
+```python
+from sqlalchemy.orm import Session
+
+from datatables_backend.sqlalchemy import SQLTable
+
+users = SQLTable(users_table, [Column('id'), Column('email'), Column('joined')])
+
+
+def answer(params: DTParams) -> DTResponse:
+    with Session(engine) as session:
+        return users.fetch_sync(params, session)
+```
+
+`users_table` is a SQLAlchemy `Table` and `engine` a SQLAlchemy `Engine`. For a table Django created, SQLAlchemy can
+read the table's columns from the database (`Table('app_user', MetaData(), autoload_with=engine)`); give the engine
+the database Django's `DATABASES` setting names. Such a table reads its own connection, not Django's, so it does not
+see the writes of an open `atomic()` block.
+
+`tests/test_recipes.py` runs the view with Django's test client on SQLite, through `DjangoTable` and through
+`SQLTable`.

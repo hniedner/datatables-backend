@@ -98,3 +98,26 @@ def test_each_search_entry_runs_the_versions_of_its_job(engine: str):
     """SPEC-A14.4: the OpenSearch, the Elasticsearch and the MongoDB entry, each with the job of its name."""
     (entry,) = (entry for entry in ENTRIES if entry.engine == engine and entry.status == 'supported')
     assert set(entry.versions) == {leg['version'] for leg in JOBS[engine]['strategy']['matrix']['include']}
+
+
+def test_each_supported_django_entry_runs_the_djangos_of_ci():
+    """SPEC-A14.4: the locked Django (by its major and minor version, as a patch release changes no answer) and the
+    oldest, which `minimum-versions` pins on every leg and `postgresql-psycopg2-asyncpg` installs. A bump of the lock's
+    minor version or of the oldest leaves the table behind and fails here."""
+    major, minor, *_ = str(LOCKED['django']).split('.')
+    pinned = [
+        [pin.removeprefix('django==') for pin in leg['pins'].split() if pin.startswith('django==')]
+        for leg in JOBS['minimum-versions']['strategy']['matrix']['include']
+    ]
+    assert all(len(leg) == 1 for leg in pinned), pinned  # every leg pins Django once
+    oldest = {version for (version,) in pinned}
+    oldest |= {
+        step['run'].removeprefix('uv pip install django==')
+        for step in JOBS['postgresql-psycopg2-asyncpg']['steps']
+        if str(step.get('run', '')).startswith('uv pip install django==')
+    }
+    assert len(oldest) == 1, oldest
+    expected = {f'Django {major}.{minor}', *(f'Django {version}' for version in oldest)}
+    entries = [entry for entry in ENTRIES if entry.platform == 'django' and entry.status == 'supported']
+    assert entries
+    assert all(set(entry.versions) == expected for entry in entries), entries

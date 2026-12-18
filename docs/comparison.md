@@ -12,7 +12,7 @@ datatables-backend is not affiliated with or endorsed by DataTables or SpryMedia
 
 | | datatables-backend | [datatables-server][dts] (SpryMedia) | [sqlalchemy-datatables][sad] |
 |---|---|---|---|
-| Data source | SQLAlchemy 2 (Core tables, joins, subqueries), OpenSearch, Elasticsearch and MongoDB | SQLAlchemy 2 Core | a SQLAlchemy ORM `Query` (major not stated) |
+| Data source | SQLAlchemy 2 (Core tables, joins, subqueries), OpenSearch, Elasticsearch, MongoDB and Django models | SQLAlchemy 2 Core | a SQLAlchemy ORM `Query` (major not stated) |
 | Async SQLAlchemy | yes (`AsyncSession`, `AsyncConnection`) | no: synchronous execution only | no: a synchronous `Query` only |
 | OpenSearch or Elasticsearch | OpenSearch 2.19 and 3, Elasticsearch 8.19 and 9 (9.5.7 tested) | no | no |
 | MongoDB | 8.0 and 9.0 through PyMongo, sync and async | no | no |
@@ -28,20 +28,20 @@ The cell that says "to follow" will be filled in at a later check.
 
 ## On the Django ORM
 
-These answer from Django models. datatables-backend does not read the Django ORM; a Django view can still use it on a
-table SQLAlchemy reaches ([django.md](django.md)).
+These answer from Django models, as datatables-backend's `DjangoTable` does: it answers from the QuerySet a view
+passes, on Django's own connection, by the library's rules ([django.md](django.md)).
 
-| | [djangorestframework-datatables][drf] | [django-datatables-view][ddv] | [django-datatable-view][dtv] | [django-ajax-datatable][dad] |
-|---|---|---|---|---|
-| Data source | Django ORM, through Django REST framework | Django ORM | Django ORM | Django ORM |
-| Async | no | no | no | no |
-| OpenSearch or Elasticsearch | no | no | no | no |
-| MongoDB | no | no | no | no |
-| SearchBuilder, SearchPanes, ColumnControl | no handling | no handling | no handling | no handling |
-| Editing (DataTables Editor) | not stated; read-only in the code | not stated; read-only in the code | not stated (it edits single cells with x-editable) | not stated; read-only in the code |
-| A client reaches only the columns the server declares | no: the client's `columns[i][name]` (or `[data]`) is used as an ORM lookup for search and order | no: the client's `columns[i][data]` names the field searched and the attribute path rendered | yes | yes |
-| Last release | 0.7.2, 2024-06-14 | 1.20.0, 2022-04-05 | 2.1.6 on PyPI, 2021-05-28; 2.1.60 on GitHub, 2026-10-27 | 4.6.1, 2026-08-23 |
-| Licence | MIT | MIT | Apache-2.0 | MIT |
+| | datatables-backend | [djangorestframework-datatables][drf] | [django-datatables-view][ddv] | [django-datatable-view][dtv] | [django-ajax-datatable][dad] |
+|---|---|---|---|---|---|
+| Data source | Django ORM: a QuerySet, on SQLite, PostgreSQL, MySQL and MariaDB | Django ORM, through Django REST framework | Django ORM | Django ORM | Django ORM |
+| Async | yes (`fetch`, in a worker thread, as Django runs its ORM) | no | no | no | no |
+| OpenSearch or Elasticsearch | yes, through its own backend | no | no | no | no |
+| MongoDB | yes, through its own backend | no | no | no | no |
+| SearchBuilder, SearchPanes, ColumnControl | yes | no handling | no handling | no handling | no handling |
+| Editing (DataTables Editor) | no: read-only | not stated; read-only in the code | not stated; read-only in the code | not stated (it edits single cells with x-editable) | not stated; read-only in the code |
+| A client reaches only the columns the server declares | yes, on every filter, sort and option list | no: the client's `columns[i][name]` (or `[data]`) is used as an ORM lookup for search and order | no: the client's `columns[i][data]` names the field searched and the attribute path rendered | yes | yes |
+| Last release | see [CHANGELOG.md](../CHANGELOG.md) | 0.7.2, 2024-06-14 | 1.20.0, 2022-04-05 | 2.1.6 on PyPI, 2021-05-28; 2.1.60 on GitHub, 2026-10-27 | 4.6.1, 2026-08-23 |
+| Licence | MIT | MIT | MIT | Apache-2.0 | MIT |
 
 Two more Django packages in use, [django-serverside-datatable][dsd] (2.1.0, 2023-03-24) and
 [django-datatable][dd] (0.3.1, 2017-05-12), answer only the legacy protocol of DataTables 1.9 (`sEcho`, `aaData`).
@@ -49,8 +49,8 @@ Two more Django packages in use, [django-serverside-datatable][dsd] (2.1.0, 2023
 ## Which to choose
 
 - **You need editing (DataTables Editor):** SpryMedia's `datatables-server`; datatables-backend is read-only.
-- **Your data is in Django models and you want the ORM:** one of the Django packages; datatables-backend queries
-  through SQLAlchemy, OpenSearch, Elasticsearch or MongoDB.
+- **Your data is in Django models:** datatables-backend's `DjangoTable` on SQLite, PostgreSQL, MySQL or MariaDB;
+  on Oracle, one of the Django packages, or datatables-backend's `SQLTable` over SQLAlchemy.
 - **You need async SQLAlchemy, OpenSearch, Elasticsearch or MongoDB:** datatables-backend.
 - **You need SearchBuilder, SearchPanes or ColumnControl on SQLAlchemy:** datatables-backend or datatables-server.
 

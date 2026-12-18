@@ -1563,8 +1563,8 @@ def test_an_interval_column_declared_a_string_or_a_boolean_or_undeclared_answers
 def tags(session: Session) -> Table:
     """A table whose text columns are case-sensitive on every database: `kind` holds `red` in two cases, `wrapped`
     the same values behind a `TypeDecorator`, `ref` a UUID the type `Guid` converts, `secret` is stored transformed
-    (a search-value hook prefixes `enc:`), `size` is an enum (a native type on PostgreSQL and MySQL), and `uid` is
-    the row's UUID in SQLAlchemy's own `Uuid` type."""
+    (a search-value hook prefixes `enc:`), `size` is an enum (a native type on PostgreSQL and MySQL), `uid` is the
+    row's UUID in SQLAlchemy's own `Uuid` type, and `uid_text` the same UUID in a `Uuid` that takes and gives text."""
     collation = CASE_SENSITIVE.get(session.get_bind().dialect.name)
     tags = Table(
         'dtb_test_tags',
@@ -1577,6 +1577,7 @@ def tags(session: Session) -> Table:
         SQLColumn('secret', String(20, collation=collation)),
         SQLColumn('size', Enum('Small', 'LARGE', name='dtb_test_size'), nullable=True),
         SQLColumn('uid', Uuid, nullable=True),
+        SQLColumn('uid_text', Uuid(as_uuid=False), nullable=True),
     )
     tags.create(session.connection())
     rows = [
@@ -1595,6 +1596,7 @@ def tags(session: Session) -> Table:
                 'nested': row['kind'],
                 'ref': ref(row['id']),
                 'uid': uuid.UUID(ref(row['id'])),
+                'uid_text': ref(row['id']),
             }
             for row in rows
         ],
@@ -1783,6 +1785,58 @@ def test_an_empty_entry_on_a_column_with_a_type_of_its_own_is_never_sent_as_a_va
     typed = SQLTable(tags, [Column('id'), Column('ref'), Column('uid')])
     params = request('id', column, column_search={column: {'multi_values': ['']}})
     assert ids(typed.fetch_sync(params, session)) == [6, 7]
+
+
+def exact(column: str, kind: str, values: list[str]) -> dict[str, Any]:
+    """An exact match on ``column`` of each kind a request sends: a SearchBuilder condition, a `multi_values` list or a
+    SearchPanes selection."""
+    if kind == 'multi_values':
+        return {'column_search': {column: {'multi_values': values}}}
+    if kind == 'searchPanes':
+        return {'searchPanes': {column: values}}
+    return criterion(column, kind, *values)
+
+
+@pytest.mark.parametrize('column', ['uid', 'uid_text'])
+@pytest.mark.parametrize(
+    ('match', 'expected'),
+    [
+        (('=', [ref(1)]), [1]),
+        (('=', [ref(1).upper()]), [1]),  # a UUID, not its text: any case and any spelling Python's `uuid` reads
+        (('=', [ref(1).replace('-', '')]), [1]),
+        (('!=', [ref(1)]), [2, 3, 4, 5]),
+        (('multi_values', [ref(1), ref(4).upper()]), [1, 4]),
+        (('searchPanes', [ref(2)]), [2]),
+    ],
+)
+def test_an_exact_match_on_a_uuid_column_compares_uuids(
+    session: Session, tags: Table, column: str, match: tuple[str, list[str]], expected: list[int]
+):
+    """#517, PRD-F9: a `Uuid` column compares as its type compares, so the value reaches the type as the UUID it
+    stands for. Breaks when it reaches it as sent: where the type stores 32 hex digits (SQLite, MySQL) `uid` fails
+    the query, and `uid_text` finds no row for a value whose case or dashes differ from the stored text."""
+    table = SQLTable(tags, [Column('id'), Column(column)])
+    assert ids(table.fetch_sync(request('id', column, **exact(column, *match)), session)) == expected
+
+
+@pytest.mark.parametrize('column', ['uid', 'uid_text'])
+@pytest.mark.parametrize(
+    ('match', 'needs'),
+    [
+        (('=', ['1f96']), 'needs a UUID'),
+        (('!=', [f'{ref(1)}0']), 'needs a UUID'),
+        (('multi_values', [ref(1), 'red']), 'must be a UUID'),
+    ],
+)
+def test_a_value_that_is_no_uuid_on_a_uuid_column_is_refused_naming_the_fix(
+    session: Session, tags: Table, column: str, match: tuple[str, list[str]], needs: str
+):
+    """#517, PRD-E3 step 4: no row holds such a value, and PostgreSQL's and SQL Server's own UUID types fail the query
+    on it. Breaks when the value is sent: the app gets an exception instead of the code."""
+    table = SQLTable(tags, [Column('id'), Column(column)])
+    message = refused(table.fetch_sync(request('id', column, **exact(column, *match)), session))
+    assert f'"{column}"' in message
+    assert needs in message
 
 
 @pytest.mark.parametrize(('column', 'expected'), [('text', [6, 7]), ('day', [7])])

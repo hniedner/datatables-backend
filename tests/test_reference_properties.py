@@ -7,8 +7,11 @@ specification, a defect in the library or an engine fact), reported and never si
 The legs: the database of DTB_SQL_URL and DTB_SQL_ASYNC_URL where they are set (CI's container legs; DTB_SQL_DIALECT
 must name its dialect, so a run that fell back to SQLite fails), else an SQLite file opened by both drivers. Each leg is
 compared with the evaluator's reading of its own database (`engine_for`), never with another leg;
-`tests/test_reference_opensearch.py` runs the same property on OpenSearch. The examples: under the `ci` profile 500 on
-SQLite (about 3 seconds for both drivers, measured) and `SERVER_EXAMPLES`, 300, on a SQL server, where each example
+`tests/test_reference_opensearch.py` runs the same property on OpenSearch. On SQLite, and on a PostgreSQL, MySQL or MariaDB
+leg whose driver is Django's (conftest's DJANGO_VENDOR), each request is also answered by DjangoTable over the same table
+(Django's alias `reference`), whose whole answer must be SQLTable's (#498, #502).
+The examples: under the `ci` profile 500 on SQLite (about 3 seconds for both drivers, measured; 4.2 with DjangoTable
+too, measured 2026-12-18) and `SERVER_EXAMPLES`, 300, on a SQL server, where each example
 also pays about eight round trips (a delete and an insert, then three statements for each driver), so that a leg grows
 by well under a minute (#206). `explore` keeps its own count everywhere. Measured on a local Podman VM (CI is expected
 at about twice that), the test's call time under `ci`: PostgreSQL 2.4 to 2.8 s, MySQL 2.9 s, MariaDB 2.4 to 2.5 s;
@@ -199,6 +202,7 @@ from datatables_backend import DTResponse
 from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
+from .conftest import DJANGO_VENDOR
 from .conftest import SQL_URLS
 from .conftest import async_engine
 from .conftest import chance
@@ -1155,14 +1159,21 @@ class Leg:
     #: The one event loop of the module: an async engine's connections belong to the loop they were opened in
     runner: asyncio.Runner
     reading: Engine
+    #: Whether DjangoTable answers too, through Django's alias `reference` on the same database: on the SQLite file of
+    #: that alias, and on a PostgreSQL, MySQL or MariaDB leg whose driver is Django's (conftest's DJANGO_VENDOR; #498,
+    #: #502)
+    django: bool
 
 
 @pytest.fixture(scope='module')
-def leg(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Leg]:
-    """The database of DTB_SQL_URL and DTB_SQL_ASYNC_URL, else an SQLite file both drivers open (an in-memory one
-    cannot be shared with aiosqlite). `dtb_test_tags` is dropped first and at the end, and created with the columns
-    above. The dialect must be DTB_SQL_DIALECT's, so a run that fell back to SQLite fails."""
-    path: Path = tmp_path_factory.mktemp('reference') / 'reference.db'
+def leg(django_configured: None) -> Iterator[Leg]:
+    """The database of DTB_SQL_URL and DTB_SQL_ASYNC_URL, else the SQLite file of Django's alias `reference`, which
+    both drivers open (an in-memory one cannot be shared with aiosqlite). `dtb_test_tags` is dropped first and at the
+    end, and created with the columns above. The dialect must be DTB_SQL_DIALECT's, so a run that fell back to SQLite
+    fails."""
+    from django.conf import settings
+
+    path = settings.DATABASES['reference']['NAME']
     urls = SQL_URLS if SQL_URLS[0] else (f'sqlite:///{path}', f'sqlite+aiosqlite:///{path}')
     sync = create_engine(urls[0])
     try:
@@ -1195,7 +1206,8 @@ def leg(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Leg]:
             async_ = async_engine(urls[1]) if urls[1] else None
             runner = asyncio.Runner()
             try:
-                yield Leg(sync, async_, runner, engine_for(dialect, ranks.__getitem__, pads, spelled.__getitem__))
+                reading = engine_for(dialect, ranks.__getitem__, pads, spelled.__getitem__)
+                yield Leg(sync, async_, runner, reading, django=dialect == DJANGO_VENDOR)
             finally:
                 if async_ is not None:
                     runner.run(async_.dispose())
@@ -1223,7 +1235,12 @@ def library(
         if rows:
             connection.execute(reference_rows.insert(), rows)
     with Session(leg.sync) as session:
-        synced = answer_of(table.fetch_sync(params, session))
+        synced_response = table.fetch_sync(params, session)
+    if leg.django:
+        assert django_answer(decl, params).model_dump_json() == synced_response.model_dump_json(), (
+            'DjangoTable and SQLTable answer differently (rows, values, counts or the error)'
+        )
+    synced = answer_of(synced_response)
     engine = leg.async_
     if engine is None:  # no async driver: `fetch_sync`'s answer stands for both
         return synced, synced
@@ -1233,6 +1250,26 @@ def library(
             return await table.fetch(params, session)
 
     return synced, answer_of(leg.runner.run(fetched()))
+
+
+def django_answer(decl: tuple[Declared, ...], params: DTParams) -> DTResponse:
+    """SPEC-J1.4: the request answered by DjangoTable over the model of `dtb_test_tags` (RefRow), on Django's alias `reference`,
+    the leg's database: the whole answer must be SQLTable's, so every rule the evaluator checks holds through Django's
+    compiler, its connection and its cursor too (#498)."""
+    from django.db import connections
+    from django.test.utils import CaptureQueriesContext
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import RefRow
+
+    columns = [
+        Column(name, type=declared_type(kind), searchable=searchable, orderable=orderable)
+        for name, kind, searchable, orderable in decl
+    ]
+    # DEBUG's cursor, which formats every statement with its values by Python's `%` (on SQLite), so a statement form of
+    # the library's that holds a `%` of its own fails here (#505)
+    with CaptureQueriesContext(connections['reference']):
+        return DjangoTable(RefRow, columns).fetch_sync(params, RefRow.objects.using('reference').all())
 
 
 def declared_type(kind: Kind) -> Literal['string', 'number', 'date', 'boolean']:

@@ -45,11 +45,12 @@ Pick the extras for your stack:
 | `elasticsearch` | `elasticsearch-py` (add `elasticsearch<9` for an 8.x server) | Elasticsearch, sync |
 | `elasticsearch-async` | `elasticsearch-py` and aiohttp (add `elasticsearch[async]<9` for an 8.x server) | Elasticsearch, async |
 | `mongodb` | PyMongo, whose sync and async clients both come with it | MongoDB, sync and async |
+| `django` | Django and SQLAlchemy, which only writes the SQL: every statement runs on Django's connection | `DjangoTable`, a Django QuerySet through Django's own connection |
 | `fastapi` | FastAPI and python-multipart | the FastAPI dependency |
 
-Import from `datatables_backend` and from its `sqlalchemy`, `opensearch`, `elasticsearch`, `mongodb` and `fastapi`
-modules; any other module is internal. `elasticsearch` offers the `opensearch` module's names: one backend answers
-both servers ([what differs][databases-elasticsearch]).
+Import from `datatables_backend` and from its `sqlalchemy`, `opensearch`, `elasticsearch`, `mongodb`, `django` and
+`fastapi` modules; any other module is internal. `elasticsearch` offers the `opensearch` module's names: one backend
+answers both servers ([what differs][databases-elasticsearch]).
 
 ## Quickstart
 
@@ -179,7 +180,7 @@ may work, and the first answer through it logs one warning, [`datatables_unteste
 or driver the table does not list is untested) or **unsupported**. The servers are supported on their release lines,
 OpenSearch 2.19 and 3, Elasticsearch 8.19 and 9 and MongoDB 8.0 and 9.0, and another version of a supported backend is
 not warned about. CI runs Python 3.12 to 3.15; the oldest versions supported are SQLAlchemy 2.0.31, Pydantic 2.10,
-opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13 and FastAPI 0.133.
+opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13, Django 5.2 and FastAPI 0.133.
 
 <!-- The backend table: written by scripts/backends_table.py from datatables_backend/_backends.py -->
 | Backend | Drivers | Versions CI runs | Status | Note |
@@ -187,7 +188,7 @@ opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13 and FastAPI 0.133.
 | SQLite | sqlite3, aiosqlite | the one Python ships | supported |  |
 | PostgreSQL | psycopg 3 (sync and async), psycopg2, asyncpg | 18 | supported |  |
 | MySQL | pymysql, aiomysql, mysqlclient 2.3 (sync only) | 8.4 | supported |  |
-| MariaDB | pymysql, aiomysql | 12.3 | supported |  |
+| MariaDB | pymysql, aiomysql, mysqlclient 2.3 (sync only) | 12.3 | supported |  |
 | SQL Server | pyodbc (ODBC Driver 18), aioodbc (ODBC Driver 18) | 2025 and 2022 | supported |  |
 | Oracle Database | python-oracledb (sync and async) | 23.26.4 | supported |  |
 | OpenSearch | opensearch-py (sync and async) | 3.10.0 and 2.19.7 | supported |  |
@@ -195,6 +196,11 @@ opensearch-py 2.6, elasticsearch-py 8.19, PyMongo 4.13 and FastAPI 0.133.
 | MongoDB | pymongo (sync and async) | 9.0.9 and 8.0.40 | supported |  |
 | DuckDB | duckdb-engine (sync only) | 2.0.1 | supported |  |
 | DuckDB | async (none exists) | - | unsupported | DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`). |
+| Django on SQLite | sqlite3 | Django 6.1 and Django 5.2 | supported |  |
+| Django on PostgreSQL | psycopg 3 (PostgreSQL 18), psycopg2 (PostgreSQL 18) | Django 6.1 and Django 5.2 | supported |  |
+| Django on MySQL | mysqlclient (MySQL 8.4) | Django 6.1 and Django 5.2 | supported |  |
+| Django on MariaDB | mysqlclient (MariaDB 12.3) | Django 6.1 and Django 5.2 | supported |  |
+| Django on another database | Django's Oracle backend, and third-party ones | - | unsupported | Refused (`SchemaError`) when a request is answered: answer them with `SQLTable` over SQLAlchemy. |
 <!-- End of the backend table -->
 
 ## What the server decides
@@ -217,7 +223,7 @@ from the latest release.
 - [docs/databases.md][databases]: what each engine does on its own.
 - [docs/datatables-coverage.md][coverage]: which parts of DataTables and its extensions the server answers, and the
   frontends and versions tested.
-- [docs/flask.md][flask] and [docs/django.md][django]: a whole route in Flask and in Django.
+- [docs/flask.md][flask] and [docs/django.md][django]: a whole route in Flask, and in Django from a model's QuerySet.
 - [docs/versioning.md][versioning]: what a release may change.
 - [CHANGELOG.md][changelog], and [docs/PRD.md][prd] for the scope and the requirements.
 

@@ -557,7 +557,8 @@ Source: `datatables_backend/fastapi.py`; PRD-A13 and its tests.
 The library needs no framework: a route in Flask, Django, Litestar or any other reads the request's body and query
 string, and answers with the status and JSON body this function returns. It does what the FastAPI adapter does, and
 `datatables_backend/fastapi.py` is the model to compare with. [flask.md](flask.md) and [django.md](django.md) give the
-whole route in Flask and in Django, with what each framework's request object gives:
+whole route in Flask and in Django (where `DjangoTable` answers from a model's QuerySet), with what each framework's
+request object gives:
 
 ```python
 from contextlib import suppress

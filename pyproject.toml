@@ -46,6 +46,9 @@ elasticsearch-async = ["elasticsearch[async]>=8.19"]
 # One extra for both modes: PyMongo ships its sync and its async client (4.13 is the first with a stable async API).
 mongodb = ["pymongo>=4.13"]
 fastapi = ["fastapi>=0.133", "python-multipart>=0.0.9"]
+# DjangoTable answers from a QuerySet through the SQL backend on Django's own connection (#442), so it needs SQLAlchemy;
+# Django 5.2 is the oldest LTS that is supported.
+django = ["django>=5.2", "sqlalchemy>=2.0.31"]
 
 [project.urls]
 Homepage = "https://github.com/hniedner/datatables-backend"
@@ -60,6 +63,8 @@ dev = [
     "aiosqlite>=0.20",
     "basedpyright>=1.29",
     "diff-cover>=11",
+    "django>=5.2",
+    "django-types>=0.25",
     "elasticsearch[async]>=8.19",
     "fastapi>=0.133",
     "httpx2>=2.16",

@@ -1,0 +1,1155 @@
+"""DjangoTable (#442): a DataTables view over the request's Django QuerySet, answered by the SQL backend through
+Django's own connection and cursor (#496, #497).
+
+The tests run on a SQLite file, or on the leg's PostgreSQL where DTB_SQL_URL names one (tests/conftest.py,
+`django_configured`). The `books` fixture recreates the app's tables (tests/djangoapp/models.py) and their rows before
+each test. Where a test needs to see what reaches the database driver, `recorder` puts a recording stand-in in the
+place Django keeps its driver connection (`DatabaseWrapper.connection`), which every statement and every call on the
+connection passes, whichever way the library reaches it.
+"""
+
+from collections.abc import Callable
+from collections.abc import Iterator
+from contextlib import AbstractContextManager
+from contextlib import contextmanager
+from datetime import UTC
+from datetime import date
+from datetime import datetime
+from decimal import Decimal
+import importlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from types import ModuleType
+from typing import Any
+from typing import cast
+from uuid import UUID
+import warnings
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy import event
+from sqlalchemy.exc import SAWarning
+from sqlalchemy.orm import Session
+
+from datatables_backend import Column
+from datatables_backend import DTParams
+from datatables_backend import DTResponse
+from datatables_backend import OptionsCache
+from datatables_backend import RowHooks
+from datatables_backend import SchemaError
+from datatables_backend import TotalCache
+from datatables_backend import parse_request
+from datatables_backend.sqlalchemy import SQLTable
+
+from .conftest import DJANGO_ON_MYSQL
+from .conftest import DJANGO_ON_POSTGRESQL
+from .conftest import DJANGO_OTHER_DATABASE
+from .conftest import DJANGO_VENDOR
+from .conftest import SQL_URLS
+from .conftest import criterion
+from .conftest import request
+
+#: A case that only PostgreSQL's SQL can state (a `::` cast, a text search configuration)
+ON_POSTGRESQL_ONLY = pytest.mark.skipif(
+    not DJANGO_ON_POSTGRESQL, reason="PostgreSQL's SQL (a :: cast, a text search configuration), which the others lack"
+)
+
+
+def django_table(*args: Any, **kwargs: Any) -> Any:
+    """`DjangoTable(*args, **kwargs)`, imported when a test runs: Django's models are importable only once Django is
+    set up (the `books` fixture)."""
+    from datatables_backend.django import DjangoTable
+
+    return DjangoTable(*args, **kwargs)
+
+
+def atomic() -> AbstractContextManager[Any]:
+    """Django's ``transaction.atomic()``; typed, since without stubs its decorator reads as returning `object`."""
+    from django.db import transaction
+
+    return cast('AbstractContextManager[Any]', transaction.atomic())
+
+
+def app() -> ModuleType:
+    """The test app's models; importable only once Django is set up (the `books` fixture)."""
+    return importlib.import_module('tests.djangoapp.models')
+
+
+COLUMNS = [
+    Column('id'),
+    Column('title'),
+    Column('author', field='author__name'),
+    Column('price'),
+    Column('published'),
+    Column('stamped'),
+    Column('in_print'),
+    Column('pages'),
+    Column('title_len'),
+]
+NAMES = tuple(column.name for column in COLUMNS)
+
+
+def annotations() -> dict[str, Any]:
+    from django.db.models.functions import Length
+
+    return {'title_len': Length('title')}
+
+
+def recreate_tables(alias: str) -> None:
+    """The app's tables and Django's content types on the database of ``alias``, dropped and created again, empty."""
+    from django.contrib.contenttypes.models import ContentType
+    from django.db import connections
+
+    connection = connections[alias]
+    models = app()
+    order = [ContentType, *(getattr(models, name) for name in RELATED_MODELS)]
+    tables = connection.introspection.table_names()
+    with connection.schema_editor() as editor:
+        for model in reversed(order):  # Book's own drops its many-to-many table
+            if model._meta.db_table in tables:
+                editor.delete_model(model)
+        for model in order:
+            editor.create_model(model)
+    ContentType.objects.clear_cache()  # its ids are of the dropped table
+
+
+#: The app's models in the order their tables can be created (each after those it refers to)
+RELATED_MODELS = ('Author', 'Profile', 'Tag', 'Shelf', 'Book', 'Placement', 'Novel', 'Note')
+
+
+@pytest.fixture
+def books(django_configured: None) -> None:
+    """The app's tables, dropped and created again, with six books, four authors and two tags. A title holds `%`, `'`,
+    non-ASCII letters and a colon after a space (`a :b zzz`, which SQL of an app's own holds as a literal), an
+    author's name `'`, `%` and a colon, one book has no author, one is stamped at midnight UTC, Zoë wrote two books and
+    the book Plain has both tags."""
+    models = app()
+    recreate_tables('default')
+    zoe, obrien, pure, colon = (
+        models.Author.objects.create(name=name) for name in ('Zoë', "O'Brien", '100% Pure', 'a:b')
+    )
+    rows = [
+        {'title': '50% off', 'author': pure, 'price': Decimal('12.30'), 'published': date(2024, 3, 5),
+             'stamped': datetime(2024, 3, 5, 0, 0, tzinfo=UTC), 'in_print': True, 'pages': 10, 'meta': {'k': 'v'}, 'code': 'abc',
+             'ref': UUID('6f1c2a4e-9b7d-4e2a-a1f0-3c5d8e9b0a12')},
+        {'title': "It's café", 'author': zoe, 'price': Decimal('0.31'), 'published': date(2024, 3, 6),
+             'stamped': datetime(2024, 3, 5, 23, 30, 0, 250000, tzinfo=UTC), 'in_print': False, 'pages': 200},
+        {'title': 'Plain', 'author': obrien, 'price': None, 'published': None, 'stamped': datetime(2024, 3, 6, 0, 0, tzinfo=UTC),
+             'in_print': None, 'pages': None},
+        {'title': 'a :b zzz', 'author': colon, 'price': Decimal('99999999.99'), 'published': date(2023, 1, 1),
+             'stamped': datetime(2024, 3, 4, 23, 59, 59, tzinfo=UTC), 'in_print': True, 'pages': 3},
+        {'title': 'No author', 'author': None, 'price': Decimal('1.00'), 'published': date(2024, 12, 31), 'stamped': None,
+             'in_print': False, 'pages': 7},
+        {'title': 'Zoë again', 'author': zoe, 'price': Decimal('2.50'), 'published': date(2024, 1, 2),
+             'stamped': datetime(2024, 1, 2, 12, 0, tzinfo=UTC), 'in_print': True, 'pages': 12},
+    ]  # fmt: skip
+    for row in rows:
+        models.Book.objects.create(**row)
+    models.Book.objects.get(title='Plain').tags.add(*(models.Tag.objects.create(name=name) for name in ('t1', 't2')))
+
+
+@pytest.fixture
+def relations(books: None) -> None:
+    """The books with a relation of each kind: Plain is on two shelves (a `through` model) and has two notes (a
+    GenericRelation), 50% off is on one shelf and has one note; Zoë and O'Brien have a profile (one to one); and the
+    novel Saga, a book by multi-table inheritance."""
+    models = app()
+    s1, s2 = (models.Shelf.objects.create(name=name) for name in ('s1', 's2'))
+    plain, off = models.Book.objects.get(title='Plain'), models.Book.objects.get(title='50% off')
+    for position, (book, shelf) in enumerate([(plain, s1), (plain, s2), (off, s1)]):
+        models.Placement.objects.create(book=book, shelf=shelf, position=position)
+    for book, text in [(plain, 'n1'), (plain, 'n2'), (off, 'n3')]:
+        models.Note.objects.create(content_object=book, text=text)
+    for name, city in [('Zoë', 'Oslo'), ("O'Brien", 'Cork')]:
+        models.Profile.objects.create(author=models.Author.objects.get(name=name), city=city)
+    models.Novel.objects.create(title='Saga', genre='saga', pages=500)
+
+
+def books_table() -> Any:
+    """The books with their author's name across the foreign key and an annotation."""
+    return django_table(app().Book, COLUMNS, annotations=annotations())
+
+
+def every(*names: str, **body: Any) -> DTParams:
+    """A request for every row (none of the tests has more than ten), ordered by the first column unless ``body``
+    orders."""
+    return request(*names, **{'order': [{'column': 0, 'dir': 'asc'}], **body})
+
+
+def answered(answer: DTResponse) -> list[Any]:
+    """The first declared column of each row, once the answer is known not to be refused."""
+    assert answer.errorCode is None, answer.error
+    return [next(iter(row.values())) for row in answer.data]
+
+
+# -- Django's connection (#496) -----------------------------------------------------------------------------------
+
+
+class RecordingCursor:
+    """A driver cursor that records the SQL of each statement run on it."""
+
+    def __init__(self, cursor: Any, statements: list[str]) -> None:
+        self._cursor = cursor
+        self._statements = statements
+
+    def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+        self._statements.append(sql)
+        return self._cursor.execute(sql, *args, **kwargs)
+
+    def executemany(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+        self._statements.append(sql)
+        return self._cursor.executemany(sql, *args, **kwargs)
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._cursor)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cursor, name)
+
+
+class RecordingConnection:
+    """A driver connection that records the name of each method called on it and each attribute set, and passes them
+    on; each cursor it opens records its statements. Exhaustive for calls and statements on the connection by
+    construction; it cannot see a call on an object read from it (``connection.info``), nor a second connection."""
+
+    _OWN = frozenset({'driver', 'calls', 'statements'})
+
+    def __init__(self, driver: Any) -> None:
+        self.driver = driver  # the driver connection it stands in for
+        self.calls: list[str] = []
+        self.statements: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self.driver, name)
+        if not callable(value):
+            return value
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            self.calls.append(name)
+            result = value(*args, **kwargs)
+            return RecordingCursor(result, self.statements) if name == 'cursor' else result
+
+        return call
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in self._OWN:
+            object.__setattr__(self, name, value)
+            return
+        self.calls.append(f'setattr {name}')
+        setattr(self.driver, name, value)
+
+
+@contextmanager
+def recorder(alias: str) -> Iterator[RecordingConnection]:
+    """Django's driver connection of ``alias`` replaced by a `RecordingConnection` on it while the block runs."""
+    from django.db import connections
+
+    wrapper = connections[alias]
+    wrapper.ensure_connection()
+    raw = wrapper.connection
+    recording = RecordingConnection(raw)
+    wrapper.connection = recording
+    try:
+        yield recording
+    finally:
+        wrapper.connection = raw
+
+
+def in_transaction(raw: Any) -> bool:
+    """Whether the driver connection has a transaction open, as the driver itself tells (sqlite3, psycopg 3), or as
+    the server tells on MySQL and MariaDB, where mysqlclient does not: MariaDB's `@@in_transaction`, and on MySQL the
+    session's open transaction outside autocommit in the performance schema (both MEASURED 2026-12-18 on 8.4.13 and
+    12.3.3: 1 after a read under `autocommit(False)` or `START TRANSACTION`, 0 after a commit or rollback and in
+    autocommit). InnoDB's `innodb_trx` still listed the transaction right after a rollback (MEASURED), so it is not
+    used."""
+    if DJANGO_ON_POSTGRESQL:
+        return raw.info.transaction_status.name != 'IDLE'
+    if DJANGO_ON_MYSQL:
+        cursor = raw.cursor()
+        try:
+            cursor.execute(
+                'SELECT @@in_transaction'
+                if DJANGO_VENDOR == 'mariadb'
+                else 'SELECT COUNT(*) FROM performance_schema.events_transactions_current WHERE THREAD_ID = '
+                "PS_CURRENT_THREAD_ID() AND STATE = 'ACTIVE' AND AUTOCOMMIT = 'NO'"
+            )
+            return bool(cursor.fetchone()[0])
+        finally:
+            cursor.close()
+    return raw.in_transaction
+
+
+def is_read(sql: str) -> bool:
+    """Whether a statement only reads: a SELECT (or WITH), a SHOW, or a PRAGMA that sets no value."""
+    statement = sql.lstrip().upper()
+    return statement.startswith(('SELECT', 'WITH', 'SHOW')) or (statement.startswith('PRAGMA') and '=' not in statement)
+
+
+@pytest.mark.parametrize('django_commits', [True, False], ids=['django commits', 'django rolls back'])
+def test_inside_atomic_a_fetch_sees_the_blocks_write_and_django_decides_its_fate(books: None, django_commits: bool):
+    """SPEC-J1.2: Breaks when SQLAlchemy ends Django's transaction (a rollback on its first connect or when it gives the
+    connection back erases the write; a commit keeps a write Django rolls back), or reads on a connection of its own,
+    which cannot see the uncommitted write."""
+    from django.db import transaction
+
+    table = books_table()
+    book = app().Book
+    with atomic():
+        book.objects.create(title='written in the block')
+        answer = table.fetch_sync(every(*NAMES, search={'value': 'written in the block'}), book.objects.all())
+        assert answered(answer)
+        assert [row['title'] for row in answer.data] == ['written in the block']
+        assert book.objects.filter(title='written in the block').exists()  # the fetch left the transaction as it was
+        transaction.set_rollback(not django_commits)
+    assert book.objects.filter(title='written in the block').exists() is django_commits
+
+
+def test_a_fetch_reaches_djangos_connection_only_for_cursors_runs_only_reads_and_leaves_it_as_found(books: None):
+    """SPEC-J1.2: The recording test per engine: the first fetch on an alias (so SQLAlchemy's first connect, its dialect's
+    `initialize`, runs under the recorder) calls nothing on Django's driver connection but ``cursor()``: no commit,
+    rollback or close, no ``create_function`` (SQLite) or ``add_notice_handler`` (psycopg), no attribute set; every
+    statement it runs reads; and afterwards Django holds the same connection, with no transaction open, and can use
+    it. Breaks when a SQLAlchemy upgrade or a change to the connection proxy lets a new call or a session statement
+    through. SQLAlchemy warns of nothing either: a dialect that falls back where the proxy refuses a call (MySQL's
+    character set, read by `character_set_name()`) or that cannot cache its statements would warn in the app's log on
+    every new engine. Only this test uses the alias `recorded`, so only its first run in a process sees the first
+    connect."""
+    from django.db import connections
+
+    book = app().Book
+    table = django_table(book, COLUMNS, annotations=annotations())
+    wrapper = connections['recorded']
+    with recorder('recorded') as recording, warnings.catch_warnings():
+        warnings.simplefilter('error', SAWarning)
+        answer = table.fetch_sync(every(*NAMES, search={'value': 'café'}), book.objects.using('recorded').all())
+        assert answered(answer) == [2]
+        assert [call for call in recording.calls if call != 'cursor'] == []
+        assert recording.statements
+        assert [sql for sql in recording.statements if not is_read(sql)] == []
+        assert wrapper.connection is recording
+        assert not in_transaction(recording.driver)
+    assert book.objects.using('recorded').count() == 6
+
+
+def test_django_sees_every_statement_a_fetch_runs(books: None):
+    """SPEC-J1.2: Every statement the fetch runs on Django's driver connection passes Django's cursor, so
+    `execute_wrapper` and Django's query log (`connection.queries`, which `CaptureQueriesContext` and
+    `TestCase.assertNumQueries` read) see the library's queries. Breaks when the library runs its statements on a
+    cursor of the driver's own."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    seen: list[str] = []
+
+    def wrapper(execute: Callable[..., Any], sql: str, params: Any, many: bool, context: Any) -> Any:
+        seen.append(sql)
+        return execute(sql, params, many, context)
+
+    table = books_table()
+    params = every(*NAMES, search={'value': 'café'})  # a date column's text is searched too: SQL holding no `%`
+    with recorder('default') as recording, connection.execute_wrapper(wrapper):
+        answer = table.fetch_sync(params, app().Book.objects.all())
+    assert answered(answer) == [2]
+    assert recording.statements
+    assert seen == recording.statements
+    with CaptureQueriesContext(connection) as logged:  # DEBUG's cursor, which formats each statement with its values
+        assert answered(table.fetch_sync(params, app().Book.objects.all())) == [2]
+    assert len(logged.captured_queries) == len(seen)
+
+
+def test_a_database_error_in_a_fetch_reaches_the_app_as_djangos_and_the_atomic_block_rolls_back(books: None):
+    """SPEC-J1.2: A statement of the fetch fails at the database (its table is missing) inside ``atomic()``: the app gets
+    Django's `DatabaseError`, which its own handlers and middleware catch, and the block's earlier write is not
+    committed. Breaks when the driver's or SQLAlchemy's exception escapes instead of Django's, or when the library
+    swallows the failure into an answer, so that the block commits."""
+    from django.db import DatabaseError
+
+    models = app()
+    ghosts = django_table(models.Ghost, [Column('name')])
+    with pytest.raises(DatabaseError), atomic():
+        models.Book.objects.create(title='written before the failure')
+        ghosts.fetch_sync(every('name'), models.Ghost.objects.all())
+    assert not models.Book.objects.filter(title='written before the failure').exists()
+
+
+# -- the QuerySet as the rows (#497) ------------------------------------------------------------------------------
+
+#: QuerySets an app passes, each answered as the ORM evaluates it
+QUERYSETS: list[Any] = [
+    pytest.param(lambda m: m.Book.in_print_books.all(), id='a manager that filters'),
+    pytest.param(
+        lambda m: m.Book.objects.filter(
+            m.Q(title__contains='%') | m.Q(author__name="O'Brien") | m.Q(author__name__startswith='Zoë')
+        ),
+        id="%, ' and a non-ASCII letter across a forward foreign key",
+    ),
+    pytest.param(lambda m: m.Book.objects.filter(title__contains='café'), id='a non-ASCII value'),
+    pytest.param(
+        lambda m: m.Book.objects.exclude(pages=3).extra(
+            where=[
+                "dtb_test_dj_book.title <> '50%% off'",
+                "dtb_test_dj_book.title <> 'a :b zzz'",
+                "dtb_test_dj_book.title <> ':b'",
+            ]
+        ),
+        id='exclude, and SQL of its own with a literal percent sign (%% to Django) and a colon after a space and a quote',
+    ),
+    pytest.param(lambda m: m.Book.objects.annotate(tl=m.Length('title')).filter(tl__gt=7), id='an annotation filter'),
+    pytest.param(
+        lambda m: m.Book.objects.filter(published__gte=date(2024, 3, 5), price__lt=Decimal(13)),
+        id='a date and a Decimal value',
+    ),
+    pytest.param(
+        lambda m: m.Book.objects.filter(stamped__gte=datetime(2024, 3, 5, 0, 0, tzinfo=UTC)),
+        id='an aware datetime value',
+    ),
+    pytest.param(lambda m: m.Book.objects.filter(in_print=False), id='a boolean value'),
+    pytest.param(
+        lambda m: m.Book.objects.filter(pages__gt=m.RawSQL('%s::int', (5,))),
+        id='a parameter cast with :: in SQL of its own',
+        marks=ON_POSTGRESQL_ONLY,
+    ),
+    pytest.param(
+        lambda m: m.english_match(m.Book.objects.all(), 'plains'),
+        id='a full-text match in a configuration, which Django casts with ::regconfig',
+        marks=ON_POSTGRESQL_ONLY,
+    ),
+]
+
+
+def english_match(rows: Any, words: str) -> Any:
+    """``rows`` whose title matches ``words`` in PostgreSQL's English text search configuration."""
+    from django.contrib.postgres.search import SearchQuery
+    from django.contrib.postgres.search import SearchVector
+
+    return rows.alias(found=SearchVector('title', config='english')).filter(found=SearchQuery(words, config='english'))
+
+
+def orm() -> Any:
+    """The names the QuerySets of the tests use: the app's models, Django's expressions they need and
+    `english_match`."""
+    from django.db import models as db
+    from django.db.models.expressions import RawSQL
+    from django.db.models.functions import Length
+
+    models = app()
+    names: dict[str, Any] = {name: getattr(models, name) for name in RELATED_MODELS}
+    names |= {
+        'Q': db.Q, 'F': db.F, 'Count': db.Count, 'Exists': db.Exists, 'OuterRef': db.OuterRef,
+        'FilteredRelation': db.FilteredRelation, 'Length': Length, 'RawSQL': RawSQL,
+        'english_match': staticmethod(english_match),
+    }  # fmt: skip
+    return type('Orm', (), names)
+
+
+@pytest.mark.parametrize('queryset', QUERYSETS)
+def test_the_requests_queryset_gives_the_rows_and_the_total_as_django_evaluates_it(
+    books: None, queryset: Callable[[Any], Any]
+):
+    """SPEC-J1.1: Breaks when the QuerySet's own SQL is changed on its way to the database (a parameter misplaced, a ``%`` or a
+    colon read as a placeholder, a value bound with another type) or replaced (the model's table, the default
+    manager), so that rows outside an app's manager or permission filter are shown."""
+    answers_as_django(queryset(orm()))
+
+
+def answers_as_django(rows: Any) -> None:
+    """The books table answers ``rows`` with Django's rows, each once, and counts them for both totals."""
+    expected = list(rows.order_by('pk').values_list('pk', flat=True))
+    assert expected  # an empty QuerySet would agree with an answer that dropped every row
+    assert len(set(expected)) == len(expected)  # the case is real: Django gives each row once
+    answer = books_table().fetch_sync(every(*NAMES), rows)
+    assert answered(answer) == expected
+    assert (answer.recordsTotal, answer.recordsFiltered) == (len(expected), len(expected))
+
+
+#: QuerySets across a relation that never repeat a row: Django writes a subquery, joins a single-valued relation,
+#: or groups by the model's fields
+SINGLE_ROW_QUERYSETS: list[Any] = [
+    pytest.param(lambda m: m.Book.objects.exclude(tags__name='t1'), id='exclude across a many-to-many (a subquery)'),
+    pytest.param(
+        lambda m: m.Book.objects.filter(m.Exists(m.Tag.objects.filter(book=m.OuterRef('pk')))),
+        id='a filter with Exists over a many-to-many',
+    ),
+    pytest.param(lambda m: m.Book.objects.filter(pk__in=m.Placement.objects.values('book')), id='pk__in a subquery'),
+    pytest.param(
+        lambda m: m.Book.objects.filter(author__profile__city='Oslo'),
+        id='a forward foreign key, then a reverse one-to-one',
+    ),
+    pytest.param(
+        lambda m: m.Book.objects.filter(novel__genre='saga'), id="multi-table inheritance, from the parent's side"
+    ),
+    pytest.param(lambda m: m.Book.objects.select_related('author').defer('price'), id='select_related and defer'),
+    pytest.param(
+        lambda m: m.Book.objects.annotate(n=m.Count('tags')).filter(n__gt=0),
+        id='a filter on an aggregate over a many-to-many, grouped by the book',
+    ),
+    pytest.param(
+        lambda m: m.Book.objects.annotate(n=m.Count('tags')).filter(n__gt=0, shelves__name__startswith='s'),
+        id='the grouped QuerySet filtered across a many-to-many too: still grouped by the book',
+    ),
+    pytest.param(
+        lambda m: m.Book.objects.annotate(n=m.Count('tags'), shelf=m.F('shelves__name')),
+        id="grouped, with a value across a many-to-many beside it that the table does not select (Django's objects "
+        'repeat; the table groups by the book and its own columns)',
+    ),
+    pytest.param(
+        lambda m: m.Book.objects.alias(shelf=m.F('shelves__name')).annotate(n=m.Count('tags')),
+        id='grouped, with an alias() across a many-to-many',
+    ),
+]
+
+
+@pytest.mark.parametrize('queryset', SINGLE_ROW_QUERYSETS)
+def test_a_queryset_across_a_relation_that_gives_each_row_once_is_answered_as_django_evaluates_it(
+    relations: None, queryset: Callable[[Any], Any]
+):
+    """SPEC-J1.6: A false refusal costs an adopter as much as a missed one. Breaks when the check for repeated rows refuses a
+    QuerySet whose relation Django turns into a subquery, a single-valued join or a grouping, or when such a QuerySet
+    is answered with other rows or counts than Django's."""
+    answers_as_django(queryset(orm()))
+
+
+@pytest.mark.parametrize(
+    ('model', 'columns', 'queryset'),
+    [
+        pytest.param(
+            'Novel',
+            [Column('id'), Column('title'), Column('genre')],
+            lambda m: m.Novel.objects.all(),
+            id="multi-table inheritance, from the child's side",
+        ),
+        pytest.param(
+            'Profile',
+            [Column('id'), Column('city'), Column('author', field='author__name')],
+            lambda m: m.Profile.objects.all(),
+            id='a forward one-to-one',
+        ),
+    ],
+)
+def test_a_model_over_a_single_valued_relation_is_answered_as_django_evaluates_it(
+    relations: None, model: str, columns: list[Column], queryset: Callable[[Any], Any]
+):
+    """SPEC-J1.6: Breaks when a model that joins its parent's table (multi-table inheritance) or reads across a one-to-one is
+    refused as repeating rows, or answered with other rows than Django's."""
+    rows = queryset(orm())
+    names = [column.name for column in columns]
+    expected = [list(row) for row in rows.order_by('pk').values_list(*(column.source for column in columns))]
+    assert expected
+    answer = django_table(getattr(app(), model), columns).fetch_sync(every(*names), rows)
+    assert [[row[name] for name in names] for row in answer.data] == expected
+    assert (answer.recordsTotal, answer.recordsFiltered) == (len(expected), len(expected))
+
+
+@pytest.mark.parametrize(
+    'queryset',
+    [
+        pytest.param(lambda m: m.Book.objects.none(), id='none()'),
+        pytest.param(lambda m: m.Book.objects.filter(pk__in=[]), id='a filter on an empty list'),
+    ],
+)
+def test_a_queryset_django_knows_is_empty_answers_no_rows(books: None, queryset: Callable[[Any], Any]):
+    """SPEC-J1.1: Django compiles no SQL for a QuerySet it knows selects nothing (it raises `EmptyResultSet`), as a view passes
+    ``none()`` to a user who may see no row, or filters on a list that is empty. Breaks when that reaches the app as an
+    exception instead of an answer with no rows and both counts 0."""
+    answer = books_table().fetch_sync(every(*NAMES, search={'value': 'a'}), queryset(orm()))
+    assert answer.errorCode is None, answer.error
+    assert (answer.recordsTotal, answer.recordsFiltered, answer.data) == (0, 0, [])
+
+
+def in_utc(dbapi_connection: Any, _: Any) -> None:
+    """A new PostgreSQL connection's session in UTC, as Django sets its own when USE_TZ is on. A ``-c timezone``
+    connect option is not enough: where PGTZ is set (CI sets a zone far from UTC), the session ran in that zone."""
+    cursor = dbapi_connection.cursor()
+    cursor.execute("SET TIME ZONE 'UTC'")
+    cursor.close()
+    dbapi_connection.commit()
+
+
+def sqltable_answer(params: DTParams) -> DTResponse:
+    """What SQLTable answers over the same rows, the books outer-joined to their authors, with each column of the type
+    the model declares; on PostgreSQL in a UTC session, as Django's is. The title's length counts characters, as
+    Django's `Length` does: MySQL's `LENGTH` counts bytes, its `CHAR_LENGTH` characters."""
+    from django.db import connection
+
+    length = sa.func.char_length if DJANGO_ON_MYSQL else sa.func.length
+    metadata = sa.MetaData()
+    book = sa.Table(
+        'dtb_test_dj_book', metadata,
+        sa.Column('id', sa.BigInteger, primary_key=True), sa.Column('title', sa.String(80)),
+        sa.Column('author_id', sa.BigInteger), sa.Column('price', sa.Numeric(10, 2)), sa.Column('published', sa.Date),
+        sa.Column('stamped', sa.DateTime(timezone=True)), sa.Column('in_print', sa.Boolean),
+        sa.Column('pages', sa.Integer),
+    )  # fmt: skip
+    author = sa.Table(
+        'dtb_test_dj_author',
+        metadata,
+        sa.Column('id', sa.BigInteger, primary_key=True),
+        sa.Column('name', sa.String(50)),
+    )
+    rows = (
+        sa.select(
+            book.c.id, book.c.title, author.c.name.label('author'), book.c.price, book.c.published, book.c.stamped,
+            book.c.in_print, book.c.pages, length(book.c.title, type_=sa.Integer).label('title_len'),
+        )
+        .select_from(book.outerjoin(author, book.c.author_id == author.c.id))
+        .subquery()
+    )  # fmt: skip
+    plain = SQLTable(rows, [Column(name) for name in NAMES], unique_key='id')
+    if DJANGO_ON_POSTGRESQL:
+        engine = sa.create_engine(SQL_URLS[0])
+        event.listen(engine, 'connect', in_utc)
+    elif DJANGO_ON_MYSQL:
+        engine = sa.create_engine(SQL_URLS[0])
+    else:
+        engine = sa.create_engine(f'sqlite:///{connection.settings_dict["NAME"]}')
+    try:
+        with Session(engine) as session:
+            return plain.fetch_sync(params, session)
+    finally:
+        engine.dispose()
+
+
+#: Requests whose answers, rows and values included, are SQLTable's over the same rows
+REQUESTS: list[Any] = [
+    pytest.param({}, id='every row: date, aware datetime, Decimal, boolean and annotation values'),
+    pytest.param({'search': {'value': 'café'}}, id='a non-ASCII word'),
+    pytest.param({'search': {'value': "O'B"}}, id='a quote'),
+    pytest.param({'search': {'value': '50%'}}, id='a percent sign'),
+    pytest.param({'search': {'value': '2024-03-05'}}, id='a date as text'),
+    pytest.param({'search': {'value': '0.31'}}, id='a Decimal as text'),
+    pytest.param(criterion('stamped', '=', '2024-03-05'), id='the day of an aware datetime, one at midnight UTC'),
+    pytest.param(criterion('stamped', '<', '2024-03-05'), id='before a day of an aware datetime'),
+    pytest.param(criterion('published', '>', '2024-03-05'), id='after a date'),
+    pytest.param(criterion('price', '=', '12.3'), id='a Decimal equal'),
+    pytest.param(criterion('price', '>', '1'), id='a Decimal greater'),
+    pytest.param(criterion('in_print', '=', 'true'), id='a boolean'),
+    pytest.param(criterion('in_print', 'null'), id='an empty boolean'),
+    pytest.param(criterion('author', '=', 'zoë'), id='a name across the foreign key, folded'),
+    pytest.param(criterion('title_len', '>', '7'), id='the annotation'),
+    pytest.param({'order': [{'column': 5, 'dir': 'desc'}]}, id='ordered by the aware datetime'),
+    pytest.param({'order': [{'column': 2, 'dir': 'asc'}]}, id='ordered by the name across the foreign key'),
+    pytest.param({'order': [{'column': 3, 'dir': 'desc'}]}, id='ordered by the Decimal'),
+]
+
+
+@pytest.mark.parametrize('body', REQUESTS)
+def test_rows_values_filters_and_orders_are_sqltables_over_the_same_rows(books: None, body: dict[str, Any]):
+    """SPEC-J1.3: Breaks when a model field is given the wrong SQL type (a Decimal read as a float, a date or datetime left as
+    the text SQLite stores or as the object Django's SQLite converters make), or the foreign key's path is joined so
+    that a book without an author drops out. It cannot see whether a datetime is declared timezone-aware: Django's
+    PostgreSQL session is in UTC and SQLite, MySQL's and MariaDB's `DATETIME` store no offset, so both declarations
+    answer alike here (checked by mutation on SQLite and PostgreSQL, 2026-12-18), nor a defect DjangoTable shares with SQLTable (the test below states PRD-F21's rows)."""
+    table = books_table()
+    params = every(*NAMES, **body)
+    answer = table.fetch_sync(params, app().Book.objects.all())
+    assert answered(answer)
+    assert answer.model_dump_json() == sqltable_answer(params).model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ('condition', 'titles'),
+    [
+        pytest.param('=', ['50% off', "It's café"], id='on the day'),
+        pytest.param('<', ['a :b zzz', 'Zoë again'], id='before the day'),
+    ],
+)
+def test_the_day_of_an_aware_datetime_is_its_utc_day_with_its_midnight(books: None, condition: str, titles: list[str]):
+    """PRD-F21's rows, stated directly: the comparison with SQLTable above cannot see a defect the two share. A book
+    stamped at midnight UTC is on that day, one at 23:30 UTC on it too, one at the next midnight not, and one a
+    second before midnight the day before. Breaks when a datetime at midnight is placed on the day before, or the day
+    is read in another zone than UTC."""
+    book = app().Book
+    table = django_table(book, [Column('title'), Column('stamped')])
+    answer = table.fetch_sync(
+        every('title', 'stamped', **criterion('stamped', condition, '2024-03-05')), book.objects.all()
+    )
+    assert sorted(answered(answer)) == sorted(titles)
+
+
+def test_an_exact_match_on_a_uuid_field_finds_its_row(books: None):
+    """#517: Django stores a `UUIDField` as 32 hex digits where the database has no UUID type (SQLite, MySQL). Breaks
+    when the field's type does not take the client's text as a UUID: the query fails there."""
+    book = app().Book
+    table = django_table(book, [Column('title'), Column('ref')])
+    answer = table.fetch_sync(
+        every('title', 'ref', **criterion('ref', '=', '6F1C2A4E-9B7D-4E2A-A1F0-3C5D8E9B0A12')), book.objects.all()
+    )
+    assert answered(answer) == ['50% off']
+
+
+# -- what the table refuses when it is built (#497) -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('model', 'field'),
+    [
+        pytest.param('Book', 'nope', id='an unknown field'),
+        pytest.param('Book', 'author__nope', id='an unknown field across a foreign key'),
+        pytest.param('Book', 'tags__name', id='across a many-to-many'),
+        pytest.param('Author', 'book__title', id='across a reverse foreign key'),
+    ],
+)
+def test_a_column_whose_path_is_unknown_or_to_many_is_refused_naming_the_column(
+    django_configured: None, model: str, field: str
+):
+    """SPEC-J1.5: Breaks when a path is checked only when a QuerySet runs it (an unknown one fails on the first request instead
+    of at start-up), or a to-many path is let through, which repeats a row for each related row."""
+    with pytest.raises(SchemaError, match='ghostly'):
+        django_table(getattr(app(), model), [Column('id'), Column('ghostly', field=field)])
+
+
+@pytest.mark.parametrize(
+    'field',
+    ['meta', 'code', 'lower_code'],
+    ids=['a JSONField', 'a custom field with from_db_value', 'a subclass that inherits from_db_value'],
+)
+def test_a_field_with_a_converter_of_its_own_is_refused_naming_the_cast_or_rowhooks_fix_and_the_cast_works(
+    books: None, field: str
+):
+    """SPEC-J1.5: A field whose class defines or inherits ``from_db_value`` gives other values through the ORM than its column
+    holds, and the library's SQL does not run that converter. Breaks when such a field is let through (its rows
+    would differ from the ORM's silently; for the subclass, when only the field's own class is looked at), or the fix
+    the message names does not answer."""
+    from django.db.models import TextField
+    from django.db.models.functions import Cast
+
+    book = app().Book
+    with pytest.raises(SchemaError) as refused:
+        django_table(book, [Column('id'), Column('converted', field=field)])
+    assert all(name in str(refused.value) for name in ('converted', 'Cast', 'RowHooks')), str(refused.value)
+
+    cast = {'converted': Cast(field, output_field=TextField())}
+    fixed = django_table(book, [Column('id'), Column('converted')], annotations=cast)
+    answer = fixed.fetch_sync(every('id', 'converted'), book.objects.all())
+    assert answered(answer) == list(book.objects.order_by('pk').values_list('pk', flat=True))
+    expected = list(book.objects.annotate(**cast).order_by('pk').values_list('converted', flat=True))
+    assert [row['converted'] for row in answer.data] == expected
+
+
+@pytest.mark.parametrize(
+    'field',
+    ['meta', 'code', 'lower_code'],
+    ids=['a JSONField', 'a custom field with from_db_value', 'a subclass that inherits from_db_value'],
+)
+def test_an_annotation_whose_output_field_converts_in_python_is_refused_as_a_column_path_is(
+    django_configured: None, field: str
+):
+    """SPEC-J1.5: An annotation's values pass its output field's ``from_db_value`` through the ORM as a field's do (``F('code')``
+    is the field ``code``). Breaks when only a column's path is checked, so that the same field under an annotation
+    gives other values than the ORM silently. The fix the message names, a Cast, is answered in the test above."""
+    from django.db.models import F
+
+    with pytest.raises(SchemaError) as refused:
+        django_table(app().Book, [Column('id'), Column('converted')], annotations={'converted': F(field)})
+    assert all(name in str(refused.value) for name in ('converted', 'Cast', 'RowHooks')), str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ('declared', 'named'),
+    [
+        pytest.param(lambda db: {'x': db.F('ghostly')}, 'ghostly', id='an unknown field (FieldError)'),
+        pytest.param(lambda db: {'title': db.Value('a')}, 'title', id="a field's name (ValueError)"),
+    ],
+)
+def test_an_annotation_django_cannot_select_is_refused_when_the_table_is_built(
+    django_configured: None, declared: Callable[[Any], dict[str, Any]], named: str
+):
+    """SPEC-J1.5: Breaks when an annotation Django refuses reaches the app as Django's own exception instead of the SchemaError
+    every other mistake in the declaration raises, naming the field."""
+    from django.db import models as db
+
+    with pytest.raises(SchemaError, match=named):
+        django_table(app().Book, [Column('id')], annotations=declared(db))
+
+
+@pytest.mark.parametrize(
+    ('act', 'named'),
+    [
+        pytest.param(lambda m: m.fetch(m.Book.objects.all()[:2]), 'sliced', id='a sliced QuerySet'),
+        pytest.param(
+            lambda m: m.fetch(m.Book.objects.filter(pages=3).union(m.Book.objects.filter(pages=7))),
+            'combined',
+            id='a combined QuerySet',
+        ),
+        pytest.param(lambda m: m.fetch(m.Author.objects.all()), 'Author', id="another model's QuerySet"),
+        pytest.param(lambda m: django_table(m.Book, [Column('id'), Column('took')]), 'Cast', id='a DurationField'),
+        pytest.param(lambda m: django_table(m.Book, [Column('id'), Column('blob')]), 'Cast', id='a BinaryField'),
+    ],
+)
+def test_a_queryset_or_a_field_the_table_cannot_serve_is_refused_naming_the_fix(
+    books: None, act: Callable[[Any], Any], named: str
+):
+    """SPEC-J1.5, SPEC-J1.6: Breaks when a check is dropped: another model's QuerySet that has the declared columns (here only `id`) is
+    answered as this model's rows, and a field type the table has no SQL type for is read with a wrong one; a slice
+    or a union fails inside Django instead (a TypeError or NotSupportedError that does not say to pass the QuerySet
+    itself)."""
+    names = orm()
+    names.fetch = lambda rows: django_table(names.Book, [Column('id')]).fetch_sync(every('id'), rows)
+    with pytest.raises(SchemaError, match=named):
+        act(names)
+
+
+def test_a_list_of_rows_is_refused_naming_the_queryset_it_takes(books: None):
+    """SPEC-J1.6: Breaks when a list (a QuerySet already evaluated) is read as one, which fails with an AttributeError of the
+    library's insides instead of naming what the table takes."""
+    book = app().Book
+    with pytest.raises(TypeError, match='QuerySet'):
+        books_table().fetch_sync(every(*NAMES), list(book.objects.all()))
+
+
+@pytest.mark.parametrize(
+    'queryset',
+    [
+        pytest.param(lambda m: m.Book.objects.values('title'), id='values()'),
+        pytest.param(lambda m: m.Book.objects.values_list('title'), id='values_list()'),
+        pytest.param(lambda m: m.Book.objects.values('title').distinct(), id='values() made distinct'),
+        pytest.param(lambda m: m.Book.objects.values('author').annotate(n=m.Count('id')), id='values() grouped'),
+    ],
+)
+def test_a_queryset_that_selects_its_own_columns_is_refused(books: None, queryset: Callable[[Any], Any]):
+    """SPEC-J1.6: A QuerySet of ``values()`` states its own rows (one per title, one per author), which the table, selecting the
+    declared columns and the key itself, would read as the model's rows again. Breaks when such a QuerySet is
+    answered (silently re-projected: a distinct or a grouping dropped). A QuerySet that only loads its model otherwise
+    (``select_related``, ``defer``) is answered (SINGLE_ROW_QUERYSETS)."""
+    with pytest.raises(SchemaError, match='values'):
+        books_table().fetch_sync(every(*NAMES), queryset(orm()))
+
+
+# -- to-many joins in the request's QuerySet (#497) ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('model', 'queryset'),
+    [
+        pytest.param(
+            'Book', lambda m: m.Book.objects.filter(tags__name__in=['t1', 't2']), id='filter across a many-to-many'
+        ),
+        pytest.param(
+            'Author', lambda m: m.Author.objects.filter(book__pages__gt=5), id='filter across a reverse foreign key'
+        ),
+        pytest.param(
+            'Book', lambda m: m.Book.objects.annotate(tag=m.F('tags__name')), id='annotate across a many-to-many'
+        ),
+        pytest.param('Book', lambda m: m.Book.objects.extra(tables=['dtb_test_dj_tag']), id='a table of its own'),
+        pytest.param(
+            'Book',
+            lambda m: m.Book.objects.filter(shelves__name__startswith='s'),
+            id='filter across a many-to-many through a model of its own',
+        ),
+        pytest.param(
+            'Book', lambda m: m.Book.objects.filter(notes__text__startswith='n'), id='filter across a GenericRelation'
+        ),
+        pytest.param(
+            'Book',
+            lambda m: m.Book.objects.annotate(
+                tagged=m.FilteredRelation('tags', condition=m.Q(tags__name__startswith='t'))
+            ).filter(tagged__isnull=False),
+            id='a FilteredRelation over a many-to-many',
+        ),
+    ],
+)
+def test_a_queryset_that_repeats_rows_is_refused_naming_distinct_and_answers_each_row_once_when_distinct(
+    relations: None, model: str, queryset: Callable[[Any], Any]
+):
+    """SPEC-J1.6: A QuerySet joined over a many-valued relation gives a row once for each related row, so the primary key no
+    longer tells the rows apart (PRD-O3) and the counts and pages are wrong. Each case takes another path through
+    Django's query. Breaks when such a QuerySet is answered with its repeated rows, or when ``.distinct()``, the fix
+    the message names with ``Exists``, is refused too."""
+    models = app()
+    rows = queryset(orm())
+    keys = [row.pk for row in rows]  # the objects, as the app reads them (values_list would group otherwise)
+    assert len(keys) > len(set(keys))  # the case is real: the ORM gives a row twice
+    table = django_table(getattr(models, model), [Column('id'), Column('name' if model == 'Author' else 'title')])
+    with pytest.raises(SchemaError, match=r'(?s)(?=.*\.distinct\(\)).*Exists'):
+        table.fetch_sync(every('id', 'name' if model == 'Author' else 'title'), rows)
+    answer = table.fetch_sync(every('id', 'name' if model == 'Author' else 'title'), rows.distinct())
+    assert answered(answer) == sorted(set(keys))
+    assert answer.recordsTotal == len(set(keys))
+
+
+def test_an_annotation_across_a_many_valued_relation_is_refused_and_an_aggregate_over_it_is_answered(books: None):
+    """SPEC-J1.5: The table's own annotation ``F('tags__name')`` joins the tags, so a book with two tags comes twice, and
+    ``.distinct()`` on the QuerySet cannot help: the tag differs. Breaks when such an annotation is answered with
+    the repeated rows (only the request's QuerySet is checked for joins, not the table's annotations; or an aggregate
+    beside it is taken to make every row one), or when an aggregate over the relation (``Count('tags')``, one row per
+    book) is refused too."""
+    from django.db.models import Count
+    from django.db.models import F
+    from django.db.models.functions import Upper
+
+    book = app().Book
+    assert book.objects.annotate(tag=F('tags__name')).count() > book.objects.count()  # the case is real
+    for declared in (
+        {'tag': F('tags__name')},
+        {'n': Count('tags'), 'tag': F('tags__name')},  # beside an aggregate, which groups by the tag
+        {'n': Count('tags'), 'tag': Upper('tags__name')},  # inside an expression
+    ):
+        with pytest.raises(SchemaError, match='tags'):
+            tagged = django_table(book, [Column('id'), Column('tag')], annotations=declared)
+            tagged.fetch_sync(every('id', 'tag'), book.objects.all())
+    beside = {'n': Count('tags'), 'who': Upper('author__name')}  # across a single-valued relation: one row per book
+    grouped = django_table(book, [Column('id'), Column('n'), Column('who')], annotations=beside)
+    answer = grouped.fetch_sync(every('id', 'n', 'who'), book.objects.all())
+    expected = book.objects.annotate(**beside).order_by('pk').values_list('pk', 'n', 'who')
+    assert [(row['id'], row['n'], row['who']) for row in answer.data] == list(expected)
+    counted = django_table(book, [Column('id'), Column('tag_count')], annotations={'tag_count': Count('tags')})
+    answer = counted.fetch_sync(every('id', 'tag_count'), book.objects.all())
+    expected = book.objects.annotate(tag_count=Count('tags')).order_by('pk').values_list('pk', 'tag_count')
+    assert [(row['id'], row['tag_count']) for row in answer.data] == list(expected)
+    assert answer.recordsTotal == book.objects.count()
+
+
+# -- the key, async and the core's options ---------------------------------------------------------------------------
+
+
+def test_rows_that_tie_on_the_order_come_in_the_order_of_the_primary_key_which_no_column_declares(books: None):
+    """SPEC-J1.3: The model's primary key ends every order, in the direction of the first entry, though no column declares it,
+    so a tie never splits across pages. Breaks when the key is not the tie-breaker (another column, or none, which
+    leaves the order of a tie to the database) or must be declared."""
+    book = app().Book
+    created = [book.objects.create(title='Twin', pages=pages).pk for pages in (3, 1, 2)]
+    table = django_table(book, [Column('pages'), Column('title')])
+    pages = []
+    for start in range(3):
+        params = request(
+            'pages', 'title', search={'value': 'Twin'}, order=[{'column': 1, 'dir': 'desc'}], start=start, length=1
+        )
+        pages += answered(table.fetch_sync(params, book.objects.all()))
+    by_key = dict(zip(created, (3, 1, 2), strict=True))
+    assert pages == [by_key[key] for key in sorted(created, reverse=True)]
+
+
+def test_the_querysets_own_order_is_not_used(books: None):
+    """SPEC-J1.3: the request orders, and with no order in it the rows come in the primary key's order (PRD-O4), what
+    the QuerySet orders by. Breaks when the QuerySet's `order_by` reaches the page, so that the client's order and the
+    tie-breaker no longer decide it."""
+    book = app().Book
+    by_key = list(book.objects.order_by('pk').values_list('pk', flat=True))
+    assert by_key != list(book.objects.order_by('-title').values_list('pk', flat=True))  # the case is real
+    answer = books_table().fetch_sync(request(*NAMES), book.objects.order_by('-title'))  # no order
+    assert answered(answer) == by_key
+
+
+async def test_fetch_answers_as_fetch_sync(books: None):
+    """SPEC-J1.1: `fetch` runs the sync path in a thread, as Django's async ORM does. Breaks when it runs Django's database
+    calls in the event loop (Django refuses them there: SynchronousOnlyOperation) or answers otherwise."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    params = every(*NAMES, search={'value': 'a'})
+    rows = app().Book.objects.filter(pages__gt=5)
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        table = await sync_to_async(books_table)()  # as an app builds it, when its module is imported: not in the loop
+        expected = await sync_to_async(table.fetch_sync)(params, rows)
+        answer = await table.fetch(params, rows)
+    finally:
+        await sync_to_async(connections.close_all)()
+    assert answered(expected)
+    assert answer.model_dump_json() == expected.model_dump_json()
+
+
+def test_the_options_of_the_core_are_passed_on(books: None):
+    """SPEC-J1.7: `max_filtered_count` bounds the filtered count, `unique_key` names the declared column that breaks ties instead
+    of the primary key, and `row_hooks` shapes the rows, each as SQLTable's does. Breaks when DjangoTable drops one of
+    SQLTable's options on the way."""
+    book = app().Book
+    assert book.objects.filter(title__icontains='o').count() == 3  # three matches, so a bound of two cuts the count
+    bounded = django_table(book, [Column('id'), Column('title')], max_filtered_count=2)
+    answer = bounded.fetch_sync(every('id', 'title', search={'value': 'o'}), book.objects.all())
+    assert (answer.recordsFiltered, answer.recordsFilteredBounded) == (2, True)
+
+    for title in ('Tie c', 'Tie a', 'Tie b'):  # created in this order, so the key's order is not the title's
+        book.objects.create(title=title, pages=1000)
+    keyed = django_table(book, [Column('pages'), Column('title')], unique_key='title')
+    tied = every('pages', 'title', search={'value': 'Tie'}, order=[{'column': 0, 'dir': 'desc'}])
+    assert [row['title'] for row in keyed.fetch_sync(tied, book.objects.all()).data] == ['Tie c', 'Tie b', 'Tie a']
+
+    shaped = django_table(
+        book, [Column('id'), Column('title')], row_hooks=RowHooks(shape=lambda row: {'loud': row['title'].upper()})
+    )
+    answer = shaped.fetch_sync(every('id', 'title', search={'value': 'Tie'}), book.objects.all())
+    assert answer.data == [{'loud': 'TIE C'}, {'loud': 'TIE A'}, {'loud': 'TIE B'}]
+
+
+class AsyncStore:
+    """A total store whose methods are coroutines (an `AsyncTotalStore`), as one over an async cache client is."""
+
+    async def get(self, key: str, /) -> int | None:
+        return None
+
+    async def put(self, key: str, total: int, /) -> None:
+        return None
+
+
+def test_an_async_total_store_is_refused_when_the_table_is_built(django_configured: None):
+    """SPEC-J1.5: DjangoTable's ``fetch`` runs ``fetch_sync`` in a thread, which cannot await a store. Breaks when such a store is
+    taken, so that every request fails at its first total instead of the table at start-up, with a message that does
+    not say why ``fetch`` does not help."""
+    with pytest.raises(TypeError, match=r'(?s)(?=.*fetch_sync).*thread'):
+        django_table(app().Book, [Column('id')], total_cache=AsyncStore())
+
+
+@pytest.fixture
+def other_books(books: None) -> None:
+    """The database of the alias `other`, created on PostgreSQL when it is missing, with the app's tables and two
+    books of its own."""
+    from django.db import connection
+
+    if DJANGO_ON_POSTGRESQL:
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT 1 FROM pg_database WHERE datname = %s', [DJANGO_OTHER_DATABASE])
+            if cursor.fetchone() is None:
+                cursor.execute(f'CREATE DATABASE {DJANGO_OTHER_DATABASE}')
+    elif DJANGO_ON_MYSQL:
+        with connection.cursor() as cursor:
+            cursor.execute(f'CREATE DATABASE IF NOT EXISTS {DJANGO_OTHER_DATABASE}')
+    recreate_tables('other')
+    for title in ('Other one', 'Other two'):
+        app().Book.objects.using('other').create(title=title)
+
+
+def test_an_alias_whose_database_changes_is_answered_and_cached_as_the_database_it_names(other_books: None):
+    """SPEC-J1.8: An app that points an alias at another database while it runs (a database per tenant) changes its settings
+    between two fetches. Breaks when the table keeps the engine of the alias's first settings, whose cache keys then
+    answer the new database's total from the old one's."""
+    from django.db import connections
+
+    book = app().Book
+    table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
+    assert table.fetch_sync(every('id'), book.objects.using('other').all()).recordsTotal == 2
+    settings = connections['other'].settings_dict
+    named = settings['NAME']
+    connections['other'].close()
+    settings['NAME'] = connections['default'].settings_dict['NAME']
+    try:
+        answer = table.fetch_sync(every('id'), book.objects.using('other').all())
+    finally:
+        connections['other'].close()
+        settings['NAME'] = named
+    assert answer.recordsTotal == book.objects.count()
+
+
+def test_shared_caches_keep_the_totals_and_lists_of_two_databases_apart(other_books: None):
+    """SPEC-J1.8: One table, its `TotalCache` and its `OptionsCache` serve the QuerySets of two database aliases whose tables
+    hold other rows. Breaks when the caches' keys do not tell the databases apart (the statements are the same), so
+    that one database's total and option list answer for the other; or when the caches no longer keep anything
+    (a book written later is in neither until they expire)."""
+    book = app().Book
+    table = django_table(
+        book,
+        [Column('id'), Column('title', options=True)],
+        total_cache=TotalCache(ttl=60),
+        options_cache=OptionsCache(ttl=60),
+    )
+    params = every('id', 'title', searchPanes_options={'cascade': False, 'viewCount': True, 'viewTotal': False})
+
+    def total_and_titles(alias: str) -> tuple[int, list[str]]:
+        answer = table.fetch_sync(params, book.objects.using(alias).all())
+        assert answer.searchPanes is not None, answer.error
+        return answer.recordsTotal, sorted(str(entry.value) for entry in answer.searchPanes.options['title'])
+
+    held: dict[str, list[str]] = {}
+    for alias in ('default', 'other'):
+        held[alias] = sorted(book.objects.using(alias).values_list('title', flat=True))
+        assert total_and_titles(alias) == (len(held[alias]), held[alias]), alias
+        book.objects.using(alias).create(title='written after the fetch')
+    for alias in ('default', 'other'):  # each from the caches, as their TTL allows
+        assert total_and_titles(alias) == (len(held[alias]), held[alias]), alias
+
+
+#: The columns and the request the psycopg2 test sends both ways: every type the books hold, a UUID among them, a
+#: search that reaches the text of each searchable type, and an order
+PSYCOPG2_COLUMNS = [*COLUMNS, Column('ref')]
+PSYCOPG2_REQUEST: dict[str, Any] = {
+    'draw': 1,
+    'start': 0,
+    'length': 10,
+    'columns': [{'data': column.name, 'searchable': True, 'orderable': True} for column in PSYCOPG2_COLUMNS],
+    'search': {'value': 'a'},
+    'order': [{'column': 3, 'dir': 'desc'}],
+}
+
+#: Run by `test_django_on_psycopg2_answers_as_on_psycopg_3` in a process of its own, where psycopg cannot be imported,
+#: so Django's PostgreSQL backend loads psycopg2: it prints the driver Django loaded, the answer to PSYCOPG2_REQUEST,
+#: and inside `atomic()` whether a fetch sees the block's write and whether the write is gone after the block rolls
+#: back
+ON_PSYCOPG2 = """
+import json
+import os
+import sys
+
+sys.modules['psycopg'] = None  # an import of psycopg fails, as where only psycopg2 is installed
+
+import warnings
+
+from sqlalchemy.exc import SAWarning
+
+warnings.simplefilter('error', SAWarning)  # a dialect SQLAlchemy cannot cache, say, fails the run
+
+import django
+from django.conf import settings
+
+settings.configure(
+    DATABASES={'default': json.loads(os.environ['DTB_DJANGO_DATABASE'])},
+    INSTALLED_APPS=['django.contrib.contenttypes', 'tests.djangoapp'],
+    DEFAULT_AUTO_FIELD='django.db.models.BigAutoField',
+    USE_TZ=True,
+)
+django.setup()
+
+from django.db import connection, transaction
+from django.db.models.functions import Length
+
+from datatables_backend import Column, parse_request
+from datatables_backend.django import DjangoTable
+from tests.djangoapp.models import Book
+
+print(connection.Database.__name__)
+columns = [Column(name, field=field) for name, field in json.loads(os.environ['DTB_DJANGO_COLUMNS'])]
+table = DjangoTable(Book, columns, annotations={'title_len': Length('title')})
+params = parse_request(json.loads(os.environ['DTB_DJANGO_REQUEST']))
+print(table.fetch_sync(params, Book.objects.all()).model_dump_json())
+with transaction.atomic():
+    Book.objects.create(title='written in the block')
+    seen = table.fetch_sync(params, Book.objects.filter(title='written in the block')).recordsTotal
+    transaction.set_rollback(True)
+print(seen, Book.objects.filter(title='written in the block').count())
+"""
+
+
+@pytest.mark.skipif(not DJANGO_ON_POSTGRESQL, reason='psycopg2 is a PostgreSQL driver')
+def test_django_on_psycopg2_answers_as_on_psycopg_3(books: None):
+    """SPEC-J1.9: Django runs PostgreSQL on psycopg2 where psycopg 3 is not installed, as many projects older than
+    Django 4.2 do. Breaks when such a Django is refused or fails (SQLAlchemy's psycopg2 dialect registers types on the
+    connection it is given), answers otherwise than on psycopg 3 (a UUID read as text, a Decimal as a float), or
+    leaves Django's transaction otherwise than it found it."""
+    from django.db import connection
+
+    settings = connection.settings_dict
+    database = {key: settings[key] for key in ('ENGINE', 'NAME', 'USER', 'PASSWORD', 'HOST', 'PORT')}
+    environment = {
+        **os.environ,
+        'DTB_DJANGO_DATABASE': json.dumps(database),
+        'DTB_DJANGO_COLUMNS': json.dumps([[column.name, column.field] for column in PSYCOPG2_COLUMNS]),
+        'DTB_DJANGO_REQUEST': json.dumps(PSYCOPG2_REQUEST),
+    }
+    root = Path(__file__).resolve().parent.parent
+    ran = subprocess.run(  # noqa: S603  # the running interpreter, on the test's own script
+        [sys.executable, '-c', ON_PSYCOPG2],
+        cwd=root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    lines = ran.stdout.splitlines()
+    assert lines[:1] == ['psycopg2'], ran.stderr  # the case is real: Django loaded psycopg2
+    assert ran.returncode == 0, ran.stderr
+    table = django_table(app().Book, PSYCOPG2_COLUMNS, annotations=annotations())
+    on_psycopg_3 = table.fetch_sync(parse_request(PSYCOPG2_REQUEST), app().Book.objects.all())
+    assert on_psycopg_3.recordsFiltered  # the case is real: the search finds rows
+    assert lines[1:] == [on_psycopg_3.model_dump_json(), '1 0']

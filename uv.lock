@@ -828,6 +828,10 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+django = [
+    { name = "django" },
+    { name = "sqlalchemy" },
+]
 elasticsearch = [
     { name = "elasticsearch" },
 ]
@@ -870,6 +874,8 @@ dev = [
     { name = "aiosqlite" },
     { name = "basedpyright" },
     { name = "diff-cover" },
+    { name = "django" },
+    { name = "django-types" },
     { name = "elasticsearch", extra = ["async"] },
     { name = "fastapi" },
     { name = "httpx2" },
@@ -908,6 +914,7 @@ release = [
 
 [package.metadata]
 requires-dist = [
+    { name = "django", marker = "extra == 'django'", specifier = ">=5.2" },
     { name = "elasticsearch", marker = "extra == 'elasticsearch'", specifier = ">=8.19" },
     { name = "elasticsearch", extras = ["async"], marker = "extra == 'elasticsearch-async'", specifier = ">=8.19" },
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.133" },
@@ -918,10 +925,11 @@ requires-dist = [
     { name = "pydantic", marker = "python_full_version >= '3.15'", specifier = ">=2.14" },
     { name = "pymongo", marker = "extra == 'mongodb'", specifier = ">=4.13" },
     { name = "python-multipart", marker = "extra == 'fastapi'", specifier = ">=0.0.9" },
+    { name = "sqlalchemy", marker = "extra == 'django'", specifier = ">=2.0.31" },
     { name = "sqlalchemy", marker = "extra == 'sqlalchemy'", specifier = ">=2.0.31" },
     { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'sqlalchemy-async'", specifier = ">=2.0.31" },
 ]
-provides-extras = ["elasticsearch", "elasticsearch-async", "fastapi", "mongodb", "opensearch", "opensearch-async", "sqlalchemy", "sqlalchemy-async"]
+provides-extras = ["django", "elasticsearch", "elasticsearch-async", "fastapi", "mongodb", "opensearch", "opensearch-async", "sqlalchemy", "sqlalchemy-async"]
 
 [package.metadata.requires-dev]
 containers = [
@@ -939,6 +947,8 @@ dev = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "basedpyright", specifier = ">=1.29" },
     { name = "diff-cover", specifier = ">=11" },
+    { name = "django", specifier = ">=5.2" },
+    { name = "django-types", specifier = ">=0.25" },
     { name = "elasticsearch", extras = ["async"], specifier = ">=8.19" },
     { name = "fastapi", specifier = ">=0.133" },
     { name = "httpx2", specifier = ">=2.16" },
@@ -1007,6 +1017,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/24/ee/343918ea09635e6971a2ade48e3d5faf44a2fc26d5b2afc83aa818b66ecd/django-6.1.4.tar.gz", hash = "sha256:15426d60693e8d1cdeb73cbbb776a2222a6953cf9e16de32e303bd9581e3cbef", size = 11335413, upload-time = "2026-12-02T12:54:18.173Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/5e/fa/9d178231a76bcfbf70335e39dabdb7ab78ab31ed8b88592c2e984fc7f506/django-6.1.4-py3-none-any.whl", hash = "sha256:941282c664a01ab88c5d895c53ddcd30bb171df880a8f21cae526823ee6ce57b", size = 8440762, upload-time = "2026-12-02T12:54:11.868Z" },
+]
+
+[[package]]
+name = "django-types"
+version = "0.25.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/81/02/9e579f22cf8e1e379fc3af3e824424176bbbac8f001ce6f08cdb015fd9c5/django_types-0.25.0.tar.gz", hash = "sha256:903de19214f34e2cfa206ef65e3e33b930bb96d5cd12b7fed1ec9760939749d1", size = 235807, upload-time = "2026-12-05T21:58:52.135Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6b/92/cb874974905906c639e0788665f811c1a5a809c112c31f2e1f7497fe7655/django_types-0.25.0-py3-none-any.whl", hash = "sha256:d29e6e8c5e56e2a0708f7dea17707c59c465132e080e94e0ddd80a3f0ed09912", size = 404955, upload-time = "2026-12-05T21:58:50.919Z" },
 ]
 
 [[package]]
