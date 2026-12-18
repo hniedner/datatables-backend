@@ -139,9 +139,10 @@ document `_id` and paging past the result window are in [the OpenSearch rules][r
 
 ## The same table on Django
 
-`DjangoTable(Member, [Column('id'), Column('email'), Column('joined')])` declares the table on a model, and the view
-answers with `users.fetch_sync(params, Member.objects.filter(is_active=True))`: the QuerySet it passes decides which
-rows the table shows, and every statement runs on Django's own connection. [docs/django.md][django] is the whole view.
+`users = DjangoTable(Member, [Column('id'), Column('email'), Column('joined')])`, with `DjangoTable` imported from
+`datatables_backend.django` (the `django` extra), declares the table on a model, and the view answers with
+`users.fetch_sync(params, Member.objects.filter(is_active=True))`: the QuerySet it passes decides which rows the table
+shows, and every statement runs on Django's own connection. [docs/django.md][django] is the whole view.
 
 ## Without FastAPI, and more options
 
