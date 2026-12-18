@@ -1227,7 +1227,7 @@ in CI) unless an entry says otherwise.
   match), "empty" is no element that is not empty, and the row value is a list. Such a column is not sorted by; its
   option lists unwind each document's distinct elements (`$setUnion` after a double is read as the decimal its
   `$toString` text names, so 1, 1.0 and a Decimal128 `1` are one element), and an entry counts documents; such a list
-  took about 3.3 times as long as one of a column of one value (decision 025). A path
+  took about 3.3 to 3.4 times as long as one of a column of one value (decision 025). A path
   through an array of sub-documents and an array of arrays stay unsupported.
 - **How it is known:** MEASURED, pinned by `tests/test_mongodb_live.py`
   (`test_an_empty_array_sorts_before_a_missing_value`,

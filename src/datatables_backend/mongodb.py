@@ -154,7 +154,8 @@ class _Waits(Protocol):
 # A list's ``aggregate`` with no clause reads the collection in its natural order: its ``$match`` (the field's type or
 # empty value) can use an index on the field, and the planner then walks that whole index and fetches every document
 # through it, 4.5 times slower than a scan of the collection (#478); a clause keeps the planner, which an index on the
-# clause's field serves (#478, decision 025).
+# clause's field serves (#478, decision 025). The list of a column of several values matches the clauses alone, and
+# reads every document they leave either way.
 _NATURAL: _Query = {'$natural': 1}
 
 
@@ -567,7 +568,8 @@ def _many_list_pipeline(column: Column, clauses: Sequence[_Query], max_options: 
     distinct elements of the column's type that are not empty, a scalar being one element, so an entry counts the
     documents its selection finds; a double is read as the decimal its text names (``$toString`` writes its shortest
     round-trip text, as ``_list_value`` reads it), so it is one element with an int or a Decimal128 of that value; a
-    document with no such element is the one empty group (PRD-D24); and at most ``_group_limit`` groups."""
+    document with no element that is not empty is the one empty group (PRD-D24), and one whose only elements are of
+    another type is in no group; and at most ``_group_limit`` groups."""
     path = f'${column.source}'
     kind = _type_of(column)
     types = _LISTED_TYPES[kind]

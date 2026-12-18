@@ -340,7 +340,7 @@ people = MongoTable('people', [Column('name'), Column('tags', many=True)])
   declared `tags[, ]`; a `data` holding `[` or `]` is also refused as malformed in a SearchPanes request.
 - It is not sorted by (`orderable=True` raises `SchemaError`). Its option lists (`options=True`) have one entry per
   distinct element, and an entry counts the documents its selection finds, so the counts can add up to more than the
-  total; the empty entry is the documents with no element that is not empty. An array in a column not declared so is
+  number of documents; the empty entry is the documents with no element that is not empty. An array in a column not declared so is
   not supported.
 
 Source: `datatables_backend/mongodb.py`; PRD-M1, PRD-D24; SPEC-M1.1 to SPEC-M1.23, SPEC-D24.1 to SPEC-D24.17.

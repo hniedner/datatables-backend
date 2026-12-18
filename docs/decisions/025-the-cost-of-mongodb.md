@@ -1,7 +1,7 @@
 # 025: The cost of MongoDB
 
 This is the record of what `MongoTable` costs on a large collection, and of issue #478: why a list with no clause is
-read in the collection's natural order. Nothing here is a requirement. Every number is MEASURED on 2026-12-17.
+read in the collection's natural order. Nothing here is a requirement. Every number is MEASURED on 2026-12-17, except those of the last two sections (2026-12-18, UTC).
 
 The finding: an index serves what it serves on SQL (the first page, an equality filter, a page deep in the collection),
 and a case-insensitive search reads every document the other conditions leave, with or without an index (the entry
@@ -136,6 +136,6 @@ MEASURED 2026-12-18 (UTC), on the same server and VM, with a collection `tagged`
 | `city`, one value, 300 entries | 371 ms | 3,774 ms |
 | `tags`, several values, 201 entries | 1,228 ms | 12,742 ms |
 
-The list of a column of several values took about 3.3 times as long: each document's elements are filtered, a double
+The list of a column of several values took about 3.3 to 3.4 times as long: each document's elements are filtered, a double
 is read as a decimal, the distinct ones are taken (`$setUnion`) and unwound before the groups. An options cache
 (PRD-C19) keeps such a list between draws, as it keeps any other.

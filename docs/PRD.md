@@ -619,7 +619,7 @@ in the global search and is searched as text; a number or a date one takes one v
 element. Such a column is not orderable, and `orderable=True` on it raises `SchemaError`. Its option lists (PRD-R8) have
 one entry per distinct element that is not empty, and an entry's count is the number of rows its selection finds: an
 element is counted once per row, numbers merged as on a column of one value; the empty entry is the rows that are empty
-as above, and the counts of the entries can add up to more than the total. Its row value is always a list: a scalar
+as above, and the counts of the entries can add up to more than the number of rows. Its row value is always a list: a scalar
 becomes a list of one, a missing or null value `[]`. A path through an array of sub-documents and an array of arrays are
 not supported.
 
