@@ -21,7 +21,9 @@ that the work is not wasted.
    on a bounded alphabet it ran five minutes without a finding, where Hypothesis ran 50,000 examples in nine seconds
    and found nothing either. Fuzzing with Atheris was considered and left out (#207): the Hypothesis properties, checked
    against the reference evaluator, search the parser's input, and the library's own parsing code is pure Python (its
-   validation is Pydantic's).
+   validation is Pydantic's). On OpenSearch the default tests use a recording client, which checks the request bodies
+   sent and the answer built from the hits it is given; every test that names rows also runs against a live cluster
+   (`tests/test_opensearch_live.py`), and the reference evaluator's property runs on every live backend.
 2. **Checks.** `uv run ruff format . && uv run ruff check .`, `uv run basedpyright` and `uv run pytest` pass. CI also
    runs the SQL, OpenSearch and MongoDB tests on real servers (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle
    Database, OpenSearch, Elasticsearch and MongoDB) and on DuckDB.
@@ -29,7 +31,11 @@ that the work is not wasted.
    ci, build, refactor, chore, style); the commit-msg hook and CI's `commits` job check them. A commit that breaks the
    public Python API declares it with `!` or a `BREAKING CHANGE:` footer, or the `commits` job fails
    (`scripts/check_api.py`). A commit made with an AI assistant names it in a `Co-Authored-By` line.
-4. **Docs.** [docs/PRD.md](docs/PRD.md) and [spec/](spec/) define the behaviour. A change of behaviour updates them.
+4. **Docs.** [docs/PRD.md](docs/PRD.md) defines the behaviour. A change of behaviour updates it, and its tests name
+   the requirement (`PRD-F21`); `scripts/trace_check.py` fails when a *must* or *should* requirement is named by no
+   test. An id `SPEC-F21.3` in a test or a document names a statement of the specs the project kept until 1.2.0
+   ([`spec/` at v1.2.0](https://github.com/hniedner/datatables-backend/tree/v1.2.0/spec)); the tests that carry an
+   id state its behaviour.
 
 ## Releases
 
@@ -37,6 +43,7 @@ A release is made when a milestone closes, within a day of merging an urgent fix
 milestone, such as a security fix), when an adopter is blocked on a change that is merged but not released, or when the
 work that can be built is done and the open milestone waits on something outside the project. Otherwise merged
 changes wait under `## [Unreleased]` ([decision 009](docs/decisions/009-release-automation.md), section 11).
+Each milestone is named after the release it ships (`v1.3.0`) and closes when that release is published.
 
 The maintainer starts a release through a release pull request, which writes the version's section of
 [CHANGELOG.md](CHANGELOG.md) under `## [X.Y.Z] - YYYY-MM-DD`. That section is the release's notes, word for word, so it

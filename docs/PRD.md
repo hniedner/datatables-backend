@@ -4,13 +4,15 @@
   (SQLAlchemy 2, async and sync) and OpenSearch, with one request model, one column declaration and one set of
   safety rules for every source.
 - **Status:** draft 2, approved by the owner on 2026-11-19; what each revision changed is in `git log docs/PRD.md` and
-  the PR that made it. It replaces draft 1 (R1 to R9); section 10 maps every draft-1 item to its place here.
+  the PR that made it. It replaced draft 1 (R1 to R9); the map from draft 1, the changes from it, the closed questions
+  and the release criteria for 1.0 are in
+  [the PRD of v1.2.0](https://github.com/hniedner/datatables-backend/blob/v1.2.0/docs/PRD.md).
   The first sentence and the priority of a requirement, a goal or non-goal, a public name and an error code change
   only by the owner. A requirement's further clauses, its reason and section 5 change in PR review by the reviewer,
   and the PR body lists each such change for the owner to read. New facts about a database engine go to
   `docs/databases.md`, not into this document.
-- **Order of work:** PRD (approved) -> specs with numbered statements -> behavioural tests from the outside in -> code
-  by TDD. Every spec statement traces to a requirement here, and every *must* has statements.
+- **Order of work:** PRD (approved) -> behavioural tests from the outside in -> code by TDD. A test names the
+  requirement it checks, and every *must* and *should* is named by a test (`scripts/trace_check.py`).
 - **Fact labels:** READ (a document or source read on 2026-11-19), MEASURED (a command run on 2026-11-19), INFERRED
   (reasoning; to be checked before relying on it). A requirement without a label states a decision, not a fact.
 
@@ -136,7 +138,8 @@ SearchBuilder's `array` type (PRD-D7), which is idle only while unfinished (PRD-
 
 A request whose structure cannot be read (a top-level value that is not an object, a request parameter, or a field under
 one, of the wrong type (a `null` `data` excepted, PRD-P21), a flat key that is not text, an object value among flat
-keys, keys that collide or leave a gap in an index, an `order` index outside the request's columns (PRD-O1), a
+keys, keys that collide or leave a gap in an index, an `order` index outside the request's columns (PRD-O1), an
+`order[i][dir]` other than exactly `asc` or `desc`, a
 SearchBuilder condition outside the 16 the protocol model knows, such as its array condition `without` on a criterion
 whose `type` is not `array` (PRD-P5 refuses one that is; a missing or empty condition, or the text `undefined`, is
 none: the criterion is unfinished, PRD-F30), a SearchBuilder node that holds both a group's keys and a criterion's)
@@ -804,7 +807,9 @@ An empty alternative in a categorical filter means empty, as PRD-F26 defines it,
 
 #### PRD-F18
 
-Any other regex, an unescaped metacharacter included, is refused.
+Any other regex, an unescaped metacharacter included, is refused. A search with `regex: true` whose value is empty,
+or reduced to nothing by PRD-F6, is idle, the global search and a column search alike: the flag has nothing to apply
+to, and a client configured for regex sends it on every request.
 
 - **Reason:** Regular-expression search is a non-goal. DataTables' manual leaves it to the server: "normally
   server-side processing scripts will not perform regular expression searching for performance reasons on large data
@@ -1056,7 +1061,8 @@ searches, which is malformed (PRD-F46). An active ColumnControl search, a non-em
 fixed search with a word each count as one of the 64 column searches, and a SearchPanes pane holding a value counts
 as a list and as one of them (PRD-F47). The global search covers each declared column once, however
 often the request names it. All the conditions of a request together are bounded by PRD-C17.
-The global search covers a column named twice in the request if any of its entries is searchable.
+The global search covers a column named twice in the request if any of its entries is searchable. The root group of a
+SearchBuilder tree counts as depth 1.
 
 - **Reason:** Every criterion and value is query work, and walking the tree must never recurse without bound.
 - **Priority:** must
@@ -1536,7 +1542,9 @@ is built.
 
 #### PRD-E1
 
-A request the user can fix is answered, not raised: the response carries an `error` text and an `errorCode`.
+A request the user can fix is answered, not raised: the response carries an `error` text and an `errorCode`. Its
+`recordsTotal` and `recordsFiltered` are 0 and its `data` is empty, even when the counts of PRD-C11 ran before the
+refusal; only `page_out_of_range` carries the real counts (PRD-C12).
 
 - **Reason:** The user changes the filter; the app needs no error handling for it.
 - **Priority:** must
@@ -1931,8 +1939,7 @@ change the status; an app that wants a 4xx maps the response in its own route. A
 - **Reason:** DataTables reads the error only from a successful response (READ, DataTables 3.1.5 `dataTables.mjs`:
   `buildAjax`'s success callback reads `json.error` at :5512; its `error` handler at :5552 fires `xhr` with a null
   `json`, logs the generic "Ajax error" (tech note 7) at :5559 and does not redraw, so the old rows stay).
-  DataTables-native server libraries answer 200 with `error` the same way. Owner's decision of 2026-11-19 (section 8,
-  question 2).
+  DataTables-native server libraries answer 200 with `error` the same way. Owner's decision of 2026-11-19.
 - **Priority:** must
 
 #### PRD-A12
@@ -2060,7 +2067,8 @@ Fully typed (`py.typed`), checked with basedpyright and ruff.
 
 Tests go through the public API (`parse_request`, then `fetch` or `fetch_sync`): SQL on SQLite (sync and aiosqlite) by
 default, PostgreSQL, SQL Server, MySQL, MariaDB and Oracle in CI containers and DuckDB (sync) in a CI job of its own, OpenSearch
-on the request bodies built and against a container.
+on the request bodies built and against a container. A test skips only with its reason: a behaviour of another
+engine, or an async test on a database with no async driver.
 
 - **Reason:** Behaviour, not implementation, is what users rely on; dialect differences only show on real databases, and
   the code already has a MySQL path.
@@ -2479,145 +2487,10 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** MongoDB and the other backends
   - **Requirement:** PRD-O2, PRD-R8
 
-## 6. Release criteria for 1.0
-
-1. Every *must* is met and traces to spec statements whose tests ran and passed; no skipped test.
-2. CI's `gate` is green at the release commit: lint, types, tests on every supported Python, minimum versions, install
-   isolation.
-3. The PostgreSQL, SQL Server, MySQL and OpenSearch container tests pass, including the proof that the reverse-sort
-   paging of PRD-C10 returns the same rows as the ordinary way.
-4. The requests captured from each tested DataTables major parse with `parse_request` and are answered.
-5. Every question in section 8 is answered and in the specs.
-6. The package is published with the release workflow.
-7. The code of 1.0.0 was published first as a 0.x release; 1.0.0 changes only the version and the status.
-
-The public API is guaranteed stable from 1.0.0: from then only a major release breaks it. Before 1.0.0 a minor release
-may break it and a patch release never does.
-
-Each milestone is named after the release it ships (`v0.4.0`, …, `v1.0.0`) and closes when that release is
-published; the closed milestones `M1` to `M7` grouped earlier work. The first release is published as version 0.1.0.
-
-## 7. Changes from draft 1
-
-- Search: draft 1's global search matched the whole text in one column (OR across columns) and OpenSearch text took
-  `OR`/`NOT`/`-`; now smart search with the row as the unit and one syntax (PRD-F1 to PRD-F8, PRD-F35), case-insensitive
-  everywhere but SQLite's non-ASCII (PRD-F9), with bounds (PRD-F14) and control characters refused (PRD-F15); number and
-  date columns in search are stated per backend (PRD-F23, PRD-F32 to PRD-F34); the global search leaves out a
-  request-searchable column the server did not declare, where draft 1 refused the whole search (PRD-F41); the day
-  text of a timezone-aware column is its UTC day, where PostgreSQL rendered it in the session zone and SQL Server
-  rendered a `DATETIMEOFFSET` in its stored offset (PRD-F42).
-- Categorical: draft 1's forms kept, with the refused character set named; a backslash escape outside PRD-F19's set
-  (`\d`, `\w`, `\n`) and an alternation anchored without a group (`^a|b$`), which draft 1's code read as literal
-  values, are now refused (PRD-F16, PRD-F18); the empty alternative (PRD-F17) and a recommended sender form
-  (PRD-F19).
-- Exact matches: draft 1's exact matches compared as the column's collation does (case-sensitive on PostgreSQL, SQLite
-  and OpenSearch keyword fields); now case-insensitive on string columns on every backend, except on a hooked column
-  (PRD-F9).
-- SearchBuilder: an unfinished criterion adds nothing instead of being refused (PRD-F30), as SearchBuilder's own
-  client sends one and an empty group adds nothing (PRD-F28); a criterion with too many values is refused (PRD-F36),
-  and NULL satisfies every negative condition (PRD-F37); the conditions each declared type takes are listed
-  (PRD-F27), and a condition outside the 16 the protocol model knows, such as SearchBuilder's array `without`, is a
-  structural error (PRD-P6); a criterion on a column the server declares unsearchable is refused, which draft 1's
-  code did not check (PRD-F41).
-- Ordering: NULL placement was each database's default and the SQL tie-breaker always ascended; now NULL lowest and the
-  tie-breaker follows the first applied entry's direction (PRD-O2, PRD-O3, PRD-O8); a source without a primary key
-  declares a unique key (PRD-D11); an order on analysed-only text is refused instead of dropped, or skipped when the
-  request marks it unorderable (PRD-O5); an order the request marks unorderable is answered or skipped instead of
-  refused, and skipped even on an undeclared name, so DataTables' default order never fails a first request
-  (PRD-O1); an order index outside the request's columns raises `MalformedRequestError` instead of `invalid_filter`
-  (PRD-O1, PRD-P6); text order is stated as the database's (PRD-O6).
-- Paging: `start` up to 2^53-1, and `draw` refused above 2^31-1, which draft 1 stated but its code did not check
-  (PRD-P10); OpenSearch pages near the end served by reverse sort, middle pages refused
-  with `page_out_of_range` and the real counts instead of `invalid_filter` (PRD-C10 to PRD-C13); a start past the end
-  answers an empty page with counts (PRD-C3); SQLite no longer listed as binding IN lists as JSON (PRD-C17).
-- API: a non-empty body is read instead of the query string, and a body that decodes to a JSON object is read as JSON
-  whatever its Content-Type (PRD-A9, changed from draft 1's R8).
-- Errors: `invalid_character`, `value_too_long`, `too_many_words`, `request_too_large`, `invalid_date`, `invalid_number`
-  and `page_out_of_range` beside `invalid_filter`, with a precedence (PRD-E2, PRD-E3), and texts that say what is wrong
-  and how to fix it (PRD-E4); the response's unused `metadata` field goes (PRD-R5).
-- New: an integer `data` (PRD-P20), a `null` `data` and nameless columns (PRD-P21), declared OpenSearch field kinds
-  (PRD-D13), the hook-column rules (PRD-D14 to PRD-D18), the text-only OpenSearch refusals (PRD-D19), a hooked
-  OpenSearch column's keyword field (PRD-D20), the structure bounds (PRD-F38), object `data` (PRD-P18),
-  `order[i][name]` (PRD-P16), expression columns (PRD-D10), the order of several entries (PRD-O8), one warning per
-  refusal and none per allowed skip (PRD-E13), rows never HTML-escaped (PRD-R7), MySQL in the container tests
-  (PRD-Q11) and CI (PRD-Q12).
-- Owner's decisions of 2026-11-19: a column with a search-value hook takes equality only (PRD-D12, PRD-D17, PRD-D18); a
-  `boolean` column type in that day's plan step v0.2 (PRD-D3, PRD-D8, PRD-F43, PRD-F44); exact matches on string columns case-insensitive (PRD-F9).
-- Boolean columns: draft 1 treated them as text, which raised a database error on PostgreSQL (and on SQL Server for
-  non-numeric text), matched the false rows on MySQL for 'true', and matched nothing on OpenSearch (MEASURED,
-  container probe run 44638017591); now a boolean type (PRD-F43, PRD-F44).
-
-## 8. Open questions for the owner
-
-1. Closed 2026-11-19 (owner's ruling): the OpenSearch paging limit stays for 1.0. The first and last pages always
-   work, a middle page beyond `max_result_window` answers `page_out_of_range`, the library never changes cluster
-   settings, and a `search_after` route waits until users hit the limit (PRD-C12).
-2. Closed 2026-11-19 (owner's ruling): an answered user error (PRD-E1) is HTTP 200 with `error` and `errorCode`,
-   alongside `draw`, `recordsTotal`, `recordsFiltered` and an empty `data`, as DataTables expects; there is no adapter
-   option, a malformed request stays 422 with `draw` when it was readable (question 4), and an app that wants a 4xx
-   maps it in its own route (PRD-A11).
-3. Closed 2026-11-19 (owner's ruling): the global search leaves a request-searchable column the server did not declare
-   out, as it does an unsearchable one; a column search with a value or a non-empty `multi_values` list, a
-   SearchBuilder criterion, or an order entry the request marks orderable naming it is refused (PRD-F41, PRD-D6,
-   PRD-O1).
-4. Closed 2026-11-19 (owner's ruling): yes; the 422 body carries `draw` whenever it parsed as a valid integer, and
-   leaves it out when `draw` itself is malformed (PRD-A10, PRD-E6).
-5. Closed 2026-11-19 (decided under the owner's delegation): no write-aware cache; the total cache stays TTL-only until
-   a user needs fresher totals than a TTL gives.
-6. Closed 2026-11-19 (decided under the owner's delegation): the unreached SQLite `json_each` compiler for IN lists is
-   removed in the TDD stage, as its own commit (PRD-C17).
-
-**Governance.** A new user-error code (PRD-E2) is added only by the owner, since frontends depend on the set.
-
-## 9. Risks
+## 6. Risks
 
 | Risk | Mitigation |
 |---|---|
 | Smart search per word multiplies the LIKE terms (words x columns) on large tables. | PRD-F14 bounds the words and PRD-C17 the conditions of a request, 960 in all; the container tests measure PostgreSQL, SQL Server and MySQL plans. |
-| Accent folding and text order differ per database, so server and local results differ. | Section 5 states it; the specs state each database's behaviour; PRD-D10 gives apps their database's means. |
-| Reverse-sort paging (PRD-C10) is wrong under ties or a changing index. | It depends on PRD-O3's unique tie-breaker and PRD-C13, and needs the container proof (section 6). |
-
-## 10. Trace from draft 1
-
-| Draft 1 | Here |
-|---|---|
-| R1 request parsing (JSON, bracket, dotted or mixed; multi-dicts) | PRD-P1, P2 |
-| R1 request keys, ignored keys and fields | PRD-P3, P4 |
-| R1 key shapes and indexes | PRD-P7 |
-| R1 unanswered filters refused unless empty or idle | PRD-P5 |
-| R1 malformed: no DataTables parameter, non-text flat key, object value among flat keys | PRD-P19, P6 |
-| R1 typed models | PRD-P17 |
-| R1 `MalformedRequestError`, message names the parameter | PRD-P6, P12 |
-| R1 malformed: wrong structure, non-integer paging, negative start, length, numbers above 2^31-1, lone surrogates | PRD-P6, P8, P9, P13, P10 (start raised to 2^53-1), P11 |
-| R1 "true"/"false", name falls back to data | PRD-P14, P15 |
-| R2 column declaration and its parts | PRD-D1 to D5, D9 |
-| R2 undeclared names refused; declared type decides; SQL inference | PRD-D6, D7, D8 |
-| R2 value types (a boolean column read as text) | PRD-D3, D8 (boolean added), F43, F44 |
-| R3 order index refused / unorderable | PRD-P16 (index authority), PRD-O1 (changed: draft 1 refused an order the request marks unorderable, and answered an index outside the columns with `invalid_filter`, now `MalformedRequestError`) |
-| R3 SQL tie-breaker on the primary key | PRD-O3 (now direction-following), O4, D11 |
-| R3 OpenSearch keyword sort; analysed text dropped with a warning | PRD-O7, PRD-O5 (now refused, or skipped when the request also marks it unorderable), PRD-D13 |
-| R4 global search, column searches, "contains" | PRD-F1 to F3 (changed), F9, F12, F13, F11 |
-| R4 dates (SQL date text; OpenSearch global search skips dates) | PRD-F21, F22, F23, F24, F32 |
-| R4 numbers, "empty"; an OpenSearch number field's kind | PRD-F25, F26, D23 |
-| R4 SearchBuilder | PRD-F27 (PRD-F29 merged into it), F28, F30; an unknown condition: PRD-P6 |
-| R4 multi-select, `multi_values` | PRD-F16, F18, F20, F39, F40 |
-| R4 base filter | PRD-F31 |
-| R4 OpenSearch Google-style text query | dropped by the owner's decision of 2026-11-19 (PRD-F8) |
-| R5 user errors answered, fixed reason, no input quoted | PRD-E1, E2, E3, E4 |
-| R5 everything else raises; `query_failed` | PRD-E8, E5 |
-| R5 `max_result_window` refusal | PRD-C12 (now `page_out_of_range`; counts may now run first, PRD-C11) |
-| R5 partial OpenSearch answer | PRD-E9 |
-| R5 logging | PRD-E10, E11, E12 |
-| R6 SQL counts, paging, columns | PRD-C1, C2, C4, C5, C6 |
-| R6 OpenSearch counts | PRD-C7, C8, C9 |
-| R6 total cache | PRD-C14, C15, C16, C18 |
-| R6 SQL Server parameter limit | PRD-C17 (SQLite JSON binding dropped; the bounds of PRD-F38 alone did not keep within it, so PRD-C17 became a budget) |
-| R7 rows and response | PRD-R1 to R6 |
-| R8 API shape | PRD-A1 to A10 (A9 changed) |
-| R9 distribution, extras | PRD-Q1, Q2 |
-| R9 Pydantic-only core (from the project rules) | PRD-Q3 |
-| R9 Python, floors | PRD-Q4 to Q9 |
-| R9 typed, tests, licence | PRD-Q10, Q11, Q13 |
-| Milestones v0.1, v0.2 | Section 6, last paragraph |
-| Milestone "later" | PRD-L1 (PRD-L2, SearchPanes, became PRD-F47 and PRD-R8) |
-| Open questions (Elasticsearch adapter, write invalidation) | PRD-L1; section 8, question 5 |
+| Accent folding and text order differ per database, so server and local results differ. | Section 5 states it; `docs/databases.md` records each database's behaviour and the tests pin it; PRD-D10 gives apps their database's means. |
+| Reverse-sort paging (PRD-C10) is wrong under ties or a changing index. | It depends on PRD-O3's unique tie-breaker and PRD-C13; the live tests on OpenSearch and Elasticsearch prove it returns the same rows as the ordinary way. |
