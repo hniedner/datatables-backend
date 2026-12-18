@@ -7,16 +7,17 @@ and the versioning policy is in the README.
 
 ## [1.1.0] - 2026-12-17
 
-This release adds three servers: Oracle Database (sync and async), DuckDB (sync) and Elasticsearch 8.19 and 9.x,
-each with its own CI job, and a README table of every database and search server with its drivers, the versions CI
-runs and whether it is supported. A process that answers from a database CI does not run logs one warning naming it.
-It also adds a common base for the library's errors, public names for the handle types the tables take, and two keys
-in the 422 body that tell a client which mistake it made. Nothing that worked in 1.0.0 changes.
+This release adds three servers: Oracle Database (sync and async), DuckDB (sync) and Elasticsearch 8.19 and 9.x, each
+with its own CI job, and a README table of every database and search server with its drivers, the versions CI runs and
+whether it is supported. A process that answers from a SQL dialect and driver CI does not run logs one warning naming
+them. It also adds a common base for the library's errors, public names for the handle types the tables take, and two
+keys in the 422 body that tell a client which mistake it made. Nothing that worked in 1.0.0 stops working.
 
-**Upgrade impact:** nothing that runs changes. A client that checks the 422 body's exact keys sees two
-more (`detail.event`, `detail.parameter`); the README's versioning section says a minor release may add a key. Code
-typed against `TotalStore` or `AsyncTotalStore` that calls `get` or `put` with `key=` gets a type-checker error (never
-one at run time); pass the arguments by position, as the library does.
+**Upgrade impact:** nothing that runs changes, except that a process answering from a SQL dialect and driver CI does not
+run (such as `postgresql+pg8000`) now logs one WARNING, `datatables_untested_backend`. A client that checks the 422
+body's exact keys sees two more (`detail.event`, `detail.parameter`); the README's versioning section says a minor
+release may add a key. Code typed against `TotalStore` or `AsyncTotalStore` that calls `get` or `put` with `key=` gets a
+type-checker error (never one at run time); pass the arguments by position, as the library does.
 
 **Security:** none; this release fixes no known vulnerability.
 
