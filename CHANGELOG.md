@@ -5,6 +5,13 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Documentation
+
+- The README's first sentence, the package description and the site's description now name Django models.
+- The README names Django in its features, shows the two lines of a `DjangoTable` view in a new section ("The same
+  table on Django"), and its Safety section says how a value reaches Elasticsearch and MongoDB too. The package's
+  metadata adds the `django` keyword and the Django classifiers for the two tested releases, 5.2 and 6.1.
+
 ## [1.4.0] - 2026-12-18
 
 This release adds `DjangoTable`, which answers a DataTable from a Django QuerySet. The view passes the QuerySet it
