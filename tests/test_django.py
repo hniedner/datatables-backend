@@ -263,7 +263,8 @@ def in_transaction(raw: Any) -> bool:
     the server tells on MySQL and MariaDB, where mysqlclient does not: MariaDB's `@@in_transaction`, and on MySQL the
     session's open transaction outside autocommit in the performance schema (both MEASURED 2026-12-18 on 8.4.13 and
     12.3.3: 1 after a read under `autocommit(False)` or `START TRANSACTION`, 0 after a commit or rollback and in
-    autocommit). InnoDB's `innodb_trx` lags by up to 0.1 s, so it is not used."""
+    autocommit). InnoDB's `innodb_trx` still listed the transaction right after a rollback (MEASURED), so it is not
+    used."""
     if DJANGO_ON_POSTGRESQL:
         return raw.info.transaction_status.name != 'IDLE'
     if DJANGO_ON_MYSQL:

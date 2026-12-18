@@ -69,7 +69,8 @@ Django's own connection, and what was measured on the way. Nothing here is a req
   fails the connect, and in `initialize` the dialect would warn and assume latin1. DjangoTable uses a subclass of that
   dialect, registered under its own driver name for both dialects, whose `on_connect` does nothing and which reads
   the character set as `SELECT @@character_set_client`, which gave what `character_set_name()` gives on both servers,
-  for Django's default `utf8mb4` and for `OPTIONS={'charset': 'latin1'}`. Every other step of the first
+  for Django's default `utf8mb4` and for `OPTIONS={'charset': 'latin1'}` (MEASURED 2026-12-18 on MySQL 8.4.13 and
+  MariaDB 12.3.3). Every other step of the first
   connect is a read through a cursor. The Django tests and the reference property pass on both servers; a title's
   length is one place where the ORM and SQLAlchemy differ, not the table: Django's `Length` is `CHAR_LENGTH` there,
   SQLAlchemy's `func.length` is `LENGTH`, which counts bytes (`Zoë again` is 9 and 10).
