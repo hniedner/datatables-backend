@@ -50,7 +50,10 @@ from ._plan import OneOf
 from ._plan import Part
 from ._plan import Plan
 from ._plan import Range
+from ._plan import bounded_count
+from ._plan import bounded_length
 from ._plan import check_declaration
+from ._plan import check_max_filtered_count
 from ._plan import check_max_options
 from ._plan import check_options
 from ._plan import check_searchbuilder_options
@@ -135,7 +138,9 @@ class _Waits(Protocol):
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]: ...
 
-    async def count(self, collection: str, flt: _Query) -> int: ...
+    async def count(self, collection: str, flt: _Query, limit: int | None = None) -> int:
+        """The documents ``flt`` matches, at most ``limit`` of them when it is given."""
+        ...
 
     async def aggregate(
         self, collection: str, pipeline: list[_Query], *, natural: bool
@@ -176,8 +181,9 @@ class _SyncMongo[D: Mapping[str, object]](SyncWaits):
         cursor = self.database[collection].find(**query)
         return list(cursor)
 
-    async def count(self, collection: str, flt: _Query) -> int:
-        return self.database[collection].count_documents(flt)
+    async def count(self, collection: str, flt: _Query, limit: int | None = None) -> int:
+        found = self.database[collection]
+        return found.count_documents(flt) if limit is None else found.count_documents(flt, limit=limit)
 
     async def aggregate(
         self, collection: str, pipeline: list[_Query], *, natural: bool
@@ -201,8 +207,9 @@ class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
         cursor = self.database[collection].find(**query)
         return await cursor.to_list()
 
-    async def count(self, collection: str, flt: _Query) -> int:
-        return await self.database[collection].count_documents(flt)
+    async def count(self, collection: str, flt: _Query, limit: int | None = None) -> int:
+        found = self.database[collection]
+        return await (found.count_documents(flt) if limit is None else found.count_documents(flt, limit=limit))
 
     async def aggregate(
         self, collection: str, pipeline: list[_Query], *, natural: bool
@@ -259,6 +266,10 @@ class MongoTable:
         options_cache: Keeps each option list for its TTL (PRD-C19); an ``OptionsCache``, else ``TypeError``.
         searchbuilder_options: Whether every answer carries SearchBuilder's option lists (PRD-R8). Raises
             ``TypeError`` unless a bool.
+        max_filtered_count: Bounds the filtered count of a request that filters (PRD-C20): past this many matches,
+            ``recordsFiltered`` is this number, ``recordsFilteredBounded`` is True, and the pages are the first this
+            many matches; ``count_documents`` then stops one match past it. ``None``, the default, counts every match
+            and leaves the key out. Raises ``TypeError`` or ``ValueError`` unless None or a whole number of at least 1.
     """
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
@@ -273,9 +284,11 @@ class MongoTable:
         max_options: int = MAX_OPTIONS,
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
+        max_filtered_count: int | None = None,
     ) -> None:
         self._options_cache: OptionsCache | None = check_options_cache(options_cache)
         self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
+        self._bound: int | None = check_max_filtered_count(max_filtered_count)
         self._collection: str = collection
         self._columns: tuple[Column, ...] = tuple(columns)
         self._base_filter: _Query | None = dict(base_filter) if base_filter else None
@@ -335,10 +348,18 @@ class MongoTable:
         if params.length == ALL_ROWS:
             response = await self._all_rows(params, request, waits)
         else:
-            documents = await waits.find(self._collection, request.find)
-            filtered, total = await self._counts(waits, request)
-            response = self._response(params, documents, total, filtered)
+            response = await self._page(params, request, waits)
         return await self._with_lists(response, request, waits)
+
+    async def _page(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
+        """A page and its counts. A page of a bounded search ends at the bound (PRD-C20), and one that starts at or
+        past it reads no document: PyMongo reads ``limit`` 0 as no limit."""
+        length = bounded_length(params.length, params.start, self._bound, filters=request.filtered)
+        documents: Sequence[Mapping[str, object]] = (
+            await waits.find(self._collection, {**request.find, 'limit': length}) if length else ()
+        )
+        counted, total = await self._counts(waits, request)
+        return self._response(params, documents, total, self._bounded(request, counted))
 
     def _request(self, params: DTParams, limits: list[_Query], lists: Listing, waits: _Waits) -> _Request:
         """What one request sends, built before anything is.
@@ -380,31 +401,42 @@ class MongoTable:
     async def _all_rows(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """All rows (``length`` -1): the counts first (PRD-C11), then the ``filtered - start`` rows from ``start``. The
         empty page when ``start`` is at or past the end, with no ``find`` (PRD-C3); a refusal with the counts when more
-        rows match than the request's maximum (PRD-C12). PyMongo reads ``limit`` 0 as no limit, so it is never sent."""
-        filtered, total = await self._counts(waits, request)
+        rows match than the request's maximum, or when the count is bounded (PRD-C12, PRD-C20). PyMongo reads
+        ``limit`` 0 as no limit, so it is never sent."""
+        counted, total = await self._counts(waits, request)
+        filtered, bounded = self._bounded(request, counted)
         if params.start >= filtered:
-            return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=[])
-        if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
+            return self._response(params, [], total, (filtered, bounded))
+        if (refusal := too_many_rows(params, total, filtered, params.max_length, bounded)) is not None:
             return refusal
         documents = await waits.find(self._collection, {**request.find, 'limit': filtered - params.start})
-        return self._response(params, documents, total, filtered)
+        return self._response(params, documents, total, (filtered, bounded))
+
+    def _bounded(self, request: _Request, counted: int) -> tuple[int, bool | None]:
+        """``recordsFiltered`` and ``recordsFilteredBounded`` of a filtered count (``bounded_count``, PRD-C20)."""
+        return bounded_count(counted, self._bound, filters=request.filtered)
 
     def _response(
-        self, params: DTParams, documents: Sequence[Mapping[str, object]], total: int, filtered: int
+        self, params: DTParams, documents: Sequence[Mapping[str, object]], total: int, counted: tuple[int, bool | None]
     ) -> DTResponse:
+        """The answer: ``counted`` is ``recordsFiltered`` and ``recordsFilteredBounded`` (``_bounded``)."""
         data = [self._row_hooks.apply(self._row(document)) for document in documents]
-        return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=data)
+        filtered, bounded = counted
+        return DTResponse(
+            draw=params.draw, recordsTotal=total, recordsFiltered=filtered, recordsFilteredBounded=bounded, data=data
+        )
 
     async def _counts(self, waits: _Waits, request: _Request) -> tuple[int, int]:
         """``recordsFiltered`` and ``recordsTotal``. A request that filters nothing counts once, and that count is
-        written to the total store; one that filters counts its whole filter, and takes the total from the store, else
-        counts the limits and writes it."""
+        written to the total store; one that filters counts its whole filter, at most one match past a bound (PRD-C20),
+        and takes the total from the store, else counts the limits and writes it."""
         if not request.filtered:
             total = await waits.count(self._collection, request.within)
             if self._total_cache is not None:
                 await waits.write_total(self._total_cache, request.key, total)
             return total, total
-        filtered = await waits.count(self._collection, request.find['filter'])
+        limit = None if self._bound is None else self._bound + 1
+        filtered = await waits.count(self._collection, request.find['filter'], limit)
         if self._total_cache is None:
             return filtered, await waits.count(self._collection, request.within)
         cached = await waits.read_total(self._total_cache, request.key)

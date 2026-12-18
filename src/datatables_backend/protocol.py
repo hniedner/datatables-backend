@@ -659,6 +659,10 @@ class DTResponse(_Model):
     draw: int
     recordsTotal: int = 0
     recordsFiltered: int = 0
+    #: True when ``recordsFiltered`` is a table's ``max_filtered_count`` and more rows match, False when it counts every
+    #: match; set only by a table built with ``max_filtered_count``, on an answer that carries its counts (PRD-C20), and
+    #: left out of every dump when unset
+    recordsFilteredBounded: bool | None = None
     #: `Any`, not `object`, like `to_dict`: an app's own rows (`list[dict[str, str]]`, say) must be accepted, and its
     #: values read, without a cast
     data: list[dict[str, Any]] = []  # pyright: ignore[reportExplicitAny]  # an app's own rows, as above
@@ -678,8 +682,9 @@ class DTResponse(_Model):
         return cls(draw=draw, error=message, errorCode='query_failed')
 
     def to_dict(self) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny]  # its rows are `data`'s, read as `Any`
-        """The JSON object DataTables reads; unset ``error``, ``errorCode`` and option lists are left out. A value
-        ``None`` inside them stays: the empty entry of an option list has the ``value`` ``null``."""
+        """The JSON object DataTables reads; unset ``recordsFilteredBounded``, ``error``, ``errorCode`` and option lists
+        are left out. A value ``None`` inside them stays: the empty entry of an option list has the ``value``
+        ``null``."""
         return self.model_dump()
 
     #: No return type: Pydantic would document it in place of the model's fields, in the OpenAPI answer too
@@ -691,7 +696,7 @@ class DTResponse(_Model):
 
 
 #: The fields of an answer every dump leaves out when they are unset
-_UNSET_LEFT_OUT = ('error', 'errorCode', 'searchPanes', 'columnControl', 'searchBuilder')
+_UNSET_LEFT_OUT = ('recordsFilteredBounded', 'error', 'errorCode', 'searchPanes', 'columnControl', 'searchBuilder')
 
 
 class DataTablesError(Exception):

@@ -12,9 +12,12 @@ from typing import Any
 
 import pytest
 
+from datatables_backend import Column
 from datatables_backend.mongodb import MongoTable
 from datatables_backend.opensearch import SearchTable
 from datatables_backend.sqlalchemy import SQLTable
+
+from .conftest import people
 
 if TYPE_CHECKING:
     from opensearchpy import AsyncOpenSearch
@@ -43,7 +46,14 @@ TABLES = [SQLTable, SearchTable, MongoTable]
 # on both tables, with the same name and default.
 # Options only some backends have, with the tables that have them and why:
 OPTIONS_OF_ONE_TABLE = {
-    'max_result_window': ({SearchTable}, 'OpenSearch refuses a page past `index.max_result_window`; MongoDB has no cap')
+    'max_result_window': (
+        {SearchTable},
+        'OpenSearch refuses a page past `index.max_result_window`; MongoDB has no cap',
+    ),
+    'max_filtered_count': (
+        {SQLTable, MongoTable},
+        'a count reads every match on SQL and MongoDB; on OpenSearch the exact count costs milliseconds (decision 019)',
+    ),
 }
 # Options both have, with the same name and default, that mean something else on one (the test cannot see meaning; the
 # list records it so that a reviewer finds it here):
@@ -141,6 +151,30 @@ def test_a_constructor_option_has_the_same_name_and_default_on_every_table_unles
             assert len({repr(options[table][name]) for table in TABLES}) == 1, name
     assert set(OPTIONS_OF_ONE_TABLE) <= names
     assert set(OPTIONS_OF_ANOTHER_MEANING) <= names
+
+
+def built(table: type, **options: Any) -> object:
+    """A SQL or MongoDB table of one column, built with ``options``."""
+    if table is SQLTable:
+        return SQLTable(people, [Column('id')], **options)
+    return MongoTable('people', [Column('id')], **options)
+
+
+@pytest.mark.parametrize(
+    ('count', 'error'),
+    [(0, ValueError), (-1, ValueError), ('5', TypeError), (5.0, TypeError), (True, TypeError)],
+    ids=['zero', 'negative', 'text', 'float', 'bool'],
+)
+@pytest.mark.parametrize('table', [SQLTable, MongoTable])
+def test_a_max_filtered_count_that_is_no_positive_whole_number_fails_when_the_table_is_built(
+    table: type, count: object, error: type[Exception]
+):
+    """SPEC-C20.7: A bound below 1 would answer every search as cut, and `'5'`, `5.0` or `True` would compare as
+    something other than the bound the integrator meant; found at start-up, not on a user's request. A bound of 1
+    builds, so the errors are the option's own, not Python's for a keyword the table does not take."""
+    built(table, max_filtered_count=1)
+    with pytest.raises(error, match='max_filtered_count'):
+        built(table, max_filtered_count=count)
 
 
 @pytest.mark.parametrize('table', TABLES)

@@ -70,6 +70,49 @@ With the sync client (`redis.Redis`), the same methods without `async` and `awai
 - The scope caveat above applies, and a store that several processes share widens it: rows scoped by session state
   share a total across every process that uses the store, so give each such scope a store of its own.
 
+## A bounded filtered count
+
+On SQL a search that many rows match is as slow as its filtered count: the count reads every match, about 0.4 s per
+million rows, while the page stops at its last row. `max_filtered_count` bounds that count on an `SQLTable` or a
+`MongoTable`:
+
+```python
+people = SQLTable(people_table, columns, max_filtered_count=10_000)
+```
+
+- Past 10,000 matches, `recordsFiltered` is 10,000 and the answer carries `"recordsFilteredBounded": true`; the pages
+  are the first 10,000 matches in the request's order, and a page from `start` 10,000 on is empty. With 10,000 matches
+  or fewer the count is exact and the key is `false`. A request that filters nothing beyond the base filter and the
+  scope is not bounded: its count is the total (PRD-C8).
+- A request for all rows (`length` -1) of a bounded search, from a `start` before 10,000, is refused with
+  `page_out_of_range`, as its rows would be cut short.
+- Only the filtered count is bounded. `recordsTotal`, the total cache and the counts of SearchPanes and ColumnControl
+  stay exact, and cost what they did (decision [021](decisions/021-the-cost-of-the-option-lists.md)), so a pane can
+  show a count above the bound.
+- A search that few rows match is not made faster: its page reads the table to find them.
+- The key is not sent by a table without the option, nor on a refusal that carries no counts.
+
+DataTables has no count that means "at least", so its info line would say "of 10,000 entries". The info callback can
+say more:
+
+```js
+new DataTable('#people', {
+  serverSide: true,
+  ajax: { url: '/people', type: 'POST' },
+  infoCallback: function (settings, start, end, max, total, pre) {
+    const json = new DataTable.Api(settings).ajax.json();
+    return json && json.recordsFilteredBounded
+      ? `Showing ${start} to ${end} of more than ${total.toLocaleString()} entries`
+      : pre;
+  },
+});
+```
+
+The snippet follows DataTables' reference for `infoCallback` and `ajax.json()`; it was not run in a browser.
+
+Source: PRD-C20; decision [026](decisions/026-the-bounded-filtered-count.md); the docstrings of `SQLTable` and
+`MongoTable`.
+
 ## Row hooks
 
 `RowHooks` changes the rows a table returns. Each hook takes the row as a dict keyed by the columns' client-facing

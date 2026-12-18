@@ -94,7 +94,10 @@ from ._plan import OneOf
 from ._plan import Part
 from ._plan import Plan
 from ._plan import Range
+from ._plan import bounded_count
+from ._plan import bounded_length
 from ._plan import check_declaration
+from ._plan import check_max_filtered_count
 from ._plan import check_max_options
 from ._plan import check_name
 from ._plan import check_options
@@ -195,7 +198,9 @@ _untested_logged: set[tuple[str, str]] = set()
 class _Statements:
     total: Select[int]
     filtered: Select[int]
-    page: _Rows
+    #: None when the page holds no row, a bounded search's from the bound on (PRD-C20): SQL Server refuses a FETCH of
+    #: 0 rows (error 10744, MEASURED in CI on 2022 and 2025)
+    page: _Rows | None
     #: Nothing narrows the rows beyond the base filter and the scope: the total is the filtered count too (PRD-C8)
     unfiltered: bool
     #: A request for all rows: its filtered count decides whether every row is answered (PRD-P13), so it is never read
@@ -263,6 +268,11 @@ class SQLTable:
         searchbuilder_options: Whether every answer that is not refused carries SearchBuilder's option lists
             (PRD-R8): set it when the page's SearchBuilder offers only columns declared ``options=True`` and dates.
             Raises ``TypeError`` unless a bool.
+        max_filtered_count: Bounds the filtered count of a request that filters (PRD-C20): past this many matches,
+            ``recordsFiltered`` is this number, ``recordsFilteredBounded`` is True, and the pages are the first this
+            many matches, so a search that many rows match counts this many and one more instead of all of them.
+            ``None``, the default, counts every match and leaves the key out. Raises ``TypeError`` or ``ValueError``
+            unless None or a whole number of at least 1.
     """
 
     _source: FromClause
@@ -284,9 +294,11 @@ class SQLTable:
         max_options: int = MAX_OPTIONS,
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
+        max_filtered_count: int | None = None,
     ) -> None:
         self._options_cache: OptionsCache | None = check_options_cache(options_cache)
         self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
+        self._bound: int | None = check_max_filtered_count(max_filtered_count)
         self._source = _check_source(source)
         self._columns = tuple(columns)
         _check_columns(self._columns)
@@ -343,11 +355,15 @@ class SQLTable:
         except InvalidFilterError as found:
             plain = self._plain(lists.columns(refused=True), scope, dialect)
             return await self._with_lists(refused(params, found), waits, lists, plain, {})
-        total, filtered = await self._counts(waits, statements)
-        if (refusal := too_many_rows(params, total, filtered, params.max_length)) is not None:
+        total, counted = await self._counts(waits, statements)
+        filtered, bounded = bounded_count(counted, self._bound, filters=not statements.unfiltered)
+        if (refusal := too_many_rows(params, total, filtered, params.max_length, bounded)) is not None:
             return await self._with_lists(refusal, waits, lists, statements.plain, {})
-        result = await waits.execute(statements.page)
-        response = self._response(params, total, filtered, result.mappings().all())
+        rows: Sequence[RowMapping] = (
+            () if statements.page is None else (await waits.execute(statements.page)).mappings().all()
+        )
+        response = self._response(params, total, filtered, rows)
+        response.recordsFilteredBounded = bounded
         response.searchPanes, kept = await self._option_lists(params, waits, statements, lists.panes)
         return await self._with_lists(response, waits, lists, statements.plain, kept)
 
@@ -374,11 +390,14 @@ class SQLTable:
         conditions = [condition for _, condition in built]
         filtered_rows = filtered_rows.where(*conditions)
         mistakes.raise_first()
-        filtered = select(func.count()).select_from(filtered_rows.subquery())
+        # A bounded count reads at most one match past the bound (PRD-C20)
+        counted = filtered_rows if self._bound is None or not conditions else filtered_rows.limit(self._bound + 1)
+        filtered = select(func.count()).select_from(counted.subquery())
         # All rows are asked for at most the maximum: the filtered count, run first, refuses any more (PRD-P13)
         all_rows = params.length == ALL_ROWS
         length = params.max_length if all_rows else params.length
-        page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(length)
+        length = bounded_length(length, params.start, self._bound, filters=bool(conditions))
+        page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(length) if length else None
         last_key, last = request.last_pane or (None, None)
         without_last = [condition for node, condition in built if node is not last]
         counts = {

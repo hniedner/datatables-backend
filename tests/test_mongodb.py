@@ -84,6 +84,7 @@ class Calls:
         self.collections: list[str] = []
         self.calls: list[tuple[str, Any]] = []
         self.aggregate_options: list[dict[str, Any]] = []  # the keyword options of each `aggregate`, in order
+        self.count_options: list[dict[str, Any]] = []  # the keyword options of each `count_documents`, in order
 
     @property
     def finds(self) -> list[dict[str, Any]]:
@@ -114,12 +115,15 @@ class Collection:
     def cursor(self) -> Any:
         return iter(self.calls.documents)
 
-    def count(self, query: Mapping[str, Any]) -> int:
+    def count(self, query: Mapping[str, Any], options: dict[str, Any]) -> int:
+        """The counter's number, at most the ``limit`` the count was sent with, as MongoDB answers it (0 is none)."""
         self.calls.calls.append(('count', query))
-        return self.calls.counter(query)
+        self.calls.count_options.append(options)
+        counted, limit = self.calls.counter(query), options.get('limit')
+        return min(counted, limit) if limit else counted
 
-    def count_documents(self, query: Mapping[str, Any]) -> int:
-        return self.count(query)
+    def count_documents(self, query: Mapping[str, Any], **options: Any) -> int:
+        return self.count(query, options)
 
     def aggregate(self, pipeline: list[dict[str, Any]], **options: Any) -> Any:
         self.calls.calls.append(('aggregate', pipeline))
@@ -142,8 +146,8 @@ class AsyncCollection(Collection):
     def cursor(self) -> Any:
         return AsyncCursor(self.calls.documents)
 
-    async def count_documents(self, query: Mapping[str, Any]) -> int:  # type: ignore[override]
-        return self.count(query)
+    async def count_documents(self, query: Mapping[str, Any], **options: Any) -> int:  # type: ignore[override]
+        return self.count(query, options)
 
     async def aggregate(self, pipeline: list[dict[str, Any]], **options: Any) -> Any:  # type: ignore[override]
         """PyMongo 4.13+: awaiting `aggregate` gives the cursor, whose `to_list` is awaited again."""
@@ -369,6 +373,105 @@ async def test_a_total_cache_is_shared_only_by_the_same_limits(mode: str):
     other = database(mode, name='other')
     await fetch(mine, params, other, {'t': 1})
     assert len(other.limits_counts()) == 1
+
+
+# -- a bounded filtered count (`max_filtered_count`) ---
+
+#: A search: `no_search_counter` counts 3 matches for it, of 40 documents
+SEARCH: dict[str, Any] = {'search': {'value': 'ann'}}
+BOUNDED = 'recordsFilteredBounded'
+
+
+def bounded(count: int) -> MongoTable:
+    """`table`'s columns, its filtered count bounded at ``count``. The option goes in through a mapping so that a table
+    without it fails each test at this one call, with Python's own ``unexpected keyword argument``."""
+    options: dict[str, Any] = {'max_filtered_count': count}
+    return MongoTable('people', COLUMNS, **options)
+
+
+@MODES
+@pytest.mark.parametrize(
+    ('bound', 'answer'), [(2, (40, 2, True)), (3, (40, 3, False))], ids=['more-than-the-bound', 'exactly-the-bound']
+)
+async def test_a_bounded_search_counts_at_most_one_more_than_the_bound(
+    mode: str, bound: int, answer: tuple[int, int, bool]
+):
+    """SPEC-C20.1, SPEC-C20.2: the filtered count of a search is sent `limit` one more than the bound, so it reads no
+    more matches than it needs; the total's count is sent none. 3 matches, bounded at 2, answer `recordsFiltered` 2 and
+    the key true; bounded at 3 the exact count and false. Catches a full count, a bounded total, a limit at the bound
+    itself, which could not tell N matches from more, and an off-by-one that calls exactly N bounded."""
+    db = database(mode)
+    response = (await fetch(bounded(bound), request(*NAMES, **SEARCH), db)).to_dict()
+    sent = [(query == {}, options) for query, options in zip(db.counts, db.count_options, strict=True)]
+    assert sorted(sent, key=lambda pair: pair[0]) == [(False, {'limit': bound + 1}), (True, {})]
+    assert (response['recordsTotal'], response['recordsFiltered'], response.get(BOUNDED)) == answer
+
+
+@MODES
+async def test_a_request_that_filters_nothing_beyond_the_scope_counts_once_without_a_limit_and_pages_past_the_bound(
+    mode: str,
+):
+    """SPEC-C20.3, PRD-C8: with nothing beyond the base filter and the scope, the one count is the total, sent no limit,
+    and the key says it is not cut; a page past the bound is read as asked. Catches a bound on the total, a scope taken
+    for a search, and a page cut at the bound when the count was not."""
+    db = database(mode, {'name': 'Ann'})
+    response = (await fetch(bounded(2), request(*NAMES, start=5, length=10), db, {'tenant': 'a'})).to_dict()
+    assert db.count_options == [{}]
+    assert [(find['skip'], find['limit']) for find in db.finds] == [(5, 10)]
+    assert (response['recordsTotal'], response['recordsFiltered'], response.get(BOUNDED)) == (40, 40, False)
+
+
+@MODES
+@pytest.mark.parametrize(
+    ('bound', 'start', 'length', 'limit'),
+    [(2, 1, 10, 1), (2, 0, 1, 1), (3, 1, 1, 1)],
+    ids=['cut-at-the-bound', 'shorter-than-the-bound', 'a-middle-page'],
+)
+async def test_the_find_of_a_search_ends_at_the_bound(mode: str, bound: int, start: int, length: int, limit: int):
+    """SPEC-C20.4: a search's page is cut at the bound: bounded at 2, from `start` 1 it reads 1 document; a page shorter
+    than the cut keeps its `length`; a middle page (bounded at 3, `start` 1, `length` 1) reads its one document. Catches
+    a page that reads past the count it answers with, which a pager could not reach, a cut that ignores `length`, and a
+    cut measured from the first document instead of `start`."""
+    db = database(mode)
+    await fetch(bounded(bound), request(*NAMES, start=start, length=length, **SEARCH), db)
+    assert (db.finds[0]['skip'], db.finds[0]['limit']) == (start, limit)
+
+
+@MODES
+@pytest.mark.parametrize('start', [2, 3], ids=['at-the-bound', 'past-the-bound'])
+async def test_a_page_of_a_search_at_the_bound_is_empty_and_reads_no_documents(mode: str, start: int):
+    """SPEC-C20.4, PRD-C3: `start` 2 or 3 on a search bounded at 2 is the empty page with both counts and the key,
+    though more documents match, and no `find` is sent. Catches the documents past the bound answered, and a `find` with
+    the limit 0, which MongoDB reads as no limit, or a negative one."""
+    db = database(mode, {'name': 'Ann'})
+    response = (await fetch(bounded(2), request(*NAMES, start=start, length=10, **SEARCH), db)).to_dict()
+    assert db.finds == []
+    assert (response['data'], response['recordsTotal'], response['recordsFiltered'], response.get(BOUNDED)) == (
+        [],
+        40,
+        2,
+        True,
+    )
+
+
+@MODES
+@pytest.mark.parametrize(
+    ('bound', 'answer'),
+    [(2, ('page_out_of_range', 2, True, [])), (3, (None, 3, False, [3]))],
+    ids=['bounded', 'exact'],
+)
+async def test_all_rows_of_a_bounded_search_are_refused_and_of_an_exact_one_answered(
+    mode: str, bound: int, answer: tuple[str | None, int, bool, list[int]]
+):
+    """SPEC-C20.5, PRD-P13: all rows (`length` -1) are never cut short, so a search whose count was cut at 2 is refused
+    with `page_out_of_range`, the counts and the key, and no `find`, though 2 rows are far below the request's maximum
+    of 1000; one whose exact 3 fit reads them. Catches all rows answered with the first N matches, and all rows refused
+    whenever the table is bounded."""
+    db = database(mode, {'name': 'Ann'})
+    response = (await fetch(bounded(bound), request(*NAMES, length=-1, **SEARCH), db)).to_dict()
+    found = (response.get('errorCode'), response['recordsFiltered'], response.get(BOUNDED))
+    assert (*found, [find['limit'] for find in db.finds]) == answer
+    assert response['recordsTotal'] == 40
 
 
 # -- the clauses ---

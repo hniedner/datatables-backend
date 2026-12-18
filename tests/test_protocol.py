@@ -1635,6 +1635,7 @@ def test_a_response_holds_exactly_the_fields_datatables_and_the_error_use():
         'draw',
         'recordsTotal',
         'recordsFiltered',
+        'recordsFilteredBounded',
         'data',
         'error',
         'errorCode',
