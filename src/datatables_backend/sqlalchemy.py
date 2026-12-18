@@ -1427,10 +1427,11 @@ def _utc_midnight_oracle(element: _utc_midnight, compiler: SQLCompiler, **kw: ob
 
 class _DayStart(FunctionElement[datetime]):
     """The midnight that bounds a datetime column's day (``_days``), bound as the column's type. SQLite holds a datetime
-    as text, which SQLAlchemy writes with a fraction (``2024-03-05 00:00:00.000000``) but Django, raw SQL and most
-    other writers without one (``2024-03-05 00:00:00``), which sorts before it; so on SQLite a bound in that default
-    layout loses its fraction, and then sorts at or before every spelling of that midnight. A bound in any other layout,
-    a type's own ``storage_format`` among them, is left as it is (#494)."""
+    as text, which SQLAlchemy writes as ``2024-03-05 00:00:00.000000``, Django, raw SQL and most other writers as
+    ``2024-03-05 00:00:00``, and some as the bare day ``2024-03-05``; each sorts before the one before it. So on SQLite
+    a bound in SQLAlchemy's default layout is cut to its day, which sorts at or before every spelling of that midnight
+    and after every time of the day before. A bound in any other layout, a type's own ``storage_format`` among them, is
+    left as it is (#494)."""
 
     type: TypeEngine[datetime] = DateTime()
     inherit_cache: bool | None = True
@@ -1444,7 +1445,7 @@ def _day_start_default(element: _DayStart, compiler: SQLCompiler, **kw: object) 
 @compiles(_DayStart, 'sqlite')
 def _day_start_sqlite(element: _DayStart, compiler: SQLCompiler, **kw: object) -> str:
     bound = compiler.process(element.clauses, **kw)
-    return f"CASE WHEN substr({bound}, 20) = '.000000' THEN substr({bound}, 1, 19) ELSE {bound} END"
+    return f"CASE WHEN substr({bound}, 11) = ' 00:00:00.000000' THEN substr({bound}, 1, 10) ELSE {bound} END"
 
 
 class _day_text(FunctionElement[str]):  # noqa: N801

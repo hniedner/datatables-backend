@@ -3133,21 +3133,21 @@ def test_a_condition_that_reaches_the_last_day_has_no_upper_bound(
 @pytest.mark.parametrize(
     ('search', 'expected'),
     [
-        (criterion('at', '=', '2024-03-05'), [1, 2]),
+        (criterion('at', '=', '2024-03-05'), [1, 2, 5]),
         (criterion('at', '<', '2024-03-05'), [4]),
-        (criterion('at', '>=', '2024-03-06'), [3]),
-        (criterion('at', 'between', '2024-03-05', '2024-03-05'), [1, 2]),
-        ({'column_search': {'at': {'multi_values': ['2024-03-05']}}}, [1, 2]),
+        (criterion('at', '>=', '2024-03-06'), [3, 6]),
+        (criterion('at', 'between', '2024-03-05', '2024-03-06'), [1, 2, 3, 5, 6]),
+        ({'column_search': {'at': {'multi_values': ['2024-03-05']}}}, [1, 2, 5]),
     ],
 )
 def test_a_sqlite_datetime_stored_without_a_fraction_keeps_its_day_at_midnight(
     session: Session, field: str, search: dict[str, Any], expected: list[int]
 ):
-    """#494, PRD-F21: SQLite holds a datetime as text, and a writer other than SQLAlchemy (Django, raw SQL) stores
-    midnight as `2024-03-05 00:00:00`, with no fraction, where SQLAlchemy writes `.000000`. Rows 1 and 3 hold midnight so
-    written, row 2 noon and row 4 the evening before; each must fall on its own day, on a naive and an aware column.
-    Catches a day's bound sent as `00:00:00.000000`, which sorts after the stored text and moves midnight to the day
-    before."""
+    """#494, PRD-F21: SQLite holds a datetime as text, and writers spell midnight three ways: SQLAlchemy as
+    `2024-03-05 00:00:00.000000`, Django and raw SQL as `2024-03-05 00:00:00`, some as the bare day `2024-03-05`.
+    Rows 1 and 3 hold midnight with no fraction, row 5 with one, row 6 as the bare day, row 2 noon and row 4 the
+    evening before; each must fall on its own day, on a naive and an aware column. Catches a day's bound sent as
+    `00:00:00.000000`, which sorts after the shorter spellings and moves their midnight to the day before."""
     if session.get_bind().dialect.name != 'sqlite':
         pytest.skip('#494 is about the text SQLite stores; the other databases store a datetime as a datetime')
     stamps = Table(
@@ -3158,18 +3158,24 @@ def test_a_sqlite_datetime_stored_without_a_fraction_keeps_its_day_at_midnight(
         SQLColumn('aware', DateTime(timezone=True)),
     )
     stamps.create(session.connection())
-    for key, stored in enumerate(
-        ['2024-03-05 00:00:00', '2024-03-05 12:00:00', '2024-03-06 00:00:00', '2024-03-04 23:00:00'], 1
-    ):
-        session.execute(text('INSERT INTO dtb_test_stamps VALUES (:id, :at, :at)'), {'id': key, 'at': stored})
+    stored = [
+        '2024-03-05 00:00:00',
+        '2024-03-05 12:00:00',
+        '2024-03-06 00:00:00',
+        '2024-03-04 23:00:00',
+        '2024-03-05 00:00:00.000000',
+        '2024-03-06',
+    ]
+    for key, at in enumerate(stored, 1):
+        session.execute(text('INSERT INTO dtb_test_stamps VALUES (:id, :at, :at)'), {'id': key, 'at': at})
     shown = SQLTable(stamps, [Column('id'), Column('at', field=field)])
     assert ids(shown.fetch_sync(request('id', 'at', **search), session)) == expected
 
 
 def test_a_sqlite_datetime_of_a_storage_format_of_its_own_keeps_its_day(session: Session):
-    """#494: the bound of a day loses its fraction only in SQLAlchemy's own layout; a type with a `storage_format` of
-    its own, here one whose day starts past the 19th character, is compared as its type writes it. Catches a bound cut
-    at 19 characters whatever its layout, which here cuts both bounds of the day to the same text and finds no row."""
+    """#494: the bound of a day is cut to its day only in SQLAlchemy's own layout; a type with a `storage_format` of
+    its own, here one whose day starts past the 10th character, is compared as its type writes it. Catches a bound cut
+    whatever its layout, which here cuts both bounds of the day to the same text and finds no row."""
     if session.get_bind().dialect.name != 'sqlite':
         pytest.skip('#494 is about the text SQLite stores; the other databases store a datetime as a datetime')
     stored = sqlite.DATETIME(
