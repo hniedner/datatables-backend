@@ -1,7 +1,8 @@
 """The MongoDB backend (PRD-M1): the calls it makes on the database, and the rows it builds from the documents given.
 
 A recording database stands in for the server and answers each `find` with the documents it was given, each
-`count_documents` with a number it computes and each `aggregate` with the groups a test gives it. It evaluates no filter: an emulator would repeat the code's own
+`count_documents` with a number it computes and each `aggregate` with the groups a test gives it, keeping the options
+the `aggregate` was sent with. It evaluates no filter: an emulator would repeat the code's own
 assumptions, so these tests pin what is sent; whether MongoDB reads the documents as intended is what the measurements
 named in `spec/api.md` (SPEC-M1.4, SPEC-M1.5) and the later live tests are for.
 """
@@ -82,6 +83,7 @@ class Calls:
         self.groups = groups
         self.collections: list[str] = []
         self.calls: list[tuple[str, Any]] = []
+        self.aggregate_options: list[dict[str, Any]] = []  # the keyword options of each `aggregate`, in order
 
     @property
     def finds(self) -> list[dict[str, Any]]:
@@ -119,8 +121,9 @@ class Collection:
     def count_documents(self, query: Mapping[str, Any]) -> int:
         return self.count(query)
 
-    def aggregate(self, pipeline: list[dict[str, Any]]) -> Any:
+    def aggregate(self, pipeline: list[dict[str, Any]], **options: Any) -> Any:
         self.calls.calls.append(('aggregate', pipeline))
+        self.calls.aggregate_options.append(options)
         return iter(self.calls.groups(pipeline))
 
 
@@ -142,9 +145,10 @@ class AsyncCollection(Collection):
     async def count_documents(self, query: Mapping[str, Any]) -> int:  # type: ignore[override]
         return self.count(query)
 
-    async def aggregate(self, pipeline: list[dict[str, Any]]) -> Any:  # type: ignore[override]
+    async def aggregate(self, pipeline: list[dict[str, Any]], **options: Any) -> Any:  # type: ignore[override]
         """PyMongo 4.13+: awaiting `aggregate` gives the cursor, whose `to_list` is awaited again."""
         self.calls.calls.append(('aggregate', pipeline))
+        self.calls.aggregate_options.append(options)
         return AsyncCursor(self.calls.groups(pipeline))
 
 
@@ -850,6 +854,61 @@ async def test_a_refused_answer_carries_column_controls_lists_only_read_under_th
     assert response.columnControl is not None
     assert set(response.columnControl) == set(LISTED_NAMES) - {'born'}
     assert (response.searchPanes, response.searchBuilder) == (None, None)
+
+
+#: The hint of a list read in the collection's own order, and what `hints` records for an `aggregate` sent without one
+NATURAL = {'$natural': 1}
+NO_HINT = 'no hint'
+
+
+def hints(db: Database) -> list[tuple[str, int, Any]]:
+    """Each `aggregate` sent, in order, as the field it groups, the number of clauses its `$match` holds besides the two
+    type tests (the limits, then the request's filters) and its `hint` option, `NO_HINT` when it has none, so that a
+    `hint` of None is told from no `hint`."""
+    return [
+        (field_of(stages), len(stages[0]['$match']['$and']) - 2, options.get('hint', NO_HINT))
+        for stages, options in zip(db.aggregates, db.aggregate_options, strict=True)
+    ]
+
+
+@MODES
+async def test_a_list_with_no_clause_is_read_in_the_collections_natural_order(mode: str):
+    """#478: with no base filter, no scope and no filter, each list's `aggregate` is hinted `{'$natural': 1}`: with an
+    index on the listed field MongoDB's planner otherwise walks the whole index and fetches every document, 4 times
+    slower than reading the collection. Catches a list sent without the hint, and a hint sent only for some
+    extensions' lists."""
+    listed = MongoTable('people', LISTED, searchbuilder_options=True)
+    db = database(mode, groups=answering(LIST_ANSWERS))
+    await fetch(listed, request(*LISTED_NAMES, **PANES), db)
+    assert hints(db) == [(field, 0, NATURAL) for field in LISTED_KINDS]
+
+
+@pytest.mark.parametrize('limit', ['base_filter', 'scope'])
+@MODES
+async def test_a_list_under_a_limit_is_sent_without_a_hint(mode: str, limit: str):
+    """#478: a list under the base filter or the scope is sent with no `hint`, so that the planner may read the limit
+    by its index (5 to 20 times faster than reading the collection, as measured in the issue). Catches a hint sent on
+    every list, one decided by the base filter alone (a tenant's scope then scans the whole collection), and a `hint`
+    of None (PyMongo puts it into the command as a null hint)."""
+    clause = {'team': 7}
+    base = clause if limit == 'base_filter' else None
+    listed = MongoTable('people', LISTED, base_filter=base, searchbuilder_options=True)
+    db = database(mode, groups=answering(LIST_ANSWERS, limits=1))
+    await fetch(listed, request(*LISTED_NAMES, **PANES), db, clause if limit == 'scope' else None)
+    assert hints(db) == [(field, 1, NO_HINT) for field in LISTED_KINDS]
+
+
+@MODES
+async def test_searchpanes_counts_under_the_requests_filters_are_sent_without_a_hint(mode: str):
+    """#478: with `cascade` and a selection, and no base filter or scope, each pane's counts are read under the
+    request's filters with no `hint`, though the lists beside them have no clause; two panes are selected, so that the
+    one `searchPanesLast` names, counted without its own selection, still has a clause. Catches a hint decided by the limits
+    (the base filter and the scope) instead of the clauses the `aggregate` holds."""
+    selected = {'searchPanes': {'name': ['Bo'], 'active': ['true']}, 'searchPanesLast': 'active'}
+    db = database(mode, groups=answering(LIST_ANSWERS, {'name': [group('Bo', 1)]}))
+    await fetch(MongoTable('people', LISTED), request(*LISTED_NAMES, **selected, **CASCADE), db)
+    counts = [(field, hint) for field, clauses, hint in hints(db) if clauses]
+    assert counts == [(field, NO_HINT) for field in LISTED_KINDS]
 
 
 # -- the declaration ---

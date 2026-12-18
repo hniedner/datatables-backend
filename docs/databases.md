@@ -1228,6 +1228,22 @@ in CI) unless an entry says otherwise.
   `test_a_list_leaves_out_arrays_and_merges_a_number_of_three_types`, SPEC-M1.18, SPEC-M1.11).
 - **Requirement:** PRD-O2, PRD-R8.
 
+### An index on a listed field does not serve its list
+
+- **What you see:** a list (SearchPanes, ColumnControl, SearchBuilder) reads every document its clauses leave, with or
+  without an index on the listed field: a list with no clause (no `base_filter`, `scope` or request filter) is read in
+  the collection's natural order, as MongoDB's planner otherwise walked the whole index of the field and fetched every
+  document through it: 4.5 times slower than the scan for the list's `aggregate` alone at 1 million documents. A list under a clause (a cascade's or a selection's counts, a
+  `base_filter`, a `scope`) is planned by MongoDB, and an index on the clause's field makes it fast; an index on the
+  listed field alone made it slower than no index at all.
+- **What to do:** index the fields a page filters by (the `base_filter` and `scope` fields, and the SearchPanes fields
+  a cascade selects in), and the fields it sorts by; an index on a listed field serves its filters and sorts, not its
+  list. The `OptionsCache` (PRD-C19) keeps a list between draws.
+- **How it is known:** MEASURED 2026-12-17 on MongoDB 9.0.9 at 1 and 10 million documents, pinned by `tests/test_mongodb_live.py`
+  (`test_a_list_with_no_clause_reads_the_collection_and_not_the_index_of_its_field`)
+  (`docs/decisions/025-the-cost-of-mongodb.md`, #478).
+- **Requirement:** PRD-R8, PRD-C19.
+
 ### The global search skips number and date columns
 
 - **What you see:** as on OpenSearch, only string columns take part in the global search, and a column search on a
