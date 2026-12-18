@@ -1309,11 +1309,13 @@ def _days(column: _Expr, start: date | None, end: date | None) -> ColumnElement[
     carries a zone."""
     sql_type = _stored_type(column)
 
-    def at(day: date) -> date | datetime | _utc_midnight:
+    def at(day: date) -> date | _DayStart:
         if not isinstance(sql_type, DateTime):
             return day
         midnight = datetime(day.year, day.month, day.day)
-        return _utc_midnight(literal(midnight.replace(tzinfo=UTC), column.type)) if _aware(sql_type) else midnight
+        aware = _aware(sql_type)
+        bound = literal(midnight.replace(tzinfo=UTC) if aware else midnight, column.type)
+        return _DayStart(_utc_midnight(bound) if aware else bound)
 
     parts: list[ColumnElement[bool]] = []
     if start is not None:
@@ -1442,6 +1444,29 @@ def _utc_midnight_default(element: _utc_midnight, compiler: SQLCompiler, **kw: o
 def _utc_midnight_oracle(element: _utc_midnight, compiler: SQLCompiler, **kw: object) -> str:
     midnight = compiler.process(element.clauses, **kw)
     return f"FROM_TZ(CAST({midnight} AS TIMESTAMP), '+00:00')" if _zoned_on_oracle(element, compiler) else midnight
+
+
+class _DayStart(FunctionElement[datetime]):
+    """The midnight that bounds a datetime column's day (``_days``), bound as the column's type. SQLite holds a datetime
+    as text, which SQLAlchemy writes as ``2024-03-05 00:00:00.000000``, Django, raw SQL and most other writers as
+    ``2024-03-05 00:00:00``, and some as the bare day ``2024-03-05``; each sorts before the one before it. So on SQLite
+    a bound in SQLAlchemy's default layout is cut to its day, which sorts at or before every spelling of that midnight
+    and after every time of the day before. A bound in any other layout, a type's own ``storage_format`` among them, is
+    left as it is (#494)."""
+
+    type: TypeEngine[datetime] = DateTime()
+    inherit_cache: bool | None = True
+
+
+@compiles(_DayStart)
+def _day_start_default(element: _DayStart, compiler: SQLCompiler, **kw: object) -> str:
+    return compiler.process(element.clauses, **kw)
+
+
+@compiles(_DayStart, 'sqlite')
+def _day_start_sqlite(element: _DayStart, compiler: SQLCompiler, **kw: object) -> str:
+    bound = compiler.process(element.clauses, **kw)
+    return f"CASE WHEN substr({bound}, 11) = ' 00:00:00.000000' THEN substr({bound}, 1, 10) ELSE {bound} END"
 
 
 class _day_text(FunctionElement[str]):  # noqa: N801

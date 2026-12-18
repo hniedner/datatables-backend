@@ -4,7 +4,7 @@ A recording database stands in for the server and answers each `find` with the d
 `count_documents` with a number it computes and each `aggregate` with the groups a test gives it, keeping the options
 the `aggregate` was sent with. It evaluates no filter: an emulator would repeat the code's own
 assumptions, so these tests pin what is sent; whether MongoDB reads the documents as intended is what the measurements
-named in `spec/api.md` (SPEC-M1.4, SPEC-M1.5) and the later live tests are for.
+named in v1.2.0's `spec/api.md` (SPEC-M1.4, SPEC-M1.5) and the later live tests are for.
 """
 
 from collections.abc import Callable
