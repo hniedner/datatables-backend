@@ -15,7 +15,8 @@ and the versioning policy is in the README.
 - The FastAPI dependency's 422 body carries `detail.event` (`datatables_request_malformed` or
   `datatables_length_refused`) and `detail.parameter` when the error names one, so a client tells the mistakes apart
   without reading `message`; the OpenAPI description, `docs/rules.md` and the Flask, Django and plain-route recipes
-  carry them too. SvelteDT's answer set gains the two keys on its 422.
+  carry them too. SvelteDT's answer set gains the two keys on its 422. A client that checks the body's exact keys
+  sees two more; the README's versioning section now says a minor release may add a key and never removes one.
 - `TotalStore` and `AsyncTotalStore` take their parameters by position, so a store may name them as it likes.
 - The SQL backend logs one WARNING, `datatables_untested_backend`, the first time a process answers from a dialect and
   driver that CI does not run, naming them; its engine-specific SQL falls back to generic forms there. The server's

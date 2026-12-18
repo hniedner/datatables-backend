@@ -292,10 +292,12 @@ Each database or search server, with the drivers the library knows, has one of t
 > dependency, and its notes say so. The same holds on the wire: a minor release may answer a request that an earlier one
 > refused; what an accepted request means, the shape of the answer (the 422 and 400 bodies included) and the set of
 > error codes change only in a major release whose notes say so. So do the names of the OpenAPI document's components
-> (such as `DataTablesMalformedRequest`) and the log event names ([usage][usage]). Two exceptions, each stated in the
-> notes of the release that makes it: a patch or minor release may refuse a request to close a security hole; and it may
-> correct an answer that was wrong, or refuse a number that the database or the library cannot represent, since such an
-> answer was never promised.
+> (such as `DataTablesMalformedRequest`) and the log event names ([usage][usage]). Adding a key to an answer or to the
+> 422 or 400 body is not a change of shape: a minor release may add one, and its notes name it; a key is removed,
+> renamed or given another type only in a major release. Two exceptions, each stated in the notes of the release that
+> makes it: a patch or minor release may refuse a request to close a security hole; and it may correct an answer that
+> was wrong, or refuse a number that the database or the library cannot represent, since such an answer was never
+> promised.
 
 Other backends are not a supported extension point: a backend outside this repository would have to import the plan's
 nodes (`datatables_backend._plan`), which are private and may change in any release.
