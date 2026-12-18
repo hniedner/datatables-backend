@@ -9,6 +9,7 @@ from 1.0. A break in commits typed ``fix:`` would release as a patch.
 (their merge base) with HEAD, both read from git (not the working tree), with ``griffe.find_breaking_changes``: a
 removed public name, a removed or renamed parameter, a parameter that changes kind or loses its default, a new required
 parameter, a removed attribute. Private names (a leading underscore, a private module) and additions are never a break.
+A change the owner accepted as no break is left out by name (``POSITIONAL_ONLY``).
 griffe 2.4 does not compare annotations, so a changed parameter, attribute or return type, or a Pydantic field made
 required, passes unseen; the notes review is the check there. When BASE is empty or not a commit of the clone it
 compares ``HEAD~1``, as ``check_commits.py`` does. A break that no commit of ``BASE..HEAD`` declares fails: each break
@@ -28,6 +29,12 @@ import griffe
 PACKAGE = 'datatables_backend'
 ESCAPE = re.compile(r'\x1b\[[0-9;]*m')  # griffe colours its explanation
 CONTROL = re.compile(r'[\x00-\x1f\x7f]')  # no other control character reaches a CI log
+# The one change griffe reports that the owner accepted as no break (#456, 2026-12-17): a store's ``get`` and ``put``
+# taking their parameters by position only relaxes a Protocol the library calls by position, so an implementation may
+# name its parameters as it likes and no call the library makes changes.
+POSITIONAL_ONLY = frozenset(
+    f'{PACKAGE}.cache.{store}.{method}' for store in ('TotalStore', 'AsyncTotalStore') for method in ('get', 'put')
+)
 BANG = re.compile(r'^[a-z]+(\([^)]*\))?!: ')
 FOOTER = re.compile(r'^BREAKING[ -]CHANGE(: | #)')
 TOKEN = re.compile(r'^(BREAKING[ -]CHANGE|[A-Za-z0-9_-]+)(: | #)')  # a footer line: `Token: value` or `Token #value`
@@ -39,9 +46,22 @@ def git(*args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
 
 
 def breaks(old: str, new: str) -> list[str]:
-    """One line per break of the public API from the commit ``old`` to the commit ``new``."""
+    """One line per break of the public API from the commit ``old`` to the commit ``new``, the accepted ones aside."""
     before, after = (griffe.load_git(PACKAGE, ref=ref, repo='.', search_paths=['src']) for ref in (old, new))
-    return [CONTROL.sub('?', ESCAPE.sub('', b.explain())) for b in griffe.find_breaking_changes(before, after)]
+    return [
+        CONTROL.sub('?', ESCAPE.sub('', b.explain()))
+        for b in griffe.find_breaking_changes(before, after)
+        if not accepted(b)
+    ]
+
+
+def accepted(breakage: griffe.Breakage) -> bool:
+    """A parameter of a method in ``POSITIONAL_ONLY`` that became positional-only."""
+    return (
+        breakage.kind is griffe.BreakageKind.PARAMETER_CHANGED_KIND
+        and breakage.obj.path in POSITIONAL_ONLY
+        and breakage.new_value.kind is griffe.ParameterKind.positional_only
+    )
 
 
 def declares_break(message: str) -> bool:
