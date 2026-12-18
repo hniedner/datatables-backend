@@ -15,11 +15,13 @@ nav = [
   { "Overview" = "index.md" },
   { "Usage" = "usage.md" },
   { "Rules" = "rules.md" },
+  { "Differences" = "differences.md" },
   { "Databases" = "databases.md" },
   { "DataTables coverage" = "datatables-coverage.md" },
   { "Flask" = "flask.md" },
   { "Django" = "django.md" },
   { "Compared" = "comparison.md" },
+  { "Versioning" = "versioning.md" },
 ]
 
 [project.theme]
