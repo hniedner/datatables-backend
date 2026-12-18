@@ -132,8 +132,10 @@ jobs:
 
   # A pull request that changes `__version__` is a release pull request (a branch name is no sign: past ones were
   # `release/0.1.0rc3`, `release/0.1.0-prep` and `release/0.1.1`): its version must be git-cliff's for the commits it
-  # releases and have a dated CHANGELOG section, as the tag run will check (scripts/check_release.py). Any other pull
-  # request, and a push, is not checked. The `if:` is on the step, not the job, because `gate` fails on a skipped job.
+  # releases and have a dated CHANGELOG section, as the tag run will check (scripts/check_release.py). Only a pull
+  # request into main is checked, since only main is tagged: a merge of main into a release branch brings main's version
+  # and is no release. A push is not checked. The `if:` is on the step, not the job, because `gate` fails on a skipped
+  # job.
   release-version:
     runs-on: ubuntu-latest
     steps:
@@ -145,7 +147,7 @@ jobs:
         with:
           enable-cache: false
       - name: A new version is git-cliff's, with a dated CHANGELOG section
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
         # The merge ref's first parent is the base this merge was built on; the event's base.sha can be stale.
         run: |
           uv run --frozen --only-group release --python 3.14 python scripts/check_release.py pr "$(git rev-parse HEAD^1)"
