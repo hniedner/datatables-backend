@@ -168,3 +168,38 @@ def test_the_script_run_as_ci_runs_it_fails_on_an_undeclared_break(tmp_path: Pat
     )
     assert run.returncode == 1
     assert b'Table.put' in run.stderr
+
+
+STORE = 'src/datatables_backend/cache.py'
+PROTOCOLS = (
+    'class TotalStore:\n    def get(self, key): ...\n    def put(self, key, total): ...\n\n\n'
+    'class OtherStore:\n    def get(self, key): ...\n'
+)
+
+
+@pytest.mark.parametrize(
+    ('change', 'status'),
+    [
+        (('class TotalStore:\n    def get(self, key)', 'class TotalStore:\n    def get(self, key, /)'), 0),
+        (('def put(self, key, total)', 'def put(self, key, total, /)'), 0),
+        (('class OtherStore:\n    def get(self, key)', 'class OtherStore:\n    def get(self, key, /)'), 1),
+        (('    def put(self, key, total): ...\n', ''), 1),
+        (('class TotalStore:\n    def get(self, key)', 'class TotalStore:\n    def get(self, *, key)'), 1),
+    ],
+    ids=[
+        'accepted: get positional-only',
+        'accepted: put positional-only',
+        'same change elsewhere',
+        'put removed',
+        'get keyword-only',
+    ],
+)
+def test_only_the_accepted_change_passes_undeclared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: tuple[str, str], status: int
+) -> None:
+    """#456 made `TotalStore`'s `get` and `put` take their parameters by position only, which relaxes a Protocol the
+    library calls by position (owner 2026-12-17): the check accepts that change by name, and nothing wider, so the same
+    change on another class or any other break of the class still fails."""
+    repo = build_repo(tmp_path, 'v0.1.0', files={'src/datatables_backend/__init__.py': '', STORE: PROTOCOLS})
+    commit(repo, 'feat: x', {STORE: PROTOCOLS.replace(*change)})
+    assert run(repo, monkeypatch, 'HEAD', 'HEAD~1') == status

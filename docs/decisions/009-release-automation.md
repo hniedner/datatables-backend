@@ -242,6 +242,11 @@ next minor at 0.x, the next major from 1.x), for a break that reached main unche
 compares no annotations, so a changed parameter, attribute or return type, or a Pydantic field made required, passes it;
 the notes review is the check there.
 
+**Update, 2026-12-17 (owner):** the check leaves out by name the one change griffe reports that is no break: #456 made
+`TotalStore` and `AsyncTotalStore` take `get`'s and `put`'s parameters by position only, which relaxes a Protocol the
+library calls by position (`POSITIONAL_ONLY` in `scripts/check_api.py`). Any other change, or the same change on
+another class, still counts.
+
 **Costs:** every contributor writes shorter, typed headers; one hook and one CI job; the types are listed in the hook's
 regex and in `cliff.toml`, so a test that the lists agree belongs in #76 (SvelteDT's decision 001 asks the same, READ,
 sveltedt `docs/decisions/001-quality-tooling.md:273-283`).
