@@ -45,7 +45,7 @@ def page_request(
     statuses: tuple[str, ...] = (),
     order: tuple[tuple[int, str], ...] = ((0, 'asc'),),
 ) -> dict[str, Any]:
-    """The request either page builds (DataTables 3.1.6 and 2.3.8 alike), as the nested object it serialises: the first
+    """The request either page builds (DataTables 3.1.8 and 2.3.8 alike), as the nested object it serialises: the first
     ten rows (`start` 0, `length` 10), which a test that reads another page overrides with
     `| {'start': ..., 'length': ...}`."""
     columns: list[dict[str, Any]] = []

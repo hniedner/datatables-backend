@@ -14,7 +14,7 @@ files differ, and on the ColumnControl pages the sort marks' CSS (DataTables 2 h
 | `example_app.py` | The FastAPI application: 120 seeded rows in an in-memory SQLite database, `GET /` for the index, a `GET` for each page, and a route per extension, described in FastAPI's OpenAPI page at `GET /docs`: `POST /items/table` for the ColumnControl pages, `POST /items/panes` (colour and status declared `options=True`) for the SearchPanes pages, `POST /items/builder` (colour, size and status declared `options=True`, the table built with `searchbuilder_options=True`) for the SearchBuilder pages |
 | `index.html` | A link to each page |
 | `dt2.html` | The DataTables 2 page: as `dt3.html`, with jQuery 4.1.0, DataTables 2.3.8 and ColumnControl 1.2.1 (ColumnControl 2 needs DataTables 3) |
-| `dt3.html` | The DataTables 3 page: DataTables 3.1.6 and ColumnControl 2.1.3 from jsDelivr, server-side processing, the global search, a column filter (the colour select) and a ColumnControl list on `status`, and multi-column ordering by Shift+click with each sorted column's place shown beside its arrow and spoken to a screen reader |
+| `dt3.html` | The DataTables 3 page: DataTables 3.1.8 and ColumnControl 2.1.3 from jsDelivr, server-side processing, the global search, a column filter (the colour select) and a ColumnControl list on `status`, and multi-column ordering by Shift+click with each sorted column's place shown beside its arrow and spoken to a screen reader |
 | `dt3_panes.html`, `dt2_panes.html` (`GET /dt3/panes/`, `GET /dt2/panes/`) | The SearchPanes pages: a pane for Colour and one for Status, with `viewTotal`, on Select 4.1.1 and SearchPanes 3.0.1 (DataTables 3) or Select 3.1.3 and SearchPanes 2.3.5 (DataTables 2) |
 | `dt3_builder.html`, `dt2_builder.html` (`GET /dt3/builder/`, `GET /dt2/builder/`) | The SearchBuilder pages: Colour, Size, Added and Status in the builder, on DateTime 2.2.0 and SearchBuilder 2.1.1 (DataTables 3) or DateTime 1.6.3 and SearchBuilder 1.8.4 (DataTables 2); SearchBuilder needs DateTime for a date column |
 | `test_example_app.py` | Starts the application with FastAPI's `TestClient` and replays the requests the pages send |
@@ -43,21 +43,22 @@ not `cascadePanes`, and the SearchBuilder pages no nested group; docs/usage.md d
 ## The CDN files
 
 Pinned, from jsDelivr, each with the SRI hash of the file the npm package holds (`integrity` in the page, FETCHED and
-hashed 2026-11-24 for `dt3.html`, 2026-11-29 for `dt2.html` and 2026-11-30 for the SearchPanes and SearchBuilder pages;
-each file equals the member of the npm tarball, whose integrity equals the registry's):
+hashed 2026-11-24 for `dt3.html`, 2026-11-29 for `dt2.html` and 2026-11-30 for the SearchPanes and SearchBuilder pages,
+and 2026-12-18 for DataTables 3.1.8; each file equals the member of the npm tarball, whose integrity equals the
+registry's):
 
 | Page | Package | File |
 |---|---|---|
-| `dt3.html` | `datatables.net@3.1.6` | `js/dataTables.js` |
+| `dt3.html` | `datatables.net@3.1.8` | `js/dataTables.js` |
 | `dt3.html` | `datatables.net-columncontrol@2.1.3` | `js/dataTables.columnControl.js` |
-| `dt3.html` | `datatables.net-dt@3.1.6` | `css/dataTables.dataTables.css` |
+| `dt3.html` | `datatables.net-dt@3.1.8` | `css/dataTables.dataTables.css` |
 | `dt3.html` | `datatables.net-columncontrol-dt@2.1.3` | `css/columnControl.dataTables.css` |
 | `dt2.html` | `jquery@4.1.0` | `dist/jquery.js` |
 | `dt2.html` | `datatables.net@2.3.8` | `js/dataTables.js` |
 | `dt2.html` | `datatables.net-columncontrol@1.2.1` | `js/dataTables.columnControl.js` |
 | `dt2.html` | `datatables.net-dt@2.3.8` | `css/dataTables.dataTables.css` |
 | `dt2.html` | `datatables.net-columncontrol-dt@1.2.1` | `css/columnControl.dataTables.css` |
-| `dt3_panes.html` | `datatables.net@3.1.6`, `datatables.net-dt@3.1.6` | as `dt3.html` |
+| `dt3_panes.html` | `datatables.net@3.1.8`, `datatables.net-dt@3.1.8` | as `dt3.html` |
 | `dt3_panes.html` | `datatables.net-select@4.1.1` | `js/dataTables.select.js` |
 | `dt3_panes.html` | `datatables.net-searchpanes@3.0.1` | `js/dataTables.searchPanes.js` |
 | `dt3_panes.html` | `datatables.net-select-dt@4.1.1` | `css/select.dataTables.css` |
@@ -67,7 +68,7 @@ each file equals the member of the npm tarball, whose integrity equals the regis
 | `dt2_panes.html` | `datatables.net-searchpanes@2.3.5` | `js/dataTables.searchPanes.js` |
 | `dt2_panes.html` | `datatables.net-select-dt@3.1.3` | `css/select.dataTables.css` |
 | `dt2_panes.html` | `datatables.net-searchpanes-dt@2.3.5` | `css/searchPanes.dataTables.css` |
-| `dt3_builder.html` | `datatables.net@3.1.6`, `datatables.net-dt@3.1.6` | as `dt3.html` |
+| `dt3_builder.html` | `datatables.net@3.1.8`, `datatables.net-dt@3.1.8` | as `dt3.html` |
 | `dt3_builder.html` | `datatables.net-datetime@2.2.0` | `dist/dataTables.dateTime.js`, `dist/dataTables.dateTime.css` |
 | `dt3_builder.html` | `datatables.net-searchbuilder@2.1.1` | `js/dataTables.searchBuilder.js` |
 | `dt3_builder.html` | `datatables.net-searchbuilder-dt@2.1.1` | `css/searchBuilder.dataTables.css` |
@@ -129,8 +130,9 @@ The numbers beside the arrows are drawn by the page, for the eyes only; each hea
 text, as its tooltip and as the `aria-describedby` of its arrows, that says its state and place ("sorted ascending,
 priority 2. Shift+click or Shift+Enter adds this column to the sort."). DataTables itself sets `aria-sort` on the first
 sorted column only. Neither page's own script is run by `uv run pytest` (no browser and no node in CI): in jsdom, on
-2026-11-29, both pages showed the same ranks and texts after a click on Colour and two Shift+clicks on Size, and step 5
-above is the check by hand (where the arrows' colour and the numbers' places can be seen).
+2026-11-29 (DataTables 3.1.6 and 2.3.8), both pages showed the same ranks and texts after a click on Colour and two
+Shift+clicks on Size, as `dt3.html` did again on 3.1.8 on 2026-12-18, and step 5 above is the check by hand (where the
+arrows' colour and the numbers' places can be seen).
 
 ColumnControl's own `order` button needs `ordering: { handler: false }` on the table (its documentation says so):
 with DataTables' header click still on, one click on the button orders twice. Both pages keep the header click.

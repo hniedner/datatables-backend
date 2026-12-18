@@ -5,6 +5,11 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Documentation
+
+- The example's DataTables 3 pages, and the versions the coverage page lists as tested, move from DataTables 3.1.6 to
+  3.1.8. The requests 3.1.8 sends on those pages, captured again, are the same as 3.1.6's.
+
 ## [1.4.1] - 2026-12-18
 
 This release changes only the documentation and the package's metadata. The PyPI page, the README and the
