@@ -5,6 +5,50 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-18
+
+This release adds two opt-in features. `max_filtered_count` bounds the filtered count of an `SQLTable` or a
+`MongoTable`: a search that many rows match counts that many and one more instead of every match, and the answer says
+so in `recordsFilteredBounded`. On 10 million rows a search that 11% of them match took 106 ms instead of 5.1 s on
+SQLite, and 180 ms instead of 4.4 s on PostgreSQL. A `MongoTable` column declared `many=True` reads a field that holds
+an array of scalars: a filter matches any element, the row shows a list, and its option lists have one entry per
+element. A table that uses neither answers as before.
+
+**Upgrade impact:** none; no change to your code is needed. `DTResponse` has a new optional field,
+`recordsFilteredBounded`, which only a table built with `max_filtered_count` sets; every dump leaves it out when it is
+unset, and a route's OpenAPI answer lists it as optional.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Added
+
+- `max_filtered_count` on `SQLTable` and `MongoTable`, off by default (PRD-C20). With it set to N, a request that
+  filters beyond the base filter and the scope counts at most N + 1 matches. Past N, `recordsFiltered` is N, the
+  answer carries `"recordsFilteredBounded": true`, the pages are the first N matches in the request's order, and a page
+  from `start` N on is empty; with N matches or fewer the count is exact and the key is `false`. A request for all rows
+  (`length` -1) of a bounded search, from a `start` before N, is refused with `page_out_of_range`, as its rows would be
+  cut short. `recordsTotal`, the total cache and the option lists' counts stay exact. On 10 million rows, a search that
+  11% of them match took 106 ms instead of 5,062 ms on SQLite and 180 ms instead of 4,415 ms on PostgreSQL, and on
+  MongoDB with an index on the sort key 708 ms instead of 4,589 ms. A search that few rows match is not faster: its page
+  reads the table to find them. `SearchTable` takes no bound, as its exact count costs milliseconds. `docs/usage.md`
+  shows an `infoCallback` that says "more than N entries" (#333, decision 026).
+- `Column(many=True)` on a `MongoTable` reads a field that holds several values, an array of scalars, a scalar counting
+  as an array of one (PRD-D24). A filter matches a document when any element matches, a negation keeps a document none
+  of whose elements match, a range holds when one element meets every bound, and "empty" is a missing or null field,
+  `[]` or only empty elements. Only a string column of several values is in the global search. The row value is always
+  a list. Such a column is not sorted by (`orderable=True` raises `SchemaError`), and `SQLTable` and `SearchTable`
+  raise `SchemaError` for it when they are built (#489).
+- The option lists of a `many=True` column (SearchPanes, ColumnControl, SearchBuilder) have one entry per distinct
+  element, with 1, 1.0 and a Decimal128 `1` as one entry. An entry counts the documents its selection finds, so the
+  counts can add up to more than the number of documents. Such a list took about 3.3 to 3.4 times as long as one of a
+  column of one value, on 1 and 10 million documents (#493, decision 025).
+
+### Documentation
+
+- `docs/usage.md` has a section on the bounded filtered count and one on a MongoDB column of several values;
+  `docs/differences.md`, `docs/databases.md` and PRD section 5 say where the backends differ on them. Decision 026
+  records what the bound saves on SQLite, PostgreSQL and MongoDB.
+
 ## [1.2.1] - 2026-12-18
 
 This release fixes a SQLite day filter that put a datetime stored at midnight on the day before when a writer other
