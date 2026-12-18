@@ -1,7 +1,7 @@
 # 025: The cost of MongoDB
 
 This is the record of what `MongoTable` costs on a large collection, and of issue #478: why a list with no clause is
-read in the collection's natural order. Nothing here is a requirement. Every number is MEASURED on 2026-12-17.
+read in the collection's natural order. Nothing here is a requirement. Every number is MEASURED on 2026-12-17, except those of the last two sections (2026-12-18, UTC).
 
 The finding: an index serves what it serves on SQL (the first page, an equality filter, a page deep in the collection),
 and a case-insensitive search reads every document the other conditions leave, with or without an index (the entry
@@ -123,3 +123,19 @@ global search for a name costs what it did (an earlier draft without that test t
 The text is guarded by type, as an unguarded `$dateToString` fails the whole command on a year outside 0 to 9999 and
 `$toString` on an array on 8.0.40. The way out for an exact, indexed match is SearchBuilder `=`, a SearchPanes
 selection or a `multi_values` list, which stay as they were (`docs/databases.md`).
+
+## The list of a column of several values (#493)
+
+MEASURED 2026-12-18 (UTC), on the same server and VM, with a collection `tagged` of `id`, `city` (one of 300) and
+`tags`, an array of 0 to 4 of 200 words, from a seeded generator; no index but `_id`. The time is the whole
+`fetch_sync` of a page of 10 with SearchPanes lists (`viewCount`), best of three, listing either `city` (one value) or
+`tags` (`many=True`):
+
+| List | 1M | 10M |
+|---|---|---|
+| `city`, one value, 300 entries | 371 ms | 3,774 ms |
+| `tags`, several values, 201 entries | 1,228 ms | 12,742 ms |
+
+The list of a column of several values took about 3.3 to 3.4 times as long: each document's elements are filtered, a double
+is read as a decimal, the distinct ones are taken (`$setUnion`) and unwound before the groups. An options cache
+(PRD-C19) keeps such a list between draws, as it keeps any other.

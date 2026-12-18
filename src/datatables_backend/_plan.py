@@ -537,20 +537,31 @@ def check_name(column: Column) -> None:
 
 
 def check_flags(column: Column) -> None:
-    """Raise ``SchemaError`` for a ``searchable``, ``orderable``, ``fold_case`` or ``options`` that is not a bool
-    (``orderable`` may be ``None`` too): a dataclass field checks nothing at run time, and a truthy or falsy stand-in
-    such as ``'no'`` or ``0`` would build a table that reads it as the opposite or silently as a bool."""
+    """Raise ``SchemaError`` for a ``searchable``, ``orderable``, ``fold_case``, ``options`` or ``many`` that is not a
+    bool (``orderable`` may be ``None`` too): a dataclass field checks nothing at run time, and a truthy or falsy
+    stand-in such as ``'no'`` or ``0`` would build a table that reads it as the opposite or silently as a bool."""
     flags = (
         ('searchable', column.searchable, False),
         ('orderable', column.orderable, True),
         ('fold_case', column.fold_case, False),
         ('options', column.options, False),
+        ('many', column.many, False),
     )
     for name, value, may_be_none in flags:
         if not isinstance(value, bool) and not (may_be_none and value is None):
             accepted = 'True, False or None' if may_be_none else 'True or False'
             raise SchemaError(
                 f'The column "{column.name}" declares {name}={value!r}, which is not a bool. Declare {accepted}.'
+            )
+
+
+def check_single_values(columns: Sequence[Column]) -> None:
+    """Raise ``SchemaError`` for a column declared ``many=True`` on a table that reads one value per field (#489)."""
+    for column in columns:
+        if column.many:
+            raise SchemaError(
+                f'The column "{column.name}" declares many=True, which only a MongoTable takes. Remove it, or show the '
+                'values from a column the table does not search, through a row hook.'
             )
 
 
