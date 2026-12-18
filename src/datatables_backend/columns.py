@@ -18,11 +18,12 @@ class Column:
         name: The name the client uses: ``columns[i].name``, or ``columns[i].data`` when the name is no declared
             column's (PRD-P15). A SearchBuilder ``origData`` names it when the first request column of that
             ``data`` is this column, or, with no request column of that ``data``, when it is this name (PRD-D6).
-        field: The source's name for it (a SQL column or an index field), when it differs from ``name``.
+        field: The source's name for it (a SQL column, an index field or a document field), when it differs from
+            ``name``.
         type: How its filters are built: ``'string'``, ``'number'``, ``'date'`` or ``'boolean'``. The client's
             SearchBuilder type is never used. ``None`` lets the backend decide: SQL reads the column's SQL type (a
-            MySQL ``TINYINT(1)`` read by reflection is a number, so declare it ``'boolean'``), OpenSearch assumes a
-            string, so a field with a boolean mapping is declared ``'boolean'``.
+            MySQL ``TINYINT(1)`` read by reflection is a number, so declare it ``'boolean'``), OpenSearch and MongoDB
+            assume a string, so a field of numbers, dates or booleans is declared with its type.
         searchable: Whether the global search and column searches may use it.
         orderable: Whether the client may sort on it. ``None`` lets the backend decide: yes, except for an OpenSearch
             string column that is analysed text only, which has no whole string to sort by (declaring that one
@@ -30,8 +31,9 @@ class Column:
         search_value: Transforms a string the user searches this column for before it reaches the query, for example
             to encrypt or encode it the way the source stores it. The column must be a string (PRD-D14, else
             ``SchemaError``), and its searches compare the whole transformed value by equality (PRD-D15 to PRD-D18).
-            The result is sent as it is: SQL binds it, and OpenSearch sends it as its JSON value (opensearch-py writes a
-            datetime in ISO form, with a ``T``), so return the value as the source holds it.
+            The result is sent as it is: SQL binds it, OpenSearch sends it as its JSON value (opensearch-py writes a
+            datetime in ISO form, with a ``T``), and MongoDB as PyMongo encodes it under the client's codec options, so
+            return the value as the source holds it.
         fold_case: Whether an exact match on a string column (SearchBuilder's ``=`` and ``!=``, a multi-select, a
             ``multi_values`` list) ignores case. ``False`` sends a plain comparison, which a plain index on the
             column can serve and which matches case as the column's collation or the field's mapping decides.

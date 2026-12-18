@@ -5,6 +5,28 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+### Added
+
+- A MongoDB backend, `MongoTable` in `datatables_backend.mongodb` (extra `mongodb`, PyMongo 4.13 or later, sync and
+  async), behind the same contract as the others (PRD-M1): searches by an escaped case-insensitive regular expression,
+  a number compared exactly with ints, longs and Decimal128s and as its nearest double with doubles, order with `_id`
+  as the default tie-breaker, and the option lists of SearchPanes, ColumnControl and SearchBuilder (one `aggregate`
+  per listed column; numbers whose text is one listed as one entry). A CI job runs its live suite and the
+  reference-evaluator property on MongoDB 9.0.9 and 8.0.40.
+
+### Fixed
+
+- A MongoDB list with no clause (no `base_filter`, `scope` or request filter) is read in the collection's natural order:
+  with an index on the listed field, MongoDB walked that whole index and fetched every document through it, which made
+  the SearchPanes lists of an indexed collection 2.7 times slower than with no index (10 million documents: 16.1 s,
+  now 4.7 s). A list under a clause is still planned by MongoDB (#478, `docs/decisions/025-the-cost-of-mongodb.md`).
+
+### Documentation
+
+- MongoDB in the README (backend table, install, exceptions), `docs/usage.md` (a MongoDB section),
+  `docs/databases.md` (what MongoDB does on its own, with the measurements), `docs/comparison.md` and PRD section 5;
+  decision 025, what `MongoTable` costs on 1 and 10 million documents.
+
 ## [1.1.0] - 2026-12-17
 
 This release adds three servers: Oracle Database (sync and async), DuckDB (sync) and Elasticsearch 8.19 and 9.x, each

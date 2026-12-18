@@ -132,8 +132,10 @@ jobs:
 
   # A pull request that changes `__version__` is a release pull request (a branch name is no sign: past ones were
   # `release/0.1.0rc3`, `release/0.1.0-prep` and `release/0.1.1`): its version must be git-cliff's for the commits it
-  # releases and have a dated CHANGELOG section, as the tag run will check (scripts/check_release.py). Any other pull
-  # request, and a push, is not checked. The `if:` is on the step, not the job, because `gate` fails on a skipped job.
+  # releases and have a dated CHANGELOG section, as the tag run will check (scripts/check_release.py). Only a pull
+  # request into main is checked, since only main is tagged: a merge of main into a release branch brings main's version
+  # and is no release. A push is not checked. The `if:` is on the step, not the job, because `gate` fails on a skipped
+  # job.
   release-version:
     runs-on: ubuntu-latest
     steps:
@@ -145,7 +147,7 @@ jobs:
         with:
           enable-cache: false
       - name: A new version is git-cliff's, with a dated CHANGELOG section
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
         # The merge ref's first parent is the base this merge was built on; the event's base.sha can be stale.
         run: |
           uv run --frozen --only-group release --python 3.14 python scripts/check_release.py pr "$(git rev-parse HEAD^1)"
@@ -197,7 +199,7 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.12', '3.15']
-        extra: [core, sqlalchemy, sqlalchemy-async, opensearch, opensearch-async, elasticsearch, elasticsearch-async, fastapi]
+        extra: [core, sqlalchemy, sqlalchemy-async, opensearch, opensearch-async, elasticsearch, elasticsearch-async, mongodb, fastapi]
     env:
       EXTRA: ${{ matrix.extra }}
       PY: ${{ matrix.python }}
@@ -364,15 +366,15 @@ jobs:
       matrix:
         include:
           - python: '3.12'
-            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0
+            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0
             overrides: starlette==0.40.0
             tools: httpx
           - python: '3.13'
-            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0
+            pins: sqlalchemy==2.0.31 pydantic==2.10.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0
           - python: '3.14'
-            pins: sqlalchemy==2.0.31 pydantic==2.12.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0
+            pins: sqlalchemy==2.0.31 pydantic==2.12.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0
           - python: '3.15'
-            pins: sqlalchemy==2.0.31 pydantic==2.14.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0
+            pins: sqlalchemy==2.0.31 pydantic==2.14.0 fastapi==0.133.0 python-multipart==0.0.9 opensearch-py==2.6.0 elasticsearch==8.19.0 pymongo==4.13.0
             overrides: starlette==0.40.0
             tools: httpx
     env:
@@ -909,6 +911,55 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The MongoDB backend against a real server (tests/test_mongodb_live.py and tests/test_reference_mongodb.py read
+  # DTB_MONGODB_URL): the current release and 8.0, the most used one. Docker runs the digest and ignores the tag beside
+  # it. spec/api.md (SPEC-M1.15 to M1.18) and docs/databases.md (MongoDB) record measurements on these versions.
+  mongodb:
+    name: mongodb (${{ matrix.version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '9.0.9'
+            image: mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5
+          - version: '8.0.40'
+            image: mongo:8.0.40@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c
+    services:
+      mongodb:
+        image: ${{ matrix.image }}
+        ports: ['27017:27017']
+    env:
+      DTB_MONGODB_URL: mongodb://localhost:27017
+      DTB_REQUIRE_MONGODB: '1'  # without the URL the modules fail instead of skipping every test
+      DTB_MONGODB_VERSION: ${{ matrix.version }}  # a test fails unless the server reports this version
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.14'
+      - run: uv sync --locked
+      - name: Wait for the server
+        run: |
+          for _ in $(seq 60); do
+            if uv run --frozen python -c 'import os, pymongo; pymongo.MongoClient(os.environ["DTB_MONGODB_URL"], serverSelectionTimeoutMS=2000).admin.command("ping")'; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      # -v: the log names each test and its outcome on this leg's server.
+      - run: >-
+          uv run --frozen pytest -v --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_mongodb_live.py tests/test_reference_mongodb.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-mongodb-${{ matrix.version }}
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
   # The coverage of the library and scripts/ as the 3.14 tests leg and every container leg measured it, combined, so a
   # line that only a database or OpenSearch runs counts as covered. The total is reported, and the lines this change
   # touches must be 95 % covered. The change is the pull request against its base, or a push against the commit
@@ -916,7 +967,7 @@ jobs:
   coverage:
     needs:
       [tests, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, duckdb, oracle, sqlserver,
-       opensearch, elasticsearch]
+       opensearch, elasticsearch, mongodb]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -957,7 +1008,7 @@ jobs:
     needs:
       [lint, types, tests, pre-commit, commits, release-version, docs-site, secrets, install-isolation, dist, dist-check,
        minimum-versions, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, duckdb, oracle,
-       sqlserver, opensearch, elasticsearch, coverage]
+       sqlserver, opensearch, elasticsearch, mongodb, coverage]
     runs-on: ubuntu-latest
     outputs:
       passed: ${{ steps.passed.outputs.passed }}

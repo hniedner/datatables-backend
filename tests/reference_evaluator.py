@@ -146,6 +146,10 @@ class Engine:
     decimal_range: tuple[Decimal, Decimal, int] | None = None
     #: PRD-F23: a decimal cell's search text, the database's own spelling; each SQL leg measures it and passes it here.
     decimal_text: Callable[[Decimal], str] = sqlite_text
+    #: PRD-F25, PRD-E3: True where an integer column is a SQL `BigInteger` (or an OpenSearch `long`), so a whole number
+    #: outside 64 bits is the column's own step-3.5 mistake; False on MongoDB, whose documents have no column type: the
+    #: number is compared exactly and finds no 64-bit integer.
+    integer_range: bool = True
 
 
 SQLITE = Engine()
@@ -197,6 +201,14 @@ def _number(text: str) -> int:
         _finite(written)
         raise OutOfScopeError('a number with a fraction or an exponent on an integer column')
     raise _RefusedError(2, 'invalid_number')
+
+
+def _whole_number(text: str) -> int:
+    """`_number` without the column's 64-bit range (`Engine.integer_range`): any whole number is read as it is."""
+    written = text.strip()
+    if _WHOLE.fullmatch(written):
+        return int(written)
+    return _number(text)
 
 
 def _finite(written: str) -> None:
@@ -567,7 +579,7 @@ def _arity(condition: str) -> int:
 
 def _reader(kind: Kind, condition: str, engine: Engine) -> Callable[[str], Any]:
     if kind == 'number':
-        return _number
+        return _number if engine.integer_range else _whole_number
     if kind == 'decimal':
         return _decimal_reader(engine)
     if kind == 'date':

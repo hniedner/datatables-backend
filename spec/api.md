@@ -123,8 +123,8 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-A14.4** [CI tests] The supported SQL entries other than SQLite's are exactly the dialects and drivers of the
   `DTB_SQL_URL` and `DTB_SQL_ASYNC_URL` values in `ci.yml`, each entry's versions are its jobs' image tags (for a job
   without a service, the `uv.lock` version of the package named as the dialect), and the
-  OpenSearch and the Elasticsearch entry's versions are the matrix versions of the `opensearch` and the
-  `elasticsearch` job.
+  OpenSearch, the Elasticsearch and the MongoDB entry's versions are the matrix versions of the `opensearch`, the
+  `elasticsearch` and the `mongodb` job.
 - **SPEC-L1.1** [OS] An answer object whose `body` is the answer, as elasticsearch-py's `ObjectApiResponse` is (no
   `Mapping` itself), is read from its `body`: `fetch_sync` and `fetch` answer the base request and a request whose
   counts run first with the rows and counts the plain answers give, and `partial_answer` reads it as it reads its
@@ -156,3 +156,80 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
   `datatables_mapping_not_checked` naming Elasticsearch's index privilege `view_index_metadata` or `read` (its
   `privilege` attribute too), not OpenSearch's action `indices:data/read/field_caps`, which opensearch-py's 403 names,
   as `SPEC-D8.6` says. Elasticsearch's 403 carries no `x-elastic-product` header, so the header does not decide.
+- **SPEC-M1.1** [Mongo] `datatables_backend.mongodb` exports `MongoTable`, built from a collection name and the
+  columns. `fetch_sync` with a PyMongo `Database` and `fetch` with an `AsyncDatabase` answer the base request from the
+  collection of that name: one `find` with the filter `{}`, a projection of each declared column's field (a field
+  inside another projected one is not named again) with `_id` left out unless a column reads it, the sort of
+  `SPEC-M1.8`, `skip` the request's `start` and `limit` its `length`; and one `count_documents({})`, which gives both
+  `recordsTotal` and `recordsFiltered`. PyMongo's `Database` and `AsyncDatabase` fit the handle types of `fetch_sync`
+  and `fetch` (checked by basedpyright).
+- **SPEC-M1.2** [Mongo] The table's `base_filter` and the request's `scope` are filter documents joined to the
+  request's filters by `$and`, and limit `recordsTotal` too; an empty one adds nothing. A request that filters counts
+  `recordsFiltered` with its whole filter and `recordsTotal` with the limits alone. With a `TotalCache`, a second
+  request that filters reads `recordsTotal` from it without a count, and a request with another scope, collection or
+  database name never shares that total.
+- **SPEC-M1.3** [Mongo] A word of the global search or a column search on a string column is a `$regex` of the word
+  as `re.escape` writes it, with the option `i`: the words are joined by `$and` and the columns of one word by `$or`.
+  The global search reaches string columns only; a number, date or boolean column is not searched by it.
+- **SPEC-M1.4** [Mongo] SearchBuilder's `starts` and `ends` anchor the escaped value with `\A` and `\z` (`$` and `\Z`
+  also match before a final newline, MEASURED 2026-12-17), and `=` anchors it at both ends, each with the option `i`;
+  a list of such values is an `$in` of `bson.Regex` patterns. A column declared `fold_case=False`, one with a
+  `search_value` hook, and a SearchPanes selection compare by `$eq` or `$in` with the value as it is.
+- **SPEC-M1.5** [Mongo] A whole number within the int64 range is sent as an int, which MongoDB compares exactly with
+  every number type. With any other number (a fraction, or a whole number beyond int64) the condition is an `$or` of
+  two branches: the field's ints, longs and Decimal128s compared with the number as a Decimal128, where 34 digits hold
+  it exactly, and its doubles compared with the nearest double (none when it overflows); `=` and a list are an `$in`
+  in each branch, the list's whole numbers in both. A value that needs more than 34 digits has no Decimal128 to
+  equal; as a lower bound it is the Decimal128 just above it, included, and as an upper bound the one just below it,
+  included. A double 1.01 does not equal a Decimal128 `1.01` (MEASURED 2026-12-17), so `= 1.01` finds both, and
+  `= 12345678901234567.89` does not find a Decimal128 or an int 12345678901234568, which its nearest double equals.
+- **SPEC-M1.6** [Mongo] A date condition compares the field with UTC midnights as BSON dates: `$gte` the first day
+  and `$lt` the day after the last; a condition with neither bound (`<=` the last day there is) is
+  `{'$type': 'date'}`. A boolean condition compares with `True` or `False` (`$eq`, a list `$in`), never their text.
+- **SPEC-M1.7** [Mongo] "Empty" is a field that is missing or null, and on a string column also `''`
+  (`{'$in': [None, '']}`); "not empty" is the reverse. Every other negative condition is a `$nor` of the positive one,
+  so a missing or null value passes it (PRD-F37).
+- **SPEC-M1.8** [Mongo] The sort is the request's order, then the unique key in the direction of the first applied
+  entry (PRD-O3), ascending with none; the key is `_id` unless `unique_key` names declared columns. A field is named
+  once, by its first entry (PyMongo keeps a field's last pair). A missing or null
+  value sorts lowest, as MongoDB orders it. All rows (`length` -1) counts first, then reads `filtered - start` rows
+  from `start` (never `limit` -1 or 0), or answers the empty page without a `find` when `start` is at or past the end,
+  or refuses with `page_out_of_range` and the counts when they are more than the request's maximum.
+- **SPEC-M1.9** [Mongo] A row holds each declared column's value read at its field, a dotted path through
+  sub-documents included, and None where the path is missing; an `ObjectId` is its hex text and a `Decimal128` a
+  `Decimal`, also inside a sub-document or a list.
+- **SPEC-M1.10** [Mongo] A column whose field has a part that starts with `$` or an empty part (`a..b`), which MongoDB
+  would not read as a field, raises `SchemaError`.
+- **SPEC-M1.11** [Mongo] A column declared `options=True` (a string, number or boolean column; a date raises as on
+  every backend) has its list (PRD-R8) read by one `aggregate` on the collection: a `$match` of the limits (base
+  filter and scope), of the declared type's values or the empty ones (`$type` `'string'`; `'int'`, `'long'`,
+  `'double'` and `'decimal'`; `'bool'`) and of no array, also none reached through an array of sub-documents
+  (`$isArray`); a `$group` by the value counting the documents, a missing, null or `''` value being one empty group;
+  and a `$limit` of `max_options + 2` groups, on a number column `3 * max_options + 2`, a read cut at the limit giving
+  no list. Numbers whose text is one (an int 1 and a double 1.0, a double 1.01 and a Decimal128 `1.01`) are one entry
+  whose total is their sum, so selecting it finds that total; a NaN is one entry `NaN`, an infinity `Infinity` or
+  `-Infinity`. SearchPanes, ColumnControl and SearchBuilder
+  read these lists as PRD-R8 says; a refused answer reads ColumnControl's only.
+- **SPEC-M1.12** [Mongo] With `cascade` or `viewTotal` and a request that filters, each listed pane's counts are read
+  by the same `aggregate` under the request's whole filter, the pane `searchPanesLast` names under it without that
+  pane's own selection; counts are never cached, and a pane whose counts are over the cap gets no list.
+- **SPEC-M1.13** [Mongo] With an `OptionsCache`, a column's list is read once per TTL; its key holds the database
+  name, the collection and the `aggregate`'s stages, so another scope, collection or database never shares it. The
+  stages, and the limits of the total cache's key, are encoded with the database's codec options, so a scope or a
+  base filter PyMongo sends (a UUID under the client's `uuidRepresentation`) keys a cache and lists its values.
+- **SPEC-M1.14** [Mongo container] On a live MongoDB, `fetch_sync` and `fetch` answer the requests and rows of the
+  reference property as the reference evaluator reads MongoDB (`engine_for('mongodb')`): the global search skips
+  number, date and boolean columns, a stored `''` is empty, a Decimal128 is compared exactly, and a whole number
+  outside 64 bits is compared, not refused. Every listed option finds its total, every count its rows, and every
+  ColumnControl and SearchBuilder option its documents.
+- **SPEC-M1.15** [Mongo container] `=` and `ends` anchor at the end of the whole string: `abc` does not find `abc`
+  followed by a newline.
+- **SPEC-M1.16** [Mongo container] A search and an exact match fold case by simple case folding: `É` finds `é`, `k`
+  the Kelvin sign and `s` the long s, but `ss` does not find `ß` and `i` does not find a dotted capital `İ`.
+- **SPEC-M1.17** [Mongo container] `= 1.01` finds a double 1.01 and a Decimal128 `1.01`; `= 12345678901234567.89`
+  finds the Decimal128 `12345678901234567.89` but neither the Decimal128 nor the int 12345678901234568, which its
+  nearest double equals.
+- **SPEC-M1.18** [Mongo container] An empty array sorts before a missing or null value, an array by its least element
+  ascending (a field of arrays is not supported). On a collection whose default collation ignores case, a column
+  declared `fold_case=False` matches `abc` and `ABC` alike, and its list holds one entry for both whose selection finds
+  both.

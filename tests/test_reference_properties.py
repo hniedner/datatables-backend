@@ -1033,6 +1033,8 @@ def engine_for(
     - `numeric` (PRD-F25, PRD section 5, `docs/decisions/010-decimal-numbers.md`): `exact` on PostgreSQL, MySQL,
       MariaDB and SQL Server; `sqlite` on SQLite; `double` on OpenSearch, whose `m` is a `double` field.
     - `decimal_digits` (PRD-F25, PRD-E3): 38 on SQL Server, no bound elsewhere.
+    - `mongodb`: as OpenSearch's typed search (PRD-F32 to PRD-F34), but a stored `''` is empty (SPEC-M1.7), `m` is a
+      Decimal128 compared exactly, and a whole number outside 64 bits is compared, not refused (`integer_range`).
     - `decimal_text` (PRD-F23, PRD section 5): the leg's measured spelling, passed as ``decimal_text``; on a SQL
       dialect, by default its documented one (`DECIMAL_TEXT`).
     A leg that measured PAD SPACE passes it as ``pad_space``, which then wins over the dialect's documented one."""
@@ -1043,6 +1045,8 @@ def engine_for(
         return Engine(
             typed_search=True, empty_string_is_empty=False, pad_space=pads, order_key=order_key, numeric='double'
         )
+    if dialect == 'mongodb':  # a Decimal128 `m`, compared exactly (SPEC-M1.5); no column type bounds `n`
+        return Engine(typed_search=True, pad_space=pads, order_key=order_key, numeric='exact', integer_range=False)
     spelled = decimal_text or DECIMAL_TEXT[dialect]
     return Engine(
         pad_space=pads,
@@ -1069,6 +1073,7 @@ PAD_SPACE = {
     'duckdb': False,
     'oracle': False,
     'opensearch': False,
+    'mongodb': False,
 }
 #: PRD-F23 and PRD section 5 ("a decimal keeps its trailing zeros except on SQLite"), `docs/databases.md`: a decimal's
 #: search text as each SQL dialect documents it
