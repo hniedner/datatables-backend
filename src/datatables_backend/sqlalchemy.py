@@ -1383,7 +1383,7 @@ def _typed(declared: Column, column: _Expr, value: object, *, listed: bool) -> o
     that UUID's text where the type takes text (``as_uuid=False``), so a UUID in any case and spelling Python's
     ``uuid`` reads is compared as the one UUID. Sent as text, it fails the query where the type stores 32 hex digits
     (SQLite, MySQL), and its case and dashes would decide the match. A value of any other column, and a hook's
-    result, go as sent.
+    result, go as sent (PRD-D15).
 
     Raises:
         InvalidFilterError: the value is no UUID: no row holds it, and a database's own UUID type fails the query on

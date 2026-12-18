@@ -97,7 +97,8 @@ engine.
   column searched, a selected value and a range once each; 16 words over 60 columns reach it), `invalid_number` or
   `invalid_date` for a value the column cannot read or hold, `page_out_of_range` for an OpenSearch page beyond the
   result window or for all rows (`length` -1) when more match than `max_length`, and `invalid_filter` for any other (an
-  unknown column, a value that is not a boolean, a condition the column's type does not take, a regex search). A
+  unknown column, a value that is not a boolean (or not a UUID on a SQL `Uuid` column), a condition the column's type
+  does not take, a regex search). A
   `page_out_of_range` answer carries the real `recordsTotal` and `recordsFiltered`: the library runs the counts first
   (one or two counts, never a page query), and a start at or past the last row answers an empty page with both counts
   instead. When a request holds several, a control character, a

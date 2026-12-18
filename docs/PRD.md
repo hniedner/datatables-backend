@@ -735,9 +735,9 @@ whose own SQL type is a string type or an `Enum`; a column with a type of its ow
 `Uuid`) and an expression declared without a type are compared and searched as sent, but an exact match on a `Uuid`
 column sends the UUID its value reads as in any case and spelling Python's `uuid.UUID` reads, and refuses a value that
 is no UUID with `invalid_filter` (sent as text, it fails the query where the type stores 32 hex digits, and its case and
-dashes would decide the match). A number, boolean, date, time or
-PostgreSQL `INTERVAL` column declared `string` is compared as its text, folded as a string column is (SPEC-D22.4), and
-on PostgreSQL a native `Enum` compared as sent finds no row for a value that is none of its labels (SPEC-D21.4).
+dashes would decide the match). A number, boolean, date, time or PostgreSQL `INTERVAL` column declared `string` is
+compared as its text, folded as a string column is (SPEC-D22.4), and on PostgreSQL a native `Enum` compared as sent
+finds no row for a value that is none of its labels (SPEC-D21.4).
 
 - **Reason:** Case-insensitivity is portable, and `docs/databases.md` records each database's means; SQLite's LIKE
   folds ASCII only (MEASURED: `'ÄPFEL' LIKE '%äpfel%'` is false). On a `term` and a `wildcard` query OpenSearch's
@@ -1640,7 +1640,8 @@ several words, `!` or quotes on an OpenSearch date column (PRD-F34) or number co
 outside the range is `invalid_date` for a day after the last day (PRD-F24) and `invalid_number` for a number its SQL
 column does not take (PRD-F25: outside an integer's range, signed or unsigned, or of more than 38 digits in all on SQL
 Server on a `Numeric` column, or wider than DuckDB compares with the column, or outside an Oracle `NUMBER`, or of more than 16,383 digits after the decimal point on any backend); (4) every other
-filter error, a boolean value outside PRD-F43's set included, is `invalid_filter`; (5) only then, a page of PRD-C12 is
+filter error, a boolean value outside PRD-F43's set and a value of a SQL `Uuid` column that is no UUID (PRD-F9)
+included, is `invalid_filter`; (5) only then, a page of PRD-C12 is
 `page_out_of_range`, since it needs a valid count.
 
 Within each of steps 2 to 4, the first mistake is the one found first in step 1's read order: the global search, then

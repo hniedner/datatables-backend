@@ -446,8 +446,8 @@ unless an entry says otherwise.
 - **What you see:** the library folds an exact match only on a column whose SQL type is a string type or an `Enum`, or
   one that holds no text (a number, a boolean, a date, a time, a PostgreSQL `INTERVAL`) declared `string`, which is
   compared as its text. A `TypeDecorator` and an expression declared without a type are compared as sent, as the
-  database compares them, and a `Uuid` as the UUID its value reads as. The rule, and how to give an expression a string type, are in
-  [Types and matching](rules.md#types-and-matching).
+  database compares them, and a `Uuid` as the UUID its value reads as. The rule, and how to give an expression a
+  string type, are in [Types and matching](rules.md#types-and-matching).
 - **Example:** `upper(kind)` over a column with a case-sensitive collation, declared without a type: `=` `rEd` finds no
   row holding `RED`; given `String`, it finds them.
 - **How it is known:** pinned by `tests/test_sql.py`

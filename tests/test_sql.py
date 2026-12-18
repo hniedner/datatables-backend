@@ -1831,8 +1831,8 @@ def test_an_exact_match_on_a_uuid_column_compares_uuids(
 def test_a_value_that_is_no_uuid_on_a_uuid_column_is_refused_naming_the_fix(
     session: Session, tags: Table, column: str, match: tuple[str, list[str]], needs: str
 ):
-    """#517, PRD-E3 step 4: no row holds such a value, and PostgreSQL's, SQL Server's and MariaDB's own UUID types
-    fail the query on it. Breaks when the value is sent: the app gets an exception instead of the code."""
+    """#517, PRD-E3 step 4: no row holds such a value, and PostgreSQL's and SQL Server's own UUID types fail the query
+    on it. Breaks when the value is sent: the app gets an exception instead of the code."""
     table = SQLTable(tags, [Column('id'), Column(column)])
     message = refused(table.fetch_sync(request('id', column, **exact(column, *match)), session))
     assert f'"{column}"' in message
