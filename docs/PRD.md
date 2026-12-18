@@ -78,7 +78,8 @@ Priority: **must** (in 1.0), **should** (in 1.0 unless the owner moves it), **la
 
 Ids: `PRD-P` parsing, `PRD-D` column declaration (the server's schema, which every other group reads), `PRD-F`
 filtering and search, `PRD-O` ordering, `PRD-C` counts and paging, `PRD-E` errors, `PRD-R` rows and the response,
-`PRD-A` API, `PRD-Q` packaging and quality, `PRD-L` Elasticsearch. Each id holds one behaviour.
+`PRD-A` API, `PRD-Q` packaging and quality, `PRD-L` Elasticsearch, `PRD-M` MongoDB, `PRD-J` Django. Each id holds one
+behaviour.
 
 A **request parameter** is one of `draw`, `start`, `length`, `columns`, `order`, `search`, `searchBuilder`,
 `searchPanes`, `searchPanes_options` and `searchPanesLast`. A flat key's **first segment** is its text before the first `.`, `[` or `]`.
@@ -2045,9 +2046,11 @@ The distribution is `datatables-backend` and the import `datatables_backend`.
 #### PRD-Q2
 
 Extras are `[sqlalchemy]`, `[sqlalchemy-async]`, `[opensearch]`, `[opensearch-async]`, `[elasticsearch]`,
-`[elasticsearch-async]` and `[fastapi]`. An async extra adds to its backend what async use needs (`greenlet` for
-SQLAlchemy's asyncio module, `aiohttp` for opensearch-py's and elasticsearch-py's async clients); async SQL still needs
-the database's own async driver.
+`[elasticsearch-async]`, `[mongodb]`, `[django]` and `[fastapi]`. An async extra adds to its backend what async use
+needs (`greenlet` for SQLAlchemy's asyncio module, `aiohttp` for opensearch-py's and elasticsearch-py's async clients);
+async SQL still needs the database's own async driver. `[mongodb]` is one extra for both modes, since PyMongo ships its
+sync and its async client. `[django]` installs Django and SQLAlchemy, which writes the SQL that runs on Django's
+connection (PRD-J1).
 
 - **Reason:** One install per need.
 - **Priority:** must
@@ -2184,6 +2187,29 @@ A MongoDB backend behind the same contract.
   2026-12-17 on 9.0.9 and 8.0.40). Where MongoDB answers otherwise than the other backends, section 5 says so and
   `docs/databases.md` gives the measurements. CI runs the live suite on 9.0.9 and 8.0.40. Not tested: sharded
   clusters, sessions, Atlas, DocumentDB, Cosmos DB, FerretDB.
+- **Priority:** should
+
+### 4.12 Django (J)
+
+#### PRD-J1
+
+A Django ORM backend behind the same contract.
+
+- **Reason:** Django is the most used Python web framework with an ORM of its own, and its users list a model's rows
+  through a QuerySet. `DjangoTable` (module `datatables_backend.django`, extra `django`, Django 5.2 or later) takes a
+  model and its columns, and answers each request from the QuerySet the view passes, so the app's managers, filters
+  and permission QuerySets decide the rows. It compiles that QuerySet with Django's compiler into a subquery of the
+  declared columns and the primary key, and `SQLTable` answers over it, so every rule of the SQL backend holds
+  unchanged: the reference property runs through it on SQLite and PostgreSQL, on Django 6.1 and 5.2. The extra
+  installs SQLAlchemy, which only writes the SQL: it opens no connection or pool of its own, and every statement runs
+  through Django's cursor inside Django's transaction, behind a proxy that passes cursors and attribute reads, drops
+  the calls that would end or change Django's connection (`commit`, `rollback`, `close`) and refuses any other call
+  by name. Django's own lookups are not used, since they search a
+  value as each database's `LIKE` does and know neither words nor the text of a number or a date; the library's rules
+  give the answers of the other backends ([decision 027](decisions/027-the-django-backend.md)). It answers from SQLite
+  and from PostgreSQL through psycopg 3; psycopg2 and every other database are refused when a request is answered, as
+  a QuerySet it cannot answer row by row is, and section 5 states what differs from the ORM. Not tested: Oracle, SQL
+  Server, MySQL and MariaDB (#502), psycopg2 (#501), ASGI's thread-sensitive mode.
 - **Priority:** should
 
 ## 5. Stated differences
@@ -2537,6 +2563,41 @@ decides. Each difference is stated here; every other answer is the same.
   value (SPEC-M1.18, docs/databases.md).
   - **Between:** MongoDB and the other backends
   - **Requirement:** PRD-O2, PRD-R8
+
+- With `DjangoTable` a search follows the library's rules (section 4.3: words, the text of a number or a date,
+  case per PRD-F9), not Django's lookups, so a value can find other rows than a filter with `icontains` finds on the
+  same database.
+  - **Between:** `DjangoTable` and the Django ORM
+  - **Requirement:** PRD-J1, PRD-F9
+- `DjangoTable` does not use the QuerySet's own order (`order_by`, `Meta.ordering`): the request orders, and with no
+  order the rows come in the primary key's order.
+  - **Between:** `DjangoTable` and the Django ORM
+  - **Requirement:** PRD-J1, PRD-O4
+- `DjangoTable` refuses a QuerySet it cannot answer row by row: one of another model, a sliced or a combined one, one
+  of `values()`, and one that joins over a many-valued relation without `distinct()` or an aggregate, which the ORM
+  gives once for each related row.
+  - **Between:** `DjangoTable` and the Django ORM
+  - **Requirement:** PRD-J1, PRD-O3
+- `DjangoTable` reads a value as the database holds it: a field or an annotation whose values Django converts in
+  Python (`from_db_value`, a `JSONField`) is refused, and on SQLite a datetime comes back naive, in UTC, as `SQLTable`
+  gives it, where the ORM gives it aware.
+  - **Between:** `DjangoTable` and the Django ORM
+  - **Requirement:** PRD-J1, PRD-R7
+- With `DjangoTable` a model whose primary key is not unique in its rows (an unmanaged model over a view) is not
+  supported.
+  - **Between:** `DjangoTable` and the Django ORM
+  - **Requirement:** PRD-J1, PRD-O3
+- A shared total or options cache tells `DjangoTable`'s databases apart by the alias's settings (engine, host, port,
+  name, user, options); where the same settings see other rows per request (a schema search path, row-level-security
+  variables), each such scope needs a cache of its own, as with `SQLTable`.
+  - **Between:** `DjangoTable` and the Django ORM
+  - **Requirement:** PRD-J1, PRD-C15
+- `DjangoTable` answers from SQLite and from PostgreSQL through psycopg 3; MySQL and MariaDB (#502), PostgreSQL through
+  psycopg2 (#501) and every other database are refused, not answered wrongly; `SQLTable` answers them. Its `fetch`
+  runs `fetch_sync` in a worker thread, as Django runs its ORM from async code, so an `AsyncTotalStore` is refused when
+  the table is built.
+  - **Between:** `DjangoTable` and `SQLTable`
+  - **Requirement:** PRD-J1, PRD-C18
 
 ## 6. Release criteria for 1.0
 

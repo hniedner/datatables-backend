@@ -1250,7 +1250,7 @@ def library(
 
 
 def django_answer(decl: tuple[Declared, ...], params: DTParams) -> DTResponse:
-    """The request answered by DjangoTable over the model of `dtb_test_tags` (RefRow), on Django's alias `reference`,
+    """SPEC-J1.4: the request answered by DjangoTable over the model of `dtb_test_tags` (RefRow), on Django's alias `reference`,
     the leg's database: the whole answer must be SQLTable's, so every rule the evaluator checks holds through Django's
     compiler, its connection and its cursor too (#498)."""
     from datatables_backend.django import DjangoTable

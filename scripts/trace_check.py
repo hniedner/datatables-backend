@@ -75,6 +75,7 @@ ENFORCED = (
     'E',
     'F',
     'M',
+    'J',
 )
 TABLE_ROW = re.compile(r'^\s*\|\s*[*_`~\[]*PRD-')
 LISTED = re.compile(r'^\s*(?:(?:[-*+]|\d+[.)])\s+[*_`~\[]*|\*\*|__)PRD-[A-Z]+\d')

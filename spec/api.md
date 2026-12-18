@@ -254,3 +254,40 @@ Statements for PRD section 4.8. Form, tags, answers, the base request and the `i
 - **SPEC-M1.23** [Mongo container] A stored date after 9999-12-31 is found by `9999-12-31` (PRD-F24), and one before
   0001-01-01 has no text; neither fails a query, though `$dateToString` fails on a year outside 0 to 9999. 0001-01-01
   and 9999-12-31T23:59:59.999 keep their own day.
+- **SPEC-J1.1** [Django] `datatables_backend.django` exports `DjangoTable`, built from a model and its columns.
+  `fetch_sync(params, queryset)` answers with the rows and the total of the QuerySet as Django evaluates it (through a
+  manager that filters, across a forward foreign key, with `%`, `'`, non-ASCII letters and a colon in SQL of the app's
+  own, with a `::` cast on PostgreSQL); a QuerySet Django knows is empty (`none()`) is answered with no rows and both
+  counts 0; `fetch` answers as `fetch_sync`.
+- **SPEC-J1.2** [Django] Every statement of a fetch runs through Django's cursor: inside `atomic()` a fetch sees the
+  block's uncommitted write, and Django commits or rolls back the block as it decides; Django's `execute_wrapper`
+  sees every statement, and its query log (`CaptureQueriesContext`, as under `DEBUG`) logs each, a search of a date
+  column's text included; a database error reaches the app as Django's `DatabaseError`, and the block's write is not
+  committed; a recording connection shows that only `cursor()` reaches Django's connection, that the statements only
+  read, and that the connection is left as found.
+- **SPEC-J1.3** [Django] Over the same rows, the rows, values, filters and orders of every request of the SQL tests'
+  set are `SQLTable`'s (a Decimal as a Decimal, a date and a datetime as Python values, a book without an author kept
+  across the foreign key's path); rows that tie on the request's order come in the primary key's order; the
+  QuerySet's own order (`order_by`) is not used.
+- **SPEC-J1.4** [SQLite, PostgreSQL] The reference property: every example's whole answer through `DjangoTable`, over
+  the model of the property's table on Django's connection to the same database, equals `SQLTable`'s.
+- **SPEC-J1.5** [Django] When the table is built, `SchemaError` names the column and the fix for: a path that is
+  unknown or crosses a many-valued relation; a field or an annotation whose values Django converts in Python
+  (`from_db_value`, also inherited; a `JSONField`), whose `Cast` named as the fix is answered; a field type with no SQL
+  type (`DurationField`, `BinaryField`); an annotation Django cannot select (an unknown field, a field's name); an
+  annotation across a many-valued relation that does not aggregate it, alone, beside an aggregate or inside an
+  expression, while an aggregate over the relation and an expression across a single-valued one beside it are
+  answered as the ORM gives them. An `AsyncTotalStore` raises `TypeError` naming `fetch_sync` and its thread.
+- **SPEC-J1.6** [Django] When a request is answered, an argument that is no QuerySet raises `TypeError`, and
+  `SchemaError` names the fix for a QuerySet of another model, a sliced, a combined and a `values()` one, and one that
+  joins over a many-valued relation (a many-to-many, through a model of its own too, a reverse foreign key, a
+  GenericRelation, a FilteredRelation, `extra()` tables) without `distinct()`, which is answered with each row once.
+  A QuerySet across a relation that gives each row once (`exclude()` and `Exists()` over a many-to-many, `pk__in` a
+  subquery, a one-to-one either way, multi-table inheritance from either side, `select_related` and `defer`, one
+  grouped by an aggregate, with a to-many filter, annotation or `alias()` beside it) is answered with the ORM's rows,
+  each once, and both counts.
+- **SPEC-J1.7** [Django] `max_filtered_count`, `unique_key` and `row_hooks` act as on `SQLTable`.
+- **SPEC-J1.8** [Django] One table with a `TotalCache` and an `OptionsCache` keeps the totals and option lists of two
+  database aliases apart, and of one alias before and after its database settings change.
+- **SPEC-J1.9** [Django PostgreSQL] A Django that runs PostgreSQL on psycopg2 gets `SchemaError` naming psycopg 3 at
+  the first fetch.

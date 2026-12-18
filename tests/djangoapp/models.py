@@ -143,6 +143,19 @@ class RefRow(models.Model):
         db_table = 'dtb_test_tags'
 
 
+class Member(models.Model):
+    """The model of docs/django.md's view, which tests/test_recipes.py runs."""
+
+    email = models.EmailField()
+    joined = models.DateField()
+    is_active = models.BooleanField(default=True)
+
+    objects: ClassVar[models.Manager['Member']] = models.Manager()
+
+    class Meta:
+        db_table = 'dtb_test_dj_member'
+
+
 class Ghost(models.Model):
     """A model whose table is never created: a fetch over it fails at the database."""
 
