@@ -1,8 +1,8 @@
-"""Check that a release's version is git-cliff's for the commit (1.0.0 after 0.x is declared, decision 009
-section 13) and has a dated CHANGELOG section (decision 009).
+"""Check that a release's version is git-cliff's for the commit and has a dated CHANGELOG section (decision 009).
 
 Run from the top of a checkout with full history and tags, by the environment that holds git-cliff
-(``uv run --frozen --only-group release python scripts/check_release.py ...``). Standard library, git and git-cliff.
+(``uv run --frozen --only-group release python scripts/check_release.py ...``). Standard library, git, git-cliff and
+griffe (through ``check_api``).
 
 ``release PYPI_JSON`` is the tag run and the rehearsal. PYPI_JSON is https://pypi.org/pypi/datatables-backend/json. If
 the tag ``v<__version__>`` exists on a commit other than HEAD, no release is pending (main after a release): it prints
@@ -22,12 +22,14 @@ The checks, each finding a line on stderr that names the condition and the fix, 
 - CHANGELOG.md has one non-empty section ``## [<version>] - YYYY-MM-DD``, a real date, that opens in the shape of
   CONTRIBUTING.md, Releases (a summary, an ``**Upgrade impact:**`` and a ``**Security:**`` line; only this version's
   section is read, ``changelog_notes.check_shape`` is the one rule);
+- a break of the public API since the newest final tag on HEAD's history (``check_api.breaks``; the tag
+  ``v<version>`` aside) has a version of at least that tag's next minor while it is 0.x, its next major from 1.x
+  (#476): a break in commits that do not declare it makes git-cliff compute a patch;
 - cliff.toml exists (without it git-cliff silently applies its default rules);
-- ``git-cliff --bumped-version`` is ``v`` and the release part of the version, except for 1.0.0 while every final tag
-  is 0.x: no commit makes git-cliff compute the step to 1.0 (decision 009, section 13). The tag ``v<version>`` is
-  ignored when it points at HEAD, since git-cliff would otherwise count that tag as released. "Nothing to bump" is not
-  an error for git-cliff: it prints the last releasing tag and exits 0, so an answer that is an existing tag is never
-  the version of a release, not even of a pre-release of that tag's version.
+- ``git-cliff --bumped-version`` is ``v`` and the release part of the version. The tag ``v<version>`` is ignored when
+  it points at HEAD, since git-cliff would otherwise count that tag as released. "Nothing to bump" is not an error for
+  git-cliff: it prints the last releasing tag and exits 0, so an answer that is an existing tag is never the version of
+  a release, not even of a pre-release of that tag's version.
 """
 
 import argparse
@@ -40,6 +42,7 @@ import sys
 import sysconfig
 
 import changelog_notes
+import check_api
 
 INIT = Path('src/datatables_backend/__init__.py')
 CLIFF = Path(sysconfig.get_path('scripts')) / 'git-cliff'
@@ -78,16 +81,31 @@ def findings(version: str) -> list[str]:
     found += changelog_findings(version)
     if not Path('cliff.toml').is_file():
         return [*found, 'cliff.toml is missing: git-cliff would apply its default rules, which release docs: commits']
-    if is_first_major(version):
-        return found
+    found += break_findings(tag, release[1])
     return [*found, *cliff_findings(tag, release[1])]
 
 
-def is_first_major(version: str) -> bool:
-    """1.0.0 while every final tag but v1.0.0 is 0.x: the step to 1.0 is declared, not computed, since at 0.x
-    git-cliff gives a break a minor (decision 009, section 13). A tag v1.0.0 elsewhere is refused as burnt."""
-    finals = [t for t in git('tag', '--list').split() if FINAL_TAG.match(t) and t != 'v1.0.0']
-    return version == '1.0.0' and all(t.startswith('v0.') for t in finals)
+def numbers(tag: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in tag[1:].split('.'))
+
+
+def break_findings(tag: str, release: str) -> list[str]:
+    """The finding when the public API breaks since the newest final tag on HEAD's history (``tag`` aside) and the
+    release part of the version is below the version the break needs."""
+    last = max((t for t in git('tag', '--merged', 'HEAD').split() if FINAL_TAG.match(t) and t != tag), key=numbers)
+    major, minor, _ = numbers(last)
+    needed = (major + 1, 0, 0) if major else (0, minor + 1, 0)
+    if numbers(f'v{release}') >= needed:
+        return []
+    found = check_api.breaks(last, 'HEAD')
+    if not found:
+        return []
+    version = '.'.join(map(str, needed))
+    return [
+        f'the public API has {len(found)} break(s) since {last} (scripts/check_api.py HEAD {last} lists them), so the '
+        f'release needs at least {version}: mark the breaking commit with `!` in its header or a `BREAKING CHANGE:` '
+        f'footer and set the version and the CHANGELOG heading to {version}'
+    ]
 
 
 def cliff_findings(tag: str, release: str) -> list[str]:
@@ -139,7 +157,7 @@ def commits_since_published(published: set[str]) -> str:
     """git-cliff's notes from the newest published final tag; unpublished tags are ignored, so they are one section."""
     finals = sorted(
         (t for t in git('tag', '--merged', 'HEAD').split() if FINAL_TAG.match(t)),
-        key=lambda t: tuple(int(part) for part in t[1:].split('.')),
+        key=numbers,
     )
     unpublished = [t for t in finals if t[1:] not in published]
     start = next((t for t in reversed(finals) if t[1:] in published), None)
@@ -168,8 +186,7 @@ def release_run(version: str, published: set[str]) -> int:
         found.append(f'{version} is already on PyPI: a version is never published twice')
     if found:
         return report(found)
-    source = 'the declared step to 1.0' if is_first_major(version) else "git-cliff's version for this commit"
-    print(f'{tag} is {source}, with a dated CHANGELOG section.')
+    print(f"{tag} is git-cliff's version for this commit, with a dated CHANGELOG section.")
     print('The commits since the last published release, to compare with that section (nothing is checked):')
     print(commits_since_published(published))
     return 0

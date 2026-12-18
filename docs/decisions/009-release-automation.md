@@ -122,7 +122,8 @@ may add features and never breaks, and a minor release may break. That sentence 
 this draft does not edit the README.
 
 `perf` is not a type here: a performance change adopters should get is a `fix:`. A runtime floor raised in
-`pyproject.toml` is a `fix:` or `feat:` (or `!`), not `build:`; Dependabot's `build(deps)` touches only `uv.lock` and
+`pyproject.toml` is a `fix:` or `feat:` (or `!`), not `build:`, and from 1.0 a `feat:` (or `!`), never a `fix:`, as
+the README's status section lets only a minor release raise one; Dependabot's `build(deps)` touches only `uv.lock` and
 releases nothing.
 
 **Costs of git-cliff:** one dependency (`git-cliff`, in a `release` group, not in `dev`); one `cliff.toml`; a test in
@@ -230,6 +231,21 @@ commit-msg hook, and CI's pre-commit job skips no hook.
 **Update, 2026-11-29 (#261):** CI's `commits` job runs `scripts/check_commits.py`, which refuses `fixup!`, `squash!`,
 `amend!`, `Merge ` and `#` headers and runs the hook's own pygrep command (as `scripts/test_commit_header.py` does) on
 the rest, every header at once; it does not call `pre-commit run`, which stashes a checkout's unstaged files.
+
+**Update, 2026-12-17 (#476):** #455 broke the Python API in commits typed `fix:`, so git-cliff computed a patch; the
+notes review caught it by hand. The `commits` job now also runs `scripts/check_api.py`, which compares the public API
+where the range's head forked from its base and at the head with griffe (`find_breaking_changes`), and fails on a
+break no commit of the range declares with `!` or a `BREAKING CHANGE:` footer (a footer as git-cliff 2.14.2 reads it: a
+paragraph after the header's blank line that opens with a `Token: value` line, not a line after prose).
+`scripts/check_release.py` refuses a release whose version is below the one a break since the last final tag needs (the
+next minor at 0.x, the next major from 1.x), for a break that reached main unchecked. The wire (answers, error codes, the 422 body) is outside griffe; the tests and `spec/` keep it. griffe 2.4
+compares no annotations, so a changed parameter, attribute or return type, or a Pydantic field made required, passes it;
+the notes review is the check there.
+
+**Update, 2026-12-17 (owner):** the check leaves out by name the one change griffe reports that is no break: #456 made
+`TotalStore` and `AsyncTotalStore` take `get`'s and `put`'s parameters by position only, which relaxes a Protocol the
+library calls by position (`POSITIONAL_ONLY` in `scripts/check_api.py`). Any other change, or the same change on
+another class, still counts.
 
 **Costs:** every contributor writes shorter, typed headers; one hook and one CI job; the types are listed in the hook's
 regex and in `cliff.toml`, so a test that the lists agree belongs in #76 (SvelteDT's decision 001 asks the same, READ,
@@ -508,6 +524,8 @@ other version, 2.0.0 or 1.1.0 included, is still git-cliff's, and so is a pre-re
 That is a stated limit: no rc has been cut since tags became automatic, and the rehearsal tries a release first.
 **Reason:** going to 1.0 is a statement about stability that no commit type expresses, and releasing a higher version
 than the commits ask for breaks nobody, where a lower one would. From 1.0 the bump rule of section 1 holds unchanged.
+**Update, 2026-12-17:** 1.0.0 is published, so the skip and its tests are removed from `check_release.py`; every
+version is git-cliff's again.
 
 ## 14. A docs change releases a patch (owner, 2026-12-05)
 
