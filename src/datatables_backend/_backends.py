@@ -16,10 +16,11 @@ type Status = Literal['supported', 'untested', 'unsupported']
 @dataclass(frozen=True)
 class Entry:
     """One combination: ``engine`` is SQLAlchemy's dialect name, or ``opensearch`` or ``elasticsearch`` (both answered
-    by the ``opensearch`` platform's backend), or ``mongodb``; ``driver`` is the dialect's driver name, or None where
-    the platform has one client; ``label`` is how the README names the driver and its mode."""
+    by the ``opensearch`` platform's backend), or ``mongodb``, or on the ``django`` platform the database under
+    Django's own backend (``other`` for any the list does not name); ``driver`` is the dialect's driver name, or None
+    where the platform has one client; ``label`` is how the README names the driver and its mode."""
 
-    platform: Literal['sqlalchemy', 'opensearch', 'mongodb']
+    platform: Literal['sqlalchemy', 'opensearch', 'mongodb', 'django']
     engine: str
     driver: str | None
     status: Status
@@ -78,6 +79,33 @@ ENTRIES: tuple[Entry, ...] = (
         'unsupported',
         'async (none exists)',
         note="DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`).",
+    ),
+    # DjangoTable, on Django's own connection: the locked Django on the `tests` and `postgresql` jobs, Django 5.2 on
+    # `minimum-versions` and `postgresql-psycopg2-asyncpg`; the versions are Django's
+    Entry('django', 'sqlite', 'pysqlite', 'supported', "Django's SQLite backend", ('Django 6.1', 'Django 5.2')),
+    Entry(
+        'django',
+        'postgresql',
+        'psycopg',
+        'supported',
+        "Django's PostgreSQL backend on psycopg 3 (PostgreSQL 18)",
+        ('Django 6.1', 'Django 5.2'),
+    ),
+    Entry(
+        'django',
+        'postgresql',
+        'psycopg2',
+        'unsupported',
+        "Django's PostgreSQL backend on psycopg2",
+        note='Refused (`SchemaError`) at the first fetch: install psycopg 3, which Django then uses.',
+    ),
+    Entry(
+        'django',
+        'other',
+        None,
+        'unsupported',
+        "Django's MySQL, MariaDB and Oracle backends, and third-party ones",
+        note='Refused (`SchemaError`) at the first fetch: answer them with `SQLTable` over SQLAlchemy.',
     ),
 )
 

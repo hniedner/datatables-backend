@@ -31,19 +31,26 @@ NAMES = {
     'oracle': 'Oracle Database',
     'mongodb': 'MongoDB',
 }
+#: The backend's name of a database under Django (the `django` platform)
+DJANGO_NAMES = {
+    'sqlite': 'Django on SQLite',
+    'postgresql': 'Django on PostgreSQL',
+    'other': 'Django on another database',
+}
 
 
 def render() -> str:
     """The table, in the order of ``ENTRIES``."""
-    rows: dict[tuple[str, str], list[Entry]] = {}
+    rows: dict[tuple[str, str, str], list[Entry]] = {}
     for entry in ENTRIES:
-        rows.setdefault((entry.engine, entry.status), []).append(entry)
+        rows.setdefault((entry.platform, entry.engine, entry.status), []).append(entry)
     lines = ['| Backend | Drivers | Versions CI runs | Status | Note |', '|---|---|---|---|---|']
-    for (engine, status), entries in rows.items():
+    for (platform, engine, status), entries in rows.items():
+        name = DJANGO_NAMES[engine] if platform == 'django' else NAMES[engine]
         drivers = ', '.join(entry.label for entry in entries)
         versions = ' and '.join(entries[0].versions) or '-'
         notes = ' '.join(dict.fromkeys(entry.note for entry in entries if entry.note))
-        lines.append(f'| {NAMES[engine]} | {drivers} | {versions} | {status} | {notes} |')
+        lines.append(f'| {name} | {drivers} | {versions} | {status} | {notes} |')
     return '\n'.join(lines)
 
 
