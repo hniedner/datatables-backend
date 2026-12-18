@@ -691,12 +691,10 @@ def plan(
         with mistakes.part():
             _within_the_bounds(params.searchBuilder)  # before `_node` recurses into it
             search_builder = _node(params.searchBuilder, by_origin, describe, mistakes)
-    _too_many_conditions([*global_searches, *column_searches, search_builder], mistakes)
-    return Plan(
-        filters=(*global_searches, *column_searches, *([search_builder] if search_builder is not None else [])),
-        order=tuple(order),
-        last_pane=last_pane,
-    )
+    filters = (*global_searches, *column_searches, *([search_builder] if search_builder is not None else []))
+    if _too_many_conditions(filters, mistakes):  # of step 1, before any mistake a build finds: build none (PRD-C17)
+        return Plan(filters=(), order=tuple(order), last_pane=None)
+    return Plan(filters=filters, order=tuple(order), last_pane=last_pane)
 
 
 def _resolved(requested: DTColumn, declared: Mapping[str, Column]) -> str:
@@ -841,13 +839,15 @@ def _node(
     return built[0] if len(built) == 1 else Group(item.logic, tuple(built))
 
 
-def _too_many_conditions(parts: Sequence[Filter | Group | None], mistakes: Mistakes) -> None:
-    """Keep the mistake of a request over ``MAX_CONDITIONS`` conditions in ``mistakes``. It runs last, so that within
-    step 1 every other mistake is found first (PRD-E3). A part left out for a mistake is not counted: such a request
-    is answered with that mistake, and with this one once it is fixed."""
-    if sum(_conditions(part) for part in parts if part is not None) > MAX_CONDITIONS:
-        with mistakes.part():
-            raise mistake('datatables_request_too_large', REQUEST_TOO_LARGE)
+def _too_many_conditions(parts: Sequence[Filter | Group], mistakes: Mistakes) -> bool:
+    """Whether the request is over ``MAX_CONDITIONS`` conditions, a mistake then kept in ``mistakes``. It runs last,
+    so that within step 1 every other mistake is found first (PRD-E3). A part left out for a mistake is not counted:
+    such a request is answered with that mistake, and with this one once it is fixed."""
+    if sum(_conditions(part) for part in parts) <= MAX_CONDITIONS:
+        return False
+    with mistakes.part():
+        raise mistake('datatables_request_too_large', REQUEST_TOO_LARGE)
+    return True
 
 
 def _conditions(node: Filter | Group) -> int:

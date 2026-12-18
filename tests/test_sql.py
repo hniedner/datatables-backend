@@ -5044,6 +5044,24 @@ def test_a_request_of_the_deepest_expression_the_budget_allows_is_answered(sessi
     assert response.recordsFiltered == 4  # a row without an email passes a negation
 
 
+def test_a_request_far_over_the_budget_is_refused_without_building_its_conditions(session: Session):
+    """SPEC-C17.5: 40 columns, and a global search, 64 fixed searches, 64 groups and 64 fixed groups of 16 words each
+    over all of them: 123,520 conditions in about 30 KB. Every condition was built before the refusal, about 8
+    microseconds each, so this took about a second on SQLite and grows with the columns; the plan alone takes a
+    fraction of that. The bound has a margin of ten over the plan and is half the build."""
+    names = [f'e{number}' for number in range(40)]
+    wide = SQLTable(people, [Column(name, field='email_address') for name in names])
+    every = list(range(40))
+    terms = [{'name': f'f{number}', 'term': LARGEST_WORDS} for number in range(64)]
+    groups = [{'columns': every, 'term': LARGEST_WORDS} for _ in range(64)]
+    search = {'value': LARGEST_WORDS, 'fixed': terms, 'groups': groups, 'groupsFixed': groups}
+    params = request(*names, search=search)
+    started = time.perf_counter()
+    response = wide.fetch_sync(params, session)
+    assert time.perf_counter() - started < 0.5
+    assert response.errorCode == 'request_too_large'
+
+
 @pytest.mark.parametrize(
     'shape',
     [

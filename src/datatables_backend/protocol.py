@@ -828,6 +828,7 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
         MalformedRequestError: the request holds no DataTables parameter (an empty one, or DataTables 1.9's form), or
             the structure, a request key's shape, a paging number, or the page length is wrong, or a
             filter the library does not answer is sent, or an ``order`` entry points outside the request's columns.
+            Also a request of more than 1,024 columns or 16,384 values (PRD-P22), refused before any part is read.
             The message names the request parameter where it can, and never quotes the request's keys or values.
             It carries the request's ``draw`` when that could be read, and is logged once, as a WARNING.
         TypeError: ``max_length`` is not an ``int``, or is a ``bool``: the server's mistake, raised before the request
@@ -901,8 +902,45 @@ def _parse(data: _Request, max_length: int) -> DTParams:
         raise MalformedRequestError(
             'The table request holds no DataTables parameter: send them as a JSON object or as a form.'
         )
+    _within_size(body)
     _encodable(body)
     return _validated(body, max_length)
+
+
+#: The most columns a request holds (PRD-P22): above the 960 PRD-C17's budget lets one word cover
+_MAX_COLUMNS = 1024
+#: The most values a request holds under its request parameters, each object, list and value at any depth counting one
+#: (PRD-P22): 1,024 columns as DataTables sends them, ordered by each, are 11,267
+_MAX_VALUES = 16_384
+
+
+def _within_size(body: _Tree) -> None:
+    """Raise ``MalformedRequestError`` for a request of more than ``_MAX_COLUMNS`` columns or ``_MAX_VALUES`` values,
+    before a model is built for any part of it: each column, order entry, criterion or selection is one, and without
+    this bound memory grew about 600 times the size of a JSON body (PRD-P22). Keys that are not request parameters
+    are not counted (PRD-P3)."""
+    columns = body.get('columns')
+    if isinstance(columns, list) and len(cast('list[object]', columns)) > _MAX_COLUMNS:
+        raise _malformed('columns', f'the request holds more than {_MAX_COLUMNS} columns. Send at most {_MAX_COLUMNS}.')
+    counted = _count([value for key, value in body.items() if key in DTParams.model_fields])
+    if counted > _MAX_VALUES:
+        raise MalformedRequestError(
+            f'The table request is too large: it holds more than {_MAX_VALUES} values. Send fewer columns, order '
+            'entries or filter values.'
+        )
+
+
+def _count(values: list[object]) -> int:
+    """The objects, lists and values in ``values`` at any depth, counting stopped once past ``_MAX_VALUES``."""
+    counted = len(values)
+    while values and counted <= _MAX_VALUES:
+        node = values.pop()
+        if isinstance(node, dict | list):
+            inner = cast('dict[object, object] | list[object]', node)
+            counted += len(inner)
+            if counted <= _MAX_VALUES:  # a larger object or list is not copied
+                values.extend(inner.values() if isinstance(inner, dict) else inner)
+    return counted
 
 
 def _encodable(body: _Tree) -> None:

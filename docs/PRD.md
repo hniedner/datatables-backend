@@ -311,6 +311,18 @@ SearchBuilder criterion with no column adds nothing (PRD-F30).
   column names nothing the server holds, which the user can change.
 - **Priority:** must
 
+#### PRD-P22
+
+A request of more than 1,024 columns, or of more than 16,384 values under its request parameters (each object, list
+and value at any depth counting one), raises `MalformedRequestError` before any part of it is read.
+
+- **Reason:** Each column, order entry, criterion and selection is read into a model, and without a bound memory grew
+  about 600 times the size of a JSON body (a 40 KB body of empty columns held 24 MB; MEASURED with `tracemalloc`). The
+  bounds leave room for the widest request the other bounds answer: PRD-C17 lets one global-search word cover 960
+  columns, and 1,024 columns as DataTables 3.1.8 sends them, ordered by each, are 11,267 values. A key that is not a
+  request parameter is not counted, as it is not read (PRD-P3).
+- **Priority:** must
+
 ### 4.2 Column declaration (D)
 
 #### PRD-D1
@@ -1513,7 +1525,7 @@ One budget of conditions per request, the same on every backend, keeps every req
 every supported database's limits.
 
 One word on one column, one list value and one range each count one condition, and a request of more than 960 is
-refused with `request_too_large` before anything is queried (PRD-E3). The global search counts a word once for each
+refused with `request_too_large` before anything is queried (PRD-E3), and before any of its conditions is built. The global search counts a word once for each
 column it covers, so alone it allows 16 words over 60 columns, 8 over 120, 4 over 240, 2 over 480 and 1 over 960;
 every column search word, fixed or grouped search word (PRD-F46), list value, range and criterion takes one from
 that. A `base_filter`, a scope and an
@@ -1958,7 +1970,7 @@ request bodies, with no DSL dependency.
 
 An optional FastAPI dependency parses the request from a non-empty body when there is one, otherwise from the query
 string; the two are never merged. A body that decodes to a JSON object is read as JSON whatever its Content-Type; any
-other body is read as a form.
+other body is read as a form. A JSON object that repeats a key is answered 422, as colliding form keys are (PRD-P6).
 
 A client that disconnects while the body is read is answered HTTP 400 with a text that names no value, and no exception
 leaves the dependency; it is no 422, since a disconnect is neither the integrator's nor the user's mistake (PRD-E6).

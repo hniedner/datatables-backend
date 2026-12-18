@@ -333,6 +333,19 @@ def test_a_form_of_more_fields_than_the_limit_is_refused(content_type: str):
     )
 
 
+@pytest.mark.parametrize(
+    'body', ['{"draw": 2, "length": 10, "length": 25}', '{"draw": 2, "search": {"value": "a", "value": "b"}}']
+)
+def test_a_json_body_that_repeats_a_key_is_answered_422(body: str):
+    """SPEC-A9.9: a repeated key is refused, as in a form (SPEC-P6); JSON decoding kept the last, so the page or the
+    search the server read could differ from what a proxy or a log in front of it read."""
+    response = client.post('/echo', content=body, headers={'content-type': 'application/json'})
+    assert (response.status_code, response.json()) == (
+        422,
+        {'detail': {'message': MALFORMED, 'event': 'datatables_request_malformed'}},
+    )
+
+
 @pytest.mark.parametrize('content_type', ['text/plain', FORM_TYPE])
 def test_a_form_that_is_not_utf_8_is_answered_422(content_type: str):
     """A form is read as UTF-8 under any Content-Type: Starlette's parser read the form type's raw bytes as Latin-1,
@@ -357,8 +370,9 @@ def test_a_multipart_form_starlette_refuses_is_answered_422():
 
 
 def test_a_json_body_over_a_megabyte_is_read_under_a_form_content_type():
-    """SPEC-A9.4: a JSON body is read as JSON under the form Content-Type, whatever its size; no form parser sees it."""
-    body = json.dumps({'draw': 2, 'columns': [{'data': f'column-{i}'} for i in range(60_000)]})
+    """SPEC-A9.4: a JSON body is read as JSON under the form Content-Type, whatever its size within PRD-P22's bounds;
+    no form parser sees it, whose limit of fields would refuse 1,000 columns."""
+    body = json.dumps({'draw': 2, 'columns': [{'data': f'{i:04}' + 'c' * 1100} for i in range(1000)]})
     assert len(body) > 1_048_576
     response = client.post('/echo', content=body, headers={'content-type': FORM_TYPE})
     assert (response.status_code, response.json()) == (200, {'draw': 2, 'search': ''})

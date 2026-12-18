@@ -115,12 +115,30 @@ def _unprocessable(exc: MalformedRequestError) -> HTTPException:
     return HTTPException(status_code=422, detail=detail)
 
 
+class _RepeatedKeyError(ValueError):
+    """A JSON object that repeats a key, which ``json.loads`` would read as its last value."""
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """One JSON object, refused when it repeats a key, as colliding form keys are (PRD-P6)."""
+    decoded = dict(pairs)
+    if len(decoded) != len(pairs):
+        raise _RepeatedKeyError
+    return decoded
+
+
 def _json_object(body: bytes) -> dict[str, object] | None:
-    """``body`` as a JSON object, or None for anything else: text, a list, and a body nested too deep to decode."""
+    """``body`` as a JSON object, or None for anything else: text, a list, and a body nested too deep to decode.
+
+    Raises:
+        ValueError: an object in the body repeats a key (PRD-A9).
+    """
     if not body.lstrip().startswith(b'{'):
         return None
     try:
-        decoded = cast('object', json.loads(body))  # typed Any
+        decoded = cast('object', json.loads(body, object_pairs_hook=_unique))  # typed Any
+    except _RepeatedKeyError:
+        raise
     except (ValueError, RecursionError):  # JSONDecodeError and UnicodeDecodeError are ValueErrors
         return None
     # A JSON object's keys are text; `isinstance` alone leaves its keys and values unknown to the type checker
