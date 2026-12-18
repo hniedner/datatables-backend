@@ -126,21 +126,40 @@ if SQL_URLS[0] and not SQL_URLS[1] and make_url(SQL_URLS[0]).get_backend_name() 
 for _url in filter(None, SQL_URLS):
     checked_database(_url)
 
-#: The Django tests (tests/test_django.py) run on the leg's database where it is PostgreSQL, and on a SQLite file
-#: otherwise: DjangoTable is built for SQLite and PostgreSQL (#496).
-DJANGO_ON_POSTGRESQL = bool(SQL_URLS[0]) and make_url(SQL_URLS[0]).get_backend_name() == 'postgresql'
-#: The database of Django's alias `other` on the leg's PostgreSQL server: tests/test_django.py creates it when it is
-#: missing, and owns its tables
+#: The drivers Django's backend of each database DjangoTable answers from connects with (#496, #501, #502): its MySQL
+#: backend serves MySQL and MariaDB through mysqlclient alone
+_DJANGO_DRIVERS = {'postgresql': ('psycopg', 'psycopg2'), 'mysql': ('mysqldb',), 'mariadb': ('mysqldb',)}
+
+
+def _django_vendor(url: str) -> str:
+    """The database the Django tests run on: the leg's (DTB_SQL_URL), where Django connects to it with the leg's own
+    driver, so the leg's environment holds it; else a SQLite file."""
+    if not url:
+        return 'sqlite'
+    dialect = make_url(url).get_dialect()
+    return dialect.name if dialect.driver in _DJANGO_DRIVERS.get(dialect.name, ()) else 'sqlite'
+
+
+#: The database the Django tests (tests/test_django.py) and DjangoTable in the reference property run on
+DJANGO_VENDOR = _django_vendor(SQL_URLS[0])
+DJANGO_ON_POSTGRESQL = DJANGO_VENDOR == 'postgresql'
+DJANGO_ON_MYSQL = DJANGO_VENDOR in ('mysql', 'mariadb')
+#: The database of Django's alias `other` on the leg's server: tests/test_django.py creates it when it is missing, and
+#: owns its tables
 DJANGO_OTHER_DATABASE = 'dtb_test_django_other'
+
+#: Django's backend of each database the Django tests run on
+_DJANGO_ENGINES = {'postgresql': 'postgresql', 'mysql': 'mysql', 'mariadb': 'mysql'}
 
 
 def django_database(sqlite_path: Path) -> dict[str, Any]:
-    """Django's `DATABASES` entry for the Django tests: the leg's PostgreSQL database, else the SQLite file given."""
-    if not DJANGO_ON_POSTGRESQL:
+    """Django's `DATABASES` entry for the Django tests: the leg's database (`DJANGO_VENDOR`), else the SQLite file
+    given."""
+    if DJANGO_VENDOR == 'sqlite':
         return {'ENGINE': 'django.db.backends.sqlite3', 'NAME': str(sqlite_path)}
     url = make_url(SQL_URLS[0])
     return {
-        'ENGINE': 'django.db.backends.postgresql',
+        'ENGINE': f'django.db.backends.{_DJANGO_ENGINES[DJANGO_VENDOR]}',
         'NAME': url.database,
         'USER': url.username or '',
         'PASSWORD': url.password or '',
@@ -155,9 +174,9 @@ def django_configured(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None
     tests/test_recipes.py, and the app and databases of tests/test_django.py. The aliases `default` and `recorded`
     name the same database; only the recording test of tests/test_django.py uses `recorded`, so the library's first
     connection to it runs under that test's recorder. The alias `other` names another database (another SQLite file,
-    or DJANGO_OTHER_DATABASE on the leg's PostgreSQL server, which its test creates). The alias `reference` is the
-    reference property's database (tests/test_reference_properties.py): its own SQLite file, or the leg's PostgreSQL
-    database. Every connection of the main thread is closed at the end."""
+    or DJANGO_OTHER_DATABASE on the leg's server, which its test creates). The alias `reference` is the reference
+    property's database (tests/test_reference_properties.py): its own SQLite file, or the leg's database. Every
+    connection of the main thread is closed at the end."""
     # Django ships no type stubs, and the dev group installs none
     import django
     from django.conf import settings
@@ -167,7 +186,7 @@ def django_configured(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None
         folder = tmp_path_factory.mktemp('django')
         database = django_database(folder / 'dtb_test.db')
         other = django_database(folder / 'dtb_test_other.db')
-        if DJANGO_ON_POSTGRESQL:
+        if DJANGO_VENDOR != 'sqlite':
             other['NAME'] = DJANGO_OTHER_DATABASE
         settings.configure(
             DATABASES={
@@ -289,7 +308,7 @@ def pytest_report_header() -> list[str]:
                 version += f', session TimeZone {zone} (sync), {asyncio.run(async_time_zone())} (async)'
         engine.dispose()
         lines.append(f'SQL tests on {engine.dialect.name} {version}')
-        lines.append(f'Django tests on {"postgresql" if DJANGO_ON_POSTGRESQL else "sqlite"}')
+        lines.append(f'Django tests on {DJANGO_VENDOR}')
     if OPENSEARCH_URL:
         lines.append(f'Search tests on {SEARCH_SERVER} {".".join(map(str, SEARCH_VERSION))}')
     return lines

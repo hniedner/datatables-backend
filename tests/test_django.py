@@ -26,10 +26,12 @@ from types import ModuleType
 from typing import Any
 from typing import cast
 from uuid import UUID
+import warnings
 
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import event
+from sqlalchemy.exc import SAWarning
 from sqlalchemy.orm import Session
 
 from datatables_backend import Column
@@ -42,14 +44,18 @@ from datatables_backend import TotalCache
 from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
+from .conftest import DJANGO_ON_MYSQL
 from .conftest import DJANGO_ON_POSTGRESQL
 from .conftest import DJANGO_OTHER_DATABASE
+from .conftest import DJANGO_VENDOR
 from .conftest import SQL_URLS
 from .conftest import criterion
 from .conftest import request
 
 #: A case that only PostgreSQL's SQL can state (a `::` cast, a text search configuration)
-ON_POSTGRESQL_ONLY = pytest.mark.skipif(not DJANGO_ON_POSTGRESQL, reason="PostgreSQL's SQL: SQLite has no :: cast")
+ON_POSTGRESQL_ONLY = pytest.mark.skipif(
+    not DJANGO_ON_POSTGRESQL, reason="PostgreSQL's SQL (a :: cast, a text search configuration), which the others lack"
+)
 
 
 def django_table(*args: Any, **kwargs: Any) -> Any:
@@ -253,9 +259,26 @@ def recorder(alias: str) -> Iterator[RecordingConnection]:
 
 
 def in_transaction(raw: Any) -> bool:
-    """Whether the driver connection has a transaction open, as the driver itself tells (sqlite3, psycopg 3)."""
+    """Whether the driver connection has a transaction open, as the driver itself tells (sqlite3, psycopg 3), or as
+    the server tells on MySQL and MariaDB, where mysqlclient does not: MariaDB's `@@in_transaction`, and on MySQL the
+    session's open transaction outside autocommit in the performance schema (both MEASURED 2026-12-18 on 8.4.13 and
+    12.3.3: 1 after a read under `autocommit(False)` or `START TRANSACTION`, 0 after a commit or rollback and in
+    autocommit). InnoDB's `innodb_trx` still listed the transaction right after a rollback (MEASURED), so it is not
+    used."""
     if DJANGO_ON_POSTGRESQL:
         return raw.info.transaction_status.name != 'IDLE'
+    if DJANGO_ON_MYSQL:
+        cursor = raw.cursor()
+        try:
+            cursor.execute(
+                'SELECT @@in_transaction'
+                if DJANGO_VENDOR == 'mariadb'
+                else 'SELECT COUNT(*) FROM performance_schema.events_transactions_current WHERE THREAD_ID = '
+                "PS_CURRENT_THREAD_ID() AND STATE = 'ACTIVE' AND AUTOCOMMIT = 'NO'"
+            )
+            return bool(cursor.fetchone()[0])
+        finally:
+            cursor.close()
     return raw.in_transaction
 
 
@@ -290,13 +313,17 @@ def test_a_fetch_reaches_djangos_connection_only_for_cursors_runs_only_reads_and
     rollback or close, no ``create_function`` (SQLite) or ``add_notice_handler`` (psycopg), no attribute set; every
     statement it runs reads; and afterwards Django holds the same connection, with no transaction open, and can use
     it. Breaks when a SQLAlchemy upgrade or a change to the connection proxy lets a new call or a session statement
-    through. Only this test uses the alias `recorded`, so only its first run in a process sees the first connect."""
+    through. SQLAlchemy warns of nothing either: a dialect that falls back where the proxy refuses a call (MySQL's
+    character set, read by `character_set_name()`) or that cannot cache its statements would warn in the app's log on
+    every new engine. Only this test uses the alias `recorded`, so only its first run in a process sees the first
+    connect."""
     from django.db import connections
 
     book = app().Book
     table = django_table(book, COLUMNS, annotations=annotations())
     wrapper = connections['recorded']
-    with recorder('recorded') as recording:
+    with recorder('recorded') as recording, warnings.catch_warnings():
+        warnings.simplefilter('error', SAWarning)
         answer = table.fetch_sync(every(*NAMES, search={'value': 'café'}), book.objects.using('recorded').all())
         assert answered(answer) == [2]
         assert [call for call in recording.calls if call != 'cursor'] == []
@@ -543,9 +570,11 @@ def in_utc(dbapi_connection: Any, _: Any) -> None:
 
 def sqltable_answer(params: DTParams) -> DTResponse:
     """What SQLTable answers over the same rows, the books outer-joined to their authors, with each column of the type
-    the model declares; on PostgreSQL in a UTC session, as Django's is."""
+    the model declares; on PostgreSQL in a UTC session, as Django's is. The title's length counts characters, as
+    Django's `Length` does: MySQL's `LENGTH` counts bytes, its `CHAR_LENGTH` characters."""
     from django.db import connection
 
+    length = sa.func.char_length if DJANGO_ON_MYSQL else sa.func.length
     metadata = sa.MetaData()
     book = sa.Table(
         'dtb_test_dj_book', metadata,
@@ -563,7 +592,7 @@ def sqltable_answer(params: DTParams) -> DTResponse:
     rows = (
         sa.select(
             book.c.id, book.c.title, author.c.name.label('author'), book.c.price, book.c.published, book.c.stamped,
-            book.c.in_print, book.c.pages, sa.func.length(book.c.title, type_=sa.Integer).label('title_len'),
+            book.c.in_print, book.c.pages, length(book.c.title, type_=sa.Integer).label('title_len'),
         )
         .select_from(book.outerjoin(author, book.c.author_id == author.c.id))
         .subquery()
@@ -572,6 +601,8 @@ def sqltable_answer(params: DTParams) -> DTResponse:
     if DJANGO_ON_POSTGRESQL:
         engine = sa.create_engine(SQL_URLS[0])
         event.listen(engine, 'connect', in_utc)
+    elif DJANGO_ON_MYSQL:
+        engine = sa.create_engine(SQL_URLS[0])
     else:
         engine = sa.create_engine(f'sqlite:///{connection.settings_dict["NAME"]}')
     try:
@@ -609,8 +640,8 @@ def test_rows_values_filters_and_orders_are_sqltables_over_the_same_rows(books: 
     """SPEC-J1.3: Breaks when a model field is given the wrong SQL type (a Decimal read as a float, a date or datetime left as
     the text SQLite stores or as the object Django's SQLite converters make), or the foreign key's path is joined so
     that a book without an author drops out. It cannot see whether a datetime is declared timezone-aware: Django's
-    PostgreSQL session is in UTC and SQLite stores no offset, so both declarations answer alike here (checked by
-    mutation, 2026-12-18), nor a defect DjangoTable shares with SQLTable (the test below states PRD-F21's rows)."""
+    PostgreSQL session is in UTC and SQLite, MySQL's and MariaDB's `DATETIME` store no offset, so both declarations
+    answer alike here (checked by mutation on SQLite and PostgreSQL, 2026-12-18), nor a defect DjangoTable shares with SQLTable (the test below states PRD-F21's rows)."""
     table = books_table()
     params = every(*NAMES, **body)
     answer = table.fetch_sync(params, app().Book.objects.all())
@@ -961,6 +992,9 @@ def other_books(books: None) -> None:
             cursor.execute('SELECT 1 FROM pg_database WHERE datname = %s', [DJANGO_OTHER_DATABASE])
             if cursor.fetchone() is None:
                 cursor.execute(f'CREATE DATABASE {DJANGO_OTHER_DATABASE}')
+    elif DJANGO_ON_MYSQL:
+        with connection.cursor() as cursor:
+            cursor.execute(f'CREATE DATABASE IF NOT EXISTS {DJANGO_OTHER_DATABASE}')
     recreate_tables('other')
     for title in ('Other one', 'Other two'):
         app().Book.objects.using('other').create(title=title)
@@ -1037,6 +1071,12 @@ import os
 import sys
 
 sys.modules['psycopg'] = None  # an import of psycopg fails, as where only psycopg2 is installed
+
+import warnings
+
+from sqlalchemy.exc import SAWarning
+
+warnings.simplefilter('error', SAWarning)  # a dialect SQLAlchemy cannot cache, say, fails the run
 
 import django
 from django.conf import settings

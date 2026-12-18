@@ -7,8 +7,9 @@ specification, a defect in the library or an engine fact), reported and never si
 The legs: the database of DTB_SQL_URL and DTB_SQL_ASYNC_URL where they are set (CI's container legs; DTB_SQL_DIALECT
 must name its dialect, so a run that fell back to SQLite fails), else an SQLite file opened by both drivers. Each leg is
 compared with the evaluator's reading of its own database (`engine_for`), never with another leg;
-`tests/test_reference_opensearch.py` runs the same property on OpenSearch. On SQLite and PostgreSQL each request is also
-answered by DjangoTable over the same table (Django's alias `reference`), whose whole answer must be SQLTable's (#498).
+`tests/test_reference_opensearch.py` runs the same property on OpenSearch. On SQLite, and on a PostgreSQL, MySQL or MariaDB
+leg whose driver is Django's (conftest's DJANGO_VENDOR), each request is also answered by DjangoTable over the same table
+(Django's alias `reference`), whose whole answer must be SQLTable's (#498, #502).
 The examples: under the `ci` profile 500 on SQLite (about 3 seconds for both drivers, measured; 4.2 with DjangoTable
 too, measured 2026-12-18) and `SERVER_EXAMPLES`, 300, on a SQL server, where each example
 also pays about eight round trips (a delete and an insert, then three statements for each driver), so that a leg grows
@@ -201,6 +202,7 @@ from datatables_backend import DTResponse
 from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
+from .conftest import DJANGO_VENDOR
 from .conftest import SQL_URLS
 from .conftest import async_engine
 from .conftest import chance
@@ -1158,7 +1160,8 @@ class Leg:
     runner: asyncio.Runner
     reading: Engine
     #: Whether DjangoTable answers too, through Django's alias `reference` on the same database: on the SQLite file of
-    #: that alias and on the PostgreSQL leg, the databases it answers from (#498)
+    #: that alias, and on a PostgreSQL, MySQL or MariaDB leg whose driver is Django's (conftest's DJANGO_VENDOR; #498,
+    #: #502)
     django: bool
 
 
@@ -1204,7 +1207,7 @@ def leg(django_configured: None) -> Iterator[Leg]:
             runner = asyncio.Runner()
             try:
                 reading = engine_for(dialect, ranks.__getitem__, pads, spelled.__getitem__)
-                yield Leg(sync, async_, runner, reading, django=not SQL_URLS[0] or dialect == 'postgresql')
+                yield Leg(sync, async_, runner, reading, django=dialect == DJANGO_VENDOR)
             finally:
                 if async_ is not None:
                     runner.run(async_.dispose())

@@ -1342,12 +1342,13 @@ in CI) unless an entry says otherwise.
 - **What you see:** the drivers and versions CI runs are listed in [the backend table](../README.md#backends); a
   driver or a MariaDB server not listed there is not run by this project.
 - **Example:** the `mariadb` connector (`mariadb+mariadbconnector://`) is not run: SQLAlchemy has no async form of it,
-  and the sync one needs MariaDB's C connector. MariaDB is run through pymysql and aiomysql, with the
-  `mariadb+pymysql` and `mariadb+aiomysql` URLs, which make SQLAlchemy's dialect name `mariadb`; the `mysql+` URLs
-  against a MariaDB server name it `mysql` and are not run. `mysqlclient` is run sync only, against MySQL 8.4.
+  and the sync one needs MariaDB's C connector. MariaDB is run through pymysql, aiomysql and mysqlclient, with the
+  `mariadb+pymysql`, `mariadb+aiomysql` and `mariadb+mysqldb` URLs, which make SQLAlchemy's dialect name `mariadb`;
+  the `mysql+` URLs against a MariaDB server name it `mysql` and are not run. `mysqlclient` is run sync only, against
+  MySQL 8.4 and MariaDB 12.3.
 - **How it is known:** READ in `.github/workflows/ci.yml` (jobs `tests`, `postgresql`, `postgresql-psycopg2-asyncpg`,
-  `mysql`, `mysql-mysqlclient`, `mariadb`, `duckdb`, `oracle`, `sqlserver`, `opensearch`, `elasticsearch`,
-  `mongodb`).
+  `mysql`, `mysql-mysqlclient`, `mariadb`, `mariadb-mysqlclient`, `duckdb`, `oracle`, `sqlserver`, `opensearch`,
+  `elasticsearch`, `mongodb`).
 - **Requirement:** PRD-Q2 (the database's own driver is the adopter's to install).
 
 ### The library sets no timeout; each engine has its own

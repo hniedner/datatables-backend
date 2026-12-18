@@ -35,6 +35,8 @@ NAMES = {
 DJANGO_NAMES = {
     'sqlite': 'Django on SQLite',
     'postgresql': 'Django on PostgreSQL',
+    'mysql': 'Django on MySQL',
+    'mariadb': 'Django on MariaDB',
     'other': 'Django on another database',
 }
 

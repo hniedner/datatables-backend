@@ -114,15 +114,16 @@ mistake in its declaration, and when a request is answered for one in the QueryS
 - When a request is answered:
   - an argument that is no QuerySet (`TypeError`), or a QuerySet of another model;
   - a sliced, combined or `values()` QuerySet, and one that joins over a many-valued relation without `.distinct()`;
-  - a database other than SQLite and PostgreSQL: answer the table from SQLAlchemy as below.
+  - a database other than SQLite, PostgreSQL, MySQL and MariaDB: answer the table from SQLAlchemy as below.
 
 ## Limits
 
-- **The databases.** SQLite and PostgreSQL (through psycopg 3 or psycopg2, whichever Django uses), on Django 5.2 and
-  later. Django's MySQL, MariaDB and Oracle backends and third-party ones are refused.
+- **The databases.** SQLite, PostgreSQL (through psycopg 3 or psycopg2, whichever Django uses), and MySQL and MariaDB
+  (through mysqlclient, the driver of Django's MySQL backend), on Django 5.2 and later. Django's Oracle backend and
+  third-party ones are refused.
 - **Values as the database holds them.** Rows skip Django's converters (`from_db_value`), which is why such fields are
-  refused. On SQLite a datetime comes back naive, in UTC, as `SQLTable` gives it, where the ORM gives it aware; on
-  PostgreSQL it is aware when `USE_TZ` is true.
+  refused. On SQLite, MySQL and MariaDB a datetime comes back naive, in UTC, as `SQLTable` gives it, where the ORM
+  gives it aware; on PostgreSQL it is aware when `USE_TZ` is true.
 - **The primary key breaks ties.** Every order ends on the model's primary key, or on `unique_key`. A model whose
   primary key is not unique in its rows (an unmanaged model over a view) is not supported: declare a `unique_key`
   whose values are.
