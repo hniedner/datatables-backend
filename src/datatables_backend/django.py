@@ -59,6 +59,8 @@ from sqlalchemy import bindparam
 from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.dialects import registry
+from sqlalchemy.dialects.mysql.mariadb import MariaDBDialect
+from sqlalchemy.dialects.mysql.mysqldb import MySQLDialect_mysqldb
 from sqlalchemy.dialects.postgresql.psycopg2 import PGDialect_psycopg2
 from sqlalchemy.dialects.postgresql.psycopg2 import PGExecutionContext_psycopg2
 from sqlalchemy.engine import URL
@@ -76,7 +78,9 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from django.db.backends.base.base import BaseDatabaseWrapper
+    from sqlalchemy import Connection as SAConnection
     from sqlalchemy import FromClause
+    from sqlalchemy.engine.interfaces import DBAPIConnection
     from sqlalchemy.types import TypeEngine
 
     from .cache import OptionsCache
@@ -501,10 +505,13 @@ def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
             driver = cast('_Backend', cast('object', wrapper)).Database.__name__  # psycopg or psycopg2
             dialect = 'postgresql+psycopg' if driver == 'psycopg' else f'postgresql+{_PSYCOPG2}'
             return URL.create(dialect, database=database), {'use_native_hstore': False}
+        case 'mysql':
+            name = 'mariadb' if cast('_MySQLBackend', cast('object', wrapper)).mysql_is_mariadb else 'mysql'
+            return URL.create(f'{name}+{_MYSQLDB}', database=database), {}
         case vendor:
             raise SchemaError(
-                f'DjangoTable answers from SQLite and PostgreSQL; this database is {vendor}. Answer it with SQLTable '
-                'over SQLAlchemy (docs/django.md).'
+                f'DjangoTable answers from SQLite, PostgreSQL, MySQL and MariaDB; this database is {vendor}. Answer it '
+                'with SQLTable over SQLAlchemy (docs/django.md).'
             )
 
 
@@ -536,11 +543,47 @@ class _DjangoPsycopg2(PGDialect_psycopg2):
 
 registry.register(f'postgresql.{_PSYCOPG2}', __name__, _DjangoPsycopg2.__name__)
 
+#: The name ``_DjangoMySQLdb`` is registered under, as the driver of a ``mysql+...`` or ``mariadb+...`` URL
+_MYSQLDB = 'dtb_django_mysqldb'
+
+
+class _DjangoMySQLdb(MySQLDialect_mysqldb):
+    """SQLAlchemy's mysqlclient dialect, but for a connection Django set up: its ``on_connect`` would send ``SET NAMES``
+    on Django's connection, and the character set is read by SQL instead of by mysqlclient's
+    ``character_set_name()``, a call ``_Connection`` does not pass on (SQLAlchemy would warn and assume latin1)."""
+
+    supports_statement_cache: bool = True
+
+    @override
+    def on_connect(self) -> Callable[[DBAPIConnection], None]:
+        return _dropped
+
+    @override
+    def _detect_charset(self, connection: SAConnection) -> str:
+        """The connection's character set, which ``character_set_name()`` reads from the same session variable."""
+        return str(connection.exec_driver_sql('SELECT @@character_set_client').scalar())
+
+
+class _DjangoMariaDBMySQLdb(MariaDBDialect, _DjangoMySQLdb):  # pyright: ignore[reportUnsafeMultipleInheritance]  # as SQLAlchemy's own mariadb.loader builds MariaDBDialect_mysqldb
+    """``_DjangoMySQLdb`` as SQLAlchemy's ``mariadb`` dialect, as ``mariadb+mysqldb`` makes it."""
+
+    supports_statement_cache: bool = True
+
+
+registry.register(f'mysql.{_MYSQLDB}', __name__, _DjangoMySQLdb.__name__)
+registry.register(f'mariadb.{_MYSQLDB}', __name__, _DjangoMariaDBMySQLdb.__name__)
+
 
 class _Backend(Protocol):
     """A Django database backend's wrapper: ``Database`` is its driver module."""
 
     Database: ModuleType
+
+
+class _MySQLBackend(Protocol):
+    """Django's MySQL backend's wrapper, which serves MySQL and MariaDB alike and tells which it is connected to."""
+
+    mysql_is_mariadb: bool
 
 
 class _Connection:

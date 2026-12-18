@@ -201,6 +201,7 @@ from datatables_backend import DTResponse
 from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
+from .conftest import DJANGO_VENDOR
 from .conftest import SQL_URLS
 from .conftest import async_engine
 from .conftest import chance
@@ -1158,7 +1159,8 @@ class Leg:
     runner: asyncio.Runner
     reading: Engine
     #: Whether DjangoTable answers too, through Django's alias `reference` on the same database: on the SQLite file of
-    #: that alias and on the PostgreSQL leg, the databases it answers from (#498)
+    #: that alias, and on a PostgreSQL, MySQL or MariaDB leg whose driver is Django's (conftest's DJANGO_VENDOR; #498,
+    #: #502)
     django: bool
 
 
@@ -1204,7 +1206,7 @@ def leg(django_configured: None) -> Iterator[Leg]:
             runner = asyncio.Runner()
             try:
                 reading = engine_for(dialect, ranks.__getitem__, pads, spelled.__getitem__)
-                yield Leg(sync, async_, runner, reading, django=not SQL_URLS[0] or dialect == 'postgresql')
+                yield Leg(sync, async_, runner, reading, django=dialect == DJANGO_VENDOR)
             finally:
                 if async_ is not None:
                     runner.run(async_.dispose())

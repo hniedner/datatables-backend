@@ -48,8 +48,14 @@ ENTRIES: tuple[Entry, ...] = (
     *_supported_sql(
         'mysql', ('8.4',), ('pymysql', 'pymysql'), ('aiomysql', 'aiomysql'), ('mysqldb', 'mysqlclient 2.3 (sync only)')
     ),
-    # The `mariadb` job
-    *_supported_sql('mariadb', ('12.3',), ('pymysql', 'pymysql'), ('aiomysql', 'aiomysql')),
+    # The `mariadb` and `mariadb-mysqlclient` jobs
+    *_supported_sql(
+        'mariadb',
+        ('12.3',),
+        ('pymysql', 'pymysql'),
+        ('aiomysql', 'aiomysql'),
+        ('mysqldb', 'mysqlclient 2.3 (sync only)'),
+    ),
     # The `sqlserver` job's matrix
     *_supported_sql(
         'mssql', ('2025', '2022'), ('pyodbc', 'pyodbc (ODBC Driver 18)'), ('aioodbc', 'aioodbc (ODBC Driver 18)')
@@ -80,8 +86,9 @@ ENTRIES: tuple[Entry, ...] = (
         'async (none exists)',
         note="DuckDB has no async driver; SQLAlchemy's `create_async_engine` refuses it (`InvalidRequestError`).",
     ),
-    # DjangoTable, on Django's own connection: the locked Django on the `tests` and `postgresql` jobs, Django 5.2 on
-    # `minimum-versions` and `postgresql-psycopg2-asyncpg`; the versions are Django's
+    # DjangoTable, on Django's own connection: the locked Django on the `tests`, `postgresql`, `mysql-mysqlclient` and
+    # `mariadb-mysqlclient` jobs, Django 5.2 on `minimum-versions`, `postgresql-psycopg2-asyncpg` and the two
+    # mysqlclient jobs; the versions are Django's
     Entry('django', 'sqlite', 'pysqlite', 'supported', 'sqlite3', ('Django 6.1', 'Django 5.2')),
     Entry(
         'django',
@@ -101,10 +108,26 @@ ENTRIES: tuple[Entry, ...] = (
     ),
     Entry(
         'django',
+        'mysql',
+        'mysqldb',
+        'supported',
+        'mysqlclient (MySQL 8.4)',
+        ('Django 6.1', 'Django 5.2'),
+    ),
+    Entry(
+        'django',
+        'mariadb',
+        'mysqldb',
+        'supported',
+        'mysqlclient (MariaDB 12.3)',
+        ('Django 6.1', 'Django 5.2'),
+    ),
+    Entry(
+        'django',
         'other',
         None,
         'unsupported',
-        "Django's MySQL, MariaDB and Oracle backends, and third-party ones",
+        "Django's Oracle backend, and third-party ones",
         note='Refused (`SchemaError`) when a request is answered: answer them with `SQLTable` over SQLAlchemy.',
     ),
 )
