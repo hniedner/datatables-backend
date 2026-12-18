@@ -142,7 +142,7 @@ class _Waits(Protocol):
 
 # A list's ``aggregate`` with no clause reads the collection in its natural order: its ``$match`` (the field's type or
 # empty value) can use an index on the field, and the planner then walks that whole index and fetches every document
-# through it, four times slower than a scan of the collection; a clause keeps the planner, which an index on the
+# through it, 4.5 times slower than a scan of the collection (#478); a clause keeps the planner, which an index on the
 # clause's field serves (#478, decision 025).
 _NATURAL: _Query = {'$natural': 1}
 

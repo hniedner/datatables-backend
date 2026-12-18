@@ -151,7 +151,7 @@ def test_a_list_leaves_out_arrays_and_merges_a_number_of_three_types(database: A
 
 def test_a_list_with_no_clause_reads_the_collection_and_not_the_index_of_its_field(database: Any):
     """#478 on the server: with an index on a listed field and no base filter, scope or filter, the list's `aggregate`
-    examines no index key: walking the whole index and fetching each document was 4 times slower than reading the
+    examines no index key: walking the whole index and fetching each document was 4.5 times slower than reading the
     collection. The profiler records the `aggregate` the table sent, so what is measured is the table's own read; the
     list is still right. Catches a hint the server ignores or reads otherwise, and a list read through the index."""
     db = holding(database, *({'v': f'v{key % 3}'} for key in range(20)))

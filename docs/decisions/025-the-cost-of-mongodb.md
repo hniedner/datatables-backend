@@ -73,7 +73,7 @@ Under a clause the planner is the better judge. The `city` list under one clause
 | `city`, `team`, `joined` | `city` in 3 values | 6.4 ms (IXSCAN city_1) | 130 ms |
 
 So the hint goes only where the list has no clause at all: no `base_filter`, no `scope` and no request filter. Under
-a clause the planner was 5 to 20 times faster than the scan whenever the clause could use an index. It lost only when
+a clause the planner was 4 to 20 times faster than the scan whenever the clause could use an index. It lost only when
 the listed field had an index and the clause's field had none, which an index on the clause's field fixes;
 `docs/databases.md` says so.
 
