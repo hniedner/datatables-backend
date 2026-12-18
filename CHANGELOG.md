@@ -5,6 +5,58 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-18
+
+This release adds `DjangoTable`, which answers a DataTable from a Django QuerySet. The view passes the QuerySet it
+would list, so the app's managers, filters and permission checks decide which rows the table shows; the table pages,
+searches, orders and counts them by the library's rules, on Django's own connection and inside Django's transaction.
+It runs on Django 5.2 and later, on SQLite, PostgreSQL (psycopg 3 or psycopg2) and MySQL and MariaDB (mysqlclient).
+The release also fixes an exact match on a SQLAlchemy `Uuid` column, which failed the query where the database has no
+UUID type.
+
+**Upgrade impact:** none; no change to your code is needed. An exact match on a SQLAlchemy `Uuid` column with a value
+that is no UUID is now answered with `invalid_filter`, where it raised or found no row. On SQLite the search text of a
+date is now written `date(x)` instead of `strftime('%Y-%m-%d', x)`, with the same answers; an expression index on the
+old form no longer serves that search.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Added
+
+- `DjangoTable` (module `datatables_backend.django`, extra `[django]`, Django 5.2 or later) answers a DataTable from a
+  QuerySet of a model: `DjangoTable(Book, [Column('title'), Column('author', field='author__name')])`, then
+  `fetch_sync(params, Book.objects.filter(...))`. A column names a model field or a path across forward relations, an
+  expression goes into `annotations`, and a column's type comes from the model field or the annotation's output field.
+  Every other option of `SQLTable` works as there. The table compiles the QuerySet with Django's compiler into a
+  subquery of `SQLTable`, which writes the SQL; every statement runs through Django's own cursor on the QuerySet's
+  database, so inside `transaction.atomic()` a fetch sees the block's writes, a database error is Django's
+  `DatabaseError`, and Django's query log and `execute_wrapper` see the statements. The table never commits, rolls back
+  or closes Django's connection. `fetch` runs `fetch_sync` in a worker thread, as Django runs its ORM from async code.
+  A mistake in the declaration raises `SchemaError` when the table is built, and a QuerySet or database it cannot
+  answer when a request is answered (PRD-J1, decision 027; #442, #496, #497).
+- `DjangoTable` answers through each driver Django uses: psycopg 3 or psycopg2 on PostgreSQL (#501), and mysqlclient
+  on MySQL and MariaDB (#502). The reference property runs through it on SQLite, PostgreSQL, MySQL and MariaDB, on
+  Django 6.1 and 5.2 (#498).
+- `SQLTable` on MariaDB through mysqlclient (sync) is tested in CI and listed as supported (#502).
+
+### Fixed
+
+- A SearchBuilder `=` or `!=`, a `multi_values` list or a SearchPanes selection on a SQLAlchemy `Uuid` column sent the
+  client's text to the type: where it stores 32 hex digits (SQLite, MySQL, and Django's `UUIDField` there) the query
+  failed with `StatementError`, and a `Uuid(as_uuid=False)` column matched only the stored case and dashes. The value
+  now reaches the type as the UUID it reads as, in any case and spelling Python's `uuid.UUID` reads, and a value that
+  is no UUID is refused with `invalid_filter` (#517).
+- On SQLite the search text of a date is written `date(x)`, SQLite's own equivalent of `strftime('%Y-%m-%d', x)`.
+  Django's query log under `DEBUG` formats each statement with Python's `%`, which failed on the `%` of the old form
+  (#499).
+
+### Documentation
+
+- `docs/django.md` is the whole Django view on `DjangoTable`, with what the table refuses, its limits, and the route
+  through `SQLTable` for a database `DjangoTable` does not answer. Decision 027 records the design, PRD-J1 states the
+  requirement, and PRD section 5 and `docs/differences.md` state where `DjangoTable` differs from the Django ORM. The
+  README's backend table lists `DjangoTable`'s databases (#499).
+
 ## [1.3.0] - 2026-12-18
 
 This release adds two opt-in features. `max_filtered_count` bounds the filtered count of an `SQLTable` or a
