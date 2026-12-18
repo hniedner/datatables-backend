@@ -10,9 +10,9 @@ and the versioning policy is in the README.
 This release adds a MongoDB backend: `MongoTable` answers DataTables' server-side requests from a MongoDB collection
 through PyMongo's sync and async clients, behind the same contract as the other backends: search, order, paging, counts
 and option lists (SearchPanes, ColumnControl, SearchBuilder). As on SQL, a number or a date column is searched as its
-text. The differences are in `docs/databases.md`: a number is spelt as MongoDB writes it, and a field that holds an
-array is not supported. CI runs the live tests on MongoDB 9.0.9 and 8.0.40, and decision 025 gives the cost on 1 and
-10 million documents. Nothing in the other backends changes.
+text. Its differences, in `docs/databases.md`, include that a number is spelt as MongoDB writes it and that a field that
+holds an array is not supported. CI runs the live tests on MongoDB 9.0.9 and 8.0.40, and decision 025 gives the cost on
+1 and 10 million documents. Nothing in the other backends changes.
 
 **Upgrade impact:** none; no change to your code is needed. MongoDB needs the new extra `mongodb` (PyMongo 4.13 or
 later).
@@ -22,15 +22,15 @@ later).
 ### Added
 
 - A MongoDB backend, `MongoTable` in `datatables_backend.mongodb` (extra `mongodb`, PyMongo 4.13 or later, sync and
-  async), behind the same contract as the others (PRD-M1): searches by an escaped case-insensitive regular expression,
-  a number or a date column searched in the global and column search as its text, as on SQL (PRD-F23; the cost is in
+  async), behind the same contract as the others (PRD-M1): searches by an escaped case-insensitive regular expression, a
+  number or a date column searched in the global and column search as its text, as on SQL (PRD-F23; the cost is in
   decision 025, #463), a number compared exactly with ints, longs and Decimal128s and as its nearest double with
   doubles, order with `_id` as the default tie-breaker, and the option lists of SearchPanes, ColumnControl and
-  SearchBuilder (one `aggregate` per listed column; numbers whose text is one listed as one entry). A CI job runs its live suite and the
-  reference-evaluator property on MongoDB 9.0.9 and 8.0.40. A list with no clause (no `base_filter`, `scope` or
-  request filter) reads the collection in its natural order: an index on the listed field otherwise made MongoDB walk
-  that whole index, and the SearchPanes lists of an indexed collection of 10 million documents took 16.1 s instead of
-  4.7 s; a list under a clause is planned by MongoDB (#478, `docs/decisions/025-the-cost-of-mongodb.md`).
+  SearchBuilder (one `aggregate` per listed column; numbers whose text is one listed as one entry). A CI job runs its
+  live suite and the reference-evaluator property on MongoDB 9.0.9 and 8.0.40. A list with no clause (no `base_filter`,
+  `scope` or request filter) reads the collection in its natural order: an index on the listed field otherwise made
+  MongoDB walk that whole index, and the SearchPanes lists of an indexed collection of 10 million documents took 16.1 s
+  instead of 4.7 s; a list under a clause is planned by MongoDB (#478, `docs/decisions/025-the-cost-of-mongodb.md`).
 
 ### Documentation
 
