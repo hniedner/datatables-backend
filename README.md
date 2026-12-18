@@ -57,11 +57,11 @@ Pick the extras for your stack:
 | `elasticsearch` | `elasticsearch-py` (add `elasticsearch<9` for an 8.x server) | Elasticsearch, sync |
 | `elasticsearch-async` | `elasticsearch-py` and aiohttp (add `elasticsearch[async]<9` for an 8.x server) | Elasticsearch, async |
 | `mongodb` | PyMongo, whose sync and async clients both come with it | MongoDB, sync and async |
-| `django` | Django and SQLAlchemy | `DjangoTable`, a Django QuerySet through Django's own connection |
+| `django` | Django and SQLAlchemy, which only writes the SQL: every statement runs on Django's connection | `DjangoTable`, a Django QuerySet through Django's own connection |
 | `fastapi` | FastAPI and python-multipart | the FastAPI dependency |
 
-Import from `datatables_backend` and from its `sqlalchemy`, `opensearch`, `elasticsearch`, `mongodb` and `fastapi`
-modules; any other module is internal. `elasticsearch` offers the `opensearch` module's names: one backend answers both servers
+Import from `datatables_backend` and from its `sqlalchemy`, `opensearch`, `elasticsearch`, `mongodb`, `django` and
+`fastapi` modules; any other module is internal. `elasticsearch` offers the `opensearch` module's names: one backend answers both servers
 ([what differs][databases-elasticsearch]).
 
 ## Quickstart
@@ -203,7 +203,7 @@ The README and the six guides below are also a searchable site, built from the l
 - [docs/databases.md][databases]: what each engine does on its own.
 - [docs/datatables-coverage.md][coverage]: which parts of DataTables and its extensions the server answers, refuses or
   leaves to the app.
-- [docs/flask.md][flask] and [docs/django.md][django]: a whole route in Flask and in Django.
+- [docs/flask.md][flask] and [docs/django.md][django]: a whole route in Flask, and in Django from a model's QuerySet.
 - [CHANGELOG.md][changelog], and [docs/PRD.md][prd] for the scope and the requirements.
 
 ## What the server decides

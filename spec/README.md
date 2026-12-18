@@ -13,6 +13,7 @@ One file per PRD section (`docs/PRD.md`, section 4), named by its topic. The let
 | E | `errors.md` | errors |
 | R | `rows-and-response.md` | rows and the response |
 | A | `api.md` | API |
+| L, M, J | `api.md` | Elasticsearch, MongoDB and Django, behind the same API |
 | Q | `packaging-and-quality.md` | packaging and quality |
 
 Each spec statement states one observable behaviour, in the form a behavioural test checks it: the request goes
@@ -58,6 +59,8 @@ table), as long as it asserts the behaviour the statement states.
   `count_documents` call and answers as the statement says.
 - A list (`[SQLite, PostgreSQL]`) means each backend named; a narrowed tag (`[OS, SQL join]`) means OpenSearch and a
   SQL table over a join. A tag in the middle of a statement applies to the clauses after it.
+- `[Django]`: `DjangoTable` (`tests/test_django.py`) on SQLite, and on PostgreSQL in CI's PostgreSQL jobs; `[Django
+  PostgreSQL]` narrows it to those.
 - `[core]`: backend-independent; checks `parse_request` or a model alone.
 - `[FastAPI]`: through a FastAPI app with its `TestClient`, using the library's dependency unless the statement names
   another route, over the SQLite `items` fixture unless the statement names another backend.

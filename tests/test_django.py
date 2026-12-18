@@ -264,7 +264,7 @@ def is_read(sql: str) -> bool:
 
 @pytest.mark.parametrize('django_commits', [True, False], ids=['django commits', 'django rolls back'])
 def test_inside_atomic_a_fetch_sees_the_blocks_write_and_django_decides_its_fate(books: None, django_commits: bool):
-    """Breaks when SQLAlchemy ends Django's transaction (a rollback on its first connect or when it gives the
+    """SPEC-J1.2: Breaks when SQLAlchemy ends Django's transaction (a rollback on its first connect or when it gives the
     connection back erases the write; a commit keeps a write Django rolls back), or reads on a connection of its own,
     which cannot see the uncommitted write."""
     from django.db import transaction
@@ -282,7 +282,7 @@ def test_inside_atomic_a_fetch_sees_the_blocks_write_and_django_decides_its_fate
 
 
 def test_a_fetch_reaches_djangos_connection_only_for_cursors_runs_only_reads_and_leaves_it_as_found(books: None):
-    """The recording test per engine: the first fetch on an alias (so SQLAlchemy's first connect, its dialect's
+    """SPEC-J1.2: The recording test per engine: the first fetch on an alias (so SQLAlchemy's first connect, its dialect's
     `initialize`, runs under the recorder) calls nothing on Django's driver connection but ``cursor()``: no commit,
     rollback or close, no ``create_function`` (SQLite) or ``add_notice_handler`` (psycopg), no attribute set; every
     statement it runs reads; and afterwards Django holds the same connection, with no transaction open, and can use
@@ -305,7 +305,7 @@ def test_a_fetch_reaches_djangos_connection_only_for_cursors_runs_only_reads_and
 
 
 def test_django_sees_every_statement_a_fetch_runs(books: None):
-    """Every statement the fetch runs on Django's driver connection passes Django's cursor, so `execute_wrapper`,
+    """SPEC-J1.2: Every statement the fetch runs on Django's driver connection passes Django's cursor, so `execute_wrapper`,
     `connection.queries` under DEBUG, `assertNumQueries` and the debug toolbar see the library's queries. Breaks when
     the library runs its statements on a cursor of the driver's own."""
     from django.db import connection
@@ -325,7 +325,7 @@ def test_django_sees_every_statement_a_fetch_runs(books: None):
 
 
 def test_a_database_error_in_a_fetch_reaches_the_app_as_djangos_and_the_atomic_block_rolls_back(books: None):
-    """A statement of the fetch fails at the database (its table is missing) inside ``atomic()``: the app gets
+    """SPEC-J1.2: A statement of the fetch fails at the database (its table is missing) inside ``atomic()``: the app gets
     Django's `DatabaseError`, which its own handlers and middleware catch, and the block's earlier write is not
     committed. Breaks when the driver's or SQLAlchemy's exception escapes instead of Django's, or when the library
     swallows the failure into an answer, so that the block commits."""
@@ -413,7 +413,7 @@ def orm() -> Any:
 def test_the_requests_queryset_gives_the_rows_and_the_total_as_django_evaluates_it(
     books: None, queryset: Callable[[Any], Any]
 ):
-    """Breaks when the QuerySet's own SQL is changed on its way to the database (a parameter misplaced, a ``%`` or a
+    """SPEC-J1.1: Breaks when the QuerySet's own SQL is changed on its way to the database (a parameter misplaced, a ``%`` or a
     colon read as a placeholder, a value bound with another type) or replaced (the model's table, the default
     manager), so that rows outside an app's manager or permission filter are shown."""
     answers_as_django(queryset(orm()))
@@ -470,7 +470,7 @@ SINGLE_ROW_QUERYSETS: list[Any] = [
 def test_a_queryset_across_a_relation_that_gives_each_row_once_is_answered_as_django_evaluates_it(
     relations: None, queryset: Callable[[Any], Any]
 ):
-    """A false refusal costs an adopter as much as a missed one. Breaks when the check for repeated rows refuses a
+    """SPEC-J1.6: A false refusal costs an adopter as much as a missed one. Breaks when the check for repeated rows refuses a
     QuerySet whose relation Django turns into a subquery, a single-valued join or a grouping, or when such a QuerySet
     is answered with other rows or counts than Django's."""
     answers_as_django(queryset(orm()))
@@ -496,7 +496,7 @@ def test_a_queryset_across_a_relation_that_gives_each_row_once_is_answered_as_dj
 def test_a_model_over_a_single_valued_relation_is_answered_as_django_evaluates_it(
     relations: None, model: str, columns: list[Column], queryset: Callable[[Any], Any]
 ):
-    """Breaks when a model that joins its parent's table (multi-table inheritance) or reads across a one-to-one is
+    """SPEC-J1.6: Breaks when a model that joins its parent's table (multi-table inheritance) or reads across a one-to-one is
     refused as repeating rows, or answered with other rows than Django's."""
     rows = queryset(orm())
     names = [column.name for column in columns]
@@ -515,7 +515,7 @@ def test_a_model_over_a_single_valued_relation_is_answered_as_django_evaluates_i
     ],
 )
 def test_a_queryset_django_knows_is_empty_answers_no_rows(books: None, queryset: Callable[[Any], Any]):
-    """Django compiles no SQL for a QuerySet it knows selects nothing (it raises `EmptyResultSet`), as a view passes
+    """SPEC-J1.1: Django compiles no SQL for a QuerySet it knows selects nothing (it raises `EmptyResultSet`), as a view passes
     ``none()`` to a user who may see no row, or filters on a list that is empty. Breaks when that reaches the app as an
     exception instead of an answer with no rows and both counts 0."""
     answer = books_table().fetch_sync(every(*NAMES, search={'value': 'a'}), queryset(orm()))
@@ -597,7 +597,7 @@ REQUESTS: list[Any] = [
 
 @pytest.mark.parametrize('body', REQUESTS)
 def test_rows_values_filters_and_orders_are_sqltables_over_the_same_rows(books: None, body: dict[str, Any]):
-    """Breaks when a model field is given the wrong SQL type (a Decimal read as a float, a date or datetime left as
+    """SPEC-J1.3: Breaks when a model field is given the wrong SQL type (a Decimal read as a float, a date or datetime left as
     the text SQLite stores or as the object Django's SQLite converters make), or the foreign key's path is joined so
     that a book without an author drops out. It cannot see whether a datetime is declared timezone-aware: Django's
     PostgreSQL session is in UTC and SQLite stores no offset, so both declarations answer alike here (checked by
@@ -651,7 +651,7 @@ def test_the_day_of_an_aware_datetime_is_its_utc_day_with_its_midnight(books: No
 def test_a_column_whose_path_is_unknown_or_to_many_is_refused_naming_the_column(
     django_configured: None, model: str, field: str
 ):
-    """Breaks when a path is checked only when a QuerySet runs it (an unknown one fails on the first request instead
+    """SPEC-J1.5: Breaks when a path is checked only when a QuerySet runs it (an unknown one fails on the first request instead
     of at start-up), or a to-many path is let through, which repeats a row for each related row."""
     with pytest.raises(SchemaError, match='ghostly'):
         django_table(getattr(app(), model), [Column('id'), Column('ghostly', field=field)])
@@ -665,7 +665,7 @@ def test_a_column_whose_path_is_unknown_or_to_many_is_refused_naming_the_column(
 def test_a_field_with_a_converter_of_its_own_is_refused_naming_the_cast_or_rowhooks_fix_and_the_cast_works(
     books: None, field: str
 ):
-    """A field whose class defines or inherits ``from_db_value`` gives other values through the ORM than its column
+    """SPEC-J1.5: A field whose class defines or inherits ``from_db_value`` gives other values through the ORM than its column
     holds, and the library's SQL does not run that converter. Breaks when such a field is let through (its rows
     would differ from the ORM's silently; for the subclass, when only the field's own class is looked at), or the fix
     the message names does not answer."""
@@ -693,7 +693,7 @@ def test_a_field_with_a_converter_of_its_own_is_refused_naming_the_cast_or_rowho
 def test_an_annotation_whose_output_field_converts_in_python_is_refused_as_a_column_path_is(
     django_configured: None, field: str
 ):
-    """An annotation's values pass its output field's ``from_db_value`` through the ORM as a field's do (``F('code')``
+    """SPEC-J1.5: An annotation's values pass its output field's ``from_db_value`` through the ORM as a field's do (``F('code')``
     is the field ``code``). Breaks when only a column's path is checked, so that the same field under an annotation
     gives other values than the ORM silently. The fix the message names, a Cast, is answered in the test above."""
     from django.db.models import F
@@ -713,7 +713,7 @@ def test_an_annotation_whose_output_field_converts_in_python_is_refused_as_a_col
 def test_an_annotation_django_cannot_select_is_refused_when_the_table_is_built(
     django_configured: None, declared: Callable[[Any], dict[str, Any]], named: str
 ):
-    """Breaks when an annotation Django refuses reaches the app as Django's own exception instead of the SchemaError
+    """SPEC-J1.5: Breaks when an annotation Django refuses reaches the app as Django's own exception instead of the SchemaError
     every other mistake in the declaration raises, naming the field."""
     from django.db import models as db
 
@@ -738,7 +738,7 @@ def test_an_annotation_django_cannot_select_is_refused_when_the_table_is_built(
 def test_a_queryset_or_a_field_the_table_cannot_serve_is_refused_naming_the_fix(
     books: None, act: Callable[[Any], Any], named: str
 ):
-    """Breaks when a check is dropped: another model's QuerySet that has the declared columns (here only `id`) is
+    """SPEC-J1.5, SPEC-J1.6: Breaks when a check is dropped: another model's QuerySet that has the declared columns (here only `id`) is
     answered as this model's rows, and a field type the table has no SQL type for is read with a wrong one; a slice
     or a union fails inside Django instead (a TypeError or NotSupportedError that does not say to pass the QuerySet
     itself)."""
@@ -749,7 +749,7 @@ def test_a_queryset_or_a_field_the_table_cannot_serve_is_refused_naming_the_fix(
 
 
 def test_a_list_of_rows_is_refused_naming_the_queryset_it_takes(books: None):
-    """Breaks when a list (a QuerySet already evaluated) is read as one, which fails with an AttributeError of the
+    """SPEC-J1.6: Breaks when a list (a QuerySet already evaluated) is read as one, which fails with an AttributeError of the
     library's insides instead of naming what the table takes."""
     book = app().Book
     with pytest.raises(TypeError, match='QuerySet'):
@@ -766,7 +766,7 @@ def test_a_list_of_rows_is_refused_naming_the_queryset_it_takes(books: None):
     ],
 )
 def test_a_queryset_that_selects_its_own_columns_is_refused(books: None, queryset: Callable[[Any], Any]):
-    """A QuerySet of ``values()`` states its own rows (one per title, one per author), which the table, selecting the
+    """SPEC-J1.6: A QuerySet of ``values()`` states its own rows (one per title, one per author), which the table, selecting the
     declared columns and the key itself, would read as the model's rows again. Breaks when such a QuerySet is
     answered (silently re-projected: a distinct or a grouping dropped). A QuerySet that only loads its model otherwise
     (``select_related``, ``defer``) is answered (SINGLE_ROW_QUERYSETS)."""
@@ -810,7 +810,7 @@ def test_a_queryset_that_selects_its_own_columns_is_refused(books: None, queryse
 def test_a_queryset_that_repeats_rows_is_refused_naming_distinct_and_answers_each_row_once_when_distinct(
     relations: None, model: str, queryset: Callable[[Any], Any]
 ):
-    """A QuerySet joined over a many-valued relation gives a row once for each related row, so the primary key no
+    """SPEC-J1.6: A QuerySet joined over a many-valued relation gives a row once for each related row, so the primary key no
     longer tells the rows apart (PRD-O3) and the counts and pages are wrong. Each case takes another path through
     Django's query. Breaks when such a QuerySet is answered with its repeated rows, or when ``.distinct()``, the fix
     the message names with ``Exists``, is refused too."""
@@ -827,7 +827,7 @@ def test_a_queryset_that_repeats_rows_is_refused_naming_distinct_and_answers_eac
 
 
 def test_an_annotation_across_a_many_valued_relation_is_refused_and_an_aggregate_over_it_is_answered(books: None):
-    """The table's own annotation ``F('tags__name')`` joins the tags, so a book with two tags comes twice, and
+    """SPEC-J1.5: The table's own annotation ``F('tags__name')`` joins the tags, so a book with two tags comes twice, and
     ``.distinct()`` on the QuerySet cannot help: the tag differs. Breaks when such an annotation is answered with
     the repeated rows (only the request's QuerySet is checked for joins, not the table's annotations; or an aggregate
     beside it is taken to make every row one), or when an aggregate over the relation (``Count('tags')``, one row per
@@ -862,7 +862,7 @@ def test_an_annotation_across_a_many_valued_relation_is_refused_and_an_aggregate
 
 
 def test_rows_that_tie_on_the_order_come_in_the_order_of_the_primary_key_which_no_column_declares(books: None):
-    """The model's primary key ends every order, in the direction of the first entry, though no column declares it,
+    """SPEC-J1.3: The model's primary key ends every order, in the direction of the first entry, though no column declares it,
     so a tie never splits across pages. Breaks when the key is not the tie-breaker (another column, or none, which
     leaves the order of a tie to the database) or must be declared."""
     book = app().Book
@@ -878,8 +878,19 @@ def test_rows_that_tie_on_the_order_come_in_the_order_of_the_primary_key_which_n
     assert pages == [by_key[key] for key in sorted(created, reverse=True)]
 
 
+def test_the_querysets_own_order_is_not_used(books: None):
+    """SPEC-J1.3: the request orders, and with no order in it the rows come in the primary key's order (PRD-O4), what
+    the QuerySet orders by. Breaks when the QuerySet's `order_by` reaches the page, so that the client's order and the
+    tie-breaker no longer decide it."""
+    book = app().Book
+    by_key = list(book.objects.order_by('pk').values_list('pk', flat=True))
+    assert by_key != list(book.objects.order_by('-title').values_list('pk', flat=True))  # the case is real
+    answer = books_table().fetch_sync(request(*NAMES), book.objects.order_by('-title'))  # no order
+    assert answered(answer) == by_key
+
+
 async def test_fetch_answers_as_fetch_sync(books: None):
-    """`fetch` runs the sync path in a thread, as Django's async ORM does. Breaks when it runs Django's database
+    """SPEC-J1.1: `fetch` runs the sync path in a thread, as Django's async ORM does. Breaks when it runs Django's database
     calls in the event loop (Django refuses them there: SynchronousOnlyOperation) or answers otherwise."""
     from asgiref.sync import sync_to_async
     from django.db import connections
@@ -897,7 +908,7 @@ async def test_fetch_answers_as_fetch_sync(books: None):
 
 
 def test_the_options_of_the_core_are_passed_on(books: None):
-    """`max_filtered_count` bounds the filtered count, `unique_key` names the declared column that breaks ties instead
+    """SPEC-J1.7: `max_filtered_count` bounds the filtered count, `unique_key` names the declared column that breaks ties instead
     of the primary key, and `row_hooks` shapes the rows, each as SQLTable's does. Breaks when DjangoTable drops one of
     SQLTable's options on the way."""
     book = app().Book
@@ -930,7 +941,7 @@ class AsyncStore:
 
 
 def test_an_async_total_store_is_refused_when_the_table_is_built(django_configured: None):
-    """DjangoTable's ``fetch`` runs ``fetch_sync`` in a thread, which cannot await a store. Breaks when such a store is
+    """SPEC-J1.5: DjangoTable's ``fetch`` runs ``fetch_sync`` in a thread, which cannot await a store. Breaks when such a store is
     taken, so that every request fails at its first total instead of the table at start-up, with a message that does
     not say why ``fetch`` does not help."""
     with pytest.raises(TypeError, match=r'(?s)(?=.*fetch_sync).*thread'):
@@ -954,7 +965,7 @@ def other_books(books: None) -> None:
 
 
 def test_an_alias_whose_database_changes_is_answered_and_cached_as_the_database_it_names(other_books: None):
-    """An app that points an alias at another database while it runs (a database per tenant) changes its settings
+    """SPEC-J1.8: An app that points an alias at another database while it runs (a database per tenant) changes its settings
     between two fetches. Breaks when the table keeps the engine of the alias's first settings, whose cache keys then
     answer the new database's total from the old one's."""
     from django.db import connections
@@ -975,7 +986,7 @@ def test_an_alias_whose_database_changes_is_answered_and_cached_as_the_database_
 
 
 def test_shared_caches_keep_the_totals_and_lists_of_two_databases_apart(other_books: None):
-    """One table, its `TotalCache` and its `OptionsCache` serve the QuerySets of two database aliases whose tables
+    """SPEC-J1.8: One table, its `TotalCache` and its `OptionsCache` serve the QuerySets of two database aliases whose tables
     hold other rows. Breaks when the caches' keys do not tell the databases apart (the statements are the same), so
     that one database's total and option list answer for the other; or when the caches no longer keep anything
     (a book written later is in neither until they expire)."""
@@ -1045,7 +1056,7 @@ else:
 
 @pytest.mark.skipif(not DJANGO_ON_POSTGRESQL, reason='psycopg2 is a PostgreSQL driver')
 def test_django_on_psycopg2_is_refused_naming_psycopg_3(books: None):
-    """Django runs PostgreSQL on psycopg2 where psycopg 3 is not installed; the table answers on psycopg 3 only.
+    """SPEC-J1.9: Django runs PostgreSQL on psycopg2 where psycopg 3 is not installed; the table answers on psycopg 3 only.
     Breaks when a Django on psycopg2 is answered anyway, or fails otherwise than with a SchemaError that names
     psycopg 3, the driver to install."""
     from django.db import connection

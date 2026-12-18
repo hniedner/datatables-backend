@@ -73,9 +73,12 @@ NO_PARAMETER = {
 }
 
 
-def page_scope(page: str, tmp_path: Path) -> dict[str, Any]:
-    """The names the page's one Python block defines, run with `users_table` and `engine` on a SQLite table."""
-    (block,) = re.findall(r'```python\n(.*?)```', (DOCS / page).read_text(encoding='utf-8'), re.DOTALL)
+def page_scope(page: str, tmp_path: Path, blocks: int = 1, **names: Any) -> dict[str, Any]:
+    """The names the page's first ``blocks`` Python blocks define, run one after the other as one module with
+    `users_table` and `engine` on a SQLite table and ``names``. A page holds no other Python block."""
+    found = re.findall(r'```python\n(.*?)```', (DOCS / page).read_text(encoding='utf-8'), re.DOTALL)
+    assert 1 <= blocks <= len(found) <= 2, len(found)
+    block = '\n\n'.join(found[:blocks])
     metadata = sa.MetaData()
     table = sa.Table(
         'users',
@@ -90,7 +93,7 @@ def page_scope(page: str, tmp_path: Path) -> dict[str, Any]:
         connection.execute(sa.insert(table), ROWS)
     script = tmp_path / page.replace('.md', '_view.py')
     script.write_text(block, encoding='utf-8')
-    return runpy.run_path(str(script), {'users_table': table, 'engine': engine}, run_name='views')
+    return runpy.run_path(str(script), {'users_table': table, 'engine': engine, **names}, run_name='views')
 
 
 @pytest.fixture
@@ -104,14 +107,31 @@ def flask_client(tmp_path: Path) -> Iterator[Any]:
 urlpatterns: list[Any] = []  # Django's URLconf for these tests (tests/conftest.py, django_configured): the page's view
 
 
-@pytest.fixture
-def django_client(django_configured: None, tmp_path: Path) -> Iterator[Any]:
+@pytest.fixture(params=['DjangoTable', 'SQLTable'])
+def django_client(request: pytest.FixtureRequest, django_configured: None, tmp_path: Path) -> Iterator[Any]:
+    """The page's view through Django's test client: as the page gives it, answered by `DjangoTable` over `Member`
+    (tests/djangoapp/models.py), whose table holds ROWS and one inactive row the view leaves out; or with the page's
+    second block, which answers it by `SQLTable` instead."""
     urls = pytest.importorskip('django.urls')
-    scope = page_scope('django.md', tmp_path)
+    from django.db import connection
+
+    from tests.djangoapp.models import Member
+
+    with connection.schema_editor() as editor:
+        if Member._meta.db_table in connection.introspection.table_names():
+            editor.delete_model(Member)
+        editor.create_model(Member)
+    for row in [*ROWS, {'id': 4, 'email': 'gone@example.org', 'joined': dt.date(2026, 1, 1), 'is_active': False}]:
+        Member.objects.create(**row)
+    scope = page_scope('django.md', tmp_path, blocks=1 if request.param == 'DjangoTable' else 2, Member=Member)
     urlpatterns[:] = [urls.path('users/table', scope['users_table_view'])]
     urls.clear_url_caches()
-    yield pytest.importorskip('django.test').Client()
-    scope['engine'].dispose()
+    try:
+        yield pytest.importorskip('django.test').Client()
+    finally:
+        scope['engine'].dispose()
+        with connection.schema_editor() as editor:
+            editor.delete_model(Member)
 
 
 def test_flask_a_form_a_json_body_and_a_query_string_get_the_same_answer_with_iso_dates(flask_client: Any):
