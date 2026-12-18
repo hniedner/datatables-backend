@@ -46,8 +46,8 @@ unset, and a route's OpenAPI answer lists it as optional.
 ### Documentation
 
 - `docs/usage.md` has a section on the bounded filtered count and one on a MongoDB column of several values;
-  `docs/differences.md`, `docs/databases.md` and PRD section 5 say where the backends differ on them. Decision 026
-  records what the bound saves on SQLite, PostgreSQL and MongoDB.
+  `docs/differences.md` and `docs/databases.md` say what MongoDB does with a field of several values, and PRD section
+  5 that `SearchTable` takes no bound. Decision 026 records what the bound saves on SQLite, PostgreSQL and MongoDB.
 
 ## [1.2.1] - 2026-12-18
 
