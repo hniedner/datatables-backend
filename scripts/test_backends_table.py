@@ -105,12 +105,12 @@ def test_each_supported_django_entry_runs_the_djangos_of_ci():
     oldest, which `minimum-versions` pins on every leg and `postgresql-psycopg2-asyncpg` installs. A bump of the lock's
     minor version or of the oldest leaves the table behind and fails here."""
     major, minor, *_ = str(LOCKED['django']).split('.')
-    oldest = {
-        pin.removeprefix('django==')
+    pinned = [
+        [pin.removeprefix('django==') for pin in leg['pins'].split() if pin.startswith('django==')]
         for leg in JOBS['minimum-versions']['strategy']['matrix']['include']
-        for pin in leg['pins'].split()
-        if pin.startswith('django==')
-    }
+    ]
+    assert all(len(leg) == 1 for leg in pinned), pinned  # every leg pins Django once
+    oldest = {version for (version,) in pinned}
     oldest |= {
         step['run'].removeprefix('uv pip install django==')
         for step in JOBS['postgresql-psycopg2-asyncpg']['steps']

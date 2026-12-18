@@ -1157,8 +1157,8 @@ class Leg:
     #: The one event loop of the module: an async engine's connections belong to the loop they were opened in
     runner: asyncio.Runner
     reading: Engine
-    #: Whether DjangoTable answers too, through Django's alias `reference` on the same database: on SQLite and
-    #: PostgreSQL, the databases it answers from (#498)
+    #: Whether DjangoTable answers too, through Django's alias `reference` on the same database: on the SQLite file of
+    #: that alias and on the PostgreSQL leg, the databases it answers from (#498)
     django: bool
 
 
@@ -1204,7 +1204,7 @@ def leg(django_configured: None) -> Iterator[Leg]:
             runner = asyncio.Runner()
             try:
                 reading = engine_for(dialect, ranks.__getitem__, pads, spelled.__getitem__)
-                yield Leg(sync, async_, runner, reading, django=dialect in {'sqlite', 'postgresql'})
+                yield Leg(sync, async_, runner, reading, django=not SQL_URLS[0] or dialect == 'postgresql')
             finally:
                 if async_ is not None:
                     runner.run(async_.dispose())
