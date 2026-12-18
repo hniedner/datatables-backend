@@ -800,6 +800,7 @@ async def test_empty_on_a_many_column_is_no_element_that_is_not_empty():
     assert await many_filtered(**criterion('tags', 'null')) == [empty]
     assert await many_filtered(**criterion('tags', '!null')) == [filled]
     assert await many_filtered(**criterion('n', 'null')) == [unordered({'$nor': one_element('n', {'$ne': None})})]
+    assert await many_filtered(**criterion('n', '!null')) == [either(*one_element('n', {'$ne': None}))]
     assert await many_filtered(column_search={'tags': {'multi_values': ['x', '']}}) == [
         either({'tags': {'$in': [folded('\\Ax\\z')]}}, empty)
     ]
@@ -859,6 +860,13 @@ async def test_a_many_column_is_not_orderable_and_declaring_it_orderable_is_refu
         db,
     )
     assert (response.errorCode, db.calls) == ('invalid_filter', [])
+
+
+def test_many_is_a_bool():
+    """SPEC-D24.6: `many='no'` would build a column of several values, as `'no'` is truthy; it is refused when the
+    table is built, as the other flags are (SPEC-D23.20). Catches `many` left out of the flags checked."""
+    with pytest.raises(SchemaError, match=r'"tags" declares many=.no., which is not a bool'):
+        MongoTable('people', [Column('name'), many('tags', many='no')])
 
 
 def test_a_list_of_a_many_column_is_refused_until_lists_read_several_values():

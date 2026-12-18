@@ -336,7 +336,8 @@ people = MongoTable('people', [Column('name'), Column('tags', many=True)])
   search, matched by an element.
 - The row value is always a list, so DataTables can join it in the column's `render`, for example
   `render: (tags) => tags.join(', ')`. Write the join in `render`, not in `data` (`data: 'tags[, ]'`): `data` is sent
-  as the column's name, which no declared column has.
+  as `columns[i][data]`, which the server reads as the column's name when `name` is empty (PRD-P15), and no column is
+  declared `tags[, ]`; a `data` holding `[` or `]` is also refused as malformed in a SearchPanes request.
 - It is not sorted by (`orderable=True` raises `SchemaError`), and its option lists are not answered yet
   (`options=True` raises `SchemaError`, #493). An array in a column not declared so is not supported.
 

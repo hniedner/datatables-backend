@@ -511,7 +511,7 @@ class MongoTable:
 
 def _cell(column: Column, value: object) -> object:
     """A row's value of ``column``: on a column of several values always a list, a scalar as a list of one and a
-    missing or null value as none (#489)."""
+    missing or null value as an empty list (#489)."""
     if not column.many:
         return _plain(value)
     if value is None:
