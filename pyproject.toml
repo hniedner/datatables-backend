@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "datatables-backend"
-description = "Read-only server-side processing for DataTables in Python, answered from SQLAlchemy (sync or async), OpenSearch, Elasticsearch or MongoDB, with a FastAPI dependency included."
+description = "Read-only server-side processing for DataTables in Python, answered from SQLAlchemy (sync or async), Django models, OpenSearch, Elasticsearch or MongoDB, with a FastAPI dependency included."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
