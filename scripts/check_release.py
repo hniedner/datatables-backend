@@ -1,5 +1,4 @@
-"""Check that a release's version is git-cliff's for the commit (1.0.0 after 0.x is declared, decision 009
-section 13) and has a dated CHANGELOG section (decision 009).
+"""Check that a release's version is git-cliff's for the commit and has a dated CHANGELOG section (decision 009).
 
 Run from the top of a checkout with full history and tags, by the environment that holds git-cliff
 (``uv run --frozen --only-group release python scripts/check_release.py ...``). Standard library, git, git-cliff and
@@ -27,11 +26,10 @@ The checks, each finding a line on stderr that names the condition and the fix, 
   ``v<version>`` aside) has a version of at least that tag's next minor while it is 0.x, its next major from 1.x
   (#476): a break in commits that do not declare it makes git-cliff compute a patch;
 - cliff.toml exists (without it git-cliff silently applies its default rules);
-- ``git-cliff --bumped-version`` is ``v`` and the release part of the version, except for 1.0.0 while every final tag
-  is 0.x: no commit makes git-cliff compute the step to 1.0 (decision 009, section 13). The tag ``v<version>`` is
-  ignored when it points at HEAD, since git-cliff would otherwise count that tag as released. "Nothing to bump" is not
-  an error for git-cliff: it prints the last releasing tag and exits 0, so an answer that is an existing tag is never
-  the version of a release, not even of a pre-release of that tag's version.
+- ``git-cliff --bumped-version`` is ``v`` and the release part of the version. The tag ``v<version>`` is ignored when
+  it points at HEAD, since git-cliff would otherwise count that tag as released. "Nothing to bump" is not an error for
+  git-cliff: it prints the last releasing tag and exits 0, so an answer that is an existing tag is never the version of
+  a release, not even of a pre-release of that tag's version.
 """
 
 import argparse
@@ -84,16 +82,7 @@ def findings(version: str) -> list[str]:
     if not Path('cliff.toml').is_file():
         return [*found, 'cliff.toml is missing: git-cliff would apply its default rules, which release docs: commits']
     found += break_findings(tag, release[1])
-    if is_first_major(version):
-        return found
     return [*found, *cliff_findings(tag, release[1])]
-
-
-def is_first_major(version: str) -> bool:
-    """1.0.0 while every final tag but v1.0.0 is 0.x: the step to 1.0 is declared, not computed, since at 0.x
-    git-cliff gives a break a minor (decision 009, section 13). A tag v1.0.0 elsewhere is refused as burnt."""
-    finals = [t for t in git('tag', '--list').split() if FINAL_TAG.match(t) and t != 'v1.0.0']
-    return version == '1.0.0' and all(t.startswith('v0.') for t in finals)
 
 
 def numbers(tag: str) -> tuple[int, ...]:
@@ -197,8 +186,7 @@ def release_run(version: str, published: set[str]) -> int:
         found.append(f'{version} is already on PyPI: a version is never published twice')
     if found:
         return report(found)
-    source = 'the declared step to 1.0' if is_first_major(version) else "git-cliff's version for this commit"
-    print(f'{tag} is {source}, with a dated CHANGELOG section.')
+    print(f"{tag} is git-cliff's version for this commit, with a dated CHANGELOG section.")
     print('The commits since the last published release, to compare with that section (nothing is checked):')
     print(commits_since_published(published))
     return 0

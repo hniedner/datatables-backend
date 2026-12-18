@@ -1,5 +1,5 @@
-"""check_release.py: a release's version is git-cliff's for the commit (1.0.0 after 0.x is declared) and has a
-dated CHANGELOG section (decision 009).
+"""check_release.py: a release's version is git-cliff's for the commit and has a dated CHANGELOG section (decision
+009).
 
 Each test builds a scratch repository (the helper of test_cliff_config.py) holding the three files the script reads,
 and calls the script's `main` the way the workflows do. The cliff.toml in the repository is the real one.
@@ -385,61 +385,6 @@ def test_a_pull_request_with_an_unreadable_version_fails(
     assert 'cannot read __version__' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('message', ['test: x', 'fix: x'], ids=['nothing to bump', 'a fix'])
-@pytest.mark.parametrize('mode', ['release', 'tag at HEAD', 'pr'])
-def test_1_0_0_after_a_0_x_release_is_declared_not_computed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, message: str
-) -> None:
-    """At 0.x no commit makes git-cliff compute 1.0.0 (a break gives a minor), so comparing with it refuses the step
-    to 1.0 for good; the pull request and the tag run must both take it, or one is green and the other refuses."""
-    if mode == 'pr':
-        repo = make(tmp_path, 'v0.9.1', message, version='0.9.1')
-        release_commit(repo, '1.0.0')
-        assert run(repo, monkeypatch, 'pr', 'HEAD~1') == 0
-    else:
-        repo = make(tmp_path, 'v0.9.1', message, *(['TAG:v1.0.0'] if mode == 'tag at HEAD' else []), version='1.0.0')
-        assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1')) == 0
-
-
-@pytest.mark.parametrize(
-    ('messages', 'version'),
-    [
-        (('fix: a', 'TAG:v1.1.0', 'fix: x'), '1.0.0'),
-        (('fix: x', 'TAG:v1.1.0'), '1.0.0'),
-        (('fix: x',), '2.0.0'),
-        (('fix: x',), '1.1.0'),
-        (('fix: x',), '1.0.0rc1'),
-    ],
-    ids=['after a 1.x tag', 'on a 1.x tag at HEAD', '2.0.0', '1.1.0', 'a pre-release of 1.0.0'],
-)
-def test_only_1_0_0_and_only_from_0_x_skips_git_cliff(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, messages: tuple[str, ...], version: str
-) -> None:
-    """The step to 1.0 is the one version nobody computes: a wider rule would let any major, minor or pre-release
-    through unchecked, and 1.0.0 beside a 1.x release (one 0.x tag is not enough) would go backwards."""
-    repo = make(tmp_path, 'v0.9.1', *messages, version=version)
-    assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1')) == 1
-
-
-def test_a_pre_release_tag_of_1_0_0_does_not_block_1_0_0(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A tag v1.0.0rc1 is not a final release: counting it as one would refuse the 1.0.0 that follows it."""
-    repo = make(tmp_path, 'v0.9.1', 'fix: x', 'TAG:v1.0.0rc1', version='1.0.0')
-    assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1', '1.0.0rc1')) == 0
-
-
-@pytest.mark.parametrize(
-    'files',
-    [{'changelog': '# Changelog\n'}, {'changelog': f'# Changelog\n\n## [1.0.0]\n\n{SHAPE}'}, {'cliff': None}],
-    ids=['no CHANGELOG section', 'undated section', 'no cliff.toml'],
-)
-def test_1_0_0_still_needs_its_changelog_section_and_cliff_toml(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str | None]
-) -> None:
-    """Skipping git-cliff for 1.0.0 skips nothing else."""
-    repo = make(tmp_path, 'v0.9.1', 'test: x', version='1.0.0', **files)
-    assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1')) == 1
-
-
 def tag_head(repo: Path, tag: str) -> None:
     subprocess.run(['git', 'tag', tag], cwd=repo, check=True, capture_output=True)
 
@@ -499,3 +444,10 @@ def test_the_break_is_measured_from_the_newest_tag_by_version(
     release_commit(repo, '0.10.1')
     assert run(repo, monkeypatch, 'pr', 'HEAD~1') == 1
     assert '0.11.0' in capsys.readouterr().err
+
+
+def test_a_pre_release_tag_in_the_history_is_not_a_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The history holds rc tags (v0.1.0rc1 and others): read as a final release, one would be the base of the
+    API-break rule and of the notes, or fail to parse as a version and stop every release."""
+    repo = make(tmp_path, 'v0.9.1', 'fix: x', 'TAG:v0.10.0rc1', 'fix: y', version='0.9.2')
+    assert run(repo, monkeypatch, 'release', pypi(tmp_path, '0.9.1', '0.10.0rc1')) == 0

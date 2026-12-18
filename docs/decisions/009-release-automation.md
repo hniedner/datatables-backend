@@ -519,6 +519,8 @@ other version, 2.0.0 or 1.1.0 included, is still git-cliff's, and so is a pre-re
 That is a stated limit: no rc has been cut since tags became automatic, and the rehearsal tries a release first.
 **Reason:** going to 1.0 is a statement about stability that no commit type expresses, and releasing a higher version
 than the commits ask for breaks nobody, where a lower one would. From 1.0 the bump rule of section 1 holds unchanged.
+**Update, 2026-12-17:** 1.0.0 is published, so the skip and its tests are removed from `check_release.py`; every
+version is git-cliff's again.
 
 ## 14. A docs change releases a patch (owner, 2026-12-05)
 
