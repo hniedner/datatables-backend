@@ -19,6 +19,8 @@ from datetime import date
 from datetime import datetime
 from datetime import time
 from functools import partial
+import hashlib
+import inspect
 import re
 import threading
 from typing import TYPE_CHECKING
@@ -53,6 +55,7 @@ from sqlalchemy import Uuid
 from sqlalchemy import bindparam
 from sqlalchemy import create_engine
 from sqlalchemy import text
+from sqlalchemy.engine import URL
 from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import column as sql_column
 from sqlalchemy.types import NullType
@@ -70,7 +73,6 @@ if TYPE_CHECKING:
     from sqlalchemy import FromClause
     from sqlalchemy.types import TypeEngine
 
-    from .cache import AsyncTotalStore
     from .cache import OptionsCache
     from .cache import TotalStore
     from .columns import Column
@@ -104,10 +106,13 @@ class DjangoTable:
             relation, an unknown one, or a field that converts its values in Python (``from_db_value``, such as a
             ``JSONField``) raises ``SchemaError``.
         annotations: Expressions to select under a name, as ``QuerySet.annotate`` takes them, for a column to read.
+            One across a many-valued relation that does not aggregate it (``F('tags__name')``) raises ``SchemaError``,
+            as does one whose output field converts in Python.
         unique_key: The name of a declared column, or of several, whose values are unique for every row; ``None``
             breaks ties on the model's primary key.
-        row_hooks, total_cache, max_options, options_cache, searchbuilder_options, max_filtered_count: As for
-            ``SQLTable``.
+        total_cache: As for ``SQLTable``, a ``TotalStore``: ``fetch`` runs ``fetch_sync`` in a thread, so an
+            ``AsyncTotalStore`` raises ``TypeError``.
+        row_hooks, max_options, options_cache, searchbuilder_options, max_filtered_count: As for ``SQLTable``.
     """
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
@@ -118,7 +123,7 @@ class DjangoTable:
         annotations: Mapping[str, Expression] | None = None,
         unique_key: str | Sequence[str] | None = None,
         row_hooks: RowHooks | None = None,
-        total_cache: TotalStore | AsyncTotalStore | None = None,
+        total_cache: TotalStore | None = None,
         max_options: int = MAX_OPTIONS,
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
@@ -128,8 +133,10 @@ class DjangoTable:
         self._annotations: dict[str, Expression] = dict(annotations or {})
         self._columns: tuple[Column, ...] = tuple(columns)
         self._aliases: dict[str, str] = {column.name: f'dtb_c{index}' for index, column in enumerate(self._columns)}
+        _check_store(total_cache)
+        selected = _annotated(model, self._annotations)
         for column in self._columns:
-            _check_path(model, column, self._annotations)
+            _check_path(model, column, selected)
         self._sql_table: Callable[[FromClause, Sequence[Column]], SQLTable] = partial(
             SQLTable,
             unique_key=unique_key,
@@ -147,8 +154,9 @@ class DjangoTable:
 
         Raises:
             TypeError: ``queryset`` is no QuerySet.
-            SchemaError: the table cannot serve ``queryset``: another model's, a sliced or combined one, or one that
-                joins over a many-valued relation without ``distinct()``.
+            SchemaError: the table cannot serve ``queryset``: another model's, a sliced or combined one, one of
+                ``values()``, or one that joins over a many-valued relation without ``distinct()`` or an aggregate; or
+                Django's database is not one the table answers (SQLite, PostgreSQL on psycopg 3).
         """
         table = self._table(queryset)
         with _engine(queryset.db).connect() as connection:
@@ -176,19 +184,47 @@ class DjangoTable:
 # -- the declaration ---
 
 
-def _check_path(model: type[Model], column: Column, annotations: Mapping[str, Expression]) -> None:
-    """Raise ``SchemaError`` for a column whose ``field`` is no path of single-valued fields from ``model``, or ends at
-    a field that converts its values in Python, which the SQL the library runs does not. An annotation's name is
-    the annotation's."""
-    path = column.source
-    if path in annotations:
-        return
-    field = _last_field(model, column, path.split('__'))
-    if type(field).__dict__.get('from_db_value') is not None or any(
-        'from_db_value' in vars(base) for base in type(field).__mro__[1:] if base is not Field
-    ):
+def _check_store(total_cache: object) -> None:
+    """Raise ``TypeError`` for an ``AsyncTotalStore``: ``fetch`` runs ``fetch_sync`` in a thread, which cannot await
+    it."""
+    if any(inspect.iscoroutinefunction(getattr(total_cache, method, None)) for method in ('get', 'put')):
+        raise TypeError(
+            'total_cache is an AsyncTotalStore, which DjangoTable cannot await: its fetch runs fetch_sync in a worker '
+            "thread, as Django's ORM runs. Pass a TotalStore, such as TotalCache(ttl=...)."
+        )
+
+
+def _annotated(model: type[Model], annotations: Mapping[str, Expression]) -> dict[str, Field[object, object]]:
+    """The output field of each of ``annotations``.
+
+    Raises:
+        SchemaError: an annotation cannot be selected, or one reads across a many-valued relation without
+            aggregating it, which repeats the rows (``.distinct()`` cannot help: the related values differ).
+    """
+    if not annotations:
+        return {}
+    try:
+        query = cast('_Query', cast('object', model._default_manager.annotate(**annotations).query))
+        fields = {name: cast('_Selected', query.annotations[name]).output_field for name in annotations}
+    except FieldError as found:
+        raise SchemaError(f'The annotations cannot be selected: {found}') from None
+    if _repeats_rows(query):
+        named = ', '.join(f'{name}={expression}' for name, expression in annotations.items())
         raise SchemaError(
-            f'The column "{column.name}" reads {path!r}, a field that converts its values in Python (from_db_value), '
+            f'An annotation reads across a many-valued relation, so it repeats rows ({named}): aggregate the '
+            'related values (Count, ArrayAgg, StringAgg), or select one of them with a Subquery.'
+        )
+    return fields
+
+
+def _check_path(model: type[Model], column: Column, annotated: Mapping[str, Field[object, object]]) -> None:
+    """Raise ``SchemaError`` for a column whose ``field`` is no path of single-valued fields from ``model`` nor an
+    annotation, or that reads a field converting its values in Python, which the SQL the library runs does not."""
+    path = column.source
+    field = annotated[path] if path in annotated else _last_field(model, column, path.split('__'))
+    if hasattr(field, 'from_db_value'):  # Django's Field has none: a field class that defines or inherits one converts
+        raise SchemaError(
+            f'The column "{column.name}" reads {path!r}, whose values Django converts in Python (from_db_value), '
             'which the table does not run: annotate it with a Cast to a plain type, or shape the value in RowHooks.'
         )
 
@@ -237,10 +273,32 @@ def _check_queryset(model: type[Model], queryset: object) -> None:
     query = cast('_Query', cast('object', queryset.query))
     if queryset.model is not model:
         raise SchemaError(f'The QuerySet is of {queryset.model.__name__}; this table shows {model.__name__}.')
-    if query.is_sliced or query.combinator:
-        raise SchemaError('The QuerySet is sliced or combined: pass the QuerySet itself; the table pages it.')
-    if not query.distinct and (query.extra_tables or any(_repeats(join) for join in query.alias_map.values())):
+    reshaped = _reshaped(queryset, query)
+    if reshaped is not None:
+        raise SchemaError(reshaped)
+    if _repeats_rows(query):
         raise SchemaError(_REPEATS)
+
+
+def _reshaped(queryset: object, query: _Query) -> str | None:
+    """Why ``queryset`` gives other rows than its model's, which the table pages and selects itself, if it does."""
+    if query.is_sliced or query.combinator:
+        return 'The QuerySet is sliced or combined: pass the QuerySet itself; the table pages it.'
+    if cast('object', getattr(queryset, '_fields', None)) is not None:
+        return (
+            "The QuerySet selects rows of its own (values() or values_list()): pass the model's QuerySet; the table "
+            'selects the declared columns.'
+        )
+    return None
+
+
+def _repeats_rows(query: _Query) -> bool:
+    """Whether ``query`` can give a row of its model more than once: it joins over a many-valued relation, or tables
+    of its own (``extra()``), and is neither distinct nor grouped (an aggregate annotation groups by the model's
+    fields, so each row of the model stays one row)."""
+    if query.distinct or query.group_by is not None:
+        return False
+    return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
 
 
 def _repeats(join: object) -> bool:
@@ -261,8 +319,9 @@ class _Query(Protocol):
     extra_tables: tuple[str, ...]
     alias_map: Mapping[str, object]
     annotations: Mapping[str, object]
+    group_by: Sequence[object] | bool | None
 
-    def get_compiler(self, using: str) -> _Compiler: ...
+    def get_compiler(self, using: str, *, elide_empty: bool = ...) -> _Compiler: ...
 
 
 class _Compiler(Protocol):
@@ -274,13 +333,15 @@ class _Compiler(Protocol):
 
 def _selectable(values: QuerySet[Model]) -> FromClause:
     """``values``'s SQL as a subquery of typed columns: Django's ``%s`` placeholders become named binds sent as they
-    are (``NullType``), so each parameter reaches the driver as Django would send it; ``%%`` becomes ``%``; and a colon
-    that ``text()`` would read as a bind is escaped. The key column is the primary key, the tie-breaker of
-    ``SQLTable``."""
+    are (``NullType``), so each parameter reaches the driver as Django would send it, each followed by a space, so that
+    a cast after it (``%s::int``) does not hide it from ``text()``; ``%%`` becomes ``%``; and a colon that ``text()``
+    would read as a bind is escaped. A QuerySet Django knows selects nothing (``none()``) is compiled too, as a
+    condition that never holds, where Django would raise ``EmptyResultSet``. The key column is the primary key, the
+    tie-breaker of ``SQLTable``."""
     query = cast('_Query', cast('object', values.query))
-    sql, params = query.get_compiler(using=values.db).as_sql()
+    sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
     names = iter(f'dtb_p{index}' for index in range(len(params)))
-    sql = _DJANGO_PLACEHOLDER.sub(lambda found: '%' if found.group(1) == '%' else f':{next(names)}', _escape(sql))
+    sql = _DJANGO_PLACEHOLDER.sub(lambda found: '%' if found.group(1) == '%' else f':{next(names)} ', _escape(sql))
     binds = [bindparam(f'dtb_p{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [
         SQLColumn(alias, _sql_type(query.annotations[alias]), primary_key=alias == _KEY)
@@ -367,8 +428,12 @@ _TYPES: dict[str, Callable[[Field[object, object]], TypeEngine[object]]] = {
 
 # -- Django's connection ---
 
-_ENGINES: dict[str, Engine] = {}
+#: Each alias's engine, with the URL it was made for: a new URL (the alias's settings changed) makes a new engine
+_ENGINES: dict[str, tuple[URL, Engine]] = {}
 _LOCK = threading.Lock()
+
+#: The settings of a Django database that decide which rows its connections see; never its password
+_IDENTITY = ('ENGINE', 'HOST', 'PORT', 'NAME', 'USER', 'OPTIONS')
 
 
 def _engine(alias: str) -> Engine:
@@ -376,30 +441,45 @@ def _engine(alias: str) -> Engine:
     thread: no pool (each ``connect`` asks Django again), and no reset on return, which would roll Django's transaction
     back."""
     with _LOCK:
-        engine = _ENGINES.get(alias)
-        if engine is None:
-            wrapper = connections[alias]
-            url, options = _dialect(wrapper)
+        wrapper = connections[alias]
+        url, options = _dialect(wrapper)
+        held = _ENGINES.get(alias)
+        if held is not None and held[0] == url:
+            return held[1]
 
-            def creator() -> _Connection:
-                connections[alias].ensure_connection()
-                return _Connection(alias)
+        def creator() -> _Connection:
+            connections[alias].ensure_connection()
+            return _Connection(alias)
 
-            engine = create_engine(url, creator=creator, poolclass=NullPool, pool_reset_on_return=None, **options)
-            _ENGINES[alias] = engine
+        engine = create_engine(url, creator=creator, poolclass=NullPool, pool_reset_on_return=None, **options)
+        _ENGINES[alias] = (url, engine)
         return engine
 
 
-def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:
-    """The SQLAlchemy URL and engine options for Django's database: SQLite writes ``%s`` binds, which Django's SQLite
-    cursor turns into its own; PostgreSQL uses the driver Django uses, without hstore, which would register a type on
-    Django's connection."""
+def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
+    """The SQLAlchemy URL and engine options for Django's database. The URL names the dialect and, as its database,
+    a digest of the settings that decide what the database holds (``_IDENTITY``), so the caches' keys, which hold the
+    URL, tell two databases apart; the engine never connects by it. SQLite writes ``%s`` binds, which Django's SQLite
+    cursor turns into its own; PostgreSQL uses psycopg 3, as Django does where it is installed, without hstore, which
+    would register a type on Django's connection.
+
+    Raises:
+        SchemaError: the database is neither SQLite nor PostgreSQL, or Django runs PostgreSQL on psycopg2.
+    """
+    settings_dict = cast('Mapping[str, object]', wrapper.settings_dict)
+    identity = repr([settings_dict.get(name) for name in _IDENTITY])
+    database = hashlib.sha256(identity.encode()).hexdigest()
     match wrapper.vendor:
         case 'sqlite':
-            return 'sqlite+pysqlite://', {'paramstyle': 'format'}
+            return URL.create('sqlite+pysqlite', database=database), {'paramstyle': 'format'}
         case 'postgresql':
-            driver = cast('_Backend', cast('object', wrapper)).Database.__name__.partition('.')[0]  # psycopg(2)
-            return f'postgresql+{driver}://', {'use_native_hstore': False}
+            if cast('_Backend', cast('object', wrapper)).Database.__name__ != 'psycopg':
+                raise SchemaError(
+                    'DjangoTable answers PostgreSQL through psycopg 3, and this Django runs on psycopg2: install '
+                    'psycopg 3 (pip install "psycopg[binary]"), which Django then uses, or answer the table with '
+                    'SQLTable over SQLAlchemy.'
+                )
+            return URL.create('postgresql+psycopg', database=database), {'use_native_hstore': False}
         case vendor:
             raise SchemaError(
                 f'DjangoTable answers from SQLite and PostgreSQL; this database is {vendor}. Answer it with SQLTable '

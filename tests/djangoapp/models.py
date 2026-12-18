@@ -32,6 +32,10 @@ class UpperField(models.CharField):
         return None if value is None else value.upper()
 
 
+class LowerUpper(UpperField):
+    """A field that inherits its converter: its own class defines no `from_db_value`, its parent does."""
+
+
 class InPrintManager(models.Manager['Book']):
     """A manager that limits the rows, as a manager or a permission QuerySet of an app does."""
 
@@ -50,6 +54,9 @@ class Book(models.Model):
     tags = models.ManyToManyField(Tag)
     meta = models.JSONField(null=True)
     code = UpperField(max_length=10, null=True)
+    lower_code = LowerUpper(max_length=10, null=True)
+    took = models.DurationField(null=True)
+    blob = models.BinaryField(null=True)
 
     objects: ClassVar[models.Manager['Book']] = models.Manager()
     in_print_books: ClassVar[InPrintManager] = InPrintManager()
