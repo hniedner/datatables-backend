@@ -280,7 +280,7 @@ read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Dec
 not supported, and a date is matched only when it is stored as a BSON date. MongoDB's own answers, its case folding
 among them, are in [databases.md](databases.md#mongodb). CI runs MongoDB 9.0.9 and 8.0.40.
 
-Source: `datatables_backend/mongodb.py`; PRD-M1; SPEC-M1.1 to SPEC-M1.18.
+Source: `datatables_backend/mongodb.py`; PRD-M1; SPEC-M1.1 to SPEC-M1.23.
 
 ## How an OpenSearch string column is mapped
 

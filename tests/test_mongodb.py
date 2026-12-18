@@ -380,15 +380,41 @@ async def filtered(mongo: MongoTable, mode: str = 'sync', **body: Any) -> list[A
     return clauses(db)
 
 
-async def test_a_word_is_an_escaped_case_blind_regex_and_the_global_search_reaches_string_columns_only():
-    """SPEC-M1.3: each word of the global search is an `$or` over the string columns, the words are joined by `$and`;
-    a number, date or boolean column is not searched. Catches an unescaped word (a regex the client writes), a search
-    that reaches the number column, and words joined by `$or`."""
+def number_text(field: str) -> dict[str, Any]:
+    """SPEC-M1.3: a number field's text, `$toString` of a number and None for a value of any other type."""
+    return {'$cond': [{'$isNumber': f'${field}'}, {'$toString': f'${field}'}, None]}
+
+
+def holds(text: Any, word: str) -> dict[str, Any]:
+    """SPEC-M1.3: ``text`` holds ``word``, a substring test."""
+    return {'$expr': {'$gte': [{'$indexOfCP': [text, word]}, 0]}}
+
+
+NEVER = {'$expr': False}
+
+
+async def test_a_word_is_an_escaped_case_blind_match_and_the_global_search_reaches_number_and_date_columns_as_text():
+    """SPEC-M1.3: each word of the global search is an `$or` over the string, number and date columns, the words are
+    joined by `$and`; a string column is matched by `$regex`, a number and a date column by a substring test of the
+    lowercased word in their text (PRD-F23), lowercased only for a word with a letter, and by nothing (`$expr` False)
+    for a word their text cannot hold: `a.b` in neither, `E` in a number's (`1e+16`) and not in a day's. A boolean
+    column is not searched. The date's text is left to the live test of SPEC-M1.20, which reads it on the server.
+    Catches an unescaped word (a regex the client writes), a number or a date column left out of the global search, a
+    boolean column searched, a word that holds a letter compared in the case it was typed, and words joined by `$or`."""
     searched = MongoTable('people', COLUMNS[:5])
-    assert await filtered(searched, search={'value': 'a.b c'}) == [
-        {'$or': [{'name': rx('a.b')}, {'address.city': rx('a.b')}]},
-        {'$or': [{'name': rx('c')}, {'address.city': rx('c')}]},
-    ]
+    [digit, dotted, letter] = await filtered(searched, search={'value': '7 a.b E'})
+    assert [next(iter(each)) for each in digit['$or']] == ['name', 'address.city', '$expr', '$expr']
+    *strings_and_number, born = digit['$or']
+    assert strings_and_number == [{'name': rx('7')}, {'address.city': rx('7')}, holds(number_text('age'), '7')]
+    indexed, zero = born['$expr']['$gte']
+    day_text, word = indexed['$indexOfCP']
+    assert (word, zero) == ('7', 0)
+    assert "'$dateToString'" in repr(day_text)
+    assert "'$born'" in repr(day_text)
+    assert dotted == {'$or': [{'name': rx('a.b')}, {'address.city': rx('a.b')}, NEVER, NEVER]}
+    assert letter == {
+        '$or': [{'name': rx('E')}, {'address.city': rx('E')}, holds({'$toLower': number_text('age')}, 'e'), NEVER]
+    }
 
 
 async def test_the_words_of_a_column_search_are_joined_by_and():

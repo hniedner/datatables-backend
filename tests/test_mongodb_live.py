@@ -1,7 +1,8 @@
-"""The MongoDB backend on a live server (SPEC-M1.15 to SPEC-M1.18): what the recording tests of `tests/test_mongodb.py`
+"""The MongoDB backend on a live server (SPEC-M1.15 to SPEC-M1.23): what the recording tests of `tests/test_mongodb.py`
 assume about MongoDB, checked where it decides the answer. The reference property (`tests/test_reference_mongodb.py`)
 covers the rules of the PRD; this module pins the server's own readings: the anchors of an exact match, case folding
-beyond ASCII, numbers of two types, the order of an empty array, arrays in a list and a collection's collation.
+beyond ASCII, numbers of two types, the order of an empty array, arrays in a list, a collection's collation, and the
+text a word finds in a number or a date (PRD-F23), with values of another type and dates beyond Python's range.
 
 Runs only when DTB_MONGODB_URL names a server (`mongodb_live` in `tests/conftest.py`). The collections
 `dtb_test_live` and `dtb_test_live_folded` of the database `dtb_test` are this module's own: dropped first and at the end.
@@ -9,9 +10,12 @@ One test switches on the database's profiler for its own request and reads `syst
 """
 
 from collections.abc import Iterator
+from datetime import datetime
+from datetime import timedelta
 import os
 from typing import Any
 
+from bson import DatetimeMS
 from bson import Decimal128
 from pymongo import MongoClient
 import pytest
@@ -21,6 +25,7 @@ from datatables_backend.mongodb import MongoTable
 
 from .conftest import MONGODB_DATABASE
 from .conftest import MONGODB_URL
+from .conftest import columncontrol
 from .conftest import criterion
 from .conftest import mongodb_live
 from .conftest import request
@@ -173,6 +178,133 @@ def test_a_list_with_no_clause_reads_the_collection_and_not_the_index_of_its_fie
         ('v1', 7),
         ('v2', 6),
     ]
+
+
+#: The id is no number text a word could find: only `v` is searched
+SEARCHED = MongoTable(
+    COLLECTION, [Column('id', type='number', searchable=False), Column('v', type='number')], unique_key='id'
+)
+DATED = MongoTable(
+    COLLECTION, [Column('id', type='number', searchable=False), Column('v', type='date')], unique_key='id'
+)
+
+
+def test_a_number_is_searched_as_the_text_mongodb_writes_for_it(database: Any):
+    """SPEC-M1.19, PRD-F23: a word finds a number by `$toString`'s text, in the global and the column search: `7`
+    finds the ints 7 and 17, the double 7.0 (`7`), a long 2**40 (`1099511627776`) and the double 17.5; `12.50` finds
+    the Decimal128 `12.50` and not the double 12.5 (`12.5`), and `2.5` both; `1E+3` finds the Decimal128 `1E+3`, which
+    `1000` does not, as it finds the Decimal128 `1000`; `nan` finds NaN, `INF` both infinities and `-inf` the negative
+    one. Catches a number column left out of the global search, a column search that still reads one number (`12.50`
+    would find the double, `1000` both Decimal128s), a text other than the server's (a double spelt `7.0`, a Decimal128
+    without its trailing zeros or its exponent), and a word of `NaN` or `-Infinity` taken for one no number holds."""
+    db = holding(
+        database,
+        {'v': 7},
+        {'v': 17},
+        {'v': 7.0},
+        {'v': 2**40},
+        {'v': 17.5},
+        {'v': 12.5},
+        {'v': Decimal128('12.50')},
+        {'v': Decimal128('1E+3')},
+        {'v': Decimal128('1000')},
+        {'v': 25},
+        {'v': float('nan')},
+        {'v': float('inf')},
+        {'v': float('-inf')},
+    )
+    assert ids(SEARCHED, db, search={'value': '7'}) == [1, 2, 3, 4, 5]
+    assert ids(SEARCHED, db, column_search={'v': {'value': '7'}}) == [1, 2, 3, 4, 5]
+    assert ids(SEARCHED, db, column_search={'v': {'value': '12.50'}}) == [7]
+    assert ids(SEARCHED, db, search={'value': '2.5'}) == [6, 7]
+    assert ids(SEARCHED, db, column_search={'v': {'value': '1E+3'}}) == [8]
+    assert ids(SEARCHED, db, column_search={'v': {'value': '1000'}}) == [9]
+    assert ids(SEARCHED, db, search={'value': 'nan'}) == [11]
+    assert ids(SEARCHED, db, column_search={'v': {'value': 'INF'}}) == [12, 13]
+    assert ids(SEARCHED, db, column_search={'v': {'value': '-inf'}}) == [13]
+
+
+def test_a_date_is_searched_as_its_day_in_utc(database: Any):
+    """SPEC-M1.20, PRD-F23: a word finds a date by its day `YYYY-MM-DD` in UTC, in the global and the column search:
+    `2024-03` finds 2024-03-05T23:59:59 UTC, `03-05` finds that and 2023-03-05, and no word finds the time of day.
+    Catches a date column left out of the global search, a column search that still reads one date term (`03-05` is
+    none), a day taken in another zone (23:59:59 UTC is the next day east of UTC) and a date searched as its whole
+    timestamp."""
+    db = holding(
+        database, {'v': datetime(2024, 3, 5, 23, 59, 59)}, {'v': datetime(2024, 4, 1)}, {'v': datetime(2023, 3, 5)}
+    )
+    assert ids(DATED, db, search={'value': '2024-03'}) == [1]
+    assert ids(DATED, db, column_search={'v': {'value': '03-05'}}) == [1, 3]
+    assert ids(DATED, db, search={'value': '59'}) == []
+
+
+def test_columncontrol_contains_and_a_fixed_search_on_a_number_column_answer_as_its_column_search(database: Any):
+    """SPEC-M1.21, PRD-F45, PRD-F46: ColumnControl's `contains` `7` and a column's fixed term `7` on a number column find
+    7 and 17 by their text, as its column search does. Catches either read as one number, which finds 7 only."""
+    db = holding(database, {'v': 7}, {'v': 17}, {'v': 25})
+    assert ids(SEARCHED, db, flags=columncontrol('v', 'contains', '7')) == [1, 2]
+    assert ids(SEARCHED, db, column_search={'v': {'fixed': [{'name': 'f', 'term': '7'}]}}) == [1, 2]
+
+
+#: Values of another type in a declared number or date field: a string holding `17`, an array, a sub-document, a null
+#: and a missing field
+STRAYS: list[dict[str, Any]] = [{'v': 'text17'}, {'v': [17]}, {'v': {'a': 17}}, {'v': None}, {}]
+
+
+@pytest.mark.parametrize(('table', 'value'), [(SEARCHED, 17), (DATED, datetime(2017, 7, 7))], ids=['number', 'date'])
+def test_a_value_of_another_type_fails_nothing_no_word_finds_it_and_a_negated_word_keeps_it(
+    database: Any, table: MongoTable, value: Any
+):
+    """SPEC-M1.22, PRD-F23, PRD-F37: in a number or a date field, a string `text17`, an array `[17]`, a sub-document,
+    null and a missing field have no text: `17` finds the number 17 or the date 2017-07-07 only, without the query
+    failing; `!17` leaves out that 17 or that date and keeps every one of them, and `!abc`, which no number's or date's
+    text can hold, keeps all. Catches a `$toString` or `$dateToString` that reads such a value (`text17` found, or a
+    query that fails: `$toString` of an array fails on 8.0, `$dateToString` of a non-date everywhere), a negated word
+    that drops the documents with no text, and a negation of a word that matches nothing which drops documents."""
+    db = holding(database, {'v': value}, *STRAYS)
+    assert ids(table, db, search={'value': '17'}) == [1]
+    assert ids(table, db, column_search={'v': {'value': '!17'}}) == [2, 3, 4, 5, 6]
+    assert ids(table, db, column_search={'v': {'value': '!abc'}}) == [1, 2, 3, 4, 5, 6]
+
+
+def milliseconds(moment: datetime) -> int:
+    """``moment``, read as UTC, as a BSON date holds it: milliseconds since 1970."""
+    return (moment - datetime(1970, 1, 1)) // timedelta(milliseconds=1)
+
+
+DAY_MS = 86_400_000
+#: BSON dates Python's datetime cannot hold: one in the year 10000, after 9999-12-31, and one in the year -10, before
+#: 0001-01-01
+AFTER_THE_LAST_DAY = DatetimeMS(milliseconds(datetime(9999, 12, 31)) + 200 * DAY_MS)
+BEFORE_THE_FIRST_DAY = DatetimeMS(milliseconds(datetime(1, 1, 1)) - 4000 * DAY_MS)
+
+
+def test_a_date_after_the_last_day_is_found_as_that_day_and_one_before_the_first_fails_nothing(database: Any):
+    """SPEC-M1.23, PRD-F24: a stored date after 9999-12-31 is found by `9999-12-31`, and one before 0001-01-01 has no
+    text, so `-` (in every day's text) does not find it and `!9999` keeps it; no query fails. The first and the last
+    instant Python holds keep their own day. PyMongo cannot read the dates outside them back, so each request reads a
+    page of one document that holds neither and counts the rest (`recordsFiltered`). Catches a `$dateToString` that is
+    not guarded, which fails the whole query on a year outside 0 to 9999 (MEASURED on 9.0.9 and 8.0.40), a later date
+    that is not counted as the last day, and a guard that also takes the first instant."""
+    db = holding(
+        database,
+        {'v': datetime(9999, 12, 31, 12)},
+        {'v': AFTER_THE_LAST_DAY},
+        {'v': BEFORE_THE_FIRST_DAY},
+        {'v': datetime(2024, 3, 5)},
+        {'v': datetime(1, 1, 1)},
+        {'v': datetime(9999, 12, 31, 23, 59, 59, 999000)},
+    )
+
+    def counted(order: str, **body: Any) -> tuple[int, list[int]]:
+        answer = DATED.fetch_sync(request('id', 'v', length=1, order=[{'column': 0, 'dir': order}], **body), db)
+        assert answer.error is None, answer.error
+        return answer.recordsFiltered, [row['id'] for row in answer.data]
+
+    assert counted('asc', search={'value': '9999-12-31'}) == (3, [1])
+    assert counted('asc', search={'value': '0001-01-01'}) == (1, [5])
+    assert counted('desc', column_search={'v': {'value': '-'}}) == (5, [6])
+    assert counted('desc', column_search={'v': {'value': '!9999'}}) == (3, [5])
 
 
 def test_a_collections_collation_decides_an_exact_match_that_does_not_fold(database: Any):
