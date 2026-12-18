@@ -5,6 +5,39 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-17
+
+This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and
+the answers on the wire break only in a major release. Its code is 0.10.0's; only the version, the PyPI classifier and
+the stated policy change. Since 0.9.2 the requests that SvelteDT's connection helper sends are read and answered in CI,
+and SvelteDT's own tests read those answers; this was the last gate before 1.0.
+
+**Upgrade impact:** none from 0.10.0; nothing in the Python API or on the wire changes. A pin like `~=0.10.0` does not
+take 1.0.0: change it to `~=1.0`. From 0.9.x, make 0.10.0's changes first (see its upgrade impact).
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Changed
+
+- The PyPI classifier is `Development Status :: 5 - Production/Stable`, where it was `4 - Beta`.
+- The README's status section states the policy from 1.0: a patch release only fixes, a minor release may add
+  features and never breaks, and a major release may break. A minor release may raise the minimum version of Python or
+  of a dependency, and its notes say so. The two stated exceptions stay, each named in the notes of the release that
+  makes it: a patch or minor release may refuse a request to close a security hole, and it may correct a wrong answer
+  or refuse a number that cannot be represented. The wire it covers includes the 422 and 400 bodies, and the policy
+  also covers the OpenAPI component names and the log event names.
+- A backend outside this repository stays outside the supported API: it would have to import the plan's nodes
+  (`datatables_backend._plan`), which are private and may change in any release.
+
+### Added
+
+- Listed here for the first time, in the repository since 0.9.2: tests that read the request fixtures of SvelteDT's
+  connection helper, in every form it sends, and answer each on SQLite and OpenSearch against a checked-in answer set
+  that SvelteDT's tests read at a pinned commit of this repository.
+- CI fails a pull request that breaks the public Python API unless a commit marks the break, and the release check
+  refuses a version smaller than a break needs, so a break it detects cannot ship in a patch or minor release; a change
+  of a type annotation is not detected.
+
 ## [0.10.0] - 2026-12-17
 
 This release breaks the Python API in three places before 1.0.0 would keep them: a table's attributes and
@@ -1019,7 +1052,8 @@ The first release, a release candidate: install it with `pip install --pre datat
 
 What it does: see [0.1.0].
 
-[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/hniedner/datatables-backend/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/hniedner/datatables-backend/releases/tag/v1.0.0
 [0.10.0]: https://github.com/hniedner/datatables-backend/releases/tag/v0.10.0
 [0.9.7]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.7
 [0.9.6]: https://github.com/hniedner/datatables-backend/releases/tag/v0.9.6
