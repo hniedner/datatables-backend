@@ -710,8 +710,9 @@ PostgreSQL `INTERVAL` column declared `string` is compared as its text, folded a
 on PostgreSQL a native `Enum` compared as sent finds no row for a value that is none of its labels (SPEC-D21.4).
 
 - **Reason:** Case-insensitivity is portable, and `docs/databases.md` records each database's means; SQLite's LIKE
-  folds ASCII only (MEASURED: `'ÄPFEL' LIKE '%äpfel%'` is false). On a `term` and a `wildcard` query OpenSearch's `case_insensitive`
-  folds ASCII letters only, on every version measured; on a `regexp` query it folds letters outside ASCII from 3.1.0 on,
+  folds ASCII only (MEASURED: `'ÄPFEL' LIKE '%äpfel%'` is false). On a `term` and a `wildcard` query OpenSearch's
+  `case_insensitive` folds ASCII letters only, on every version measured; on a `regexp` query it folds letters
+  outside ASCII from 3.1.0 on,
   and not on 3.0.0 or 2.19.7 (MEASURED 2026-11-21 against a stored `ÄPFEL` on 2.19.7 and 3.0.0 to 3.10.0, CI run
   44942700768). So a value of at most 255 code points with a cased character outside ASCII is sent as a case-insensitive
   `regexp`, and every other value as before. The limits of that query form are in section 5. No normalizer is asked of
