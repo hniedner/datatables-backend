@@ -2,8 +2,8 @@
 griffe.
 
 The release version comes from the commit types (git-cliff): only a header with ``!`` before its colon or a
-``BREAKING CHANGE:`` (or ``BREAKING-CHANGE:``) footer bumps the minor before 1.0 and the major from 1.0. A break in
-commits typed ``fix:`` would release as a patch.
+``BREAKING CHANGE:`` footer (or ``BREAKING-CHANGE:``, or ``#`` for the colon) bumps the minor before 1.0 and the major
+from 1.0. A break in commits typed ``fix:`` would release as a patch.
 
 ``check_api.py HEAD [BASE]`` compares the package ``datatables_backend`` under ``src/`` where HEAD forked from BASE
 (their merge base) with HEAD, both read from git (not the working tree), with ``griffe.find_breaking_changes``: a
@@ -30,7 +30,7 @@ ESCAPE = re.compile(r'\x1b\[[0-9;]*m')  # griffe colours its explanation
 CONTROL = re.compile(r'[\x00-\x1f\x7f]')  # no other control character reaches a CI log
 BANG = re.compile(r'^[a-z]+(\([^)]*\))?!: ')
 FOOTER = re.compile(r'^BREAKING[ -]CHANGE(: | #)')
-TOKEN = re.compile(r'^(BREAKING[ -]CHANGE|[A-Za-z0-9-]+)(: | #)')  # a footer line: `Token: value` or `Token #value`
+TOKEN = re.compile(r'^(BREAKING[ -]CHANGE|[A-Za-z0-9_-]+)(: | #)')  # a footer line: `Token: value` or `Token #value`
 
 
 def git(*args: str) -> subprocess.CompletedProcess[str]:
@@ -48,7 +48,7 @@ def declares_break(message: str) -> bool:
     starts after a blank line; git-cliff 2.14.2 reads no footer without one."""
     header = message.split('\n', 1)[0]
     body = message.partition('\n\n')[2]
-    return bool(BANG.match(header)) or any(is_breaking_footer(p) for p in re.split(r'\n\s*\n', body.strip()))
+    return bool(BANG.match(header)) or any(is_breaking_footer(p) for p in re.split(r'\n\s*\n', body.strip('\n')))
 
 
 def is_breaking_footer(paragraph: str) -> bool:

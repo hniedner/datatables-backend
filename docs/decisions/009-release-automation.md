@@ -235,9 +235,9 @@ the rest, every header at once; it does not call `pre-commit run`, which stashes
 notes review caught it by hand. The `commits` job now also runs `scripts/check_api.py`, which compares the public API
 where the range's head forked from its base and at the head with griffe (`find_breaking_changes`), and fails on a
 break no commit of the range declares with `!` or a `BREAKING CHANGE:` footer (a footer as git-cliff 2.14.2 reads it: a
-paragraph after the header's blank line that opens with a `Token: value` line, not a line after prose). `scripts/check_release.py` refuses a release whose version is below the one a
-break since the last final tag needs (the next minor at 0.x, the next major from 1.x), for a break that reached main
-unchecked. The wire (answers, error codes, the 422 body) is outside griffe; the tests and `spec/` keep it. griffe 2.4
+paragraph after the header's blank line that opens with a `Token: value` line, not a line after prose).
+`scripts/check_release.py` refuses a release whose version is below the one a break since the last final tag needs (the
+next minor at 0.x, the next major from 1.x), for a break that reached main unchecked. The wire (answers, error codes, the 422 body) is outside griffe; the tests and `spec/` keep it. griffe 2.4
 compares no annotations, so a changed parameter, attribute or return type, or a Pydantic field made required, passes it;
 the notes review is the check there.
 
