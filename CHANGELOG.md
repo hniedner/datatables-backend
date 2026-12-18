@@ -5,7 +5,7 @@ and the versioning policy is in the README.
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-18
+## [1.0.0] - 2026-12-17
 
 This release declares the library stable: from 1.0.0 on, releases follow semantic versioning, and the Python API and
 the answers on the wire break only in a major release. Its code is 0.10.0's; only the version, the PyPI classifier and
