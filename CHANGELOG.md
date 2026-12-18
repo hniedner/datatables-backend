@@ -5,8 +5,20 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `SQLTable`'s total and option-list caches keep two engines apart whose URL names no database: an engine of a
+  `creator` (as cloud SQL connectors build one), of `connect_args` that name the database, or an in-memory SQLite.
+  One table and one cache could answer one database's request with the other's total or option values
+  (GHSA-535f-p7jj-33cx).
+- On OpenSearch, a value of a scope or base filter that JSON has no form for enters the cache key by its `repr`, not
+  its `str`: a scope of `Decimal('1.10')`, which opensearch-py sends as 1.1, shared its key with one of the text
+  `'1.10'`.
+
 ### Documentation
 
+- What the cache key of each backend holds, and what it cannot tell apart (a second MongoDB deployment with the same
+  names, engines that connect elsewhere through `connect_args`), is listed in the usage guide (GHSA-535f-p7jj-33cx).
 - The example's DataTables 3 pages, and the versions the coverage page lists as tested, move from DataTables 3.1.6 to
   3.1.8. The requests 3.1.8 sends on those pages, captured again, are the same as 3.1.6's.
 

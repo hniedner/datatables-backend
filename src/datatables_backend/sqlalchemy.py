@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 from typing import assert_never
 from typing import cast
 import uuid
+import weakref
 
 from sqlalchemy import DOUBLE_PRECISION
 from sqlalchemy import TIMESTAMP
@@ -145,6 +146,7 @@ from .rows import check_row_hooks
 if TYPE_CHECKING:
     from sqlalchemy.engine import Result
     from sqlalchemy.ext.asyncio import AsyncConnection
+    from sqlalchemy.ext.asyncio import AsyncEngine
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.compiler import SQLCompiler
     from sqlalchemy.sql.selectable import TypedReturnsRows
@@ -584,7 +586,7 @@ class SQLTable:
         bound value of the source, the base filter and the request's scope: two scopes that differ only in a value
         never share a total, nor a list (PRD-C15, PRD-C19)."""
         bind = _bind(source, self._source)
-        key = bind.engine.url.render_as_string(hide_password=True)
+        key = _database_key(bind.engine)
         for statement in statements:
             compiled = statement.compile(dialect=bind.dialect)
             values = sorted(compiled.params.items(), key=lambda item: item[0])
@@ -715,6 +717,22 @@ def _escape_like(value: str, dialect: Dialect) -> str:
     except on Oracle, which refuses an escape before any character but ``%``, ``_`` and the escape (ORA-01424)."""
     escaped = value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
     return escaped if dialect.name == 'oracle' else escaped.replace('[', '\\[')
+
+
+#: A token of each engine whose URL names no database, for as long as the engine lives
+_ENGINE_TOKENS: weakref.WeakKeyDictionary[Engine, str] = weakref.WeakKeyDictionary()
+
+
+def _database_key(engine: Engine | AsyncEngine) -> str:
+    """The database in a cache key: its URL without the password, which several processes share, and, when the URL
+    names no database (an engine of a ``creator``, or of ``connect_args`` that name the database, or an in-memory
+    SQLite), a token of the engine as well, so that two such engines never share a total or a list (PRD-C15). An
+    ``AsyncEngine`` is keyed by the sync engine it wraps, which lives as long as it does."""
+    url = engine.url.render_as_string(hide_password=True)
+    if engine.url.database:
+        return url
+    synced = cast('Engine', getattr(engine, 'sync_engine', engine))  # AsyncEngine is imported for the checker only
+    return f'{url} {_ENGINE_TOKENS.setdefault(synced, uuid.uuid4().hex)}'
 
 
 def _bind(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:

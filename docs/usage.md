@@ -22,10 +22,14 @@ users = SQLTable(users_table, columns, total_cache=cache)
   SQL the cached total then answers both and no count runs, so both are as old as the total. A request for all rows
   (`length` -1) counts each time, since its count decides whether every row is answered, and caches that count.
 - A total is kept under what the table sends: on SQL the database's URL and the count with every bound value (the
-  request's scope included), on OpenSearch the index's name, the base filter and the request's scope. Rows scoped by
-  anything else share a total, so give each such scope a cache of its own: a database session's state (row-level
-  security, a role, a schema search path, the current database), OpenSearch's document-level security, or a second
-  cluster with the same index name.
+  request's scope included), on OpenSearch the index's name, the base filter and the request's scope, on MongoDB the
+  database's and the collection's names and the query. When an engine's URL names no database (an engine of
+  a `creator`, as cloud SQL connectors build one, or of `connect_args` that name the database, or an in-memory SQLite),
+  the key holds that engine as well, so its totals are never shared with another engine nor with another process.
+  Rows scoped by anything else share a total, so give each such scope a cache of its own: a database session's state
+  (row-level security, a role, a schema search path, the current database), two engines whose URLs name the same
+  database while their `connect_args` or a `do_connect` hook connect to different ones, OpenSearch's document-level
+  security, or a second cluster or MongoDB deployment with the same index, database and collection names.
   [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case.
 - A bound value enters the key by its `repr`, which must not change between requests. A store is handed only a
   SHA-256 digest of the key, never a bound value.
@@ -59,9 +63,9 @@ users = SQLTable(users_table, columns, total_cache=RedisTotals())
 
 With the sync client (`redis.Redis`), the same methods without `async` and `await` make a `TotalStore` for `fetch_sync`.
 
-- The key is an opaque string: a SHA-256 digest, stable across processes for bound values whose `repr` (SQL) or `str`
-  (OpenSearch) is deterministic, and it may change between releases of this library, which gives a miss and never a
-  wrong total. Keep it as it is.
+- The key is an opaque string: a SHA-256 digest, stable across processes for bound values whose `repr` is
+  deterministic (on OpenSearch, a value JSON has no form for), on SQL only for an engine whose URL names its database,
+  and it may change between releases of this library, which gives a miss and never a wrong total. Keep it as it is.
 - Under `fetch` a sync store runs inline and blocks the event loop on every draw, so give `fetch` an `AsyncTotalStore`.
 - An exception from the store propagates and the request fails (Redis is down, say). To count again instead, catch it
   inside the store and return `None` from `get`.

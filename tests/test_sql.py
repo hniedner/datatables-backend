@@ -19,6 +19,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import time
 from typing import Any
 from typing import get_args
@@ -70,6 +71,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.orm import Mapped
@@ -6180,20 +6182,53 @@ def test_a_total_cache_of_infinite_ttl_keeps_a_total_as_time_passes(monkeypatch:
     assert cache.get('key') == 5
 
 
-def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_path: Path):
+def _engine(path: Path, built: str) -> Engine:
+    """An engine of the SQLite file ``path``: named by its URL, or connected by a ``creator`` under a URL that names no
+    database, as the connectors of cloud databases build one."""
+    if built == 'url':
+        return create_engine(f'sqlite:///{path}')
+    return create_engine('sqlite+pysqlite://', creator=lambda: sqlite3.connect(path))
+
+
+@pytest.mark.parametrize('built', ['url', 'creator'])
+def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_path: Path, built: str):
     """SPEC-C15.2: two SQLite files holding 4 and 2 rows. The key holds the database URL on every dialect, so
-    this proves it for all."""
+    this proves it for all; under a URL that names no database it holds the engine, whose second database answered
+    the first one's total."""
     cache = TotalCache(ttl=60)
     cached = SQLTable(people, COLUMNS, total_cache=cache)
     totals: list[int] = []
     for name, rows in (('four.db', ROWS[:4]), ('two.db', ROWS[:2])):
-        engine = create_engine(f'sqlite:///{tmp_path / name}')
+        engine = _engine(tmp_path / name, built)
         people.metadata.create_all(engine)
         with engine.begin() as connection:
             connection.execute(people.insert(), rows)
         with Session(engine) as database_session:
             totals.append(cached.fetch_sync(request(*ALL, search={'value': 'red'}), database_session).recordsTotal)
         engine.dispose()
+    assert totals == [4, 2]
+
+
+async def test_one_table_and_one_cache_never_share_a_total_between_two_async_connections_of_creators(tmp_path: Path):
+    """SPEC-C15.2 under `fetch` on an `AsyncConnection`, whose engine is an `AsyncEngine`: two SQLite files of 4 and 2
+    rows, each engine built by an `async_creator` under a URL that names no database."""
+    import aiosqlite  # the async driver, present wherever the async tests run
+
+    cache = TotalCache(ttl=60)
+    cached = SQLTable(people, COLUMNS, total_cache=cache)
+    totals: list[int] = []
+    for name, rows in (('four.db', ROWS[:4]), ('two.db', ROWS[:2])):
+        path = tmp_path / name
+        seeded = create_engine(f'sqlite:///{path}')
+        people.metadata.create_all(seeded)
+        with seeded.begin() as connection:
+            connection.execute(people.insert(), rows)
+        seeded.dispose()
+        engine = create_async_engine('sqlite+aiosqlite://', async_creator=lambda path=path: aiosqlite.connect(path))
+        async with engine.connect() as connection:
+            response = await cached.fetch(request(*ALL, search={'value': 'red'}), connection)
+        totals.append(response.recordsTotal)
+        await engine.dispose()
     assert totals == [4, 2]
 
 
