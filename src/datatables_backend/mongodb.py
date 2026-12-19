@@ -36,6 +36,7 @@ from bson import ObjectId
 from bson import Regex
 from bson import Timestamp
 from bson import json_util
+from bson.datetime_ms import DatetimeMS
 
 from ._plan import MAX_OPTIONS
 from ._plan import AnyEquals
@@ -463,7 +464,9 @@ class MongoTable:
         self, params: DTParams, documents: Sequence[Mapping[str, object]], total: int, counted: tuple[int, bool | None]
     ) -> DTResponse:
         """The answer: ``counted`` is ``recordsFiltered`` and ``recordsFilteredBounded`` (``_bounded``)."""
-        data = [self._row_hooks.apply(self._row(document)) for document in documents]
+        data = [
+            cast('dict[str, object]', _json_ready(self._row_hooks.apply(self._row(document)))) for document in documents
+        ]
         filtered, bounded = counted
         return DTResponse(
             draw=params.draw, recordsTotal=total, recordsFiltered=filtered, recordsFilteredBounded=bounded, data=data
@@ -1058,32 +1061,56 @@ def _get(document: Mapping[str, object], path: str) -> object:
     return node.get(last)
 
 
-#: The BSON values with no JSON form of their own: binary data (``bytes``, also when it is UTF-8, and ``Binary``), a
-#: regular expression, a timestamp, MinKey and MaxKey. A row shows each as MongoDB's relaxed Extended JSON.
-_EXTENDED_JSON = (bytes, Regex, re.Pattern, Timestamp, MinKey, MaxKey)
-
-
 def _plain(value: object) -> object:
-    """``value`` with each BSON value as ``_scalar`` gives it and a ``DBRef`` as its document, inside sub-documents and
-    lists too, so the row is plain JSON-ready data."""
+    """``value`` with each ``ObjectId`` as its hex text and each ``Decimal128`` as a ``Decimal``, inside sub-documents
+    and lists too: the row the hooks receive."""
     match value:
-        case DBRef():
-            return _plain(value.as_doc())
+        case ObjectId():
+            return str(value)
+        case Decimal128():
+            return value.to_decimal()
         case Mapping():
             return {key: _plain(each) for key, each in cast('Mapping[str, object]', value).items()}
         case list():
             return [_plain(each) for each in cast('list[object]', value)]
         case _:
-            return _scalar(value)
+            return value
 
 
-def _scalar(value: object) -> object:
-    """An ``ObjectId`` as its hex text, a ``Decimal128`` as a ``Decimal``, a value of ``_EXTENDED_JSON`` as MongoDB's
-    relaxed Extended JSON, and any other value as it is."""
-    if isinstance(value, ObjectId):
-        return str(value)
-    if isinstance(value, Decimal128):
-        return value.to_decimal()
-    if isinstance(value, _EXTENDED_JSON):
-        return cast('object', json_util.default(value, json_options=json_util.RELAXED_JSON_OPTIONS))
-    return value
+#: The BSON values no response can be written from: a regular expression, a timestamp, MinKey, MaxKey and a date
+#: outside Python's (``DatetimeMS``, under the codec option ``datetime_conversion``); binary data too unless it is
+#: UTF-8, which the response writes as its text.
+_EXTENDED_JSON = (bytes, Regex, re.Pattern, Timestamp, MinKey, MaxKey, DatetimeMS)
+
+
+def _json_ready(value: object) -> object:
+    """A shaped row (``RowHooks.apply``) with each BSON value no response can be written from as MongoDB's relaxed
+    Extended JSON (``_EXTENDED_JSON``) and a ``DBRef`` as its document, inside sub-documents and lists too. It runs
+    after the hooks, so a hook receives these values as PyMongo gives them, and a value that was answered before is
+    answered the same."""
+    match value:
+        case Mapping():
+            return {key: _json_ready(each) for key, each in cast('Mapping[str, object]', value).items()}
+        case list():
+            return [_json_ready(each) for each in cast('list[object]', value)]
+        case DBRef():
+            return _json_ready(_plain(value.as_doc()))
+        case _:
+            return _extended_json(value)
+
+
+def _extended_json(value: object) -> object:
+    """``value`` as MongoDB's relaxed Extended JSON where it is one of ``_EXTENDED_JSON`` (binary data that is not
+    UTF-8), else as it is."""
+    if not isinstance(value, _EXTENDED_JSON) or (isinstance(value, bytes) and _utf8(value)):
+        return value
+    return cast('object', json_util.default(value, json_options=json_util.RELAXED_JSON_OPTIONS))
+
+
+def _utf8(data: bytes) -> bool:
+    """Whether ``data`` is UTF-8 text, which the response writes as that text."""
+    try:
+        _ = data.decode()
+    except UnicodeDecodeError:
+        return False
+    return True

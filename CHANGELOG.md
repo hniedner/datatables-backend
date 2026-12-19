@@ -5,6 +5,14 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- A `MongoTable` row that held a regular expression, a timestamp, MinKey, MaxKey, a DBRef, a date outside Python's
+  (`DatetimeMS`) or binary data that is not UTF-8 made the answer a server error: no response can be written from
+  them. Each is now shown as MongoDB's relaxed Extended JSON (`{"$binary": ...}`, `{"$timestamp": ...}`), and a DBRef
+  as its document. This happens after the row hooks, which receive the values as before; binary data that is UTF-8 is
+  shown as its text, as before.
+
 ## [1.5.0] - 2026-12-19
 
 This release fixes two security vulnerabilities. A request can no longer make the server spend memory or CPU out of

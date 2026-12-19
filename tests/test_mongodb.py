@@ -27,12 +27,14 @@ from bson import ObjectId
 from bson import Regex
 from bson import Timestamp
 from bson.binary import UuidRepresentation
+from bson.datetime_ms import DatetimeMS
 import pytest
 
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
 from datatables_backend import OptionsCache
+from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend import parse_request
@@ -760,37 +762,64 @@ async def test_a_row_reads_each_field_by_its_path_and_turns_bson_values_into_pyt
 
 @MODES
 async def test_a_bson_value_with_no_json_form_is_shown_as_mongodb_extended_json(mode: str):
-    """SPEC-M1.25: binary data, a regular expression, a timestamp and MinKey have no JSON form of their own, so a row
-    shows each as MongoDB's relaxed Extended JSON, also inside a sub-document, and a DBRef as its document (its
-    ObjectId as text, as SPEC-M1.9 shows one). Catches a row the response
-    cannot be written from: each one made the answer a server error (bytes that are no UTF-8 too)."""
+    """SPEC-M1.25: binary data that is no UTF-8, a regular expression, a timestamp, MinKey and a date outside
+    Python's (`DatetimeMS`) have no JSON form, so a row shows each as MongoDB's relaxed Extended JSON, also inside a
+    sub-document, and a DBRef as its document (its ObjectId as text, as SPEC-M1.9 shows one). Binary data that is
+    UTF-8 stays as it was, which the response writes as its text. Catches a row the response cannot be written from:
+    each one made the answer a server error."""
     ref = ObjectId()
     document = {
         '_id': 1,
         'blob': b'\x00\xff',
+        'text': b'ok',
         'meta': {
             'pattern': Regex('^a.b', 'i'),
             'stamp': Timestamp(1_700_000_000, 2),
             'low': MinKey(),
             'link': DBRef('people', ref),
+            'far': DatetimeMS(-62_198_755_200_000),  # the year -1
         },
     }
-    rows = MongoTable('people', [Column('id', field='_id', type='number'), Column('blob'), Column('meta')])
-    response = await fetch(rows, request('id', 'blob', 'meta'), database(mode, document))
+    columns = [Column('id', field='_id', type='number'), Column('blob'), Column('text'), Column('meta')]
+    response = await fetch(
+        MongoTable('people', columns), request('id', 'blob', 'text', 'meta'), database(mode, document)
+    )
     assert response.error is None
-    assert response.data == [
+    assert json.loads(response.model_dump_json())['data'] == [
         {
             'id': 1,
             'blob': {'$binary': {'base64': 'AP8=', 'subType': '00'}},
+            'text': 'ok',
             'meta': {
                 'pattern': {'$regularExpression': {'pattern': '^a.b', 'options': 'i'}},
                 'stamp': {'$timestamp': {'t': 1_700_000_000, 'i': 2}},
                 'low': {'$minKey': 1},
                 'link': {'$ref': 'people', '$id': str(ref)},
+                'far': {'$date': {'$numberLong': '-62198755200000'}},
             },
         }
     ]
-    assert json.loads(response.model_dump_json())['data'] == response.data
+
+
+@MODES
+async def test_a_row_hook_receives_bson_values_as_pymongo_gives_them(mode: str):
+    """SPEC-M1.25: the Extended JSON is written after the hooks, so a hook that already turned binary data or a
+    regular expression into text of its own keeps working (it received PyMongo's values in 1.5.0)."""
+    seen: list[dict[str, Any]] = []
+
+    def shape(row: dict[str, Any]) -> dict[str, Any]:
+        seen.append(dict(row))
+        return {'id': row['id'], 'blob': row['blob'].hex()}
+
+    table = MongoTable(
+        'people',
+        [Column('id', field='_id', type='number'), Column('blob'), Column('pattern')],
+        row_hooks=RowHooks(shape=shape),
+    )
+    document = {'_id': 1, 'blob': b'\x00\xff', 'pattern': Regex('^a', 'i')}
+    response = await fetch(table, request('id', 'blob', 'pattern'), database(mode, document))
+    assert seen == [{'id': 1, 'blob': b'\x00\xff', 'pattern': Regex('^a', 'i')}]
+    assert response.data == [{'id': 1, 'blob': '00ff'}]
 
 
 # -- a column of several values (`many=True`, #489) ---
