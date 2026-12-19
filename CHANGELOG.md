@@ -5,6 +5,18 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-19
+
+This release makes every answer either serialise or fail with a message that says what to do. A row value that no
+JSON can hold, such as an app's own object from a `PickleType` column or a row hook, now fails the JSON dump naming
+the column, the value's type and the fix, where it gave Pydantic's bare "Unable to serialize unknown type". Binary
+values inside a set or as a mapping's key are written as text or hex, like any other binary value.
+
+**Upgrade impact:** no change to your code is needed. A set holding a binary value is written as a list in
+`to_dict()` too; `response.data` keeps the values as the rows hold them.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Fixed
 
 - A row value that no JSON can hold, such as an object of the app's own type from a `PickleType` column or a row
