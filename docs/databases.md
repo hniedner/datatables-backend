@@ -406,6 +406,18 @@ unless an entry says otherwise.
   and in `_integer_range`; not run on a server.
 - **Requirement:** PRD-F25.
 
+### A key column of a bare `NUMBER` takes no ranked list
+
+- **What you see:** a `NUMBER` declared with no precision and no scale holds fractions, and its reflection gives
+  SQLAlchemy's `NUMBER` with no scale, so a ranked list for a table keyed by it raises `TypeError` before any query:
+  a key column stores whole numbers, text or UUIDs (PRD-F48). An `INTEGER` key takes 32-bit keys only, as the entry
+  above says.
+- **What to do:** declare the key column `Integer`, `BigInteger` or `Numeric(p, 0)` in the table the app gives the
+  library; the database's column stays as it is.
+- **How it is known:** READ in SQLAlchemy's Oracle reflection (`NUMBER` with no precision and no scale is `NUMBER`);
+  the refusal is pinned by the walk of `tests/test_sql_ranked.py`, which refuses a bare `Numeric` on every database.
+- **Requirement:** PRD-F48.
+
 ### A `BLOB` column takes no exact match and no search
 
 - **What you see:** Oracle compares no `BLOB` with `=` and casts none to text (`ORA-00932`), so an exact match on a

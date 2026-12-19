@@ -10,9 +10,10 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - `SQLTable` and `DjangoTable` take `ranked=` on `fetch` and `fetch_sync`: a list of row keys, best first, such as a
   semantic search answers (#547, #549). The rows are those whose unique key the list holds, together with the base
   filter, the scope and every filter of the request; with no applied order they come in the list's order. It is a
-  filter: `recordsTotal`, the total cache and the options cache are untouched, and the filtered count and SearchPanes'
-  counts are taken under the list. At most 256 different keys, each taking one condition of the request's budget, each
-  of the type the key column reads back; the app's mistakes raise `TypeError` or `ValueError` before anything is
+  filter: `recordsTotal` and both caches' keys are unchanged, and the filtered count and SearchPanes' counts are taken
+  under the list. The key column stores whole numbers, text or UUIDs, and each key is of the kind it stores; a list
+  holds at most 256 different keys, each taking one condition of the request's budget. A key either ranks the row the
+  database matched for it or is refused: the app's mistakes raise `TypeError` or `ValueError` before anything is
   queried.
   `MongoTable` and `SearchTable` follow (#550, #551).
 

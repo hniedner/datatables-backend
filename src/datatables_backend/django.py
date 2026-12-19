@@ -179,10 +179,12 @@ class DjangoTable:
         key, else the model's primary key.
 
         Raises:
-            TypeError: ``queryset`` is no QuerySet, ``cache_namespace`` is no ``str``, or ``ranked`` is no sequence or
-                holds a key that is no row key.
-            ValueError: ``cache_namespace`` is empty, ``ranked`` holds a whole number out of range or more than
-                256 different keys, or the unique key has several columns.
+            TypeError: ``queryset`` is no QuerySet, ``cache_namespace`` is no ``str``, or ``ranked`` is refused for the
+                key column, is no sequence, is text or bytes, or holds a key that is no row key, as
+                ``SQLTable.fetch`` says.
+            ValueError: ``cache_namespace`` is empty, ``ranked`` holds a key ``SQLTable.fetch`` refuses with it (a
+                whole number outside the key column's range, among others) or more than 256 different keys, or the
+                unique key has several columns.
             SchemaError: the table cannot serve ``queryset``: another model's, a sliced or combined one, one of
                 ``values()``, or one that joins over a many-valued relation without ``distinct()`` or an aggregate; or
                 Django's database is not one the table answers (SQLite, PostgreSQL, MySQL, MariaDB).

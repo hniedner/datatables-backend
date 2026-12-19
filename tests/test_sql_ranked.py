@@ -28,6 +28,7 @@ from sqlalchemy import Table
 from sqlalchemy import Uuid
 from sqlalchemy import create_engine
 from sqlalchemy import event
+from sqlalchemy import func
 from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import oracle
@@ -36,6 +37,8 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import BindParameter
+from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
@@ -415,6 +418,45 @@ class Lowered(TypeDecorator[str]):
         return value.lower() if isinstance(value, str) else value
 
 
+class LowerBound(TypeDecorator[str]):
+    """Text whose bound value is lowered in SQL: it compares the column with `lower(:value)`, which a key bound in the
+    stored type would not."""
+
+    impl = String(20)
+    cache_ok = True
+
+    def bind_expression(self, bindparam: BindParameter[str]) -> ColumnElement[str]:
+        return func.lower(bindparam)
+
+
+class LowerRead(TypeDecorator[str]):
+    """Text read through `lower(...)` in SQL."""
+
+    impl = String(20)
+    cache_ok = True
+
+    def column_expression(self, column: Any) -> Any:
+        return func.lower(column)
+
+
+class CaselessComparator(String.Comparator[str]):
+    """Compares `lower(column)` with the lowered values."""
+
+    def operate(self, op: Any, *other: Any, **kwargs: Any) -> Any:
+        return op(func.lower(self.expr), *(func.lower(each) for each in other), **kwargs)
+
+
+class Caseless(TypeDecorator[str]):
+    """Text compared without case by its own comparator."""
+
+    impl = String(20)
+    cache_ok = True
+    comparator_factory = CaselessComparator  # pyright: ignore[reportAssignmentType]  # SQLAlchemy documents this override
+
+
+#: Decorators that change the comparison in SQL, which a list bound in the stored type would bypass: no key column
+COMPARED_IN_SQL = (LowerBound, LowerRead, Caseless)
+
 #: A list's answer the rule leaves open: refused with `ValueError` before any statement, or answered with no row
 EITHER = 'refused with ValueError or answered with no row'
 
@@ -455,6 +497,8 @@ STORED_KINDS: tuple[tuple[type, str | None], ...] = (
 def stored_kind(sql_type: TypeEngine[Any], dialect: Dialect) -> str | None:
     """The key kind ``sql_type`` stores on ``dialect``: whole numbers (an integer type, or a `Numeric` with a scale of
     0, checked first since Oracle's `NUMBER` is both), text, UUIDs, or None."""
+    if isinstance(sql_type, COMPARED_IN_SQL):
+        return None
     stored = stored_type(sql_type, dialect)
     if isinstance(stored, Numeric):
         return 'int' if getattr(stored, 'scale', None) == 0 else None
@@ -570,7 +614,8 @@ def key_case(sql_type: TypeEngine[Any], sample: object, dialect: Dialect) -> Key
 def key_types(dialect: Dialect) -> list[tuple[TypeEngine[Any], object]]:
     """Every type the dialect's module exports (`storable`, each with a value it holds), and the key types it does not
     list: a `Numeric` of scale 0 and of none, a `Uuid` of text, a variant for the leg's database that stores a key kind
-    and one that stores none, and decorators over a type of each kind, of a decorator, and over Oracle's `NUMBER`."""
+    and one that stores none, and decorators over a type of each kind, of a decorator, over Oracle's `NUMBER`, and
+    each that changes the comparison in SQL (`COMPARED_IN_SQL`)."""
     name = dialect.name
     extra: list[tuple[TypeEngine[Any], object]] = [
         (Numeric(10, 0), 1),
@@ -579,6 +624,7 @@ def key_types(dialect: Dialect) -> list[tuple[TypeEngine[Any], object]]:
         (Date().with_variant(Integer(), name), 1),
         (Integer().with_variant(Date(), name), date(2024, 3, 5)),
         (Lowered(), 'alpha'),
+        *((decorator(), 'alpha') for decorator in COMPARED_IN_SQL),
         (Counted(), 1),
         (CountedBig(), 1),
         (CountedBigTwice(), 1),
@@ -699,11 +745,12 @@ async def test_every_key_column_type_ranks_each_key_or_refuses_the_list_before_a
     through `fetch_sync` and `fetch`, or is refused with the `TypeError` or `ValueError` the rule names, naming
     `ranked`, before any statement: whole numbers at both ends of the declared range and as a whole `Decimal`, text
     exactly, a UUID in every spelling; a key column that stores no key kind (a date, a decimal with a scale or none, a
-    float, binary, a boolean, an `Enum`, JSON, a decorator over a decorator, an unknown type) refuses even a list of
-    its own values. Catches a driver's error after a statement ran (a number its server's type cannot bind, a
+    float, binary, a boolean, an `Enum`, JSON, a decorator over a decorator or one that changes the comparison in SQL,
+    an unknown type) refuses even a list of its own values. Catches a driver's error after a statement ran (a number its server's type cannot bind, a
     spelling a native UUID column refuses), a matched row ranked as no key or dropped, a key compared in another form
     than the stored one (a UUID's text, a whole `Decimal`, a `Numeric(p, 0)` row read back as a `Decimal`), a variant
-    or a decorator classed by its base type, and a key kind refused. A type the database cannot key or load (each
+    or a decorator classed by its base type, a decorator's SQL comparison bypassed in silence, and a key kind
+    refused. A type the database cannot key or load (each
     named in the message of a failure) is left out: it is no key column there; the walk then still needs a case of
     each kind to have run."""
     sent: list[str] = []

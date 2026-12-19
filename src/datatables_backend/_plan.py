@@ -861,25 +861,18 @@ def _too_many_conditions(parts: Sequence[Filter | Group], mistakes: Mistakes, ke
     return True
 
 
-def conditions_of(request: Plan) -> int:
-    """The conditions ``request``'s filters and ranked keys hold, as PRD-C17's budget counts them."""
-    return len(request.ranked or ()) + sum(_conditions(part) for part in request.filters)
-
-
-def ranked_keys(ranked: object, read_back: Callable[[object], object]) -> tuple[object, ...] | None:
-    """The app's ranked list (PRD-F48) as each key once, at its first place, in the form its key column reads it back,
-    or None for None. ``read_back`` is the backend's word on one key: that form, or ``TypeError`` or ``ValueError`` for
-    a key the column cannot hold. The keys are read before duplicates are removed, since ``True`` and ``1`` are one key
-    to a set, and the rows are ranked against that form, which is the one they come in (PRD-O9).
+def ranked_keys(ranked: object, key_of: Callable[[int, object], object]) -> tuple[object, ...]:
+    """The app's ranked list (PRD-F48) as each key once, at its first place, in the form the backend ranks the rows
+    by. ``key_of`` is the backend's word on one key and its place in the list: that form, or ``TypeError`` or
+    ``ValueError`` for a key the key column cannot hold. The keys are read before duplicates are removed, since two
+    spellings of one key are one key in that form (PRD-O9).
 
     Raises:
         TypeError: the list is no sequence or is text or bytes, or a key is None, cannot be hashed or is refused.
-        ValueError: a key is out of its column's range, or more than ``MAX_LIST_VALUES`` keys are left once
-            duplicates are removed.
+        ValueError: a key is refused, or more than ``MAX_LIST_VALUES`` keys are left once duplicates are removed.
     """
-    if ranked is None:
-        return None
-    unique = tuple(dict.fromkeys(_ranked_key(key, read_back) for key in _ranked_sequence(ranked)))
+    keys = _ranked_sequence(ranked)
+    unique = tuple(dict.fromkeys(_ranked_key(place, key, key_of) for place, key in enumerate(keys)))
     if len(unique) > MAX_LIST_VALUES:
         raise ValueError(
             f'ranked holds {len(unique)} different keys, and a list holds at most {MAX_LIST_VALUES}: pass the best '
@@ -889,8 +882,8 @@ def ranked_keys(ranked: object, read_back: Callable[[object], object]) -> tuple[
 
 
 def _ranked_sequence(ranked: object) -> Sequence[object]:
-    """``ranked`` as a sequence of keys; ``TypeError`` for text, bytes and anything that is no sequence, such as a set,
-    whose order is no rank, or a generator or an array, which are no list or tuple."""
+    """``ranked`` as a sequence of keys; ``TypeError`` for text, bytes and anything that is no sequence: a set, whose
+    order is no rank, a generator, or an array, which is none of the sequences ``collections.abc`` names."""
     name = type(ranked).__name__
     if isinstance(ranked, str | bytes | bytearray | memoryview):
         raise TypeError(f'ranked takes a list of row keys, best first, not one {name}: pass [key] for one key.')
@@ -902,18 +895,20 @@ def _ranked_sequence(ranked: object) -> Sequence[object]:
     return ranked
 
 
-def _ranked_key(key: object, read_back: Callable[[object], object]) -> object:
-    """A key of a ranked list as its key column reads it back; ``TypeError`` for one that is no row key."""
+def _ranked_key(place: int, key: object, key_of: Callable[[int, object], object]) -> object:
+    """A key of a ranked list in the backend's form; ``TypeError`` for one that is no row key."""
     if key is None:
-        raise TypeError('ranked holds None, which is no row key: leave a key out of the list when it has no row.')
+        raise TypeError(
+            f'ranked[{place}] is None, which is no row key: leave a key out of the list when it has no row.'
+        )
     try:
         _ = hash(key)
     except TypeError:
         raise TypeError(
-            f'ranked holds a {type(key).__name__}, which cannot be hashed, so it is no row key: pass each key as one '
-            'value, such as an int or a str.'
+            f'ranked[{place}] is of type {type(key).__name__}, which cannot be hashed, so it is no row key: pass '
+            'each key as one value, such as an int or a str.'
         ) from None
-    return read_back(key)
+    return key_of(place, key)
 
 
 def ranked_rows[R](rows: Sequence[R], ranked: Sequence[object], key_of: Callable[[R], object]) -> list[R]:

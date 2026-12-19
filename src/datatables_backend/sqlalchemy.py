@@ -21,13 +21,15 @@ from datetime import UTC
 from datetime import date
 from datetime import datetime
 from decimal import Decimal
-from functools import partial
+from inspect import getattr_static
 import ipaddress
 import logging
 import math
+from numbers import Integral
 import re
 import threading
 from typing import TYPE_CHECKING
+from typing import Literal
 from typing import assert_never
 from typing import cast
 from typing import final
@@ -215,8 +217,8 @@ _NULL_IS_LOWEST = frozenset({'mysql', 'mariadb', 'mssql', 'sqlite'})
 _untested_logged: set[tuple[str, str]] = set()
 
 
-#: The ranked list, and the start and the length of the page cut from its rows
-type _Ranking = tuple[tuple[object, ...], int, int]
+#: How the list meets the key column, the list, and the start and the length of the page cut from its rows
+type _Ranking = tuple[_RankedKey, tuple[object, ...], int, int]
 #: The label of the key a page in the ranked list's order reads last (PRD-C6). The row is built by position, so a
 #: declared column of the same name changes nothing
 _RANKED_KEY = 'dtb_ranked_key'
@@ -454,9 +456,10 @@ class SQLTable:
 
         ``ranked`` is a list of row keys, best first, such as a semantic search answers: the rows are those whose
         unique key it holds, together with every other filter, and with no applied order they come in the list's order
-        (PRD-F48, PRD-O9). It is a filter, so ``recordsTotal`` and the cached totals do not change. At most 256
-        different keys, each taking one condition of the request's budget and each of the Python type the key column
-        reads back on the database; the table's unique key must be one column.
+        (PRD-F48, PRD-O9). It is a filter, so ``recordsTotal`` and both caches' keys do not change. The table's unique
+        key is one column that stores whole numbers, text or UUIDs; each key is an ``int`` (or a whole ``Decimal``), a
+        ``str``, or a ``uuid.UUID`` or its text, as the column stores, passes the column's custom type's conversion
+        where it has one, and at most 256 different keys each take one condition of the request's budget.
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
         any statement of the page runs; a refused answer then reads only ColumnControl's lists (PRD-R8). Any other
@@ -465,10 +468,13 @@ class SQLTable:
         which alone run before it (PRD-C11).
 
         Raises:
-            TypeError: ``cache_namespace`` is not a ``str``, or ``ranked`` is no sequence, is text or bytes, or holds
-                a key that is no row key of the table (None, unhashable, or not of the key column's type).
+            TypeError: ``cache_namespace`` is not a ``str``; or ``ranked`` is given for a key column of another kind or
+                of a custom type over another or that changes the comparison in SQL, or is no sequence, is text or
+                bytes, or holds a key that is no row key of the table (None, unhashable, not of the key column's kind,
+                or refused by its custom type's conversion).
             ValueError: ``cache_namespace`` is empty, ``ranked`` holds a whole number outside the key column's range
-                or more than 256 different keys, or the table's unique key has several columns.
+                or a ``Decimal`` that is no whole number, text that is no UUID for a UUID key column, or more than
+                256 different keys, or the table's unique key has several columns.
         """
         keys = self._ranked(ranked, source)
         return await self._fetch(params, _AsyncSQL(source, check_cache_namespace(cache_namespace)), scope, keys)
@@ -496,8 +502,8 @@ class SQLTable:
         return drive(self._fetch(params, _SyncSQL(source, check_cache_namespace(cache_namespace)), scope, keys))
 
     def _ranked(self, ranked: object, source: AsyncSource | SyncSource) -> tuple[object, ...] | None:
-        """The app's ranked list, read as the table's key column reads its values back on the source's database, its
-        variant there included (PRD-F48)."""
+        """The app's ranked list, each key once in the form the rows are ranked by on the source's database
+        (PRD-F48, ``_RankedKey``)."""
         if ranked is None:
             return None
         if len(self._tie_breakers) != 1:
@@ -505,9 +511,7 @@ class SQLTable:
                 f"ranked needs a unique key of one column, and this table's has {len(self._tie_breakers)}: declare "
                 'unique_key= with one column whose values are unique for every row.'
             )
-        dialect = _dialect(source, self._source)
-        key_type = _as_variant(self._tie_breakers[0], dialect).type
-        return ranked_keys(ranked, partial(_read_back, key_type, dialect))
+        return ranked_keys(ranked, _ranked_key(self._tie_breakers[0], _dialect(source, self._source)).key)
 
     async def _fetch(
         self, params: DTParams, waits: _Waits, scope: _Limit | None, ranked: tuple[object, ...] | None
@@ -547,9 +551,9 @@ class SQLTable:
         if ranking is None:
             # A row's keys are the labels of the declared columns, each a `str`; SQLAlchemy types them wider
             return cast('Sequence[Mapping[str, object]]', result.mappings().all())
-        ranked, start, length = ranking
+        key, ranked, start, length = ranking
         names = [column.name for column in self._columns]
-        rows = ranked_rows(result.all(), ranked, lambda row: row[-1])
+        rows = ranked_rows(result.all(), ranked, lambda row: key.read(row[-1]))
         return [dict(zip(names, row[:-1], strict=True)) for row in rows[start : start + length]]
 
     # -- building ---------------------------------------------------------------------------------------------------
@@ -578,8 +582,9 @@ class SQLTable:
             self._source
         )
         filtered_rows = filtered_rows.where(*limits)
-        # The ranked list is a filter as any other, under every count (PRD-F48)
-        listed = [] if request.ranked is None else [self._tie_breakers[0].in_(request.ranked)]
+        # The ranked list is a filter as any other, under every count (PRD-F48), bound in the stored type
+        key = None if request.ranked is None else _ranked_key(self._tie_breakers[0], dialect)
+        listed = [] if key is None else [key.column.in_([key.bound(each) for each in request.ranked or ()])]
         built = self._conditions(request, dialect, mistakes)
         conditions = [*(condition for _, condition in built), *listed]
         filtered_rows = filtered_rows.where(*conditions)
@@ -591,7 +596,7 @@ class SQLTable:
         all_rows = params.length == ALL_ROWS
         length = params.max_length if all_rows else params.length
         length = bounded_length(length, params.start, self._bound, filters=bool(conditions))
-        page, ranking = self._paged(filtered_rows, request, dialect, params.start, length)
+        page, ranking = self._paged(filtered_rows, request, dialect, (params.start, length), key)
         last_key, last = request.last_pane or (None, None)
         without_last = [*(condition for node, condition in built if node is not last), *listed]
         counts = {
@@ -611,17 +616,19 @@ class SQLTable:
         )
 
     def _paged(
-        self, rows: _Rows, request: Plan, dialect: Dialect, start: int, length: int
+        self, rows: _Rows, request: Plan, dialect: Dialect, window: tuple[int, int], key: _RankedKey | None
     ) -> tuple[_Rows | None, _Ranking | None]:
         """The page's statement, None for a page of no row. In the ranked list's order (PRD-O9) it reads every match
         in the tie-breaker's order, with the key last, and the page is cut once they are ranked: the list's at most
-        256 keys bound the rows read, as each key matches at most one row of a unique key."""
+        256 keys bound the rows read, as each key matches at most one row of a unique key. The key is read in the type
+        it is stored in, as the list is bound (``_RankedKey``)."""
+        start, length = window
         if not length:
             return None, None
-        if request.ranked is None or not request.by_rank:
+        if key is None or request.ranked is None or not request.by_rank:
             return self._ordered(rows, request, dialect).offset(start).limit(length), None
-        keyed = rows.add_columns(self._tie_breakers[0].label(_RANKED_KEY))
-        return self._ordered(keyed, request, dialect), (request.ranked, start, length)
+        keyed = rows.add_columns(key.column.label(_RANKED_KEY))
+        return self._ordered(keyed, request, dialect), (key, request.ranked, start, length)
 
     def _limits(self, scope: _Limit | None) -> list[_Limit]:
         """The base filter and the scope, those that are set."""
@@ -924,59 +931,191 @@ class SQLTable:
 # -- SQL helpers ---
 
 
-#: The Python types a key column of another one takes too, as its database compares them alike
-_ALSO_TAKEN: dict[type, tuple[type, ...]] = {Decimal: (int,), float: (int,)}
+type _KeyKind = Literal['whole number', 'text', 'UUID']
+
+#: What a key column of each kind stores, and what a ranked list's key is to be for it (PRD-F48)
+_KEY_FORM: dict[_KeyKind, tuple[str, str]] = {
+    'whole number': ('whole numbers', 'an int'),
+    'text': ('text', 'a str'),
+    'UUID': ('UUIDs', 'a uuid.UUID or its text'),
+}
+#: The most digits a whole number of a ``Numeric`` column is compared with on these databases (``_decimal``,
+#: ``_duckdb_decimal``)
+_MOST_DIGITS = {'mssql': _MSSQL_DECIMAL_DIGITS, 'duckdb': _DUCKDB_DECIMAL_DIGITS}
+#: The parts of a ``TypeDecorator`` that change how the database compares the column, which a list bound in the
+#: stored type would bypass
+_COMPARISON_HOOKS = ('bind_expression', 'column_expression', 'comparator_factory')
 
 
-def _read_back(key_type: TypeEngine[object], dialect: Dialect, key: object) -> object:
-    """A key of a ranked list as a key column of ``key_type`` reads it back (PRD-F48): a ``TypeDecorator`` converts it
-    as it binds and reads a value, and the rows are ranked against that; any other type takes a key of the Python type
-    it reads back and keeps it as it is, a whole number within an integer column's range. A type whose Python type
-    SQLAlchemy does not know takes any key.
+@dataclass(frozen=True)
+class _RankedKey:
+    """How a ranked list meets the table's key column on one database (PRD-F48): the column as the type it stores
+    there, which the list is bound in and the page reads the key back in, so that a key ranks the row the database
+    matched for it; the kind of key that type stores; and the ``TypeDecorator`` whose bind conversion each key passes
+    first, once, where the column's type has one."""
+
+    column: _Expr
+    stored: TypeEngine[object]
+    kind: _KeyKind
+    converter: TypeDecorator[object] | None
+    dialect: Dialect
+
+    def key(self, place: int, key: object) -> object:
+        """``key``, at ``place`` in the list, in the form the rows are ranked by: an ``int``, a ``str`` or a
+        ``uuid.UUID``.
+
+        Raises:
+            TypeError: the key is not of the column's kind, or the decorator's conversion raises for it.
+            ValueError: a whole number outside the integer column's range, a ``Decimal`` that is no whole number,
+                or text that is no UUID.
+        """
+        value = self._converted(place, key)
+        given = f'ranked[{place}] is of type {type(key).__name__}'
+        if value is not key:
+            given += f', which {type(self.converter).__name__} binds as type {type(value).__name__}'
+        stores, form = _KEY_FORM[self.kind]
+        wrong = f'{given}, and the key column stores {stores}: pass each key as {form}.'
+        if self.kind == 'whole number':
+            return self._whole_number(place, value, wrong)
+        if self.kind == 'UUID':
+            return _uuid_key(place, value, wrong)
+        if not isinstance(value, str):
+            raise TypeError(wrong)
+        return value
+
+    def _converted(self, place: int, key: object) -> object:
+        """``key`` as the decorator's bind conversion makes it, where the column's type has one."""
+        if self.converter is None:
+            return key
+        try:
+            return cast('object', self.converter.process_bind_param(key, self.dialect))  # typed Any
+        except Exception as refused:  # whatever the app's conversion raises; its message may hold the key
+            raise TypeError(
+                f'ranked[{place}] is of type {type(key).__name__}, which the key column type '
+                f'{type(self.converter).__name__} does not convert, as its conversion raised {type(refused).__name__}: '
+                'pass each key as a value that type binds.'
+            ) from refused
+
+    def _whole_number(self, place: int, value: object, wrong: str) -> int:
+        """``value`` as the ``int`` it is, within what the column and its database hold."""
+        if isinstance(value, bool) or not isinstance(value, Integral | Decimal):
+            raise TypeError(wrong)
+        if isinstance(value, Decimal) and (not value.is_finite() or value != value.to_integral_value()):
+            raise ValueError(
+                f'ranked[{place}] is a Decimal that is no whole number, and the key column stores whole numbers: '
+                'pass each key as an int.'
+            )
+        number = int(value)
+        if _is_integer(self.stored):
+            _within_key_range(place, number, self.stored)
+        elif (most := _MOST_DIGITS.get(self.dialect.name)) is not None and _digits(number) > most:
+            raise ValueError(
+                f'ranked[{place}] is a whole number of more than {most} digits, which this database compares with no '
+                'column: leave it out.'
+            )
+        return number
+
+    def bound(self, key: object) -> object:
+        """A key in the form ``key`` returns, as the list binds it in the stored type."""
+        if isinstance(key, uuid.UUID):
+            return key if getattr(self.stored, 'as_uuid', True) else str(key)
+        if not isinstance(key, int) or _is_integer(self.stored) or -(2**63) <= key < 2**63:
+            return key
+        # A wider whole number for a Numeric(p, 0), as the search binds it (`_decimal`, `_duckdb_decimal`)
+        if self.dialect.name == 'duckdb':
+            return sql_cast(literal(str(key), String()), Numeric(_digits(key), 0))
+        return literal(Decimal(key), Numeric())
+
+    def read(self, value: object) -> object:
+        """A key the page read back in the stored type, in the form ``key`` returns."""
+        if self.kind == 'whole number' and isinstance(value, Integral | Decimal | float):
+            return int(value)
+        if self.kind == 'UUID' and not isinstance(value, uuid.UUID):
+            return uuid.UUID(str(value))
+        return value
+
+
+def _uuid_key(place: int, value: object, wrong: str) -> uuid.UUID:
+    """``value`` as the ``uuid.UUID`` it is or spells (any spelling ``uuid.UUID`` reads)."""
+    if isinstance(value, uuid.UUID):
+        return value
+    if not isinstance(value, str):
+        raise TypeError(wrong)
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise ValueError(
+            f'ranked[{place}] is text that is no UUID, and the key column stores UUIDs: pass each key as '
+            f'{_KEY_FORM["UUID"][1]}.'
+        ) from None
+
+
+def _within_key_range(place: int, number: int, stored: TypeEngine[object]) -> None:
+    """``ValueError`` for a whole number the integer type ``stored`` does not declare (``_integer_range``)."""
+    lowest, highest = _integer_range(stored)
+    if not lowest <= number <= highest:
+        raise ValueError(
+            f'ranked[{place}] is a whole number outside the range the key column declares, {lowest} to {highest}: '
+            'leave it out, or declare the column a BigInteger where it holds wider numbers.'
+        )
+
+
+def _ranked_key(column: _Expr, dialect: Dialect) -> _RankedKey:
+    """How a ranked list meets ``column``, the table's key, on ``dialect`` (``_RankedKey``): its type there, a variant
+    included, and for a ``TypeDecorator`` the type it loads there.
 
     Raises:
-        TypeError: the key is not of that type (a ``bool`` is no number, a ``datetime`` no ``date``), or the
-            decorator's conversion refuses it.
-        ValueError: a whole number outside the integer column's range.
+        TypeError: the column stores no whole number, text or UUID, or its type is a decorator over another
+            decorator, or one that changes the comparison in SQL.
     """
-    if isinstance(key_type, TypeDecorator):
-        return _decorated(key_type, dialect, key)
-    try:
-        expected: type = key_type.python_type
-    except NotImplementedError:
-        return key
-    taken = (expected, *_ALSO_TAKEN.get(expected, ()))
-    wrong = isinstance(key, bool) and expected is not bool
-    if wrong or not isinstance(key, taken) or (expected is date and isinstance(key, datetime)):
+    declared = _as_variant(column, dialect).type
+    stored, converter = declared, None
+    if isinstance(declared, TypeDecorator):
+        decorator = declared
+        name = type(decorator).__name__
+        stored = cast('TypeEngine[object]', decorator.load_dialect_impl(dialect))
+        if isinstance(stored, TypeDecorator):
+            raise TypeError(
+                f'ranked needs a key column that stores whole numbers, text or UUIDs, and its type {name} is a '
+                f'TypeDecorator over another, {type(stored).__name__}: key the table by a column of a plain type or '
+                'of one TypeDecorator over it.'
+            )
+        if any(_overrides(decorator, hook) for hook in _COMPARISON_HOOKS):
+            raise TypeError(
+                f'ranked needs a key column that stores whole numbers, text or UUIDs, and its type {name} is a '
+                f'TypeDecorator that changes how the database compares it ({", ".join(_COMPARISON_HOOKS)}), which '
+                'a list of keys would not: key the table by a column of a plain type or of one TypeDecorator over it.'
+            )
+        converter = decorator if _overrides(decorator, 'process_bind_param') else None
+    kind = _key_kind(stored)
+    if kind is None:
+        numeric = ' Declare a whole-number one as Integer, BigInteger or Numeric(p, 0).'
         raise TypeError(
-            f'ranked holds a {type(key).__name__} where the key column reads back a {expected.__name__}: pass each '
-            f'key as a {expected.__name__}.'
+            "ranked needs a key column that stores whole numbers, text or UUIDs, and this table's key stores "
+            f'{type(stored).__name__}: key the table by a column of one of those kinds.'
+            f'{numeric if isinstance(stored, Numeric) and not isinstance(stored, Float) else ""}'
         )
-    if _is_integer(key_type):
-        _within_key_range(key_type, cast('int', key))
-    return key
+    return _RankedKey(cast('_Expr', type_coerce(column, stored)), stored, kind, converter, dialect)
 
 
-def _decorated(decorator: TypeDecorator[object], dialect: Dialect, key: object) -> object:
-    """``key`` as ``decorator`` binds it and reads the bound value back; ``TypeError`` when it cannot."""
-    try:
-        bound = cast('object', decorator.process_bind_param(key, dialect))  # SQLAlchemy types it Any
-        return decorator.process_result_value(bound, dialect)
-    except (TypeError, ValueError, AttributeError) as refused:
-        raise TypeError(
-            f'ranked holds a {type(key).__name__}, which the key column type {type(decorator).__name__} does not '
-            'convert: pass each key as the value that type binds.'
-        ) from refused
+def _key_kind(stored: TypeEngine[object]) -> _KeyKind | None:
+    """The kind of key a column of the type ``stored`` holds (PRD-F48), None for none: a ``Numeric`` holds whole
+    numbers only with a scale of 0, and is decided first, as Oracle's ``NUMBER`` is an ``Integer`` too; an ``Enum`` is
+    a ``String`` of a few values, and no key."""
+    if isinstance(stored, Numeric):
+        return 'whole number' if not isinstance(stored, Float) and stored.scale == 0 else None
+    if isinstance(stored, Integer):
+        return 'whole number'
+    if isinstance(stored, Uuid):
+        return 'UUID'
+    if isinstance(stored, String) and not isinstance(stored, Enum):
+        return 'text'
+    return None
 
 
-def _within_key_range(key_type: TypeEngine[object], key: int) -> None:
-    """``ValueError`` for a whole number an integer key column cannot hold (``_integer_range``)."""
-    lowest, highest = _integer_range(key_type)
-    if not lowest <= key <= highest:
-        raise ValueError(
-            f'ranked holds a whole number outside the range of the key column, {lowest} to {highest}: leave it out, '
-            'as no row holds it.'
-        )
+def _overrides(decorator: TypeDecorator[object], name: str) -> bool:
+    """Whether the class of ``decorator`` gives ``name`` a definition of its own over ``TypeDecorator``'s."""
+    return getattr_static(type(decorator), name) is not getattr_static(TypeDecorator, name)
 
 
 def _whole(value: object) -> int:

@@ -1290,10 +1290,11 @@ duplicates are removed; each counts one condition in the budget (PRD-C17), and n
 no case folding is added (PRD-D21). A key is the value the app would compare the key column with in a query; for a
 plain column that is the value its rows carry. The key column stores whole numbers, text or UUIDs: its type on the
 database the request runs on, its variant there included, or for a column of a custom type the type the custom type
-stores there; a list for a key column that stores anything else is refused. Each key passes a custom type's own
-conversion, as when it binds, and is compared and ranked in the stored form: a whole number as an `int` (not a
-`bool`) or a `Decimal` without a fraction, text exactly, a UUID as a `uuid.UUID` or as text in any spelling `uuid.UUID` reads; the key the page reads to
-rank is read in that form too. A key either ranks the row the database matched for it or is refused before anything
+stores there; a list is refused for a key column that stores anything else, or whose custom type is over another
+custom type or changes in SQL how the database compares the column. Each key passes a custom type's own conversion,
+as when it binds, and is compared and ranked in the stored form: a whole number as an `int` (not a `bool`) or a
+`Decimal` without a fraction, text exactly, a UUID as a `uuid.UUID` or as text in any spelling `uuid.UUID` reads; the
+key the page reads to rank is read in that form too. A key either ranks the row the database matched for it or is refused before anything
 is queried. The app's mistakes raise `TypeError` or `ValueError` before anything is queried, with a message that says
 how to fix them: a key column of another kind; a list that is not a sequence, or is a `str`, `bytes`, `bytearray` or
 `memoryview`; an element that is `None`, cannot be hashed, is not of the key column's kind, or that the custom type's
