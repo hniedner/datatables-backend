@@ -1288,18 +1288,23 @@ unique key has several columns refuses a list, with a message that names `unique
 duplicates are removed; each counts one condition in the budget (PRD-C17), and none counts among the request's lists
 (PRD-F38), which bound what the client sends. A key is compared as the database compares the key column's own values;
 no case folding is added (PRD-D21). A key is the value the app would compare the key column with in a query; for a
-plain column that is the value its rows carry. The key column stores whole numbers, text or UUIDs: its type on the
-database the request runs on, its variant there included, or for a column of a custom type the type the custom type
-stores there; a list is refused for a key column that stores anything else, or whose custom type is over another
-custom type or changes in SQL how the database compares the column. Each key passes a custom type's own conversion,
-as when it binds, and is compared and ranked in the stored form: a whole number as an `int` (not a `bool`) or a
-`Decimal` without a fraction, text exactly, a UUID as a `uuid.UUID` or as text in any spelling `uuid.UUID` reads; the
-key the page reads to rank is read in that form too. A key either ranks the row the database matched for it or is refused before anything
-is queried. The app's mistakes raise `TypeError` or `ValueError` before anything is queried, with a message that says
-how to fix them: a key column of another kind; a list that is not a sequence, or is a `str`, `bytes`, `bytearray` or
-`memoryview`; an element that is `None`, cannot be hashed, is not of the key column's kind, or that the custom type's
-conversion refuses; text that is no UUID for a UUID key column and a whole number outside the range the key column's
-declared type holds (`ValueError`); more than 256 different keys; a key of several columns. The global search text is
+plain column that is the value its rows carry. The key column stores whole numbers of at most 64 bits (signed or
+not), text or UUIDs: its type on the database the request runs on, its variant there included, or for a column of a
+custom type the type the custom type stores there; a list is refused for a key column that stores anything else, or
+whose custom type is over another custom type or defines more than its stored type and its conversion in Python (a
+bind processor of its own, SQL around the value or the column, its own comparison), which a list bound in the stored
+form would bypass. Each key passes a custom type's own conversion, as when it binds, and is compared and ranked in
+the stored form: a whole number as an `int` (not a `bool`) or a `Decimal` without a fraction, text exactly, a UUID as
+a `uuid.UUID` or as text in any spelling `uuid.UUID` reads; the key the page reads to rank is read in that form too,
+as the driver reads it. Duplicates are removed in that form. A key either ranks the row the database matched for it
+at the key's place, or is refused before anything is queried; a row the database matched under another spelling of a
+key comes after every ranked row (PRD-O9). The app's mistakes raise `TypeError` or `ValueError` before anything is
+queried, with a message that names the key's place and says how to fix them: a key column of another kind; a list
+that is not a sequence, or is a `str`, `bytes`, `bytearray` or `memoryview`; an element that is `None`, is not of the
+key column's kind, or that the custom type's conversion refuses; text that is no UUID for a UUID key column, text that
+does not encode as UTF-8 or holds a NUL character, which not every database binds, and a whole number outside the
+range the key column's declared type holds (an integer type's range, a `Numeric(p, 0)`'s `p` digits, 1024 bits where
+it declares none) (`ValueError`); more than 256 different keys; a key of several columns. The global search text is
 matched as always (PRD-F1): a list does not replace it.
 
 - **Reason:** A semantic search (a vector store, a pgvector query, a reranker) answers with the keys of the rows it

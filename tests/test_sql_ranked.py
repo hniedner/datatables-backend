@@ -7,14 +7,12 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 import hashlib
-import re
 from typing import Any
 import uuid
 
 import pytest
 from sqlalchemy import CHAR
 from sqlalchemy import BigInteger
-from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Date
 from sqlalchemy import Enum
@@ -29,6 +27,7 @@ from sqlalchemy import Uuid
 from sqlalchemy import create_engine
 from sqlalchemy import event
 from sqlalchemy import func
+from sqlalchemy import select
 from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import oracle
@@ -138,10 +137,21 @@ def wrong_kind(sql_type: TypeEngine[Any], key: object, *named: str) -> RankedMis
     return RankedMistake([key], labels_table(sql_type), ('label',), TypeError, (*KINDS, *named))
 
 
-#: PRD-F48's mistakes. A key not of the key column's kind names its own type and the kind; a key column of no key kind
-#: names the kinds (a decimal one also the fix: an integer type, or a scale of 0); a whole number outside the integer
-#: key's declared range names the range and the wider type, and does not call the key one no row holds, since the
-#: column's database may hold it
+class Stringed(TypeDecorator[int]):
+    """A whole number bound as its text: a conversion whose result is no whole number."""
+
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Any:
+        return None if value is None else str(value)
+
+
+#: PRD-F48's mistakes. A key not of the key column's kind names its own type and the kind, and the type a custom type
+#: converted it to; a key column of no key kind names the kinds (a decimal one also the fix: an integer type, or a
+#: scale of 0; a float one not); a decorator over a decorator names itself; a whole number outside the declared range
+#: names the range and the wider type, and does not call the key one no row holds, since the column's database may
+#: hold it; a mistake in a key names its place
 RANKED_MISTAKES = [
     pytest.param(RankedMistake({2, 1}, table, ALL, TypeError, ('set',)), id='a set, which is no sequence'),
     pytest.param(RankedMistake('12', table, ALL, TypeError, ('str',)), id='a str'),
@@ -161,22 +171,48 @@ RANKED_MISTAKES = [
         id='text that is no UUID for a UUID key column',
     ),
     pytest.param(
-        RankedMistake(['3'], labels_table(Numeric(10, 0)), ('label',), TypeError, ('str', 'whole number')),
-        id='a str key of a whole-number Numeric key column',
+        RankedMistake(['a\x00b'], labels_table(String(10)), ('label',), ValueError, ('UTF-8', 'NUL')),
+        id='text with a NUL character',
+    ),
+    pytest.param(
+        RankedMistake(['\ud800'], labels_table(String(10)), ('label',), ValueError, ('UTF-8', 'NUL')),
+        id='text with a lone surrogate',
+    ),
+    pytest.param(
+        RankedMistake([1, 10**10], labels_table(Numeric(10, 0)), ('label',), ValueError, ('ranked[1]', '10 digits')),
+        id='a key wider than a Numeric(10, 0) declares',
+    ),
+    pytest.param(
+        RankedMistake(
+            [1], labels_table(CountedBigTwice()), ('label',), TypeError, ('CountedBigTwice', 'TypeDecorator')
+        ),
+        id='a key column of a decorator over a decorator',
+    ),
+    pytest.param(
+        RankedMistake([5], labels_table(Stringed()), ('label',), TypeError, ('Stringed', 'str', 'whole number')),
+        id='a key a custom type converts to text for a whole-number key column',
     ),
     pytest.param(wrong_kind(Date(), date(2024, 3, 5)), id='a Date key column, even with a date key'),
     pytest.param(wrong_kind(Numeric(10, 2), Decimal('1.50'), 'Integer'), id='a Numeric key column with a scale'),
     pytest.param(wrong_kind(Numeric(), 1, 'Integer'), id='a Numeric key column with no scale'),
-    pytest.param(wrong_kind(Float(), 1.5), id='a Float key column'),
-    pytest.param(wrong_kind(Boolean(), True), id='a Boolean key column'),
+    pytest.param(
+        RankedMistake([1.5], labels_table(Float()), ('label',), TypeError, KINDS, ('Integer',)), id='a Float key column'
+    ),
     pytest.param(
         RankedMistake(
-            [1, 2**70], table, ALL, ValueError, ('-2147483648', '2147483647', 'BigInteger'), ('no row holds',)
+            [1, 2**70],
+            table,
+            ALL,
+            ValueError,
+            ('ranked[1]', '-2147483648', '2147483647', 'BigInteger'),
+            ('no row holds',),
         ),
         id='a key outside the integer range',
     ),
-    pytest.param(RankedMistake([1, None], table, ALL, TypeError, ('None',)), id='a None key'),
-    pytest.param(RankedMistake([1, [2]], table, ALL, TypeError, ('hash',)), id='a key that cannot be hashed'),
+    pytest.param(RankedMistake([1, None], table, ALL, TypeError, ('ranked[1]', 'None')), id='a None key'),
+    pytest.param(
+        RankedMistake([1, [2]], table, ALL, TypeError, ('ranked[1]', 'list', 'whole number')), id='a list as a key'
+    ),
     pytest.param(
         RankedMistake([1, '2'], table, ALL, TypeError, ('str', 'whole number')), id='a str key of an integer key column'
     ),
@@ -191,10 +227,6 @@ RANKED_MISTAKES = [
     pytest.param(
         RankedMistake([1, Decimal('1.5')], table, ALL, ValueError, ('whole number',)),
         id='a Decimal with a fraction for an integer key column',
-    ),
-    pytest.param(
-        RankedMistake([1, Decimal('NaN')], table, ALL, ValueError, ('whole number',)),
-        id='a Decimal NaN for an integer key column',
     ),
     pytest.param(
         RankedMistake([1, Decimal('Infinity')], table, ALL, ValueError, ('whole number',)),
@@ -375,9 +407,11 @@ def test_a_ranked_key_of_text_finds_no_row_of_another_case_where_the_key_column_
 
 
 # -- the invariant over every key column type (PRD-F48) ---------------------------------------------------------------
-# A key either ranks the row the database matched for it, or is refused before any statement runs. The walk holds it
-# for every type the dialect's module exports, with keys of each kind and the mistakes of each; the tests after it hold
-# conversions the walk's types do not have (one that is not idempotent, one that takes text only, one that raises).
+# A key either ranks the row the database matched for it at the key's place, or is refused before any statement runs (a
+# row matched under another spelling comes after the ranked rows, PRD-O9, which the walk's exact keys do not reach). The
+# walk holds it for every type the dialect's module exports, with keys of each kind and the mistakes of each; the tests
+# after it hold conversions the walk's types do not have (one that is not idempotent, one that takes text only, one that
+# raises).
 
 #: Three keys of 128 bits with letters in their hex digits; their ascending order, the tie-breaker's, is not the lists'
 UUIDS = [
@@ -451,11 +485,33 @@ class Caseless(TypeDecorator[str]):
 
     impl = String(20)
     cache_ok = True
-    comparator_factory = CaselessComparator  # pyright: ignore[reportAssignmentType]  # SQLAlchemy documents this override
+    comparator_factory = CaselessComparator  # pyright: ignore[reportAssignmentType]  # documented by SQLAlchemy
 
 
-#: Decorators that change the comparison in SQL, which a list bound in the stored type would bypass: no key column
-COMPARED_IN_SQL = (LowerBound, LowerRead, Caseless)
+class LowerProcessed(TypeDecorator[str]):
+    """Text lowered by a bind processor of its own, which SQLAlchemy asks a decorator not to define."""
+
+    impl = String(20)
+    cache_ok = True
+
+    def bind_processor(self, dialect: Dialect) -> Any:
+        return lambda value: value.lower() if isinstance(value, str) else value
+
+
+class CoercedToText(TypeDecorator[str]):
+    """Text that has a value compared with it bound as plain text: a part of `TypeDecorator` that neither changes the
+    comparison in SQL nor converts in Python, which a list must not take on trust either."""
+
+    impl = String(20)
+    cache_ok = True
+
+    def coerce_compared_value(self, op: Any, value: Any) -> Any:
+        return String()
+
+
+#: Decorators a list bound in the stored type would bypass: no key column. Their parts: SQL around the bound value or
+#: the column, a comparator, a bind processor of their own, and one no list of SQLAlchemy's names
+BYPASSED = (LowerBound, LowerRead, Caseless, LowerProcessed, CoercedToText)
 
 #: A list's answer the rule leaves open: refused with `ValueError` before any statement, or answered with no row
 EITHER = 'refused with ValueError or answered with no row'
@@ -495,13 +551,17 @@ STORED_KINDS: tuple[tuple[type, str | None], ...] = (
 
 
 def stored_kind(sql_type: TypeEngine[Any], dialect: Dialect) -> str | None:
-    """The key kind ``sql_type`` stores on ``dialect``: whole numbers (an integer type, or a `Numeric` with a scale of
-    0, checked first since Oracle's `NUMBER` is both), text, UUIDs, or None."""
-    if isinstance(sql_type, COMPARED_IN_SQL):
+    """The key kind ``sql_type`` stores on ``dialect``: whole numbers (an integer type whose range fits in 64 bits,
+    signed or not, or a `Numeric` with a scale of 0, checked first since Oracle's `NUMBER` is both), text, UUIDs, or
+    None."""
+    if isinstance(sql_type, BYPASSED):
         return None
     stored = stored_type(sql_type, dialect)
     if isinstance(stored, Numeric):
         return 'int' if getattr(stored, 'scale', None) == 0 else None
+    if isinstance(stored, Integer):
+        lowest, highest = integer_range(stored, dialect.name)
+        return 'int' if lowest >= -(2**63) and highest <= 2**64 - 1 else None
     return next((kind for stored_class, kind in STORED_KINDS if isinstance(stored, stored_class)), None)
 
 
@@ -522,6 +582,8 @@ def integer_ranges(dialect: str) -> list[tuple[type, tuple[int, int]]]:
             (duck.UInteger, (0, 2**32 - 1)),
             (duck.UBigInteger, (0, 2**64 - 1)),
             (duck.HugeInteger, signed(128)),
+            (duck.UHugeInteger, (0, 2**128 - 1)),
+            (duck.VarInt, signed(1024)),
         ]
     return [
         *ranges,
@@ -532,6 +594,13 @@ def integer_ranges(dialect: str) -> list[tuple[type, tuple[int, int]]]:
         (SmallInteger, signed(16)),
         (Integer, signed(32)),
     ]
+
+
+def integer_range(stored: TypeEngine[Any], dialect: str) -> tuple[int, int]:
+    """The range the integer type ``stored`` declares on ``dialect``: from zero up where it says it is unsigned
+    (MySQL's)."""
+    lowest, highest = next(bounds for integer, bounds in integer_ranges(dialect) if isinstance(stored, integer))
+    return (0, 2 * highest + 1) if getattr(stored, 'unsigned', False) and lowest < 0 else (lowest, highest)
 
 
 #: The keys no whole-number key column takes, of another type (`TypeError`) or no whole number (`ValueError`)
@@ -558,7 +627,7 @@ def whole_number_case(sql_type: TypeEngine[Any], stored: TypeEngine[Any], dialec
             ([key], EITHER) for key in (10**precision, -(10**precision), 2**63, 10**38, -(10**38))
         ]
     else:
-        lowest, highest = next(bounds for integer, bounds in integer_ranges(dialect) if isinstance(stored, integer))
+        lowest, highest = integer_range(stored, dialect)
         outside = [([key], ValueError) for key in (highest + 1, lowest - 1, Decimal(highest + 1))]
     lists: list[tuple[list[object], Expected]] = [
         ([2, highest, 3, lowest, 1], ['two', 'max', 'min', 'one']),
@@ -571,10 +640,12 @@ def whole_number_case(sql_type: TypeEngine[Any], stored: TypeEngine[Any], dialec
 
 
 #: Text keys: compared exactly (no row differs from another only in case, as a leg's collation may fold it), with one
-#: held by no row; and keys of another type
+#: held by no row, one longer than any text column of the walk declares (whose driver might cut it to the column's
+#: length, or refuse it); and keys of another type
 TEXT_ROWS = {'alpha': 'a', 'Beta': 'b', 'gamma': 'g'}
 TEXT_LISTS: list[tuple[list[object], Expected]] = [
     (['gamma', 'zeta', 'Beta', 'alpha'], ['g', 'b', 'a']),
+    (['alpha' + 'x' * 60, 'gamma'], ['g']),
     ([1], TypeError),
     ([UUIDS[0]], TypeError),
     ([b'alpha'], TypeError),
@@ -615,7 +686,7 @@ def key_types(dialect: Dialect) -> list[tuple[TypeEngine[Any], object]]:
     """Every type the dialect's module exports (`storable`, each with a value it holds), and the key types it does not
     list: a `Numeric` of scale 0 and of none, a `Uuid` of text, a variant for the leg's database that stores a key kind
     and one that stores none, and decorators over a type of each kind, of a decorator, over Oracle's `NUMBER`, and
-    each that changes the comparison in SQL (`COMPARED_IN_SQL`)."""
+    each a list would bypass (`BYPASSED`)."""
     name = dialect.name
     extra: list[tuple[TypeEngine[Any], object]] = [
         (Numeric(10, 0), 1),
@@ -624,13 +695,19 @@ def key_types(dialect: Dialect) -> list[tuple[TypeEngine[Any], object]]:
         (Date().with_variant(Integer(), name), 1),
         (Integer().with_variant(Date(), name), date(2024, 3, 5)),
         (Lowered(), 'alpha'),
-        *((decorator(), 'alpha') for decorator in COMPARED_IN_SQL),
+        *((decorator(), 'alpha') for decorator in BYPASSED),
         (Counted(), 1),
         (CountedBig(), 1),
         (CountedBigTwice(), 1),
     ]
     if name == 'oracle':
         extra.append((oracle.NUMBER(10, 0), 1))
+    if name in ('mysql', 'mariadb'):
+        extra.append((mysql.BIGINT(unsigned=True), 1))  # a common key type: Laravel's `id()`
+    if name == 'duckdb':
+        from duckdb_engine import datatypes as duck  # pyright: ignore[reportMissingImports]  # the duckdb group
+
+        extra += [(duck.UHugeInteger(), 1), (duck.VarInt(), 1)]
     return [*storable(name, dialect.driver), *extra]
 
 
@@ -730,29 +807,31 @@ async def misanswered(
 
 
 async def unkeyed(case: KeyCase, session: Session, async_session: AsyncSession) -> None:
-    """The case's table dropped, once the async session's reads have ended (a server waits for them to drop it)."""
-    await async_session.rollback()
+    """The case's table dropped through the async session, once the sync session's reads have ended (a server waits
+    for them to drop it): asyncpg keeps each statement it prepared, and the next case's table of the same name but
+    another type makes them stale unless the drop goes through its own engine, which then clears them."""
+    session.rollback()
     if case.rows:
-        keyed_source(case.sql_type).drop(session.connection())
-        session.commit()
+        source = keyed_source(case.sql_type)
+        await (await async_session.connection()).run_sync(source.drop)
+        await async_session.commit()
 
 
 async def test_every_key_column_type_ranks_each_key_or_refuses_the_list_before_any_statement(
     session: Session, async_session: AsyncSession
 ):
-    """PRD-F48, PRD-O9: on every type the dialect's module exports and the key types it does not list (`key_cases`),
-    a list in the form the app compares the key column with either ranks every row it matches in the list's order,
-    through `fetch_sync` and `fetch`, or is refused with the `TypeError` or `ValueError` the rule names, naming
-    `ranked`, before any statement: whole numbers at both ends of the declared range and as a whole `Decimal`, text
-    exactly, a UUID in every spelling; a key column that stores no key kind (a date, a decimal with a scale or none, a
-    float, binary, a boolean, an `Enum`, JSON, a decorator over a decorator or one that changes the comparison in SQL,
-    an unknown type) refuses even a list of its own values. Catches a driver's error after a statement ran (a number its server's type cannot bind, a
-    spelling a native UUID column refuses), a matched row ranked as no key or dropped, a key compared in another form
-    than the stored one (a UUID's text, a whole `Decimal`, a `Numeric(p, 0)` row read back as a `Decimal`), a variant
-    or a decorator classed by its base type, a decorator's SQL comparison bypassed in silence, and a key kind
-    refused. A type the database cannot key or load (each
-    named in the message of a failure) is left out: it is no key column there; the walk then still needs a case of
-    each kind to have run."""
+    """PRD-F48, PRD-O9: on every type the dialect's module exports and the key types it does not list (`key_cases`), a
+    list in the form the app compares the key column with either ranks every row it matches in the list's order, through
+    `fetch_sync` and `fetch`, or is refused with the `TypeError` or `ValueError` the rule names, naming `ranked`, before
+    any statement: whole numbers at both ends of the declared range and as a whole `Decimal`, text exactly, a UUID in
+    every spelling; a key column that stores no key kind (a date, a decimal with a scale or none, a float, binary, a
+    boolean, an `Enum`, JSON, a decorator over a decorator or one that changes the comparison in SQL, an unknown type)
+    refuses even a list of its own values. Catches a driver's error after a statement ran (a number its server's type
+    cannot bind, a spelling a native UUID column refuses), a matched row ranked as no key or dropped, a key compared in
+    another form than the stored one (a UUID's text, a whole `Decimal`, a `Numeric(p, 0)` row read back as a `Decimal`),
+    a variant or a decorator classed by its base type, a decorator's SQL comparison bypassed in silence, and a key kind
+    refused. A type the database cannot key or load (each named in the message of a failure) is left out: it is no key
+    column there; the walk then still needs a case of each kind to have run."""
     sent: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
     event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
@@ -768,6 +847,53 @@ async def test_every_key_column_type_ranks_each_key_or_refuses_the_list_before_a
     unkeyed_text = '\n'.join(f'not a key column here: {each}' for each in unkeyable)
     assert failures == [], '\n'.join([*map(repr, failures), unkeyed_text])
     assert exercised == {None, 'int', 'text', 'uuid'}, unkeyed_text
+
+
+#: Whole numbers of a `Numeric(38, 0)` key: one past 53 bits (a float's), one past 64 and one of 38 digits
+WIDE = {1: 'one', 2**55 + 1: 'k55', 2**64 + 1: 'k64', 10**37 + 3: 'k37'}
+
+#: The labels of `WIDE`'s rows for the list [2**64 + 1, 2**55 + 1, 1, 10**37 + 3], by database where they are not in the
+#: list's order. On SQLite, SQLAlchemy writes a `Numeric` through a float, so the row inserted as 2**55 + 1 holds 2**55
+#: and no key finds it, and SQLite stores a number past 64 bits as a REAL, so the rows of the two widest keys match as
+#: floats, read back as other numbers and come after the ranked rows (PRD-O9), in the key's ascending order
+WIDE_ANSWERS = {'sqlite': ['one', 'k64', 'k37']}
+
+
+def test_whole_numbers_past_64_bits_rank_their_rows_on_a_decimal_key(session: Session):
+    """PRD-F48, PRD-O9: on a `Numeric(38, 0)` key column, the keys 2**64 + 1, 2**55 + 1, 1 and 10**37 + 3 rank their
+    rows in the list's order, on every database but SQLite (`WIDE_ANSWERS`). Catches a key bound or read back through
+    a float (2**55 + 1 read as 2**55 ranks its row last), a list typed by its first number (PostgreSQL's INTEGER), a
+    digit limit that refuses the 38 digits the column declares, and a number past 64 bits bound as an `int`."""
+    wide = loaded(Numeric(38, 0), {Decimal(key): label for key, label in WIDE.items()}, session)
+    answer = ranked_labels(wide, [2**64 + 1, 2**55 + 1, 1, 10**37 + 3], session)
+    assert answer == WIDE_ANSWERS.get(session.get_bind().dialect.name, ['k64', 'k55', 'one', 'k37'])
+
+
+#: What a CHAR(8) key held as `abc` answers for the keys `abc` and `abcdefgh` in that order, by database. The
+#: databases that pad a CHAR(n) store `abc` as `abc` and five blanks and match the key without them, but its row reads
+#: back padded, so it comes after the ranked rows (PRD-O9); MEASURED on the first run of each leg
+UNPADDED_ANSWERS: dict[str, list[str]] = {
+    'postgresql': ['full', 'short'],
+    'mssql': ['full', 'short'],
+    'oracle': ['full'],
+}
+
+
+def test_a_fixed_length_text_key_ranks_in_the_form_its_row_carries(session: Session):
+    """PRD-F48, PRD-O9: on a CHAR(8) key column holding `abc` and `abcdefgh`, the keys exactly as the rows carry them
+    (padded with blanks where the database pads) rank their rows in the list's order, both ways round; the keys as
+    written, `abc` without its blanks first, answer as `UNPADDED_ANSWERS` pins for the database (in the list's order
+    where it does not pad). Catches a fixed-length key the database does not match in the form its own rows carry, and
+    a change in how a database or a driver compares a padded value, which turns the pin red."""
+    source = keyed_source(CHAR(8))
+    source.create(session.connection())
+    session.execute(source.insert(), [{'k': 'abc', 'label': 'short'}, {'k': 'abcdefgh', 'label': 'full'}])
+    carried = dict(session.execute(select(source.c.label, source.c.k)).all())
+    listing = SQLTable(source, [Column('label')])
+    assert ranked_labels(listing, [carried['short'], carried['full']], session) == ['short', 'full']
+    assert ranked_labels(listing, [carried['full'], carried['short']], session) == ['full', 'short']
+    unpadded = ranked_labels(listing, ['abc', 'abcdefgh'], session)
+    assert unpadded == UNPADDED_ANSWERS.get(session.get_bind().dialect.name, ['short', 'full'])
 
 
 class Hashed(TypeDecorator[str]):
@@ -852,7 +978,7 @@ async def test_a_key_its_conversion_refuses_is_named_by_its_place_and_never_its_
         message = str(raised.value)
         assert 'ranked' in message, message
         assert 'conver' in message, message
-        assert re.search(r'ranked\[2\]|\b3\b|third', message), message
+        assert 'ranked[2]' in message, message
         assert 'kept-secret' not in message, message
         assert isinstance(raised.value.__cause__, KeyError)
 

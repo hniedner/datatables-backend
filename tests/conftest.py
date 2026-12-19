@@ -474,6 +474,9 @@ class Awaitable:
     async def rollback(self) -> None:
         self.wrapped.rollback()
 
+    async def commit(self) -> None:
+        self.wrapped.commit()
+
     @property
     def sync_session(self) -> Session | Connection:
         return self.wrapped

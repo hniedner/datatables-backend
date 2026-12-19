@@ -863,12 +863,12 @@ def _too_many_conditions(parts: Sequence[Filter | Group], mistakes: Mistakes, ke
 
 def ranked_keys(ranked: object, key_of: Callable[[int, object], object]) -> tuple[object, ...]:
     """The app's ranked list (PRD-F48) as each key once, at its first place, in the form the backend ranks the rows
-    by. ``key_of`` is the backend's word on one key and its place in the list: that form, or ``TypeError`` or
-    ``ValueError`` for a key the key column cannot hold. The keys are read before duplicates are removed, since two
-    spellings of one key are one key in that form (PRD-O9).
+    by. ``key_of`` is the backend's word on one key and its place in the list: that form, which is hashable, or
+    ``TypeError`` or ``ValueError`` for a key the key column cannot hold. Duplicates are removed in that form, so two
+    spellings of one key are one key, and no key is hashed as the app passed it (PRD-O9).
 
     Raises:
-        TypeError: the list is no sequence or is text or bytes, or a key is None, cannot be hashed or is refused.
+        TypeError: the list is no sequence or is text or bytes, or a key is None or is refused.
         ValueError: a key is refused, or more than ``MAX_LIST_VALUES`` keys are left once duplicates are removed.
     """
     keys = _ranked_sequence(ranked)
@@ -896,18 +896,11 @@ def _ranked_sequence(ranked: object) -> Sequence[object]:
 
 
 def _ranked_key(place: int, key: object, key_of: Callable[[int, object], object]) -> object:
-    """A key of a ranked list in the backend's form; ``TypeError`` for one that is no row key."""
+    """A key of a ranked list in the backend's form; ``TypeError`` for None, which is no row key."""
     if key is None:
         raise TypeError(
             f'ranked[{place}] is None, which is no row key: leave a key out of the list when it has no row.'
         )
-    try:
-        _ = hash(key)
-    except TypeError:
-        raise TypeError(
-            f'ranked[{place}] is of type {type(key).__name__}, which cannot be hashed, so it is no row key: pass '
-            'each key as one value, such as an int or a str.'
-        ) from None
     return key_of(place, key)
 
 

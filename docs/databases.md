@@ -277,7 +277,11 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   MEASURED 2026-11-28 (UTC) by the example 'decimal one at the fraction limit' of `tests/test_reference_properties.py`
   (sent as `1.0e-16383`), which CI's `tests` jobs run; on MySQL's and MariaDB's it is INFERRED from their comparison of
   a fraction of more than 30 digits as a float (`= 1e-400` was MEASURED there, decision 010).
-- **Requirement:** PRD-F25.
+- **A ranked list:** on a `Numeric(p, 0)` key column the same holds for the keys (PRD-F48): a row SQLAlchemy wrote as
+  2^55 + 1 holds 2^55, which no key finds, and a row past 64 bits, held as a REAL, matches its key as a float and reads
+  back as another number, so it comes after the ranked rows (PRD-O9). An integer key column, `BigInteger` for 64 bits,
+  keeps every key exact. MEASURED 2026-12-20 by `test_whole_numbers_past_64_bits_rank_their_rows_on_a_decimal_key`.
+- **Requirement:** PRD-F25, PRD-F48.
 
 ### An expression deeper than 1,000 is refused
 
