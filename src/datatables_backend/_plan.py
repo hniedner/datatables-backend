@@ -1842,8 +1842,7 @@ def _alternatives(pattern: str) -> list[str] | None:
     (``\\d`` is a class, not the letter d). An alternative that holds nothing is the value ``''``, which means
     empty (PRD-F17): ``^(|a)$``, ``a|``, ``^()$``, ``^$``, a bare ``|``."""
     body, alone = _unanchored(pattern)
-    tokens = _tokens(body)
-    return None if tokens is None else _split_on_bars(tokens, alone)
+    return _split_on_bars(body, alone)
 
 
 def _unanchored(pattern: str) -> tuple[str, bool]:
@@ -1860,37 +1859,53 @@ def _unanchored(pattern: str) -> tuple[str, bool]:
     return body, True
 
 
-def _tokens(body: str) -> list[tuple[str, bool]] | None:
-    """The characters of ``body``, each with whether a backslash escaped it, so that `\\|` stays a literal bar; None
-    for a backslash at the end or before a character PRD-F19 does not allow."""
-    tokens: list[tuple[str, bool]] = []
-    chars = iter(body)
-    for char in chars:
-        if char != '\\':
-            tokens.append((char, False))
-            continue
-        escaped = next(chars, None)
-        if escaped is None or escaped not in _REGEX_ESCAPED:
-            return None
-        tokens.append((escaped, True))
-    return tokens
+#: One character of a categorical regex: an escaped one (group 1) or any other (group 2), a lone final backslash too
+_REGEX_TOKEN = re.compile(r'\\(.)|(.)', re.DOTALL)
 
 
-def _split_on_bars(tokens: Sequence[tuple[str, bool]], alone: bool) -> list[str] | None:
-    """The values ``tokens`` hold, split at each bar that is not escaped; None for any other regex character that is
-    not escaped, and for a bar where ``alone`` says there is one value."""
+def _split_on_bars(body: str, alone: bool) -> list[str] | None:
+    """The values ``body`` holds, split at each bar that is not escaped, in one pass; None for a backslash at the end or
+    before a character PRD-F19 does not allow, for any other regex character that is not escaped, and for a bar where
+    ``alone`` says there is one value. What decides the answer is kept and nothing more, so a long regex costs no more
+    than its length (PRD-P22): no more than ``MAX_LIST_VALUES`` + 1 values, which the list's bound refuses, and of a
+    value its first ``MAX_VALUE_LENGTH`` + 1 characters, which the length's bound refuses, and every control character
+    after them, which comes first (PRD-E3)."""
     values: list[str] = []
     current: list[str] = []
-    for char, escaped in tokens:
-        if escaped or char not in _REGEX_SPECIAL:
-            current.append(char)
-        elif char != '|' or alone:
+    for found in _REGEX_TOKEN.finditer(body):
+        char = _literal(found)
+        if char is None or (char == _BAR and alone):
             return None
-        else:
-            values.append(''.join(current))
+        if char == _BAR:
+            _keep(values, current)
             current = []
-    values.append(''.join(current))
+        elif len(current) <= MAX_VALUE_LENGTH or _control_character([char]):
+            current.append(char)
+    _keep(values, current)
     return values
+
+
+#: What ``_literal`` gives for a bar that is not escaped: two characters, so no literal character is it
+_BAR = '||'
+
+
+def _literal(found: re.Match[str]) -> str | None:
+    """The character a token of a categorical regex stands for, ``_BAR`` for a bar that is not escaped, or None for one
+    that makes it no categorical regex: an escape PRD-F19 does not allow, a final backslash, another special one."""
+    escaped, char = cast('tuple[str | None, str | None]', found.groups())
+    if escaped is not None:
+        return escaped if escaped in _REGEX_ESCAPED else None
+    if char == '\\' or char is None:
+        return None
+    if char in _REGEX_SPECIAL:
+        return _BAR if char == '|' else None
+    return char
+
+
+def _keep(values: list[str], current: list[str]) -> None:
+    """Keep the value ``current`` holds, unless the list already holds one more than its bound, which refuses it."""
+    if len(values) <= MAX_LIST_VALUES:
+        values.append(''.join(current))
 
 
 # -- option lists (PRD-R8) ---------------------------------------------------------------------------------------------

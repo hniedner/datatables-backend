@@ -8472,3 +8472,27 @@ async def test_the_async_fetch_answers_column_control_and_searchbuilder_lists_an
     too_many = await table.fetch(beyond, async_session, scope=scope)
     refused(too_many, 'page_out_of_range')
     assert column_control(too_many)['colour'] == [entry('blue'), entry('reddish')]
+
+
+@pytest.mark.parametrize(
+    ('value', 'code'),
+    [
+        ('a' * 1_000_000, 'value_too_long'),
+        ('a|' * 500_000, 'invalid_filter'),
+        ('^(a|' + 'b' * 1_000_000 + ')$', 'value_too_long'),
+    ],
+    ids=['one-long-value', 'many-values', 'anchored'],
+)
+def test_a_long_categorical_regex_is_read_in_memory_linear_in_its_length(session: Session, value: str, code: str):
+    """SPEC-F16.9: a regex column search was tokenized into a list of pairs, one per character, before its values'
+    length and count were checked: 1 MB held 82 MB, 4 MB 330 MB. Its values are read in one pass, keeping no more of a
+    value than its bound needs and no more values than the list's bound; the answer is the same refusal."""
+    params = request(*ALL, column_search={'name': {'value': value, 'regex': True}})
+    tracemalloc.start()
+    try:
+        response = table.fetch_sync(params, session)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert response.errorCode == code
+    assert peak < 15_000_000  # the 1 MB value itself, a copy or two, and no more
