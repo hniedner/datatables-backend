@@ -26,6 +26,16 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - The FastAPI adapter reads a form of up to 32,768 fields, the values a request may hold, where Starlette's limit of
   1,000 refused a table of about 70 ColumnControl columns posted as DataTables' default form; the same request was
   read as JSON. The Django recipe says to raise `DATA_UPLOAD_MAX_NUMBER_FIELDS` for the same reason.
+- `SQLTable` compares an Oracle `NUMBER` column, which Oracle's reflection gives every NUMBER column, as the decimal
+  it holds: read as a 32-bit integer, `< 7.5` found nothing on 7.25 and `= 3000000000` was refused. DuckDB's
+  `UBIGINT`, `HUGEINT` and the other wide or unsigned integers take their own range, MySQL's `TINYINT` and
+  `MEDIUMINT` and SQL Server's `TINYINT` (0 to 255) too (#533).
+- An exact match never sends the client's text to a type that refuses it, which raised a server error (#534): a
+  binary column (`LargeBinary`, `BLOB`, `BYTEA`) is sent the value's UTF-8 bytes; a PostgreSQL `INET` or `CIDR` is
+  compared with an address alone, and matches nothing for other text; and a type the library does not know, a float
+  among them, is compared as its text (PostgreSQL's `JSONB`, `MONEY` and `BIT`, an `ARRAY`, MySQL's `YEAR`, Oracle's
+  `BINARY_DOUBLE`), where the database uses no index for the match. An Oracle `BLOB` takes no exact match
+  (`docs/databases.md`).
 - `SQLTable` asks for `unique_key` when its source joins a table with an alias of itself and keeps one side's key, or
   reads a table-valued function (`json_each`, `unnest`) or a `VALUES` list: their rows repeat the key, and a page
   could show a row twice and skip another (#528).
@@ -39,6 +49,10 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Documentation
 
+- First-run fixes from two cold reads: the README's Quickstart says what `users_table` and `SessionDep` are, with a
+  sketch and a link to the example's, and names its route `list_users`; "Without FastAPI" names the columns its table
+  has; the Safety section says every row holds every declared column unless a row hook reshapes it; the Django guide
+  says where `Member` comes from and that the view needs no setting beyond `DATABASES`.
 - On MongoDB, searching or listing a field of ObjectIds under a string column is stated as not supported, with the
   `search_value` hook as the way to an exact match (#526).
 - The example's DataTables 3 pages, and the versions the coverage page lists as tested, move from DataTables 3.1.6 to
