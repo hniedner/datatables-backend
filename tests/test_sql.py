@@ -15,6 +15,7 @@ from datetime import timezone
 from decimal import Decimal
 import enum
 import gc
+import json
 import logging
 import math
 import os
@@ -8967,6 +8968,17 @@ def test_the_lists_of_a_column_follow_its_variant(session: Session):
     assert response.error is None
     assert response.columnControl is not None
     assert [entry.value for entry in response.columnControl['address']] == ['10.0.0.1', '']
+
+
+def test_a_binary_column_is_answered_whatever_its_bytes(tmp_path: Path):
+    """SPEC-R1.2: a `LargeBinary` column holding bytes that are not UTF-8 made the answer a server error when it was
+    written; such a cell is hex, and one that is UTF-8 its text, as before."""
+    engine, values = _numbers_table(tmp_path, LargeBinary(), [b'\x00\xff', b'ok'], LargeBinary())
+    table = SQLTable(values, [Column('id'), Column('n', type='string')])
+    with Session(engine) as database_session:
+        response = table.fetch_sync(request('id', 'n'), database_session)
+    engine.dispose()
+    assert [row['n'] for row in json.loads(response.model_dump_json())['data']] == ['00ff', 'ok']
 
 
 class Opaque(UserDefinedType[Any]):

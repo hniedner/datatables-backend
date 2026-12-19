@@ -5,6 +5,15 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- A row's binary value that is not UTF-8 (a `BLOB`, `BYTEA` or `VARBINARY` column, a hash or a `BINARY(16)` UUID)
+  made the answer a server error on SQL and Django, or from a row hook on any backend: no JSON holds it. Every dump
+  now writes it as hex, and a binary value that is UTF-8 as its text, as before; a `bytearray` and a `memoryview`
+  (psycopg's `bytea`) too. A column that holds both kinds shows both; cast it in SQL or shape it in a row hook for
+  one. `to_dict()` gives the same text where it gave `bytes`, which no JSON encoder takes; `response.data` keeps the
+  values as they are.
+
 ## [1.5.1] - 2026-12-19
 
 This release fixes cases that answered wrongly or with a server error. On OpenSearch, a substring search now handles

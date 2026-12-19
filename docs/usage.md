@@ -155,6 +155,13 @@ users = SQLTable(
 - `shape` runs first; `row_id` and `row_data` read the shaped row. A `row_id` of `None` or `''` adds nothing (`0` is
   an id), and so does a `row_data` of `None` or `{}`.
 - All three are optional.
+- A binary value in a row (`bytes`, `bytearray`, `memoryview`, as a `BLOB`, `BYTEA` or `VARBINARY` column gives it)
+  is written as its text where it is UTF-8 and as hex where it is not, which JSON cannot hold: hex is how a hash, a
+  `BINARY(16)` UUID or a rowversion is read. A column that holds both kinds shows both: SQL Server's rowversion
+  `0x0000000000000741` is UTF-8 (six NULs, a control character and `A`) and is written as that text, while
+  `0x00000000000007D1` is written as `00000000000007d1`. For one shape, cast the column in SQL (a `func.encode` or
+  `func.hex`, say) or shape the value in a row hook. Every dump does this, `to_dict()` too; `response.data` keeps the
+  values the rows hold. MongoDB's binary data is its Extended JSON instead ([MongoDB](#mongodb)).
 
 Source: the docstring of `RowHooks`.
 
