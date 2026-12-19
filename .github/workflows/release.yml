@@ -82,14 +82,17 @@ jobs:
     uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
 
   # Creates the GitHub release as a draft, before anything is uploaded: the notes are the version's CHANGELOG section
-  # (scripts/changelog_notes.py) and the two files are the `dist` artifact of this run. It is the only job here with
+  # (scripts/changelog_notes.py) and the two files are the `dist` artifact of this run, downloaded by the ID `dist`
+  # reported (ci.yml's `dist-artifact-id`), as `publish` downloads them; with no ID neither job runs, since a download
+  # without one would take every artifact of the run. It is the only job here with
   # `contents: write` besides `publish-release`, and it runs the repository's script, which is why `publish`, the job
   # that holds the PyPI token, is not this job: a job that writes a release must not be the one that can publish. Same
   # condition as `publish`. If it fails, `publish` never starts, so nothing is uploaded and no release exists.
   draft-release:
     needs: ci
     if: >-
-      github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true'
+      github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true' &&
+      needs.ci.outputs.dist-artifact-id != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write # creates the draft release and attaches the files
@@ -102,16 +105,22 @@ jobs:
           enable-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          artifact-ids: ${{ needs.ci.outputs.dist-artifact-id }}
           path: dist
+      # The repository's script runs in a step without the token, which only the next step, running `gh`, holds.
+      - name: The release notes, from the CHANGELOG
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}" # check-tag proved the tag is v plus the version in the source
+          uv run --no-project --python 3.14 python scripts/changelog_notes.py "$version" > "$RUNNER_TEMP/notes.md"
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          version="${TAG#v}" # check-tag proved the tag is v plus the version in the source
-          uv run --no-project --python 3.14 python scripts/changelog_notes.py "$version" > "$RUNNER_TEMP/notes.md"
+          version="${TAG#v}"
           flags=()
           if [[ "$version" =~ [0-9](a|b|rc)[0-9]+$ ]]; then flags+=(--prerelease); fi
           gh release create "$TAG" --draft --verify-tag --title "datatables-backend $version" \
@@ -127,7 +136,8 @@ jobs:
   publish:
     needs: [ci, draft-release]
     if: >-
-      github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true'
+      github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true' &&
+      needs.ci.outputs.dist-artifact-id != ''
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -137,7 +147,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          artifact-ids: ${{ needs.ci.outputs.dist-artifact-id }}
           path: dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
