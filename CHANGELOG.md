@@ -5,6 +5,14 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Documentation
+
+- Outside FastAPI, the README and the route without FastAPI in docs/usage.md now send `model_dump_json()` or
+  `model_dump(mode='json')`, not `to_dict()`. `to_dict()` leaves its Python values to the framework's encoder, which
+  writes dates its own way, refuses a time, a timedelta or a set, and writes NaN as text no JSON parser accepts. On
+  FastAPI, only a route that returns the `DTResponse` answers a value no JSON can hold with the message that names the
+  column. `to_dict()` itself is unchanged until 2.0.0 (#559).
+
 ### Fixed
 
 - A row value that no JSON can hold, such as an object of the app's own type from a `PickleType` column or a row
