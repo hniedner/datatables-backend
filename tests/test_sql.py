@@ -54,8 +54,10 @@ from sqlalchemy import func
 from sqlalchemy import literal_column
 from sqlalchemy import select
 from sqlalchemy import text
+from sqlalchemy import true
 from sqlalchemy import type_coerce
 from sqlalchemy import union_all
+from sqlalchemy import values as sql_values
 from sqlalchemy.dialects import mssql
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects import oracle
@@ -74,6 +76,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.orm import Mapped
 from sqlalchemy.orm import Session
+from sqlalchemy.orm import aliased
 from sqlalchemy.orm import mapped_column
 from sqlalchemy.pool import Pool
 from sqlalchemy.sql.compiler import SQLCompiler
@@ -5422,6 +5425,26 @@ def alias_of_a_union() -> Any:
     return union_of_a_table_with_itself().alias('again')
 
 
+def self_join_keeping_one_key() -> Any:
+    """Each person beside every person of their team: the source keeps the first side's key alone, which repeats once
+    for every teammate (#528: an alias read as its table, whose key was kept)."""
+    other = people.alias('other')
+    joined = people.join(other, other.c.team == people.c.team)
+    return select(people.c.id, people.c.name).select_from(joined).subquery()
+
+
+def join_of_a_table_valued_function() -> Any:
+    """One row per element of each person's JSON list: a table-valued function has no key (#528: it was not counted)."""
+    elements = func.json_each(people.c.name).table_valued('value')
+    return select(people.c.id, elements.c.value).select_from(people.join(elements, true())).subquery()
+
+
+def join_of_values() -> Any:
+    """Each person once per row of a VALUES list, which has no key."""
+    listed = sql_values(SQLColumn('n', Integer), name='listed').data([(1,), (2,)])
+    return select(people.c.id, listed.c.n).select_from(people.join(listed, true())).subquery()
+
+
 @pytest.mark.parametrize(
     'make_source',
     [
@@ -5436,6 +5459,10 @@ def alias_of_a_union() -> Any:
         subquery_over_a_union,  # SPEC-D11.3: the union is found inside another subquery too
         subquery_over_a_join_of_a_union,  # SPEC-D11.3: and on a side of a join under it
         alias_of_a_union,
+        self_join_keeping_one_key,  # SPEC-D11.3: the alias's key is not kept
+        join_of_a_table_valued_function,  # SPEC-D11.2
+        join_of_values,  # SPEC-D11.2
+        lambda: self_join_keeping_one_key().alias('again'),  # SPEC-D11.3: found under an alias of the subquery too
     ],
     ids=[
         'table',
@@ -5449,6 +5476,10 @@ def alias_of_a_union() -> Any:
         'subquery-over-a-union',
         'subquery-over-a-join-of-a-union',
         'alias-of-a-union',
+        'self-join-keeping-one-key',
+        'join-of-a-table-valued-function',
+        'join-of-values',
+        'alias-of-a-self-join',
     ],
 )
 def test_a_source_that_has_no_unique_key_needs_one_declared(make_source: Callable[[], Any]):
@@ -5464,7 +5495,8 @@ def test_a_source_that_has_no_unique_key_needs_one_declared(make_source: Callabl
 def test_a_source_with_its_whole_primary_key_needs_no_declared_key():
     """SPEC-D11.2, SPEC-D11.3: the check is not a blanket ban on subqueries, joins or unions. A join on the key of both
     tables keeps one of the two columns (SQLAlchemy reduces them as equal), and is unique all the same; a union that
-    only filters, in a `WHERE`, shows each row once."""
+    only filters, in a `WHERE`, shows each row once, and so does an alias that only filters (#528's check of an
+    alias as a table of its own is on the path the rows come from)."""
     source = composite()
     SQLTable(source, [Column('a')])
     SQLTable(select(source.c.a, source.c.b).subquery(), [Column('a')])
@@ -5472,6 +5504,15 @@ def test_a_source_with_its_whole_primary_key_needs_no_declared_key():
     SQLTable(people.join(other, people.c.id == other.c.id), [Column('id', field='dtb_test_people_id')])
     filtered = select(people).where(people.c.id.in_(union_of_a_table_with_itself().select())).subquery()
     SQLTable(filtered, [Column('id')])
+    SQLTable(people.alias('again'), [Column('id')])
+    SQLTable(select(aliased(MappedPerson)).subquery(), [Column('id')])  # an ORM entity's alias, annotated
+    again = people.alias('again')
+    SQLTable(select(people).where(people.c.id.in_(select(again.c.id))).subquery(), [Column('id')])  # filters only
+    other = people.alias('other')
+    both = select(people.c.id, other.c.id.label('other_id')).select_from(
+        people.join(other, other.c.team == people.c.team)
+    )
+    SQLTable(both.subquery(), [Column('id')])
 
 
 @pytest.mark.parametrize('key', ['nope', ('a', 'nope')])  # `()`: the test below
