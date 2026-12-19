@@ -8932,11 +8932,17 @@ def test_an_exact_match_on_a_binary_column_compares_the_texts_bytes(tmp_path: Pa
     assert (response.errorCode, ids(response)) == (None, [1])
 
 
-def test_an_integer_variant_keeps_the_declared_range(tmp_path: Path):
+@pytest.mark.parametrize(
+    'sql_type',
+    [BigInteger().with_variant(Integer(), 'sqlite'), Integer().with_variant(BigInteger(), 'sqlite')],
+    ids=['narrower-variant', 'wider-variant'],
+)
+def test_an_integer_variant_takes_the_wider_range(tmp_path: Path, sql_type: Any):
     """SPEC-F25.22: SQLAlchemy's recipe for a key that autoincrements on SQLite, `BigInteger().with_variant(Integer(),
-    'sqlite')`, keeps the 64-bit range it declares: SQLite's INTEGER holds 64 bits. Read as the variant, `=
-    3000000000` was refused as outside a 32-bit integer."""
-    engine, values = _numbers_table(tmp_path, BigInteger().with_variant(Integer(), 'sqlite'), [3_000_000_000, 1])
+    'sqlite')`, keeps the 64-bit range it declares (SQLite's INTEGER holds 64 bits), and an `Integer` whose variant is
+    a `BigInteger` takes the variant's. Read as the narrower one, `= 3000000000` was refused as outside a 32-bit
+    integer."""
+    engine, values = _numbers_table(tmp_path, sql_type, [3_000_000_000, 1])
     table = SQLTable(values, [Column('id'), Column('n', type='number')])
     with Session(engine) as database_session:
         response = table.fetch_sync(request('id', 'n', **criterion('n', '=', '3000000000')), database_session)
