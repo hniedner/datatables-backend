@@ -8549,7 +8549,8 @@ def _types_of(dialect: str) -> list[TypeEngine[Any]]:
 
 
 def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_raises(session: Session):
-    """SPEC-F9.22 (#534): the client's text `abc`, and an address, reach a column of each type through a regex column
+    """SPEC-F9.22 (#534): the client's text `abc`, an address, and addresses Python reads and PostgreSQL does not (a
+    netmask, an IPv6 scope) reach a column of each type through a regex column
     search, a SearchBuilder `=` and a pane selection: each is answered, with rows, none or a user error's code, and
     none raises. Sent as it
     is, a type the library does not know reached its binder or the server, which refused it (a binary column's
@@ -8569,7 +8570,7 @@ def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_
     cases = [
         (sql_type, body)
         for name, sql_type in zip(names, sql_types, strict=True)
-        for value in ('abc', '10.0.0.1')
+        for value in ('abc', '10.0.0.1', '10.0.0.1/255.0.0.0', 'fe80::1%1')
         for body in (
             {'column_search': {name: {'value': f'^{value}$', 'regex': True}}},
             criterion(name, '=', value),
