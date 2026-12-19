@@ -25,8 +25,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - On SQL a condition and an option list read a column as the type its `with_variant` gives it on the database: a
   `String` that is PostgreSQL's `INET` or Oracle's `BINARY_DOUBLE` there was searched, matched and listed as text,
   which the server refused (`function lower(inet) does not exist`, a float binder given `abc`). An integer whose
-  variant is an integer keeps the declared range only when the variant's lies within it; a wider or unsigned variant
-  gives its own: an `Integer` that is a `BigInteger` on a database refused `3000000000` there.
+  variant is an integer takes the variant's range only where it holds the declared one: an `Integer` that is a
+  `BigInteger` on a database refused `3000000000` there.
 - On SQL a `start` at or past the filtered count taken for the request runs no page statement, which sorted every
   matching row to skip them all (PRD-C3); past a total read from the total cache the page still runs.
 

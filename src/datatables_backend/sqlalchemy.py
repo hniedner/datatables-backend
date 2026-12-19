@@ -1036,13 +1036,14 @@ def _rows_from_a_union(source: FromClause) -> bool:
 def _as_variant(column: _Expr, dialect: Dialect) -> _Expr:
     """The column as the type it has on ``dialect`` where ``with_variant`` gives it another there (a ``String`` that
     is PostgreSQL's ``INET``), which is what the database stores and compares; the SQL is the same. An integer whose
-    variant is an integer of a range within its own keeps the declared range: ``BigInteger().with_variant(Integer(),
-    'sqlite')``, SQLAlchemy's recipe for a key SQLite autoincrements, is 64 bits there too; a wider or unsigned
-    variant gives its own. SQLAlchemy keeps the variants in
+    variant is an integer takes the variant's range only where it holds the declared one: ``Integer().with_variant(
+    BigInteger(), 'sqlite')`` is 64 bits there; ``BigInteger().with_variant(Integer(), 'sqlite')``, SQLAlchemy's
+    recipe for a key SQLite autoincrements, stays 64 bits, and an unsigned type whose variant is signed (a database
+    with no unsigned type) stays unsigned. SQLAlchemy keeps the variants in
     ``_variant_mapping`` (2.0 and 2.1), which no public name reads for one dialect."""
     variants = cast('Mapping[str, TypeEngine[object]]', getattr(column.type, '_variant_mapping', None) or {})
     variant = variants.get(dialect.name)
-    if variant is None or (_is_integer(column.type) and _is_integer(variant) and _within(variant, column.type)):
+    if variant is None or (_is_integer(column.type) and _is_integer(variant) and not _within(column.type, variant)):
         return column
     return cast('_Expr', type_coerce(column, variant))
 
