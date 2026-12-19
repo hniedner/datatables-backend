@@ -93,7 +93,7 @@ more often than the others.
 A ranked list (PRD-F48, #548) has a property of its own, after the main one, so that the main one's draws keep their
 share of the examples (adding the list to them halved several paths). Beside each request of `cases` it draws, with
 `listings`, a list of distinct keys of rows (1 to 8) and of none (0, 9, 42, -1) with up to two of them again, shuffled,
-empty one time in eight; and about one time in three a table bound of the filtered count of 1 to 5 (PRD-C20). The
+empty one time in eight; and about one time in three a bound of the filtered count of 1, 2, 3 or 5 (PRD-C20). The
 request's order is spelled one of five ways: as generated (applied, skipped or none, so the list only filters under an
 applied order), and PRD-O9's no applied order as `order: []` in JSON, JSON without `order`, a form without `order`
 (DataTables' bracketed keys) and entries that are all skipped (PRD-O1, PRD-P21); and about three times in four the
@@ -657,9 +657,10 @@ NO_LISTING = Listing()
 @st.composite
 def listings(draw: st.DrawFn, *, bounded: bool = True) -> Listing:
     """A ranked list: 1 to 10 distinct keys of `RANKED_KEYS` (none one time in eight) and up to two of them again,
-    shuffled, so a key listed twice stands anywhere after its first place. About one time in three a bound of 1 to 5,
-    where the table takes one (``bounded``); the spelling of the request's order; and, about three times in four, its
-    filters cleared (``alone``: drawn first, since only a page of several matches shows the list's order)."""
+    shuffled, so a key listed twice stands anywhere after its first place. About one time in three a bound of 1, 2, 3
+    or 5, where the table takes one (``bounded``); the spelling of the request's order; and, about three times in four,
+    its filters cleared (``alone``: True listed first, which Hypothesis draws more often, since only a page of several
+    matches shows the list's order)."""
     bound = draw(rarely(st.none(), st.sampled_from([1, 2, 1, 3, 5]), 3)) if bounded else None
     distinct = draw(st.permutations(RANKED_KEYS))[: draw(rarely(st.integers(1, 10), st.just(0), 8))]
     again = draw(st.lists(st.sampled_from(distinct), max_size=2)) if distinct else []

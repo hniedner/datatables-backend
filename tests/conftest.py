@@ -347,8 +347,8 @@ if SQL_URLS[0] and make_url(SQL_URLS[0]).get_backend_name() == 'duckdb':
 
 
 metadata = MetaData()
-#: `dtb_test_tags` and `dtb_test_stamps` are created by tests in test_sql.py, `dtb_test_tags` also by the reference
-#: property and `dtb_test_panes` by the option-list property (tests/test_reference_properties.py)
+#: `dtb_test_tags` and `dtb_test_stamps` are created by tests in test_sql.py, `dtb_test_tags` also by test_sql_ranked.py
+#: and the reference property, and `dtb_test_panes` by the option-list property (tests/test_reference_properties.py)
 TEST_TABLES = frozenset({'dtb_test_people', 'dtb_test_tags', 'dtb_test_stamps', 'dtb_test_panes'})
 
 people = Table(

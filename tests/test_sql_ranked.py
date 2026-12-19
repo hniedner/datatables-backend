@@ -4,31 +4,43 @@ It runs on SQLite, or on the database DTB_SQL_URL names, as tests/test_sql.py do
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date
 from decimal import Decimal
+import hashlib
+import re
 from typing import Any
 import uuid
 
 import pytest
 from sqlalchemy import CHAR
+from sqlalchemy import BigInteger
+from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Date
+from sqlalchemy import Enum
+from sqlalchemy import Float
 from sqlalchemy import Integer
 from sqlalchemy import MetaData
 from sqlalchemy import Numeric
+from sqlalchemy import SmallInteger
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Uuid
 from sqlalchemy import create_engine
 from sqlalchemy import event
+from sqlalchemy.dialects import mssql
+from sqlalchemy.dialects import mysql
+from sqlalchemy.dialects import oracle
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import Dialect
+from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
 
 from datatables_backend import Column
+from datatables_backend import DTResponse
 from datatables_backend import OptionsCache
 from datatables_backend import RowHooks
 from datatables_backend.sqlalchemy import SQLTable
@@ -42,9 +54,14 @@ from .test_sql import ALL
 from .test_sql import BUDGET
 from .test_sql import CASCADE
 from .test_sql import COLUMNS
+from .test_sql import GENERATED
 from .test_sql import PANE_OPTIONS
+from .test_sql import Counted
+from .test_sql import CountedBig
+from .test_sql import CountedBigTwice
 from .test_sql import ids
 from .test_sql import listed
+from .test_sql import storable
 from .test_sql import table
 from .test_sql import wide_request
 
@@ -65,9 +82,13 @@ pair_table = SQLTable(pairs, [Column('a'), Column('b')])
 
 def keyed_source(sql_type: TypeEngine[Any]) -> Table:
     """`dtb_test_tags` keyed by a column `k` of ``sql_type``, beside a `label`; created only by a test that loads it, so
-    a mistake the library misses in a list for one never created fails as the database's missing table."""
+    a mistake the library misses in a list for one never created fails as the database's missing table. Each key is
+    inserted, so an integer key is no identity (SQL Server) or serial (DuckDB) column."""
     return Table(
-        'dtb_test_tags', MetaData(), SQLColumn('k', sql_type, primary_key=True), SQLColumn('label', String(10))
+        'dtb_test_tags',
+        MetaData(),
+        SQLColumn('k', sql_type, primary_key=True, autoincrement=False),
+        SQLColumn('label', String(10)),
     )
 
 
@@ -94,46 +115,90 @@ def ranked_labels(listing: SQLTable, keys: list[Any], session: Session) -> list[
 @dataclass(frozen=True)
 class RankedMistake:
     """One of PRD-F48's mistakes of the app: the list, the table it is passed to, the request's columns, the exception,
-    and what its message names beside `ranked`, so that the app knows what to change."""
+    what its message names beside `ranked`, so that the app knows what to change, and what it must not say."""
 
     keys: object
     on: SQLTable
     names: tuple[str, ...]
     error: type[Exception]
-    named: str
+    named: tuple[str, ...]
+    unsaid: tuple[str, ...] = ()
 
 
-#: PRD-F48's mistakes. A key not of the type the key column reads back names the type it should be; a whole number
-#: outside the integer key's range names the range
+#: What the message about a key column of no key kind names: the three kinds a key column stores (PRD-F48)
+KINDS = ('whole number', 'text', 'UUID')
+
+
+def wrong_kind(sql_type: TypeEngine[Any], key: object, *named: str) -> RankedMistake:
+    """A list of one ``key`` for a key column of ``sql_type`` that stores no key kind (never created: it is refused
+    before any statement), refused with a `TypeError` naming the kinds and ``named``."""
+    return RankedMistake([key], labels_table(sql_type), ('label',), TypeError, (*KINDS, *named))
+
+
+#: PRD-F48's mistakes. A key not of the key column's kind names its own type and the kind; a key column of no key kind
+#: names the kinds (a decimal one also the fix: an integer type, or a scale of 0); a whole number outside the integer
+#: key's declared range names the range and the wider type, and does not call the key one no row holds, since the
+#: column's database may hold it
 RANKED_MISTAKES = [
-    pytest.param(RankedMistake({2, 1}, table, ALL, TypeError, 'set'), id='a set, which is no sequence'),
-    pytest.param(RankedMistake('12', table, ALL, TypeError, 'str'), id='a str'),
-    pytest.param(RankedMistake(b'12', table, ALL, TypeError, 'bytes'), id='bytes'),
-    pytest.param(RankedMistake(bytearray(b'12'), table, ALL, TypeError, 'bytearray'), id='a bytearray'),
-    pytest.param(RankedMistake(memoryview(b'12'), table, ALL, TypeError, 'memoryview'), id='a memoryview'),
+    pytest.param(RankedMistake({2, 1}, table, ALL, TypeError, ('set',)), id='a set, which is no sequence'),
+    pytest.param(RankedMistake('12', table, ALL, TypeError, ('str',)), id='a str'),
+    pytest.param(RankedMistake(b'12', table, ALL, TypeError, ('bytes',)), id='bytes'),
+    pytest.param(RankedMistake(bytearray(b'12'), table, ALL, TypeError, ('bytearray',)), id='a bytearray'),
+    pytest.param(RankedMistake(memoryview(b'12'), table, ALL, TypeError, ('memoryview',)), id='a memoryview'),
     pytest.param(
-        RankedMistake([1], labels_table(String(10)), ('label',), TypeError, 'str'), id='an int key of a text key column'
+        RankedMistake([1], labels_table(String(10)), ('label',), TypeError, ('int', 'text')),
+        id='an int key of a text key column',
     ),
     pytest.param(
-        RankedMistake([str(uuid.UUID(int=1))], labels_table(Uuid()), ('label',), TypeError, 'UUID'),
-        id='a str key of a UUID key column',
+        RankedMistake([1], labels_table(Uuid()), ('label',), TypeError, ('int', 'UUID')),
+        id='an int key of a UUID key column',
     ),
     pytest.param(
-        RankedMistake([datetime(2024, 3, 5)], labels_table(Date()), ('label',), TypeError, 'date'),
-        id='a datetime key of a date key column',
+        RankedMistake(['no-uuid'], labels_table(Uuid()), ('label',), ValueError, ('UUID',)),
+        id='text that is no UUID for a UUID key column',
     ),
     pytest.param(
-        RankedMistake(['3'], labels_table(Numeric(10, 2)), ('label',), TypeError, 'Decimal'),
-        id='a str key of a decimal key column',
+        RankedMistake(['3'], labels_table(Numeric(10, 0)), ('label',), TypeError, ('str', 'whole number')),
+        id='a str key of a whole-number Numeric key column',
     ),
-    pytest.param(RankedMistake([1, 2**70], table, ALL, ValueError, 'range'), id='a key outside the integer range'),
-    pytest.param(RankedMistake([1, None], table, ALL, TypeError, 'None'), id='a None key'),
-    pytest.param(RankedMistake([1, [2]], table, ALL, TypeError, 'hash'), id='a key that cannot be hashed'),
-    pytest.param(RankedMistake([1, '2'], table, ALL, TypeError, 'str'), id='a str key of an integer key column'),
-    pytest.param(RankedMistake([1, True], table, ALL, TypeError, 'bool'), id='a bool key of an integer key column'),
-    pytest.param(RankedMistake([1, 2.0], table, ALL, TypeError, 'float'), id='a float key of an integer key column'),
-    pytest.param(RankedMistake(list(range(1, 258)), table, ALL, ValueError, '256'), id='257 keys'),
-    pytest.param(RankedMistake([1], pair_table, ('a', 'b'), ValueError, 'unique_key='), id='a key of two columns'),
+    pytest.param(wrong_kind(Date(), date(2024, 3, 5)), id='a Date key column, even with a date key'),
+    pytest.param(wrong_kind(Numeric(10, 2), Decimal('1.50'), 'Integer'), id='a Numeric key column with a scale'),
+    pytest.param(wrong_kind(Numeric(), 1, 'Integer'), id='a Numeric key column with no scale'),
+    pytest.param(wrong_kind(Float(), 1.5), id='a Float key column'),
+    pytest.param(wrong_kind(Boolean(), True), id='a Boolean key column'),
+    pytest.param(
+        RankedMistake(
+            [1, 2**70], table, ALL, ValueError, ('-2147483648', '2147483647', 'BigInteger'), ('no row holds',)
+        ),
+        id='a key outside the integer range',
+    ),
+    pytest.param(RankedMistake([1, None], table, ALL, TypeError, ('None',)), id='a None key'),
+    pytest.param(RankedMistake([1, [2]], table, ALL, TypeError, ('hash',)), id='a key that cannot be hashed'),
+    pytest.param(
+        RankedMistake([1, '2'], table, ALL, TypeError, ('str', 'whole number')), id='a str key of an integer key column'
+    ),
+    pytest.param(
+        RankedMistake([1, True], table, ALL, TypeError, ('bool', 'whole number')),
+        id='a bool key of an integer key column',
+    ),
+    pytest.param(
+        RankedMistake([1, 2.0], table, ALL, TypeError, ('float', 'whole number')),
+        id='a float key of an integer key column',
+    ),
+    pytest.param(
+        RankedMistake([1, Decimal('1.5')], table, ALL, ValueError, ('whole number',)),
+        id='a Decimal with a fraction for an integer key column',
+    ),
+    pytest.param(
+        RankedMistake([1, Decimal('NaN')], table, ALL, ValueError, ('whole number',)),
+        id='a Decimal NaN for an integer key column',
+    ),
+    pytest.param(
+        RankedMistake([1, Decimal('Infinity')], table, ALL, ValueError, ('whole number',)),
+        id='a Decimal infinity for an integer key column',
+    ),
+    pytest.param(RankedMistake(list(range(1, 258)), table, ALL, ValueError, ('256',)), id='257 keys'),
+    pytest.param(RankedMistake([1], pair_table, ('a', 'b'), ValueError, ('unique_key=',)), id='a key of two columns'),
 ]
 
 
@@ -142,11 +207,13 @@ async def test_an_apps_mistake_in_a_ranked_list_raises_before_any_statement_and_
     session: Session, async_session: AsyncSession, mistake: RankedMistake
 ):
     """PRD-F48: each mistake of the app in a list raises `TypeError` or `ValueError` from `fetch_sync` and from `fetch`
-    before anything is queried, with a message that names `ranked` and the mistake. Catches a mistake answered as a
-    user's (an `errorCode`), left to the database or the driver (a `str` key that SQLite compares as text and finds
-    nothing, a set whose order is lost, a `datetime` a date column's driver truncates, a number no integer column
-    holds), a type checked on integer and text key columns only, raised after the counts ran, checked on one of the two
-    paths only, or told with a message the app cannot act on."""
+    before anything is queried, with a message that names `ranked`, the mistake and the fix. Catches a mistake answered
+    as a user's (an `errorCode`), left to the database or the driver (a `str` key that SQLite compares as text and
+    finds nothing, a set whose order is lost, a fraction no integer column holds, a date key column whose driver
+    truncates a `datetime`; a key column the list is not refused for fails as the database's missing table), raised
+    after the counts ran, checked on one of the two paths only, or told with a message the app cannot act on (the
+    wrong type without the kind it should be, a decimal column without the type to declare, an out-of-range key
+    called one no row holds)."""
     sent: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
     event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
@@ -159,7 +226,8 @@ async def test_an_apps_mistake_in_a_ranked_list_raises_before_any_statement_and_
     for raised in (synced, fetched):
         message = str(raised.value)
         assert 'ranked' in message, message
-        assert mistake.named in message, message
+        assert [name for name in mistake.named if name not in message] == [], message
+        assert [word for word in mistake.unsaid if word in message] == [], message
 
 
 def test_a_ranked_list_of_256_keys_and_their_duplicates_is_answered(session: Session):
@@ -303,13 +371,22 @@ def test_a_ranked_key_of_text_finds_no_row_of_another_case_where_the_key_column_
     assert labels == ['lower']
 
 
-#: Three keys of 128 bits whose ascending order, the tie-breaker's, is not the lists' below
-UUIDS = [uuid.UUID(int=number) for number in (1, 2, 3)]
+# -- the invariant over every key column type (PRD-F48) ---------------------------------------------------------------
+# A key either ranks the row the database matched for it, or is refused before any statement runs. The walk holds it
+# for every type the dialect's module exports, with keys of each kind and the mistakes of each; the tests after it hold
+# conversions the walk's types do not have (one that is not idempotent, one that takes text only, one that raises).
+
+#: Three keys of 128 bits with letters in their hex digits; their ascending order, the tie-breaker's, is not the lists'
+UUIDS = [
+    uuid.UUID('0a1b2c3d-4e5f-4a6b-8c7d-9e0fa1b2c3d4'),
+    uuid.UUID('f0e1d2c3-b4a5-4968-8776-655443322110'),
+    uuid.UUID('7c6b5a49-3827-4165-a4b3-c2d1e0f9a8b7'),
+]
 
 
 class GUID(TypeDecorator[uuid.UUID]):
     """SQLAlchemy's documented "Backend-agnostic GUID Type": PostgreSQL's UUID there, else CHAR(32) of hex digits; it
-    binds a `uuid.UUID` or its text and reads back a `uuid.UUID`."""
+    binds a `uuid.UUID` or its text in any spelling `uuid.UUID` reads, and reads back a `uuid.UUID`."""
 
     impl = CHAR
     cache_ok = True
@@ -328,51 +405,409 @@ class GUID(TypeDecorator[uuid.UUID]):
         return value if value is None or isinstance(value, uuid.UUID) else uuid.UUID(value)
 
 
-def test_ranked_uuid_keys_of_a_uuid_key_column_come_in_the_lists_order(session: Session):
-    """PRD-F48, PRD-O9: a `Uuid` key column reads back `uuid.UUID`, so it takes those keys and ranks by them, on each
-    leg (a native UUID on PostgreSQL and SQL Server, 32 hex digits elsewhere). Catches a UUID key refused, or ranked by
-    another form than the one read back (its text), so the rows come in the tie-breaker's order."""
-    rows = dict(zip(UUIDS, ['one', 'two', 'three'], strict=True))
-    assert ranked_labels(loaded(Uuid(), rows, session), [UUIDS[2], UUIDS[0]], session) == ['three', 'one']
+class Lowered(TypeDecorator[str]):
+    """Text stored in lower case: a conversion on the way in only, and one that is idempotent."""
+
+    impl = String(20)
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Any:
+        return value.lower() if isinstance(value, str) else value
 
 
-def test_ranked_text_keys_of_a_custom_uuid_type_are_ranked_as_it_reads_them_back(session: Session):
-    """PRD-F48, PRD-O9: a column of a custom type takes the keys its own conversion takes, and ranks them as it reads
-    them back: the documented GUID type takes a UUID's text, with or without its dashes, and reads back a `uuid.UUID`,
-    so the text keys of rows 3 and 1 rank them in that order. Catches the keys ranked as passed (text that equals no
-    `uuid.UUID` read back, so the rows lose the list's order or drop out), or refused because the type's impl is text
-    of 32 characters."""
-    rows = dict(zip(UUIDS, ['one', 'two', 'three'], strict=True))
-    assert ranked_labels(loaded(GUID(), rows, session), [str(UUIDS[2]), UUIDS[0].hex], session) == ['three', 'one']
+#: A list's answer the rule leaves open: refused with `ValueError` before any statement, or answered with no row
+EITHER = 'refused with ValueError or answered with no row'
+
+#: The answer to a list of keys: the labels of its rows in order, the exception it is refused with, or `EITHER`
+Expected = list[str] | type[Exception] | str
 
 
-def test_ranked_keys_follow_the_key_columns_variant_on_the_requests_database():
-    """PRD-F48: a key is of the type the key column reads back on the request's database, its variant included:
-    `String(32).with_variant(Uuid(), 'sqlite')` reads back a `uuid.UUID` on SQLite (an in-memory database of its own,
-    the variant's), so it takes and ranks those keys, and refuses their text as it does on a `Uuid` column. Catches the
-    key's type read from the column's base type (`str`), which refuses the keys the column reads back, and both types
-    taken."""
-    engine = create_engine('sqlite://')
-    rows = dict(zip(UUIDS, ['one', 'two', 'three'], strict=True))
+@dataclass(frozen=True)
+class KeyCase:
+    """A key column type, the kind it stores on the leg's database (None: no key kind), the rows a table keyed by it is
+    loaded with (each key as inserted, with its label; none where every list is refused, so no table is needed), and
+    each list with its answer."""
+
+    sql_type: TypeEngine[Any]
+    kind: str | None
+    rows: dict[Any, str]
+    lists: list[tuple[list[object], Expected]]
+
+
+def stored_type(sql_type: TypeEngine[Any], dialect: Dialect) -> TypeEngine[Any]:
+    """What a column of ``sql_type`` stores on ``dialect`` (PRD-F48): its type there, its variant included, and for a
+    `TypeDecorator` the type it loads there."""
+    stored = sql_type.dialect_impl(dialect)
+    return stored.load_dialect_impl(dialect) if isinstance(stored, TypeDecorator) else stored
+
+
+#: The key kinds of PRD-F48 by the type stored, the first that matches deciding: a decorator over a decorator, and an
+#: `Enum`, which is a `String`, store none; a `Numeric` is decided before, by its scale
+STORED_KINDS: tuple[tuple[type, str | None], ...] = (
+    (TypeDecorator, None),
+    (Uuid, 'uuid'),
+    (Enum, None),
+    (String, 'text'),
+    (Integer, 'int'),
+)
+
+
+def stored_kind(sql_type: TypeEngine[Any], dialect: Dialect) -> str | None:
+    """The key kind ``sql_type`` stores on ``dialect``: whole numbers (an integer type, or a `Numeric` with a scale of
+    0, checked first since Oracle's `NUMBER` is both), text, UUIDs, or None."""
+    stored = stored_type(sql_type, dialect)
+    if isinstance(stored, Numeric):
+        return 'int' if getattr(stored, 'scale', None) == 0 else None
+    return next((kind for stored_class, kind in STORED_KINDS if isinstance(stored, stored_class)), None)
+
+
+def signed(bits: int) -> tuple[int, int]:
+    """The range of a signed integer of ``bits`` bits."""
+    return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
+
+
+def integer_ranges(dialect: str) -> list[tuple[type, tuple[int, int]]]:
+    """The range each integer type of ``dialect`` declares, the most specific type first."""
+    ranges: list[tuple[type, tuple[int, int]]] = []
+    if dialect == 'duckdb':
+        from duckdb_engine import datatypes as duck  # pyright: ignore[reportMissingImports]  # the duckdb group
+
+        ranges += [
+            (duck.UTinyInteger, (0, 2**8 - 1)),
+            (duck.USmallInteger, (0, 2**16 - 1)),
+            (duck.UInteger, (0, 2**32 - 1)),
+            (duck.UBigInteger, (0, 2**64 - 1)),
+            (duck.HugeInteger, signed(128)),
+        ]
+    return [
+        *ranges,
+        (mssql.TINYINT, (0, 2**8 - 1)),
+        (mysql.TINYINT, signed(8)),
+        (mysql.MEDIUMINT, signed(24)),
+        (BigInteger, signed(64)),
+        (SmallInteger, signed(16)),
+        (Integer, signed(32)),
+    ]
+
+
+#: The keys no whole-number key column takes, of another type (`TypeError`) or no whole number (`ValueError`)
+NO_WHOLE_NUMBER: list[tuple[list[object], Expected]] = [
+    ([True], TypeError),
+    ([2.0], TypeError),
+    (['2'], TypeError),
+    ([UUIDS[0]], TypeError),
+    ([Decimal('1.5')], ValueError),
+    ([Decimal('NaN')], ValueError),
+    ([Decimal('-Infinity')], ValueError),
+]
+
+
+def whole_number_case(sql_type: TypeEngine[Any], stored: TypeEngine[Any], dialect: str) -> KeyCase:
+    """A whole-number key column, loaded at both ends of its range: an integer type's declared range, whose next
+    numbers are refused, or a `Numeric(p, 0)`'s digits, where a wider number, 2**63 and 10**38 are `EITHER`. Its keys
+    are `int` or a whole `Decimal`, as a `Numeric(p, 0)` row carries, and a key given both ways is one key."""
+    if isinstance(stored, Numeric):
+        precision = stored.precision
+        assert precision is not None, 'each Numeric(p, 0) of the walk declares its digits'
+        lowest, highest = -(10**precision - 1), 10**precision - 1
+        outside: list[tuple[list[object], Expected]] = [
+            ([key], EITHER) for key in (10**precision, -(10**precision), 2**63, 10**38, -(10**38))
+        ]
+    else:
+        lowest, highest = next(bounds for integer, bounds in integer_ranges(dialect) if isinstance(stored, integer))
+        outside = [([key], ValueError) for key in (highest + 1, lowest - 1, Decimal(highest + 1))]
+    lists: list[tuple[list[object], Expected]] = [
+        ([2, highest, 3, lowest, 1], ['two', 'max', 'min', 'one']),
+        ([Decimal(highest), Decimal('2.00'), Decimal(lowest)], ['max', 'two', 'min']),
+        ([Decimal(2), 1, 2], ['two', 'one']),
+        *outside,
+        *NO_WHOLE_NUMBER,
+    ]
+    return KeyCase(sql_type, 'int', {lowest: 'min', 1: 'one', 2: 'two', highest: 'max'}, lists)
+
+
+#: Text keys: compared exactly (no row differs from another only in case, as a leg's collation may fold it), with one
+#: held by no row; and keys of another type
+TEXT_ROWS = {'alpha': 'a', 'Beta': 'b', 'gamma': 'g'}
+TEXT_LISTS: list[tuple[list[object], Expected]] = [
+    (['gamma', 'zeta', 'Beta', 'alpha'], ['g', 'b', 'a']),
+    ([1], TypeError),
+    ([UUIDS[0]], TypeError),
+    ([b'alpha'], TypeError),
+]
+
+#: UUID keys as `uuid.UUID` and as text in other spellings `uuid.UUID` reads (braced, 32 hex digits, upper case, a
+#: URN); one key in three spellings is one key
+UUID_RANKS: list[tuple[list[object], Expected]] = [
+    ([UUIDS[2], UUIDS[0], UUIDS[1]], ['three', 'one', 'two']),
+    ([f'{{{UUIDS[1]}}}', UUIDS[2].hex.upper(), str(UUIDS[0]).upper()], ['two', 'three', 'one']),
+    ([f'urn:uuid:{UUIDS[2]}', UUIDS[2], str(UUIDS[2])], ['three']),
+]
+UUID_MISTAKES: list[tuple[list[object], Expected]] = [(['no-uuid'], ValueError), ([1], TypeError), ([b'x'], TypeError)]
+
+
+def uuid_rows(stored: TypeEngine[Any]) -> dict[Any, str]:
+    """`UUIDS`' rows, as a `Uuid` column binds them: a `uuid.UUID`, or its text with ``as_uuid=False``."""
+    as_uuid = getattr(stored, 'as_uuid', True)
+    return {key if as_uuid else str(key): label for key, label in zip(UUIDS, ['one', 'two', 'three'], strict=True)}
+
+
+def key_case(sql_type: TypeEngine[Any], sample: object, dialect: Dialect) -> KeyCase:
+    """The case of a key column of ``sql_type`` on ``dialect``, by the kind it stores; a type of no key kind refuses
+    a list of ``sample``, a value it holds, and lists of whole numbers and of text, whatever the keys."""
+    kind = stored_kind(sql_type, dialect)
+    stored = stored_type(sql_type, dialect)
+    if kind is None:
+        keys = [[1], ['alpha'], *([[sample]] if sample is not GENERATED else [])]
+        return KeyCase(sql_type, None, {}, [(each, TypeError) for each in keys])
+    if kind == 'text':
+        return KeyCase(sql_type, kind, TEXT_ROWS, TEXT_LISTS)
+    if kind == 'uuid':
+        return KeyCase(sql_type, kind, uuid_rows(stored), [*UUID_RANKS, *UUID_MISTAKES])
+    return whole_number_case(sql_type, stored, dialect.name)
+
+
+def key_types(dialect: Dialect) -> list[tuple[TypeEngine[Any], object]]:
+    """Every type the dialect's module exports (`storable`, each with a value it holds), and the key types it does not
+    list: a `Numeric` of scale 0 and of none, a `Uuid` of text, a variant for the leg's database that stores a key kind
+    and one that stores none, and decorators over a type of each kind, of a decorator, and over Oracle's `NUMBER`."""
+    name = dialect.name
+    extra: list[tuple[TypeEngine[Any], object]] = [
+        (Numeric(10, 0), 1),
+        (Numeric(), Decimal(1)),
+        (Uuid(as_uuid=False), str(UUIDS[0])),
+        (Date().with_variant(Integer(), name), 1),
+        (Integer().with_variant(Date(), name), date(2024, 3, 5)),
+        (Lowered(), 'alpha'),
+        (Counted(), 1),
+        (CountedBig(), 1),
+        (CountedBigTwice(), 1),
+    ]
+    if name == 'oracle':
+        extra.append((oracle.NUMBER(10, 0), 1))
+    return [*storable(name, dialect.driver), *extra]
+
+
+def key_cases(dialect: Dialect) -> list[KeyCase]:
+    """The walk's cases: one for each of `key_types`, and the GUID type, which stores UUIDs on PostgreSQL and text
+    elsewhere and takes any UUID spelling both ways; text that is no UUID its conversion refuses (`TypeError`) except
+    on PostgreSQL, where it passes as text and is no UUID (`ValueError`)."""
+    native = dialect.name == 'postgresql'
+    guid = KeyCase(
+        GUID(),
+        'uuid' if native else 'text',
+        uuid_rows(Uuid()),
+        [*UUID_RANKS, (['no-uuid'], ValueError if native else TypeError)],
+    )
+    return [*(key_case(sql_type, sample, dialect) for sql_type, sample in key_types(dialect)), guid]
+
+
+def keyed(case: KeyCase, session: Session) -> str | None:
+    """`dtb_test_tags` keyed by the case's type and loaded with its rows, committed; or, where the database cannot
+    create that key or hold those rows (a type that is no key there, such as a text of no length on MySQL or a CLOB on
+    Oracle), the database's reason, with no table left. A case of no rows needs no table."""
+    if not case.rows:
+        return None
+    source = keyed_source(case.sql_type)
     try:
-        with Session(engine) as database_session:
-            variant = loaded(String(32).with_variant(Uuid(), 'sqlite'), rows, database_session)
-            labels = ranked_labels(variant, [UUIDS[1], UUIDS[2], UUIDS[0]], database_session)
-            with pytest.raises(TypeError, match='UUID'):
-                variant.fetch_sync(request('label'), database_session, **ranking([str(UUIDS[0])]))
-    finally:
-        engine.dispose()
-    assert labels == ['two', 'three', 'one']
+        source.create(session.connection())
+        session.execute(source.insert(), [{'k': key, 'label': label} for key, label in case.rows.items()])
+        session.commit()
+    except StatementError as error:
+        session.rollback()
+        source.drop(session.connection(), checkfirst=True)  # a database that commits DDL at once keeps the table
+        session.commit()
+        return str(error.orig or error)[:100]
+    return None
 
 
-def test_a_decimal_key_column_ranks_whole_number_and_decimal_keys(session: Session):
-    """PRD-F48, PRD-O9: a `Numeric` key column takes an `int` or a `Decimal` key (it reads back a `Decimal`), and ranks
-    each by its value: 3 and 1 find 3.00 and 1.00, and 2.5 and 3 find 2.50 and 3.00, in the list's order. Catches a
-    decimal key column that refuses a whole number, or that ranks a key by its form, so 2.5 does not rank 2.50."""
-    rows = {Decimal('1.00'): 'one', Decimal('2.50'): 'half', Decimal('3.00'): 'three'}
-    decimals = loaded(Numeric(10, 2), rows, session)
-    assert ranked_labels(decimals, [3, 1], session) == ['three', 'one']
-    assert ranked_labels(decimals, [Decimal('2.5'), Decimal(3)], session) == ['half', 'three']
+def refused_as(error: Exception, sent: list[str]) -> object:
+    """The exception a list is refused with, when it is refused before any statement and its message names `ranked`;
+    else what went wrong."""
+    if sent:
+        return f'{type(error).__name__} after {len(sent)} statements: {str(error)[:80]}'
+    if 'ranked' not in str(error):
+        return f'{type(error).__name__} that does not name ranked: {str(error)[:80]}'
+    return ValueError if isinstance(error, ValueError) else TypeError
+
+
+def labels_of(response: DTResponse) -> object:
+    """The labels of an answer's rows in order, or the error it was answered with."""
+    return [row['label'] for row in response.data] if response.error is None else f'answered {response.error}'
+
+
+def synced(listing: SQLTable, keys: list[object], session: Session, sent: list[str]) -> object:
+    """What `fetch_sync` makes of ``keys``: `labels_of` the answer, `refused_as`, or the other error it raised."""
+    sent.clear()
+    try:
+        response = listing.fetch_sync(request('label'), session, **ranking(keys))
+    except (TypeError, ValueError) as error:
+        return refused_as(error, sent)
+    except Exception as error:  # every case's failure in one run; the rollback keeps the session usable for the next
+        session.rollback()
+        return f'{type(error).__name__}: {str(error)[:100]}'
+    return labels_of(response)
+
+
+async def fetched(listing: SQLTable, keys: list[object], async_session: AsyncSession, sent: list[str]) -> object:
+    """What `fetch` makes of ``keys``, as `synced` says."""
+    sent.clear()
+    try:
+        response = await listing.fetch(request('label'), async_session, **ranking(keys))
+    except (TypeError, ValueError) as error:
+        return refused_as(error, sent)
+    except Exception as error:  # every case's failure in one run; the rollback keeps the session usable for the next
+        await async_session.rollback()
+        return f'{type(error).__name__}: {str(error)[:100]}'
+    return labels_of(response)
+
+
+def answers(got: object, expected: Expected) -> bool:
+    """Whether ``got`` is the answer ``expected`` says; `EITHER` takes a `ValueError` or an answer of no row."""
+    return got in (ValueError, []) if expected is EITHER else got == expected
+
+
+async def misanswered(
+    case: KeyCase, session: Session, async_session: AsyncSession, sent: list[str]
+) -> list[tuple[str, list[object], str, object]]:
+    """Each list of the case that `fetch_sync` or `fetch` answers otherwise than it should, with what it got."""
+    listing = SQLTable(keyed_source(case.sql_type), [Column('label')])
+    wrong = []
+    for keys, expected in case.lists:
+        for path, got in (
+            ('fetch_sync', synced(listing, keys, session, sent)),
+            ('fetch', await fetched(listing, keys, async_session, sent)),
+        ):
+            if not answers(got, expected):
+                wrong.append((repr(case.sql_type), keys, path, got))
+    return wrong
+
+
+async def unkeyed(case: KeyCase, session: Session, async_session: AsyncSession) -> None:
+    """The case's table dropped, once the async session's reads have ended (a server waits for them to drop it)."""
+    await async_session.rollback()
+    if case.rows:
+        keyed_source(case.sql_type).drop(session.connection())
+        session.commit()
+
+
+async def test_every_key_column_type_ranks_each_key_or_refuses_the_list_before_any_statement(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-F48, PRD-O9: on every type the dialect's module exports and the key types it does not list (`key_cases`),
+    a list in the form the app compares the key column with either ranks every row it matches in the list's order,
+    through `fetch_sync` and `fetch`, or is refused with the `TypeError` or `ValueError` the rule names, naming
+    `ranked`, before any statement: whole numbers at both ends of the declared range and as a whole `Decimal`, text
+    exactly, a UUID in every spelling; a key column that stores no key kind (a date, a decimal with a scale or none, a
+    float, binary, a boolean, an `Enum`, JSON, a decorator over a decorator, an unknown type) refuses even a list of
+    its own values. Catches a driver's error after a statement ran (a number its server's type cannot bind, a
+    spelling a native UUID column refuses), a matched row ranked as no key or dropped, a key compared in another form
+    than the stored one (a UUID's text, a whole `Decimal`, a `Numeric(p, 0)` row read back as a `Decimal`), a variant
+    or a decorator classed by its base type, and a key kind refused. A type the database cannot key or load (each
+    named in the message of a failure) is left out: it is no key column there; the walk then still needs a case of
+    each kind to have run."""
+    sent: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    failures, unkeyable, exercised = [], [], set()
+    for case in key_cases(session.get_bind().dialect):
+        problem = keyed(case, session)
+        if problem is not None:
+            unkeyable.append((repr(case.sql_type), problem))
+            continue
+        exercised.add(case.kind)
+        failures += await misanswered(case, session, async_session, sent)
+        await unkeyed(case, session, async_session)
+    unkeyed_text = '\n'.join(f'not a key column here: {each}' for each in unkeyable)
+    assert failures == [], '\n'.join([*map(repr, failures), unkeyed_text])
+    assert exercised == {None, 'int', 'text', 'uuid'}, unkeyed_text
+
+
+class Hashed(TypeDecorator[str]):
+    """Text stored as its SHA-256 digest, which no row reads back as the text: a conversion that is not idempotent (a
+    digest bound again is the digest of the digest), with none on the way out."""
+
+    impl = String(64)
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Any:
+        return hashlib.sha256(value.encode()).hexdigest() if isinstance(value, str) else value
+
+
+def test_a_key_passes_a_conversion_that_is_not_idempotent_once(session: Session):
+    """PRD-F48, PRD-O9: each key passes the custom type's conversion as it binds, once: the text keys of a column
+    stored as their digests find and rank their rows (the list's order is not the digests'). Catches a key converted
+    before it is bound, and so converted twice, which finds no row; and the rows ranked against the keys as passed
+    instead of the stored form the page reads, which loses the list's order."""
+    hashed = loaded(Hashed(), {'alpha': 'a', 'beta': 'b', 'gamma': 'g'}, session)
+    assert ranked_labels(hashed, ['beta', 'alpha', 'gamma'], session) == ['b', 'a', 'g']
+
+
+class Hexed(TypeDecorator[uuid.UUID]):
+    """A UUID stored as its 32 hex digits, bound from its text only (`uuid.UUID(text).hex`, which a `uuid.UUID` makes
+    raise) and read back as a `uuid.UUID`."""
+
+    impl = CHAR(32)
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Any:
+        return None if value is None else uuid.UUID(value).hex
+
+    def process_result_value(self, value: Any, dialect: Dialect) -> Any:
+        return None if value is None else uuid.UUID(value)
+
+
+def test_text_keys_of_a_type_that_binds_only_text_rank_its_rows(session: Session):
+    """PRD-F48, PRD-O9: a custom type's conversion on the way out is never applied to a key: a type that stores text,
+    binds only text and reads back a `uuid.UUID` takes text keys in three spellings and ranks their rows. Catches the
+    list bound as the type reads it back (a `uuid.UUID`, which its binding refuses with a driver's error) instead of
+    as the app passed it, and the page's key read through that conversion, which matches no stored-form key."""
+    rows = {str(key): label for key, label in zip(UUIDS, ['one', 'two', 'three'], strict=True)}
+    keys = [f'{{{UUIDS[1]}}}', UUIDS[2].hex.upper(), str(UUIDS[0])]
+    assert ranked_labels(loaded(Hexed(), rows, session), keys, session) == ['two', 'three', 'one']
+
+
+#: The codes `LookedUp` stores its names as
+CODES = {'alpha': 1, 'beta': 2, 'gamma': 3}
+
+
+class LookedUp(TypeDecorator[str]):
+    """A name stored as its code from a table of the app's own; a name the table lacks raises its `KeyError`."""
+
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Any:
+        return None if value is None else CODES[value]
+
+
+async def test_a_key_its_conversion_refuses_is_named_by_its_place_and_never_its_value(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-F48: whatever a custom type's conversion raises for a key is a `TypeError` from `fetch_sync` and `fetch`
+    before any statement, naming `ranked`, the key's place in the list and the conversion, never the key, with the
+    conversion's error chained; the names the conversion takes find and rank their rows. Catches an error other than
+    `TypeError`, `ValueError` or `AttributeError` escaping as itself, a message that quotes the key (which may be the
+    app's secret), the original error lost, and a list converted once before it is bound and again as it binds."""
+    looked_up = loaded(LookedUp(), {'alpha': 'a', 'beta': 'b', 'gamma': 'g'}, session)
+    session.commit()  # seen by the async session
+    assert ranked_labels(looked_up, ['gamma', 'alpha'], session) == ['g', 'a']
+    sent: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    keys = ['beta', 'gamma', 'kept-secret']
+    with pytest.raises(TypeError) as synced_error:
+        looked_up.fetch_sync(request('label'), session, **ranking(keys))
+    with pytest.raises(TypeError) as fetched_error:
+        await looked_up.fetch(request('label'), async_session, **ranking(keys))
+    assert sent == []
+    for raised in (synced_error, fetched_error):
+        message = str(raised.value)
+        assert 'ranked' in message, message
+        assert 'conver' in message, message
+        assert re.search(r'ranked\[2\]|\b3\b|third', message), message
+        assert 'kept-secret' not in message, message
+        assert isinstance(raised.value.__cause__, KeyError)
 
 
 def test_searchpanes_counts_are_read_under_a_ranked_list_and_totals_are_not(session: Session):
