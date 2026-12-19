@@ -6195,6 +6195,7 @@ BUILT: dict[str, tuple[str, bool]] = {
     'memory-uri-unnamed': ('sqlite:///file::memory:?uri=true', False),
     'memdb': ('sqlite:///file:people?vfs=memdb&uri=true', False),  # SQLite's in-memory VFS, named like a file
     'memory-other-dialect': ('dtb_named+pysqlite:///:memory:', False),  # `:memory:` as DuckDB's URL spells it too
+    'temporary-uri': ('sqlite:///file:?uri=true', False),  # an empty URI filename: a private temporary database
 }
 
 
@@ -6203,7 +6204,7 @@ def _engine(path: Path, built: str) -> Engine:
     url, created = BUILT[built]
     if created:
         return create_engine(url, creator=lambda: sqlite3.connect(path))
-    return create_engine(url.format(path=path), poolclass=StaticPool if 'memory' in built or built == 'memdb' else None)
+    return create_engine(url.format(path=path), poolclass=None if built == 'url' else StaticPool)
 
 
 @pytest.mark.parametrize('built', list(BUILT))
@@ -6294,6 +6295,37 @@ def test_a_schema_map_set_on_the_sessions_connection_is_in_the_key(tmp_path: Pat
         with Session(main) as database_session:
             database_session.connection(execution_options=translated)
             totals.append(cached.fetch_sync(params, database_session).recordsTotal)
+    assert totals == [4, 2]
+
+
+async def test_a_schema_map_set_on_an_async_sessions_connection_is_in_the_key(tmp_path: Path):
+    """SPEC-C15.14 under `fetch` on an `AsyncSession` whose own connection carries the map (SQLAlchemy's recipe of one
+    tenant per schema): the key read the engine's options, so `other` was answered the main schema's cached total."""
+    import aiosqlite  # the async driver, present wherever the async tests run
+
+    main = create_engine(f'sqlite:///{tmp_path / "main.db"}')
+    people.metadata.create_all(main)
+    with main.begin() as connection:
+        connection.execute(people.insert(), ROWS[:4])
+    other = create_engine(f'sqlite:///{tmp_path / "other.db"}')
+    people.metadata.create_all(other)
+    with other.begin() as connection:
+        connection.execute(people.insert(), ROWS[:2])
+
+    async def attached() -> Any:
+        connection = await aiosqlite.connect(tmp_path / 'main.db')
+        await connection.execute(f"ATTACH DATABASE '{tmp_path / 'other.db'}' AS other")
+        return connection
+
+    engine = create_async_engine('sqlite+aiosqlite:///main.db', async_creator=attached)
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    params = request(*ALL, search={'value': 'red'})
+    totals = []
+    for translated in ({}, {'schema_translate_map': {None: 'other'}}):
+        async with AsyncSession(engine) as database_session:
+            await database_session.connection(execution_options=translated)
+            totals.append((await cached.fetch(params, database_session)).recordsTotal)
+    await engine.dispose()
     assert totals == [4, 2]
 
 

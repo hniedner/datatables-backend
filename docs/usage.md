@@ -27,9 +27,12 @@ users = SQLTable(users_table, columns, total_cache=cache)
   statements run under (an `AsyncSession`'s only when set on its engine or bind, not on its own connection), and,
   when an engine's URL does not say which database it reaches (no database, and no `service_name`, `sid`, `dsn` or
   `odbc_connect` in its query, as for an engine of a `creator`, which cloud SQL connectors build, or of `connect_args`;
-  or SQLite's in-memory database in any spelling), a token of the engine's pool, which its copies made by
-  `execution_options()` share: such an engine's totals are never shared with another engine nor with another
-  process. Rows scoped by anything else share
+  or SQLite's in-memory or temporary database in any spelling), a token of the engine's pool, which its copies made by
+  `execution_options()` share: such an engine's totals are never shared with another engine nor with another process
+  (a host alone, as a SQL Server DSN or an Oracle TNS alias, does not say the database, so these get a token too).
+  One pool that reaches several databases (a `creator` that picks one per request; `sqlite://`, one in-memory
+  database per thread) has one token, and a relative SQLite path names a file per working directory: give each such
+  database a cache of its own. Rows scoped by anything else share
   a total, so give each such scope a cache of its own: a database session's state (row-level security, a role, a
   schema search path, the current database), two engines whose URLs name the same database while a `creator`, their
   `connect_args` or a `do_connect` hook connect to different ones, OpenSearch's document-level security, or a second
