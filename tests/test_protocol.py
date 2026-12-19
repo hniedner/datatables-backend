@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from pydantic import BaseModel
 from pydantic import ValidationError
+from pydantic import computed_field
 from pydantic import field_serializer
 from pydantic_core import PydanticSerializationError
 import pytest
@@ -1997,6 +1998,25 @@ def test_a_mapping_whose_keys_would_read_alike_as_text_is_refused_not_merged():
     answer = DTResponse(draw=1, data=[{'by': {b'\xff': 1, 'ff': 2}}])
     with pytest.raises(PydanticSerializationError, match='The column "by" holds a bytes, which no JSON can hold'):
         answer.model_dump_json()
+
+
+def test_an_apps_own_decode_error_in_to_dict_is_its_own_not_a_value_with_no_json_form():
+    """SPEC-R1.3: a computed field of the app's that decodes stored bytes that are not UTF-8 fails `to_dict()` with the
+    app's own UnicodeDecodeError, which Pydantic hands the serializer as it is in a python-mode dump; it is the app's
+    bug, not a value with no JSON form (`to_dict()` writes any bytes), so it is not answered with advice to cast the
+    column."""
+
+    class Labelled(BaseModel):
+        raw: bytes
+
+        @computed_field
+        @property
+        def label(self) -> str:
+            return self.raw.decode()
+
+    with pytest.raises(PydanticSerializationError, match='unexpected end of data') as raised:
+        DTResponse(draw=1, data=[{'item': Labelled(raw=b'caf\xe9')}]).to_dict()
+    assert 'which no JSON can hold' not in str(raised.value)
 
 
 def test_a_failure_inside_a_serializer_of_the_apps_own_is_pydantics_unchanged():

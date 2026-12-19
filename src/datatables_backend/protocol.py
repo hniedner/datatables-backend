@@ -801,7 +801,7 @@ def _unwritable_value(cell: object) -> object:
     looked for (``_no_json_form``)."""
     try:
         _ = to_json(cell)
-    except (PydanticSerializationError, UnicodeDecodeError) as error:
+    except PydanticSerializationError as error:  # to_json wraps every failure in its own class
         if not _no_json_form(error):
             return _WRITABLE
         found = (_unwritable_value(each) for each in _inside(cell))
@@ -811,14 +811,15 @@ def _unwritable_value(cell: object) -> object:
 
 #: What Pydantic's message says of a value that has no JSON form: an unknown type, or bytes that are not UTF-8
 #: ("invalid utf-8 sequence ...", a key's "...: invalid utf-8", a cut sequence's "incomplete utf-8 byte sequence ...").
-#: Python's own codec never says "invalid utf-8", so an app serializer's decode error is not taken for one
+#: Python's own codec never says "invalid utf-8", so an app's own decode error is not taken for one, even where a
+#: python-mode dump lets it through as a bare UnicodeDecodeError: the message decides, not the class
 _NO_JSON_FORM = ('Unable to serialize unknown type', 'invalid utf-8', 'incomplete utf-8')
 
 
 def _no_json_form(error: Exception) -> bool:
     """Whether ``error``, raised writing a value, says the value has no JSON form, rather than that a serializer of the
     app's own failed."""
-    return isinstance(error, UnicodeDecodeError) or any(text in str(error) for text in _NO_JSON_FORM)
+    return any(text in str(error) for text in _NO_JSON_FORM)
 
 
 def _inside(cell: object) -> list[object]:
