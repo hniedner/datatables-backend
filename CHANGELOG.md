@@ -5,6 +5,17 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-19
+
+This release fixes a server error: a row with a binary value that is not UTF-8, such as a hash or a `BINARY(16)` UUID
+in a `BLOB`, `BYTEA` or `VARBINARY` column, could not be written as JSON. Such a value is now written as hex; one that
+is UTF-8 is written as its text, as before.
+
+**Upgrade impact:** no change to your code is needed. `to_dict()` gives text where it gave `bytes` for a binary cell;
+`response.data` keeps the values as the rows hold them.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Fixed
 
 - A row's binary value that is not UTF-8 (a `BLOB`, `BYTEA` or `VARBINARY` column, a hash or a `BINARY(16)` UUID)
