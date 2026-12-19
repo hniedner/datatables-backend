@@ -1154,9 +1154,9 @@ def _integer(column: _Expr, value: int | Decimal, needed: str, declared: Column,
 
 
 def _is_integer(sql_type: TypeEngine[object]) -> bool:
-    """Whether a type holds whole numbers in a range: an ``Integer`` that is no ``Numeric`` (Oracle's ``NUMBER`` is
-    both, and holds fractions), and not DuckDB's ``VARINT``, which has no range."""
-    return isinstance(sql_type, Integer) and not isinstance(sql_type, Numeric) and type(sql_type).__name__ != 'VarInt'
+    """Whether a type holds whole numbers: an ``Integer`` that is no ``Numeric`` (Oracle's ``NUMBER`` is both, and
+    holds fractions)."""
+    return isinstance(sql_type, Integer) and not isinstance(sql_type, Numeric)
 
 
 #: The bits, and whether they are unsigned, of the integer types a dialect names for itself, by class name: MySQL's
@@ -1175,6 +1175,7 @@ _INTEGER_TYPES: dict[str, tuple[int, bool]] = {
     'UInt64': (64, True),
     'HugeInteger': (128, False),
     'UHugeInteger': (128, True),
+    'VarInt': (1024, False),  # DuckDB's has no range; this one holds every number a request may carry (255 digits)
 }
 
 
@@ -1325,6 +1326,9 @@ _NO_TEXT = (Integer, Numeric, Boolean, Date, DateTime, Time, INTERVAL)
 #: The SQL types an exact match sends the value to as it is: text, an ``Enum``, a ``Uuid`` (whose value ``_typed``
 #: converts), a ``TypeDecorator`` (which converts it itself) and an expression without a type
 _SENT_AS_IS = (String, Uuid, TypeDecorator, NullType)
+#: Types sent the value as it is by name: PostgreSQL's network types, whose text always carries a mask
+#: (``10.0.0.1/32``), so an address compares as itself, not as its text
+_SENT_AS_IS_NAMES = frozenset({'INET', 'CIDR', 'MACADDR', 'MACADDR8'})
 
 
 def _as_sent(declared: Column, column: _Expr, dialect: Dialect) -> tuple[_Expr, Collection[object] | None]:
@@ -1342,7 +1346,7 @@ def _as_sent(declared: Column, column: _Expr, dialect: Dialect) -> tuple[_Expr, 
     if declared.search_value is not None:
         return column, None
     sql_type: TypeEngine[object] = column.type
-    if not isinstance(sql_type, _SENT_AS_IS):  # compared with what is sent, of any type, as the column itself is
+    if not isinstance(sql_type, _SENT_AS_IS) and type(sql_type).__name__ not in _SENT_AS_IS_NAMES:
         return cast('_Expr', _text(column)), None
     if isinstance(sql_type, Enum) and bool(getattr(sql_type, 'native_enum', False)) and dialect.name == 'postgresql':
         return column, cast('Enum', sql_type).enums

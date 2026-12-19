@@ -8467,7 +8467,7 @@ def test_duckdbs_wide_and_unsigned_integers_take_their_own_range(tmp_path: Path)
     32-bit, `= 3000000000` was refused. Each takes its own range: 3000000000 is found, and a negative number is no
     UBIGINT's, which is the user's mistake."""
     datatypes = pytest.importorskip('duckdb_engine.datatypes')
-    for sql_type in (datatypes.UBigInteger(), datatypes.HugeInteger()):
+    for sql_type in (datatypes.UBigInteger(), datatypes.HugeInteger(), datatypes.VarInt()):
         engine, numbers = _numbers_table(tmp_path / type(sql_type).__name__, sql_type, [3_000_000_000, 7])
         table = SQLTable(numbers, [Column('id'), Column('n')])
         with Session(engine) as database_session:
