@@ -1390,7 +1390,11 @@ A table that bounds the filtered count answers the bound in its place when more 
 
 A `start` at or past the end answers an empty page with both counts; this wins over PRD-C12.
 
-- **Reason:** The client recovers by paging back; an error would hide the counts.
+On SQL, where the counts run before the page, a `start` at or past a filtered count taken for the request runs no
+page statement; past a total read from the total cache, which may predate rows added since, the page still runs.
+
+- **Reason:** The client recovers by paging back; an error would hide the counts. The page statement past the end
+  sorts every matching row only to skip them all.
 - **Priority:** must
 
 #### PRD-C4

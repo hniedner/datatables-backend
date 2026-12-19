@@ -481,8 +481,12 @@ class SQLTable:
         filtered, bounded = bounded_count(counted, self._bound, filters=not statements.unfiltered)
         if (refusal := too_many_rows(params, total, filtered, params.max_length, bounded)) is not None:
             return await self._with_lists(refusal, waits, lists, statements.plain, {})
+        # A `start` at or past a count taken here is the empty page (PRD-C3): its statement would sort every matching
+        # row to skip them all. A stored total may be from before rows were added, so its page still runs.
+        counted_here = not statements.unfiltered or self._total_cache is None or statements.all_rows
+        past_the_end = counted_here and not bounded and params.start >= filtered
         rows: Sequence[RowMapping] = (
-            () if statements.page is None else (await waits.execute(statements.page)).mappings().all()
+            () if statements.page is None or past_the_end else (await waits.execute(statements.page)).mappings().all()
         )
         response = self._response(params, total, filtered, rows)
         response.recordsFilteredBounded = bounded
@@ -553,7 +557,7 @@ class SQLTable:
         the rows PRD-F26 calls empty, which is what the empty option selects (PRD-F47), and the other rows grouped by
         value, one more group than ``max_options`` at most. Counting the empty rows by the same condition the
         selection uses keeps the two equal also where a PAD SPACE collation finds ``' '`` equal to ``''``."""
-        expr = self._sql(column)
+        expr = _as_variant(self._sql(column), dialect)
         empty = _empty(expr, self._type_of(column), dialect)
         value = _as_stored(expr)
         counted = select(func.count()).select_from(self._source).where(*limits, empty)
@@ -577,7 +581,7 @@ class SQLTable:
         grouped twice, over the base filter and the scope and under ``conditions`` too, and the two joined on the
         value: the database compares them, so a count meets its own group whatever spelling a collation that ignores
         case, accents or trailing spaces names each group by, and each grouping can be served by an index."""
-        expr = self._sql(column)
+        expr = _as_variant(self._sql(column), dialect)
         empty = _empty(expr, self._type_of(column), dialect)
         value = _as_stored(expr)
         source = self._source
@@ -665,7 +669,7 @@ class SQLTable:
                 return None
             return and_(*parts) if node.logic == 'AND' else or_(*parts)
         with mistakes.part():
-            return _condition(node, self._sql(node.column), dialect)
+            return _condition(node, _as_variant(self._sql(node.column), dialect), dialect)
         return None
 
     def _ordered(self, stmt: _Rows, request: Plan, dialect: Dialect) -> _Rows:
@@ -1027,6 +1031,27 @@ def _rows_from_a_union(source: FromClause) -> bool:
     if isinstance(element, FromClause):  # an alias of a subquery
         return _rows_from_a_union(element)
     return isinstance(element, Select) and any(_rows_from_a_union(inner) for inner in element.get_final_froms())
+
+
+def _as_variant(column: _Expr, dialect: Dialect) -> _Expr:
+    """The column as the type it has on ``dialect`` where ``with_variant`` gives it another there (a ``String`` that
+    is PostgreSQL's ``INET``), which is what the database stores and compares; the SQL is the same. An integer whose
+    variant is an integer takes the variant's range only where it holds the declared one: ``Integer().with_variant(
+    BigInteger(), 'sqlite')`` is 64 bits there; ``BigInteger().with_variant(Integer(), 'sqlite')``, SQLAlchemy's
+    recipe for a key SQLite autoincrements, stays 64 bits, and an unsigned type whose variant is signed (a database
+    with no unsigned type) stays unsigned. SQLAlchemy keeps the variants in
+    ``_variant_mapping`` (2.0 and 2.1), which no public name reads for one dialect."""
+    variants = cast('Mapping[str, TypeEngine[object]]', getattr(column.type, '_variant_mapping', None) or {})
+    variant = variants.get(dialect.name)
+    if variant is None or (_is_integer(column.type) and _is_integer(variant) and not _within(column.type, variant)):
+        return column
+    return cast('_Expr', type_coerce(column, variant))
+
+
+def _within(inner: TypeEngine[object], outer: TypeEngine[object]) -> bool:
+    """Whether every number the integer type ``inner`` holds, ``outer`` holds too (``_integer_range``)."""
+    (low, high), (lowest, highest) = _integer_range(inner), _integer_range(outer)
+    return lowest <= low and high <= highest
 
 
 def _stored_type(column: _Expr) -> TypeEngine[object]:

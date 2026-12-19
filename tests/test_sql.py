@@ -227,7 +227,11 @@ def test_all_rows_are_answered_when_they_fit_under_the_maximum(
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append((args[2], args[3])))
     response = table.fetch_sync(every_row(max_length, **body), session)
     assert (response.recordsTotal, response.recordsFiltered, ids(response)) == (5, 5, rows)
-    page, values = next((text, values) for text, values in sent if 'count(' not in text.lower())
+    pages = [(text, values) for text, values in sent if 'count(' not in text.lower()]
+    if body.get('start', 0) >= 5:  # past the counted end: the empty page runs no statement (SPEC-C3.4)
+        assert pages == []
+        return
+    page, values = pages[0]
     bound = list(values.values() if isinstance(values, dict) else values)
     assert -1 not in bound
     assert max_length in bound or re.search(rf'\b{max_length}\b', page)
@@ -4186,7 +4190,7 @@ class Compiling:
         return self
 
     def scalar_one(self) -> int:
-        return 0
+        return 1  # a row counted, so the page is not past the end and runs (SPEC-C3.4)
 
     def mappings(self) -> Any:
         return self
@@ -5214,7 +5218,7 @@ class ParameterRecorder:
         return self
 
     def scalar_one(self) -> int:
-        return 0
+        return 1  # a row counted, so the page is not past the end and runs (SPEC-C3.4)
 
     def mappings(self) -> Any:
         return self
@@ -6006,6 +6010,33 @@ def test_a_start_equal_to_the_row_count_is_an_empty_page_with_both_counts(sessio
     """SPEC-C3.1: the page after the last row is empty, not an error."""
     response = table.fetch_sync(request(*ALL, start=5, length=10), session)
     assert (response.recordsTotal, response.recordsFiltered, response.data, response.error) == (5, 5, [], None)
+
+
+@pytest.mark.parametrize(
+    ('body', 'counts'),
+    [({}, [True]), ({'search': {'value': 'example'}}, [True, True])],
+    ids=['unfiltered', 'filtered'],
+)
+def test_a_start_at_or_past_the_counted_end_runs_no_page(session: Session, body: dict[str, Any], counts: list[bool]):
+    """SPEC-C3.4: the counts run first, so a `start` at or past the filtered count answers the empty page without
+    its statement, which sorted every matching row to skip them all."""
+    statements: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    response = table.fetch_sync(request(*ALL, start=5, length=10, **body), session)
+    assert (response.data, response.error) == ([], None)
+    assert counts_then_page(statements) == counts
+
+
+def test_a_start_past_a_stored_total_still_runs_its_page(session: Session):
+    """SPEC-C3.4: an unfiltered request's filtered count is the total, which a total cache may hold from before
+    rows were added: the page runs, so the rows that are there are shown."""
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=math.inf))
+    statements: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    _ = cached.fetch_sync(request(*ALL), session)
+    response = cached.fetch_sync(request(*ALL, start=5, length=10), session)
+    assert (response.recordsFiltered, response.data) == (5, [])
+    assert counts_then_page(statements) == [True, False, False]
 
 
 def test_a_negated_column_search_counts_with_count_statements_and_keeps_the_null_row(session: Session):
@@ -8901,6 +8932,43 @@ def test_an_exact_match_on_a_binary_column_compares_the_texts_bytes(tmp_path: Pa
     assert (response.errorCode, ids(response)) == (None, [1])
 
 
+@pytest.mark.parametrize(
+    'sql_type',
+    [BigInteger().with_variant(Integer(), 'sqlite'), Integer().with_variant(BigInteger(), 'sqlite')],
+    ids=['narrower-variant', 'wider-variant'],
+)
+def test_an_integer_variant_takes_the_wider_range(tmp_path: Path, sql_type: Any):
+    """SPEC-F25.22: SQLAlchemy's recipe for a key that autoincrements on SQLite, `BigInteger().with_variant(Integer(),
+    'sqlite')`, keeps the 64-bit range it declares (SQLite's INTEGER holds 64 bits), and an `Integer` whose variant is
+    a `BigInteger` takes the variant's. Read as the narrower one, `= 3000000000` was refused as outside a 32-bit
+    integer."""
+    engine, values = _numbers_table(tmp_path, sql_type, [3_000_000_000, 1])
+    table = SQLTable(values, [Column('id'), Column('n', type='number')])
+    with Session(engine) as database_session:
+        response = table.fetch_sync(request('id', 'n', **criterion('n', '=', '3000000000')), database_session)
+    engine.dispose()
+    assert (response.errorCode, ids(response)) == (None, [1])
+
+
+def test_the_lists_of_a_column_follow_its_variant(session: Session):
+    """SPEC-F9.22: a `String` whose variant on PostgreSQL is `INET`, declared `options=True`: its list's empty count
+    compared the column with `''`, which PostgreSQL refuses for an `INET`, so every answer, which carries
+    ColumnControl's lists, was a server error. Elsewhere the column is text and lists the same."""
+    stamps = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('address', String(40).with_variant(postgresql.INET(), 'postgresql')),
+    )
+    stamps.create(session.connection())
+    session.execute(stamps.insert(), [{'id': 1, 'address': '10.0.0.1'}, {'id': 2, 'address': None}])
+    listed = SQLTable(stamps, [Column('id'), Column('address', type='string', options=True)])
+    response = listed.fetch_sync(request('id', 'address'), session)
+    assert response.error is None
+    assert response.columnControl is not None
+    assert [entry.value for entry in response.columnControl['address']] == ['10.0.0.1', '']
+
+
 class Opaque(UserDefinedType[Any]):
     """A type of the app's own that says nothing of its values (no `python_type`), stored as text."""
 
@@ -8932,7 +9000,9 @@ def _types_of(dialect: str) -> list[TypeEngine[Any]]:
     }
     own['mariadb'] = own['mysql']
     kept = [] if dialect == 'oracle' else [LargeBinary()]  # Oracle's BLOB is a stated exception (docs/databases.md)
-    return [Float(), Opaque(), *kept, *own.get(dialect, [])]
+    # A type whose variant for the database is another: the variant is what the database stores and compares
+    variants = [String(40).with_variant(postgresql.INET(), 'postgresql').with_variant(oracle.BINARY_DOUBLE(), 'oracle')]
+    return [Float(), Opaque(), *kept, *variants, *own.get(dialect, [])]
 
 
 def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_raises(session: Session):
@@ -8941,7 +9011,8 @@ def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_
     search, a SearchBuilder `=` and a pane selection: each is answered, with rows, none or a user error's code, and
     none raises. Sent as it
     is, a type the library does not know reached its binder or the server, which refused it (a binary column's
-    binder, PostgreSQL's `INET`, `JSONB` and `MONEY`, Oracle's `BINARY_DOUBLE`): a server error caused by a value."""
+    binder, PostgreSQL's `INET`, `JSONB` and `MONEY`, Oracle's `BINARY_DOUBLE`): a server error caused by a value.
+    A `String` whose variant on the database is `INET` or `BINARY_DOUBLE` was classed by the `String`."""
     sql_types = _types_of(session.get_bind().dialect.name)
     values = Table(
         'dtb_test_stamps',

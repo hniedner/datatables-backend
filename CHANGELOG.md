@@ -22,6 +22,13 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   (`bytes`) that is UTF-8 is shown as its text, as before; binary data of another subtype (a UUID PyMongo does not
   decode, say) is always Extended JSON, so one field has one shape: such a value whose bytes happened to be UTF-8 was
   shown as that text before.
+- On SQL a condition and an option list read a column as the type its `with_variant` gives it on the database: a
+  `String` that is PostgreSQL's `INET` or Oracle's `BINARY_DOUBLE` there was searched, matched and listed as text,
+  which the server refused (`function lower(inet) does not exist`, a float binder given `abc`). An integer whose
+  variant is an integer takes the variant's range only where it holds the declared one: an `Integer` that is a
+  `BigInteger` on a database refused `3000000000` there.
+- On SQL a `start` at or past the filtered count taken for the request runs no page statement, which sorted every
+  matching row to skip them all (PRD-C3); past a total read from the total cache the page still runs.
 
 ## [1.5.0] - 2026-12-19
 
