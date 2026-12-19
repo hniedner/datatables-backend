@@ -1455,18 +1455,21 @@ def _cased_beyond_ascii(value: str) -> bool:
     return any(not char.isascii() and _cased(char) for char in value)
 
 
-#: The fullwidth asterisk, question mark and backslash. A normalizer that folds to ASCII (``asciifolding``) makes
-#: them ``*``, ``?`` and ``\``, in the pattern of a ``wildcard`` query too, where they are then its own syntax; a
-#: backslash before the mark does not help there (measured, docs/decisions/003).
-_FOLDED_TO_A_WILDCARD = frozenset({chr(0xFF0A), chr(0xFF1F), chr(0xFF3C)})
+def _may_fold_to_a_wildcard(char: str) -> bool:
+    r"""Whether a normalizer may make ``char`` a ``*``, ``?`` or ``\``, in the pattern of a ``wildcard`` query too,
+    where it is then that query's own syntax; a backslash before it does not help there (measured for the fullwidth
+    forms, docs/decisions/003). Which characters a normalizer folds is the server's (``asciifolding`` makes the low
+    asterisk ``*``, NFKC the small question mark ``?``), so this is every character outside ASCII that is not
+    alphanumeric, cased or whitespace: no form of a letter, a digit or a space is one of the three marks."""
+    return not char.isascii() and not (char.isalnum() or _cased(char) or char.isspace())
 
 
 def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = False) -> _Query | None:
     """The whole string is ``value`` in any case, between the patterns ``before`` and ``after``; None for a value
     that keeps its ``term`` or ``wildcard`` query: one without a cased character outside ASCII (and, where ``marks``
-    is asked, without a fullwidth mark that a ``wildcard`` would misread). A value is at most 255 code points
-    (PRD-F14), the longest measured as a ``regexp`` on every server: a pattern is then at most 768 UTF-16 units,
-    under the 1,000 of the default ``index.max_regex_length``.
+    is asked, without a mark that a ``wildcard`` could misread, ``_may_fold_to_a_wildcard``). A value is at most
+    255 code points (PRD-F14), the longest measured as a ``regexp`` on every server: a pattern is then at most 768
+    UTF-16 units, under the 1,000 of the default ``index.max_regex_length``.
 
     A character of ``value`` gets a backslash, also when it is outside ASCII: the server runs the pattern through
     the field's normalizer, which can make an ASCII bracket of a fullwidth one. The backslash makes it that
@@ -1478,7 +1481,7 @@ def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = Fa
       backslash before a letter is a class of the syntax or an error;
     - whitespace, which is no operator either: a normalizer that trims takes a space at the end of the pattern and
       would leave its backslash there, which is an error."""
-    wanted = _cased_beyond_ascii(value) or (marks and not _FOLDED_TO_A_WILDCARD.isdisjoint(value))
+    wanted = _cased_beyond_ascii(value) or (marks and any(map(_may_fold_to_a_wildcard, value)))
     if not wanted:
         return None
     literal = ''.join(char if char.isalnum() or _cased(char) or char.isspace() else f'\\{char}' for char in value)
@@ -1494,8 +1497,8 @@ def _term(column: Column, field: str, value: str) -> _Query:
 
 def _part(column: Column, field: str, value: str, *, start: bool = False, end: bool = False) -> _Query:
     """The whole string holds ``value`` in any case: anywhere, or at its ``start`` or its ``end``. A value with a
-    fullwidth mark that a ``wildcard`` would misread is a ``regexp`` too. A hooked column's value is what its hook
-    made of the text, and is sent as before."""
+    mark that a ``wildcard`` could misread (``_may_fold_to_a_wildcard``) is a ``regexp`` too. A hooked column's
+    value is what its hook made of the text, and is sent as before."""
     pattern = f'{"" if start else "*"}{_escape_wildcard(value)}{"" if end else "*"}'
     wildcard: _Query = {'wildcard': {field: {'value': pattern, 'case_insensitive': True}}}
     if column.search_value is not None:
@@ -1797,13 +1800,15 @@ def partial_answer(answer: object, *, index: str) -> bool:
     """Whether a search or count answer is not known to cover every shard, and so must not be shown as complete.
 
     Returns True for an unverifiable answer as well as a partial one. Partial: a shard failed, the search timed out
-    (the server answers 200 with the shards that did answer), or a remote cluster was skipped (``_clusters.skipped``,
-    with ``skip_unavailable``) or failed (``_clusters.failed``, which Elasticsearch reports). Unverifiable: ``_shards``
-    or its counts, or ``timed_out``, are missing or of the wrong type, or the answer is not a mapping and holds none in
-    its ``body`` (elasticsearch-py's ``ObjectApiResponse`` does, and is read from it). It logs at ERROR when it
-    returns True, with counts and names, never values. An answer with no shard at all (a pattern that matches no index)
-    covers every shard there is: it returns False and logs one WARNING, ``opensearch_answer_no_shard``, naming the
-    index. It is meant for the answers of ``search`` and ``count``.
+    (the server answers 200 with the shards that did answer), or a remote cluster gave no whole answer: it was
+    skipped (``_clusters.skipped``, with ``skip_unavailable``), failed, answered in part or is still running
+    (``failed``, ``partial``, ``running``, which Elasticsearch reports), or fewer than ``total`` are ``successful``.
+
+    Unverifiable: ``_shards`` or its counts, or ``timed_out``, are missing or of the wrong type, or the answer is not a
+    mapping and holds none in its ``body`` (elasticsearch-py's ``ObjectApiResponse`` does, and is read from it). It
+    logs at ERROR when it returns True, with counts and names, never values. An answer with no shard at all (a pattern
+    that matches no index) covers every shard there is: it returns False and logs one WARNING,
+    ``opensearch_answer_no_shard``, naming the index. It is meant for the answers of ``search`` and ``count``.
     """
     answer = _body(answer)
     if not isinstance(answer, Mapping):
@@ -1845,13 +1850,18 @@ def _partial(fields: Mapping[str, object], counts: Mapping[str, int | None], ind
 
 
 def _lost_clusters(fields: Mapping[str, object]) -> bool:
-    """Whether a cross-cluster search skipped a remote cluster or lost one (``failed``, which Elasticsearch reports),
-    whose shards are then in no count of ``_shards``."""
+    """Whether a cross-cluster search did not get a whole answer from every cluster: one was skipped, or (as
+    Elasticsearch reports) failed, answered in part or is still running, whose shards may be in no count of
+    ``_shards``; or fewer clusters answered than it searched, whatever the others are called."""
     clusters = fields.get('_clusters')
     if not isinstance(clusters, Mapping):
         return False
     counts = cast('Mapping[str, object]', clusters)
-    return any(type(count) is int and count > 0 for count in (counts.get('skipped'), counts.get('failed')))
+    total, successful = counts.get('total'), counts.get('successful')
+    if type(total) is int and type(successful) is int and successful < total:
+        return True
+    lost = ('skipped', 'failed', 'partial', 'running')
+    return any(type(count := counts.get(name)) is int and count > 0 for name in lost)
 
 
 def _unread(fields: Mapping[str, object], counts: Mapping[str, int | None]) -> list[str]:

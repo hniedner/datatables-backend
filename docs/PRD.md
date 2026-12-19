@@ -1748,8 +1748,9 @@ user error.
 
 An OpenSearch answer that does not cover every shard, or whose shard information cannot be read, raises
 `PartialResultError`. An answer whose shards are all present but that timed out is partial too, and so is one of a
-cross-cluster search that skipped a remote cluster (`_clusters.skipped` above 0), whose shards no count of `_shards`
-holds. A total taken from a partial answer is never kept in the total cache. An answer with no shard at all, none failed
+cross-cluster search in which a remote cluster gave no whole answer (`_clusters.skipped`, or Elasticsearch's
+`failed`, `partial` or `running`, above 0, or fewer clusters `successful` than its `total`), whose shards no count of
+`_shards` need hold. A total taken from a partial answer is never kept in the total cache. An answer with no shard at all, none failed
 and no cluster skipped (a pattern that matches no index) covers every shard there is: it is the empty table, with
 empty option lists, and each such answer logs the WARNING `opensearch_answer_no_shard` naming the index.
 

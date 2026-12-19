@@ -222,6 +222,11 @@ NOT_COVERED = [
     # SPEC-L1.4: Elasticsearch counts a remote cluster that failed as `failed`, not `skipped`, and its shards in no
     # count of `_shards`, every one of which answered
     {'_clusters': {'total': 2, 'successful': 1, 'skipped': 0, 'running': 0, 'partial': 0, 'failed': 1}},
+    # SPEC-L1.4: a remote cluster that answered in part, or is still running, with every shard counted as answered
+    {'_clusters': {'total': 2, 'successful': 1, 'skipped': 0, 'running': 0, 'partial': 1, 'failed': 0}},
+    {'_clusters': {'total': 2, 'successful': 1, 'skipped': 0, 'running': 1, 'partial': 0, 'failed': 0}},
+    # SPEC-E9.6: a cluster not counted as successful, under a name of a later server's
+    {'_clusters': {'total': 2, 'successful': 1, 'skipped': 0}},
 ]
 
 
@@ -1030,13 +1035,18 @@ def test_the_longest_value_a_request_may_hold_is_a_regexp():
 
 
 FULLWIDTH_MARKS = [chr(0xFF0A), chr(0xFF1F), chr(0xFF3C)]  # the fullwidth asterisk, question mark and backslash
+#: Every other character outside ASCII that NFKC makes `*`, `?` or `\\` (small and vertical forms, computed over all of
+#: Unicode), two that `asciifolding` makes `*` (the low asterisk and the asterisk operator), and a symbol no normalizer
+#: measured folds (the euro sign): none is alphanumeric, cased or whitespace.
+FOLDED_MARKS = [*FULLWIDTH_MARKS, *map(chr, (0xFE16, 0xFE56, 0xFE61, 0xFE68, 0x204E, 0x2217, 0x20AC))]
 
 
-@pytest.mark.parametrize('mark', FULLWIDTH_MARKS)
-def test_a_search_for_a_fullwidth_mark_is_a_regexp_with_the_mark_behind_a_backslash(mark: str):
-    """SPEC-F9.19: a normalizer can make the mark an ASCII `*`, `?` or `\\`, which a `wildcard` query then reads as
-    its own syntax: the search finds too much, or misses its own row. A row turns red when its mark is sent in a
-    `wildcard` again."""
+@pytest.mark.parametrize('mark', FOLDED_MARKS)
+def test_a_search_for_a_mark_outside_ascii_is_a_regexp_with_the_mark_behind_a_backslash(mark: str):
+    """SPEC-F9.19: a normalizer can make such a mark an ASCII `*`, `?` or `\\`, which a `wildcard` query then reads
+    as its own syntax: the search finds too much, or misses its own row. Which marks a normalizer folds is the
+    server's, so every character outside ASCII that is not alphanumeric, cased or whitespace is sent behind a
+    backslash in a `regexp`. A row turns red when its mark is sent in a `wildcard` again."""
     client = Client()
     table.fetch_sync(request(*NAMES, **criterion('id', 'contains', f'a{mark}b')), client)
     assert query(client) == [{'regexp': {'id': {'value': f'.*a\\{mark}b.*', 'case_insensitive': True}}}]
