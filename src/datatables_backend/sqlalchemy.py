@@ -1324,30 +1324,24 @@ def _folds(declared: Column, column: _Expr) -> bool:
 #: The SQL types of a column that holds no text and has no conversion of its own: a number, a boolean, a date or a time,
 #: a PostgreSQL ``INTERVAL`` (SQLAlchemy's ``Interval`` is a ``TypeDecorator``)
 _NO_TEXT = (Integer, Numeric, Boolean, Date, DateTime, Time, INTERVAL)
-#: The SQL types an exact match sends the value to as it is: text, an ``Enum``, a ``Uuid`` (whose value ``_typed``
-#: converts), a ``TypeDecorator`` (which converts it itself) and an expression without a type
-_SENT_AS_IS = (String, Uuid, TypeDecorator, NullType)
-#: Types sent the value as it is by name: PostgreSQL's network types, whose text always carries a mask
-#: (``10.0.0.1/32``), so an address compares as itself, not as its text
-_SENT_AS_IS_NAMES = frozenset({'INET', 'CIDR', 'MACADDR', 'MACADDR8'})
 
 
 def _as_sent(declared: Column, column: _Expr, dialect: Dialect) -> tuple[_Expr, Collection[object] | None]:
     """What a string column's exact match compares a value with, as sent, and the only values that can match, or
     None for any.
 
-    Only a string type (an ``Enum`` among them), SQLAlchemy's ``Uuid``, a ``TypeDecorator`` and an expression
-    without a type are compared as they are (``_SENT_AS_IS``); any other column, one that holds no text (``_NO_TEXT``)
-    or of a type the library does not know (a ``LargeBinary``, an ``ARRAY``), is compared as its text, as a search
-    reads it, since its own binder may refuse text (#534): compared as it is stored, PostgreSQL refuses a number, a
-    boolean or a date beside text, MySQL turns ``abc`` into 0, and SQL Server fails converting it. PostgreSQL refuses
+    A column that holds no text (``_NO_TEXT``) is compared as its text, as a search reads it: compared as it is
+    stored, PostgreSQL refuses a number, a boolean or a date beside text, MySQL turns ``abc`` into 0, and SQL Server
+    fails converting it. So is an array (PostgreSQL's ``ARRAY``), whose binder takes a list (#534). Any other column
+    is sent the value as it is, through its own binder (a JSON column writes it as JSON, PostgreSQL's ``MONEY`` and
+    network types read it); a binary one is sent its UTF-8 bytes (``_typed``). PostgreSQL refuses
     to compare a native enum with any text that is none of its labels, and matches a label exactly, so only a label is
     sent there; elsewhere an ``Enum`` is text, and its collation decides (PRD-D21). A hook's result is sent as the
     hook returns it."""
     if declared.search_value is not None:
         return column, None
     sql_type: TypeEngine[object] = column.type
-    if not isinstance(sql_type, _SENT_AS_IS) and type(sql_type).__name__ not in _SENT_AS_IS_NAMES:
+    if isinstance(sql_type, _NO_TEXT) or _python_type(sql_type) is list:
         return cast('_Expr', _text(column)), None
     if isinstance(sql_type, Enum) and bool(getattr(sql_type, 'native_enum', False)) and dialect.name == 'postgresql':
         return column, cast('Enum', sql_type).enums
@@ -1443,6 +1437,14 @@ def _values_in(node: AnyOneOf, column: _Expr, values: Sequence[object], dialect:
     return compared.in_(held) if held else false()
 
 
+def _python_type(sql_type: TypeEngine[object]) -> type | None:
+    """The Python type a SQL type's values read as, or None where the type does not say."""
+    try:
+        return sql_type.python_type
+    except NotImplementedError:
+        return None
+
+
 def _typed(declared: Column, column: _Expr, value: object, *, listed: bool) -> object:
     """``value`` of an exact match as a ``Uuid`` column's type takes it (#517): the ``uuid.UUID`` it reads as, or
     that UUID's text where the type takes text (``as_uuid=False``), so a UUID in any case and spelling Python's
@@ -1455,7 +1457,11 @@ def _typed(declared: Column, column: _Expr, value: object, *, listed: bool) -> o
             it.
     """
     sql_type = column.type
-    if not isinstance(sql_type, Uuid) or declared.search_value is not None or not isinstance(value, str):
+    if declared.search_value is not None or not isinstance(value, str):
+        return value
+    if _python_type(sql_type) is bytes and not isinstance(sql_type, TypeDecorator):  # which converts it itself
+        return value.encode()
+    if not isinstance(sql_type, Uuid):
         return value
     try:
         read = uuid.UUID(value)

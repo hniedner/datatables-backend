@@ -8495,10 +8495,10 @@ def test_a_tinyint_takes_its_own_dialects_range(tmp_path: Path, sql_type: Any, h
 
 
 @pytest.mark.parametrize('exact', ['^abc$', 'searchBuilder'])
-def test_an_exact_match_on_a_column_of_another_type_is_compared_as_its_text(tmp_path: Path, exact: str):
-    """SPEC-F9.21 (#534): a column whose SQL type is no string and none the library compares as its text (here
-    `LargeBinary`) was sent the client's text for its own binder, which raised (a `TypeError` in memoryview): a
-    request became a server error. Such a column is compared as its text, as a number or a date is."""
+def test_an_exact_match_on_a_binary_column_compares_the_texts_bytes(tmp_path: Path, exact: str):
+    """SPEC-F9.21 (#534): a `LargeBinary` column was sent the client's text for its binder, which takes bytes and
+    raised (a `TypeError` in memoryview): a request became a server error. It is sent the text's UTF-8 bytes, so the
+    row that holds them matches, on every engine that compares bytes (Oracle's `BLOB` does not: docs/databases.md)."""
     engine, values = _numbers_table(tmp_path, LargeBinary(), [b'abc', b'xyz'], LargeBinary())
     table = SQLTable(values, [Column('id'), Column('n', type='string')])
     body = (
@@ -8509,4 +8509,22 @@ def test_an_exact_match_on_a_column_of_another_type_is_compared_as_its_text(tmp_
     with Session(engine) as database_session:
         response = table.fetch_sync(request('id', 'n', **body), database_session)
     engine.dispose()
-    assert response.errorCode is None
+    assert (response.errorCode, ids(response)) == (None, [1])
+
+
+@pytest.mark.parametrize(
+    ('sql_type', 'dialect'),
+    [(postgresql.MONEY(), postgresql.dialect), (postgresql.INET(), postgresql.dialect), (mysql.YEAR(), mysql.dialect)],
+    ids=['MONEY', 'INET', 'YEAR'],
+)
+def test_an_exact_match_on_a_type_whose_binder_takes_text_sends_the_value_as_it_is(sql_type: Any, dialect: Any):
+    """SPEC-F9.22: a type the library does not know, whose binder takes text, is compared as it is stored, the value
+    sent through its own binder. Compared as its text, PostgreSQL's `MONEY` matched only `$1.00`, not `1.00`, an
+    `INET` only its text with a mask, and MySQL's `YEAR` left its index unused. MEASURED as a compile."""
+    values = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', sql_type))
+    source: Any = Compiling(dialect())
+    SQLTable(values, [Column('id'), Column('n', type='string')]).fetch_sync(
+        request('id', 'n', **criterion('n', '=', '1')), source
+    )
+    conditions = [text.split('WHERE')[1] for text in source.statements if 'WHERE' in text]
+    assert conditions and not any('CAST' in condition for condition in conditions), conditions
