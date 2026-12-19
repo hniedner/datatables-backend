@@ -5,6 +5,21 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-19
+
+This release fixes cases that answered wrongly or with a server error. On OpenSearch, a substring search now handles
+every character a keyword normalizer folds to `*`, `?` or `\`, and a cross-cluster answer that a remote cluster gave
+only in part raises `PartialResultError`. On MongoDB, a row holding a regular expression, a timestamp, binary data
+that is not UTF-8 or another value with no JSON form is answered, not a server error. On SQL, a column whose
+`with_variant` type differs on the database is searched and listed as that type, and a page past the last row no
+longer runs its query.
+
+**Upgrade impact:** no change to your code is needed. A `MongoTable` row now shows such BSON values as MongoDB's
+relaxed Extended JSON; a row hook still receives PyMongo's values. On SQL an `Integer` whose variant is a `BigInteger`
+takes the wider range on that database.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Fixed
 
 - On OpenSearch a substring search with a character that a keyword normalizer folds to `*`, `?` or `\` is sent so the
