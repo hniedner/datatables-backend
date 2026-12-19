@@ -3,6 +3,7 @@ a removed export fails here. Each block is a fragment: SQL runs on SQLite (aiosq
 and the names a fragment takes from the reader's app (a table, a session, a request) are supplied."""
 
 from collections.abc import AsyncIterator
+import json
 from pathlib import Path
 import re
 import textwrap
@@ -115,8 +116,10 @@ async def test_the_sql_example_answers_a_request_on_sqlite(tmp_path: Path):
                 {'id': 2, 'email_address': 'bob@example.org', 'active': False},
             ],
         )
-    answer = await run(
-        'base_filter', users_table=users_table, request_json=REQUEST, AsyncSession=AsyncSession, engine=engine
+    answer = json.loads(
+        await run(
+            'base_filter', users_table=users_table, request_json=REQUEST, AsyncSession=AsyncSession, engine=engine
+        )
     )
     await engine.dispose()
     assert answer['draw'] == 3

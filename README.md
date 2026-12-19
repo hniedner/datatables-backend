@@ -162,7 +162,7 @@ users = SQLTable(
 params = parse_request(request_json)  # or the flat form/query parameters
 async with AsyncSession(engine) as session:
     response = await users.fetch(params, session)  # fetch_sync() for a Session or Connection
-return response.to_dict()
+return response.model_dump_json()  # the JSON body to send
 ```
 
 `parse_request` reads the request in any framework ([a route without FastAPI][usage-no-fastapi]). A filter that differs

@@ -57,7 +57,9 @@ def request_data() -> Any:
   names and the request's `draw` in `{"detail": {...}}`. Put nothing else of the request into the 422: its message
   names at most a parameter, never a value.
 - **Dates.** `model_dump_json()` writes a date as ISO 8601 text (`2026-12-08`). Returning `answer.to_dict()` from the
-  view would leave the encoding to Flask, which writes a date as an HTTP date (`Tue, 08 Dec 2026 00:00:00 GMT`).
+  view would leave the encoding to Flask, which writes a date as an HTTP date (`Tue, 08 Dec 2026 00:00:00 GMT`),
+  refuses a time, a timedelta or a set, and writes a float NaN as `NaN`, which is not JSON: the browser's `JSON.parse`
+  refuses it.
 - **Size.** By default Flask limits neither the size nor the number of fields of a URL-encoded body (its
   `MAX_FORM_MEMORY_SIZE` applies to a multipart form only), where the FastAPI dependency refuses more than 32,768
   fields. Set `MAX_CONTENT_LENGTH` to bound the body: Flask answers a larger one with a 413.

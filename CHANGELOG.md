@@ -5,6 +5,15 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Documentation
+
+- Outside FastAPI, the README and the route without FastAPI in docs/usage.md now send `model_dump_json()` or
+  `model_dump(mode='json')`, not `to_dict()`. `to_dict()` leaves its Python values to the framework's encoder, which,
+  depending on the framework, writes dates its own way, refuses a time, a timedelta or a set, and writes NaN as text
+  that is not JSON. On FastAPI, a route that returns `to_dict()` raises Pydantic's bare error for a value no JSON can
+  hold; one that returns the `DTResponse` raises the message that names the column. `to_dict()` itself is unchanged
+  until 2.0.0 (#559).
+
 ## [1.5.3] - 2026-12-19
 
 This release names the column and the fix when a row value cannot be written as JSON. A value no JSON can hold, such
