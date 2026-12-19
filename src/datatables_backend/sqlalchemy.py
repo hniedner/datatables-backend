@@ -557,7 +557,7 @@ class SQLTable:
         the rows PRD-F26 calls empty, which is what the empty option selects (PRD-F47), and the other rows grouped by
         value, one more group than ``max_options`` at most. Counting the empty rows by the same condition the
         selection uses keeps the two equal also where a PAD SPACE collation finds ``' '`` equal to ``''``."""
-        expr = self._sql(column)
+        expr = _as_variant(self._sql(column), dialect)
         empty = _empty(expr, self._type_of(column), dialect)
         value = _as_stored(expr)
         counted = select(func.count()).select_from(self._source).where(*limits, empty)
@@ -581,7 +581,7 @@ class SQLTable:
         grouped twice, over the base filter and the scope and under ``conditions`` too, and the two joined on the
         value: the database compares them, so a count meets its own group whatever spelling a collation that ignores
         case, accents or trailing spaces names each group by, and each grouping can be served by an index."""
-        expr = self._sql(column)
+        expr = _as_variant(self._sql(column), dialect)
         empty = _empty(expr, self._type_of(column), dialect)
         value = _as_stored(expr)
         source = self._source
@@ -1035,11 +1035,15 @@ def _rows_from_a_union(source: FromClause) -> bool:
 
 def _as_variant(column: _Expr, dialect: Dialect) -> _Expr:
     """The column as the type it has on ``dialect`` where ``with_variant`` gives it another there (a ``String`` that
-    is PostgreSQL's ``INET``), which is what the database stores and compares; the SQL is the same. SQLAlchemy keeps
-    the variants in ``_variant_mapping`` (2.0 and 2.1), which no public name reads for one dialect."""
+    is PostgreSQL's ``INET``), which is what the database stores and compares; the SQL is the same. An integer whose
+    variant is an integer keeps the declared range: ``BigInteger().with_variant(Integer(), 'sqlite')``, SQLAlchemy's
+    recipe for a key SQLite autoincrements, is 64 bits there too. SQLAlchemy keeps the variants in
+    ``_variant_mapping`` (2.0 and 2.1), which no public name reads for one dialect."""
     variants = cast('Mapping[str, TypeEngine[object]]', getattr(column.type, '_variant_mapping', None) or {})
     variant = variants.get(dialect.name)
-    return column if variant is None else cast('_Expr', type_coerce(column, variant))
+    if variant is None or (_is_integer(column.type) and _is_integer(variant)):
+        return column
+    return cast('_Expr', type_coerce(column, variant))
 
 
 def _stored_type(column: _Expr) -> TypeEngine[object]:
