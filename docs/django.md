@@ -6,6 +6,10 @@ orders and counts those rows by the library's SQL rules, on Django's own databas
 request, hands it to `parse_request`, and answers with what `fetch_sync` returns. This page is the whole view.
 [A route without FastAPI](usage.md#a-route-without-fastapi) describes the same steps for any framework.
 
+`Member` below is a model of your app, in an app listed in `INSTALLED_APPS`, with the fields `email`, `joined` and
+`is_active`; import it as you import any model (`from members.models import Member`). The view needs no setting
+beyond the `DATABASES` Django already uses, and no middleware.
+
 ```python
 import json
 from typing import Any
@@ -53,8 +57,7 @@ def request_data(request: HttpRequest) -> dict[str, Any] | QueryDict:
     return data if isinstance(data, dict) else request.POST
 ```
 
-`Member` is a model of the app, with the fields `email`, `joined` and `is_active`. Install the extra
-(`pip install 'datatables-backend[django]'`, Django 5.2 or later), route the view in `urls.py` as any other, for
+Install the extra (`pip install 'datatables-backend[django]'`, Django 5.2 or later), route the view in `urls.py` as any other, for
 example `path('users/table', users_table_view)`, and point a DataTable at it as the
 [README's quickstart](../README.md#quickstart) does.
 

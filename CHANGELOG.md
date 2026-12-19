@@ -20,6 +20,10 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Documentation
 
+- First-run fixes from two cold reads: the README's Quickstart says what `users_table` and `SessionDep` are, with a
+  sketch and a link to the example's, and names its route `list_users`; "Without FastAPI" names the columns its table
+  has; the Safety section says every row holds every declared column; the Django guide says where `Member` comes from
+  and that the view needs no setting beyond `DATABASES`.
 - On MongoDB, searching or listing a field of ObjectIds under a string column is stated as not supported, with the
   `search_value` hook as the way to an exact match (#526).
 - The example's DataTables 3 pages, and the versions the coverage page lists as tested, move from DataTables 3.1.6 to

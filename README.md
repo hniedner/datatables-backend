@@ -41,7 +41,7 @@ Pick the extras for your stack:
 | Extra | Adds | For |
 |---|---|---|
 | `sqlalchemy` | SQLAlchemy 2 | SQL, sync |
-| `sqlalchemy-async` | SQLAlchemy 2 and greenlet (install your async driver too, e.g. aiosqlite or asyncpg) | SQL, async |
+| `sqlalchemy-async` | SQLAlchemy 2 and greenlet (install your async driver too, e.g. aiosqlite for `sqlite+aiosqlite:///app.db` or asyncpg) | SQL, async |
 | `opensearch` | `opensearch-py` | OpenSearch, sync |
 | `opensearch-async` | `opensearch-py` and aiohttp | OpenSearch, async |
 | `elasticsearch` | `elasticsearch-py` (add `elasticsearch<9` for an 8.x server) | Elasticsearch, sync |
@@ -74,12 +74,15 @@ app = FastAPI()
 
 
 @app.post('/users/table')
-async def users_table_route(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
+async def list_users(params: DataTablesParams, session: SessionDep) -> dict[str, Any]:
     return (await users.fetch(params, session)).to_dict()
 ```
 
-`users_table` is your SQLAlchemy `Table` (a join or a subquery works too), and `SessionDep` is your dependency that
-yields an `AsyncSession`; `fetch_sync` takes a `Session` or a `Connection`. On the page, point a DataTable at the
+`users_table` is your SQLAlchemy `Table` with the columns `id`, `email` and `team` (a join or a subquery works too),
+and `SessionDep` is your dependency that yields an `AsyncSession`, such as
+`SessionDep = Annotated[AsyncSession, Depends(session)]` over `async def session(): async with AsyncSession(engine) as
+opened: yield opened` ([the example application][example-app] has both, on SQLite through `aiosqlite`);
+`fetch_sync` takes a `Session` or a `Connection`. On the page, point a DataTable at the
 route:
 
 ```js
@@ -151,7 +154,7 @@ from datatables_backend import Column, parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
 users = SQLTable(
-    users_table,  # a Table, join or subquery
+    users_table,  # a Table, join or subquery; here with the columns email_address, joined and active
     [Column('id'), Column('email', field='email_address'), Column('joined')],
     base_filter=users_table.c.active.is_(True),  # rows the table shows at all
 )
@@ -172,7 +175,8 @@ The declaration limits the columns a client reaches, not the rows: to limit rows
 pass `scope` to `fetch` for one user ([usage][usage-scope]).
 
 - A client can search, sort or filter only the columns you declared; another name is refused as `invalid_filter`
-  ([the rule][rules-columns]).
+  ([the rule][rules-columns]). Every row holds every declared column, also one the page does not show: declare only
+  what the user may see, and filter by anything else in `base_filter` or `scope`.
 - Values reach SQL as bound parameters, OpenSearch and Elasticsearch as the values of structured queries, and MongoDB
   as the values of query documents, never as query text. A
   pattern built from a value has its special characters escaped; its limits are in section 5 of [the PRD][prd].
@@ -285,6 +289,7 @@ Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main
 [prd]: https://github.com/hniedner/datatables-backend/blob/main/docs/PRD.md
 [changelog]: https://github.com/hniedner/datatables-backend/blob/main/CHANGELOG.md
 [usage]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md
+[example-app]: https://github.com/hniedner/datatables-backend/blob/main/examples/example_app.py
 [usage-errors]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#show-a-users-error-on-the-page
 [usage-check-mapping]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#check-the-declaration-against-the-mapping
 [usage-scope]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-filter-per-user-pass-it-to-fetch
