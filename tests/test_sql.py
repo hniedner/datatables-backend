@@ -14,6 +14,7 @@ from datetime import timedelta
 from datetime import timezone
 from decimal import Decimal
 import enum
+import gc
 import logging
 import math
 import os
@@ -21,6 +22,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
+import tracemalloc
 from typing import Any
 from typing import get_args
 import uuid
@@ -4174,7 +4176,7 @@ class Compiling:
         self.types: list[Any] = []
         self.statements: list[str] = []
 
-    def execute(self, statement: Any) -> Any:
+    def execute(self, statement: Any, **_: Any) -> Any:  # execution_options, as a Session takes them
         compiled = statement.compile(dialect=self.dialect, compile_kwargs={'render_postcompile': True})
         binds = [bind for bind in compiled.binds.values() if isinstance(bind.value, Decimal)]
         self.decimals += [bind.value for bind in binds]
@@ -5054,6 +5056,53 @@ def test_a_request_of_the_deepest_expression_the_budget_allows_is_answered(sessi
     assert response.recordsFiltered == 4  # a row without an email passes a negation
 
 
+def test_a_request_far_over_the_budget_is_refused_without_building_its_conditions(session: Session):
+    """SPEC-C17.5: 40 columns, and a global search, 64 fixed searches, 64 groups and 64 fixed groups of 16 words each
+    over all of them: 123,520 conditions in about 30 KB. Every condition was built before the refusal, about 8
+    microseconds each, so this took about a second on SQLite and grows with the columns; the plan alone takes a
+    fraction of that. The bound has a margin of ten over the plan and is half the build."""
+    names = [f'e{number}' for number in range(40)]
+    wide = SQLTable(people, [Column(name, field='email_address') for name in names])
+    every = list(range(40))
+    terms = [{'name': f'f{number}', 'term': LARGEST_WORDS} for number in range(64)]
+    groups = [{'columns': every, 'term': LARGEST_WORDS} for _ in range(64)]
+    search = {'value': LARGEST_WORDS, 'fixed': terms, 'groups': groups, 'groupsFixed': groups}
+    params = request(*names, search=search)
+    started = time.perf_counter()
+    response = wide.fetch_sync(params, session)
+    assert time.perf_counter() - started < 0.5
+    assert response.errorCode == 'request_too_large'
+
+
+def test_the_plan_stops_building_a_global_search_once_it_is_over_the_budget(session: Session):
+    """SPEC-C17.6: 1,024 columns and a global search and 64 fixed searches of 16 words each over all of them, 23 KB:
+    the plan built all 1,064,960 conditions (1.5 s, 105 MB) before it counted them. Once the searches built are over
+    the budget, each further one is built over one column, which finds the same mistakes of step 1, so the answer is
+    the same. Memory is measured, as it does not depend on the machine: the plan held about 100 MB."""
+    names = [f'e{number}' for number in range(1024)]
+    wide = SQLTable(people, [Column(name, field='email_address') for name in names])
+    terms = [{'name': f'f{number}', 'term': LARGEST_WORDS} for number in range(64)]
+    params = request(*names, search={'value': LARGEST_WORDS, 'fixed': terms})
+    tracemalloc.start()
+    try:
+        response = wide.fetch_sync(params, session)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert response.errorCode == 'request_too_large'
+    assert peak < 20_000_000
+
+
+def test_a_mistake_of_step_1_after_the_budget_is_passed_is_still_the_answer(session: Session):
+    """SPEC-C17.6 with PRD-E3: a fixed search after the budget is passed is still read, so its control character is
+    the answer and not `request_too_large`, which comes last in step 1."""
+    names = [f'e{number}' for number in range(120)]
+    wide = SQLTable(people, [Column(name, field='email_address') for name in names])
+    terms = [{'name': 'f', 'term': 'ann'}, {'name': 'g', 'term': 'a\u0007b'.encode().decode('unicode_escape')}]
+    response = wide.fetch_sync(request(*names, search={'value': LARGEST_WORDS, 'fixed': terms}), session)
+    assert response.errorCode == 'invalid_character'
+
+
 @pytest.mark.parametrize(
     'shape',
     [
@@ -5157,7 +5206,7 @@ class ParameterRecorder:
         self.dialect = dialect
         self.sent = sent
 
-    def execute(self, statement: Any) -> Any:
+    def execute(self, statement: Any, **_: Any) -> Any:  # execution_options, as a Session takes them
         compiled = statement.compile(dialect=self.dialect, compile_kwargs={'render_postcompile': True})
         self.sent.append(len(compiled.params))
         return self
@@ -8646,6 +8695,123 @@ async def test_the_async_fetch_answers_column_control_and_searchbuilder_lists_an
     too_many = await table.fetch(beyond, async_session, scope=scope)
     refused(too_many, 'page_out_of_range')
     assert column_control(too_many)['colour'] == [entry('blue'), entry('reddish')]
+
+
+@pytest.mark.parametrize(
+    ('value', 'code'),
+    [
+        ('a' * 1_000_000, 'value_too_long'),
+        ('a|' * 500_000, 'invalid_filter'),
+        ('^(a|' + 'b' * 1_000_000 + ')$', 'value_too_long'),
+    ],
+    ids=['one-long-value', 'many-values', 'anchored'],
+)
+def test_a_long_categorical_regex_is_read_in_memory_linear_in_its_length(session: Session, value: str, code: str):
+    """SPEC-F16.9: a regex column search was tokenized into a list of pairs, one per character, before its values'
+    length and count were checked: 1 MB held 82 MB, 4 MB 330 MB. Its values are read in one pass, keeping no more of a
+    value than its bound needs and no more values than the list's bound; the answer is the same refusal."""
+    params = request(*ALL, column_search={'name': {'value': value, 'regex': True}})
+    tracemalloc.start()
+    try:
+        response = table.fetch_sync(params, session)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert response.errorCode == code
+    assert peak < 15_000_000  # the 1 MB value itself, a copy or two, and no more
+
+
+def test_requests_of_their_own_shapes_hold_a_bounded_cache_of_compiled_statements(tmp_path: Path):
+    """SPEC-C17.7: a request decides its statements' shape (its columns, its order, its conditions), and SQLAlchemy
+    kept each shape compiled in the engine's cache, 500 to 750 of them for the life of the process: a shape of a wide
+    table compiles to about half a megabyte, so 600 orders of 300 columns held 380 MB. The library's statements are
+    kept in a cache of their own, bounded by the SQL it holds: 240 orders of 150 columns, each a shape of its own (a
+    permutation), hold a fifth of what the engine's cache kept of them."""
+    engine = create_engine(f'sqlite:///{tmp_path / "wide.db"}')
+    names = [f'c{number}' for number in range(150)]
+    columns = Table(
+        'dtb_test_wide',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        *(SQLColumn(name, String) for name in names),
+    )
+    columns.metadata.create_all(engine)
+    wide = SQLTable(columns, [Column(name) for name in names], unique_key='c0')
+    orders = [[(shift + 11 * place) % len(names) for place in range(len(names))] for shift in range(240)]
+    with Session(engine) as database_session:
+        wide.fetch_sync(request(*names), database_session)  # what every request shares is built once
+        gc.collect()
+        tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            for order in orders:
+                by = [{'column': column, 'dir': 'asc'} for column in order]
+                wide.fetch_sync(request(*names, order=by), database_session)
+            gc.collect()
+            held = tracemalloc.get_traced_memory()[0] - before
+        finally:
+            tracemalloc.stop()
+    engine.dispose()
+    assert held < 20_000_000, held  # about 8 MB; 40 MB in the engine's cache
+
+
+def test_requests_of_long_lists_hold_a_bounded_cache_of_compiled_statements(tmp_path: Path):
+    """SPEC-C17.7 for bound parameters: a list value costs about 690 bytes of compiled state for 3 characters of SQL,
+    so a cache bounded by its SQL text alone held 88 MB for 60 requests of two lists of 200 to 250 numbers over 12
+    columns. An entry weighs its bound parameters too."""
+    engine = create_engine(f'sqlite:///{tmp_path / "lists.db"}')
+    names = [f'c{number}' for number in range(12)]
+    numbers = Table(
+        'dtb_test_wide',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        *(SQLColumn(name, Integer) for name in names),
+    )
+    numbers.metadata.create_all(engine)
+    listed = SQLTable(numbers, [Column('id'), *(Column(name, type='number') for name in names)])
+
+    def lists(shape: int) -> DTParams:
+        first, second = names[shape % 12], names[(shape * 5 + 3) % 12]
+        values = '|'.join(str(value) for value in range(200 + shape % 50))
+        searches = {name: {'value': values, 'regex': True} for name in (first, second)}
+        return request('id', *names, column_search=searches, order=[{'column': 1 + shape % 12, 'dir': 'asc'}])
+
+    with Session(engine) as database_session:
+        listed.fetch_sync(lists(0), database_session)
+        gc.collect()
+        tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            for shape in range(1, 121):
+                listed.fetch_sync(lists(shape), database_session)
+            gc.collect()
+            held = tracemalloc.get_traced_memory()[0] - before
+        finally:
+            tracemalloc.stop()
+    engine.dispose()
+    assert held < 25_000_000, held  # about 15 MB
+
+
+def test_a_repeated_request_of_many_conditions_is_compiled_once(tmp_path: Path):
+    """SPEC-C17.7: a statement kept in the library's cache is compiled once however many conditions it holds; compiled
+    afresh each time, a one-word search over 300 columns cost its full compile on every draw."""
+    engine = create_engine(f'sqlite:///{tmp_path / "people.db"}')
+    people.metadata.create_all(engine)
+    names = [f'e{number}' for number in range(59)]
+    wide = SQLTable(people, [Column(name, field='email_address') for name in names])
+    hits: list[bool] = []
+
+    @event.listens_for(engine, 'before_cursor_execute')
+    def record(*arguments: Any) -> None:  # the test's own engine: whether each statement came from a cache
+        hits.append(arguments[4].cache_hit == engine.dialect.CACHE_HIT)
+
+    params = request(*names, search={'value': ' '.join(LARGEST_WORDS.split()[:16])})
+    with Session(engine) as database_session:
+        wide.fetch_sync(params, database_session)
+        first = len(hits)
+        wide.fetch_sync(params, database_session)
+    engine.dispose()
+    assert hits[first:] == [True] * (len(hits) - first) and len(hits) > first, hits
 
 
 def _numbers_table(

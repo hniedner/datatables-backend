@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from itertools import groupby
 import json
 import logging
 import re
@@ -828,6 +829,7 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
         MalformedRequestError: the request holds no DataTables parameter (an empty one, or DataTables 1.9's form), or
             the structure, a request key's shape, a paging number, or the page length is wrong, or a
             filter the library does not answer is sent, or an ``order`` entry points outside the request's columns.
+            Also a request of more than 1,024 columns or 32,768 values (PRD-P22), refused before any part is read.
             The message names the request parameter where it can, and never quotes the request's keys or values.
             It carries the request's ``draw`` when that could be read, and is logged once, as a WARNING.
         TypeError: ``max_length`` is not an ``int``, or is a ``bool``: the server's mistake, raised before the request
@@ -896,13 +898,105 @@ def _what_to_send(error: ErrorDetails) -> str | None:
 
 def _parse(data: _Request, max_length: int) -> DTParams:
     # `_is_flat` is False only for a mapping (pairs and multi-dicts are always flat); its keys stay as sent, text or not
-    body = _unflatten(data) if _is_flat(data) else dict(cast('Mapping[str, object]', data))
+    body = _unflatten(_counted(data)) if _is_flat(data) else dict(cast('Mapping[str, object]', data))
     if not body.keys() & DTParams.model_fields.keys():  # empty, or another protocol (e.g. DataTables 1.9's sEcho)
         raise MalformedRequestError(
             'The table request holds no DataTables parameter: send them as a JSON object or as a form.'
         )
+    _within_size(body)
     _encodable(body)
     return _validated(body, max_length)
+
+
+#: The most columns a request holds (PRD-P22): above the 960 PRD-C17's budget lets one word cover
+_MAX_COLUMNS = 1024
+#: The most values a request holds under its request parameters, each object, list and value at any depth counting one
+#: (PRD-P22): 1,024 columns as DataTables 3.1.8 sends them with a ColumnControl search and list, ordered by each, are
+#: 16,388, so this leaves room for longer lists
+MAX_VALUES = 32_768
+
+
+def _within_size(body: _Tree) -> None:
+    """Raise ``MalformedRequestError`` for a request of more than ``_MAX_COLUMNS`` columns or ``MAX_VALUES`` values,
+    before a model is built for any part of it: each column, order entry, criterion or selection is one, and without
+    this bound memory grew about 600 times the size of a JSON body (PRD-P22). Keys that are not request parameters
+    are not counted (PRD-P3)."""
+    columns = body.get('columns')
+    if isinstance(columns, list | tuple) and len(cast('list[object] | tuple[object, ...]', columns)) > _MAX_COLUMNS:
+        raise _malformed('columns', f'the request holds more than {_MAX_COLUMNS} columns. Send at most {_MAX_COLUMNS}.')
+    counted = _count([value for key, value in body.items() if key in DTParams.model_fields])
+    if counted > MAX_VALUES:
+        raise _too_large()
+
+
+#: The most segments a flat key holds (PRD-P22): DataTables' deepest, a SearchBuilder criterion's at the 8 levels
+#: PRD-F38 allows, holds about 20
+_MAX_SEGMENTS = 64
+#: The longest flat key under a request parameter, in characters (PRD-P22): DataTables' longest, a SearchBuilder
+#: criterion's at 8 levels, is about 130, and a SearchPanes key holds a column's `data`
+_MAX_KEY_LENGTH = 1024
+
+
+def _counted(data: _Request) -> list[tuple[object, object]]:
+    """A flat request's pairs, refused before they are put together when the keys under a request parameter hold more
+    than ``MAX_VALUES`` segments that each could build an object or a value (PRD-P22): a key's segments past those it
+    shares with the key before it, since the shared ones are built once (DataTables sends a column's keys together).
+    A key of another shape is left to ``_add``, which refuses it."""
+    pairs = list(_items_of(data))
+    counted = 0
+    previous: list[str] = []
+    previous_key: object = None
+    for key, raw in pairs:
+        path = previous if key == previous_key else _segments(key)  # a key repeated in a row is read once
+        previous_key = key
+        if len(path) > _MAX_SEGMENTS:
+            raise _malformed(path[0], f'a key holds more than {_MAX_SEGMENTS} parts. Send at most {_MAX_SEGMENTS}.')
+        shared = next((index for index, (a, b) in enumerate(zip(previous, path, strict=False)) if a != b), None)
+        built = len(path) - (min(len(previous), len(path)) if shared is None else shared)
+        values = max(len(raw), 1) if _is_list(raw) else 1  # an empty list is one pair all the same
+        counted += (
+            max(built, 1) + values - 1 if path else 0
+        )  # each pair is one or more, its first value in its last part
+        previous = path
+        if counted > MAX_VALUES:
+            raise _too_large()
+    return pairs
+
+
+def _segments(key: object) -> list[str]:
+    """The segments of a flat key under a request parameter (``columns[0][data]`` has three), else none; a key of that
+    parameter that is malformed counts as one segment of its own."""
+    if not isinstance(key, str) or _head(key) not in DTParams.model_fields:
+        return []
+    if len(key) > _MAX_KEY_LENGTH:  # before it is split: the split's cost grows with the key
+        raise _malformed(
+            _head(key), f'a key is longer than {_MAX_KEY_LENGTH} characters. Send at most {_MAX_KEY_LENGTH}.'
+        )
+    try:
+        path = _path(key)
+    except MalformedRequestError:  # refused by `_add` in its turn, as every key is read
+        return [key]
+    return path or []
+
+
+def _too_large() -> MalformedRequestError:
+    return MalformedRequestError(
+        f'The table request is too large: it holds more than {MAX_VALUES} values. Send fewer columns, order entries '
+        'or filter values.'
+    )
+
+
+def _count(values: list[object]) -> int:
+    """The objects, lists and values in ``values`` at any depth, counting stopped once past ``MAX_VALUES``."""
+    counted = len(values)
+    while values and counted <= MAX_VALUES:
+        node = values.pop()
+        if isinstance(node, dict | list | tuple):  # a caller in the process may pass a tuple, which Pydantic reads
+            inner = cast('dict[object, object] | list[object] | tuple[object, ...]', node)
+            counted += len(inner)
+            if counted <= MAX_VALUES:  # a larger object or list is not copied
+                values.extend(inner.values() if isinstance(inner, dict) else inner)
+    return counted
 
 
 def _encodable(body: _Tree) -> None:
@@ -1017,14 +1111,14 @@ def _data_segment(head: str, rest: str) -> tuple[list[str], str]:
     return [rest[1:end]], rest[end + 1 :]
 
 
-def _unflatten(data: _Request) -> _Tree:
-    """``{'columns[0][data]': 'a'}`` or ``{'columns.0.data': 'a'}`` as ``{'columns': [{'data': 'a'}]}``.
+def _unflatten(pairs: list[tuple[object, object]]) -> _Tree:
+    """The pairs of ``{'columns[0][data]': 'a'}`` or ``{'columns.0.data': 'a'}`` as ``{'columns': [{'data': 'a'}]}``.
 
     A ``key[]`` repeated is a list. Keys that are not the request's own are left out.
     """
     root: _Tree = {}
-    for key, raw in _items_of(data):
-        _add(root, key, raw)
+    for key, run in groupby(pairs, key=_first):  # a key repeated in a row (`key[]`) is put together once
+        _add(root, key, [raw for _, raw in run])
     # The keys of root are request parameters, never indexes; those of `searchPanes` are columns' `data`, which stay
     # keys even when every one is a number, as they are under a JSON body
     return {key: _keyed(value) if key == _KEYED_BY_DATA else _lists(value) for key, value in root.items()}
@@ -1034,7 +1128,7 @@ def _items_of(data: _Request) -> Iterable[tuple[object, object]]:
     """The key-value pairs of a flat request: every value of a repeated key of a multi-dict, the items of a mapping, or
     the pairs of a list. A decoded JSON list of anything else, or a value that is no list at all, is refused."""
     if _is_multi(data):  # a multi-dict (Starlette, Werkzeug, Django): every value of a repeated key
-        return [(key, value) for key in data for value in data.getlist(key)]
+        return _multi_items(data)
     if isinstance(data, Mapping):
         return cast('Mapping[object, object]', data).items()  # keys are whatever the caller sent (SPEC-P6.3)
     if not _is_list(data) or not all(_is_pair(item) for item in data):
@@ -1042,17 +1136,35 @@ def _items_of(data: _Request) -> Iterable[tuple[object, object]]:
     return cast('list[tuple[object, object]]', data)  # each item is a pair, tuple or list (`_is_pair`), only unpacked
 
 
-def _add(root: _Tree, key: object, raw: object) -> None:
-    """Put the value or values of one flat key into ``root``, under its path; a key that is not the request's own is
-    left out. Raises ``MalformedRequestError`` for a key that is no text, and as ``_path``, ``_values_of`` and
-    ``_assign`` do."""
+def _multi_items(data: _MultiDict) -> list[tuple[object, object]]:
+    """Every key-value pair of a multi-dict, read in one pass where it offers one: Starlette's ``multi_items()``, or
+    ``lists()`` (Werkzeug, Django). ``getlist`` per key scans a Starlette multi-dict's every pair, so many keys cost
+    keys times pairs."""
+    multi_items = getattr(data, 'multi_items', None)
+    if callable(multi_items):
+        return list(cast('Iterable[tuple[object, object]]', multi_items()))
+    lists = getattr(data, 'lists', None)
+    if callable(lists):
+        return [
+            (key, value) for key, values in cast('Iterable[tuple[object, list[object]]]', lists()) for value in values
+        ]
+    return [(key, value) for key in data for value in data.getlist(key)]
+
+
+def _first(pair: tuple[object, object]) -> object:
+    return pair[0]
+
+
+def _add(root: _Tree, key: object, raws: list[object]) -> None:
+    """Put the values of one flat key, sent ``raws`` times in a row, into ``root``, under its path; a key that is not
+    the request's own is left out. Raises ``MalformedRequestError`` for a key that is no text, and as ``_path``,
+    ``_values_of`` and ``_assign`` do."""
     if not isinstance(key, str):
         raise _malformed()
     path = _path(key)
     if path is None:
         return
-    for value in _values_of(key, raw, path):
-        _assign(root, path, value)
+    _assign(root, path, [value for raw in raws for value in _values_of(key, raw, path)])
 
 
 def _values_of(key: str, raw: object, path: list[str]) -> list[object]:
@@ -1077,17 +1189,19 @@ def _descend(node: _Tree, path: list[str]) -> _Tree:
     return node
 
 
-def _assign(node: _Tree, path: list[str], value: object) -> None:
+def _assign(node: _Tree, path: list[str], values: list[object]) -> None:
+    """Put ``values`` at the end of ``path`` below ``node``, which is walked once for all of them."""
     node = _descend(node, path[:-1])
     last = path[-1]
     if last == '':  # key[]: append
         appended = node.setdefault('', list[object]())
         if not _is_list(appended):  # a field was put under this append first (key[][part])
             raise _malformed()
-        appended.append(value)
-    elif last in node:
-        raise _malformed()
-    else:
+        appended.extend(values)
+        return
+    for value in values:
+        if last in node:
+            raise _malformed()
         node[last] = value
 
 

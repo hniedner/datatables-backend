@@ -3,6 +3,7 @@
 import json
 import logging
 import time
+import tracemalloc
 from typing import Any
 
 from pydantic import BaseModel
@@ -23,6 +24,7 @@ from datatables_backend import parse_request
 from datatables_backend.protocol import InvalidFilterError
 
 from .conftest import BRACKETED
+from .conftest import cost
 from .conftest import form_request
 from .conftest import logged_text
 from .conftest import reshaped
@@ -1652,3 +1654,207 @@ def test_an_answer_refuses_an_argument_it_does_not_have(name: str) -> None:
     `model_validate` does."""
     with pytest.raises(ValidationError, match=f'(?s){name}.*Extra inputs are not permitted'):
         DTResponse.model_validate({'draw': 1, 'error': 'x', name: 'query_failed'})
+
+
+def datatables_column(index: int) -> dict[str, Any]:
+    """A column as DataTables 3.1.8 sends it with ColumnControl's search and a one-entry list: 15 values with the
+    object (the example's capture holds the list's form)."""
+    return {
+        'data': f'c{index}',
+        'name': '',
+        'searchable': True,
+        'orderable': True,
+        'search': {'value': '', 'regex': False},
+        'columnControl': {'search': {'value': 'x', 'logic': 'contains', 'type': 'text'}, 'list': ['open']},
+    }
+
+
+@pytest.mark.parametrize('form', ['json', 'flat'])
+def test_a_request_of_more_than_1024_columns_is_refused(form: str):
+    """SPEC-P22.1: a column is the costliest part to read (its model holds about 2.5 KB), so the request is refused
+    before any is built; under JSON nothing bounded the count, and 40,000 empty columns held 96 MB."""
+    columns = [{'data': f'c{index}'} for index in range(1025)]
+    body: Any = {'draw': 4, 'columns': columns}
+    if form == 'flat':
+        body = [('draw', '4'), *((f'columns[{index}][data]', f'c{index}') for index in range(1025))]
+    with pytest.raises(MalformedRequestError) as refused:
+        parse_request(body)
+    assert (str(refused.value), refused.value.parameter, refused.value.draw) == (
+        'Invalid columns parameter: the request holds more than 1024 columns. Send at most 1024.',
+        'columns',
+        4,
+    )
+
+
+def test_a_request_of_1024_columns_as_datatables_sends_them_ordered_by_each_is_read():
+    """SPEC-P22.1, SPEC-P22.2: the largest table the bounds take, in the form DataTables sends with ColumnControl, with
+    an order entry on every column: 18,435 values, within the 32,768 (16,384 refused it)."""
+    body = {
+        'draw': 1,
+        'columns': [datatables_column(index) for index in range(1024)],
+        'order': [{'column': index, 'dir': 'asc'} for index in range(1024)],
+    }
+    params = parse_request(body)
+    assert (len(params.columns), len(params.order)) == (1024, 1024)
+
+
+@pytest.mark.parametrize(
+    ('values', 'read'),
+    [(32_768, True), (32_769, False)],
+    ids=['32768', '32769'],
+)
+def test_a_request_of_more_than_32768_values_is_refused(values: int, read: bool):
+    """SPEC-P22.2: every object, list and value under a request parameter counts one. The body here holds `draw` (1),
+    `columns` (3: the list, the column and its `data`), `searchPanes` and its one list (2) and the list's values. Each
+    part reads to a model or a value, so without a bound memory grew about 600 times the size of a JSON body."""
+    body = {'draw': 5, 'columns': [{'data': 'a'}], 'searchPanes': {'a': ['x'] * (values - 6)}}
+    if read:
+        parse_request(body)
+        return
+    with pytest.raises(MalformedRequestError) as refused:
+        parse_request(body)
+    assert (str(refused.value), refused.value.parameter, refused.value.draw) == (
+        'The table request is too large: it holds more than 32768 values. Send fewer columns, order entries or '
+        'filter values.',
+        None,
+        5,
+    )
+
+
+def test_an_order_list_over_the_values_is_refused_before_its_entries_are_read():
+    """SPEC-P22.2: 12,000 order entries name a column the request does not hold; each refused entry kept an exception,
+    and the request was refused only after all were read. Now the count refuses it first, as too large."""
+    body = {'draw': 6, 'columns': [{'data': 'a'}], 'order': [{'column': 9, 'dir': 'asc'}] * 12_000}
+    with pytest.raises(MalformedRequestError, match='too large'):
+        parse_request(body)
+
+
+def test_keys_outside_the_request_parameters_are_not_counted():
+    """SPEC-P22.2 with SPEC-P3.1: an app's own `ajax.data` key is ignored, whatever it holds."""
+    params = parse_request({'draw': 7, 'columns': [{'data': 'a'}], 'appState': list(range(20_000))})
+    assert params.draw == 7
+
+
+def test_a_form_of_more_request_keys_than_values_is_refused_before_it_is_unflattened():
+    """SPEC-P22.3: a flat request is counted by its keys under a request parameter before it is put together, each key
+    being at least one value. 100,000 keys (2.3 MB) were first put together into a tree, which held 62 MB and took a
+    third of a second or more, and only then refused. Counted in function calls, which no runner's speed changes:
+    about 16 a key now, 198 before."""
+    pairs = [('draw', '1'), *((f'columns[{index}][data]', 'c') for index in range(100_000))]
+    with pytest.raises(MalformedRequestError, match='too large'):
+        parse_request(pairs)
+    assert cost(lambda: parse_request(pairs))[1] < 30 * len(pairs)
+
+
+def test_a_form_of_many_keys_of_the_app_is_read():
+    """SPEC-P22.3 with SPEC-P3.1: keys that are not under a request parameter are not counted, as they are not read."""
+    assert parse_request([('draw', '1'), ('columns[0][data]', 'a'), *(('app', 'x') for _ in range(20_000))]).draw == 1
+
+
+@pytest.mark.parametrize('shape', ['list', 'tuple'])
+def test_a_tuple_of_columns_from_a_caller_in_the_process_is_bounded_as_a_list(shape: str):
+    """SPEC-P22.1: Pydantic reads a tuple as a list, so a tuple of 1,025 columns passed the bound a list met."""
+    columns = [{'data': f'c{index}'} for index in range(1025)]
+    with pytest.raises(MalformedRequestError, match='more than 1024 columns'):
+        parse_request({'draw': 1, 'columns': columns if shape == 'list' else tuple(columns)})
+
+
+@pytest.mark.parametrize('form', ['json', 'pairs'])
+def test_a_flat_request_is_counted_by_the_segments_of_its_keys(form: str):
+    """SPEC-P22.3: each segment of a flat key becomes an object or a value when the keys are put together, so a key is
+    counted as its segments. 16,000 keys of 31 segments (1.8 MB, under a JSON body too, where no form parser limits
+    the fields) were counted as 16,000 values, put together into half a million objects (180 MB), and only then
+    refused, for their 16,000 columns; counted by segments they are too large before anything is put together."""
+    pairs = [('draw', '1'), *((f'columns[{index}]' + '[a]' * 30, 'x') for index in range(16_000))]
+    body: Any = dict(pairs) if form == 'json' else pairs
+    with pytest.raises(MalformedRequestError, match='too large'):
+        parse_request(body)
+
+
+def test_a_form_of_1024_columns_as_datatables_sends_it_is_read_as_its_json_is():
+    """SPEC-P22.3: the keys of one column share their first segments (`columns`, the index), which are built once, so a
+    key is counted by the segments it does not share with the key before it. Counted whole, the form of 1,024 columns
+    with ColumnControl's search was refused while its JSON was read."""
+    pairs: list[tuple[str, str]] = [('draw', '1')]
+    for index in range(1024):
+        column = datatables_column(index)
+        pairs += [
+            (f'columns[{index}][{key}]', json.dumps(column[key]).strip('"'))
+            for key in ('data', 'name', 'searchable', 'orderable')
+        ]
+        pairs += [(f'columns[{index}][search][value]', ''), (f'columns[{index}][search][regex]', 'false')]
+        pairs += [
+            (f'columns[{index}][columnControl][search][{key}]', value)
+            for key, value in (('value', 'x'), ('logic', 'contains'), ('type', 'text'))
+        ]
+        pairs += [(f'columns[{index}][columnControl][list][0]', 'open')]
+    pairs += [
+        (f'order[{index}][{key}]', value)
+        for index in range(1024)
+        for key, value in (('column', str(index)), ('dir', 'asc'))
+    ]
+    assert len(parse_request(pairs).columns) == 1024
+
+
+def test_a_flat_key_deeper_than_any_datatables_sends_is_refused():
+    """SPEC-P22.4: DataTables' deepest key is a SearchBuilder criterion's, about 20 segments at the 8 levels PRD-F38
+    allows, and its longest about 130 characters; a key of 900 segments with 10,000 values (53 KB) walked its 900
+    levels once per value and was read after 2 s, and one of 1,000,000 segments (2 MB) was split into 195 MB before
+    its refusal. A key of more than 64 segments, or longer than 1,024 characters, is refused before it is split."""
+    with pytest.raises(MalformedRequestError) as refused:
+        parse_request({'draw': 1, 'columns[0]' + '[a]' * 63 + '[]': ['x'] * 10_000})
+    assert str(refused.value) == 'Invalid columns parameter: a key holds more than 64 parts. Send at most 64.'
+    tracemalloc.start()
+    try:
+        with pytest.raises(MalformedRequestError) as refused:
+            parse_request({'draw': 1, 'columns' + '.a' * 1_000_000: 'x'})
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert str(refused.value) == 'Invalid columns parameter: a key is longer than 1024 characters. Send at most 1024.'
+    assert peak < 10_000_000
+
+
+@pytest.mark.parametrize('form', ['list', 'pairs'])
+def test_the_values_of_a_flat_key_are_counted_and_put_together_at_once(form: str):
+    """SPEC-P22.3: a flat key's values were not counted, and each walked the key's path again: 30,000 values under a
+    key of 60 segments took about a second, and 300,000 repeated `key[]` pairs four. Now each value counts one, so
+    32,769 are too large before anything is put together, and a key's path is walked once for all its values. Counted
+    in function calls, which no runner's speed changes: about 7 a value as a list and 30 as pairs now, 191 and 279
+    before."""
+    key = 'columns[0]' + '[a]' * 58 + '[]'
+    body: Any = {'draw': 1, key: ['x'] * 30_000}
+    if form == 'pairs':
+        body = [('draw', '1'), *((key, 'x') for _ in range(30_000))]
+    assert parse_request(body).draw == 1  # an unknown field under a column is ignored (PRD-P4)
+    assert cost(lambda: parse_request(body))[1] < 60 * 30_000
+    with pytest.raises(MalformedRequestError, match='too large'):
+        parse_request({'draw': 1, 'search[fixed][]': ['x'] * 32_769})
+
+
+def test_a_key_repeated_in_other_spellings_with_empty_lists_still_counts_each_pair():
+    """SPEC-P22.3: one path spelled in many ways (`[a]` and `.a` mixed), each with an empty list, shared its whole path
+    with the key before it and held no value, so it counted nothing: 120,000 such keys (22 MB) were walked and read.
+    Each pair counts at least one."""
+    spellings = (
+        'columns[0]' + ''.join('[a]' if bit == '1' else '.a' for bit in f'{number:016b}') + '[]'
+        for number in range(40_000)
+    )
+    with pytest.raises(MalformedRequestError, match='too large'):
+        parse_request({'draw': 1, **{key: [] for key in spellings}})
+
+
+def test_a_starlette_multi_dict_is_read_in_one_pass():
+    """SPEC-P1.1: a multi-dict is read through `multi_items()` where it has one. `getlist` per key scans every pair of
+    a Starlette multi-dict, so 20,000 keys of an app's own cost 2.9 s. The fastest of three runs is timed."""
+    from starlette.datastructures import QueryParams
+
+    query = QueryParams(
+        [('draw', '1'), ('columns[0][data]', 'a'), *((f'app{number}', 'x') for number in range(20_000))]
+    )
+    timings: list[float] = []
+    for _ in range(3):
+        started = time.perf_counter()
+        assert parse_request(query).draw == 1
+        timings.append(time.perf_counter() - started)
+    assert min(timings) < 0.3

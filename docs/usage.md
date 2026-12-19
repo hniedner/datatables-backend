@@ -486,12 +486,18 @@ Use `submitAs` rather than building the JSON yourself in `ajax.data`: hooks such
 `ajax.data` and add their parts to the request object, which would by then be a string. (READ from DataTables 3.1.5,
 `dataTables.mjs`: the order of `ajax.data` and `preXhr` at lines 5531-5572; not run.)
 
-A form is read within the 1,000 fields Starlette's form parser allows and answered 422 beyond them, under any
-Content-Type (a multipart form goes through that parser). A table sends six fields for each column, so that is about
-165 columns (measured through the FastAPI test client: 160 columns passed, 170 were refused; the same request as JSON
-passed at 500). Send JSON for a table that wide.
-A JSON body has no such limit, and nothing here limits the size of a body: 4.5 MB of JSON (40,000 columns) was read in
-0.35 s through the test client. A limit on the body belongs to the server or the proxy in front of the app.
+A form is read up to 32,768 fields under any Content-Type and answered 422 beyond them: each field holds at least one
+value, and PRD-P22 allows no more values. A multipart form, which DataTables never posts, goes through Starlette's
+parser and its limit of 1,000 fields. Every request, JSON or form, holds at most 1,024 columns and 32,768 values in
+all (each object, list and value under a request parameter counts one; PRD-P22) and is answered 422 beyond them, before
+any part of it is read: 1,024 columns as DataTables sends them with a ColumnControl search and list, ordered by each,
+are about 16,400. The FastAPI dependency reads a body up to 2 MiB and answers a longer one 413 (event
+`datatables_request_too_large`) before reading more, and a longer query string too: those 1,024 columns are 272 KB as
+JSON and 582 KB as a form. The body it read stays readable for the route (`request.body()`, `request.form()`). FastAPI
+reads the query string before the dependency runs, so only the server's or the proxy's limit on the URL bounds what
+reading it costs.
+Reading a request costs at most a constant times its size, so another route bounds its body in the framework
+([Flask's `MAX_CONTENT_LENGTH`](flask.md), [Django's `DATA_UPLOAD_MAX_MEMORY_SIZE`](django.md)) or the proxy.
 
 Source: `parse_datatables_request` in `datatables_backend/fastapi.py`; PRD-A9 and its tests; `tests/test_readme.py`.
 
@@ -605,7 +611,7 @@ def users_table_answer(body: bytes, query_string: str, session: Session) -> tupl
         if exc.draw is not None:  # the request's own draw, when that part could be read
             detail['draw'] = exc.draw
         return 422, {'detail': detail}
-    except (ValueError, RecursionError):  # a form not UTF-8 or over 1,000 fields; a request nested too deep to read
+    except (ValueError, RecursionError):  # a form not UTF-8 or over 32,768 fields; a request nested too deep to read
         return 422, {'detail': {'message': MALFORMED, 'event': MalformedRequestError.event}}
     return 200, users.fetch_sync(params, session).to_dict()
 
@@ -621,14 +627,14 @@ def request_data(body: bytes, query_string: str) -> dict[str, Any] | list[tuple[
             data = json.loads(body)
     if isinstance(data, dict):
         return data
-    return parse_qsl(body.decode(), keep_blank_values=True, max_num_fields=1000)
+    return parse_qsl(body.decode(), keep_blank_values=True, max_num_fields=32_768)
 ```
 
 - Answer with the returned status and the body as JSON. A user's mistake (`invalid_filter` and the other codes) is a
   200 with `error` and `errorCode`, as with the adapter; only a request the library cannot read is a 422, with the
   message, its event, the parameter it names and the request's `draw` in `{"detail": {...}}`.
-- Put nothing else of the request into the 422: its message names at most a parameter, never a value. The 1,000-field
-  limit is the one Starlette's form parser holds the adapter to.
+- Put nothing else of the request into the 422: its message names at most a parameter, never a value. The 32,768-field
+  limit is the adapter's: PRD-P22's values, of which each field holds at least one.
 - `request_data` reads a URL-encoded form, which is what DataTables posts. A `multipart/form-data` body is not:
   pass the framework's parsed form to `parse_request` instead, which reads anything with a `getlist` method or a list
   of key-value pairs.

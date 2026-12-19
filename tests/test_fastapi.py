@@ -4,9 +4,12 @@ from collections.abc import MutableMapping
 import json
 from typing import Annotated
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import Depends
 from fastapi import FastAPI
+from fastapi import HTTPException
+from fastapi import Request
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy.orm import Session
@@ -18,6 +21,7 @@ from datatables_backend.fastapi import DATATABLES_OPENAPI_REQUEST
 from datatables_backend.fastapi import DATATABLES_OPENAPI_RESPONSES
 from datatables_backend.fastapi import DataTablesParams
 from datatables_backend.fastapi import datatables_request_parser
+from datatables_backend.fastapi import parse_datatables_request
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
 from datatables_backend.sqlalchemy import SQLTable
@@ -313,20 +317,122 @@ def test_a_body_nested_deeper_than_it_can_be_decoded_answers_422_never_500(
         assert response.json() == {'detail': {'message': message, 'event': 'datatables_request_malformed'}}
 
 
-def test_a_body_of_several_megabytes_nested_deeper_than_it_can_be_decoded_answers_422_never_500():
+def test_a_body_of_two_megabytes_nested_deeper_than_it_can_be_decoded_answers_422_never_500():
     """SPEC-A9.7 for a body Starlette's form parser would refuse (HTTP 400): under a JSON Content-Type there is none."""
     response = TestClient(app, raise_server_exceptions=False).post(
-        '/echo', content='{"a":' * 1_000_000, headers={'content-type': 'application/json'}
+        '/echo', content='{"a":' * 400_000, headers={'content-type': 'application/json'}
     )
     assert response.status_code == 422
 
 
+def column_control_form(columns: int) -> list[tuple[str, str]]:
+    """The fields DataTables posts for ``columns`` columns with a ColumnControl search and a list value each, ordered
+    by each: 14 a column."""
+    fields = [('draw', '2'), ('start', '0'), ('length', '10'), ('search[value]', ''), ('search[regex]', 'false')]
+    for i in range(columns):
+        column = f'columns[{i}]'
+        fields += [
+            (f'{column}[data]', f'c{i}'),
+            (f'{column}[name]', ''),
+            (f'{column}[searchable]', 'true'),
+            (f'{column}[orderable]', 'true'),
+            (f'{column}[search][value]', ''),
+            (f'{column}[search][regex]', 'false'),
+            (f'{column}[columnControl][search][value]', ''),
+            (f'{column}[columnControl][search][logic]', 'contains'),
+            (f'{column}[columnControl][search][type]', 'text'),
+            (f'{column}[columnControl][list][0]', f'v{i}'),
+            (f'{column}[columnControl][search][mask]', ''),
+            (f'{column}[columnControl][search][negate]', 'false'),
+            (f'order[{i}][column]', str(i)),
+            (f'order[{i}][dir]', 'asc'),
+        ]
+    return fields
+
+
+@pytest.mark.parametrize(('content_type', 'columns'), [('text/plain', 1024), (FORM_TYPE, 1024)])
+def test_a_form_of_more_than_a_thousand_fields_is_read(content_type: str, columns: int):
+    """SPEC-A9.8: a form is held to the values PRD-P22 allows, under any Content-Type. Starlette's limit of 1,000
+    fields refused a form of 70 ColumnControl columns, which DataTables posts by default, while the same request was
+    read as JSON. The 1,024 columns PRD-P22 allows, ordered by each, are 14,341 fields. A multipart form, which
+    DataTables never posts, keeps Starlette's limit."""
+    fields = column_control_form(columns)
+    response = client.post('/echo', content=urlencode(fields), headers={'content-type': content_type})
+    assert (len(column_control_form(1024)), response.status_code, response.json()) == (
+        14_341,
+        200,
+        {'draw': 2, 'search': ''},
+    )
+
+
 @pytest.mark.parametrize('content_type', ['text/plain', FORM_TYPE])
-def test_a_form_of_more_fields_than_the_limit_is_refused(content_type: str):
-    """SPEC-A9.8: the 1,000 fields Starlette allows a form, under any Content-Type. Under the form's own, Starlette's
-    parser answered its own HTTP 400 naming its limit, and the parser of starlette 0.40 has no limit."""
-    body = 'draw=2&' + '&'.join(f'columns[{i}][data]=c{i}' for i in range(1001))
+def test_a_form_of_more_fields_than_values_allowed_is_refused(content_type: str):
+    """SPEC-A9.8: a form of more fields than PRD-P22's 32,768 values is malformed, before the fields are read."""
+    body = urlencode([('draw', '2'), *((f'x{i}', '') for i in range(32_768))])
     response = client.post('/echo', content=body, headers={'content-type': content_type})
+    assert (response.status_code, response.json()) == (
+        422,
+        {'detail': {'message': MALFORMED, 'event': 'datatables_request_malformed'}},
+    )
+
+
+@app.post('/echo-body')
+async def echo_body(params: DataTablesParams, request: Request) -> dict[str, Any]:
+    return {'draw': params.draw, 'body': (await request.body()).decode(), 'form': dict(await request.form())}
+
+
+@pytest.mark.parametrize('body', [AS_JSON, AS_FORM], ids=['json', 'form'])
+def test_the_body_the_dependency_read_is_still_there_for_the_handler(body: str):
+    """SPEC-A9.11: the dependency reads the body from its stream, which Starlette then holds as consumed: a handler
+    that read it too, `request.body()` or `request.form()`, raised and answered 500."""
+    response = client.post('/echo-body', content=body, headers={'content-type': FORM_TYPE})
+    assert (response.status_code, response.json()['draw'], response.json()['body']) == (200, 2, body)
+
+
+async def test_a_query_string_over_two_mebibytes_is_answered_413_before_it_is_read():
+    """SPEC-A9.10 for a GET: the query string is held to the body's 2 MiB; 2.1 MB of `x=&` pairs held 101 MB. (The test
+    client refuses so long a URL, which a server may not.)"""
+    scope = {'type': 'http', 'method': 'GET', 'path': '/', 'headers': [], 'query_string': b'x=&' * 700_000}
+
+    async def receive() -> dict[str, Any]:
+        return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+    with pytest.raises(HTTPException) as refused:
+        await parse_datatables_request(Request(scope, receive))
+    assert (refused.value.status_code, refused.value.detail) == (
+        413,
+        {
+            'message': 'The table request is larger than 2 MiB: send fewer columns or shorter values.',
+            'event': 'datatables_request_too_large',
+        },
+    )
+
+
+@pytest.mark.parametrize('content_type', ['application/json', FORM_TYPE])
+def test_a_body_over_two_mebibytes_is_answered_413_before_it_is_read(content_type: str):
+    """SPEC-A9.10: the body is read up to 2 MiB and a longer one refused with 413: nothing bounded it, so keys the
+    library ignores were decoded and re-encoded (3 MB of them held 80 MB). 1,024 columns as DataTables sends them with
+    ColumnControl, ordered by each, are 272 KB as JSON and 582 KB as a form."""
+    body = '{"draw": 2, "x": "' + 'a' * (2 * 1024 * 1024) + '"}'
+    response = client.post('/echo', content=body, headers={'content-type': content_type})
+    assert (response.status_code, response.json()) == (
+        413,
+        {
+            'detail': {
+                'message': 'The table request is larger than 2 MiB: send fewer columns or shorter values.',
+                'event': 'datatables_request_too_large',
+            }
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    'body', ['{"draw": 2, "length": 10, "length": 25}', '{"draw": 2, "search": {"value": "a", "value": "b"}}']
+)
+def test_a_json_body_that_repeats_a_key_is_answered_422(body: str):
+    """SPEC-A9.9: a repeated key is refused, as in a form (SPEC-P6); JSON decoding kept the last, so the page or the
+    search the server read could differ from what a proxy or a log in front of it read."""
+    response = client.post('/echo', content=body, headers={'content-type': 'application/json'})
     assert (response.status_code, response.json()) == (
         422,
         {'detail': {'message': MALFORMED, 'event': 'datatables_request_malformed'}},
@@ -345,8 +451,9 @@ def test_a_form_that_is_not_utf_8_is_answered_422(content_type: str):
 
 
 def test_a_multipart_form_starlette_refuses_is_answered_422():
-    """SPEC-A9.8: a multipart form of more fields than Starlette reads; its parser answered its own HTTP 400."""
-    parts = ''.join(f'--b\r\nContent-Disposition: form-data; name="f{i}"\r\n\r\nx\r\n' for i in range(1001))
+    """SPEC-A9.8: a multipart form with a field longer than Starlette reads (1 MB); its parser answered its own HTTP
+    400."""
+    parts = f'--b\r\nContent-Disposition: form-data; name="draw"\r\n\r\n{"2" * 1_100_000}\r\n'
     response = client.post(
         '/echo', content=f'{parts}--b--\r\n', headers={'content-type': 'multipart/form-data; boundary=b'}
     )
@@ -357,8 +464,9 @@ def test_a_multipart_form_starlette_refuses_is_answered_422():
 
 
 def test_a_json_body_over_a_megabyte_is_read_under_a_form_content_type():
-    """SPEC-A9.4: a JSON body is read as JSON under the form Content-Type, whatever its size; no form parser sees it."""
-    body = json.dumps({'draw': 2, 'columns': [{'data': f'column-{i}'} for i in range(60_000)]})
+    """SPEC-A9.4: a JSON body is read as JSON under the form Content-Type, whatever its size within PRD-P22's bounds;
+    no form parser sees it, whose limit of fields would refuse 1,000 columns."""
+    body = json.dumps({'draw': 2, 'columns': [{'data': f'{i:04}' + 'c' * 1100} for i in range(1000)]})
     assert len(body) > 1_048_576
     response = client.post('/echo', content=body, headers={'content-type': FORM_TYPE})
     assert (response.status_code, response.json()) == (200, {'draw': 2, 'search': ''})
