@@ -828,7 +828,7 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
         MalformedRequestError: the request holds no DataTables parameter (an empty one, or DataTables 1.9's form), or
             the structure, a request key's shape, a paging number, or the page length is wrong, or a
             filter the library does not answer is sent, or an ``order`` entry points outside the request's columns.
-            Also a request of more than 1,024 columns or 16,384 values (PRD-P22), refused before any part is read.
+            Also a request of more than 1,024 columns or 32,768 values (PRD-P22), refused before any part is read.
             The message names the request parameter where it can, and never quotes the request's keys or values.
             It carries the request's ``draw`` when that could be read, and is logged once, as a WARNING.
         TypeError: ``max_length`` is not an ``int``, or is a ``bool``: the server's mistake, raised before the request
@@ -910,8 +910,9 @@ def _parse(data: _Request, max_length: int) -> DTParams:
 #: The most columns a request holds (PRD-P22): above the 960 PRD-C17's budget lets one word cover
 _MAX_COLUMNS = 1024
 #: The most values a request holds under its request parameters, each object, list and value at any depth counting one
-#: (PRD-P22): 1,024 columns as DataTables sends them, ordered by each, are 11,267
-_MAX_VALUES = 16_384
+#: (PRD-P22): 1,024 columns as DataTables 3.1.8 sends them with a ColumnControl search and list, ordered by each, are
+#: 16,388, so this leaves room for longer lists
+_MAX_VALUES = 32_768
 
 
 def _within_size(body: _Tree) -> None:

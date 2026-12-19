@@ -469,11 +469,11 @@ A form is read within the 1,000 fields Starlette's form parser allows and answer
 Content-Type (a multipart form goes through that parser). A table sends six fields for each column, so that is about
 165 columns (measured through the FastAPI test client: 160 columns passed, 170 were refused; the same request as JSON
 passed at 500). Send JSON for a table that wide.
-A JSON body has no limit of fields, but every request, JSON or form, holds at most 1,024 columns and 16,384 values in
+A JSON body has no limit of fields, but every request, JSON or form, holds at most 1,024 columns and 32,768 values in
 all (each object, list and value under a request parameter counts one; PRD-P22) and is answered 422 beyond them, before
-any part of it is read: 1,024 columns as DataTables sends them, ordered by each, are 11,267. Nothing here limits the
-size of a body in bytes: set a limit in the server or the proxy in front of the app (64 KB holds a table of several
-hundred columns).
+any part of it is read: 1,024 columns as DataTables sends them with a ColumnControl search and list, ordered by each,
+are about 16,400. Nothing here limits the size of a body in bytes: set a limit in the server or the proxy in front of
+the app (64 KB holds a table of several hundred columns).
 
 Source: `parse_datatables_request` in `datatables_backend/fastapi.py`; PRD-A9 and its tests; `tests/test_readme.py`.
 

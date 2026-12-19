@@ -1655,13 +1655,15 @@ def test_an_answer_refuses_an_argument_it_does_not_have(name: str) -> None:
 
 
 def datatables_column(index: int) -> dict[str, Any]:
-    """A column as DataTables 3.1.8 sends it in a JSON body: eight values with the object."""
+    """A column as DataTables 3.1.8 sends it with ColumnControl's search and a one-entry list: 15 values with the
+    object (the example's capture holds the list's form)."""
     return {
         'data': f'c{index}',
         'name': '',
         'searchable': True,
         'orderable': True,
         'search': {'value': '', 'regex': False},
+        'columnControl': {'search': {'value': 'x', 'logic': 'contains', 'type': 'text'}, 'list': ['open']},
     }
 
 
@@ -1683,8 +1685,8 @@ def test_a_request_of_more_than_1024_columns_is_refused(form: str):
 
 
 def test_a_request_of_1024_columns_as_datatables_sends_them_ordered_by_each_is_read():
-    """SPEC-P22.1, SPEC-P22.2: the largest table the bounds take, in the form DataTables sends, with an order entry on
-    every column: 11,267 values, within the 16,384."""
+    """SPEC-P22.1, SPEC-P22.2: the largest table the bounds take, in the form DataTables sends with ColumnControl, with
+    an order entry on every column: 18,435 values, within the 32,768 (16,384 refused it)."""
     body = {
         'draw': 1,
         'columns': [datatables_column(index) for index in range(1024)],
@@ -1696,10 +1698,10 @@ def test_a_request_of_1024_columns_as_datatables_sends_them_ordered_by_each_is_r
 
 @pytest.mark.parametrize(
     ('values', 'read'),
-    [(16_384, True), (16_385, False)],
-    ids=['16384', '16385'],
+    [(32_768, True), (32_769, False)],
+    ids=['32768', '32769'],
 )
-def test_a_request_of_more_than_16384_values_is_refused(values: int, read: bool):
+def test_a_request_of_more_than_32768_values_is_refused(values: int, read: bool):
     """SPEC-P22.2: every object, list and value under a request parameter counts one. The body here holds `draw` (1),
     `columns` (3: the list, the column and its `data`), `searchPanes` and its one list (2) and the list's values. Each
     part reads to a model or a value, so without a bound memory grew about 600 times the size of a JSON body."""
@@ -1710,7 +1712,7 @@ def test_a_request_of_more_than_16384_values_is_refused(values: int, read: bool)
     with pytest.raises(MalformedRequestError) as refused:
         parse_request(body)
     assert (str(refused.value), refused.value.parameter, refused.value.draw) == (
-        'The table request is too large: it holds more than 16384 values. Send fewer columns, order entries or '
+        'The table request is too large: it holds more than 32768 values. Send fewer columns, order entries or '
         'filter values.',
         None,
         5,
@@ -1718,9 +1720,9 @@ def test_a_request_of_more_than_16384_values_is_refused(values: int, read: bool)
 
 
 def test_an_order_list_over_the_values_is_refused_before_its_entries_are_read():
-    """SPEC-P22.2: 6,000 order entries name a column the request does not hold; each refused entry kept an exception,
+    """SPEC-P22.2: 12,000 order entries name a column the request does not hold; each refused entry kept an exception,
     and the request was refused only after all were read. Now the count refuses it first, as too large."""
-    body = {'draw': 6, 'columns': [{'data': 'a'}], 'order': [{'column': 9, 'dir': 'asc'}] * 6000}
+    body = {'draw': 6, 'columns': [{'data': 'a'}], 'order': [{'column': 9, 'dir': 'asc'}] * 12_000}
     with pytest.raises(MalformedRequestError, match='too large'):
         parse_request(body)
 
