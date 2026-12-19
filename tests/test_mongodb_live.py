@@ -568,16 +568,17 @@ IDS = MongoTable(COLLECTION, [Column('id', type='number'), Column('v', options=T
 
 
 def test_a_string_column_over_object_ids_shows_and_sorts_them_and_no_text_condition_or_list_reads_them(database: Any):
-    """SPEC-M1.24 (#526): a string column over a field of ObjectIds shows each as its text and sorts by it, but its text
-    conditions are `$regex`, which matches strings only, and its lists read strings only: `=` and contains find the
-    string `65a1...` and not the ObjectId of the same hex, and the list holds the string alone. docs/databases.md states
-    this as not supported. Catches a server that matches a `$regex` on an ObjectId, which would make the statement
-    false, and a change that shows or sorts such a column otherwise."""
+    """SPEC-M1.24 (#526): a string column over a field of ObjectIds shows each as its text and sorts by the field (an
+    ObjectId after every string, as MongoDB orders types), but its text conditions are `$regex`, which matches strings
+    only, and its lists read strings only: `=` and contains find the string `65a1...` and not the ObjectId of the same
+    hex, and the list holds the string alone. docs/databases.md states this as not supported. Catches a server that
+    matches a `$regex` on an ObjectId, which would make the statement false, and a change that shows or sorts such a
+    column otherwise."""
     db = holding(database, {'v': ObjectId(OBJECT_ID)}, {'v': OBJECT_ID}, {'v': 'zz'})
     shown = IDS.fetch_sync(request('id', 'v', order=[{'column': 1, 'dir': 'desc'}]), db)
     assert shown.errorCode is None
     assert {row['id']: row['v'] for row in shown.data} == {1: OBJECT_ID, 2: OBJECT_ID, 3: 'zz'}
-    assert shown.data[0]['id'] == 3  # `zz` first descending: the column sorts
+    assert [row['id'] for row in shown.data] == [1, 3, 2]  # MongoDB sorts by type first: an ObjectId after strings
     assert ids(IDS, db, **criterion('v', '=', OBJECT_ID)) == [2]
     assert ids(IDS, db, search={'value': '65a1'}) == [2]
     listed = IDS.fetch_sync(request('id', 'v', searchPanes_options={'viewCount': True}), db)
