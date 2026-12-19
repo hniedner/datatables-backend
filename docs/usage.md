@@ -166,8 +166,8 @@ users = SQLTable(
   column, the value's type and the fix: `The column "stamp" holds a Stamp, which no JSON can hold. Cast the column in
   SQL (or the field in the index or collection) to a type the database writes as text or a number, or shape the value
   with RowHooks(shape=...).` Pydantic raises it inside its own `PydanticSerializationError`. `to_dict()` keeps such a
-  value, so a FastAPI route that returns `to_dict()` gets FastAPI's own error for it; one that returns the
-  `DTResponse` gets this message.
+  value, so a FastAPI route that returns `to_dict()` raises Pydantic's bare error when FastAPI writes it; one that
+  returns the `DTResponse` raises this message.
 
 Source: the docstrings of `RowHooks` and of `DTResponse`'s `data` serializer.
 
