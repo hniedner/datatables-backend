@@ -1153,3 +1153,56 @@ def test_django_on_psycopg2_answers_as_on_psycopg_3(books: None):
     on_psycopg_3 = table.fetch_sync(parse_request(PSYCOPG2_REQUEST), app().Book.objects.all())
     assert on_psycopg_3.recordsFiltered  # the case is real: the search finds rows
     assert lines[1:] == [on_psycopg_3.model_dump_json(), '1 0']
+
+
+@pytest.mark.parametrize(
+    ('rows', 'expected'),
+    [
+        ({'shelves__name__startswith': 's'}, [('50% off', 0), ('Plain', 2)]),  # the shelves joined: Plain counted 4
+        ({'tags__name': 't1'}, [('Plain', 2)]),  # the tags joined: the count read only the tag the filter kept, 1
+    ],
+    ids=['another-relation', 'the-same-relation'],
+)
+def test_an_aggregate_annotation_counts_over_the_rows_the_queryset_selects(
+    relations: None, rows: dict[str, str], expected: list[tuple[str, int]]
+):
+    """SPEC-J1.10 (#523): the view filters across a many-valued relation and adds `.distinct()`, as Django's docs advise
+    for such a filter; the table's `Count('tags')` was then computed on the joined rows: Plain, on two shelves, counted
+    each tag twice, and under a filter on the tags counted only the matching one. The QuerySet selects the rows; the
+    table's annotation is each row's own, as over `Book.objects.all()`."""
+    from django.db.models import Count
+
+    book = app().Book
+    counted = django_table(book, [Column('title'), Column('tag_count')], annotations={'tag_count': Count('tags')})
+    answer = counted.fetch_sync(every('title', 'tag_count'), book.objects.filter(**rows).distinct())
+    assert [(row['title'], row['tag_count']) for row in answer.data] == expected
+    assert (answer.recordsTotal, answer.recordsFiltered) == (len(expected), len(expected))
+
+
+@pytest.mark.parametrize('where', ["title = ' :ab:'", r"title = '\:ab'", "title = ':ab'"])
+def test_a_literal_with_a_colon_in_the_querysets_own_sql_finds_what_django_finds(books: None, where: str):
+    """SPEC-J1.11 (#525): `extra()` holds SQL of the app's own. Its colons were escaped for SQLAlchemy's `text()`, which
+    in ` :ab:` escaped `:a` alone and left a backslash in the literal, and which took the app's own backslash out of
+    `\\:ab`: Django found the book and the table did not. A database that reads a backslash as an escape (MySQL) finds
+    another title for the second, so the table is compared with Django."""
+    book = app().Book
+    for title in (' :ab:', '\\:ab', ':ab'):
+        book.objects.create(title=title)
+    queryset = book.objects.extra(where=[where])  # noqa: S610  # the app's own SQL is the case
+    expected = sorted(queryset.values_list('title', flat=True))
+    assert expected
+    answer = django_table(book, [Column('title')]).fetch_sync(every('title'), queryset)
+    assert sorted(answered(answer)) == expected
+
+
+@ON_POSTGRESQL_ONLY
+def test_distinct_on_answers_the_row_its_order_picks(books: None):
+    """SPEC-J1.12 (#524): `DISTINCT ON (author)` keeps, of each author's books, the first in the QuerySet's order: Zoë's
+    earlier one. The table dropped that order for its own, so the row kept for each author was any of them (on
+    PostgreSQL, Zoë's first one written). Django's rows and the table's must be the same."""
+    queryset = app().Book.objects.order_by('author', 'published').distinct('author')
+    expected = sorted(queryset.values_list('pk', flat=True))
+    assert app().Book.objects.get(title='Zoë again').pk in expected  # the case is real: the later-written book
+    answer = books_table().fetch_sync(every(*NAMES), queryset)
+    assert sorted(answered(answer)) == expected
+    assert answer.recordsTotal == len(expected)
