@@ -1542,9 +1542,11 @@ every column search word, fixed or grouped search word (PRD-F46), list value, ra
 that. A `base_filter`, a scope and an
 expression column add conditions of their own, which the budget does not count.
 
-On SQL the library's statements run with a cache of compiled statements of its own, which holds at most 200,000
-characters of SQL (about 20 MB) and drops the statement used longest ago first, not with the engine's, which keeps a
-number of shapes whatever their size: a request decides its statements' shape, so a client could fill the engine's.
+On SQL the library's statements run with a cache of compiled statements of its own, one for the process, which holds
+at most a weight of 200,000 (a character of SQL weighs one and a bound parameter nine; 16 MB to 20 MB measured) and drops
+the statement used longest ago first, not with the engine's, which keeps a number of shapes whatever their size: a
+request decides its statements' shape, so a client could fill the engine's. It serves the library's statements alone,
+in place of the engine's cache and of any `compiled_cache` the app sets, so `query_cache_size=0` does not turn it off.
 
 - **Reason:** A request a client can send must never fail on a database's limit: SQL Server's parameters or SQLite's
   expression depth. The number is measured, not computed (`docs/decisions/005-the-largest-request-the-bounds-allow.md`),
@@ -1987,7 +1989,8 @@ An optional FastAPI dependency parses the request from a non-empty body when the
 string; the two are never merged. A body that decodes to a JSON object is read as JSON whatever its Content-Type; any
 other body is read as a form. A JSON body in which any object repeats a key, an app's own keys included, is answered
 422, as colliding form keys are (PRD-P6). A body or a query string longer than 2 MiB is answered 413 before more of it is read, and a body
-it read stays readable for the route. A form is read up to 32,768 fields, PRD-P22's values, and answered 422 beyond.
+it read stays readable for the route. A form is read up to 32,768 fields, PRD-P22's values, and answered 422 beyond; a multipart form, which DataTables never
+posts, up to Starlette's 1,000.
 
 A client that disconnects while the body is read is answered HTTP 400 with a text that names no value, and no exception
 leaves the dependency; it is no 422, since a disconnect is neither the integrator's nor the user's mistake (PRD-E6).

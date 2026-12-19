@@ -350,19 +350,14 @@ def column_control_form(columns: int) -> list[tuple[str, str]]:
     return fields
 
 
-@pytest.mark.parametrize(
-    ('content_type', 'columns'), [('text/plain', 1024), (FORM_TYPE, 1024), ('multipart/form-data', 100)]
-)
+@pytest.mark.parametrize(('content_type', 'columns'), [('text/plain', 1024), (FORM_TYPE, 1024)])
 def test_a_form_of_more_than_a_thousand_fields_is_read(content_type: str, columns: int):
     """SPEC-A9.8: a form is held to the values PRD-P22 allows, under any Content-Type. Starlette's limit of 1,000
     fields refused a form of 70 ColumnControl columns, which DataTables posts by default, while the same request was
-    read as JSON. The 1,024 columns PRD-P22 allows, ordered by each, are 14,341 fields (multipart's own text around
-    each field takes them past 2 MiB, so it sends 100 columns here)."""
+    read as JSON. The 1,024 columns PRD-P22 allows, ordered by each, are 14,341 fields. A multipart form, which
+    DataTables never posts, keeps Starlette's limit."""
     fields = column_control_form(columns)
-    if content_type == 'multipart/form-data':
-        response = client.post('/echo', data=dict(fields), files={'upload': ('a.txt', b'x', 'text/plain')})
-    else:
-        response = client.post('/echo', content=urlencode(fields), headers={'content-type': content_type})
+    response = client.post('/echo', content=urlencode(fields), headers={'content-type': content_type})
     assert (len(column_control_form(1024)), response.status_code, response.json()) == (
         14_341,
         200,

@@ -466,13 +466,16 @@ Use `submitAs` rather than building the JSON yourself in `ajax.data`: hooks such
 `ajax.data` and add their parts to the request object, which would by then be a string. (READ from DataTables 3.1.5,
 `dataTables.mjs`: the order of `ajax.data` and `preXhr` at lines 5531-5572; not run.)
 
-A form is read up to 32,768 fields, under any Content-Type (a multipart form goes through Starlette's parser), and
-answered 422 beyond them: each field holds at least one value, and PRD-P22 allows no more values. Every request, JSON or form, holds at most 1,024 columns and 32,768 values in
+A form is read up to 32,768 fields under any Content-Type and answered 422 beyond them: each field holds at least one
+value, and PRD-P22 allows no more values. A multipart form, which DataTables never posts, goes through Starlette's
+parser and its limit of 1,000 fields. Every request, JSON or form, holds at most 1,024 columns and 32,768 values in
 all (each object, list and value under a request parameter counts one; PRD-P22) and is answered 422 beyond them, before
 any part of it is read: 1,024 columns as DataTables sends them with a ColumnControl search and list, ordered by each,
 are about 16,400. The FastAPI dependency reads a body up to 2 MiB and answers a longer one 413 (event
 `datatables_request_too_large`) before reading more, and a longer query string too: those 1,024 columns are 272 KB as
-JSON and 582 KB as a form. The body it read stays readable for the route (`request.body()`, `request.form()`).
+JSON and 582 KB as a form. The body it read stays readable for the route (`request.body()`, `request.form()`). FastAPI
+reads the query string before the dependency runs, so only the server's or the proxy's limit on the URL bounds what
+reading it costs.
 Reading a request costs at most a constant times its size, so another route bounds its body in the framework
 ([Flask's `MAX_CONTENT_LENGTH`](flask.md), [Django's `DATA_UPLOAD_MAX_MEMORY_SIZE`](django.md)) or the proxy.
 

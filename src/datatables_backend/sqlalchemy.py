@@ -229,9 +229,12 @@ class _Statements:
     plain: dict[str, _Listed]
 
 
-#: The most SQL text, in characters, the library's cache of compiled statements holds: a compiled statement holds
-#: about 80 to 110 bytes per character of its SQL, so about 20 MB in all
+#: The most weight the library's cache of compiled statements holds (``_weight``), about 81 bytes a unit: 16 MB to 20 MB
 _COMPILED_TEXT = 200_000
+#: The weight of a bound parameter in characters of SQL: a compiled statement holds about 81 bytes per character of its
+#: SQL and about 690 per bound parameter (MEASURED on SQLite, SQLAlchemy 2.1.10: 150 columns ordered by every one, and
+#: lists of 200 to 250 numbers on two of 12 columns)
+_BIND_WEIGHT = 9
 
 
 @final
@@ -239,7 +242,8 @@ class _CompiledStatements(MutableMapping[object, 'Compiled']):
     """The library's own cache of compiled statements, which every table's statements run with (PRD-C17). A request
     decides its statements' shape (its columns, order and conditions), and the engine's cache, which keeps 500 to 750
     shapes for the life of the process, held about half a megabyte for each shape of a wide table. This one is bounded
-    by the SQL it holds, ``_COMPILED_TEXT``, and drops the statement used longest ago first."""
+    by the SQL and the bound parameters it holds, ``_COMPILED_TEXT``, and drops the statement used longest ago first.
+    It is one for the process: a table's wide statements may drop another table's."""
 
     def __init__(self, limit: int) -> None:
         self._limit = limit
@@ -256,7 +260,7 @@ class _CompiledStatements(MutableMapping[object, 'Compiled']):
 
     @override
     def __setitem__(self, key: object, compiled: Compiled) -> None:
-        weight = len(compiled.string)
+        weight = len(compiled.string) + _BIND_WEIGHT * len(cast('Sized', getattr(compiled, 'binds', ())))
         with self._lock:
             self._drop(key)
             if weight > self._limit:

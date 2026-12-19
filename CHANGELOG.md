@@ -17,8 +17,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - A request over the budget of 960 conditions builds no query, and its global, fixed and grouped searches are built
   over all their columns only until the budget is passed; on SQL a request of 30 KB took a second to refuse, and one
   of 23 KB held 100 MB in the plan (GHSA-6gxx-h2mv-fg2h).
-- `SQLTable` runs its statements with a cache of compiled statements of its own, bounded by the SQL it holds (about
-  20 MB), instead of the engine's, which keeps 500 to 750 shapes whatever their size: a request decides its shape (its
+- `SQLTable` runs its statements with a cache of compiled statements of its own, bounded by the SQL and the bound
+  parameters it holds (16 MB to 20 MB), instead of the engine's, which keeps 500 to 750 shapes whatever their size: a request decides its shape (its
   columns, order and conditions), and on a table of 300 columns 600 orders held 380 MB (GHSA-6gxx-h2mv-fg2h).
 - The FastAPI adapter answers 422 to a JSON body that repeats a key, as to a form that does; JSON decoding kept the
   last value. It reads a body or a query string up to 2 MiB and answers a longer one 413 before reading more

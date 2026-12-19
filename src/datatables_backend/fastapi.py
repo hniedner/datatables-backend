@@ -200,8 +200,7 @@ async def _form(request: Request, body: bytes) -> Sequence[tuple[str, object]]:
     media_type = request.headers.get('content-type', '').split(';')[0].strip().lower()
     if media_type == 'multipart/form-data':
         try:
-            form = await _replayed(request, body).form(max_fields=_FORM_FIELD_LIMIT)
-            return list(form.multi_items())
+            return list((await _replayed(request, body).form()).multi_items())  # DataTables never posts one
         except StarletteHTTPException:  # too many fields or a part too large; its message is Starlette's
             raise ValueError('a multipart form Starlette refuses') from None
     return parse_qsl(body.decode(), keep_blank_values=True, max_num_fields=_FORM_FIELD_LIMIT)

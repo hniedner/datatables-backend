@@ -8533,6 +8533,43 @@ def test_requests_of_their_own_shapes_hold_a_bounded_cache_of_compiled_statement
     assert held < 20_000_000, held  # about 8 MB; 40 MB in the engine's cache
 
 
+def test_requests_of_long_lists_hold_a_bounded_cache_of_compiled_statements(tmp_path: Path):
+    """SPEC-C17.7 for bound parameters: a list value costs about 690 bytes of compiled state for 3 characters of SQL,
+    so a cache bounded by its SQL text alone held 88 MB for 60 requests of two lists of 200 to 250 numbers over 12
+    columns. An entry weighs its bound parameters too."""
+    engine = create_engine(f'sqlite:///{tmp_path / "lists.db"}')
+    names = [f'c{number}' for number in range(12)]
+    numbers = Table(
+        'dtb_test_wide',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        *(SQLColumn(name, Integer) for name in names),
+    )
+    numbers.metadata.create_all(engine)
+    listed = SQLTable(numbers, [Column('id'), *(Column(name, type='number') for name in names)])
+
+    def lists(shape: int) -> DTParams:
+        first, second = names[shape % 12], names[(shape * 5 + 3) % 12]
+        values = '|'.join(str(value) for value in range(200 + shape % 50))
+        searches = {name: {'value': values, 'regex': True} for name in (first, second)}
+        return request('id', *names, column_search=searches, order=[{'column': 1 + shape % 12, 'dir': 'asc'}])
+
+    with Session(engine) as database_session:
+        listed.fetch_sync(lists(0), database_session)
+        gc.collect()
+        tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            for shape in range(1, 121):
+                listed.fetch_sync(lists(shape), database_session)
+            gc.collect()
+            held = tracemalloc.get_traced_memory()[0] - before
+        finally:
+            tracemalloc.stop()
+    engine.dispose()
+    assert held < 25_000_000, held  # about 15 MB
+
+
 def test_a_repeated_request_of_many_conditions_is_compiled_once(tmp_path: Path):
     """SPEC-C17.7: a statement kept in the library's cache is compiled once however many conditions it holds; compiled
     afresh each time, a one-word search over 300 columns cost its full compile on every draw."""
