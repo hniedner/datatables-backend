@@ -24,6 +24,7 @@ from datatables_backend import parse_request
 from datatables_backend.protocol import InvalidFilterError
 
 from .conftest import BRACKETED
+from .conftest import cost
 from .conftest import form_request
 from .conftest import logged_text
 from .conftest import reshaped
@@ -1737,15 +1738,12 @@ def test_keys_outside_the_request_parameters_are_not_counted():
 def test_a_form_of_more_request_keys_than_values_is_refused_before_it_is_unflattened():
     """SPEC-P22.3: a flat request is counted by its keys under a request parameter before it is put together, each key
     being at least one value. 100,000 keys (2.3 MB) were first put together into a tree, which held 62 MB and took a
-    third of a second or more, and only then refused; now it takes about 0.04 s. The fastest of three runs is timed."""
+    third of a second or more, and only then refused. Counted in function calls, which no runner's speed changes:
+    about 16 a key now, 198 before."""
     pairs = [('draw', '1'), *((f'columns[{index}][data]', 'c') for index in range(100_000))]
-    timings: list[float] = []
-    for _ in range(3):
-        started = time.perf_counter()
-        with pytest.raises(MalformedRequestError, match='too large'):
-            parse_request(pairs)
-        timings.append(time.perf_counter() - started)
-    assert min(timings) < 0.15
+    with pytest.raises(MalformedRequestError, match='too large'):
+        parse_request(pairs)
+    assert cost(lambda: parse_request(pairs))[1] < 30 * len(pairs)
 
 
 def test_a_form_of_many_keys_of_the_app_is_read():
@@ -1821,18 +1819,15 @@ def test_a_flat_key_deeper_than_any_datatables_sends_is_refused():
 def test_the_values_of_a_flat_key_are_counted_and_put_together_at_once(form: str):
     """SPEC-P22.3: a flat key's values were not counted, and each walked the key's path again: 30,000 values under a
     key of 60 segments took about a second, and 300,000 repeated `key[]` pairs four. Now each value counts one, so
-    32,769 are too large before anything is put together, and a key's path is walked once for all its values. The
-    fastest of three runs is timed."""
+    32,769 are too large before anything is put together, and a key's path is walked once for all its values. Counted
+    in function calls, which no runner's speed changes: about 7 a value as a list and 30 as pairs now, 191 and 279
+    before."""
     key = 'columns[0]' + '[a]' * 58 + '[]'
     body: Any = {'draw': 1, key: ['x'] * 30_000}
     if form == 'pairs':
         body = [('draw', '1'), *((key, 'x') for _ in range(30_000))]
-    timings: list[float] = []
-    for _ in range(3):
-        started = time.perf_counter()
-        assert parse_request(body).draw == 1  # an unknown field under a column is ignored (PRD-P4)
-        timings.append(time.perf_counter() - started)
-    assert min(timings) < 0.15
+    assert parse_request(body).draw == 1  # an unknown field under a column is ignored (PRD-P4)
+    assert cost(lambda: parse_request(body))[1] < 60 * 30_000
     with pytest.raises(MalformedRequestError, match='too large'):
         parse_request({'draw': 1, 'search[fixed][]': ['x'] * 32_769})
 

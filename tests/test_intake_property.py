@@ -5,10 +5,7 @@ an example. For each, read or refused, `tracemalloc`'s peak and the count of fun
 clock) stay under a ceiling linear in the body's bytes. A parser path that builds more than its input bounds fails it.
 """
 
-from collections.abc import Callable
 import json
-import sys
-import tracemalloc
 from typing import Any
 
 from hypothesis import HealthCheck
@@ -16,8 +13,9 @@ from hypothesis import given
 from hypothesis import settings
 from hypothesis import strategies as st
 
-from datatables_backend import MalformedRequestError
 from datatables_backend import parse_request
+
+from .conftest import cost
 
 #: Bytes of peak memory per byte of body, and a floor for a small request (the models of a few columns). The attacks
 #: below measured at most 3.8 a byte and 1.4 calls a byte once fixed, and 14 to 600 bytes or 5 to 515 calls before
@@ -46,28 +44,6 @@ NESTED: st.SearchStrategy[Any] = st.recursive(
 def bytes_of(request: Any) -> int:
     """The request's size as a body: its JSON."""
     return len(json.dumps(request if isinstance(request, dict) else [list(pair) for pair in request]))
-
-
-def cost(read: Callable[[], object]) -> tuple[int, int]:
-    """The peak memory and the function calls of ``read``, read or refused."""
-    calls = 0
-
-    def count(_frame: object, event: str, _arg: object) -> None:
-        nonlocal calls
-        if event in {'call', 'c_call'}:
-            calls += 1
-
-    tracemalloc.start()
-    sys.setprofile(count)
-    try:
-        read()
-    except MalformedRequestError:
-        pass
-    finally:
-        sys.setprofile(None)
-        peak = tracemalloc.get_traced_memory()[1]
-        tracemalloc.stop()
-    return peak, calls
 
 
 def within_the_ceilings(request: Any) -> None:

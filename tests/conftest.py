@@ -10,6 +10,8 @@ import gc
 import os
 from pathlib import Path
 import re
+import sys
+import tracemalloc
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
@@ -53,6 +55,7 @@ from sqlalchemy.sql.compiler import DDLCompiler
 
 from datatables_backend import Column
 from datatables_backend import DTParams
+from datatables_backend import MalformedRequestError
 from datatables_backend import RowHooks
 from datatables_backend import parse_request
 
@@ -775,3 +778,25 @@ def elastic_answer(body: Mapping[str, Any], *, product: str | None = 'Elasticsea
     )
     meta = ApiResponseMeta(200, '1.1', headers, 0.0, NodeConfig('http', 'localhost', 9200))
     return ObjectApiResponse(body=body, meta=meta)
+
+
+def cost(read: Callable[[], object]) -> tuple[int, int]:
+    """The peak memory and the function calls of ``read``, read or refused."""
+    calls = 0
+
+    def count(_frame: object, event: str, _arg: object) -> None:
+        nonlocal calls
+        if event in {'call', 'c_call'}:
+            calls += 1
+
+    tracemalloc.start()
+    sys.setprofile(count)
+    try:
+        read()
+    except MalformedRequestError:
+        pass
+    finally:
+        sys.setprofile(None)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    return peak, calls
