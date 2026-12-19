@@ -4,9 +4,11 @@ import json
 import logging
 import tracemalloc
 from typing import Any
+from typing import NamedTuple
 
 from pydantic import BaseModel
 from pydantic import ValidationError
+from pydantic import field_serializer
 from pydantic_core import PydanticSerializationError
 import pytest
 
@@ -1937,8 +1939,58 @@ def test_a_cell_no_json_can_hold_is_refused_naming_its_column_its_type_and_the_f
     ) in str(refused.value)
 
 
+class Pair(NamedTuple):
+    """A named tuple a row hook may return, or psycopg for a composite type."""
+
+    left: object
+    right: object
+
+
 def test_a_set_and_a_mapping_key_of_binary_values_are_written_as_text():
-    """SPEC-R1.3: a set (MySQL's `SET`, a pickled value) and a mapping's key hold binary values too, written as their
-    text or as hex like any other (SPEC-R1.2)."""
-    answer = DTResponse(draw=1, data=[{'flags': {b'\xff'}, 'by': {b'\xff': 1}}])
-    assert json.loads(answer.model_dump_json())['data'] == [{'flags': ['ff'], 'by': {'ff': 1}}]
+    """SPEC-R1.3: a set or frozenset (a pickled value, a row hook's), a named tuple and a mapping's key hold binary
+    values too, written as their text or as hex like any other (SPEC-R1.2), each alone in its row, so no other cell
+    makes the row be walked; a key whose value is None too. Two members of a set that read alike once they are text are
+    both written."""
+    answer = DTResponse(
+        draw=1,
+        data=[
+            {'flags': {b'\xff'}},
+            {'flags': frozenset({b'\xff'})},
+            {'by': {b'\xff': 1}},
+            {'by': {b'\xff': None}},
+            {'pair': Pair(b'\xff', 1)},
+            {'flags': {b'a', 'a'}},
+        ],
+    )
+    assert json.loads(answer.model_dump_json())['data'] == [
+        {'flags': ['ff']},
+        {'flags': ['ff']},
+        {'by': {'ff': 1}},
+        {'by': {'ff': None}},
+        {'pair': ['ff', 1]},
+        {'flags': ['a', 'a']},
+    ]
+
+
+def test_a_mapping_whose_keys_would_read_alike_as_text_is_refused_not_merged():
+    """SPEC-R1.3: a binary key and a text key that read alike once the binary one is hex (`{b'\\xff': 1, 'ff': 2}`)
+    would merge into one entry and drop the other; the mapping is left as it is, so the dump fails naming the column."""
+    answer = DTResponse(draw=1, data=[{'by': {b'\xff': 1, 'ff': 2}}])
+    with pytest.raises(PydanticSerializationError, match='The column "by" holds a bytes, which no JSON can hold'):
+        answer.model_dump_json()
+
+
+def test_a_failure_inside_a_serializer_of_the_apps_own_is_pydantics_unchanged():
+    """SPEC-R1.3: only a value with no JSON form is named as one; a serializer of the app's own that fails is the app's
+    bug, and its own message reaches the developer, not advice to cast the column."""
+
+    class Reading(BaseModel):
+        value: int = 1
+
+        @field_serializer('value')
+        def _broken(self, value: int) -> int:
+            raise ValueError('the reading cannot be written')
+
+    with pytest.raises(PydanticSerializationError, match='the reading cannot be written') as raised:
+        DTResponse(draw=1, data=[{'reading': Reading()}]).model_dump_json()
+    assert 'which no JSON can hold' not in str(raised.value)

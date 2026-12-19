@@ -167,7 +167,7 @@ users = SQLTable(
   SQL (or the field in the index or collection) to a type the database writes as text or a number, or shape the value
   with RowHooks(shape=...).` Pydantic raises it inside its own `PydanticSerializationError`.
 
-Source: the docstring of `RowHooks`.
+Source: the docstrings of `RowHooks` and of `DTResponse`'s `data` serializer.
 
 ## Page length
 

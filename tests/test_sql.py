@@ -9073,11 +9073,13 @@ GENERATED = object()
 def _storable(dialect: str, driver: str) -> list[tuple[TypeEngine[Any], object]]:
     """Every column type that ``dialect``'s SQLAlchemy module exports and a table can hold, each with one real value to
     store: the generic types and the dialect's own. Left out, as they cannot be created or hold a value without more
-    than the table: PostgreSQL's HSTORE and CITEXT (an extension), its ENUM (a named type that outlives the table),
-    REGCLASS and REGCONFIG, TSQUERY and PG_LSN; SQL Server's SQL_VARIANT, TEXT, NTEXT and IMAGE (deprecated, and the
-    driver reads them as text or bytes as the types above do); Oracle's LONG, ROWID and BFILE; DuckDB's STRUCT, MAP and
-    UNION (a type with parameters of its own); the generic Time on Oracle, which has no TIME type. SQLAlchemy has no
-    multirange adapter for psycopg2, so a multirange is stored there from its text (and psycopg2 reads it as text)."""
+    than the table, or not on every server of the leg: PostgreSQL's HSTORE and CITEXT (an extension), its ENUM and
+    DOMAIN (a named type that outlives the table; the generic Enum is not native for that reason); SQL Server's
+    SQL_VARIANT (pyodbc reads none), and TEXT, NTEXT and IMAGE (deprecated, and the driver reads them as text or bytes
+    as the types above do); Oracle's LONG, ROWID and BFILE, and VECTOR (Oracle 23ai; SQLAlchemy 2.0.31 has
+    none); MariaDB's INET4 and INET6 (the MySQL legs share its list); SQLite's JSONB (SQLite 3.45; SQLAlchemy 2.0.31 has none); DuckDB's STRUCT, MAP and UNION (a type with
+    parameters of its own); the generic Time on Oracle, which has no TIME type. SQLAlchemy has no multirange adapter for
+    psycopg2, so a multirange is stored there from its text (and psycopg2 reads it as text)."""
 
     def multirange(*ranges: Range[Any]) -> object:
         if driver != 'psycopg2':
@@ -9107,7 +9109,7 @@ def _storable(dialect: str, driver: str) -> list[tuple[TypeEngine[Any], object]]
         (LargeBinary(), blob),
         (JSON(), {'a': [1, 2]}),
         (Uuid(), token),
-        (Enum('low', 'high', name='dtb_test_stamps_level', create_constraint=True), 'low'),
+        (Enum('low', 'high', name='dtb_test_stamps_level', create_constraint=True, native_enum=False), 'low'),
         (PickleType(), {b'\x00\xff'}),  # what it unpickles to is the app's own object: here a set that holds bytes
     ]
     if dialect in ('postgresql', 'oracle', 'sqlite'):
@@ -9139,6 +9141,10 @@ def _storable(dialect: str, driver: str) -> list[tuple[TypeEngine[Any], object]]
             (postgresql.DATEMULTIRANGE(), multirange(Range(day, day + timedelta(days=3)))),
             (postgresql.UUID(), token),
             (postgresql.TSVECTOR(), 'a b'),
+            (postgresql.TSQUERY(), 'a & b'),
+            (postgresql.REGCLASS(), 'pg_class'),
+            (postgresql.REGCONFIG(), 'english'),
+            (postgresql.JSONPATH(), '$.a'),
             (postgresql.OID(), 12),
             (postgresql.BYTEA(), blob),
             (postgresql.DOUBLE_PRECISION(), 1.5),
@@ -9175,6 +9181,7 @@ def _storable(dialect: str, driver: str) -> list[tuple[TypeEngine[Any], object]]
             (mssql.DATETIMEOFFSET(), aware),
             (mssql.DATETIME2(), stamp),
             (mssql.SMALLDATETIME(), stamp.replace(second=0)),
+            (mssql.TIME(), clock),
             (mssql.TINYINT(), 3),
             (mssql.REAL(), 1.5),
             (mssql.VARBINARY(None), blob),
@@ -9211,9 +9218,7 @@ def _storable(dialect: str, driver: str) -> list[tuple[TypeEngine[Any], object]]
             (duck.HugeInteger(), 3),
         ]
     kept = [
-        (sql_type, value)
-        for sql_type, value in generic
-        if not (dialect in ('mssql', 'oracle') and isinstance(sql_type, Time))
+        (sql_type, value) for sql_type, value in generic if not (dialect == 'oracle' and isinstance(sql_type, Time))
     ]
     return [*kept, *own.get(dialect, [])]
 
@@ -9241,8 +9246,9 @@ def test_every_column_type_of_a_dialect_answers_a_page_that_serialises_or_fails_
     """SPEC-R1.3: a table with a column of every type the dialect's SQLAlchemy module exports and a table can hold
     (`_storable`), each holding a real value, answers a page that `model_dump_json()` and `to_dict()` write, or the
     fetch fails with an error that names the declared column and `RowHooks(shape=...)` (or the cast in SQL): never
-    Pydantic's bare serialisation error. A value with a faithful JSON form (a range, an address, a set) is written in
-    it. Each type is fetched alone, so one failure does not hide another; the run collects them all."""
+    Pydantic's bare serialisation error. Which of the two each type gets is not pinned here: the driver decides what
+    Python value it reads. Each type is fetched alone, so one failure does not hide another; the run collects them
+    all."""
     stamped, names, sql_types = _stamped(session)
     failures = []
     for name, sql_type in zip(names, sql_types, strict=True):

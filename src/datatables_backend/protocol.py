@@ -683,22 +683,23 @@ class DTResponse(_Model):
     #: No return type, as for ``_leave_out_unset``: Pydantic would document it in place of the field's own
     @field_serializer('data', mode='wrap')
     def _binary_as_text(self, data: list[dict[str, object]], handler: SerializerFunctionWrapHandler):
-        """The rows with every binary value (``bytes``, ``bytearray``, ``memoryview``) as text, inside lists and
-        mappings too (``_readable``), in every dump, ``to_dict()`` too, after every backend and row hook. ``data``
-        itself keeps what the rows hold. The rows are walked once, before Pydantic writes them: a second pass after a
-        failed one would find a one-shot iterator of a row hook already spent. Pydantic's ``handler`` writes them, so a
-        dump's ``include`` and ``exclude`` inside ``data`` still apply.
+        """The rows with every binary value (``bytes``, ``bytearray``, ``memoryview``) as text, inside lists, tuples,
+        sets and mappings (their keys too) (``_readable``), in every dump, ``to_dict()`` too, after every backend and
+        row hook. ``data`` itself keeps what the rows hold. The rows are walked once, before Pydantic writes them: a
+        second pass after a failed one would find a one-shot iterator of a row hook already spent. Pydantic's
+        ``handler`` writes them, so a dump's ``include`` and ``exclude`` inside ``data`` still apply.
 
         Raises:
-            TypeError: a value no JSON can hold, naming its column, its type and the fix (PRD-R1); Pydantic reports it
-                inside its own ``PydanticSerializationError``.
+            TypeError: in a JSON dump, a value no JSON can hold, naming its column, its type and the fix (PRD-R1);
+                Pydantic reports it inside its own ``PydanticSerializationError``. Any other failure, such as one inside
+                a serializer of the app's own model, is Pydantic's own, unchanged.
         """
-        rows = cast('list[dict[str, object]]', _readable(data))
+        rows = _readable_rows(data)
         try:
             return cast('object', handler(rows))
-        except (PydanticSerializationError, UnicodeDecodeError):  # an unknown type; bytes no UTF-8 inside a model
-            unwritable = _unwritable(rows)
-            if unwritable is None:  # nothing a cell holds: raised for another reason, which is Pydantic's to report
+        except (PydanticSerializationError, UnicodeDecodeError) as error:  # UnicodeDecodeError: bytes inside a model
+            unwritable = _unwritable(rows) if _no_json_form(error) else None
+            if unwritable is None:  # raised for another reason, which is Pydantic's to report
                 raise
             column, value = unwritable
             raise TypeError(
@@ -726,16 +727,29 @@ class DTResponse(_Model):
         return {key: value for key, value in dumped.items() if value is not None or key not in _UNSET_LEFT_OUT}
 
 
-#: A binary value, and what ``_readable`` changes or looks into
+#: A binary value, as classes and as the set of their types, and what ``_readable`` changes or looks into
 _BINARY = (bytes, bytearray, memoryview)
+_BINARY_TYPES = frozenset(_BINARY)
 _WALKED = (*_BINARY, dict, list, tuple, set, frozenset)
+
+
+def _readable_rows(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """``_readable`` for the rows of an answer. A row's keys are the names the table declares, so a row of plain
+    values, the most common one, is looked at once, by its values alone."""
+    return [
+        cast('dict[str, object]', _readable_mapping(cast('dict[object, object]', row)))
+        if any(isinstance(each, _WALKED) for each in row.values())
+        else row
+        for row in rows
+    ]
 
 
 def _readable(value: object) -> object:
     """``value`` with each binary value as its text where it is UTF-8, as Pydantic writes bytes, and as hex where it is
     not, which no JSON can hold as it is (PRD-R1): hex is how a person reads a hash, a ``BINARY(16)`` UUID or a
     rowversion. A column that holds both kinds shows both. A list, tuple, set or dict that holds no binary value, a
-    dict's keys included, is returned itself; one that does keeps its kind."""
+    dict's keys included, is returned itself. One that does is a list, or a tuple where it was a tuple (a named tuple
+    too): a set becomes a list, as JSON writes it, so two members that read alike once they are text are both kept."""
     match value:
         case bytes() | bytearray() | memoryview():
             return _binary_text(bytes(cast('bytes', value)))
@@ -746,23 +760,23 @@ def _readable(value: object) -> object:
             read = [_readable(each) for each in items]
             if all(new is old for new, old in zip(read, items, strict=True)):
                 return items
-            return read if isinstance(items, list) else type(items)(read)
+            return tuple(read) if isinstance(items, tuple) else read
         case _:
             return value
 
 
 def _readable_mapping(mapping: dict[object, object]) -> dict[object, object]:
-    """``_readable`` for a mapping: itself when it holds no binary value. A row of plain values, the most common one,
-    is looked at once."""
-    if not any(isinstance(each, _WALKED) for each in mapping.values()) and not any(map(_is_binary, mapping)):
+    """``_readable`` for a mapping: itself when it holds no binary value, and also when two of its keys would read
+    alike once binary keys are text (``{b'a': 1, 'a': 2}``), so that no entry is dropped; a key that is not UTF-8 then
+    fails the JSON dump, naming the column. Its keys are looked at by their type alone."""
+    if _BINARY_TYPES.isdisjoint(map(type, mapping)) and not any(isinstance(each, _WALKED) for each in mapping.values()):
         return mapping
     changed = {_readable(key): _readable(each) for key, each in mapping.items()}
-    unchanged = len(changed) == len(mapping) and all(changed.get(key) is each for key, each in mapping.items())
+    if len(changed) < len(mapping):
+        return mapping
+    pairs = zip(changed.items(), mapping.items(), strict=True)
+    unchanged = all(new_key is key and new is each for (new_key, new), (key, each) in pairs)
     return mapping if unchanged else changed
-
-
-def _is_binary(value: object) -> bool:
-    return isinstance(value, _BINARY)
 
 
 def _unwritable(rows: list[dict[str, object]]) -> tuple[str, object] | None:
@@ -781,13 +795,27 @@ _WRITABLE = object()
 
 
 def _unwritable_value(cell: object) -> object:
-    """The innermost value in ``cell`` that ``to_json`` cannot write, or ``_WRITABLE``."""
+    """The innermost value in ``cell`` that ``to_json`` cannot write, looking into mappings, lists, tuples and sets
+    (``_inside``) but not into a model or a dataclass, or ``_WRITABLE``; a value whose own serializer fails is not
+    looked for (``_no_json_form``)."""
     try:
         _ = to_json(cell)
-    except (PydanticSerializationError, UnicodeDecodeError):
+    except (PydanticSerializationError, UnicodeDecodeError) as error:
+        if not _no_json_form(error):
+            return _WRITABLE
         found = (_unwritable_value(each) for each in _inside(cell))
         return next((each for each in found if each is not _WRITABLE), cell)
     return _WRITABLE
+
+
+#: What Pydantic's message says of a value that has no JSON form: an unknown type, or bytes that are not UTF-8
+_NO_JSON_FORM = ('Unable to serialize unknown type', 'invalid utf-8')
+
+
+def _no_json_form(error: Exception) -> bool:
+    """Whether ``error``, raised writing a value, says the value has no JSON form, rather than that a serializer of the
+    app's own failed."""
+    return isinstance(error, UnicodeDecodeError) or any(text in str(error) for text in _NO_JSON_FORM)
 
 
 def _inside(cell: object) -> list[object]:
