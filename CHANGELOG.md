@@ -10,7 +10,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - `SQLTable` compares an Oracle `NUMBER` column, which Oracle's reflection gives every NUMBER column, as the decimal
   it holds: read as a 32-bit integer, `< 7.5` found nothing on 7.25 and `= 3000000000` was refused. DuckDB's
   `UBIGINT`, `HUGEINT` and the other wide or unsigned integers take their own range, MySQL's `TINYINT` and
-  `MEDIUMINT` too (#533).
+  `MEDIUMINT` and SQL Server's `TINYINT` (0 to 255) too (#533).
 - An exact match on a column of a type that is no string and none the library compares as its text (a
   `LargeBinary`, a PostgreSQL `ARRAY`) is compared as its text; the client's text reached the type's own binder,
   which could raise a server error (#534).

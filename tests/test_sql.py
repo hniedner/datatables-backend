@@ -8479,6 +8479,21 @@ def test_duckdbs_wide_and_unsigned_integers_take_their_own_range(tmp_path: Path)
         assert negative.errorCode == ('invalid_number' if isinstance(sql_type, datatypes.UBigInteger) else None)
 
 
+@pytest.mark.parametrize(
+    ('sql_type', 'held', 'refused'), [(mssql.TINYINT(), 200, -1), (mysql.TINYINT(), -100, 200)], ids=['mssql', 'mysql']
+)
+def test_a_tinyint_takes_its_own_dialects_range(tmp_path: Path, sql_type: Any, held: int, refused: int):
+    """SPEC-F25.21 (#533): SQL Server's TINYINT (`mssql.TINYINT`) holds 0 to 255, MySQL's of the same name -128 to
+    127 unless it says it is unsigned. Read as MySQL's, SQL Server's `= 200` was refused although a row holds it."""
+    engine, numbers = _numbers_table(tmp_path, sql_type, [held, 7], stored_type=Integer)
+    table = SQLTable(numbers, [Column('id'), Column('n')])
+    with Session(engine) as database_session:
+        found = ids(table.fetch_sync(request('id', 'n', **criterion('n', '=', str(held))), database_session))
+        outside = table.fetch_sync(request('id', 'n', **criterion('n', '=', str(refused))), database_session)
+    engine.dispose()
+    assert (found, outside.errorCode) == ([1], 'invalid_number')
+
+
 @pytest.mark.parametrize('exact', ['^abc$', 'searchBuilder'])
 def test_an_exact_match_on_a_column_of_another_type_is_compared_as_its_text(tmp_path: Path, exact: str):
     """SPEC-F9.21 (#534): a column whose SQL type is no string and none the library compares as its text (here

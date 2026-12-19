@@ -1162,7 +1162,7 @@ def _is_integer(sql_type: TypeEngine[object]) -> bool:
 #: The bits, and whether they are unsigned, of the integer types a dialect names for itself, by class name: MySQL's
 #: (whose ``unsigned`` flag decides the sign) and duckdb_engine's, which are plain ``Integer`` subclasses
 _INTEGER_TYPES: dict[str, tuple[int, bool]] = {
-    'TINYINT': (8, False),
+    'TINYINT': (8, True),  # SQL Server's and Sybase's hold 0 to 255; MySQL's says itself whether it is unsigned
     'MEDIUMINT': (24, False),
     'TinyInteger': (8, False),
     'UTinyInteger': (8, True),
@@ -1182,10 +1182,11 @@ _INTEGER_TYPES: dict[str, tuple[int, bool]] = {
 def _integer_range(sql_type: TypeEngine[object]) -> tuple[int, int]:
     """The lowest and the highest number an integer type holds: by the dialect's own name where it has one
     (``_INTEGER_TYPES``), else 16 bits for a ``SmallInteger``, 64 for a ``BigInteger`` and 32 for any other
-    ``Integer``; from zero up where the type says it is unsigned (MySQL's)."""
+    ``Integer``; from zero up where the type is unsigned: by its own ``unsigned`` flag where it has one (MySQL's),
+    else by the name."""
     default = 16 if isinstance(sql_type, SmallInteger) else 64 if isinstance(sql_type, BigInteger) else 32
     bits, unsigned = _INTEGER_TYPES.get(type(sql_type).__name__, (default, False))
-    if unsigned or getattr(sql_type, 'unsigned', False):
+    if getattr(sql_type, 'unsigned', unsigned):
         return 0, 2**bits - 1
     return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
 
