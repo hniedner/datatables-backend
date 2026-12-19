@@ -1870,3 +1870,50 @@ def test_a_starlette_multi_dict_is_read_in_one_pass():
     sent = [('draw', '1'), ('columns[0][data]', 'a'), *((f'app{number}', 'x') for number in range(20_000))]
     assert parse_request(Scanned(sent)).draw == 1
     assert Scanned.pairs == len(sent)
+
+
+#: Binary cells and their JSON: text where the bytes are UTF-8, as Pydantic writes them, else hex. The overlong form
+#: of NUL (`C0 80`) and an encoded surrogate (`ED A0 80`) are not UTF-8; SQL Server's rowversion `...0741` is (seven
+#: control characters and `A`), `...07D1` is not, so a column that holds both shows both
+BINARY_CELLS = [
+    (b'ok', 'ok'),
+    ('café'.encode(), 'café'),
+    (b'\x00\xff', '00ff'),
+    (b'\xc0\x80', 'c080'),
+    (b'\xed\xa0\x80', 'eda080'),
+    (bytes.fromhex('0000000000000741'), '\x00' * 6 + '\x07A'),
+    (bytes.fromhex('00000000000007d1'), '00000000000007d1'),
+]
+
+
+@pytest.mark.parametrize(('cell', 'written'), BINARY_CELLS)
+def test_a_binary_cell_is_written_as_its_text_or_as_hex(cell: bytes, written: str):
+    """SPEC-R1.2: a row's binary value that is not UTF-8 made every dump of the answer raise, a server error on the
+    first such row. It is written as hex; one that is UTF-8 as its text, as before. A `bytearray` and a `memoryview`
+    (psycopg's `bytea`) are binary too, also inside a list or a mapping, and `to_dict()` gives the same text."""
+    for value in (cell, bytearray(cell), memoryview(cell)):
+        answer = DTResponse(draw=1, data=[{'b': value, 'nested': {'in': [value]}}])
+        assert json.loads(answer.model_dump_json())['data'] == [{'b': written, 'nested': {'in': [written]}}]
+        assert answer.to_dict()['data'] == [{'b': written, 'nested': {'in': [written]}}]
+
+
+def test_the_binary_rule_leaves_the_answers_schema_as_it_is():
+    """SPEC-R1.2: the serializer of `data` has no return type, which Pydantic would document in place of the field's
+    own, in the OpenAPI answer of a route annotated `-> DTResponse` too (decision 014)."""
+    dumped = DTResponse.model_json_schema(mode='serialization')['properties']['data']
+    assert dumped == DTResponse.model_json_schema(mode='validation')['properties']['data']
+
+
+def test_a_page_with_a_binary_cell_writes_its_other_cells_once():
+    """SPEC-R1.2: an answer written twice, once as it is and again with its binary cells as text, would find a
+    one-shot iterator a row hook returned spent the second time and write it as `[]`."""
+    answer = DTResponse(draw=1, data=[{'ids': iter([1, 2]), 'b': b'\xff'}])
+    assert json.loads(answer.model_dump_json())['data'] == [{'ids': [1, 2], 'b': 'ff'}]
+
+
+def test_a_dumps_include_and_exclude_reach_inside_the_rows():
+    """SPEC-R1.2: the binary rule writes the rows through Pydantic, so `include` and `exclude` inside `data` (and so
+    FastAPI's `response_model_include`) still apply; a serializer that returned the rows itself dropped them."""
+    answer = DTResponse(draw=1, data=[{'a': 1, 'b': b'\xff'}, {'a': 2, 'b': b'ok'}])
+    assert answer.model_dump(exclude={'data': {'__all__': {'b'}}})['data'] == [{'a': 1}, {'a': 2}]
+    assert answer.model_dump(include={'data': {0: {'b'}}})['data'] == [{'b': 'ff'}]

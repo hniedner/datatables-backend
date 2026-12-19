@@ -1814,7 +1814,13 @@ no mapping), never their values.
 
 Each row is a dict keyed by the client-facing names.
 
-- **Reason:** The client never sees backend field names.
+Every dump of an answer writes a binary value of a row (`bytes`, `bytearray`, `memoryview`, inside lists and mappings
+too) as its text where it is UTF-8 and as hex where it is not; the answer's `data` keeps the values as the rows hold
+them.
+
+- **Reason:** The client never sees backend field names. A binary value that is no UTF-8 has no JSON form, so the
+  answer could not be written at all; hex is how a person reads the true-binary columns of real schemas (hashes,
+  `BINARY(16)` UUIDs, rowversions), and UTF-8 bytes stay the text they were written as before.
 - **Priority:** must
 
 #### PRD-R2

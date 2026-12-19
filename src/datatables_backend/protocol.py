@@ -36,6 +36,7 @@ from pydantic import Tag
 from pydantic import TypeAdapter
 from pydantic import ValidationError
 from pydantic import ValidationInfo
+from pydantic import field_serializer
 from pydantic import model_serializer
 from pydantic import model_validator
 from pydantic_core import ErrorDetails
@@ -677,6 +678,16 @@ class DTResponse(_Model):
     #: SearchBuilder's option lists, when the table is built with ``searchbuilder_options=True`` (PRD-R8)
     searchBuilder: BuilderLists | None = None
 
+    #: No return type, as for ``_leave_out_unset``: Pydantic would document it in place of the field's own
+    @field_serializer('data', mode='wrap')
+    def _binary_as_text(self, data: list[dict[str, object]], handler: SerializerFunctionWrapHandler):
+        """The rows with every binary value (``bytes``, ``bytearray``, ``memoryview``) as text, inside lists and
+        mappings too (``_readable``), in every dump, ``to_dict()`` too, after every backend and row hook. ``data``
+        itself keeps what the rows hold. The rows are walked once, before Pydantic writes them: a second pass after a
+        failed one would find a one-shot iterator of a row hook already spent. Pydantic's ``handler`` writes them, so a
+        dump's ``include`` and ``exclude`` inside ``data`` still apply."""
+        return cast('object', handler(_readable(data)))
+
     @classmethod
     def query_failed(cls, draw: int, message: str = 'The table query failed.') -> DTResponse:
         """The conventional answer for a failure that is not the user's, for an app that catches one."""
@@ -694,6 +705,47 @@ class DTResponse(_Model):
         """Every dump, and so a route annotated ``-> DTResponse``, leaves out an unset field of ``_UNSET_LEFT_OUT``."""
         dumped = cast('dict[str, object]', handler(self))
         return {key: value for key, value in dumped.items() if value is not None or key not in _UNSET_LEFT_OUT}
+
+
+#: What ``_readable`` changes or looks into
+_WALKED = (bytes, bytearray, memoryview, dict, list, tuple)
+
+
+def _readable(value: object) -> object:
+    """``value`` with each binary value as its text where it is UTF-8, as Pydantic writes bytes, and as hex where it is
+    not, which no JSON can hold as it is (PRD-R1): hex is how a person reads a hash, a ``BINARY(16)`` UUID or a
+    rowversion. A column that holds both kinds shows both. A list, tuple or dict that holds no binary value is
+    returned itself."""
+    match value:
+        case bytes() | bytearray() | memoryview():
+            return _binary_text(bytes(cast('bytes', value)))
+        case dict():
+            return _readable_mapping(cast('dict[object, object]', value))
+        case list() | tuple():
+            items = cast('list[object] | tuple[object, ...]', value)
+            read = [_readable(each) for each in items]
+            if all(new is old for new, old in zip(read, items, strict=True)):
+                return items
+            return read if isinstance(items, list) else tuple(read)
+        case _:
+            return value
+
+
+def _readable_mapping(mapping: dict[object, object]) -> dict[object, object]:
+    """``_readable`` for a mapping: itself when it holds no binary value. A row of plain values, the most common one,
+    is looked at once."""
+    if not any(isinstance(each, _WALKED) for each in mapping.values()):
+        return mapping
+    changed = {key: _readable(each) for key, each in mapping.items()}
+    return mapping if all(changed[key] is each for key, each in mapping.items()) else changed
+
+
+def _binary_text(data: bytes) -> str:
+    """``data`` as its text where it is UTF-8, else as hex."""
+    try:
+        return data.decode()
+    except UnicodeDecodeError:
+        return data.hex()
 
 
 #: The fields of an answer every dump leaves out when they are unset
