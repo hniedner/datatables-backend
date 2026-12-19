@@ -587,7 +587,7 @@ class SQLTable:
         bound value of the source, the base filter and the request's scope: two scopes that differ only in a value
         never share a total, nor a list (PRD-C15, PRD-C19)."""
         bind = _bind(source, self._source)
-        key = _database_key(bind)
+        key = _database_key(_running(source, self._source))
         for statement in statements:
             compiled = statement.compile(dialect=bind.dialect)
             values = sorted(compiled.params.items(), key=lambda item: item[0])
@@ -739,14 +739,28 @@ def _database_key(bind: Engine | Connection | AsyncConnection) -> str:
     return f'{key} {sorted(map(repr, translated.items()))!r}' if translated else key
 
 
+def _running(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:
+    """What the statements run on, whose options the key reads: a Session's own connection, which holds options set
+    by ``session.connection(execution_options=...)``, else the engine or connection behind the source. An
+    ``AsyncSession``'s connection cannot be reached without awaiting, so its engine's options are read."""
+    if isinstance(source, Session):
+        return source.connection(bind_arguments={'clause': table})
+    return _bind(source, table)
+
+
 def _unnamed(url: URL) -> bool:
     """Whether ``url`` does not say which database it reaches: SQLite's private in-memory database, under any of its
-    spellings, or a URL with no database, host or query, which a ``creator``, ``connect_args`` or a ``do_connect`` hook
-    completes. A URL that holds the database in its host or query (Oracle's ``service_name``, an ODBC DSN) says it."""
+    spellings, or a URL with no database, which a ``creator``, ``connect_args`` or a ``do_connect`` hook completes,
+    unless its query names one (Oracle's ``service_name``, an ODBC DSN or connection string)."""
     if url.get_backend_name() == 'sqlite':
         database = url.database or ''
-        return database in {'', ':memory:'} or url.query.get('mode') == 'memory' or database.startswith('file::memory:')
-    return not (url.database or url.host or url.query)
+        in_memory = url.query.get('mode') == 'memory' or url.query.get('vfs') == 'memdb'
+        return in_memory or database in {'', ':memory:'} or database.startswith('file::memory:')
+    return not url.database and not _NAMING_QUERY.intersection(url.query)
+
+
+#: The keys of a URL's query that name the database when its path does not
+_NAMING_QUERY = frozenset({'service_name', 'sid', 'dsn', 'odbc_connect'})
 
 
 def _bind(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:

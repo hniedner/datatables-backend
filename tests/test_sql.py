@@ -484,6 +484,7 @@ class ListedUntestedDriver(SQLiteDialect_pysqlite):
 
 registry.register('sqlite.dtb_untested', __name__, 'UntestedDriver')
 registry.register('sqlite.dtb_listed', __name__, 'ListedUntestedDriver')
+registry.register('dtb_named.pysqlite', 'sqlalchemy.dialects.sqlite.pysqlite', 'SQLiteDialect_pysqlite')
 
 
 def test_an_untested_driver_is_logged_once_naming_the_dialect_and_the_driver(
@@ -6183,21 +6184,30 @@ def test_a_total_cache_of_infinite_ttl_keeps_a_total_as_time_passes(monkeypatch:
     assert cache.get('key') == 5
 
 
+#: Engines of two SQLite databases, by how the URL says (or does not say) which: each built for a file of its own,
+#: of which the in-memory spellings use none
+BUILT: dict[str, tuple[str, bool]] = {
+    'url': ('sqlite:///{path}', False),
+    'creator': ('sqlite+pysqlite://', True),  # as the connectors of cloud databases build one
+    'creator-with-query': ('dtb_named+pysqlite://?timeout=5', True),  # another dialect's name: a driver option only
+    'memory': ('sqlite:///:memory:', False),
+    'memory-uri': ('sqlite:///file:people?mode=memory&uri=true', False),  # one database per engine's pool
+    'memory-uri-unnamed': ('sqlite:///file::memory:?uri=true', False),
+    'memdb': ('sqlite:///file:people?vfs=memdb&uri=true', False),  # SQLite's in-memory VFS, named like a file
+}
+
+
 def _engine(path: Path, built: str) -> Engine:
-    """An engine of the SQLite file ``path``: named by its URL, or connected by a ``creator`` under a URL that names no
-    database, as the connectors of cloud databases build one; or a private in-memory database, under its usual URL."""
-    if built == 'url':
-        return create_engine(f'sqlite:///{path}')
-    if built == 'memory':
-        return create_engine('sqlite:///:memory:')
-    if built == 'memory-uri':  # SQLite's URI spelling of a private in-memory database, one per engine's pool
-        return create_engine('sqlite:///file:people?mode=memory&uri=true', poolclass=StaticPool)
-    if built == 'memory-uri-unnamed':
-        return create_engine('sqlite:///file::memory:?uri=true', poolclass=StaticPool)
-    return create_engine('sqlite+pysqlite://', creator=lambda: sqlite3.connect(path))
+    """An engine of the SQLite database at ``path`` (or in memory), built as ``BUILT`` says."""
+    url, created = BUILT[built]
+    if created:
+        return create_engine(url, creator=lambda: sqlite3.connect(path))
+    return create_engine(url.format(path=path), poolclass=StaticPool if 'memory' in built or built == 'memdb' else None)
 
 
-@pytest.mark.parametrize('built', ['url', 'creator', 'memory', 'memory-uri', 'memory-uri-unnamed'])
+@pytest.mark.parametrize(
+    'built', ['url', 'creator', 'memory', 'memory-uri', 'memory-uri-unnamed', 'memdb', 'creator-with-query']
+)
 def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_path: Path, built: str):
     """SPEC-C15.2: two SQLite files holding 4 and 2 rows. The key holds the database URL on every dialect, so
     this proves it for all; under a URL that names no database it holds the engine, whose second database answered
@@ -6261,6 +6271,29 @@ def test_one_cache_keeps_the_totals_of_two_schemas_a_translate_map_picks_apart(t
     totals = []
     for engine in (main, main.execution_options(schema_translate_map={None: 'other'})):
         with Session(engine) as database_session:
+            totals.append(cached.fetch_sync(params, database_session).recordsTotal)
+    assert totals == [4, 2]
+
+
+def test_a_schema_map_set_on_the_sessions_connection_is_in_the_key(tmp_path: Path):
+    """SPEC-C15.14 for a map set on the Session's own connection (`session.connection(execution_options=...)`): the
+    Session's bind is the engine, which does not hold it, so `other` was answered the main schema's cached total."""
+    main = create_engine(f'sqlite:///{tmp_path / "main.db"}')
+
+    @event.listens_for(main, 'connect')
+    def attach(connection: Any, _: Any) -> None:
+        connection.execute(f"ATTACH DATABASE '{tmp_path / 'other.db'}' AS other")
+
+    people.metadata.create_all(main)
+    with main.begin() as connection:
+        connection.execute(people.insert(), ROWS[:4])
+        connection.execute(text(f'CREATE TABLE other.{people.name} AS SELECT * FROM {people.name} WHERE id <= 2'))  # noqa: S608  # the test's own table names
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    params = request(*ALL, search={'value': 'red'})
+    totals = []
+    for translated in ({}, {'schema_translate_map': {None: 'other'}}):
+        with Session(main) as database_session:
+            database_session.connection(execution_options=translated)
             totals.append(cached.fetch_sync(params, database_session).recordsTotal)
     assert totals == [4, 2]
 
