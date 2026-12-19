@@ -76,6 +76,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.orm import Mapped
 from sqlalchemy.orm import Session
+from sqlalchemy.orm import aliased
 from sqlalchemy.orm import mapped_column
 from sqlalchemy.pool import Pool
 from sqlalchemy.sql.compiler import SQLCompiler
@@ -5492,7 +5493,8 @@ def test_a_source_that_has_no_unique_key_needs_one_declared(make_source: Callabl
 def test_a_source_with_its_whole_primary_key_needs_no_declared_key():
     """SPEC-D11.2, SPEC-D11.3: the check is not a blanket ban on subqueries, joins or unions. A join on the key of both
     tables keeps one of the two columns (SQLAlchemy reduces them as equal), and is unique all the same; a union that
-    only filters, in a `WHERE`, shows each row once."""
+    only filters, in a `WHERE`, shows each row once, and so does an alias that only filters (#528's check of an
+    alias as a table of its own is on the path the rows come from)."""
     source = composite()
     SQLTable(source, [Column('a')])
     SQLTable(select(source.c.a, source.c.b).subquery(), [Column('a')])
@@ -5501,6 +5503,9 @@ def test_a_source_with_its_whole_primary_key_needs_no_declared_key():
     filtered = select(people).where(people.c.id.in_(union_of_a_table_with_itself().select())).subquery()
     SQLTable(filtered, [Column('id')])
     SQLTable(people.alias('again'), [Column('id')])
+    SQLTable(select(aliased(MappedPerson)).subquery(), [Column('id')])  # an ORM entity's alias, annotated
+    again = people.alias('again')
+    SQLTable(select(people).where(people.c.id.in_(select(again.c.id))).subquery(), [Column('id')])  # filters only
     other = people.alias('other')
     both = select(people.c.id, other.c.id.label('other_id')).select_from(
         people.join(other, other.c.team == people.c.team)

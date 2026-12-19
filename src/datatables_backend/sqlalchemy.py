@@ -73,7 +73,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.elements import TextClause
 from sqlalchemy.sql.expression import CompoundSelect
 from sqlalchemy.sql.expression import FunctionElement
-from sqlalchemy.sql.visitors import iterate
+from sqlalchemy.sql.util import find_tables
 from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
@@ -811,8 +811,9 @@ def _tie_breakers_of(
 
 def _key_is_not_unique(source: FromClause) -> bool:
     """Whether the source's primary key cannot be trusted to tell its rows apart (PRD-D11): SQLAlchemy reports none,
-    or a table under it has none, or it does not hold every primary-key column of each table it reads, an alias of a
-    table counting as a table of its own, and a table-valued function or ``VALUES`` list as one without a key. A join is
+    or a table under it has none, or it does not hold every primary-key column of each table it reads (``_row_sources``:
+    an alias of a table its rows come from counts as a table of its own, a table-valued function or ``VALUES`` list as
+    one without a key). A join is
     checked side by side, since its reduced key drops a column equal to one it joins on. Every table a subquery
     reads counts, also in a ``WHERE`` or a scalar subquery, so such a subquery is refused though its own key may be
     whole: declare ``unique_key`` there. A source whose rows come from a ``UNION`` (or another compound select) is
@@ -832,15 +833,28 @@ def _key_is_not_unique(source: FromClause) -> bool:
 
 
 def _row_sources(source: FromClause) -> list[FromClause]:
-    """Every table the source reads rows from, each alias of a table as one of its own (a self-join's second side
-    repeats the first side's rows, and its key is not the table's), and each table-valued function and ``VALUES``
-    list, which have no key."""
-    return [
-        element
-        for element in iterate(source)
-        if isinstance(element, TableClause | Values)
-        or (isinstance(element, Alias) and isinstance(element.element, TableClause | FunctionElement))
-    ]
+    """Every table the source reads (``find_tables``, which reads an alias as its table), and on the path its rows come
+    from each alias of a table as one of its own (a self-join's second side repeats the first side's rows, and its key
+    is not the table's) and each table-valued function and ``VALUES`` list, which have no key. An alias that only
+    filters, in a ``WHERE`` or a scalar subquery, is read as its table."""
+    return [*find_tables(source), *_on_the_row_path(source)]
+
+
+def _on_the_row_path(source: FromClause) -> list[FromClause]:
+    """The aliases of tables, table-valued functions and ``VALUES`` lists the source's rows come from: the source
+    itself, a side of a join, or a ``FROM`` of a subquery, CTE or alias under them (as ``_rows_from_a_union`` walks)."""
+    if isinstance(source, Join):
+        return [*_on_the_row_path(source.left), *_on_the_row_path(source.right)]
+    if isinstance(source, Values) or (
+        isinstance(source, Alias) and isinstance(source.element, TableClause | FunctionElement)
+    ):
+        return [source]
+    element = getattr(source, 'element', None)
+    if isinstance(element, FromClause):
+        return _on_the_row_path(element)
+    if isinstance(element, Select):
+        return [found for inner in element.get_final_froms() for found in _on_the_row_path(inner)]
+    return []
 
 
 def _rows_from_a_union(source: FromClause) -> bool:

@@ -436,7 +436,7 @@ key; constructing it without one raises `SchemaError`. The key is `unique_key`, 
 of names for a composite key, and it replaces the primary key as the tie-breaker when declared. An OpenSearch key must
 be sortable (not analysed text only). On SQL, without `unique_key` a source must have a primary key, and a subquery
 must select every primary-key column of each table it reads (in a join too, and in a `WHERE` or a scalar subquery),
-an alias of a table counting as a table of its own (a self-join); otherwise constructing it raises `SchemaError`, as it
+an alias of a table on the path its rows come from counting as a table of its own (a self-join); otherwise constructing it raises `SchemaError`, as it
 does for a source whose rows come from a `UNION` (or other compound select), whose reported key another branch can
 repeat, or that reads a table-valued function or a `VALUES` list, which have no key. `_id` cannot be the key: OpenSearch deprecates
 sorting on it; a declared `Column('_id')` shows the document id and is neither searchable nor orderable.
