@@ -6184,13 +6184,15 @@ def test_a_total_cache_of_infinite_ttl_keeps_a_total_as_time_passes(monkeypatch:
 
 def _engine(path: Path, built: str) -> Engine:
     """An engine of the SQLite file ``path``: named by its URL, or connected by a ``creator`` under a URL that names no
-    database, as the connectors of cloud databases build one."""
+    database, as the connectors of cloud databases build one; or a private in-memory database, under its usual URL."""
     if built == 'url':
         return create_engine(f'sqlite:///{path}')
+    if built == 'memory':
+        return create_engine('sqlite:///:memory:')
     return create_engine('sqlite+pysqlite://', creator=lambda: sqlite3.connect(path))
 
 
-@pytest.mark.parametrize('built', ['url', 'creator'])
+@pytest.mark.parametrize('built', ['url', 'creator', 'memory'])
 def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_path: Path, built: str):
     """SPEC-C15.2: two SQLite files holding 4 and 2 rows. The key holds the database URL on every dialect, so
     this proves it for all; under a URL that names no database it holds the engine, whose second database answered
@@ -6207,6 +6209,32 @@ def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_p
             totals.append(cached.fetch_sync(request(*ALL, search={'value': 'red'}), database_session).recordsTotal)
         engine.dispose()
     assert totals == [4, 2]
+
+
+@pytest.mark.parametrize('shape', ['two engines of one URL', 'one engine of a creator'])
+def test_one_database_keeps_sharing_its_total_across_engines_of_its_url_and_requests_of_one_engine(
+    tmp_path: Path, shape: str
+):
+    """SPEC-C15.12: two rows are added after the first count, so a second answer of 4 shows the cached total. Two
+    engines of a URL that names the database share it, as processes sharing a store do; an engine whose URL names
+    none keeps one key across its requests, or its total would never be read again."""
+    path = tmp_path / 'people.db'
+    seeded = create_engine(f'sqlite:///{path}')
+    people.metadata.create_all(seeded)
+    with seeded.begin() as connection:
+        connection.execute(people.insert(), ROWS[:4])
+    built = 'url' if shape == 'two engines of one URL' else 'creator'
+    first = _engine(path, built)
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    params = request(*ALL, search={'value': 'red'})
+    with Session(first) as database_session:
+        before = cached.fetch_sync(params, database_session).recordsTotal
+    with seeded.begin() as connection:
+        connection.execute(people.insert(), ROWS[4:6])
+    second = _engine(path, built) if shape == 'two engines of one URL' else first
+    with Session(second) as database_session:
+        after = cached.fetch_sync(params, database_session).recordsTotal
+    assert (before, after) == (4, 4)
 
 
 async def test_one_table_and_one_cache_never_share_a_total_between_two_async_connections_of_creators(tmp_path: Path):

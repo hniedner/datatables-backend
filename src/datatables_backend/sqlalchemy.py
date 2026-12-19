@@ -719,17 +719,19 @@ def _escape_like(value: str, dialect: Dialect) -> str:
     return escaped if dialect.name == 'oracle' else escaped.replace('[', '\\[')
 
 
+#: The database of a URL that names none: absent, empty, or SQLite's private in-memory database
+_UNNAMED = frozenset({None, '', ':memory:'})
 #: A token of each engine whose URL names no database, for as long as the engine lives
 _ENGINE_TOKENS: weakref.WeakKeyDictionary[Engine, str] = weakref.WeakKeyDictionary()
 
 
 def _database_key(engine: Engine | AsyncEngine) -> str:
     """The database in a cache key: its URL without the password, which several processes share, and, when the URL
-    names no database (an engine of a ``creator``, or of ``connect_args`` that name the database, or an in-memory
-    SQLite), a token of the engine as well, so that two such engines never share a total or a list (PRD-C15). An
+    names no database (an engine of a ``creator``, or of ``connect_args`` that name the database, or SQLite's
+    ``:memory:``), a token of the engine as well, so that two such engines never share a total or a list (PRD-C15). An
     ``AsyncEngine`` is keyed by the sync engine it wraps, which lives as long as it does."""
     url = engine.url.render_as_string(hide_password=True)
-    if engine.url.database:
+    if engine.url.database not in _UNNAMED:
         return url
     synced = cast('Engine', getattr(engine, 'sync_engine', engine))  # AsyncEngine is imported for the checker only
     return f'{url} {_ENGINE_TOKENS.setdefault(synced, uuid.uuid4().hex)}'

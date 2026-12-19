@@ -2895,6 +2895,20 @@ def test_a_total_counted_for_a_scope_is_served_to_that_scope_only():
     assert client.counts == [{'query': {'bool': {'must': [RED]}}}, {'query': {'bool': {'must': [GREEN]}}}]
 
 
+def test_a_scope_value_and_its_text_never_share_a_cached_total():
+    """SPEC-C15.13: as SPEC-C19.10 for the total cache. A scope of `Decimal('1.10')` and one of the text `'1.10'`
+    shared a key, so the second was answered the first one's total."""
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60))
+    client = Scopes({Decimal('1.10'): 4, '1.10': 2})  # type: ignore[dict-item]
+    totals = [
+        cached.fetch_sync(
+            request(*NAMES, search={'value': 'red'}), client, scope={'term': {'team': value}}
+        ).recordsTotal  # type: ignore[arg-type]
+        for value in (Decimal('1.10'), '1.10')
+    ]
+    assert totals == [4, 2]
+
+
 async def test_the_async_fetch_serves_a_total_to_the_scope_it_was_counted_for_too():
     """SPEC-C15.10 through `fetch`, which reads and fills the cache in code of its own."""
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60))
@@ -5069,7 +5083,7 @@ def test_one_options_cache_on_opensearch_keeps_the_lists_of_each_scope_base_filt
 
 
 def test_a_scope_value_and_its_text_never_share_a_cached_list():
-    """SPEC-C19.5, PRD-C15: the key wrote a value JSON has no form for by its `str`, so a server's scope of
+    """SPEC-C19.10, PRD-C15: the key wrote a value JSON has no form for by its `str`, so a server's scope of
     `Decimal('1.10')` and one of the text `'1.10'` shared one key, and the second scope was answered the first one's
     list, though opensearch-py sends the first as the number 1.1, which a keyword field does not hold as `1.10`."""
     cache = OptionsCache(ttl=60)

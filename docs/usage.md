@@ -28,7 +28,7 @@ users = SQLTable(users_table, columns, total_cache=cache)
   the key holds that engine as well, so its totals are never shared with another engine nor with another process.
   Rows scoped by anything else share a total, so give each such scope a cache of its own: a database session's state
   (row-level security, a role, a schema search path, the current database), two engines whose URLs name the same
-  database while their `connect_args` or a `do_connect` hook connect to different ones, OpenSearch's document-level
+  database while a `creator`, their `connect_args` or a `do_connect` hook connect to different ones, OpenSearch's document-level
   security, or a second cluster or MongoDB deployment with the same index, database and collection names.
   [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case.
 - A bound value enters the key by its `repr`, which must not change between requests. A store is handed only a
