@@ -109,7 +109,7 @@ def test_a_cache_answers_every_source_as_no_cache_does(database: tuple[Path, Eng
 
 
 @asynccontextmanager
-async def _async_source(tmp_path: Path, kind: str, mapped: bool) -> AsyncIterator[Any]:
+async def _async_source(tmp_path: Path, kind: str, mapped: bool, ran: list[str] | None = None) -> AsyncIterator[Any]:
     async def attached() -> Any:
         import aiosqlite  # the async driver, present wherever the async tests run
 
@@ -118,6 +118,8 @@ async def _async_source(tmp_path: Path, kind: str, mapped: bool) -> AsyncIterato
         return connection
 
     engine = create_async_engine('sqlite+aiosqlite:///main.db', async_creator=attached)
+    if ran is not None:
+        event.listen(engine.sync_engine, 'before_cursor_execute', lambda *arguments: ran.append(arguments[2]))
     options = OTHER if mapped else {}
     try:
         if kind == 'async-connection':
@@ -168,3 +170,40 @@ async def test_a_refused_request_leaves_an_async_sessions_transaction_as_no_cach
             assert (await table.fetch(refused, session)).errorCode == 'too_many_words'
         await engine.dispose()
     assert began[0] == began[1]
+
+
+#: The request whose second run a cache serves: its total and its SearchPanes list
+SEARCHED = request('id', 'name', 'team', **REQUESTS[1])
+
+
+@pytest.mark.parametrize('kind', list(SYNC_SOURCES))
+def test_a_cache_is_read_through_every_source(database: tuple[Path, Engine], kind: str):
+    """SPEC-C15.23: the second identical request runs fewer statements, through each source. A cache that is never
+    read answers as no cache does, so the property above holds for it too: an `AsyncConnection`, whose options were
+    looked for where it has none, read and kept nothing."""
+    _, engine = database
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60), options_cache=OptionsCache(ttl=60))
+    ran: list[str] = []
+    event.listen(engine, 'before_cursor_execute', lambda *arguments: ran.append(arguments[2]))
+    counts = []
+    for _ in range(2):
+        before = len(ran)
+        with _opened(SYNC_SOURCES[kind](engine, False)) as source:
+            _ = cached.fetch_sync(SEARCHED, source)
+        counts.append(len(ran) - before)
+    assert counts[1] < counts[0], counts
+
+
+@pytest.mark.parametrize('kind', ['async-session-connection', 'async-connection', 'async-scoped-session'])
+async def test_a_cache_is_read_through_every_async_source(database: tuple[Path, Engine], kind: str):
+    """SPEC-C15.23 under `fetch`."""
+    tmp_path, _ = database
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60), options_cache=OptionsCache(ttl=60))
+    ran: list[str] = []
+    counts = []
+    async with _async_source(tmp_path, kind, False, ran) as source:  # one engine: a key is of its pool
+        for _ in range(2):
+            before = len(ran)
+            _ = await cached.fetch(SEARCHED, source)
+            counts.append(len(ran) - before)
+    assert counts[1] < counts[0], counts

@@ -303,8 +303,10 @@ def key_digest(key: str) -> str:
 #: The format of every cache key, in each key: a key of another format is never read, a miss and never a wrong answer
 KEY_FORMAT = 'datatables-backend cache key 2'
 #: A token of each pool or client that names no namespace, by the object's identity (``id``) for as long as it lives:
-#: not by its ``==``, which PyMongo's clients answer by their hosts alone, so two users' clients of one cluster were one
-_TOKENS: dict[int, str] = {}
+#: not by its ``==``, which PyMongo's clients answer by their hosts alone, so two users' clients of one cluster were
+#: one. Each entry keeps a weak reference to its owner: an entry whose owner is another object is stale, as when a
+#: finalizer no longer runs at shutdown and a new object takes the address
+_TOKENS: dict[int, tuple[weakref.ReferenceType[object], str]] = {}
 _TOKENS_LOCK = threading.RLock()  # re-entered by ``_forget`` when a collection runs inside
 
 
@@ -334,20 +336,23 @@ def cache_identity(namespace: str | None, owner: object) -> str | None:
     if namespace is not None:
         return f'namespace {namespace!r}'
     with _TOKENS_LOCK:
-        token = _TOKENS.get(id(owner))
-        if token is None:
+        entry = _TOKENS.get(id(owner))
+        if entry is None or entry[0]() is not owner:
             try:
+                held = weakref.ref(owner)
                 _ = weakref.finalize(owner, _forget, id(owner))
             except TypeError:  # no weak reference to it
                 return None
-            token = _TOKENS[id(owner)] = uuid.uuid4().hex
-    return f'process {token}'
+            entry = _TOKENS[id(owner)] = held, uuid.uuid4().hex
+    return f'process {entry[1]}'
 
 
 def _forget(owner: int) -> None:
-    """Drops the token of an owner that has ended, before another object can take its ``id``."""
+    """Drops the token of an owner that has ended, unless a new owner at its ``id`` holds the entry already."""
     with _TOKENS_LOCK:
-        _ = _TOKENS.pop(owner, None)
+        entry = _TOKENS.get(owner)
+        if entry is not None and entry[0]() is None:
+            del _TOKENS[owner]
 
 
 def cache_key(backend: str, identity: str, *parts: str) -> str:
@@ -370,7 +375,7 @@ def exact_json(value: object) -> str | None:
     try:
         _check_keys(value)
         return json.dumps(value, sort_keys=True, default=_exact)
-    except (_InexactError, TypeError, ValueError):
+    except (_InexactError, TypeError, ValueError, RecursionError):  # RecursionError: nested past Python's depth
         return None
 
 

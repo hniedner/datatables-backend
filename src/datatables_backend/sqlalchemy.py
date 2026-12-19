@@ -793,8 +793,10 @@ def _synced(bind: Engine | Connection | AsyncConnection) -> Engine | Connection:
 
 def _running(source: object) -> Engine | Connection | AsyncConnection | None:
     """A connection the caller passed, whose options the cache key reads: one with an ``engine`` and its execution
-    options (``Connection``, ``AsyncConnection``); None for anything else, which then reads no cache."""
-    has_options = callable(getattr(source, 'get_execution_options', None))
+    options (``Connection``, or an ``AsyncConnection``, whose sync connection holds them); None for anything else,
+    which then reads no cache."""
+    synced = getattr(source, 'sync_connection', None) or source
+    has_options = callable(getattr(synced, 'get_execution_options', None))
     return cast('Connection | AsyncConnection', source) if has_options and hasattr(source, 'engine') else None
 
 
