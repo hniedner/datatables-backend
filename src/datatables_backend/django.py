@@ -165,14 +165,24 @@ class DjangoTable:
         _ = self._table(model._default_manager.all())  # the declaration is checked once, as SQLTable checks it
 
     def fetch_sync(
-        self, params: DTParams, queryset: QuerySet[Model], /, *, cache_namespace: str | None = None
+        self,
+        params: DTParams,
+        queryset: QuerySet[Model],
+        /,
+        *,
+        cache_namespace: str | None = None,
+        ranked: Sequence[object] | None = None,
     ) -> DTResponse:
         """Answer one request from ``queryset``, which selects the rows the request may see. ``cache_namespace`` names
-        the database for the table's caches, which then share entries between processes (PRD-C15).
+        the database for the table's caches, which then share entries between processes (PRD-C15). ``ranked`` is a
+        list of row keys, best first, as ``SQLTable.fetch`` takes it (PRD-F48, PRD-O9): the key is the table's unique
+        key, else the model's primary key.
 
         Raises:
-            TypeError: ``queryset`` is no QuerySet, or ``cache_namespace`` is no ``str``.
-            ValueError: ``cache_namespace`` is empty.
+            TypeError: ``queryset`` is no QuerySet, ``cache_namespace`` is no ``str``, or ``ranked`` is no list or
+                holds a key that is no row key.
+            ValueError: ``cache_namespace`` is empty, ``ranked`` holds more than 256 keys, or the unique key has
+                several columns.
             SchemaError: the table cannot serve ``queryset``: another model's, a sliced or combined one, one of
                 ``values()``, or one that joins over a many-valued relation without ``distinct()`` or an aggregate; or
                 Django's database is not one the table answers (SQLite, PostgreSQL, MySQL, MariaDB).
@@ -180,13 +190,19 @@ class DjangoTable:
         namespace = check_cache_namespace(cache_namespace)
         table = self._table(queryset)
         with _engine(queryset.db).connect() as connection:
-            return table.fetch_sync(params, connection, cache_namespace=namespace)
+            return table.fetch_sync(params, connection, cache_namespace=namespace, ranked=ranked)
 
     async def fetch(
-        self, params: DTParams, queryset: QuerySet[Model], /, *, cache_namespace: str | None = None
+        self,
+        params: DTParams,
+        queryset: QuerySet[Model],
+        /,
+        *,
+        cache_namespace: str | None = None,
+        ranked: Sequence[object] | None = None,
     ) -> DTResponse:
         """``fetch_sync`` in a worker thread, as Django runs its own ORM from async code."""
-        return await sync_to_async(self.fetch_sync)(params, queryset, cache_namespace=cache_namespace)
+        return await sync_to_async(self.fetch_sync)(params, queryset, cache_namespace=cache_namespace, ranked=ranked)
 
     def _table(self, queryset: QuerySet[Model]) -> SQLTable:
         columns = [replace(column, field=self._aliases[column.name]) for column in self._columns]

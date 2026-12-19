@@ -120,18 +120,32 @@ def test_both_tables_have_the_same_public_methods(table: type):
 
 
 @pytest.mark.parametrize('method', ['fetch', 'fetch_sync'])
-@pytest.mark.parametrize('table', TABLES)
+@pytest.mark.parametrize(
+    'table',
+    [
+        SQLTable,
+        pytest.param(
+            SearchTable,
+            marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason='PRD-F48: ranked on SearchTable, #551'),
+        ),
+        pytest.param(
+            MongoTable,
+            marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason='PRD-F48: ranked on MongoTable, #550'),
+        ),
+    ],
+)
 def test_a_table_takes_the_params_and_the_handle_by_position_and_the_scope_by_keyword(table: type, method: str):
-    """SPEC-A12.1: ``fetch(params, handle, /, *, scope=None, cache_namespace=None)`` on every table. The handle is named
-    ``source`` on one and ``client`` on the other, so only its position is common: a caller who passes it by name does
-    not serve both."""
+    """SPEC-A12.1, PRD-F48: ``fetch(params, handle, /, *, scope=None, cache_namespace=None, ranked=None)`` on every
+    table. The handle is named ``source`` on one and ``client`` on the other, so only its position is common: a caller
+    who passes it by name does not serve both."""
     assert call_shape(table, method) == [
         (Parameter.POSITIONAL_ONLY, Parameter.empty),
         (Parameter.POSITIONAL_ONLY, Parameter.empty),
         (Parameter.KEYWORD_ONLY, None),
         (Parameter.KEYWORD_ONLY, None),
+        (Parameter.KEYWORD_ONLY, None),
     ]
-    assert list(inspect.signature(getattr(table, method)).parameters)[-2:] == ['scope', 'cache_namespace']
+    assert list(inspect.signature(getattr(table, method)).parameters)[-3:] == ['scope', 'cache_namespace', 'ranked']
 
 
 def constructor_options(table: type) -> dict[str, Any]:

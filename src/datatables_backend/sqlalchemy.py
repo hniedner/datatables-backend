@@ -21,6 +21,7 @@ from datetime import UTC
 from datetime import date
 from datetime import datetime
 from decimal import Decimal
+from functools import partial
 import ipaddress
 import logging
 import math
@@ -71,7 +72,6 @@ from sqlalchemy.dialects.postgresql import INTERVAL
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import Engine
-from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import FromClause
@@ -127,6 +127,8 @@ from ._plan import listing
 from ._plan import mistake
 from ._plan import option_lists
 from ._plan import plan
+from ._plan import ranked_keys
+from ._plan import ranked_rows
 from ._plan import refused
 from ._plan import too_many_rows
 from ._plan import without_trailing_zeros
@@ -213,6 +215,13 @@ _NULL_IS_LOWEST = frozenset({'mysql', 'mariadb', 'mssql', 'sqlite'})
 _untested_logged: set[tuple[str, str]] = set()
 
 
+#: The ranked list, and the start and the length of the page cut from its rows
+type _Ranking = tuple[tuple[object, ...], int, int]
+#: The label of the key a page in the ranked list's order reads last (PRD-C6). The row is built by position, so a
+#: declared column of the same name changes nothing
+_RANKED_KEY = 'dtb_ranked_key'
+
+
 @dataclass(frozen=True)
 class _Statements:
     total: Select[int]
@@ -233,6 +242,9 @@ class _Statements:
     counts: dict[str, _Counts]
     #: The statements of the own list of each column whose list the answer carries (PRD-R8), by the column's name
     plain: dict[str, _Listed]
+    #: In the ranked list's order (PRD-O9): the list, and the page's start and length, which the page statement, reading
+    #: every match, does not cut. None in any other order
+    ranking: _Ranking | None = None
 
 
 #: The most weight the library's cache of compiled statements holds: 81 to 114 bytes a unit, at most about 23 MB (a
@@ -426,6 +438,7 @@ class SQLTable:
         *,
         scope: SQLColumnExpression[bool] | TextClause | None = None,
         cache_namespace: str | None = None,
+        ranked: Sequence[object] | None = None,
     ) -> DTResponse:
         """Answer one request on an ``AsyncSession`` or ``AsyncConnection``.
 
@@ -439,13 +452,25 @@ class SQLTable:
         a scope taken from the request would let a client choose another user's rows. Column hooks do not apply to it.
         Requests with equal scopes may share a cached total; those with different ones never do (PRD-C15).
 
+        ``ranked`` is a list of row keys, best first, such as a semantic search answers: the rows are those whose
+        unique key it holds, together with every other filter, and with no order in the request they come in the
+        list's order (PRD-F48, PRD-O9). It is a filter, so ``recordsTotal`` and the cached totals do not change. At most
+        256 keys, each taking one condition of the request's budget; the table's unique key must be one column.
+
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
         any statement of the page runs; a refused answer then reads only ColumnControl's lists (PRD-R8). Any other
         failure raises. A request for all rows (``length`` -1) is answered with every row from ``start`` when they are
         at most the ``max_length`` it was read with, and otherwise refused with ``page_out_of_range`` and the counts,
         which alone run before it (PRD-C11).
+
+        Raises:
+            TypeError: ``cache_namespace`` is not a ``str``, or ``ranked`` is no list or holds a key that is no row
+                key of the table (None, unhashable, or of a type the key column cannot hold).
+            ValueError: ``cache_namespace`` is empty, ``ranked`` holds more than 256 keys, or the table's unique
+                key has several columns.
         """
-        return await self._fetch(params, _AsyncSQL(source, check_cache_namespace(cache_namespace)), scope)
+        keys = self._ranked(ranked)
+        return await self._fetch(params, _AsyncSQL(source, check_cache_namespace(cache_namespace)), scope, keys)
 
     def fetch_sync(
         self,
@@ -455,25 +480,40 @@ class SQLTable:
         *,
         scope: SQLColumnExpression[bool] | TextClause | None = None,
         cache_namespace: str | None = None,
+        ranked: Sequence[object] | None = None,
     ) -> DTResponse:
-        """``fetch`` for a ``Session`` or ``Connection``, with the same ``scope`` and ``cache_namespace``.
+        """``fetch`` for a ``Session`` or ``Connection``, with the same ``scope``, ``cache_namespace`` and ``ranked``.
 
         Raises:
-            TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await, or
-                ``cache_namespace`` is not a ``str``.
-            ValueError: ``cache_namespace`` is empty.
+            TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await, or as
+                ``fetch`` raises it.
+            ValueError: as ``fetch`` raises it.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        return drive(self._fetch(params, _SyncSQL(source, check_cache_namespace(cache_namespace)), scope))
+        keys = self._ranked(ranked)
+        return drive(self._fetch(params, _SyncSQL(source, check_cache_namespace(cache_namespace)), scope, keys))
 
-    async def _fetch(self, params: DTParams, waits: _Waits, scope: _Limit | None) -> DTResponse:
+    def _ranked(self, ranked: object) -> tuple[object, ...] | None:
+        """The app's ranked list, checked against the table's key (PRD-F48)."""
+        if ranked is None:
+            return None
+        if len(self._tie_breakers) != 1:
+            raise ValueError(
+                f"ranked needs a unique key of one column, and this table's has {len(self._tie_breakers)}: declare "
+                'unique_key= with one column whose values are unique for every row.'
+            )
+        return ranked_keys(ranked, partial(_key_refusal, self._tie_breakers[0]))
+
+    async def _fetch(
+        self, params: DTParams, waits: _Waits, scope: _Limit | None, ranked: tuple[object, ...] | None
+    ) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``."""
         dialect = _dialect(waits.source, self._source)
         _note_untested(dialect)
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
         try:
-            statements = self._statements(params, dialect, scope, lists)
+            statements = self._statements(params, dialect, scope, lists, ranked)
         except InvalidFilterError as found:
             plain = self._plain(lists.columns(refused=True), scope, dialect)
             return await self._with_lists(refused(params, found), waits, lists, plain, {})
@@ -485,17 +525,39 @@ class SQLTable:
         # row to skip them all. A stored total may be from before rows were added, so its page still runs.
         counted_here = not statements.unfiltered or self._total_cache is None or statements.all_rows
         past_the_end = counted_here and not bounded and params.start >= filtered
-        rows: Sequence[RowMapping] = (
-            () if statements.page is None or past_the_end else (await waits.execute(statements.page)).mappings().all()
+        rows: Sequence[Mapping[str, object]] = (
+            ()
+            if statements.page is None or past_the_end
+            else await self._page(waits, statements.page, statements.ranking)
         )
         response = self._response(params, total, filtered, rows)
         response.recordsFilteredBounded = bounded
         response.searchPanes, kept = await self._option_lists(params, waits, statements, lists.panes)
         return await self._with_lists(response, waits, lists, statements.plain, kept)
 
+    async def _page(self, waits: _Waits, page: _Rows, ranking: _Ranking | None) -> Sequence[Mapping[str, object]]:
+        """The rows of the page. In the ranked list's order (PRD-O9) the statement reads every match, at most one for
+        each key the database finds equal, with the key last; they are ranked here and the window cut from them, and
+        the key goes no further (PRD-C6)."""
+        result = await waits.execute(page)
+        if ranking is None:
+            # A row's keys are the labels of the declared columns, each a `str`; SQLAlchemy types them wider
+            return cast('Sequence[Mapping[str, object]]', result.mappings().all())
+        ranked, start, length = ranking
+        names = [column.name for column in self._columns]
+        rows = ranked_rows(result.all(), ranked, lambda row: row[-1])
+        return [dict(zip(names, row[:-1], strict=True)) for row in rows[start : start + length]]
+
     # -- building ---------------------------------------------------------------------------------------------------
 
-    def _statements(self, params: DTParams, dialect: Dialect, scope: _Limit | None, lists: Listing) -> _Statements:
+    def _statements(
+        self,
+        params: DTParams,
+        dialect: Dialect,
+        scope: _Limit | None,
+        lists: Listing,
+        ranked: tuple[object, ...] | None,
+    ) -> _Statements:
         """Every statement of the request, built before any runs: a bad filter never leaves a half-run query.
 
         Raises:
@@ -503,7 +565,7 @@ class SQLTable:
                 conditions built here. It is raised in one place, once every condition is built.
         """
         mistakes = Mistakes()
-        request = plan(params, self._columns, self._describe, mistakes)
+        request = plan(params, self._columns, self._describe, mistakes, ranked)
         total = select(func.count()).select_from(self._source)
         limits = self._limits(scope)
         total = total.where(*limits)
@@ -512,8 +574,10 @@ class SQLTable:
             self._source
         )
         filtered_rows = filtered_rows.where(*limits)
+        # The ranked list is a filter as any other, under every count (PRD-F48)
+        listed = [] if request.ranked is None else [self._tie_breakers[0].in_(request.ranked)]
         built = self._conditions(request, dialect, mistakes)
-        conditions = [condition for _, condition in built]
+        conditions = [*(condition for _, condition in built), *listed]
         filtered_rows = filtered_rows.where(*conditions)
         mistakes.raise_first()
         # A bounded count reads at most one match past the bound (PRD-C20)
@@ -523,9 +587,9 @@ class SQLTable:
         all_rows = params.length == ALL_ROWS
         length = params.max_length if all_rows else params.length
         length = bounded_length(length, params.start, self._bound, filters=bool(conditions))
-        page = self._ordered(filtered_rows, request, dialect).offset(params.start).limit(length) if length else None
+        page, ranking = self._paged(filtered_rows, request, dialect, params.start, length)
         last_key, last = request.last_pane or (None, None)
-        without_last = [condition for node, condition in built if node is not last]
+        without_last = [*(condition for node, condition in built if node is not last), *listed]
         counts = {
             key: (column, *self._counted_list(column, limits, without_last if key == last_key else conditions, dialect))
             for key, column in lists.panes.items()
@@ -539,7 +603,21 @@ class SQLTable:
             all_rows=all_rows,
             counts=counts,
             plain=plain,
+            ranking=ranking,
         )
+
+    def _paged(
+        self, rows: _Rows, request: Plan, dialect: Dialect, start: int, length: int
+    ) -> tuple[_Rows | None, _Ranking | None]:
+        """The page's statement, None for a page of no row. In the ranked list's order (PRD-O9) it reads every match
+        in the tie-breaker's order, with the key last, and the page is cut once they are ranked: the list's at most
+        256 keys bound the rows read, as each key matches at most one row of a unique key."""
+        if not length:
+            return None, None
+        if request.ranked is None or not request.by_rank:
+            return self._ordered(rows, request, dialect).offset(start).limit(length), None
+        keyed = rows.add_columns(self._tie_breakers[0].label(_RANKED_KEY))
+        return self._ordered(keyed, request, dialect), (request.ranked, start, length)
 
     def _limits(self, scope: _Limit | None) -> list[_Limit]:
         """The base filter and the scope, those that are set."""
@@ -828,7 +906,9 @@ class SQLTable:
             return total, total
         return total, (await waits.execute(statements.filtered)).scalar_one()
 
-    def _response(self, params: DTParams, total: int, filtered: int, rows: Sequence[RowMapping]) -> DTResponse:
+    def _response(
+        self, params: DTParams, total: int, filtered: int, rows: Sequence[Mapping[str, object]]
+    ) -> DTResponse:
         return DTResponse(
             draw=params.draw,
             recordsTotal=total,
@@ -838,6 +918,18 @@ class SQLTable:
 
 
 # -- SQL helpers ---
+
+
+def _key_refusal(key_column: _Expr, key: object) -> str | None:
+    """Why ``key_column`` cannot hold ``key`` of a ranked list (PRD-F48), or None. An integer or a text column says it,
+    as a driver would bind such a key as some other value or compare it as text; a ``TypeDecorator``'s own binding
+    decides what it takes, and so does every other type, so they take any key."""
+    key_type = key_column.type
+    if isinstance(key_type, Integer) and (isinstance(key, bool) or not isinstance(key, int)):
+        return 'the key column holds whole numbers, so pass each key as an int'
+    if isinstance(key_type, String) and not isinstance(key_type, Enum) and not isinstance(key, str):
+        return 'the key column holds text, so pass each key as a str'
+    return None
 
 
 def _whole(value: object) -> int:
