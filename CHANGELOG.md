@@ -10,12 +10,18 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - `SQLTable` asks for `unique_key` when its source joins a table with an alias of itself and keeps one side's key, or
   reads a table-valued function (`json_each`, `unnest`) or a `VALUES` list: their rows repeat the key, and a page
   could show a row twice and skip another (#528).
+- `DjangoTable`: an aggregate in `annotations` (`Count('tags')`) counts each row's own related values when the
+  request's QuerySet filters across a many-valued relation; it was multiplied by, or narrowed to, the rows that filter
+  joined (#523).
+- `DjangoTable`: a `distinct('field')` QuerySet (PostgreSQL's `DISTINCT ON`) answers the row its `order_by` picks; the
+  table's own order replaced that order, so any row of each group could be kept (#524).
+- `DjangoTable`: the QuerySet's SQL reaches the database as Django wrote it. A colon in a literal of SQL of the app's
+  own (`extra()`, `RawSQL`), such as `' :ab:'` or `'\:ab'`, was changed on its way (#525).
 
 ### Documentation
 
 - On MongoDB, searching or listing a field of ObjectIds under a string column is stated as not supported, with the
   `search_value` hook as the way to an exact match (#526).
-
 - The example's DataTables 3 pages, and the versions the coverage page lists as tested, move from DataTables 3.1.6 to
   3.1.8. The requests 3.1.8 sends on those pages, captured again, are the same as 3.1.6's.
 
