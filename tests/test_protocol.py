@@ -4,9 +4,13 @@ import json
 import logging
 import tracemalloc
 from typing import Any
+from typing import NamedTuple
 
 from pydantic import BaseModel
 from pydantic import ValidationError
+from pydantic import computed_field
+from pydantic import field_serializer
+from pydantic_core import PydanticSerializationError
 import pytest
 
 from datatables_backend import BuilderCriterion
@@ -23,6 +27,8 @@ from datatables_backend import parse_request
 from datatables_backend.protocol import InvalidFilterError
 
 from .conftest import BRACKETED
+from .conftest import Wrapped
+from .conftest import WrappedModel
 from .conftest import cost
 from .conftest import form_request
 from .conftest import logged_text
@@ -1917,3 +1923,113 @@ def test_a_dumps_include_and_exclude_reach_inside_the_rows():
     answer = DTResponse(draw=1, data=[{'a': 1, 'b': b'\xff'}, {'a': 2, 'b': b'ok'}])
     assert answer.model_dump(exclude={'data': {'__all__': {'b'}}})['data'] == [{'a': 1}, {'a': 2}]
     assert answer.model_dump(include={'data': {0: {'b'}}})['data'] == [{'b': 'ff'}]
+
+
+def test_a_cell_no_json_can_hold_is_refused_naming_its_column_its_type_and_the_fix():
+    """SPEC-R1.3: a value Pydantic cannot write made the dump fail with "Unable to serialize unknown type", which names
+    neither the column nor what to do; the message names the column, the innermost value's type (inside a mapping, a
+    list and a tuple) and the fix, wherever on the page the value is."""
+
+    class Stamp:
+        """A value of an app's own type that Pydantic does not know."""
+
+    answer = DTResponse(
+        draw=1,
+        data=[{'id': 1, 'stamp': None, 'note': 'a'}, {'id': 2, 'stamp': {'at': [(Stamp(),)]}, 'note': 'b'}],
+    )
+    with pytest.raises(PydanticSerializationError) as refused:
+        answer.model_dump_json()
+    assert (
+        'The column "stamp" holds a test_a_cell_no_json_can_hold_is_refused_naming_its_column_its_type_and_the_fix.'
+        '<locals>.Stamp, which no JSON can hold. Cast the column in SQL (or the field in the index or collection) to '
+        'a type the database writes as text or a number, or shape the value with RowHooks(shape=...).'
+    ) in str(refused.value)
+
+
+@pytest.mark.parametrize('blob', [b'\x00\xff', b'abc\xe2\x82'], ids=['not-utf-8', 'cut-utf-8'])
+@pytest.mark.parametrize('holder', [Wrapped, WrappedModel], ids=['dataclass', 'model'])
+def test_a_dataclass_or_a_model_holding_bytes_not_utf_8_is_refused_naming_its_column(holder: Any, blob: bytes):
+    """SPEC-R1.3: the library does not look into a dataclass or a model, so bytes inside one that are not UTF-8 (or a
+    UTF-8 sequence cut short, which Pydantic words otherwise) fail the dump naming the column and the fix, not with a
+    bare UnicodeDecodeError."""
+    answer = DTResponse(draw=1, data=[{'blob': holder(blob=blob)}])
+    with pytest.raises(
+        PydanticSerializationError, match=r'The column "blob" holds a Wrapped.*RowHooks\(shape=\.\.\.\)'
+    ):
+        answer.model_dump_json()
+
+
+class Pair(NamedTuple):
+    """A named tuple a row hook may return, or psycopg for a composite type."""
+
+    left: object
+    right: object
+
+
+def test_a_set_and_a_mapping_key_of_binary_values_are_written_as_text():
+    """SPEC-R1.3: a set or frozenset (a pickled value, a row hook's), a named tuple and a mapping's key hold binary
+    values too, written as their text or as hex like any other (SPEC-R1.2), each alone in its row, so no other cell
+    makes the row be walked; a key whose value is None too. Two members of a set that read alike once they are text are
+    both written."""
+    answer = DTResponse(
+        draw=1,
+        data=[
+            {'flags': {b'\xff'}},
+            {'flags': frozenset({b'\xff'})},
+            {'by': {b'\xff': 1}},
+            {'by': {b'\xff': None}},
+            {'pair': Pair(b'\xff', 1)},
+            {'flags': {b'a', 'a'}},
+        ],
+    )
+    assert json.loads(answer.model_dump_json())['data'] == [
+        {'flags': ['ff']},
+        {'flags': ['ff']},
+        {'by': {'ff': 1}},
+        {'by': {'ff': None}},
+        {'pair': ['ff', 1]},
+        {'flags': ['a', 'a']},
+    ]
+
+
+def test_a_mapping_whose_keys_would_read_alike_as_text_is_refused_not_merged():
+    """SPEC-R1.3: a binary key and a text key that read alike once the binary one is hex (`{b'\\xff': 1, 'ff': 2}`)
+    would merge into one entry and drop the other; the mapping is left as it is, so the dump fails naming the column."""
+    answer = DTResponse(draw=1, data=[{'by': {b'\xff': 1, 'ff': 2}}])
+    with pytest.raises(PydanticSerializationError, match='The column "by" holds a bytes, which no JSON can hold'):
+        answer.model_dump_json()
+
+
+def test_an_apps_own_decode_error_in_to_dict_is_its_own_not_a_value_with_no_json_form():
+    """SPEC-R1.3: a computed field of the app's that decodes stored bytes that are not UTF-8 fails `to_dict()` with the
+    app's own UnicodeDecodeError, which Pydantic hands the serializer as it is in a python-mode dump; it is the app's
+    bug, not a value with no JSON form (`to_dict()` writes any bytes), so it is not answered with advice to cast the
+    column."""
+
+    class Labelled(BaseModel):
+        raw: bytes
+
+        @computed_field
+        @property
+        def label(self) -> str:
+            return self.raw.decode()
+
+    with pytest.raises(PydanticSerializationError, match='unexpected end of data') as raised:
+        DTResponse(draw=1, data=[{'item': Labelled(raw=b'caf\xe9')}]).to_dict()
+    assert 'which no JSON can hold' not in str(raised.value)
+
+
+def test_a_failure_inside_a_serializer_of_the_apps_own_is_pydantics_unchanged():
+    """SPEC-R1.3: only a value with no JSON form is named as one; a serializer of the app's own that fails is the app's
+    bug, and its own message reaches the developer, not advice to cast the column."""
+
+    class Reading(BaseModel):
+        value: int = 1
+
+        @field_serializer('value')
+        def _broken(self, value: int) -> int:
+            raise ValueError('the reading cannot be written')
+
+    with pytest.raises(PydanticSerializationError, match='the reading cannot be written') as raised:
+        DTResponse(draw=1, data=[{'reading': Reading()}]).model_dump_json()
+    assert 'which no JSON can hold' not in str(raised.value)

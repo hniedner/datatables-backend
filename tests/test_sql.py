@@ -39,6 +39,7 @@ from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Date
 from sqlalchemy import DateTime
+from sqlalchemy import Double
 from sqlalchemy import Enum
 from sqlalchemy import Float
 from sqlalchemy import Integer
@@ -46,10 +47,15 @@ from sqlalchemy import Interval
 from sqlalchemy import LargeBinary
 from sqlalchemy import MetaData
 from sqlalchemy import Numeric
+from sqlalchemy import PickleType
 from sqlalchemy import PrimaryKeyConstraint
+from sqlalchemy import SmallInteger
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Text
 from sqlalchemy import Time
+from sqlalchemy import Unicode
+from sqlalchemy import UnicodeText
 from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import case
@@ -71,6 +77,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects import registry
 from sqlalchemy.dialects import sqlite
 from sqlalchemy.dialects.mysql import mariadbconnector
+from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
 from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import Engine
@@ -130,6 +137,8 @@ from .conftest import labelled
 from .conftest import nested
 from .conftest import people
 from .conftest import request
+from .conftest import unwritten
+from .conftest import unwritten_async
 from .conftest import zones_back_on_oracle
 
 ALL = ('id', 'name', 'email', 'age', 'born', 'seen', 'team')
@@ -9055,3 +9064,215 @@ def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_
             session.rollback()
             raised.append((repr(sql_type), body, str(error.orig)[:80]))
     assert (raised, codes <= {None, *ERROR_CODES}) == ([], True), (raised, codes)
+
+
+#: A column of `_storable` the server fills in itself (a rowversion), so the row is inserted without it
+GENERATED = object()
+
+
+def _storable(dialect: str, driver: str) -> list[tuple[TypeEngine[Any], object]]:
+    """Every column type that ``dialect``'s SQLAlchemy module exports and a table can hold, each with one real value to
+    store: the generic types and the dialect's own. Left out, as they cannot be created or hold a value without more
+    than the table, or not on every server of the leg: PostgreSQL's HSTORE and CITEXT (an extension), its ENUM and
+    DOMAIN (a named type that outlives the table; the generic Enum is not native for that reason); SQL Server's
+    SQL_VARIANT (pyodbc reads none), and TEXT, NTEXT and IMAGE (deprecated, and the driver reads them as text or bytes
+    as the types above do); Oracle's LONG, ROWID and BFILE, and VECTOR (Oracle 23ai; SQLAlchemy 2.0.31 has
+    none); MariaDB's INET4 and INET6 (the MySQL legs share its list); SQLite's JSONB (SQLite 3.45; SQLAlchemy 2.0.31 has none); DuckDB's STRUCT, MAP and UNION (a type with
+    parameters of its own); the generic Time on Oracle, which has no TIME type. SQLAlchemy has no multirange adapter for
+    psycopg2, so a multirange is stored there from its text (and psycopg2 reads it as text)."""
+
+    def multirange(*ranges: Range[Any]) -> object:
+        if driver != 'psycopg2':
+            return list(ranges)
+        return '{' + ','.join(f'["{each.lower}","{each.upper}")' for each in ranges) + '}'
+
+    stamp, day, clock = datetime(2026, 7, 14, 20, 0, 5), date(2026, 7, 14), day_time(20, 0, 5)
+    aware = stamp.replace(tzinfo=UTC)
+    token = uuid.UUID('12345678-1234-5678-1234-567812345678')
+    blob = b'\x00\xff\x00\x01'
+    generic: list[tuple[TypeEngine[Any], object]] = [
+        (Integer(), 1),
+        (BigInteger(), 3_000_000_000),
+        (SmallInteger(), 7),
+        (Float(), 1.5),
+        (Double(), 2.5),
+        (Numeric(10, 2), Decimal('12.50')),
+        (Boolean(), True),
+        (String(20), 'text'),
+        (Text(), 'long text'),
+        (Unicode(20), 'ünï'),
+        (UnicodeText(), 'ünï long'),
+        (Date(), day),
+        (DateTime(), stamp),
+        (Time(), clock),
+        (Interval(), timedelta(days=1, seconds=5)),
+        (LargeBinary(), blob),
+        (JSON(), {'a': [1, 2]}),
+        (Uuid(), token),
+        (Enum('low', 'high', name='dtb_test_stamps_level', create_constraint=True, native_enum=False), 'low'),
+        (PickleType(), {b'\x00\xff'}),  # what it unpickles to is the app's own object: here a set that holds bytes
+    ]
+    if dialect in ('postgresql', 'oracle', 'sqlite'):
+        generic.append((DateTime(timezone=True), aware))
+    own: dict[str, list[tuple[TypeEngine[Any], object]]] = {
+        'postgresql': [
+            (postgresql.INET(), '10.0.0.1'),
+            (postgresql.CIDR(), '10.0.0.0/8'),
+            (postgresql.MACADDR(), '08:00:2b:01:02:03'),
+            (postgresql.MACADDR8(), '08:00:2b:01:02:03:04:05'),
+            (postgresql.BIT(3), '101'),
+            (postgresql.MONEY(), '1.50'),
+            (postgresql.JSON(), {'a': 1}),
+            (postgresql.JSONB(), {'a': 1}),
+            (postgresql.ARRAY(String(10)), ['a', 'b']),
+            (postgresql.ARRAY(Integer()), [1, 2]),
+            (postgresql.INTERVAL(), timedelta(days=1)),
+            (postgresql.INT4RANGE(), Range(1, 5)),
+            (postgresql.INT8RANGE(), Range(1, 5)),
+            (postgresql.NUMRANGE(), Range(Decimal('1.5'), Decimal('2.5'))),
+            (postgresql.TSRANGE(), Range(stamp, stamp + timedelta(days=1))),
+            (postgresql.TSTZRANGE(), Range(aware, aware + timedelta(days=1))),
+            (postgresql.DATERANGE(), Range(day, day + timedelta(days=3))),
+            (postgresql.INT4MULTIRANGE(), multirange(Range(1, 3), Range(5, 9))),
+            (postgresql.INT8MULTIRANGE(), multirange(Range(1, 3), Range(5, 9))),
+            (postgresql.NUMMULTIRANGE(), multirange(Range(Decimal('1.5'), Decimal('2.5')))),
+            (postgresql.TSMULTIRANGE(), multirange(Range(stamp, stamp + timedelta(days=1)))),
+            (postgresql.TSTZMULTIRANGE(), multirange(Range(aware, aware + timedelta(days=1)))),
+            (postgresql.DATEMULTIRANGE(), multirange(Range(day, day + timedelta(days=3)))),
+            (postgresql.UUID(), token),
+            (postgresql.TSVECTOR(), 'a b'),
+            (postgresql.TSQUERY(), 'a & b'),
+            (postgresql.REGCLASS(), 'pg_class'),
+            (postgresql.REGCONFIG(), 'english'),
+            (postgresql.JSONPATH(), '$.a'),
+            (postgresql.OID(), 12),
+            (postgresql.BYTEA(), blob),
+            (postgresql.DOUBLE_PRECISION(), 1.5),
+            (postgresql.REAL(), 1.5),
+        ],
+        'mysql': [
+            (mysql.YEAR(), 2026),
+            (mysql.BIT(3), 5),
+            (mysql.JSON(), {'a': 1}),
+            (mysql.SET('a', 'b'), {'a', 'b'}),
+            (mysql.ENUM('a', 'b'), 'a'),
+            (mysql.BINARY(4), blob),
+            (mysql.VARBINARY(4), blob),
+            (mysql.TINYBLOB(), blob),
+            (mysql.BLOB(), blob),
+            (mysql.MEDIUMBLOB(), blob),
+            (mysql.LONGBLOB(), blob),
+            (mysql.TINYTEXT(), 'tiny'),
+            (mysql.MEDIUMTEXT(), 'medium'),
+            (mysql.LONGTEXT(), 'long'),
+            (mysql.TINYINT(), 3),
+            (mysql.MEDIUMINT(), 3),
+            (mysql.DOUBLE(), 1.5),
+            (mysql.DECIMAL(10, 2), Decimal('1.50')),
+            (mysql.DATETIME(fsp=6), stamp),
+            (mysql.TIMESTAMP(), stamp),
+            (mysql.TIME(), timedelta(hours=20, seconds=5)),
+        ],
+        'mssql': [
+            (mssql.MONEY(), Decimal('1.50')),
+            (mssql.SMALLMONEY(), Decimal('1.50')),
+            (mssql.BIT(), True),
+            (mssql.UNIQUEIDENTIFIER(), token),
+            (mssql.DATETIMEOFFSET(), aware),
+            (mssql.DATETIME2(), stamp),
+            (mssql.SMALLDATETIME(), stamp.replace(second=0)),
+            (mssql.TIME(), clock),
+            (mssql.TINYINT(), 3),
+            (mssql.REAL(), 1.5),
+            (mssql.VARBINARY(None), blob),
+            (mssql.BINARY(4), blob),
+            (mssql.XML(), '<a/>'),
+            (mssql.JSON(), {'a': 1}),
+            (mssql.ROWVERSION(), GENERATED),  # no insert can write one: the answer carries the server's own
+        ],
+        'oracle': [
+            (oracle.BINARY_DOUBLE(), 1.5),
+            (oracle.BINARY_FLOAT(), 1.5),
+            (oracle.RAW(16), blob),
+            (oracle.INTERVAL(), timedelta(days=1, seconds=5)),
+            (oracle.BLOB(), blob),
+            (oracle.CLOB(), 'clob'),
+            (oracle.NCLOB(), 'nclob'),
+            (oracle.NUMBER(10, 2), Decimal('12.50')),
+            (oracle.VARCHAR2(20), 'varchar2'),
+            (oracle.NVARCHAR2(20), 'nvarchar2'),
+            (oracle.DATE(), stamp),
+            (oracle.TIMESTAMP(timezone=True), aware),
+        ],
+        'sqlite': [(sqlite.JSON(), {'a': 1}), (sqlite.DATETIME(), stamp), (sqlite.DATE(), day), (sqlite.TIME(), clock)],
+    }
+    own['mariadb'] = own['mysql']
+    if dialect == 'duckdb':
+        from duckdb_engine import datatypes as duck  # pyright: ignore[reportMissingImports]  # the duckdb group
+
+        own['duckdb'] = [
+            (duck.UTinyInteger(), 3),
+            (duck.USmallInteger(), 3),
+            (duck.UInteger(), 3),
+            (duck.UBigInteger(), 3),
+            (duck.HugeInteger(), 3),
+        ]
+    kept = [
+        (sql_type, value) for sql_type, value in generic if not (dialect == 'oracle' and isinstance(sql_type, Time))
+    ]
+    return [*kept, *own.get(dialect, [])]
+
+
+def _stamped(session: Session) -> tuple[Table, list[str], list[TypeEngine[Any]]]:
+    """`dtb_test_stamps` with one column of each storable type and one row holding the values, committed."""
+    dialect = session.get_bind().dialect
+    cases = _storable(dialect.name, dialect.driver)
+    stamped = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        *(SQLColumn(f'c{number}', sql_type) for number, (sql_type, _) in enumerate(cases)),
+    )
+    stamped.create(session.connection())
+    session.execute(
+        stamped.insert(),
+        [{'id': 1, **{f'c{number}': value for number, (_, value) in enumerate(cases) if value is not GENERATED}}],
+    )
+    session.commit()  # kept when a case fails and its transaction is rolled back
+    return stamped, [f'c{number}' for number in range(len(cases))], [sql_type for sql_type, _ in cases]
+
+
+def test_every_column_type_of_a_dialect_answers_a_page_that_serialises_or_fails_with_the_fix(session: Session):
+    """SPEC-R1.3: a table with a column of every type the dialect's SQLAlchemy module exports and a table can hold
+    (`_storable`), each holding a real value, answers a page that `model_dump_json()` and `to_dict()` write, or the
+    fetch fails with an error that names the declared column and `RowHooks(shape=...)` (or the cast in SQL): never
+    Pydantic's bare serialisation error. Which of the two each type gets is not pinned here: the driver decides what
+    Python value it reads. Each type is fetched alone, so one failure does not hide another; the run collects them
+    all."""
+    stamped, names, sql_types = _stamped(session)
+    failures = []
+    for name, sql_type in zip(names, sql_types, strict=True):
+        columns = SQLTable(stamped, [Column('id'), Column(name)])
+        problem = unwritten(lambda columns=columns, name=name: columns.fetch_sync(request('id', name), session), name)
+        if problem:
+            session.rollback()
+            failures.append((repr(sql_type), problem))
+    assert failures == []
+
+
+async def test_every_column_type_of_a_dialect_answers_an_async_page_that_serialises_or_fails_with_the_fix(
+    session: Session, async_session: AsyncSession
+):
+    """SPEC-R1.3: the same table through an `AsyncSession`: the async driver gives other Python values for some types
+    (asyncpg's `BitString` and `Range`, aiomysql's and asyncmy's own), and each is written or refused with the fix."""
+    stamped, names, sql_types = _stamped(session)
+    failures = []
+    for name, sql_type in zip(names, sql_types, strict=True):
+        columns = SQLTable(stamped, [Column('id'), Column(name)])
+        problem = await unwritten_async(
+            lambda columns=columns, name=name: columns.fetch(request('id', name), async_session), name
+        )
+        if problem:
+            await async_session.rollback()
+            failures.append((repr(sql_type), problem))
+    assert failures == []

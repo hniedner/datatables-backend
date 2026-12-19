@@ -41,8 +41,11 @@ from datatables_backend import TotalCache
 from datatables_backend import parse_request
 from datatables_backend.mongodb import MongoTable
 
+from .conftest import Wrapped
+from .conftest import WrappedModel
 from .conftest import criterion
 from .conftest import many
+from .conftest import refusal
 from .conftest import request
 
 COLUMNS = [
@@ -823,6 +826,58 @@ async def test_a_row_hook_receives_bson_values_as_pymongo_gives_them(mode: str):
     response = await fetch(table, request('id', 'blob', 'pattern'), database(mode, document))
     assert seen == [{'id': 1, 'blob': b'\x00\xff', 'pattern': Regex('^a', 'i')}]
     assert response.data == [{'id': 1, 'blob': '00ff'}]
+
+
+#: What `written_cell` answers for a cell whose dump fails with an error that names the column and the fix
+REFUSED = 'refused, naming the column and RowHooks(shape=...)'
+
+#: Cells a row hook may return, each holding bytes that are no UTF-8 (no JSON form as they are), by what they are, with
+#: what the answer writes for each: the bytes as hex (PRD-R1), or REFUSED inside a dataclass or a model, which the
+#: library does not look into
+HOOK_CELLS: dict[str, tuple[Callable[[], object], object]] = {
+    'bytes': (lambda: b'\x00\xff', '00ff'),
+    'set': (lambda: {b'\x00\xff'}, ['00ff']),
+    'frozenset': (lambda: frozenset({b'\x00\xff'}), ['00ff']),
+    'dict-bytes-key': (lambda: {b'\x00\xff': 1}, {'00ff': 1}),
+    'dataclass': (lambda: Wrapped(b'\x00\xff'), REFUSED),
+    'model': (lambda: WrappedModel(blob=b'\x00\xff'), REFUSED),
+}
+
+
+def written_cell(fetch: Callable[[], Any], column: str) -> object:
+    """What the answer of ``fetch`` writes for ``column`` in its first row by `model_dump_json()`, after `to_dict()`
+    did not fail either; REFUSED where the fetch or the dump fails with an error that names the ``column`` and the fix.
+    Any other error is raised."""
+    try:
+        response = fetch()
+        response.to_dict()
+        written = json.loads(response.model_dump_json())
+    except Exception as error:  # a refusal is one outcome; any other error is the test's failure
+        if refusal(error, column) is None:
+            return REFUSED
+        raise
+    return written['data'][0][column]
+
+
+#: Where a MongoTable writes a hook's cell otherwise: bytes as Extended JSON, as it does BSON binary data (#540)
+MONGO_WRITES = {'bytes': {'$binary': {'base64': 'AP8=', 'subType': '00'}}}
+
+
+@pytest.mark.parametrize('cell', HOOK_CELLS)
+def test_a_cell_a_row_hook_returns_is_written_or_refused_with_the_fix(cell: str):
+    """SPEC-R1.3: a hook returns a cell holding bytes that are not UTF-8 (bytes, a set or frozenset of them, a dict
+    keyed by them, a dataclass or a model that holds them), and MongoDB's Extended JSON runs after the hook: bytes alone
+    are Extended JSON, as BSON binary data is, while in a set or as a mapping's key they are hex (PRD-R1); a dataclass or a model that holds them fails the dump with an error that names the declared
+    column and `RowHooks(shape=...)`, never Pydantic's bare serialisation error."""
+    hooked = MongoTable(
+        'people',
+        [Column('id', field='_id', type='number'), Column('blob')],
+        row_hooks=RowHooks(shape=lambda row: {**row, 'blob': HOOK_CELLS[cell][0]()}),
+    )
+    document = {'_id': 1, 'blob': 'x'}
+    db = database('sync', document)
+    written = written_cell(lambda: hooked.fetch_sync(request('id', 'blob'), db), 'blob')  # type: ignore[arg-type]
+    assert written == MONGO_WRITES.get(cell, HOOK_CELLS[cell][1])
 
 
 # -- a column of several values (`many=True`, #489) ---

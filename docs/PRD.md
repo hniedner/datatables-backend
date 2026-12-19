@@ -1814,9 +1814,11 @@ no mapping), never their values.
 
 Each row is a dict keyed by the client-facing names.
 
-Every dump of an answer writes a binary value of a row (`bytes`, `bytearray`, `memoryview`, inside lists and mappings
-too) as its text where it is UTF-8 and as hex where it is not; the answer's `data` keeps the values as the rows hold
-them.
+Every dump of an answer writes a binary value of a row (`bytes`, `bytearray`, `memoryview`, inside lists, tuples, sets
+and mappings too, a mapping's keys among them) as its text where it is UTF-8 and as hex where it is not; the answer's
+`data` keeps the values as the rows hold them. A value of a row that no JSON can hold fails the JSON dump with a
+message that names the column, the value's type and the fix (a cast, or a row hook), never Pydantic's bare "unknown
+type".
 
 - **Reason:** The client never sees backend field names. A binary value that is no UTF-8 has no JSON form, so the
   answer could not be written at all; hex is how a person reads the true-binary columns of real schemas (hashes,

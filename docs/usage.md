@@ -162,8 +162,12 @@ users = SQLTable(
   `0x00000000000007D1` is written as `00000000000007d1`. For one shape, cast the column in SQL (a `func.encode` or
   `func.hex`, say) or shape the value in a row hook. Every dump does this, `to_dict()` too; `response.data` keeps the
   values the rows hold. MongoDB's binary data is its Extended JSON instead ([MongoDB](#mongodb)).
+- A value no JSON can hold (an object of the app's own type, say) fails the JSON dump with a message that names the
+  column, the value's type and the fix: `The column "stamp" holds a Stamp, which no JSON can hold. Cast the column in
+  SQL (or the field in the index or collection) to a type the database writes as text or a number, or shape the value
+  with RowHooks(shape=...).` Pydantic raises it inside its own `PydanticSerializationError`.
 
-Source: the docstring of `RowHooks`.
+Source: the docstrings of `RowHooks` and of `DTResponse`'s `data` serializer.
 
 ## Page length
 
