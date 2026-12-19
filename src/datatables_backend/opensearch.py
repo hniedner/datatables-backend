@@ -698,7 +698,7 @@ class SearchTable:
         count: _CountBody = {'query': _all(limits)}
         flipped = _sort(request, self._unique_key, flip=True) if counted else []
         key = (
-            key_digest(f'{self._index} {json.dumps(limits, sort_keys=True, default=repr)}')
+            key_digest(f'{self._index} {json.dumps(limits, sort_keys=True, default=_tagged)}')
             if self._total_cache is not None
             else ''
         )
@@ -890,7 +890,7 @@ class SearchTable:
         """The options cache's key of a column's list: the index and the column's own list search under ``query``,
         the base filter and the scope, so two scopes never share a list (PRD-C19)."""
         body = self._list_body((('', column),), query)
-        return key_digest(f'{self._index} {json.dumps(body, sort_keys=True, default=repr)}')
+        return key_digest(f'{self._index} {json.dumps(body, sort_keys=True, default=_tagged)}')
 
     def _lists(
         self, answer: Mapping[str, object], lists: Sequence[tuple[str, Column]], query: _Query
@@ -1827,3 +1827,9 @@ def _unread(fields: Mapping[str, object], counts: Mapping[str, int | None]) -> l
     if 'timed_out' in fields and not isinstance(fields['timed_out'], bool):
         unreadable.append('timed_out')
     return unreadable
+
+
+def _tagged(value: object) -> object:
+    """A value JSON has no form for, in a cache key: its type and its ``repr`` under a key no query holds, so that it
+    shares a key with no text and no number (``Decimal('1.10')`` is sent as 1.1; PRD-C15)."""
+    return {'\u0000dtb': [type(value).__qualname__, repr(value)]}

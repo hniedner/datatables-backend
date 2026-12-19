@@ -5085,12 +5085,14 @@ def test_one_options_cache_on_opensearch_keeps_the_lists_of_each_scope_base_filt
 def test_a_scope_value_and_its_text_never_share_a_cached_list():
     """SPEC-C19.10, PRD-C15: the key wrote a value JSON has no form for by its `str`, so a server's scope of
     `Decimal('1.10')` and one of the text `'1.10'` shared one key, and the second scope was answered the first one's
-    list, though opensearch-py sends the first as the number 1.1, which a keyword field does not hold as `1.10`."""
+    list, though opensearch-py sends the first as the number 1.1, which a keyword field does not hold as `1.10`. Keyed
+    by its `repr`, it shared one with the text `"Decimal('1.10')"`."""
     cache = OptionsCache(ttl=60)
     client = PanesClient()
     scoped = cached_panes_table(cache, options=('colour',))
-    asked = [lists_searched(scoped, client, scope={'term': {'code': value}}) for value in (Decimal('1.10'), '1.10')]
-    assert [len(searches) for _, searches in asked] == [1, 1]
+    values = (Decimal('1.10'), '1.10', repr(Decimal('1.10')))  # its text, and the text of its repr
+    asked = [lists_searched(scoped, client, scope={'term': {'code': value}}) for value in values]
+    assert [len(searches) for _, searches in asked] == [1, 1, 1]
 
 
 def test_a_cached_column_over_max_options_on_opensearch_is_not_searched_again_and_warns_once_per_ttl(

@@ -1487,8 +1487,8 @@ refused when the cache is built; an infinite TTL keeps a total until it is dropp
 
 Two tables that differ only in a bound value (e.g. per tenant), in the source or in the base filter, and two requests to
 one table that differ in their scope, never share a cached total: the cache key covers the count's statement or query
-with its bound values, and the database (its URL, and the engine itself when the URL names no database, as under a
-`creator` or an in-memory SQLite) or the index (its name).
+with its bound values, and the database (its URL and `schema_translate_map`, and the engine's pool when the URL does
+not say which database it reaches, as under a `creator` or for an in-memory SQLite) or the index (its name).
 
 Two requests with equal scopes may share a total within the TTL. That is a saving the cache happens to make, not a
 promise: nothing may rely on it.
@@ -1537,7 +1537,7 @@ An exception from the store propagates, so the request fails.
 
 The library hands the store a key that is an opaque SHA-256 digest of what PRD-C15 names, never a bound value. The key
 is stable across processes for bound values whose `repr` is deterministic (on OpenSearch, a value JSON has no form
-for), on SQL only for an engine whose URL names its database (PRD-C15), and may change between releases, which gives a miss and never a wrong total. A store is in use because it was given, not because it
+for), on SQL only for an engine whose URL says its database (PRD-C15), and may change between releases, which gives a miss and never a wrong total. A store is in use because it was given, not because it
 is truthy. The protocol has no `clear`: an application that needs fresher totals than a TTL gives, owns its store and
 empties it itself.
 

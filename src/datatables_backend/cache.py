@@ -29,7 +29,7 @@ class TotalStore(Protocol):
 
     The key is an opaque string, the SHA-256 digest of what the table's total depends on, so a store never sees a bound
     value. It is stable across processes for bound values whose ``repr`` is deterministic (on OpenSearch, a value JSON
-    has no form for), and on SQL only for an engine whose URL names its database; a set or an object whose ``repr``
+    has no form for), and on SQL only for an engine whose URL says its database; a set or an object whose ``repr``
     holds its address differs per process. It may change between
     releases of this library, which gives a miss and never a wrong total. The store decides when a total ends; the
     library registers no hook that would tell it about a write, so an application that must show a write at once gives

@@ -78,6 +78,7 @@ from sqlalchemy.orm import Mapped
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import mapped_column
 from sqlalchemy.pool import Pool
+from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.expression import ColumnElement
 from sqlalchemy.types import TypeDecorator
@@ -6189,10 +6190,14 @@ def _engine(path: Path, built: str) -> Engine:
         return create_engine(f'sqlite:///{path}')
     if built == 'memory':
         return create_engine('sqlite:///:memory:')
+    if built == 'memory-uri':  # SQLite's URI spelling of a private in-memory database, one per engine's pool
+        return create_engine('sqlite:///file:people?mode=memory&uri=true', poolclass=StaticPool)
+    if built == 'memory-uri-unnamed':
+        return create_engine('sqlite:///file::memory:?uri=true', poolclass=StaticPool)
     return create_engine('sqlite+pysqlite://', creator=lambda: sqlite3.connect(path))
 
 
-@pytest.mark.parametrize('built', ['url', 'creator', 'memory'])
+@pytest.mark.parametrize('built', ['url', 'creator', 'memory', 'memory-uri', 'memory-uri-unnamed'])
 def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_path: Path, built: str):
     """SPEC-C15.2: two SQLite files holding 4 and 2 rows. The key holds the database URL on every dialect, so
     this proves it for all; under a URL that names no database it holds the engine, whose second database answered
@@ -6233,6 +6238,51 @@ def test_one_database_keeps_sharing_its_total_across_engines_of_its_url_and_requ
         connection.execute(people.insert(), ROWS[4:6])
     second = _engine(path, built) if shape == 'two engines of one URL' else first
     with Session(second) as database_session:
+        after = cached.fetch_sync(params, database_session).recordsTotal
+    assert (before, after) == (4, 4)
+
+
+def test_one_cache_keeps_the_totals_of_two_schemas_a_translate_map_picks_apart(tmp_path: Path):
+    """SPEC-C15.14: `schema_translate_map`, SQLAlchemy's way to run one tenant per schema, is applied when a statement
+    runs, not when it is compiled, so the compiled count of `other` was the main schema's and its cached total, 4, was
+    answered for the 2 rows of `other`. The map is part of the key."""
+    main = create_engine(f'sqlite:///{tmp_path / "main.db"}')
+
+    @event.listens_for(main, 'connect')
+    def attach(connection: Any, _: Any) -> None:  # the test's own engine: a second schema on every connection
+        connection.execute(f"ATTACH DATABASE '{tmp_path / 'other.db'}' AS other")
+
+    people.metadata.create_all(main)
+    with main.begin() as connection:
+        connection.execute(people.insert(), ROWS[:4])
+        connection.execute(text(f'CREATE TABLE other.{people.name} AS SELECT * FROM {people.name} WHERE id <= 2'))  # noqa: S608  # the test's own table names
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    params = request(*ALL, search={'value': 'red'})
+    totals = []
+    for engine in (main, main.execution_options(schema_translate_map={None: 'other'})):
+        with Session(engine) as database_session:
+            totals.append(cached.fetch_sync(params, database_session).recordsTotal)
+    assert totals == [4, 2]
+
+
+def test_an_engine_and_its_copies_with_other_options_share_a_token(tmp_path: Path):
+    """SPEC-C15.15: an engine whose URL names no database keys its totals by a token; `execution_options()` makes a copy
+    of the engine on the same pool, which an app may make per request. Keyed by the engine object, each copy missed
+    the cache and left a token behind; keyed by the pool, the copy reads the total the engine cached (4, though two
+    rows were added after it)."""
+    path = tmp_path / 'people.db'
+    seeded = create_engine(f'sqlite:///{path}')
+    people.metadata.create_all(seeded)
+    with seeded.begin() as connection:
+        connection.execute(people.insert(), ROWS[:4])
+    engine = _engine(path, 'creator')
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    params = request(*ALL, search={'value': 'red'})
+    with Session(engine) as database_session:
+        before = cached.fetch_sync(params, database_session).recordsTotal
+    with seeded.begin() as connection:
+        connection.execute(people.insert(), ROWS[4:6])
+    with Session(engine.execution_options(isolation_level='SERIALIZABLE')) as database_session:
         after = cached.fetch_sync(params, database_session).recordsTotal
     assert (before, after) == (4, 4)
 

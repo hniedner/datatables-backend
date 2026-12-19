@@ -144,10 +144,11 @@ from .rows import check_row_hooks
 
 # Annotations only; the asyncio ones need greenlet, which a sync-only install may not have
 if TYPE_CHECKING:
+    from sqlalchemy.engine import URL
     from sqlalchemy.engine import Result
     from sqlalchemy.ext.asyncio import AsyncConnection
-    from sqlalchemy.ext.asyncio import AsyncEngine
     from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.pool import Pool
     from sqlalchemy.sql.compiler import SQLCompiler
     from sqlalchemy.sql.selectable import TypedReturnsRows
 
@@ -586,7 +587,7 @@ class SQLTable:
         bound value of the source, the base filter and the request's scope: two scopes that differ only in a value
         never share a total, nor a list (PRD-C15, PRD-C19)."""
         bind = _bind(source, self._source)
-        key = _database_key(bind.engine)
+        key = _database_key(bind)
         for statement in statements:
             compiled = statement.compile(dialect=bind.dialect)
             values = sorted(compiled.params.items(), key=lambda item: item[0])
@@ -719,22 +720,33 @@ def _escape_like(value: str, dialect: Dialect) -> str:
     return escaped if dialect.name == 'oracle' else escaped.replace('[', '\\[')
 
 
-#: The database of a URL that names none: absent, empty, or SQLite's private in-memory database
-_UNNAMED = frozenset({None, '', ':memory:'})
-#: A token of each engine whose URL names no database, for as long as the engine lives
-_ENGINE_TOKENS: weakref.WeakKeyDictionary[Engine, str] = weakref.WeakKeyDictionary()
+#: A token of each pool whose engine's URL does not say which database it reaches, for as long as the pool lives: an
+#: engine's copies with other options (``execution_options()``) share its pool, and so its token
+_POOL_TOKENS: weakref.WeakKeyDictionary[Pool, str] = weakref.WeakKeyDictionary()
 
 
-def _database_key(engine: Engine | AsyncEngine) -> str:
-    """The database in a cache key: its URL without the password, which several processes share, and, when the URL
-    names no database (an engine of a ``creator``, or of ``connect_args`` that name the database, or SQLite's
-    ``:memory:``), a token of the engine as well, so that two such engines never share a total or a list (PRD-C15). An
-    ``AsyncEngine`` is keyed by the sync engine it wraps, which lives as long as it does."""
-    url = engine.url.render_as_string(hide_password=True)
-    if engine.url.database not in _UNNAMED:
-        return url
-    synced = cast('Engine', getattr(engine, 'sync_engine', engine))  # AsyncEngine is imported for the checker only
-    return f'{url} {_ENGINE_TOKENS.setdefault(synced, uuid.uuid4().hex)}'
+def _database_key(bind: Engine | Connection | AsyncConnection) -> str:
+    """The database in a cache key (PRD-C15): the engine's URL without the password, which several processes share;
+    a token of the engine's pool as well when the URL does not say which database it reaches (``_unnamed``), so that two
+    such engines never share a total or a list; and the ``schema_translate_map`` the statements run under, which
+    SQLAlchemy applies when a statement runs, not when it is compiled."""
+    synced = cast('Engine | Connection', getattr(bind, 'sync_connection', None) or getattr(bind, 'sync_engine', bind))
+    url = synced.engine.url
+    key = url.render_as_string(hide_password=True)
+    if _unnamed(url):
+        key += f' {_POOL_TOKENS.setdefault(synced.engine.pool, uuid.uuid4().hex)}'
+    translated = cast('Mapping[object, object] | None', synced.get_execution_options().get('schema_translate_map'))
+    return f'{key} {sorted(map(repr, translated.items()))!r}' if translated else key
+
+
+def _unnamed(url: URL) -> bool:
+    """Whether ``url`` does not say which database it reaches: SQLite's private in-memory database, under any of its
+    spellings, or a URL with no database, host or query, which a ``creator``, ``connect_args`` or a ``do_connect`` hook
+    completes. A URL that holds the database in its host or query (Oracle's ``service_name``, an ODBC DSN) says it."""
+    if url.get_backend_name() == 'sqlite':
+        database = url.database or ''
+        return database in {'', ':memory:'} or url.query.get('mode') == 'memory' or database.startswith('file::memory:')
+    return not (url.database or url.host or url.query)
 
 
 def _bind(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:
