@@ -19,6 +19,7 @@ from typing import Any
 import uuid
 
 from bson import DEFAULT_CODEC_OPTIONS
+from bson import Binary
 from bson import CodecOptions
 from bson import DBRef
 from bson import Decimal128
@@ -764,14 +765,16 @@ async def test_a_row_reads_each_field_by_its_path_and_turns_bson_values_into_pyt
 async def test_a_bson_value_with_no_json_form_is_shown_as_mongodb_extended_json(mode: str):
     """SPEC-M1.25: binary data that is no UTF-8, a regular expression, a timestamp, MinKey and a date outside
     Python's (`DatetimeMS`) have no JSON form, so a row shows each as MongoDB's relaxed Extended JSON, also inside a
-    sub-document, and a DBRef as its document (its ObjectId as text, as SPEC-M1.9 shows one). Binary data that is
-    UTF-8 stays as it was, which the response writes as its text. Catches a row the response cannot be written from:
+    sub-document, and a DBRef as its document (its ObjectId as text, as SPEC-M1.9 shows one). Binary data of subtype
+    0 that is UTF-8 stays as it was, which the response writes as its text; another subtype (a UUID) is Extended JSON
+    whatever its bytes, so one field has one shape. Catches a row the response cannot be written from:
     each one made the answer a server error."""
     ref = ObjectId()
     document = {
         '_id': 1,
         'blob': b'\x00\xff',
         'text': b'ok',
+        'uid': Binary(b'0123456789abcdef', 4),
         'meta': {
             'pattern': Regex('^a.b', 'i'),
             'stamp': Timestamp(1_700_000_000, 2),
@@ -780,16 +783,16 @@ async def test_a_bson_value_with_no_json_form_is_shown_as_mongodb_extended_json(
             'far': DatetimeMS(-62_198_755_200_000),  # the year -1
         },
     }
-    columns = [Column('id', field='_id', type='number'), Column('blob'), Column('text'), Column('meta')]
-    response = await fetch(
-        MongoTable('people', columns), request('id', 'blob', 'text', 'meta'), database(mode, document)
-    )
+    columns = [Column('id', field='_id', type='number'), *map(Column, ('blob', 'text', 'uid', 'meta'))]
+    params = request('id', 'blob', 'text', 'uid', 'meta')
+    response = await fetch(MongoTable('people', columns), params, database(mode, document))
     assert response.error is None
     assert json.loads(response.model_dump_json())['data'] == [
         {
             'id': 1,
             'blob': {'$binary': {'base64': 'AP8=', 'subType': '00'}},
             'text': 'ok',
+            'uid': {'$binary': {'base64': 'MDEyMzQ1Njc4OWFiY2RlZg==', 'subType': '04'}},
             'meta': {
                 'pattern': {'$regularExpression': {'pattern': '^a.b', 'options': 'i'}},
                 'stamp': {'$timestamp': {'t': 1_700_000_000, 'i': 2}},

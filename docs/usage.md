@@ -341,9 +341,10 @@ response = await people.fetch(params, AsyncMongoClient('mongodb://localhost:2701
 `scope` and `base_filter` are filter documents, as `find` takes them. A row shows each declared field, a dotted path
 read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Decimal`, which is what a row hook
 receives. After the hooks, a value no response can be written from (a regular expression, a timestamp, MinKey,
-MaxKey, a date outside Python's, binary data that is not UTF-8) is shown as MongoDB's relaxed Extended JSON, such as
-`{"$binary": {"base64": "AP8=", "subType": "00"}}`, and a DBRef as its document; binary data that is UTF-8 is shown
-as its text. Searching or listing a field
+MaxKey, a date outside Python's, binary data of a subtype other than 0, such as a UUID PyMongo does not decode, or
+of subtype 0 that is not UTF-8) is shown as MongoDB's relaxed Extended JSON, such as
+`{"$binary": {"base64": "AP8=", "subType": "00"}}`, and a DBRef as its document; binary data of subtype 0 that is
+UTF-8 is shown as its text. Searching or listing a field
 of ObjectIds is not supported ([its entry](databases.md#a-field-of-objectids-is-shown-but-not-searched-or-listed)). A
 date is matched only when it is stored as a BSON date. MongoDB's own answers, its case folding among them, are in
 [databases.md](databases.md#mongodb). CI runs MongoDB 9.0.9 and 8.0.40.

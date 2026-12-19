@@ -10,8 +10,10 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - A `MongoTable` row that held a regular expression, a timestamp, MinKey, MaxKey, a DBRef, a date outside Python's
   (`DatetimeMS`) or binary data that is not UTF-8 made the answer a server error: no response can be written from
   them. Each is now shown as MongoDB's relaxed Extended JSON (`{"$binary": ...}`, `{"$timestamp": ...}`), and a DBRef
-  as its document. This happens after the row hooks, which receive the values as before; binary data that is UTF-8 is
-  shown as its text, as before.
+  as its document. This happens after the row hooks, which receive the values as before. Binary data of subtype 0
+  (`bytes`) that is UTF-8 is shown as its text, as before; binary data of another subtype (a UUID PyMongo does not
+  decode, say) is always Extended JSON, so one field has one shape: such a value whose bytes happened to be UTF-8 was
+  shown as that text before.
 
 ## [1.5.0] - 2026-12-19
 

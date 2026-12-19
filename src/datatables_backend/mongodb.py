@@ -28,6 +28,7 @@ from typing import assert_never
 from typing import cast
 
 import bson
+from bson import Binary
 from bson import DBRef
 from bson import Decimal128
 from bson import MaxKey
@@ -1077,10 +1078,11 @@ def _plain(value: object) -> object:
             return value
 
 
-#: The BSON values no response can be written from: a regular expression, a timestamp, MinKey, MaxKey and a date
-#: outside Python's (``DatetimeMS``, under the codec option ``datetime_conversion``); binary data too unless it is
-#: UTF-8, which the response writes as its text.
-_EXTENDED_JSON = (bytes, Regex, re.Pattern, Timestamp, MinKey, MaxKey, DatetimeMS)
+#: The BSON values no response can be written from: a regular expression, a timestamp, MinKey, MaxKey, a date outside
+#: Python's (``DatetimeMS``, under the codec option ``datetime_conversion``) and binary data of a subtype other than 0
+#: (a ``Binary``); binary data of subtype 0, which PyMongo gives as ``bytes``, too unless it is UTF-8, which the
+#: response writes as its text.
+_EXTENDED_JSON = (bytes, Regex, Timestamp, MinKey, MaxKey, DatetimeMS)
 
 
 def _json_ready(value: object) -> object:
@@ -1100,15 +1102,16 @@ def _json_ready(value: object) -> object:
 
 
 def _extended_json(value: object) -> object:
-    """``value`` as MongoDB's relaxed Extended JSON where it is one of ``_EXTENDED_JSON`` (binary data that is not
-    UTF-8), else as it is."""
-    if not isinstance(value, _EXTENDED_JSON) or (isinstance(value, bytes) and _utf8(value)):
+    """``value`` as MongoDB's relaxed Extended JSON where it is one of ``_EXTENDED_JSON``, else as it is."""
+    if not isinstance(value, _EXTENDED_JSON) or (isinstance(value, bytes) and _text(value)):
         return value
     return cast('object', json_util.default(value, json_options=json_util.RELAXED_JSON_OPTIONS))
 
 
-def _utf8(data: bytes) -> bool:
-    """Whether ``data`` is UTF-8 text, which the response writes as that text."""
+def _text(data: bytes) -> bool:
+    """Whether ``data`` is binary data of subtype 0 that is UTF-8, which the response writes as its text."""
+    if isinstance(data, Binary) and data.subtype != 0:
+        return False
     try:
         _ = data.decode()
     except UnicodeDecodeError:
