@@ -560,20 +560,22 @@ still needs it.
 ## What a FastAPI route returns
 
 Return `fetch(...).to_dict()`, as the README does, or the `DTResponse` itself from a route annotated `-> DTResponse`:
-both answer the same JSON. For a value of a row that no JSON can hold, only the `-> DTResponse` route answers with the
-message that names the column and the fix ([Row hooks](#row-hooks)): `to_dict()` keeps such a value, and FastAPI's own
-error follows when it writes it.
-
-Outside FastAPI, send `model_dump_json()`, or `model_dump(mode='json')` where the framework wants a dict. `to_dict()`
-keeps Python values for the framework's own encoder, which writes them its own way: Flask a date as an HTTP date,
-Django a time to the millisecond. Flask and Python's `json` refuse a time, a timedelta or a set, Django a set, and
-Python's `json` a date too. Each writes a float NaN or infinity as `NaN` or `Infinity`, which a JSON parser refuses.
-`model_dump_json()` writes ISO 8601 dates and `null` for these floats, as a FastAPI route does. Every dump of the answer (`to_dict()`, `model_dump()`, `model_dump_json()`) leaves out
+both answer the same JSON. For a value of a row that no JSON can hold, the client gets a 500 either way, but only the
+`-> DTResponse` route raises the error that names the column and the fix ([Row hooks](#row-hooks)): `to_dict()` keeps
+such a value, and Pydantic's bare "Unable to serialize unknown type" follows when FastAPI writes it (#559). Every dump
+of the answer (`to_dict()`, `model_dump()`, `model_dump_json()`) leaves out
 `error`, `errorCode`, `searchPanes`, `columnControl` and `searchBuilder` when they are unset, so a successful answer
 carries only `draw`, `recordsTotal`, `recordsFiltered` and `data`; the route's OpenAPI document still lists the five
 as optional. Code that read `model_dump()['error']` reads `answer.error` instead. A `null` inside them stays: the
 empty entry of an option list has the `value` `null`. `response_model_exclude_none=True` on the route would drop that
 `value` too, so leave it off.
+
+Outside FastAPI, send `model_dump_json()`, or `model_dump(mode='json')` where the framework wants a dict. `to_dict()`
+keeps Python values for the framework's own encoder, which writes them its own way: Flask a date as an HTTP date,
+Django a time to the millisecond. Flask and Python's `json` refuse a time, a timedelta or a set, Django a set, and
+Python's `json` a date too. Each writes a float NaN or infinity as `NaN` or `Infinity`, which is not JSON: the
+browser's `JSON.parse` refuses it. `model_dump_json()` writes ISO 8601 dates and `null` for these floats, as a FastAPI
+route does.
 
 ## The route's OpenAPI document
 
