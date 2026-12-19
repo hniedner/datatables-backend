@@ -1,10 +1,10 @@
-"""The MongoDB backend on a live server (SPEC-M1.15 to SPEC-M1.23): what the recording tests of `tests/test_mongodb.py`
+"""The MongoDB backend on a live server (SPEC-M1.15 to SPEC-M1.24): what the recording tests of `tests/test_mongodb.py`
 assume about MongoDB, checked where it decides the answer. The reference property (`tests/test_reference_mongodb.py`)
 covers the rules of the PRD; this module pins the server's own readings: the anchors of an exact match, case folding
 beyond ASCII, numbers of two types, the order of an empty array, arrays in a list, a collection's collation, and the
 text a word finds in a number or a date (PRD-F23), with values of another type and dates beyond Python's range,
-what a filter on a column of several values (`many=True`, #489) finds in arrays and scalars, and what the lists of such
-a column count (#493).
+what a filter on a column of several values (`many=True`, #489) finds in arrays and scalars, what the lists of such
+a column count (#493), and what a string column over ObjectIds shows, finds and lists (#526).
 
 Runs only when DTB_MONGODB_URL names a server (`mongodb_live` in `tests/conftest.py`). The collections
 `dtb_test_live` and `dtb_test_live_folded` of the database `dtb_test` are this module's own: dropped first and at the end.
@@ -19,6 +19,7 @@ from typing import Any
 
 from bson import DatetimeMS
 from bson import Decimal128
+from bson import ObjectId
 from pymongo import MongoClient
 import pytest
 
@@ -560,3 +561,40 @@ def test_cascade_and_view_total_counts_count_each_document_once_under_the_reques
         'c': (1, 0),
         None: (1, 0),
     }
+
+
+OBJECT_ID = '65a1b2c3d4e5f60718293a4b'
+IDS = MongoTable(COLLECTION, [Column('id', type='number'), Column('v', options=True)], unique_key='id')
+
+
+def test_a_string_column_over_object_ids_shows_and_sorts_them_and_no_text_condition_or_list_reads_them(database: Any):
+    """SPEC-M1.24 (#526): a string column over a field of ObjectIds shows each as its text and sorts by the field (an
+    ObjectId after every string, as MongoDB orders types), but its text conditions are `$regex`, which matches strings
+    only, and its lists read strings only: `=` and contains find the string `65a1...` and not the ObjectId of the same
+    hex, and the list holds the string alone. docs/databases.md states this as not supported. Catches a server that
+    matches a `$regex` on an ObjectId, which would make the statement false, and a change that shows or sorts such a
+    column otherwise."""
+    db = holding(database, {'v': ObjectId(OBJECT_ID)}, {'v': OBJECT_ID}, {'v': 'zz'})
+    shown = IDS.fetch_sync(request('id', 'v', order=[{'column': 1, 'dir': 'desc'}]), db)
+    assert shown.errorCode is None
+    assert {row['id']: row['v'] for row in shown.data} == {1: OBJECT_ID, 2: OBJECT_ID, 3: 'zz'}
+    assert [row['id'] for row in shown.data] == [
+        1,
+        3,
+        2,
+    ]  # descending: the ObjectId first, as MongoDB sorts it after every string
+    assert ids(IDS, db, **criterion('v', '=', OBJECT_ID)) == [2]
+    assert ids(IDS, db, search={'value': '65a1'}) == [2]
+    listed = IDS.fetch_sync(request('id', 'v', searchPanes_options={'viewCount': True}), db)
+    assert listed.searchPanes is not None
+    assert [entry.value for entry in listed.searchPanes.options['v']] == [OBJECT_ID, 'zz']
+    assert [entry.total for entry in listed.searchPanes.options['v']] == [1, 1]
+    hooked = MongoTable(
+        COLLECTION, [Column('id', type='number'), Column('v', search_value=as_object_id)], unique_key='id'
+    )
+    assert ids(hooked, db, **criterion('v', '=', OBJECT_ID)) == [1]  # the way out docs/databases.md names
+
+
+def as_object_id(text: str) -> object:
+    """A `search_value` hook: a 24-digit hex text as the ObjectId it writes, any other text as it is."""
+    return ObjectId(text) if ObjectId.is_valid(text) else text

@@ -26,6 +26,7 @@ import threading
 from typing import TYPE_CHECKING
 from typing import Protocol
 from typing import cast
+from typing import final
 from typing import override
 
 from asgiref.sync import sync_to_async
@@ -53,17 +54,18 @@ from sqlalchemy import Integer
 from sqlalchemy import Numeric
 from sqlalchemy import SmallInteger
 from sqlalchemy import String
+from sqlalchemy import TextClause
 from sqlalchemy import Time
 from sqlalchemy import Uuid
 from sqlalchemy import bindparam
 from sqlalchemy import create_engine
-from sqlalchemy import text
 from sqlalchemy.dialects import registry
 from sqlalchemy.dialects.mysql.mariadb import MariaDBDialect
 from sqlalchemy.dialects.mysql.mysqldb import MySQLDialect_mysqldb
 from sqlalchemy.dialects.postgresql.psycopg2 import PGDialect_psycopg2
 from sqlalchemy.dialects.postgresql.psycopg2 import PGExecutionContext_psycopg2
 from sqlalchemy.engine import URL
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import column as sql_column
 from sqlalchemy.types import NullType
@@ -78,9 +80,11 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from django.db.backends.base.base import BaseDatabaseWrapper
+    from sqlalchemy import BindParameter
     from sqlalchemy import Connection as SAConnection
     from sqlalchemy import FromClause
     from sqlalchemy.engine.interfaces import DBAPIConnection
+    from sqlalchemy.sql.compiler import SQLCompiler
     from sqlalchemy.types import TypeEngine
 
     from .cache import OptionsCache
@@ -101,8 +105,6 @@ _REPEATS = (
 
 #: Django's SQL placeholders: ``%s`` for a parameter and ``%%`` for a percent sign
 _DJANGO_PLACEHOLDER = re.compile(r'%(%|s)')
-#: What SQLAlchemy's ``text()`` would read as a bind: a colon before a name, not after another colon or a backslash
-_TEXT_BIND = re.compile(r'(?<![:\w\\]):(\w+)(?!:)')
 
 
 class DjangoTable:
@@ -145,6 +147,8 @@ class DjangoTable:
         self._aliases: dict[str, str] = {column.name: f'dtb_c{index}' for index, column in enumerate(self._columns)}
         _check_store(total_cache)
         selected = _annotated(model, self._annotations)
+        #: Whether an annotation aggregates, so that the table groups each row's related values
+        self._grouped: bool = bool(self._annotations) and _groups(model, self._annotations)
         for column in self._columns:
             _check_path(model, column, selected)
         self._sql_table: Callable[[FromClause, Sequence[Column]], SQLTable] = partial(
@@ -185,7 +189,8 @@ class DjangoTable:
         _check_queryset(self._model, queryset)
         expressions: dict[str, object] = {self._aliases[column.name]: F(column.source) for column in self._columns}
         expressions[_KEY] = F('pk')
-        return cast('QuerySet[Model]', queryset.order_by().annotate(**self._annotations).values(**expressions))
+        rows = _rows(queryset, grouped=self._grouped)
+        return cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
 
 
 # -- the declaration ---
@@ -291,6 +296,29 @@ def _check_queryset(model: type[Model], queryset: object) -> None:
         raise SchemaError(_REPEATS)
 
 
+def _rows(queryset: QuerySet[Model], *, grouped: bool) -> QuerySet[Model]:
+    """The rows the table selects from: ``queryset`` without its order, or the model's rows whose keys it selects when
+    its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
+    multiply or narrow what a ``grouped`` table's aggregates count (#523), and ``DISTINCT ON`` keeps the row its order
+    picks, which the table's own order would replace (#524). No manager's filter is added to the keys it selects."""
+    query = cast('_Query', cast('object', queryset.query))
+    if query.distinct_fields or (grouped and _joins(query)):
+        unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)  # on the QuerySet's database
+        return unfiltered.filter(pk__in=queryset.values('pk'))
+    return queryset.order_by()
+
+
+def _joins(query: _Query) -> bool:
+    """Whether ``query`` joins over a many-valued relation, or tables of its own (``extra()``), or groups by an
+    aggregate of its own, any of which a ``GROUP BY`` of the table's would read."""
+    return query.group_by is not None or bool(query.extra_tables) or any(_repeats(j) for j in query.alias_map.values())
+
+
+def _groups(model: type[Model], annotations: Mapping[str, Expression]) -> bool:
+    """Whether ``annotations`` group the model's rows: one of them aggregates."""
+    return cast('_Query', cast('object', model._default_manager.annotate(**annotations).query)).group_by is not None
+
+
 def _reshaped(queryset: object, query: _Query) -> str | None:
     """Why ``queryset`` gives other rows than its model's, which the table pages and selects itself, if it does."""
     if query.is_sliced or query.combinator:
@@ -343,6 +371,7 @@ class _Query(Protocol):
     is_sliced: bool
     combinator: str | None
     distinct: bool
+    distinct_fields: tuple[str, ...]
     extra_tables: tuple[str, ...]
     alias_map: Mapping[str, object]
     annotations: Mapping[str, object]
@@ -359,16 +388,13 @@ class _Compiler(Protocol):
 
 
 def _selectable(values: QuerySet[Model]) -> FromClause:
-    """``values``'s SQL as a subquery of typed columns: Django's ``%s`` placeholders become named binds sent as they
-    are (``NullType``), so each parameter reaches the driver as Django would send it, each followed by a space, so that
-    a cast after it (``%s::int``) does not hide it from ``text()``; ``%%`` becomes ``%``; and a colon that ``text()``
-    would read as a bind is escaped. A QuerySet Django knows selects nothing (``none()``) is compiled too, as a
-    condition that never holds, where Django would raise ``EmptyResultSet``. The key column is the primary key, the
-    tie-breaker of ``SQLTable``."""
+    """``values``'s SQL as a subquery of typed columns (``_DjangoSQL``): Django's ``%s`` placeholders become named binds
+    sent as they are (``NullType``), so each parameter reaches the driver as Django would send it, ``%%`` becomes ``%``,
+    and every other character stays as Django wrote it. A QuerySet Django knows selects nothing (``none()``) is
+    compiled too, as a condition that never holds, where Django would raise ``EmptyResultSet``. The key column is the
+    primary key, the tie-breaker of ``SQLTable``."""
     query = cast('_Query', cast('object', values.query))
     sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
-    names = iter(f'dtb_p{index}' for index in range(len(params)))
-    sql = _DJANGO_PLACEHOLDER.sub(lambda found: '%' if found.group(1) == '%' else f':{next(names)} ', _escape(sql))
     binds = [bindparam(f'dtb_p{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [
         SQLColumn(alias, _sql_type(query.annotations[alias]), primary_key=alias == _KEY)
@@ -377,11 +403,35 @@ def _selectable(values: QuerySet[Model]) -> FromClause:
         for alias in query.annotations
         if alias.startswith('dtb_')
     ]
-    return text(sql).bindparams(*binds).columns(*typed).subquery('dtb_rows')
+    return _DjangoSQL(sql, binds).columns(*typed).subquery('dtb_rows')
 
 
-def _escape(sql: str) -> str:
-    return _TEXT_BIND.sub(r'\\:\1', sql)
+@final
+class _DjangoSQL(TextClause):
+    """Django's SQL of a QuerySet, compiled with its ``%s`` placeholders as ``binds`` in order and ``%%`` as ``%``, and
+    every other character as Django wrote it. ``text()`` would read a colon before a name as a bind of its own, and
+    escaping it cannot give back every literal (#525)."""
+
+    __visit_name__ = 'dtb_django_sql'
+    inherit_cache = True  # TextClause's cache key: the SQL and the binds
+
+    def __init__(self, sql: str, binds: Sequence[BindParameter[None]]) -> None:  # pyright: ignore[reportMissingSuperCall]  # TextClause's parses the binds
+        self.text = sql
+        self.binds: tuple[BindParameter[None], ...] = tuple(binds)
+        self._bindparams = {bind.key: bind for bind in binds}
+
+
+@compiles(_DjangoSQL)
+def _compile_django_sql(element: _DjangoSQL, compiler: SQLCompiler, **kw: object) -> str:
+    """The SQL as the database runs it: each literal piece as SQLAlchemy writes text (a ``%`` doubled where the
+    driver's placeholders use it) and each placeholder as its bind."""
+    binds = iter(element.binds)
+    pieces = _DJANGO_PLACEHOLDER.split(element.text)  # text, then the captured `%` or `s`, then text, and so on
+    as_text = cast('Callable[[str], str]', compiler.post_process_text)  # typed with an unknown parameter
+    return ''.join(
+        compiler.process(next(binds), **kw) if index % 2 and piece == 's' else as_text(piece)
+        for index, piece in enumerate(pieces)
+    )
 
 
 class _Selected(Protocol):
