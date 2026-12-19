@@ -306,9 +306,9 @@ class _SyncOS(SyncWaits):
         self.namespace: str | None = namespace
 
     @property
-    def identity(self) -> str:
-        """Whose documents a cache key is of: the app's ``cache_namespace``, else this client (PRD-C15).
-        Read only when a cache is set, so a stand-in client that no weak reference can name serves an uncached table."""
+    def identity(self) -> str | None:
+        """Whose documents a cache key is of: the app's ``cache_namespace``, else this client (PRD-C15); None for a
+        client no weak reference can follow, which then reads and keeps nothing in a cache."""
         return cache_identity(self.namespace, self.client)
 
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
@@ -328,7 +328,7 @@ class _AsyncOS(AsyncWaits):
         self.namespace: str | None = namespace
 
     @property
-    def identity(self) -> str:
+    def identity(self) -> str | None:
         """As ``_SyncOS.identity``."""
         return cache_identity(self.namespace, self.client)
 
@@ -815,7 +815,8 @@ class SearchTable:
     def _key(self, waits: _Waits, sent: str | None, facts: str = '') -> str | None:
         """The cache key of what is ``sent`` (its exact JSON), whose documents (``waits.identity``) and from which
         index, with ``facts`` that shape the answer; None where it has no exact text, which is then not cached."""
-        return None if sent is None else cache_key('opensearch', waits.identity, self._index, facts, sent)
+        identity = waits.identity
+        return None if sent is None or identity is None else cache_key('opensearch', identity, self._index, facts, sent)
 
     def _count(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self._index):

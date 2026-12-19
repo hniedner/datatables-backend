@@ -2640,6 +2640,28 @@ def test_two_clients_share_a_total_only_under_the_apps_namespace(namespace: str 
     assert answered == totals
 
 
+class Unreferenced:
+    """A client no weak reference can follow (``__slots__`` without ``__weakref__``), as a thin wrapper may be."""
+
+    __slots__ = ()
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        hits = {'total': {'value': 3, 'relation': 'eq'}, 'max_score': None, 'hits': []}
+        return {'timed_out': False, '_shards': SHARDS, 'hits': hits}
+
+    def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        return {'count': 40, '_shards': SHARDS}
+
+
+def test_a_client_no_weak_reference_follows_is_answered_without_the_cache():
+    """SPEC-C15.22: a key names its client by a token kept while the client lives, which needs a weak reference to
+    it. Without one, the request raised `TypeError` after its search had run; it is answered and nothing is kept."""
+    store = Store()
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
+    response = cached.fetch_sync(request(*NAMES, search={'value': 'x'}), Unreferenced())  # type: ignore[arg-type]
+    assert (response.recordsTotal, store.puts) == (40, 0)
+
+
 async def test_the_async_fetch_reads_a_cached_total_and_does_not_write_it_again():
     """SPEC-C14.7 through `fetch`, which reads and writes the store in a copy of its own."""
     store = AsyncStore()

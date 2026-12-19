@@ -134,7 +134,7 @@ class _Find(TypedDict):
 class _Waits(Protocol):
     """The database a flow sends its calls through, and the total store it reads through."""
 
-    def key(self, collection: str, document: _Query) -> str:
+    def key(self, collection: str, document: _Query) -> str | None:
         """A cache key of ``document`` (``_cache_key``) under this database."""
         ...
 
@@ -177,14 +177,19 @@ class _SyncMongo[D: Mapping[str, object]](SyncWaits):
         self.database: Database[D] = database
         self.namespace: str | None = namespace
 
-    def key(self, collection: str, document: _Query) -> str:
+    def key(self, collection: str, document: _Query) -> str | None:
         """The cache key of ``document``: whose documents (the app's ``cache_namespace``, else this client: a stand-in
         has none), which collection, and the document's exact BSON (PRD-C15)."""
-        return _cache_key(
-            cache_identity(self.namespace, getattr(self.database, 'client', self.database)),
-            self.database.name,
-            collection,
-            bson.encode(document, codec_options=self.database.codec_options),
+        identity = cache_identity(self.namespace, getattr(self.database, 'client', self.database))
+        return (
+            None
+            if identity is None
+            else _cache_key(
+                identity,
+                self.database.name,
+                collection,
+                bson.encode(document, codec_options=self.database.codec_options),
+            )
         )
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]:
@@ -209,14 +214,19 @@ class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
         self.database: AsyncDatabase[D] = database
         self.namespace: str | None = namespace
 
-    def key(self, collection: str, document: _Query) -> str:
+    def key(self, collection: str, document: _Query) -> str | None:
         """The cache key of ``document``: whose documents (the app's ``cache_namespace``, else this client: a stand-in
         has none), which collection, and the document's exact BSON (PRD-C15)."""
-        return _cache_key(
-            cache_identity(self.namespace, getattr(self.database, 'client', self.database)),
-            self.database.name,
-            collection,
-            bson.encode(document, codec_options=self.database.codec_options),
+        identity = cache_identity(self.namespace, getattr(self.database, 'client', self.database))
+        return (
+            None
+            if identity is None
+            else _cache_key(
+                identity,
+                self.database.name,
+                collection,
+                bson.encode(document, codec_options=self.database.codec_options),
+            )
         )
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]:
@@ -245,7 +255,7 @@ class _Request:
     filtered: bool
     #: The total cache's key; empty when the table has no cache. It belongs to the request, since two async requests
     #: of one table run half way together.
-    key: str
+    key: str | None
     #: The base filter and the scope, which every list is read under (PRD-R8)
     limits: list[_Query]
     #: Every list the answer carries (PRD-R8)
@@ -418,7 +428,7 @@ class MongoTable:
             find=find,
             within=_and(limits),
             filtered=request.filtered,
-            key=waits.key(self._collection, {'limits': limits}) if self._total_cache is not None else '',
+            key=waits.key(self._collection, {'limits': limits}) if self._total_cache is not None else None,
             limits=limits,
             listing=lists,
             counts_asked=counts_asked(params, filtered=request.filtered),
@@ -460,12 +470,12 @@ class MongoTable:
         and takes the total from the store, else counts the limits and writes it."""
         if not request.filtered:
             total = await waits.count(self._collection, request.within)
-            if self._total_cache is not None:
+            if self._total_cache is not None and request.key is not None:
                 await waits.write_total(self._total_cache, request.key, total)
             return total, total
         limit = None if self._bound is None else self._bound + 1
         filtered = await waits.count(self._collection, request.find['filter'], limit)
-        if self._total_cache is None:
+        if self._total_cache is None or request.key is None:  # no key: a client no weak reference follows
             return filtered, await waits.count(self._collection, request.within)
         cached = await waits.read_total(self._total_cache, request.key)
         if cached is not None:
@@ -505,15 +515,15 @@ class MongoTable:
         cache = self._options_cache
         for column in columns:
             pipeline = _list_pipeline(column, limits, self._max_options)
-            key = waits.key(self._collection, {'pipeline': pipeline}) if cache is not None else ''
-            found = lists_of(cache).get(key) if cache is not None else None
+            key = waits.key(self._collection, {'pipeline': pipeline}) if cache is not None else None
+            found = lists_of(cache).get(key) if cache is not None and key is not None else None
             if found is None:
                 found = kept_list(
                     column,
                     self._counted(column, await waits.aggregate(self._collection, pipeline, natural=not limits)),
                     self._max_options,
                 )
-                if cache is not None:
+                if cache is not None and key is not None:
                     lists_of(cache).put(key, found)
             kept[column.name] = found
         return kept

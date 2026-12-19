@@ -23,14 +23,17 @@ users = SQLTable(users_table, columns, total_cache=cache)
   (`length` -1) counts each time, since its count decides whether every row is answered, and caches that count.
 - A total is kept under whose data it is and what the table sends, exactly. Whose data: the engine's pool on SQL
   (which the engine's copies made by `execution_options()` share) or the client on OpenSearch and MongoDB, for as
-  long as it lives, so two engines or two clients never share a total, nor do two processes. What is sent: on SQL the
+  long as it lives, so two engines or two client objects never share a total (even clients that compare equal, as
+  PyMongo's of one cluster do), nor do two processes. A client copied per request (Elasticsearch's
+  `client.options(...)`) is a new client each time and finds no total: keep the copy, or pass a `cache_namespace`. What is sent: on SQL the
   dialect, the `schema_translate_map` the statements run under (read from the connection that runs them, a session's
   own included) and the count with every bound value, the request's scope included; on OpenSearch the index's name
   and the query; on MongoDB the database's and the collection's names and the query. A source the table recognises
   as neither a session nor a connection reads and keeps nothing in a cache.
   Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
   session's state (row-level security, a role, a schema search path, the current database), an option a listener sets
-  per statement (`do_orm_execute`), one pool that reaches several databases (a `creator` that picks one per request;
+  per statement (`do_orm_execute`) or per copy of an engine (an event that reads an option of `execution_options()`;
+  the copies share one pool), one pool that reaches several databases (a `creator` that picks one per request;
   `sqlite://`, one in-memory database per thread), or OpenSearch's document-level security under one client.
   [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case.
 - A bound value enters the key by an exact text: JSON, with a `Decimal`, a date or time, a `UUID`, bytes and an

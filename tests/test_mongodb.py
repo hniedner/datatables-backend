@@ -397,6 +397,27 @@ async def test_two_clients_share_a_total_only_under_the_apps_namespace(
     assert [len(db.limits_counts()) for db in databases] == counts
 
 
+@MODES
+async def test_two_clients_that_compare_equal_never_share_a_total(mode: str):
+    """SPEC-C15.21: PyMongo's clients compare equal by their hosts alone, so two users' clients of one cluster, whose
+    credentials see different documents, were one owner of a key: the second user was answered the first one's total.
+    Two client objects never share a key, whatever `==` says."""
+    pymongo = pytest.importorskip('pymongo')
+    cached = MongoTable('people', COLUMNS, total_cache=TotalCache(60))
+    params = request(*NAMES, column_search={'name': {'value': 'ann'}})
+    databases = [database(mode), database(mode)]
+    clients = [
+        pymongo.MongoClient('db.example', 27017, username=user, password=user, connect=False)
+        for user in ('alice', 'bob')
+    ]
+    assert clients[0] == clients[1]  # the premise: equal, and not the same object
+    for db, client in zip(databases, clients, strict=True):
+        db.client = client  # type: ignore[attr-defined]
+        await fetch(cached, params, db)
+        client.close()
+    assert [len(db.limits_counts()) for db in databases] == [1, 1]
+
+
 # -- a bounded filtered count (`max_filtered_count`) ---
 
 #: A search: `no_search_counter` counts 3 matches for it, of 40 documents

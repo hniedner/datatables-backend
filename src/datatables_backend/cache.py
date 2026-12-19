@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable
 from collections.abc import Coroutine
+from collections.abc import Iterable
 from dataclasses import dataclass
 import datetime
 from decimal import Decimal
@@ -149,9 +150,10 @@ class OptionsCache:
     at once. A column with more entries than the table's ``max_options`` is kept as such, so it is read, and its
     WARNING logged, once per ``ttl``.
 
-    A list is kept under what the table reads it from: on SQL the database's URL and the list's statements with every
-    bound value (the request's ``scope`` included), on OpenSearch the index, the base filter, the request's ``scope``
-    and the column's aggregation; the key is their SHA-256 digest. Rows scoped by anything else share a list, as they
+    A list is kept under whose data it is (the ``cache_namespace`` of ``fetch``, else the engine's pool or the client),
+    the column's declaration and what the table reads the list with: on SQL the list's statements with every bound
+    value (the request's ``scope`` included), on OpenSearch the index and the query, on MongoDB the collection and the
+    pipeline; the key is their SHA-256 digest. Rows scoped by anything else share a list, as they
     share a total (``TotalCache``). The lists hold the column's stored values, in this process's memory.
 
     It holds at most ``max_values`` listed values in all (an entry counts one, a column over ``max_options`` or with no
@@ -300,8 +302,10 @@ def key_digest(key: str) -> str:
 
 #: The format of every cache key, in each key: a key of another format is never read, a miss and never a wrong answer
 KEY_FORMAT = 'datatables-backend cache key 2'
-#: A token of each pool or client that names no namespace, for as long as it lives
-_TOKENS: weakref.WeakKeyDictionary[object, str] = weakref.WeakKeyDictionary()
+#: A token of each pool or client that names no namespace, by the object's identity (``id``) for as long as it lives:
+#: not by its ``==``, which PyMongo's clients answer by their hosts alone, so two users' clients of one cluster were one
+_TOKENS: dict[int, str] = {}
+_TOKENS_LOCK = threading.RLock()  # re-entered by ``_forget`` when a collection runs inside
 
 
 def check_cache_namespace(namespace: object) -> str | None:
@@ -323,20 +327,36 @@ def check_cache_namespace(namespace: object) -> str | None:
     return namespace
 
 
-def cache_identity(namespace: str | None, owner: object) -> str:
+def cache_identity(namespace: str | None, owner: object) -> str | None:
     """Whose data a key is of: the app's ``namespace``, which several processes may share, else a token of ``owner``
-    (an engine's pool, a client) for as long as it lives, which nothing outside the process shares (PRD-C15)."""
+    (an engine's pool, a client) for as long as it lives, which no other object and nothing outside the process shares
+    (PRD-C15). None for an owner no weak reference can follow, whose end could hand its token on: no cache then."""
     if namespace is not None:
         return f'namespace {namespace!r}'
-    token = _TOKENS.get(owner)
-    if token is None:
-        token = _TOKENS.setdefault(owner, uuid.uuid4().hex)
+    with _TOKENS_LOCK:
+        token = _TOKENS.get(id(owner))
+        if token is None:
+            try:
+                _ = weakref.finalize(owner, _forget, id(owner))
+            except TypeError:  # no weak reference to it
+                return None
+            token = _TOKENS[id(owner)] = uuid.uuid4().hex
     return f'process {token}'
+
+
+def _forget(owner: int) -> None:
+    """Drops the token of an owner that has ended, before another object can take its ``id``."""
+    with _TOKENS_LOCK:
+        _ = _TOKENS.pop(owner, None)
 
 
 def cache_key(backend: str, identity: str, *parts: str) -> str:
     """The digest of a key of ``backend``: the format, whose data it is, and what was sent, exactly."""
     return key_digest(' '.join((KEY_FORMAT, backend, identity, *parts)))
+
+
+#: The key under which ``exact_json`` writes a value JSON has no form for, with its type
+_TAG = '\u0000dtb'
 
 
 class _InexactError(Exception):
@@ -348,21 +368,39 @@ def exact_json(value: object) -> str | None:
     bytes and an ``Enum`` member are written with their type; None when a value has no exact text (a numpy array's
     ``repr`` shortens it), so the request reads and keeps nothing in a cache."""
     try:
+        _check_keys(value)
         return json.dumps(value, sort_keys=True, default=_exact)
-    except (_InexactError, TypeError, ValueError):  # TypeError: keys that are not text
+    except (_InexactError, TypeError, ValueError):
         return None
+
+
+def _check_keys(value: object) -> None:
+    """Raises ``_InexactError`` for a mapping key JSON would write as another's text (``1`` and ``'1'``, ``True`` and
+    ``'true'``) or as a tagged value (``_TAG``), at any depth."""
+    match value:
+        case dict():
+            mapping = cast('dict[object, object]', value)
+            if any(type(key) is not str or key == _TAG for key in mapping):
+                raise _InexactError
+            items: Iterable[object] = mapping.values()
+        case list() | tuple():
+            items = cast('Iterable[object]', value)
+        case _:
+            return
+    for item in items:
+        _check_keys(item)
 
 
 def _exact(value: object) -> object:
     match value:
         case Decimal() | uuid.UUID():
-            return {'\u0000dtb': [type(value).__name__, str(value)]}
+            return {_TAG: [type(value).__name__, str(value)]}
         case datetime.datetime() | datetime.date() | datetime.time():
-            return {'\u0000dtb': [type(value).__name__, value.isoformat()]}
+            return {_TAG: [type(value).__name__, value.isoformat()]}
         case bytes():
-            return {'\u0000dtb': ['bytes', value.hex()]}
+            return {_TAG: ['bytes', value.hex()]}
         case enum.Enum():
-            return {'\u0000dtb': [f'{type(value).__module__}.{type(value).__qualname__}', value.name]}
+            return {_TAG: [f'{type(value).__module__}.{type(value).__qualname__}', value.name]}
         case _:  # a set (whose order varies), a numpy array, any object: no exact text
             raise _InexactError
 

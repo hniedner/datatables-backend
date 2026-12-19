@@ -640,7 +640,8 @@ class SQLTable:
             if values is None:
                 return None
             parts.append(f'{compiled} {values}')
-        return cache_key('sql', cache_identity(waits.namespace, _pool(running)), *parts)
+        identity = cache_identity(waits.namespace, _pool(running))
+        return None if identity is None else cache_key('sql', identity, *parts)
 
     async def _kept(self, waits: _Waits, listed: _Listed, held: _Held) -> KeptList:
         """A column's option list: the one the options cache ``held`` (``_held``), else read and then kept."""

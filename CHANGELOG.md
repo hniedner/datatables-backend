@@ -22,8 +22,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - The total and option-list caches of every backend keep apart two data sources that one URL or one set of names could
   not tell apart: two engines of one URL that reach different databases (a `creator`, as cloud SQL connectors build
   one, `connect_args`, a `do_connect` hook, an in-memory SQLite), two schemas an engine's `schema_translate_map`
-  picks, two clusters with an index of one name and two MongoDB deployments with a database and a collection of one
-  name. One table and one cache could answer one source's request with the other's total or option values
+  picks, two clusters with an index of one name, two MongoDB deployments with a database and a collection of one
+  name, and two users' clients of one MongoDB cluster, which PyMongo compares equal. One table and one cache could answer one source's request with the other's total or option values
   (GHSA-535f-p7jj-33cx). A key now holds the app's `cache_namespace`, else the engine's pool or the client, and the
   statement or query sent with each bound value written exactly. A source the table does not recognise, and a request
   with a bound value that has no exact text (a set, a numpy array, whose `repr` may shorten it), read and keep nothing
