@@ -339,7 +339,12 @@ response = await people.fetch(params, AsyncMongoClient('mongodb://localhost:2701
 ```
 
 `scope` and `base_filter` are filter documents, as `find` takes them. A row shows each declared field, a dotted path
-read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Decimal`; searching or listing a field
+read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Decimal`, which is what a row hook
+receives. After the hooks, a value no response can be written from (a regular expression, a timestamp, MinKey,
+MaxKey, a date outside Python's, binary data of a subtype other than 0, such as a UUID PyMongo does not decode, or
+of subtype 0 that is not UTF-8) is shown as MongoDB's relaxed Extended JSON, such as
+`{"$binary": {"base64": "AP8=", "subType": "00"}}`, and a DBRef as its document; binary data of subtype 0 that is
+UTF-8 is shown as its text. Searching or listing a field
 of ObjectIds is not supported ([its entry](databases.md#a-field-of-objectids-is-shown-but-not-searched-or-listed)). A
 date is matched only when it is stored as a BSON date. MongoDB's own answers, its case folding among them, are in
 [databases.md](databases.md#mongodb). CI runs MongoDB 9.0.9 and 8.0.40.
@@ -846,9 +851,35 @@ new DataTable('#tickets', {
   shows as its empty message. A list is whole or absent: a column with more entries than `max_options` gets none, its
   pane shows "No data available in table", and the library logs the WARNING `datatables_too_many_options` naming the
   column. Without `show: true` (or a `threshold`) SearchPanes hides a pane whose column has many distinct values for
-  the table's size.
+  the table's size. The same `options=True` also puts the column's list in `columnControl` on every answer, for
+  ColumnControl's `searchList` ([ColumnControl list options from the data](#columncontrol-list-options-from-the-data)).
+- **A request and its answer.** With `open` selected in the status pane, the form body SearchPanes adds to the
+  request is:
+
+  ```text
+  searchPanes[status][0]=open
+  searchPanes_null[status][0]=false
+  searchPanes_options[cascade]=false
+  searchPanes_options[viewCount]=true
+  searchPanes_options[viewTotal]=false
+  searchPanesLast=status
+  ```
+
+  A pane without a selection sends nothing; with `submitAs: 'json'` the selection is
+  `"searchPanes": {"status": {"0": "open"}, "priority": {}}`. The answer finds the rows whose status is `open` and
+  lists every pane's values ([decision 020](decisions/020-searchpanes-on-the-wire.md) holds what was sent and read):
+
+  ```json
+  "searchPanes": {"options": {
+    "status": [{"label": "closed", "value": "closed", "total": 7, "count": 7},
+               {"label": "open", "value": "open", "total": 5, "count": 5}],
+    "priority": [{"label": "high", "value": "high", "total": 4, "count": 4},
+                 {"label": "low", "value": "low", "total": 8, "count": 8}]
+  }}
+  ```
+
 - **What it costs.** The lists are read on every request whose columns include an `options=True` column, as
-  ColumnControl's lists go on every answer (see below), after the page: on SQL two queries per listed column (a grouped count and a count of the empty rows), on OpenSearch
+  ColumnControl's lists go on every answer, after the page: on SQL two queries per listed column (a grouped count and a count of the empty rows), on OpenSearch
   one search of aggregations. A list that fits under `max_options` reads every row of its column, or every entry of the
   column's index. MEASURED on 10 million rows ([decision 021](decisions/021-the-cost-of-the-option-lists.md)), the
   grouped count of one column of 1,000 values took about 0.35 s on PostgreSQL, 1 s on MySQL and 0.43 s on SQLite

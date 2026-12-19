@@ -886,21 +886,23 @@ A word on analysed text is a `match_phrase`, which needs the token positions the
 A keyword field with a normalizer that folds to ASCII (`asciifolding`) turns some characters into `*`, `?` or `\`,
 in what it stores and in a search pattern, where they are then the pattern's own syntax. No request reads the
 mapping, and the start-up check does not see a normalizer (`_field_caps` does not report it). The library sends a substring search (the global search, a column search, `contains`, `starts`, `ends`
-and their negations) with a fullwidth `＊` (U+FF0A), `？` (U+FF1F) or `＼` (U+FF3C) in a form the server reads as
-that character, so it finds the rows holding the ASCII or the fullwidth character there. What is left is a limit
-of the library.
+and their negations) with a character whose compatibility form (NFKC or NFKD) is `*`, `?` or `\`, such as the
+fullwidth `＊` (U+FF0A) or the small `﹖` (U+FE56), or that `asciifolding` makes `*` (the low asterisk `⁎`, U+204E,
+and the asterisk operator `∗`, U+2217), in a form the server reads as that character, so it finds the rows holding
+the ASCII or the other character there. The set is computed from Unicode, not listed. Another symbol, such as `™`,
+`…` or `’`, keeps its `wildcard`. What is left is a limit of the library.
 
 - **What you see:**
   - A character the normalizer turns into several, as `⁇` (U+2047) into `??`, matches too much in a substring
     search. No form of query measured is right for it.
-  - Another character that a normalizer folds to `*`, `?` or `\` is not covered: only the three above are.
-  - A search with one of the three marks folds letters as a regular expression does, which from OpenSearch 3.1 on
+  - A search with such a character folds letters as a regular expression does, which from OpenSearch 3.1 on
     is a little more than other searches fold: `k` beside such a mark also finds the Kelvin sign. Not measured for
     these values; `docs/decisions/001-opensearch-case-folding-beyond-ascii.md` holds the measurement for others.
 - **Example:** on such a field holding `axyb`, `a⁇b` and `a??b`, a search for `a⁇b` finds all three.
 - **How it is known:** MEASURED 2026-11-22 on OpenSearch 3.10.0 and 2.19.7
-  (`docs/decisions/003-opensearch-number-ranges-and-fullwidth-marks.md`); the three marks are also checked on
-  both servers by the live tests. The second and third points are read in the code, not run on a server.
+  (`docs/decisions/003-opensearch-number-ranges-and-fullwidth-marks.md`) for the fullwidth marks, which the live
+  tests also check on both servers; the other characters take the same form of query. The second point is read in
+  the code, not run on a server.
 - **Requirement:** PRD-F9.
 
 ### OpenSearch's default limit of fields caps the searchable columns before the budget does
@@ -1183,8 +1185,9 @@ with Elasticsearch's answers.
 
 - **What you see:** nothing is known to differ, and nothing is run in CI, beyond the one-off run of the start-up
   check's 403 above. CI's clusters have security off, run one node and
-  are no Serverless or Elastic Cloud deployment. A cross-cluster answer that reports a failed remote cluster
-  (`_clusters.failed`) is partial and raises `PartialResultError`, as a skipped one does on both servers (READ,
+  are no Serverless or Elastic Cloud deployment. A cross-cluster answer that reports a remote cluster failed,
+  answered in part or still running (`_clusters.failed`, `partial`, `running`), or fewer clusters `successful` than
+  its `total`, is partial and raises `PartialResultError`, as a skipped one does on both servers (READ,
   `opensearch.py`'s `_lost_clusters`; pinned by `tests/test_opensearch.py` with a recorded answer).
 - **How it is known:** unknown, beyond the recorded answer.
 - **Requirement:** PRD-L1, PRD-E9.
