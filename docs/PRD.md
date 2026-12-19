@@ -1543,7 +1543,8 @@ that. A `base_filter`, a scope and an
 expression column add conditions of their own, which the budget does not count.
 
 On SQL the library's statements run with a cache of compiled statements of its own, one for the process, which holds
-at most a weight of 200,000 (a character of SQL weighs one and a bound parameter nine; 16 MB to 20 MB measured) and drops
+at most a weight of 200,000 (a character of SQL weighs one and a bound parameter nine; at most about 23 MB measured, for a select of 300 to
+1,000 columns ordered by one) and drops
 the statement used longest ago first, not with the engine's, which keeps a number of shapes whatever their size: a
 request decides its statements' shape, so a client could fill the engine's. It serves the library's statements alone,
 in place of the engine's cache and of any `compiled_cache` the app sets, so `query_cache_size=0` does not turn it off.

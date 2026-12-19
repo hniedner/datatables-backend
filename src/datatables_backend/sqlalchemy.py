@@ -229,7 +229,8 @@ class _Statements:
     plain: dict[str, _Listed]
 
 
-#: The most weight the library's cache of compiled statements holds (``_weight``), about 81 bytes a unit: 16 MB to 20 MB
+#: The most weight the library's cache of compiled statements holds: 81 to 114 bytes a unit, at most about 23 MB (a
+#: select of 300 to 1,000 columns ordered by one, the worst shape measured)
 _COMPILED_TEXT = 200_000
 #: The weight of a bound parameter in characters of SQL: a compiled statement holds about 81 bytes per character of its
 #: SQL and about 690 per bound parameter (MEASURED on SQLite, SQLAlchemy 2.1.10: 150 columns ordered by every one, and
