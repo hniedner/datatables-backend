@@ -1770,3 +1770,28 @@ def test_a_flat_request_is_counted_by_the_segments_of_its_keys(form: str):
     body: Any = dict(pairs) if form == 'json' else pairs
     with pytest.raises(MalformedRequestError, match='too large'):
         parse_request(body)
+
+
+def test_a_form_of_1024_columns_as_datatables_sends_it_is_read_as_its_json_is():
+    """SPEC-P22.3: the keys of one column share their first segments (`columns`, the index), which are built once, so a
+    key is counted by the segments it does not share with the key before it. Counted whole, the form of 1,024 columns
+    with ColumnControl's search was refused while its JSON was read."""
+    pairs: list[tuple[str, str]] = [('draw', '1')]
+    for index in range(1024):
+        column = datatables_column(index)
+        pairs += [
+            (f'columns[{index}][{key}]', json.dumps(column[key]).strip('"'))
+            for key in ('data', 'name', 'searchable', 'orderable')
+        ]
+        pairs += [(f'columns[{index}][search][value]', ''), (f'columns[{index}][search][regex]', 'false')]
+        pairs += [
+            (f'columns[{index}][columnControl][search][{key}]', value)
+            for key, value in (('value', 'x'), ('logic', 'contains'), ('type', 'text'))
+        ]
+        pairs += [(f'columns[{index}][columnControl][list][0]', 'open')]
+    pairs += [
+        (f'order[{index}][{key}]', value)
+        for index in range(1024)
+        for key, value in (('column', str(index)), ('dir', 'asc'))
+    ]
+    assert len(parse_request(pairs).columns) == 1024

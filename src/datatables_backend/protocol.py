@@ -930,26 +930,32 @@ def _within_size(body: _Tree) -> None:
 
 def _counted(data: _Request) -> list[tuple[object, object]]:
     """A flat request's pairs, refused before they are put together when the keys under a request parameter hold more
-    than ``_MAX_VALUES`` segments: each segment becomes an object or a value (PRD-P22). A key of another shape is
-    left to ``_add``, which refuses it."""
+    than ``_MAX_VALUES`` segments that each could build an object or a value (PRD-P22): a key's segments past those it
+    shares with the key before it, since the shared ones are built once (DataTables sends a column's keys together).
+    A key of another shape is left to ``_add``, which refuses it."""
     pairs = list(_items_of(data))
     counted = 0
+    previous: list[str] = []
     for key, _ in pairs:
-        counted += _segments(key)
+        path = _segments(key)
+        shared = next((index for index, (a, b) in enumerate(zip(previous, path, strict=False)) if a != b), None)
+        counted += len(path) - (min(len(previous), len(path)) if shared is None else shared)
+        previous = path
         if counted > _MAX_VALUES:
             raise _too_large()
     return pairs
 
 
-def _segments(key: object) -> int:
-    """The segments of a flat key under a request parameter (``columns[0][data]`` has three), else none."""
+def _segments(key: object) -> list[str]:
+    """The segments of a flat key under a request parameter (``columns[0][data]`` has three), else none; a key of that
+    parameter that is malformed counts as one segment of its own."""
     if not isinstance(key, str) or _head(key) not in DTParams.model_fields:
-        return 0
+        return []
     try:
         path = _path(key)
     except MalformedRequestError:  # refused by `_add` in its turn, as every key is read
-        return 1
-    return len(path) if path is not None else 0
+        return [key]
+    return path or []
 
 
 def _too_large() -> MalformedRequestError:
