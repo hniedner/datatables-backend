@@ -7,13 +7,15 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [1.5.3] - 2026-12-19
 
-This release makes every answer either serialise or fail with a message that says what to do. A row value that no
-JSON can hold, such as an app's own object from a `PickleType` column or a row hook, now fails the JSON dump naming
-the column, the value's type and the fix, where it gave Pydantic's bare "Unable to serialize unknown type". Binary
-values inside a set or as a mapping's key are written as text or hex, like any other binary value.
+This release names the column and the fix when a row value cannot be written as JSON. A value no JSON can hold, such
+as an app's own object from a `PickleType` column or a row hook, now fails the JSON dump (`model_dump_json()`, a
+FastAPI route that returns the `DTResponse`, the Flask and Django recipes) naming the column, the value's type and the
+fix, where it gave Pydantic's bare "Unable to serialize unknown type". A route that returns `to_dict()` still gets the
+framework's own error for such a value, as `to_dict()` keeps it for the framework to write. Binary values inside a set
+or as a mapping's key are written as text or hex, like any other binary value.
 
-**Upgrade impact:** no change to your code is needed. A set holding a binary value is written as a list in
-`to_dict()` too; `response.data` keeps the values as the rows hold them.
+**Upgrade impact:** no change to your code is needed. In `to_dict()` too, a set holding a binary value is written as
+a list, and a mapping's binary key as text; `response.data` keeps the values as the rows hold them.
 
 **Security:** none; this release fixes no known vulnerability.
 
@@ -23,8 +25,9 @@ values inside a set or as a mapping's key are written as text or hex, like any o
   hook, failed the JSON dump with Pydantic's bare "Unable to serialize unknown type", which names neither the column
   nor the fix. The error now names the column, the value's type and the fix: cast the column in SQL, or shape the
   value with `RowHooks(shape=...)`. Pydantic raises it inside its own `PydanticSerializationError`. A dataclass or a
-  model that holds bytes that are not UTF-8 gets the same message, where it gave a bare `UnicodeDecodeError`. A
-  failure inside a serializer of the app's own stays Pydantic's own error.
+  model that holds bytes that are not UTF-8 gets the same message, where it gave only the `UnicodeDecodeError`'s. A
+  failure inside a serializer of the app's own stays Pydantic's own error. `to_dict()` keeps such a value, so a route
+  that returns it gets the framework's error.
 - A binary value that is not UTF-8 inside a set or a frozenset (a pickled value, a row hook's) or as a mapping's key
   made the answer a server error. It is now written as hex, and as its text where it is UTF-8, like any other binary
   value; such a set is written as a list, so two members that read alike are both kept. A mapping whose binary key
