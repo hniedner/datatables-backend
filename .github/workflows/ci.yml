@@ -10,6 +10,9 @@ on:
       passed:
         description: "'true' once `gate` has seen every job succeed; empty otherwise."
         value: ${{ jobs.gate.outputs.passed }}
+      dist-artifact-id:
+        description: "The ID of the artifact `dist` uploaded, which release.yml downloads by that ID."
+        value: ${{ jobs.dist.outputs.artifact-id }}
 
 permissions:
   contents: read
@@ -292,6 +295,8 @@ jobs:
   # ran in.
   dist:
     runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -300,7 +305,8 @@ jobs:
         with:
           enable-cache: false
       - run: uv build --out-dir dist
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: |
@@ -323,9 +329,11 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
+      # By the ID `dist` reported, as release.yml downloads it: an artifact uploaded later under the same name (with
+      # `overwrite`) has another ID, and the download checks the files against the digest the upload recorded.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          artifact-ids: ${{ needs.dist.outputs.artifact-id }}
           path: dist
       - run: uv run --no-project --python 3.14 python scripts/check_dist.py dist dist
       # check_dist.py has tied the wheel's file name to the version in the source; here the installed metadata and
