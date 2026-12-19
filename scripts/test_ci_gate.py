@@ -53,13 +53,47 @@ def test_the_commits_job_checks_the_change_from_its_base_to_its_head() -> None:
 
 def test_a_tag_run_releases_whatever_started_it() -> None:
     """tag.yml starts the release by a dispatch on the tag: a condition on the `push` event would build and publish
-    nothing, and the run would look like a rehearsal. Without `passed`, a build whose CI failed would be published."""
+    nothing, and the run would look like a rehearsal. Without `passed`, a build whose CI failed would be published;
+    without the artifact's ID, the download would take every artifact of the run."""
     jobs = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())['jobs']
-    condition = "github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true'"
+    condition = (
+        "github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true' && "
+        "needs.ci.outputs.dist-artifact-id != ''"
+    )
     assert {name: jobs[name]['if'] for name in ('draft-release', 'publish')} == {
         'draft-release': condition,
         'publish': condition,
     }
+
+
+def test_the_files_checked_and_released_are_downloaded_by_the_id_dist_reported() -> None:
+    """A download by name takes whatever artifact holds the name when it runs, one uploaded later with `overwrite`
+    too; by the ID `dist` reported, `dist-check`, `draft-release` and `publish` all get the files `dist` built, and
+    the download checks them against the digest of that upload."""
+    ci = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
+    release = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())['jobs']
+    upload = next(step for step in ci['jobs']['dist']['steps'] if 'upload-artifact' in step.get('uses', ''))
+    assert ci['jobs']['dist']['outputs'] == {'artifact-id': f'${{{{ steps.{upload["id"]}.outputs.artifact-id }}}}'}
+    trigger = ci[True]  # YAML 1.1 reads the key `on` as True
+    assert trigger['workflow_call']['outputs']['dist-artifact-id']['value'] == '${{ jobs.dist.outputs.artifact-id }}'
+    downloads = {
+        'dist-check': (ci['jobs']['dist-check'], '${{ needs.dist.outputs.artifact-id }}'),
+        'draft-release': (release['draft-release'], '${{ needs.ci.outputs.dist-artifact-id }}'),
+        'publish': (release['publish'], '${{ needs.ci.outputs.dist-artifact-id }}'),
+    }
+    for name, (job, artifact_id) in downloads.items():
+        (download,) = (step for step in job['steps'] if 'download-artifact' in step.get('uses', ''))
+        assert download['with'] == {'artifact-ids': artifact_id, 'path': 'dist'}, name
+
+
+def test_the_release_notes_script_runs_without_the_token() -> None:
+    """`draft-release` holds `contents: write`; the repository's script that writes the notes runs in a step whose
+    environment holds no token, and only the step running `gh` gets it."""
+    steps = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())['jobs']['draft-release']['steps']
+    for step in steps:
+        if 'GH_TOKEN' in step.get('env', {}):
+            assert 'scripts/' not in step['run'], step['name']
+    assert any('changelog_notes.py' in step.get('run', '') for step in steps)
 
 
 def test_the_tagging_job_runs_only_after_a_passing_push_to_this_repository() -> None:
