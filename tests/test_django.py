@@ -1196,13 +1196,14 @@ def test_a_literal_with_a_colon_in_the_querysets_own_sql_finds_what_django_finds
 
 
 @ON_POSTGRESQL_ONLY
-def test_distinct_on_answers_the_row_its_order_picks(books: None):
+@pytest.mark.parametrize(('published', 'kept'), [('published', 'Zoë again'), ('-published', "It's café")])
+def test_distinct_on_answers_the_row_its_order_picks(books: None, published: str, kept: str):
     """SPEC-J1.12 (#524): `DISTINCT ON (author)` keeps, of each author's books, the first in the QuerySet's order: Zoë's
-    earlier one. The table dropped that order for its own, so the row kept for each author was any of them (on
-    PostgreSQL, Zoë's first one written). Django's rows and the table's must be the same."""
-    queryset = app().Book.objects.order_by('author', 'published').distinct('author')
+    earlier one, or her later one. The table dropped that order for its own, so both orders ran the same SQL and kept
+    the same row of hers, whichever the database's sort met first. Django's rows and the table's must be the same."""
+    queryset = app().Book.objects.order_by('author', published).distinct('author')
     expected = sorted(queryset.values_list('pk', flat=True))
-    assert app().Book.objects.get(title='Zoë again').pk in expected  # the case is real: the later-written book
+    assert app().Book.objects.get(title=kept).pk in expected  # the case is real: the order decides
     answer = books_table().fetch_sync(every(*NAMES), queryset)
     assert sorted(answered(answer)) == expected
     assert answer.recordsTotal == len(expected)
