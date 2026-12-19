@@ -311,6 +311,27 @@ SearchBuilder criterion with no column adds nothing (PRD-F30).
   column names nothing the server holds, which the user can change.
 - **Priority:** must
 
+#### PRD-P22
+
+A request of more than 1,024 columns, or of more than 32,768 values under its request parameters (each object, list
+and value at any depth counting one; a tuple from a caller in the process counts as a list), raises
+`MalformedRequestError` before a model is built for any part of it. A flat request is counted first, before its keys
+are put together, by the segments of its keys under a request parameter that each could build an object or a value
+and by every value a key holds, each pair counting at least one; a flat key of more than 64 segments, or longer than
+1,024 characters (checked before it is split), raises `MalformedRequestError` too. Reading a request then costs at
+most a constant times its size in bytes (the amplification property, `tests/test_intake_property.py`); the size
+itself is the server's or the proxy's to bound.
+
+- **Reason:** Each column, order entry, criterion and selection is read into a model, and without a bound memory grew
+  about 600 times the size of a JSON body (a 40 KB body of empty columns held 24 MB; MEASURED with `tracemalloc`). The
+  bounds leave room for the widest request the other bounds answer: PRD-C17 lets one global-search word cover 960
+  columns, and 1,024 columns as DataTables 3.1.8 sends them with a ColumnControl search and a one-entry list on each,
+  ordered by each, are 16,388 values (counted from the example's capture), so a list of several entries still fits.
+  The example's captured keys hold at most 5 segments (a SearchBuilder criterion's value at one level); each level
+  of PRD-F38's 8 adds two, so DataTables' deepest key holds about 19. A key that is not a request parameter is not
+  counted, as it is not read (PRD-P3).
+- **Priority:** must
+
 ### 4.2 Column declaration (D)
 
 #### PRD-D1
@@ -1514,11 +1535,19 @@ One budget of conditions per request, the same on every backend, keeps every req
 every supported database's limits.
 
 One word on one column, one list value and one range each count one condition, and a request of more than 960 is
-refused with `request_too_large` before anything is queried (PRD-E3). The global search counts a word once for each
+refused with `request_too_large` before anything is queried (PRD-E3); no backend builds its query, and the plan builds
+the global, fixed and grouped searches over all their columns only until the budget is passed. The global search counts a word once for each
 column it covers, so alone it allows 16 words over 60 columns, 8 over 120, 4 over 240, 2 over 480 and 1 over 960;
 every column search word, fixed or grouped search word (PRD-F46), list value, range and criterion takes one from
 that. A `base_filter`, a scope and an
 expression column add conditions of their own, which the budget does not count.
+
+On SQL the library's statements run with a cache of compiled statements of its own, one for the process, which holds
+at most a weight of 200,000 (a character of SQL weighs one and a bound parameter nine; at most about 23 MB measured, for a select of 300 to
+1,000 columns ordered by one) and drops
+the statement used longest ago first, not with the engine's, which keeps a number of shapes whatever their size: a
+request decides its statements' shape, so a client could fill the engine's. It serves the library's statements alone,
+in place of the engine's cache and of any `compiled_cache` the app sets, so `query_cache_size=0` does not turn it off.
 
 - **Reason:** A request a client can send must never fail on a database's limit: SQL Server's parameters or SQLite's
   expression depth. The number is measured, not computed (`docs/decisions/005-the-largest-request-the-bounds-allow.md`),
@@ -1959,7 +1988,10 @@ request bodies, with no DSL dependency.
 
 An optional FastAPI dependency parses the request from a non-empty body when there is one, otherwise from the query
 string; the two are never merged. A body that decodes to a JSON object is read as JSON whatever its Content-Type; any
-other body is read as a form.
+other body is read as a form. A JSON body in which any object repeats a key, an app's own keys included, is answered
+422, as colliding form keys are (PRD-P6). A body or a query string longer than 2 MiB is answered 413 before more of it is read, and a body
+it read stays readable for the route. A form is read up to 32,768 fields, PRD-P22's values, and answered 422 beyond; a multipart form, which DataTables never
+posts, up to Starlette's 1,000.
 
 A client that disconnects while the body is read is answered HTTP 400 with a text that names no value, and no exception
 leaves the dependency; it is no 422, since a disconnect is neither the integrator's nor the user's mistake (PRD-E6).

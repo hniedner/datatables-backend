@@ -691,12 +691,10 @@ def plan(
         with mistakes.part():
             _within_the_bounds(params.searchBuilder)  # before `_node` recurses into it
             search_builder = _node(params.searchBuilder, by_origin, describe, mistakes)
-    _too_many_conditions([*global_searches, *column_searches, search_builder], mistakes)
-    return Plan(
-        filters=(*global_searches, *column_searches, *([search_builder] if search_builder is not None else [])),
-        order=tuple(order),
-        last_pane=last_pane,
-    )
+    filters = (*global_searches, *column_searches, *([search_builder] if search_builder is not None else []))
+    if _too_many_conditions(filters, mistakes):  # of step 1, before any mistake a build finds: build none (PRD-C17)
+        return Plan(filters=(), order=tuple(order), last_pane=None)
+    return Plan(filters=filters, order=tuple(order), last_pane=last_pane)
 
 
 def _resolved(requested: DTColumn, declared: Mapping[str, Column]) -> str:
@@ -841,13 +839,20 @@ def _node(
     return built[0] if len(built) == 1 else Group(item.logic, tuple(built))
 
 
-def _too_many_conditions(parts: Sequence[Filter | Group | None], mistakes: Mistakes) -> None:
-    """Keep the mistake of a request over ``MAX_CONDITIONS`` conditions in ``mistakes``. It runs last, so that within
-    step 1 every other mistake is found first (PRD-E3). A part left out for a mistake is not counted: such a request
-    is answered with that mistake, and with this one once it is fixed."""
-    if sum(_conditions(part) for part in parts if part is not None) > MAX_CONDITIONS:
-        with mistakes.part():
-            raise mistake('datatables_request_too_large', REQUEST_TOO_LARGE)
+def _too_many_conditions(parts: Sequence[Filter | Group], mistakes: Mistakes) -> bool:
+    """Whether the request is over ``MAX_CONDITIONS`` conditions, a mistake then kept in ``mistakes``. It runs last,
+    so that within step 1 every other mistake is found first (PRD-E3). A part left out for a mistake is not counted:
+    such a request is answered with that mistake, and with this one once it is fixed."""
+    if sum(_conditions(part) for part in parts) <= MAX_CONDITIONS:
+        return False
+    with mistakes.part():
+        raise mistake('datatables_request_too_large', REQUEST_TOO_LARGE)
+    return True
+
+
+def conditions_of(request: Plan) -> int:
+    """The conditions ``request``'s filters hold, as PRD-C17's budget counts them."""
+    return sum(_conditions(part) for part in request.filters)
 
 
 def _conditions(node: Filter | Group) -> int:
@@ -872,30 +877,57 @@ def _global_searches(
     mistakes: Mistakes,
 ) -> tuple[Filter | Group, ...]:
     """The global search, its fixed searches and the grouped searches, in the order PRD-E3 reads them, each one more
-    filter joined by AND (PRD-F46); one with a mistake (kept in ``mistakes``) or with nothing to add is left out."""
+    filter joined by AND (PRD-F46); one with a mistake (kept in ``mistakes``) or with nothing to add is left out.
+
+    Once those built are over ``MAX_CONDITIONS``, each further one is built over one of its columns: it finds the same
+    mistakes of step 1, which come before ``request_too_large``, and the request is refused, so the conditions it would
+    add over every column are never built (a search costs words times columns; PRD-C17)."""
     found = _searchable_columns(params, declared, describe)
-    built: list[Filter | Group | None] = []
-    with mistakes.part():
-        built.append(_smart_search(params.search, found, SEARCH_CONTROL_CHARACTER, NO_SEARCHABLE_COLUMN))
-    for fixed in params.search.fixed:
+    parts: list[_Part] = [
+        (params.search, found, _GLOBAL_REASONS, _nothing),
+        *((Search(value=fixed.term), found, _FIXED_REASONS, _nothing) for fixed in params.search.fixed),
+        *(_group_part(group, params, declared, describe) for group in params.search.grouped),
+    ]
+    built: list[Filter | Group] = []
+    counted = 0
+    for search, columns, reasons, offered in parts:
+        within = counted <= MAX_CONDITIONS
         with mistakes.part():
-            built.append(_smart_search(Search(value=fixed.term), found, *_FIXED_REASONS))
-    for group in params.search.grouped:
-        with mistakes.part():
-            built.append(_group_search(group, params, declared, describe))
-    return tuple(search for search in built if search is not None)
+            made = _smart_search(
+                search, columns if within else _one_of(columns), *reasons, offered if within else _nothing
+            )
+            if made is not None:
+                built.append(made)
+                counted += _conditions(made)
+    return tuple(built)
 
 
+#: A search of the global row: its value, its columns, the reasons of its control character and of its having no
+#: column, and the refusal of a column it may not be on
+type _Part = tuple[Search, Sequence[Column], tuple[str, str], Callable[[], None]]
+#: The reasons of the global search's control character and of its having no column to search
+_GLOBAL_REASONS = (SEARCH_CONTROL_CHARACTER, NO_SEARCHABLE_COLUMN)
 #: The reasons of a fixed or grouped search's control character and of its having no column to search
 _FIXED_REASONS = (FIXED_CONTROL_CHARACTER, FIXED_NO_SEARCHABLE_COLUMN)
 
 
-def _group_search(
+def _nothing() -> None:
+    """No column to refuse."""
+
+
+def _one_of(columns: Sequence[Column]) -> list[Column]:
+    """One of ``columns``, a plain one where there is one, so that the cap of words is decided as over all of them
+    (PRD-D12 lifts it only where every column is hooked)."""
+    plain = [column for column in columns if column.search_value is None]
+    return (plain or list(columns))[:1]
+
+
+def _group_part(
     group: GroupedSearch,
     params: DTParams,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
-) -> Filter | Group | None:
+) -> _Part:
     """A grouped search: the global search's rules over the request columns it lists, each once (PRD-F46). A column
     the server did not declare, or declares unsearchable, is refused as a column search on it is (PRD-F41), once the
     term is known to add something; the request's ``searchable`` is not read, since the server decides."""
@@ -907,7 +939,7 @@ def _group_search(
             _ = _filterable(column)
 
     found = [column for column in listed if column is not None and column.searchable and describe(column).searched]
-    return _smart_search(Search(value=group.term), found, *_FIXED_REASONS, offered=offered)
+    return Search(value=group.term), found, _FIXED_REASONS, offered
 
 
 def _smart_search(
@@ -1815,8 +1847,7 @@ def _alternatives(pattern: str) -> list[str] | None:
     (``\\d`` is a class, not the letter d). An alternative that holds nothing is the value ``''``, which means
     empty (PRD-F17): ``^(|a)$``, ``a|``, ``^()$``, ``^$``, a bare ``|``."""
     body, alone = _unanchored(pattern)
-    tokens = _tokens(body)
-    return None if tokens is None else _split_on_bars(tokens, alone)
+    return _split_on_bars(body, alone)
 
 
 def _unanchored(pattern: str) -> tuple[str, bool]:
@@ -1833,37 +1864,53 @@ def _unanchored(pattern: str) -> tuple[str, bool]:
     return body, True
 
 
-def _tokens(body: str) -> list[tuple[str, bool]] | None:
-    """The characters of ``body``, each with whether a backslash escaped it, so that `\\|` stays a literal bar; None
-    for a backslash at the end or before a character PRD-F19 does not allow."""
-    tokens: list[tuple[str, bool]] = []
-    chars = iter(body)
-    for char in chars:
-        if char != '\\':
-            tokens.append((char, False))
-            continue
-        escaped = next(chars, None)
-        if escaped is None or escaped not in _REGEX_ESCAPED:
-            return None
-        tokens.append((escaped, True))
-    return tokens
+#: One character of a categorical regex: an escaped one (group 1) or any other (group 2), a lone final backslash too
+_REGEX_TOKEN = re.compile(r'\\(.)|(.)', re.DOTALL)
 
 
-def _split_on_bars(tokens: Sequence[tuple[str, bool]], alone: bool) -> list[str] | None:
-    """The values ``tokens`` hold, split at each bar that is not escaped; None for any other regex character that is
-    not escaped, and for a bar where ``alone`` says there is one value."""
+def _split_on_bars(body: str, alone: bool) -> list[str] | None:
+    """The values ``body`` holds, split at each bar that is not escaped, in one pass; None for a backslash at the end or
+    before a character PRD-F19 does not allow, for any other regex character that is not escaped, and for a bar where
+    ``alone`` says there is one value. What decides the answer is kept and nothing more, so a long regex costs no more
+    than its length (PRD-P22): no more than ``MAX_LIST_VALUES`` + 1 values, which the list's bound refuses, and of a
+    value its first ``MAX_VALUE_LENGTH`` + 1 characters, which the length's bound refuses, and every control character
+    after them, which comes first (PRD-E3)."""
     values: list[str] = []
     current: list[str] = []
-    for char, escaped in tokens:
-        if escaped or char not in _REGEX_SPECIAL:
-            current.append(char)
-        elif char != '|' or alone:
+    for found in _REGEX_TOKEN.finditer(body):
+        char = _literal(found)
+        if char is None or (char == _BAR and alone):
             return None
-        else:
-            values.append(''.join(current))
+        if char == _BAR:
+            _keep(values, current)
             current = []
-    values.append(''.join(current))
+        elif len(current) <= MAX_VALUE_LENGTH or _control_character([char]):
+            current.append(char)
+    _keep(values, current)
     return values
+
+
+#: What ``_literal`` gives for a bar that is not escaped: two characters, so no literal character is it
+_BAR = '||'
+
+
+def _literal(found: re.Match[str]) -> str | None:
+    """The character a token of a categorical regex stands for, ``_BAR`` for a bar that is not escaped, or None for one
+    that makes it no categorical regex: an escape PRD-F19 does not allow, a final backslash, another special one."""
+    escaped, char = cast('tuple[str | None, str | None]', found.groups())
+    if escaped is not None:
+        return escaped if escaped in _REGEX_ESCAPED else None
+    if char == '\\' or char is None:
+        return None
+    if char in _REGEX_SPECIAL:
+        return _BAR if char == '|' else None
+    return char
+
+
+def _keep(values: list[str], current: list[str]) -> None:
+    """Keep the value ``current`` holds, unless the list already holds one more than its bound, which refuses it."""
+    if len(values) <= MAX_LIST_VALUES:
+        values.append(''.join(current))
 
 
 # -- option lists (PRD-R8) ---------------------------------------------------------------------------------------------

@@ -88,7 +88,7 @@ def test_a_request_the_library_cannot_read_is_a_422_with_its_draw_and_no_value(a
         }
     }
     assert answer(b'\xff=1') == (422, malformed)  # not UTF-8
-    assert answer('&'.join(['a=1'] * 1001).encode()) == (422, malformed)  # over the field limit
+    assert answer('&'.join(['a=1'] * 32_769).encode()) == (422, malformed)  # over the field limit
     nested = b'{"a":' * 100_000 + b'1' + b'}' * 100_000  # too deep for json.loads: read as a form, as the adapter does
     assert answer(nested) == (
         422,

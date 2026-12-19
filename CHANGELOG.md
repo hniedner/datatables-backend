@@ -7,6 +7,25 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Fixed
 
+- A request is refused as malformed (HTTP 422 in the FastAPI adapter) when it holds more than 1,024 columns or more
+  than 32,768 values in all, before any part of it is read (PRD-P22). Before, a JSON body was read whatever it held,
+  and memory grew about 600 times its size; a flat request is counted by the segments and values of its keys before
+  they are put together, each pair counting at least one, and a flat key of more than 64 segments or 1,024
+  characters is refused. A multi-dict is read in one pass. Reading a request costs at most a constant times its size
+  in bytes; bound the size in the server or the proxy. A request over these bounds that was answered before (in full, or with `request_too_large`) is now refused
+  (GHSA-6gxx-h2mv-fg2h).
+- A request over the budget of 960 conditions builds no query, and its global, fixed and grouped searches are built
+  over all their columns only until the budget is passed; on SQL a request of 30 KB took a second to refuse, and one
+  of 23 KB held 100 MB in the plan (GHSA-6gxx-h2mv-fg2h).
+- `SQLTable` runs its statements with a cache of compiled statements of its own, bounded by the SQL and the bound
+  parameters it holds (at most about 23 MB), instead of the engine's, which keeps 500 to 750 shapes whatever their size: a request decides its shape (its
+  columns, order and conditions), and on a table of 300 columns 600 orders held 380 MB (GHSA-6gxx-h2mv-fg2h).
+- The FastAPI adapter answers 422 to a JSON body that repeats a key, as to a form that does; JSON decoding kept the
+  last value. It reads a body or a query string up to 2 MiB and answers a longer one 413 before reading more
+  (GHSA-6gxx-h2mv-fg2h); the body it read stays readable for the route (`request.body()`, `request.form()`).
+- The FastAPI adapter reads a form of up to 32,768 fields, the values a request may hold, where Starlette's limit of
+  1,000 refused a table of about 70 ColumnControl columns posted as DataTables' default form; the same request was
+  read as JSON. The Django recipe says to raise `DATA_UPLOAD_MAX_NUMBER_FIELDS` for the same reason.
 - `SQLTable` compares an Oracle `NUMBER` column, which Oracle's reflection gives every NUMBER column, as the decimal
   it holds: read as a 32-bit integer, `< 7.5` found nothing on 7.25 and `= 3000000000` was refused. DuckDB's
   `UBIGINT`, `HUGEINT` and the other wide or unsigned integers take their own range, MySQL's `TINYINT` and
