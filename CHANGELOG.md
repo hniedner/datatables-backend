@@ -5,6 +5,12 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `SQLTable` asks for `unique_key` when its source joins a table with an alias of itself and keeps one side's key, or
+  reads a table-valued function (`json_each`, `unnest`) or a `VALUES` list: their rows repeat the key, and a page
+  could show a row twice and skip another (#528).
+
 ### Documentation
 
 - The example's DataTables 3 pages, and the versions the coverage page lists as tested, move from DataTables 3.1.6 to

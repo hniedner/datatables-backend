@@ -26,6 +26,7 @@ import uuid
 
 from sqlalchemy import DOUBLE_PRECISION
 from sqlalchemy import TIMESTAMP
+from sqlalchemy import Alias
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Date
@@ -40,8 +41,10 @@ from sqlalchemy import SmallInteger
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import TableClause
 from sqlalchemy import Time
 from sqlalchemy import Uuid
+from sqlalchemy import Values
 from sqlalchemy import and_
 from sqlalchemy import case
 from sqlalchemy import cast as sql_cast
@@ -70,7 +73,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.elements import TextClause
 from sqlalchemy.sql.expression import CompoundSelect
 from sqlalchemy.sql.expression import FunctionElement
-from sqlalchemy.sql.util import find_tables
+from sqlalchemy.sql.visitors import iterate
 from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
@@ -808,7 +811,8 @@ def _tie_breakers_of(
 
 def _key_is_not_unique(source: FromClause) -> bool:
     """Whether the source's primary key cannot be trusted to tell its rows apart (PRD-D11): SQLAlchemy reports none,
-    or a table under it has none, or it does not hold every primary-key column of each table it reads. A join is
+    or a table under it has none, or it does not hold every primary-key column of each table it reads, an alias of a
+    table counting as a table of its own, and a table-valued function or ``VALUES`` list as one without a key. A join is
     checked side by side, since its reduced key drops a column equal to one it joins on. Every table a subquery
     reads counts, also in a ``WHERE`` or a scalar subquery, so such a subquery is refused though its own key may be
     whole: declare ``unique_key`` there. A source whose rows come from a ``UNION`` (or another compound select) is
@@ -819,12 +823,24 @@ def _key_is_not_unique(source: FromClause) -> bool:
         return _key_is_not_unique(source.left) or _key_is_not_unique(source.right)
     # `getattr` is typed `Any | None`
     primary_key = cast('Collection[_Expr] | None', getattr(source, 'primary_key', None))
-    tables = find_tables(source)
+    tables = _row_sources(source)
     if not primary_key or any(not table.primary_key for table in tables):
         return True
     return any(
         not any(column in kept.proxy_set for kept in primary_key) for table in tables for column in table.primary_key
     )
+
+
+def _row_sources(source: FromClause) -> list[FromClause]:
+    """Every table the source reads rows from, each alias of a table as one of its own (a self-join's second side
+    repeats the first side's rows, and its key is not the table's), and each table-valued function and ``VALUES``
+    list, which have no key."""
+    return [
+        element
+        for element in iterate(source)
+        if isinstance(element, TableClause | Values)
+        or (isinstance(element, Alias) and isinstance(element.element, TableClause | FunctionElement))
+    ]
 
 
 def _rows_from_a_union(source: FromClause) -> bool:
