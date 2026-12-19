@@ -453,9 +453,10 @@ class SQLTable:
         Requests with equal scopes may share a cached total; those with different ones never do (PRD-C15).
 
         ``ranked`` is a list of row keys, best first, such as a semantic search answers: the rows are those whose
-        unique key it holds, together with every other filter, and with no order in the request they come in the
-        list's order (PRD-F48, PRD-O9). It is a filter, so ``recordsTotal`` and the cached totals do not change. At most
-        256 keys, each taking one condition of the request's budget; the table's unique key must be one column.
+        unique key it holds, together with every other filter, and with no applied order they come in the list's order
+        (PRD-F48, PRD-O9). It is a filter, so ``recordsTotal`` and the cached totals do not change. At most 256
+        different keys, each taking one condition of the request's budget and each of the Python type the key column
+        reads back on the database; the table's unique key must be one column.
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
         any statement of the page runs; a refused answer then reads only ColumnControl's lists (PRD-R8). Any other
@@ -464,12 +465,12 @@ class SQLTable:
         which alone run before it (PRD-C11).
 
         Raises:
-            TypeError: ``cache_namespace`` is not a ``str``, or ``ranked`` is no list or holds a key that is no row
-                key of the table (None, unhashable, or of a type the key column cannot hold).
-            ValueError: ``cache_namespace`` is empty, ``ranked`` holds more than 256 keys, or the table's unique
-                key has several columns.
+            TypeError: ``cache_namespace`` is not a ``str``, or ``ranked`` is no sequence, is text or bytes, or holds
+                a key that is no row key of the table (None, unhashable, or not of the key column's type).
+            ValueError: ``cache_namespace`` is empty, ``ranked`` holds a whole number outside the key column's range
+                or more than 256 different keys, or the table's unique key has several columns.
         """
-        keys = self._ranked(ranked)
+        keys = self._ranked(ranked, source)
         return await self._fetch(params, _AsyncSQL(source, check_cache_namespace(cache_namespace)), scope, keys)
 
     def fetch_sync(
@@ -491,11 +492,12 @@ class SQLTable:
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        keys = self._ranked(ranked)
+        keys = self._ranked(ranked, source)
         return drive(self._fetch(params, _SyncSQL(source, check_cache_namespace(cache_namespace)), scope, keys))
 
-    def _ranked(self, ranked: object) -> tuple[object, ...] | None:
-        """The app's ranked list, checked against the table's key (PRD-F48)."""
+    def _ranked(self, ranked: object, source: AsyncSource | SyncSource) -> tuple[object, ...] | None:
+        """The app's ranked list, read as the table's key column reads its values back on the source's database, its
+        variant there included (PRD-F48)."""
         if ranked is None:
             return None
         if len(self._tie_breakers) != 1:
@@ -503,7 +505,9 @@ class SQLTable:
                 f"ranked needs a unique key of one column, and this table's has {len(self._tie_breakers)}: declare "
                 'unique_key= with one column whose values are unique for every row.'
             )
-        return ranked_keys(ranked, partial(_key_refusal, self._tie_breakers[0]))
+        dialect = _dialect(source, self._source)
+        key_type = _as_variant(self._tie_breakers[0], dialect).type
+        return ranked_keys(ranked, partial(_read_back, key_type, dialect))
 
     async def _fetch(
         self, params: DTParams, waits: _Waits, scope: _Limit | None, ranked: tuple[object, ...] | None
@@ -920,16 +924,59 @@ class SQLTable:
 # -- SQL helpers ---
 
 
-def _key_refusal(key_column: _Expr, key: object) -> str | None:
-    """Why ``key_column`` cannot hold ``key`` of a ranked list (PRD-F48), or None. An integer or a text column says it,
-    as a driver would bind such a key as some other value or compare it as text; a ``TypeDecorator``'s own binding
-    decides what it takes, and so does every other type, so they take any key."""
-    key_type = key_column.type
-    if isinstance(key_type, Integer) and (isinstance(key, bool) or not isinstance(key, int)):
-        return 'the key column holds whole numbers, so pass each key as an int'
-    if isinstance(key_type, String) and not isinstance(key_type, Enum) and not isinstance(key, str):
-        return 'the key column holds text, so pass each key as a str'
-    return None
+#: The Python types a key column of another one takes too, as its database compares them alike
+_ALSO_TAKEN: dict[type, tuple[type, ...]] = {Decimal: (int,), float: (int,)}
+
+
+def _read_back(key_type: TypeEngine[object], dialect: Dialect, key: object) -> object:
+    """A key of a ranked list as a key column of ``key_type`` reads it back (PRD-F48): a ``TypeDecorator`` converts it
+    as it binds and reads a value, and the rows are ranked against that; any other type takes a key of the Python type
+    it reads back and keeps it as it is, a whole number within an integer column's range. A type whose Python type
+    SQLAlchemy does not know takes any key.
+
+    Raises:
+        TypeError: the key is not of that type (a ``bool`` is no number, a ``datetime`` no ``date``), or the
+            decorator's conversion refuses it.
+        ValueError: a whole number outside the integer column's range.
+    """
+    if isinstance(key_type, TypeDecorator):
+        return _decorated(key_type, dialect, key)
+    try:
+        expected: type = key_type.python_type
+    except NotImplementedError:
+        return key
+    taken = (expected, *_ALSO_TAKEN.get(expected, ()))
+    wrong = isinstance(key, bool) and expected is not bool
+    if wrong or not isinstance(key, taken) or (expected is date and isinstance(key, datetime)):
+        raise TypeError(
+            f'ranked holds a {type(key).__name__} where the key column reads back a {expected.__name__}: pass each '
+            f'key as a {expected.__name__}.'
+        )
+    if _is_integer(key_type):
+        _within_key_range(key_type, cast('int', key))
+    return key
+
+
+def _decorated(decorator: TypeDecorator[object], dialect: Dialect, key: object) -> object:
+    """``key`` as ``decorator`` binds it and reads the bound value back; ``TypeError`` when it cannot."""
+    try:
+        bound = cast('object', decorator.process_bind_param(key, dialect))  # SQLAlchemy types it Any
+        return decorator.process_result_value(bound, dialect)
+    except (TypeError, ValueError, AttributeError) as refused:
+        raise TypeError(
+            f'ranked holds a {type(key).__name__}, which the key column type {type(decorator).__name__} does not '
+            'convert: pass each key as the value that type binds.'
+        ) from refused
+
+
+def _within_key_range(key_type: TypeEngine[object], key: int) -> None:
+    """``ValueError`` for a whole number an integer key column cannot hold (``_integer_range``)."""
+    lowest, highest = _integer_range(key_type)
+    if not lowest <= key <= highest:
+        raise ValueError(
+            f'ranked holds a whole number outside the range of the key column, {lowest} to {highest}: leave it out, '
+            'as no row holds it.'
+        )
 
 
 def _whole(value: object) -> int:

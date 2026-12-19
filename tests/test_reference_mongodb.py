@@ -202,7 +202,7 @@ def test_the_mongodb_backend_answers_as_the_reference_evaluator(
     reason='#550: MongoTable.fetch and fetch_sync take no ranked list yet (PRD-F48, PRD-O9)',
 )
 @server_examples(SERVER_EXAMPLES)
-@given(cases(), listings(ranked_only=True))
+@given(cases(), listings())
 def test_the_mongodb_backend_answers_a_ranked_list_as_the_reference_evaluator(
     leg: Leg, case: tuple[list[dict[str, Any]], Any, dict[str, Any]], listing: Listing
 ):
@@ -212,7 +212,7 @@ def test_the_mongodb_backend_answers_a_ranked_list_as_the_reference_evaluator(
     misses, a filter it replaces), a ranking in either read path that differs from the list's order, and a bound the
     list escapes."""
     rows, decl, body = case
-    _, params = listed_request(decl, body, listing)
+    params = listed_request(decl, body, listing)
     expected = evaluate(decl, rows, params, leg.reading, beside_of(listing))
     table = table_of(decl, listing.bound)
     load(leg, rows)

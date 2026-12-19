@@ -1287,10 +1287,14 @@ default, adds nothing; an empty list matches no row, so `recordsFiltered` is 0. 
 unique key has several columns refuses a list, with a message that names `unique_key=`. At most 256 keys remain after
 duplicates are removed; each counts one condition in the budget (PRD-C17), and none counts among the request's lists
 (PRD-F38), which bound what the client sends. A key is compared as the database compares the key column's own values;
-no case folding is added (PRD-D21). The app's mistakes raise `TypeError` or `ValueError` before anything is queried,
-with a message that says how to fix them: a list that is not a sequence, or is a `str` or `bytes`; an element that is
-`None`, cannot be hashed, or is of a type the key column cannot hold; more than 256 keys; a key of several columns. The
-global search text is matched as always (PRD-F1): a list does not replace it.
+no case folding is added (PRD-D21). A key is of the Python type the key column reads back on the database the request
+runs on, its variant there included (a `uuid.UUID` for a UUID column, a `date` and not a `datetime` for a date column,
+an `int` or a `Decimal` for a decimal one); a column of a custom type takes the keys its own conversion takes, and they
+are ranked as it reads them back. The app's mistakes raise `TypeError` or `ValueError` before anything is queried,
+with a message that says how to fix them: a list that is not a sequence, or is a `str`, `bytes`, `bytearray` or
+`memoryview`; an element that is `None`, cannot be hashed, or is not of the key column's type (a `bool` is no number);
+a whole number outside an integer key column's range (`ValueError`); more than 256 different keys; a key of several
+columns. The global search text is matched as always (PRD-F1): a list does not replace it.
 
 - **Reason:** A semantic search (a vector store, a pgvector query, a reranker) answers with the keys of the rows it
   found, best first, the one form every store, model and text-chunk layout can produce; the library cannot run that

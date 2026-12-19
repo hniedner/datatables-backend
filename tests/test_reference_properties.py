@@ -90,30 +90,31 @@ Rare cases, and what carries each:
 A choice is drawn by `chance` and `rarely` of `tests/conftest.py`: Hypothesis draws the first of a list of choices far
 more often than the others.
 
-Beside each request `listings` draws what the app passes with it (#548): about two times in three a ranked list
-(PRD-F48) of distinct keys of rows (1 to 8) and of none (0, 9, 42, -1) with up to two of them again, shuffled, empty
-one time in eight; and about one time in three a table bound of the filtered count of 1 to 5 (PRD-C20). With a list
-the request's order is spelled one of five ways: as generated (applied, skipped or none, so the list only filters
-under an applied order), and PRD-O9's no applied order as `order: []` in JSON, JSON without `order`, a form without
-`order` (DataTables' bracketed keys) and entries that are all skipped (PRD-O1, PRD-P21); and half the time the
-request's own filters are cleared, so the list alone filters (PRD-C8's case) and orders a page of three rows or more.
-Without a list `fetch` gets no keyword, so the default path is the one asserted there; DjangoTable gets the list and
-the bound too. The events of a request are read from its answer without the list and the bound, so the paths above
-keep their meaning; `listing_events` adds the list's own (on the evaluator's answers, measured on one `ci` seed of
-SQLite on 2026-12-19, before the library took the list: a list in 70% of the examples, a page that is not in the key's
-order in 4%, a bound that cuts in 6%). `RANKED_EXAMPLES` pins the clauses of PRD-F48, PRD-O9 and PRD-C20 a draw may miss.
+A ranked list (PRD-F48, #548) has a property of its own, after the main one, so that the main one's draws keep their
+share of the examples (adding the list to them halved several paths). Beside each request of `cases` it draws, with
+`listings`, a list of distinct keys of rows (1 to 8) and of none (0, 9, 42, -1) with up to two of them again, shuffled,
+empty one time in eight; and about one time in three a table bound of the filtered count of 1 to 5 (PRD-C20). The
+request's order is spelled one of five ways: as generated (applied, skipped or none, so the list only filters under an
+applied order), and PRD-O9's no applied order as `order: []` in JSON, JSON without `order`, a form without `order`
+(DataTables' bracketed keys) and entries that are all skipped (PRD-O1, PRD-P21); and about three times in four the
+request's own filters are cleared, so the list alone filters (the case PRD-C8 would cover without the list) and orders a
+page of three rows or more. DjangoTable gets the list and the bound too. Its events (`listing_events`, measured on the
+`ci` profile on SQLite on 2026-12-19): the list the only filter in 74% of the examples, a page that is not in the key's
+order in 12%, a bound that cuts in 8%, an empty list in 9%. `RANKED_EXAMPLES` pins the clauses of PRD-F48, PRD-O9 and
+PRD-C20 a draw may miss.
 
 Covered (PRD): the smart search's grammar (F3, F4, F6, F7 for LF and CR, F8, F35); the global and column searches (F1,
 F2, F11, F12, F13, F41, F44, and F23: on SQL a number or date column is searched as its text); ASCII case folding (F9);
 categorical filters and lists (F16 to F20, F33, F39, F40); SearchBuilder (F21 for days, F22, F24, F25, F26, F27, F28,
 F30, F36, F37, F43); ColumnControl (F45); ordering (O1 to O4, O8, and O6 as each leg's measured collation); counts and
-paging (C1 to C3, C20); a ranked list (F48, O9); the error codes and which one a request with several mistakes gets (E2, E3, F14, F15); section 5's
-PAD SPACE, which each SQL leg measures and asserts against the dialect's documented comparison; on a `Numeric` column
-(#217) F25's reading of a number with a point or an exponent (a decimal; not finite at step 2, more than 16,383 digits
-after the point at step 3, more than 38 digits in all on SQL Server at the column's own step, E3), its comparison (exact
-on the four servers, as SQLite stores a decimal on SQLite, section 5) and F23's spelling, which each SQL leg measures.
-The OpenSearch leg adds typed search (F32, F33, F34), F26's reading there, where a NULL is a missing field and `''` a
-value, D23 on a `long` field, and `m` as a `double` field: a number compared as a double.
+paging (C1 to C3, C20); a ranked list (F48, O9); the error codes and which one a request with several mistakes gets (E2,
+E3, F14, F15); section 5's PAD SPACE, which each SQL leg measures and asserts against the dialect's documented
+comparison; on a `Numeric` column (#217) F25's reading of a number with a point or an exponent (a decimal; not finite at
+step 2, more than 16,383 digits after the point at step 3, more than 38 digits in all on SQL Server at the column's own
+step, E3), its comparison (exact on the four servers, as SQLite stores a decimal on SQLite, section 5) and F23's
+spelling, which each SQL leg measures. The OpenSearch leg adds typed search (F32, F33, F34), F26's reading there, where
+a NULL is a missing field and `''` a value, D23 on a `long` field, and `m` as a `double` field: a number compared as a
+double.
 
 On SQL Server `ends` `a` also finds a stored `'a '` (PRD section 5, MEASURED, pinned by SPEC-F11.10's test): its LIKE
 lets the stored value end in blanks beyond the pattern. The evaluator reads `ends` so there
@@ -637,11 +638,12 @@ type OrderSpelling = Literal['drawn', 'empty', 'absent', 'form', 'skipped']
 
 
 class Listing(NamedTuple):
-    """What the app passes beside a request: its ranked list (None: no list), the table's `max_filtered_count` (None:
-    no bound), and how a request with a list spells its order: `drawn` as generated, or PRD-O9's no applied order as
-    `order: []` in JSON (`empty`), JSON without `order` (`absent`), a form without `order` (`form`), or entries that
-    are all skipped (`skipped`, PRD-O1 and PRD-P21). With ``alone`` the request's own filters are cleared, so the list
-    is its only filter: PRD-C8's case, and pages of several rows that the list's order decides."""
+    """What the app passes beside a request: its ranked list (None: no list, as the main property sends), the table's
+    `max_filtered_count` (None: no bound), and how the request spells its order: `drawn` as generated, or PRD-O9's no
+    applied order as `order: []` in JSON (`empty`), JSON without `order` (`absent`), a form without `order` (`form`), or
+    entries that are all skipped (`skipped`, PRD-O1 and PRD-P21). With ``alone`` the request's own filters are cleared,
+    so the list is its only filter (the case PRD-C8 would cover without the list), and pages of several rows that the
+    list's order decides."""
 
     ranked: list[int] | None = None
     bound: int | None = None
@@ -653,43 +655,37 @@ NO_LISTING = Listing()
 
 
 @st.composite
-def listings(draw: st.DrawFn, *, ranked_only: bool = False, bounded: bool = True) -> Listing:
-    """About two times in three a ranked list (always with ``ranked_only``): 1 to 10 distinct keys of `RANKED_KEYS`
-    (none one time in eight) and up to two of them again, shuffled, so a key listed twice stands anywhere after its
-    first place. About one time in three a bound of 1 to 5, where the table takes one (``bounded``); and, with a list,
-    the spelling of its request's order and, half the time, its filters cleared (``alone``)."""
+def listings(draw: st.DrawFn, *, bounded: bool = True) -> Listing:
+    """A ranked list: 1 to 10 distinct keys of `RANKED_KEYS` (none one time in eight) and up to two of them again,
+    shuffled, so a key listed twice stands anywhere after its first place. About one time in three a bound of 1 to 5,
+    where the table takes one (``bounded``); the spelling of the request's order; and, about three times in four, its
+    filters cleared (``alone``: drawn first, since only a page of several matches shows the list's order)."""
     bound = draw(rarely(st.none(), st.sampled_from([1, 2, 1, 3, 5]), 3)) if bounded else None
-    if not ranked_only and draw(chance(3)):
-        return Listing(bound=bound)
     distinct = draw(st.permutations(RANKED_KEYS))[: draw(rarely(st.integers(1, 10), st.just(0), 8))]
     again = draw(st.lists(st.sampled_from(distinct), max_size=2)) if distinct else []
     ranked = list(draw(st.permutations([*distinct, *again])))
     spellings: list[OrderSpelling] = ['drawn', 'empty', 'absent', 'form', 'skipped']
-    return Listing(ranked, bound, draw(st.sampled_from(spellings)), draw(st.booleans()))
+    return Listing(ranked, bound, draw(st.sampled_from(spellings)), draw(st.sampled_from([True, False])))
 
 
-def listed_request(
-    decl: tuple[Declared, ...], body: dict[str, Any], listing: Listing
-) -> tuple[dict[str, Any], DTParams]:
+def listed_request(decl: tuple[Declared, ...], body: dict[str, Any], listing: Listing) -> DTParams:
     """The request of ``body`` with its order spelled as ``listing`` says, and its filters cleared when the list stands
-    alone: the JSON body the evaluator's events read, and what `parse_request` reads from what is sent. Without
-    `order`, the request is read with none (asserted, so a spelling the reader fills with an order is found here)."""
+    alone, as `parse_request` reads what is sent. Without `order`, the request is read with none (asserted, so a
+    spelling the reader fills with an order is found here)."""
     if listing.alone:  # and a page of 3 rows or more from the first or second, so the list's order decides its rows
         body = deepcopy(body)
         cleared(body)
         body.update(start=min(body['start'], 1), length=max(body['length'], 3))
     if listing.order == 'drawn':
-        return body, parse_request(body)
+        return parse_request(body)
     if listing.order == 'skipped':
-        read = all_skipped(decl, body)
-        return read, parse_request(read)
-    read = {**body, 'order': []}
+        return parse_request(all_skipped(decl, body))
     if listing.order == 'empty':
-        return read, parse_request(read)
+        return parse_request({**body, 'order': []})
     sent = {key: part for key, part in body.items() if key != 'order'}
     params = parse_request(form_of(sent) if listing.order == 'form' else sent)
     assert params.order == [], 'a request sent without `order` is read with one'
-    return read, params
+    return params
 
 
 def all_skipped(decl: tuple[Declared, ...], body: dict[str, Any]) -> dict[str, Any]:
@@ -736,12 +732,13 @@ def listed(listing: Listing) -> dict[str, Any]:
 
 
 def listing_events(listing: Listing, answer: Answer | Refusal) -> list[str]:
-    """The listing's own events: whether there is a list and of what, its order's spelling, and the bound."""
+    """The listing's own events: what the list holds, its order's spelling, whether it filters alone, and the bound."""
+    assert listing.ranked is not None
     answered = isinstance(answer, Answer)
     reached = [f'bound: recordsFilteredBounded {answer.bounded}'] if listing.bound is not None and answered else []
-    if listing.ranked is None:
-        return [*reached, 'ranked: no list']
     reached.append(f'ranked: a list, order {listing.order}' if listing.ranked else 'ranked: an empty list')
+    if listing.alone:
+        reached.append('ranked: the only filter')
     if len(set(listing.ranked)) < len(listing.ranked):
         reached.append('ranked: a key listed twice')
     if answered and list(answer.ids) != sorted(answer.ids):
@@ -2216,12 +2213,12 @@ TYPED_EXAMPLES = [
 ]  # fmt: skip
 
 
-def pinned[T](cases: Iterable[T], *beside: Any) -> Callable[[Callable[..., None]], Callable[..., None]]:
-    """``@example`` once for each of ``cases``, in their order, with the further arguments ``beside`` it."""
+def pinned[T](cases: Iterable[T]) -> Callable[[Callable[..., None]], Callable[..., None]]:
+    """``@example`` once for each of ``cases``, in their order."""
 
     def decorate(test: Callable[..., None]) -> Callable[..., None]:
         for case in reversed(list(cases)):
-            test = example(case, *beside)(test)
+            test = example(case)(test)
         return test
 
     return decorate
@@ -2261,30 +2258,45 @@ RANKED_EXAMPLES: dict[str, tuple[tuple[list[dict[str, Any]], tuple[Declared, ...
     ),
     # PRD-F48, PRD-C20: a list is a filter, so a bound of 2 cuts the list's three matches to its first two
     'ranked bounded': ((three_rows(), DECLARED, request_of({'data': 's'})), Listing([3, 2, 1], 2, 'empty')),
-    # PRD-C20: with no list and no filter the count is the total, exact, the key false
-    'bound unfiltered': ((three_rows(), DECLARED, request_of({'data': 's'})), Listing(bound=2)),
 }
 
 
 @server_examples(SERVER_EXAMPLES, on_server=bool(SQL_URLS[0]))
-@given(cases(), listings())
-@pinned(EXAMPLES.values(), NO_LISTING)
-@pinned_listed(RANKED_EXAMPLES.values())
+@given(cases())
+@pinned(EXAMPLES.values())
 def test_the_library_answers_as_the_reference_evaluator(
-    leg: Leg, case: tuple[list[dict[str, Any]], Any, dict[str, Any]], listing: Listing
+    leg: Leg, case: tuple[list[dict[str, Any]], Any, dict[str, Any]]
 ):
     """The rows, their order and both counts, or the error code, of `fetch_sync` and of `fetch` over the same loaded
-    rows equal the evaluator's for the database the run is on, with the listing's ranked list (PRD-F48, PRD-O9) and
-    bound (PRD-C20). Catches any rule of PRD section 4.3 to 4.6 in scope where the library and the requirements part,
-    in a combination no hand-written test lists, on either driver: a list that replaces a filter instead of joining
-    it, shrinks `recordsTotal`, ranks a duplicate at its later place, orders under an applied order or misses a
-    spelling of no order, and a bound the list escapes. The examples are `EXAMPLES` and `RANKED_EXAMPLES`, each with
-    its reason beside it."""
+    rows equal the evaluator's for the database the run is on. Catches any rule of PRD section 4.3 to 4.6 in scope
+    where the library and the requirements part, in a combination no hand-written test lists, on either driver. The
+    examples are `EXAMPLES`, each with its reason beside it."""
     rows, decl, body = case
-    read, params = listed_request(decl, body, listing)
+    params = parse_request(body)
+    expected = evaluate(decl, rows, params, engine=leg.reading)
+    for name in events(rows, decl, body, expected, leg.reading):
+        event(name)
+    synced, fetched = library(leg, decl, rows, params)
+    assert synced == expected, '`fetch_sync` and the reference evaluator answer differently'
+    assert fetched == expected, '`fetch` and the reference evaluator answer differently'
+
+
+@server_examples(SERVER_EXAMPLES, on_server=bool(SQL_URLS[0]))
+@given(cases(), listings())
+@pinned_listed(RANKED_EXAMPLES.values())
+def test_the_library_answers_a_ranked_list_as_the_reference_evaluator(
+    leg: Leg, case: tuple[list[dict[str, Any]], Any, dict[str, Any]], listing: Listing
+):
+    """PRD-F48, PRD-O9, PRD-C20: the property above with the app's ranked list beside each request, and a bound now
+    and then: the rows, their order and both counts, or the error code, of `fetch_sync`, of `fetch` and of
+    DjangoTable equal the evaluator's. Catches a list that replaces a filter instead of joining it, shrinks
+    `recordsTotal`, ranks a duplicate at its later place, orders under an applied order or misses a spelling of no
+    order, and a bound the list escapes, in a combination no hand-written test lists. The examples are
+    `RANKED_EXAMPLES`, each with its reason beside it."""
+    rows, decl, body = case
+    params = listed_request(decl, body, listing)
     expected = evaluate(decl, rows, params, leg.reading, beside_of(listing))
-    unlisted = expected if listing == NO_LISTING else evaluate(decl, rows, params, engine=leg.reading)
-    for name in [*events(rows, decl, read, unlisted, leg.reading), *listing_events(listing, expected)]:
+    for name in listing_events(listing, expected):
         event(name)
     synced, fetched = library(leg, decl, rows, params, listing)
     assert synced == expected, '`fetch_sync` and the reference evaluator answer differently'

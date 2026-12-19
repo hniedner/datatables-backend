@@ -234,7 +234,7 @@ def test_the_opensearch_backend_answers_as_the_reference_evaluator(
     reason='#551: SearchTable.fetch and fetch_sync take no ranked list yet (PRD-F48, PRD-O9)',
 )
 @server_examples(SERVER_EXAMPLES)
-@given(cases(), listings(ranked_only=True, bounded=False))
+@given(cases(), listings(bounded=False))
 def test_the_opensearch_backend_answers_a_ranked_list_as_the_reference_evaluator(
     leg: Leg, case: tuple[list[dict[str, Any]], Any, dict[str, Any]], listing: Listing
 ):
@@ -243,7 +243,7 @@ def test_the_opensearch_backend_answers_a_ranked_list_as_the_reference_evaluator
     and both counts of `fetch_sync` and of `fetch` equal the evaluator's. Catches a `terms` clause on the key the
     cluster reads otherwise, a list that replaces a filter, and a ranking that differs from the list's order."""
     rows, decl, body = case
-    _, params = listed_request(decl, body, listing)
+    params = listed_request(decl, body, listing)
     expected = evaluate(decl, rows, params, leg.reading, beside_of(listing))
     table = table_of(decl)
     load(leg, rows)

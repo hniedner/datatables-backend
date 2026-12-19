@@ -111,11 +111,6 @@ def oracle_text(value: Decimal) -> str:
     return f'{value.normalize():f}'
 
 
-def as_stored(key: Any) -> Any:
-    """PRD-F48: a key compared as stored, the key column's own comparison where it folds nothing."""
-    return key
-
-
 @dataclass(frozen=True)
 class Engine:
     """What the requirements leave to a backend, as properties: every rule reads a flag, never an engine's name. The
@@ -168,12 +163,6 @@ class Engine:
     #: outside 64 bits is the column's own step-3.5 mistake; False on MongoDB, whose documents have no column type: the
     #: number is compared exactly and finds no 64-bit integer.
     integer_range: bool = True
-    #: PRD-F48, PRD-O9: a key as the key column compares it ("as the database compares the key column's own values"):
-    #: a listed key matches a row whose key is equal after this. A row whose key differs from every listed key as
-    #: stored, but matches one after this (a case-insensitive collation, an OpenSearch normalizer), is matched under
-    #: another spelling and comes after every ranked row. The keys of every property leg are integers, compared as
-    #: stored.
-    key_compared: Callable[[Any], Any] = as_stored
 
 
 SQLITE = Engine()
@@ -1196,13 +1185,12 @@ def evaluate(
 
 def _ranked(ordered: list[Row], ranked: Sequence[Any], unique: str) -> list[Row]:
     """PRD-O9: rows in the order of their key's first place in the list (a key listed twice ranks at its first place,
-    and a key no row holds is ignored); a row whose key is in the list only under another spelling (it matched by
-    `Engine.key_compared`, its key as stored is not listed) after every ranked row, those in the tie-breaker's
-    ascending order (PRD-O4), the order ``ordered`` holds them in, as no order is applied."""
+    and a key no row holds is ignored). Every row ``ordered`` holds was kept by its key as stored (`_listed_keys`), so
+    none matched under another spelling, which the hand-written tests of PRD-O9 pin."""
     first: dict[Any, int] = {}
     for place, key in enumerate(ranked):
         first.setdefault(key, place)
-    return sorted(ordered, key=lambda row: first.get(row[unique], len(ranked)))
+    return sorted(ordered, key=lambda row: first[row[unique]])
 
 
 def matched(
@@ -1233,7 +1221,7 @@ def _read(
     if reading.mistakes:
         return Refusal(min(reading.mistakes, key=lambda mistake: mistake[:2])[2])
     if beside.ranked is not None:
-        clauses.append(_listed_keys(beside.ranked, decl[0][0], engine))
+        clauses.append(_listed_keys(beside.ranked, decl[0][0]))
     kept = [clause for clause in clauses if clause is not None]
     return rows, [row for row in rows if all(clause(row) for clause in kept)], applied, bool(kept)
 
@@ -1252,11 +1240,11 @@ def _clauses(params: DTParams, declared: Mapping[str, Declared], reading: _Readi
     return clauses
 
 
-def _listed_keys(ranked: Sequence[Any], unique: str, engine: Engine) -> Predicate:
-    """PRD-F48: a row is kept when its unique key equals a listed key as the key column compares it
-    (`Engine.key_compared`); no case folding is added (PRD-D21)."""
-    wanted = {engine.key_compared(key) for key in ranked}
-    return lambda row: engine.key_compared(row[unique]) in wanted
+def _listed_keys(ranked: Sequence[Any], unique: str) -> Predicate:
+    """PRD-F48: a row is kept when its unique key equals a listed key as stored: the keys here are integers, which no
+    key column compares otherwise, and no case folding is added (PRD-D21)."""
+    wanted = set(ranked)
+    return lambda row: row[unique] in wanted
 
 
 # -- option lists (PRD-R8, PRD-D24) ---
