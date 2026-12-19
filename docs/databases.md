@@ -1203,12 +1203,11 @@ in CI) unless an entry says otherwise.
 
 ### A field of ObjectIds is shown but not searched or listed
 
-- **What you see:** a string column over a field that holds ObjectIds (`_id`, or a reference such as `owner_id`), or
-  another value that is no string (a UUID `Binary`), shows each value as its text and sorts by the field, where
-  MongoDB orders types first (an ObjectId after every string, before a date). Searching
-  it and listing it are not supported: its text conditions are regular expressions, which MongoDB matches against
-  strings only, and its SearchPanes, ColumnControl and SearchBuilder lists read strings only, so the ObjectIds are not
-  found and not listed, while a string of the same hex is.
+- **What you see:** a string column over a field that holds ObjectIds (`_id`, or a reference such as `owner_id`) shows
+  each as its text and sorts by the field, where MongoDB orders types first (an ObjectId after every string, before a
+  date). Searching it and listing it are not supported: its text conditions are regular expressions, which MongoDB
+  matches against strings only, and its SearchPanes, ColumnControl and SearchBuilder lists read strings only, so the
+  ObjectIds are not found and not listed, while a string of the same hex is.
 - **What to do:** for an exact match, give the column a `search_value` hook that returns `ObjectId(text)` for a
   24-digit hex text; or store the field's text in a string field of its own and declare the column on that field.
 - **How it is known:** MEASURED in CI, pinned by `tests/test_mongodb_live.py`

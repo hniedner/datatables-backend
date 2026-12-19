@@ -1,10 +1,10 @@
-"""The MongoDB backend on a live server (SPEC-M1.15 to SPEC-M1.23): what the recording tests of `tests/test_mongodb.py`
+"""The MongoDB backend on a live server (SPEC-M1.15 to SPEC-M1.24): what the recording tests of `tests/test_mongodb.py`
 assume about MongoDB, checked where it decides the answer. The reference property (`tests/test_reference_mongodb.py`)
 covers the rules of the PRD; this module pins the server's own readings: the anchors of an exact match, case folding
 beyond ASCII, numbers of two types, the order of an empty array, arrays in a list, a collection's collation, and the
 text a word finds in a number or a date (PRD-F23), with values of another type and dates beyond Python's range,
-what a filter on a column of several values (`many=True`, #489) finds in arrays and scalars, and what the lists of such
-a column count (#493).
+what a filter on a column of several values (`many=True`, #489) finds in arrays and scalars, what the lists of such
+a column count (#493), and what a string column over ObjectIds shows, finds and lists (#526).
 
 Runs only when DTB_MONGODB_URL names a server (`mongodb_live` in `tests/conftest.py`). The collections
 `dtb_test_live` and `dtb_test_live_folded` of the database `dtb_test` are this module's own: dropped first and at the end.
@@ -578,7 +578,11 @@ def test_a_string_column_over_object_ids_shows_and_sorts_them_and_no_text_condit
     shown = IDS.fetch_sync(request('id', 'v', order=[{'column': 1, 'dir': 'desc'}]), db)
     assert shown.errorCode is None
     assert {row['id']: row['v'] for row in shown.data} == {1: OBJECT_ID, 2: OBJECT_ID, 3: 'zz'}
-    assert [row['id'] for row in shown.data] == [1, 3, 2]  # MongoDB sorts by type first: an ObjectId after strings
+    assert [row['id'] for row in shown.data] == [
+        1,
+        3,
+        2,
+    ]  # descending: the ObjectId first, as MongoDB sorts it after every string
     assert ids(IDS, db, **criterion('v', '=', OBJECT_ID)) == [2]
     assert ids(IDS, db, search={'value': '65a1'}) == [2]
     listed = IDS.fetch_sync(request('id', 'v', searchPanes_options={'viewCount': True}), db)
