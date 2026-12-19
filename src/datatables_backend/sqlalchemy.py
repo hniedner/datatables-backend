@@ -230,8 +230,14 @@ class _SyncSQL(SyncWaits):
 
     def __init__(self, source: SyncSource) -> None:
         self.source: SyncSource = source
-        #: What the statements run on, whose options the cache key reads (``_running``); None: read from ``source``
-        self.running: Engine | Connection | AsyncConnection | None = None
+
+    async def running(self, table: FromClause) -> Engine | Connection | AsyncConnection | None:
+        """What the statements run on, whose options the cache key reads, asked for only when a cache is read: a
+        session's own connection (any object with ``get_bind``, scoped sessions included), else the connection
+        itself; None for a source of another kind, which then reads no cache (``_running``)."""
+        if callable(getattr(self.source, 'get_bind', None)):
+            return cast('Session', self.source).connection(bind_arguments={'clause': table})
+        return _running(self.source)
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
         return self.source.execute(statement)
@@ -242,8 +248,12 @@ class _AsyncSQL(AsyncWaits):
 
     def __init__(self, source: AsyncSource) -> None:
         self.source: AsyncSource = source
-        #: An ``AsyncSession``'s own connection, awaited, whose options the cache key reads; None: read from ``source``
-        self.running: Engine | Connection | AsyncConnection | None = None
+
+    async def running(self, table: FromClause) -> Engine | Connection | AsyncConnection | None:
+        """As ``_SyncSQL.running``, the session's connection awaited."""
+        if callable(getattr(self.source, 'get_bind', None)):
+            return await cast('AsyncSession', self.source).connection(bind_arguments={'clause': table})
+        return _running(self.source)
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
         return await self.source.execute(statement)
@@ -345,12 +355,7 @@ class SQLTable:
         at most the ``max_length`` it was read with, and otherwise refused with ``page_out_of_range`` and the counts,
         which alone run before it (PRD-C11).
         """
-        waits = _AsyncSQL(source)
-        cached = self._total_cache is not None or self._options_cache is not None
-        if cached and getattr(source, 'sync_session', None) is not None:  # an AsyncSession, imported for the checker
-            session = cast('AsyncSession', source)
-            waits.running = await session.connection(bind_arguments={'clause': self._source})
-        return await self._fetch(params, waits, scope)
+        return await self._fetch(params, _AsyncSQL(source), scope)
 
     def fetch_sync(
         self, params: DTParams, source: SyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
@@ -594,12 +599,16 @@ class SQLTable:
 
     # -- running ----------------------------------------------------------------------------------------------------
 
-    def _total_key(self, waits: _Waits, *statements: Select[int] | Select[object, int]) -> str:
-        """The database (its URL without the password) and the statements as this database runs them, with every
-        bound value of the source, the base filter and the request's scope: two scopes that differ only in a value
-        never share a total, nor a list (PRD-C15, PRD-C19)."""
+    async def _total_key(self, waits: _Waits, *statements: Select[int] | Select[object, int]) -> str | None:
+        """The database (its URL without the password, and what ``_database_key`` adds) and the statements as this
+        database runs them, with every bound value of the source, the base filter and the request's scope: two scopes
+        that differ only in a value never share a total, nor a list (PRD-C15, PRD-C19). None for a source whose
+        connection the table does not recognise: it reads and keeps nothing in a cache, as a miss."""
+        running = await waits.running(self._source)
+        if running is None:
+            return None
         bind = _bind(waits.source, self._source)
-        key = _database_key(waits.running or _running(waits.source, self._source))
+        key = _database_key(running)
         for statement in statements:
             compiled = statement.compile(dialect=bind.dialect)
             values = sorted(compiled.params.items(), key=lambda item: item[0])
@@ -630,7 +639,7 @@ class SQLTable:
         counted: dict[str, KeptList] = {}
         for key, column in panes.items():
             listed = statements.plain[column.name]
-            held = self._held(waits, listed)
+            held = await self._held(waits, listed)
             if asked and not _over(held):
                 found, counted[key] = await self._read_counted(waits, statements.counts[key])
                 kept[column.name] = self._keep(held[0], found)
@@ -651,17 +660,17 @@ class SQLTable:
         for column in lists.columns(refused=response.errorCode is not None):
             if column.name not in kept:
                 listed = plain[column.name]
-                kept[column.name] = await self._kept(waits, listed, self._held(waits, listed))
+                kept[column.name] = await self._kept(waits, listed, await self._held(waits, listed))
         return extension_lists(response, lists, kept)
 
-    def _held(self, waits: _Waits, listed: _Listed) -> _Held:
+    async def _held(self, waits: _Waits, listed: _Listed) -> _Held:
         """The options cache's key of a column's list, its two plain statements as this database runs them
         (``_total_key``), and the list the cache holds under it; ``('', None)`` without a cache."""
         cache = self._options_cache
         if cache is None:
             return '', None
-        key = self._total_key(waits, listed[1], listed[2])
-        return key, lists_of(cache).get(key)
+        key = await self._total_key(waits, listed[1], listed[2])
+        return ('', None) if key is None else (key, lists_of(cache).get(key))
 
     async def _read_counted(self, waits: _Waits, counts: _Counts) -> tuple[KeptList, KeptList]:
         """A column's list and its counts under the request, read in one statement (PRD-R8); the caller keeps the list
@@ -688,7 +697,7 @@ class SQLTable:
 
     def _keep(self, key: str, kept: KeptList) -> KeptList:
         """``kept``, put in the options cache under ``key`` (``_held``) where there is one."""
-        if self._options_cache is not None:
+        if self._options_cache is not None and key:  # no key: a source the table does not recognise
             lists_of(self._options_cache).put(key, kept)
         return kept
 
@@ -696,8 +705,9 @@ class SQLTable:
         """``recordsTotal`` and ``recordsFiltered``: the total from the store, else counted (and then stored); the
         filtered count is the total when nothing filters (PRD-C8). All rows of an unfiltered request are counted
         afresh, as their count decides the answer."""
-        store = self._total_cache
-        key = self._total_key(waits, statements.total) if store is not None else ''
+        key = await self._total_key(waits, statements.total) if self._total_cache is not None else None
+        store = self._total_cache if key is not None else None
+        key = key or ''
         fresh = statements.unfiltered and statements.all_rows
         total = await waits.read_total(store, key) if store is not None and not fresh else None
         if total is None:
@@ -751,26 +761,25 @@ def _database_key(bind: Engine | Connection | AsyncConnection) -> str:
     return f'{key} {sorted(map(repr, translated.items()))!r}' if translated else key
 
 
-def _running(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:
-    """What the statements run on, whose options the key reads: a Session's own connection, which holds options set
-    by ``session.connection(execution_options=...)``, else the engine or connection behind the source. An
-    ``AsyncSession``'s own connection is awaited by ``fetch`` when the table caches, and passed in its place."""
-    if isinstance(source, Session):
-        return source.connection(bind_arguments={'clause': table})
-    return _bind(source, table)
+def _running(source: object) -> Engine | Connection | AsyncConnection | None:
+    """A connection the caller passed, whose options the cache key reads: one with an ``engine`` and its execution
+    options (``Connection``, ``AsyncConnection``); None for anything else, which then reads no cache."""
+    has_options = callable(getattr(source, 'get_execution_options', None))
+    return cast('Connection | AsyncConnection', source) if has_options and hasattr(source, 'engine') else None
 
 
 def _unnamed(url: URL) -> bool:
-    """Whether ``url`` does not say which database it reaches: SQLite's private in-memory or temporary database, under
-    any of its spellings, or a URL with no database (or ``:memory:``, as DuckDB's), which a ``creator``,
-    ``connect_args`` or a ``do_connect`` hook completes, unless its query names one (Oracle's ``service_name``, an ODBC
-    DSN or connection string). A host alone does not say it: a server holds several databases."""
+    """Whether ``url`` does not say which database it reaches. SQLite says it only by a plain file path: an empty or
+    in-memory name, and any ``file:`` URI (whose spellings of a private or temporary database are many), get a token.
+    Any other URL says it by its database, unless that is empty or in memory (DuckDB's ``:memory:`` and
+    ``:memory:name``), or by a query key that names one (Oracle's ``service_name``, an ODBC DSN or connection
+    string); a host alone does not, since a server holds several databases, nor a ``creator``, ``connect_args`` or a
+    ``do_connect`` hook, which complete a URL the key cannot see past."""
+    database = url.database or ''
+    in_memory = not database or database.startswith(':memory:')
     if url.get_backend_name() == 'sqlite':
-        database = url.database or ''
-        in_memory = url.query.get('mode') == 'memory' or url.query.get('vfs') == 'memdb'
-        named = database.removeprefix('file:').removeprefix('//')  # an empty URI filename is a temporary database
-        return in_memory or named in {'', ':memory:'} or named.startswith(':memory:')
-    return url.database in {None, '', ':memory:'} and not _NAMING_QUERY.intersection(url.query)
+        return in_memory or database.startswith('file:') or bool(url.query)
+    return in_memory and not _NAMING_QUERY.intersection(url.query)
 
 
 #: The keys of a URL's query that name the database when its path does not

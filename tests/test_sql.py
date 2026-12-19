@@ -6237,6 +6237,8 @@ BUILT: dict[str, tuple[str, bool]] = {
     'memdb': ('sqlite:///file:people?vfs=memdb&uri=true', False),  # SQLite's in-memory VFS, named like a file
     'memory-other-dialect': ('dtb_named+pysqlite:///:memory:', False),  # `:memory:` as DuckDB's URL spells it too
     'temporary-uri': ('sqlite:///file:?uri=true', False),  # an empty URI filename: a private temporary database
+    'temporary-uri-fragment': ('sqlite:///file:#x?uri=true', False),  # so is one of a fragment alone
+    'temporary-uri-host': ('sqlite:///file://localhost?uri=true', False),  # and one of an authority alone
 }
 
 

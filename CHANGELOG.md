@@ -10,8 +10,10 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - `SQLTable`'s total and option-list caches keep apart two engines whose URL does not say which database they reach
   (an engine of a `creator`, as cloud SQL connectors build one, or of `connect_args`, or an in-memory SQLite in any
   spelling), and two schemas an engine's `schema_translate_map` picks. One table and one cache could answer one
-  database's or schema's request with the other's total or option values (GHSA-535f-p7jj-33cx). Such an engine's
-  totals are no longer shared between processes; its copies made by `execution_options()` share them.
+  database's or schema's request with the other's total or option values (GHSA-535f-p7jj-33cx). The map is read from
+  the connection that runs the statements (a session's own, scoped and async sessions included), and a source the
+  table does not recognise reads no cache. Such an engine's totals are no longer shared between processes; its copies
+  made by `execution_options()` share them. `DjangoTable`'s key holds the database alias too.
 - On OpenSearch, a value of a scope or base filter that JSON has no form for enters the cache key by its type and its
   `repr`, not its `str`: a scope of `Decimal('1.10')`, which opensearch-py sends as 1.1, shared its key with one of the
   text `'1.10'`.

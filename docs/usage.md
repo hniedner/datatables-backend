@@ -24,19 +24,21 @@ users = SQLTable(users_table, columns, total_cache=cache)
 - A total is kept under what the table sends: on SQL the database's URL and the count with every bound value (the
   request's scope included), on OpenSearch the index's name, the base filter and the request's scope, on MongoDB the
   database's and the collection's names and the query. On SQL it also holds the `schema_translate_map` the
-  statements run under (an `AsyncSession`'s only when set on its engine or bind, not on its own connection), and,
-  when an engine's URL does not say which database it reaches (no database, and no `service_name`, `sid`, `dsn` or
-  `odbc_connect` in its query, as for an engine of a `creator`, which cloud SQL connectors build, or of `connect_args`;
-  or SQLite's in-memory or temporary database in any spelling), a token of the engine's pool, which its copies made by
-  `execution_options()` share: such an engine's totals are never shared with another engine nor with another process
-  (a host alone, as a SQL Server DSN or an Oracle TNS alias, does not say the database, so these get a token too).
-  One pool that reaches several databases (a `creator` that picks one per request; `sqlite://`, one in-memory
-  database per thread) has one token, and a relative SQLite path names a file per working directory: give each such
-  database a cache of its own. Rows scoped by anything else share
-  a total, so give each such scope a cache of its own: a database session's state (row-level security, a role, a
-  schema search path, the current database), two engines whose URLs name the same database while a `creator`, their
-  `connect_args` or a `do_connect` hook connect to different ones, OpenSearch's document-level security, or a second
-  cluster or MongoDB deployment with the same index, database and collection names.
+  statements run under, read from the connection that runs them (a session's own, scoped sessions included, taken
+  only when a cache is read), and, when an engine's URL does not say which database it reaches, a token of the
+  engine's pool, which its copies made by `execution_options()` share: such an engine's totals are never shared with
+  another engine nor with another process. A URL says its database by a plain file path on SQLite (an in-memory
+  database, any `file:` URI and a path with a query get the token), and elsewhere by a database that is not in memory
+  or by `service_name`, `sid`, `dsn` or `odbc_connect` in its query; a host alone (a SQL Server DSN, an Oracle TNS
+  alias), a `creator`, `connect_args` or a `do_connect` hook do not. A source the table recognises as neither a
+  session nor a connection reads and keeps nothing in a cache.
+  Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
+  session's state (row-level security, a role, a schema search path, the current database), an option a listener sets
+  per statement (`do_orm_execute`), two engines whose URLs name the same database while a `creator`, their
+  `connect_args` or a `do_connect` hook connect to different ones, one pool that reaches several databases (a
+  `creator` that picks one per request; `sqlite://`, one in-memory database per thread), a relative SQLite path, which
+  names a file per working directory, OpenSearch's document-level security, or a second cluster or MongoDB deployment
+  with the same index, database and collection names.
   [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case.
 - A bound value enters the key by its `repr`, which must not change between requests. A store is handed only a
   SHA-256 digest of the key, never a bound value.

@@ -536,17 +536,19 @@ def _engine(alias: str) -> Engine:
 
 def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
     """The SQLAlchemy URL and engine options for Django's database. The URL names the dialect and, as its database,
-    a digest of the settings that decide what the database holds (``_IDENTITY``), so the caches' keys, which hold the
-    URL, tell two databases apart; the engine never connects by it. SQLite writes ``%s`` binds, which Django's SQLite
-    cursor turns into its own; PostgreSQL uses the driver Django uses, without hstore, which would register a type on
-    Django's connection; on psycopg2 through ``_DjangoPsycopg2``. MySQL and MariaDB, which Django's MySQL backend serves
-    through mysqlclient alone, use ``_DjangoMySQLdb`` under the dialect of the server Django connected to.
+    a digest of the alias and the settings that decide what the database holds (``_IDENTITY``), so the caches' keys,
+    which hold the URL, tell two databases apart; the engine never connects by it. SQLite writes ``%s`` binds, which
+    Django's SQLite cursor turns into its own; PostgreSQL uses the driver Django uses, without hstore, which would
+    register a type on Django's connection; on psycopg2 through ``_DjangoPsycopg2``. MySQL and MariaDB, which Django's
+    MySQL backend serves through mysqlclient alone, use ``_DjangoMySQLdb`` under the dialect of the server Django
+    connected to.
 
     Raises:
         SchemaError: the database is not SQLite, PostgreSQL, MySQL or MariaDB.
     """
     settings_dict = cast('Mapping[str, object]', wrapper.settings_dict)
-    identity = repr([settings_dict.get(name) for name in _IDENTITY])
+    # The alias too: two aliases of equal settings can be two databases (SQLite's `:memory:`, one per connection)
+    identity = repr([wrapper.alias, *(settings_dict.get(name) for name in _IDENTITY)])
     database = hashlib.sha256(identity.encode()).hexdigest()
     match wrapper.vendor:
         case 'sqlite':
