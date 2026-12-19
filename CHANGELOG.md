@@ -5,6 +5,22 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-19
+
+This release fixes two security vulnerabilities. A request can no longer make the server spend memory or CPU out of
+proportion to its size: requests over 1,024 columns or 32,768 values are refused before they are read, SQL statements
+use a bounded cache of their own, and the FastAPI dependency answers a body or query string over 2 MiB with 413. The
+total and option-list caches now key each entry by whose data it is: the new `cache_namespace` parameter of `fetch`
+and `fetch_sync` names a data source that several processes share. It also fixes how Oracle `NUMBER`, DuckDB's wide
+integers, SQL Server's `TINYINT` and binary and other non-text columns are searched, and three `DjangoTable` cases.
+
+**Upgrade impact:** no change to your code is needed. A cache that several processes share (a store in Redis, say)
+shares nothing between them until you pass `cache_namespace`; a request over the new bounds, which was answered
+before, is refused as malformed (HTTP 422, or 413 over 2 MiB in the FastAPI dependency).
+
+**Security:** fixes GHSA-6gxx-h2mv-fg2h (unbounded memory and CPU while a request is parsed, planned and compiled)
+and GHSA-535f-p7jj-33cx (caches shared between two data sources the cache key could not tell apart).
+
 ### Added
 
 - `fetch` and `fetch_sync` take `cache_namespace`, the app's name for the data source, on every table. The total and
