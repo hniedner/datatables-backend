@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING
 from typing import assert_never
 from typing import cast
 import uuid
-import weakref
 
 from sqlalchemy import DOUBLE_PRECISION
 from sqlalchemy import TIMESTAMP
@@ -128,10 +127,13 @@ from .cache import KeptList
 from .cache import OptionsCache
 from .cache import SyncWaits
 from .cache import TotalStore
+from .cache import cache_identity
+from .cache import cache_key
+from .cache import check_cache_namespace
 from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
-from .cache import key_digest
+from .cache import exact_json
 from .cache import lists_of
 from .cache import require_sync_store
 from .columns import Column  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
@@ -147,11 +149,9 @@ from .rows import check_row_hooks
 
 # Annotations only; the asyncio ones need greenlet, which a sync-only install may not have
 if TYPE_CHECKING:
-    from sqlalchemy.engine import URL
     from sqlalchemy.engine import Result
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.ext.asyncio import AsyncSession
-    from sqlalchemy.pool import Pool
     from sqlalchemy.sql.compiler import SQLCompiler
     from sqlalchemy.sql.selectable import TypedReturnsRows
 
@@ -228,8 +228,10 @@ class _Statements:
 class _SyncSQL(SyncWaits):
     """``fetch_sync``'s handle in the one flow: each statement runs at once."""
 
-    def __init__(self, source: SyncSource) -> None:
+    def __init__(self, source: SyncSource, namespace: str | None = None) -> None:
         self.source: SyncSource = source
+        #: The app's name for the data source, which a cache key holds in place of the engine's pool (PRD-C15)
+        self.namespace: str | None = namespace
 
     async def running(self, table: FromClause) -> Engine | Connection | AsyncConnection | None:
         """What the statements run on, whose options the cache key reads, asked for only when a cache is read: a
@@ -246,8 +248,10 @@ class _SyncSQL(SyncWaits):
 class _AsyncSQL(AsyncWaits):
     """``fetch``'s handle in the one flow: each statement is awaited."""
 
-    def __init__(self, source: AsyncSource) -> None:
+    def __init__(self, source: AsyncSource, namespace: str | None = None) -> None:
         self.source: AsyncSource = source
+        #: As ``_SyncSQL.namespace``
+        self.namespace: str | None = namespace
 
     async def running(self, table: FromClause) -> Engine | Connection | AsyncConnection | None:
         """As ``_SyncSQL.running``, the session's connection awaited."""
@@ -339,9 +343,19 @@ class SQLTable:
         self._tie_breakers = _tie_breakers_of(self._columns, source, unique_key)
 
     async def fetch(
-        self, params: DTParams, source: AsyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
+        self,
+        params: DTParams,
+        source: AsyncSource,
+        /,
+        *,
+        scope: SQLColumnExpression[bool] | TextClause | None = None,
+        cache_namespace: str | None = None,
     ) -> DTResponse:
         """Answer one request on an ``AsyncSession`` or ``AsyncConnection``.
+
+        ``cache_namespace`` is the app's name for the database the source reaches (and the tenant, where one source
+        serves several): entries of the table's caches are shared between processes only under the same name. Without
+        it they are kept for this engine's pool alone (PRD-C15).
 
         ``scope`` limits the rows for this request only, together with the table's ``base_filter``, to ``recordsTotal``,
         ``recordsFiltered`` and the page alike (PRD-F31). It is a condition on the source's columns, such as
@@ -355,19 +369,27 @@ class SQLTable:
         at most the ``max_length`` it was read with, and otherwise refused with ``page_out_of_range`` and the counts,
         which alone run before it (PRD-C11).
         """
-        return await self._fetch(params, _AsyncSQL(source), scope)
+        return await self._fetch(params, _AsyncSQL(source, check_cache_namespace(cache_namespace)), scope)
 
     def fetch_sync(
-        self, params: DTParams, source: SyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
+        self,
+        params: DTParams,
+        source: SyncSource,
+        /,
+        *,
+        scope: SQLColumnExpression[bool] | TextClause | None = None,
+        cache_namespace: str | None = None,
     ) -> DTResponse:
-        """``fetch`` for a ``Session`` or ``Connection``, with the same ``scope``.
+        """``fetch`` for a ``Session`` or ``Connection``, with the same ``scope`` and ``cache_namespace``.
 
         Raises:
-            TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await.
+            TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await, or
+                ``cache_namespace`` is not a ``str``.
+            ValueError: ``cache_namespace`` is empty.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        return drive(self._fetch(params, _SyncSQL(source), scope))
+        return drive(self._fetch(params, _SyncSQL(source, check_cache_namespace(cache_namespace)), scope))
 
     async def _fetch(self, params: DTParams, waits: _Waits, scope: _Limit | None) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``."""
@@ -599,21 +621,26 @@ class SQLTable:
 
     # -- running ----------------------------------------------------------------------------------------------------
 
-    async def _total_key(self, waits: _Waits, *statements: Select[int] | Select[object, int]) -> str | None:
-        """The database (its URL without the password, and what ``_database_key`` adds) and the statements as this
-        database runs them, with every bound value of the source, the base filter and the request's scope: two scopes
-        that differ only in a value never share a total, nor a list (PRD-C15, PRD-C19). None for a source whose
-        connection the table does not recognise: it reads and keeps nothing in a cache, as a miss."""
+    async def _total_key(
+        self, waits: _Waits, *statements: Select[int] | Select[object, int], facts: str = ''
+    ) -> str | None:
+        """Whose data (the app's ``cache_namespace``, else the engine's pool) and the statements as this database runs
+        them, under the schema map they run under, with every bound value of the source, the base filter and the
+        request's scope written exactly, and ``facts`` that shape the answer: two scopes that differ only in a value
+        never share a total, nor a list (PRD-C15, PRD-C19). None for a source whose connection the table does not
+        recognise or a bound value that has no exact text: the request reads and keeps nothing in a cache."""
         running = await waits.running(self._source)
         if running is None:
             return None
         bind = _bind(waits.source, self._source)
-        key = _database_key(running)
+        parts = [bind.dialect.name, _schema_map(running), facts]
         for statement in statements:
             compiled = statement.compile(dialect=bind.dialect)
-            values = sorted(compiled.params.items(), key=lambda item: item[0])
-            key += f' {compiled} {values!r}'
-        return key_digest(key)
+            values = exact_json(sorted(compiled.params.items(), key=lambda item: item[0]))
+            if values is None:
+                return None
+            parts.append(f'{compiled} {values}')
+        return cache_key('sql', cache_identity(waits.namespace, _pool(running)), *parts)
 
     async def _kept(self, waits: _Waits, listed: _Listed, held: _Held) -> KeptList:
         """A column's option list: the one the options cache ``held`` (``_held``), else read and then kept."""
@@ -669,7 +696,9 @@ class SQLTable:
         cache = self._options_cache
         if cache is None:
             return '', None
-        key = await self._total_key(waits, listed[1], listed[2])
+        column = listed[0]  # how the list's values are read shapes them (PRD-R8)
+        facts = repr((column.type, column.fold_case, column.many, self._max_options))
+        key = await self._total_key(waits, listed[1], listed[2], facts=facts)
         return ('', None) if key is None else (key, lists_of(cache).get(key))
 
     async def _read_counted(self, waits: _Waits, counts: _Counts) -> tuple[KeptList, KeptList]:
@@ -742,23 +771,23 @@ def _escape_like(value: str, dialect: Dialect) -> str:
     return escaped if dialect.name == 'oracle' else escaped.replace('[', '\\[')
 
 
-#: A token of each pool whose engine's URL does not say which database it reaches, for as long as the pool lives: an
-#: engine's copies with other options (``execution_options()``) share its pool, and so its token
-_POOL_TOKENS: weakref.WeakKeyDictionary[Pool, str] = weakref.WeakKeyDictionary()
-
-
-def _database_key(bind: Engine | Connection | AsyncConnection) -> str:
-    """The database in a cache key (PRD-C15): the engine's URL without the password, which several processes share;
-    a token of the engine's pool as well when the URL does not say which database it reaches (``_unnamed``), so that two
-    such engines never share a total or a list; and the ``schema_translate_map`` the statements run under, which
-    SQLAlchemy applies when a statement runs, not when it is compiled."""
-    synced = cast('Engine | Connection', getattr(bind, 'sync_connection', None) or getattr(bind, 'sync_engine', bind))
-    url = synced.engine.url
-    key = url.render_as_string(hide_password=True)
-    if _unnamed(url):
-        key += f' {_POOL_TOKENS.setdefault(synced.engine.pool, uuid.uuid4().hex)}'
+def _schema_map(bind: Engine | Connection | AsyncConnection) -> str:
+    """The ``schema_translate_map`` the statements run under, which SQLAlchemy applies when a statement runs, not when
+    it is compiled, so the key holds it (PRD-C15)."""
+    synced = _synced(bind)
     translated = cast('Mapping[object, object] | None', synced.get_execution_options().get('schema_translate_map'))
-    return f'{key} {sorted(map(repr, translated.items()))!r}' if translated else key
+    return repr(sorted(map(repr, translated.items()))) if translated else ''
+
+
+def _pool(bind: Engine | Connection | AsyncConnection) -> object:
+    """The pool behind ``bind``, which an engine's copies made by ``execution_options()`` share: whose data a key is
+    of when the app names no namespace (``cache_identity``)."""
+    return _synced(bind).engine.pool
+
+
+def _synced(bind: Engine | Connection | AsyncConnection) -> Engine | Connection:
+    """The sync engine or connection of ``bind``; an async one wraps one."""
+    return cast('Engine | Connection', getattr(bind, 'sync_connection', None) or getattr(bind, 'sync_engine', bind))
 
 
 def _running(source: object) -> Engine | Connection | AsyncConnection | None:
@@ -766,24 +795,6 @@ def _running(source: object) -> Engine | Connection | AsyncConnection | None:
     options (``Connection``, ``AsyncConnection``); None for anything else, which then reads no cache."""
     has_options = callable(getattr(source, 'get_execution_options', None))
     return cast('Connection | AsyncConnection', source) if has_options and hasattr(source, 'engine') else None
-
-
-def _unnamed(url: URL) -> bool:
-    """Whether ``url`` does not say which database it reaches. SQLite says it only by a plain file path: an empty or
-    in-memory name, and any ``file:`` URI (whose spellings of a private or temporary database are many), get a token.
-    Any other URL says it by its database, unless that is empty or in memory (DuckDB's ``:memory:`` and
-    ``:memory:name``), or by a query key that names one (Oracle's ``service_name``, an ODBC DSN or connection
-    string); a host alone does not, since a server holds several databases, nor a ``creator``, ``connect_args`` or a
-    ``do_connect`` hook, which complete a URL the key cannot see past."""
-    database = url.database or ''
-    in_memory = not database or database.startswith(':memory:')
-    if url.get_backend_name() == 'sqlite':
-        return in_memory or database.startswith('file:') or bool(url.query)
-    return in_memory and not _NAMING_QUERY.intersection(url.query)
-
-
-#: The keys of a URL's query that name the database when its path does not
-_NAMING_QUERY = frozenset({'service_name', 'sid', 'dsn', 'odbc_connect'})
 
 
 def _bind(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:

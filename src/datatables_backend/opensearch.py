@@ -18,7 +18,6 @@ from dataclasses import dataclass
 from dataclasses import replace
 from decimal import Decimal
 import inspect
-import json
 import logging
 import struct
 import sys
@@ -76,11 +75,14 @@ from .cache import KeptList
 from .cache import OptionsCache
 from .cache import SyncWaits
 from .cache import TotalStore
+from .cache import cache_identity
+from .cache import cache_key
 from .cache import check_at_least_one
+from .cache import check_cache_namespace
 from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
-from .cache import key_digest
+from .cache import exact_json
 from .cache import lists_of
 from .cache import require_sync_store
 from .columns import Column
@@ -299,8 +301,15 @@ def _from_elasticsearch(answer: object) -> bool:
 class _SyncOS(SyncWaits):
     """``fetch_sync``'s client in the one flow: each call answers at once."""
 
-    def __init__(self, client: SearchClient) -> None:
+    def __init__(self, client: SearchClient, namespace: str | None = None) -> None:
         self.client: SearchClient = client
+        self.namespace: str | None = namespace
+
+    @property
+    def identity(self) -> str:
+        """Whose documents a cache key is of: the app's ``cache_namespace``, else this client (PRD-C15).
+        Read only when a cache is set, so a stand-in client that no weak reference can name serves an uncached table."""
+        return cache_identity(self.namespace, self.client)
 
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
         answer = self.client.search(index=index, body=cast('dict[str, object]', body))
@@ -314,8 +323,14 @@ class _SyncOS(SyncWaits):
 class _AsyncOS(AsyncWaits):
     """``fetch``'s client in the one flow: each call is awaited."""
 
-    def __init__(self, client: AsyncSearchClient) -> None:
+    def __init__(self, client: AsyncSearchClient, namespace: str | None = None) -> None:
         self.client: AsyncSearchClient = client
+        self.namespace: str | None = namespace
+
+    @property
+    def identity(self) -> str:
+        """As ``_SyncOS.identity``."""
+        return cache_identity(self.namespace, self.client)
 
     async def search(self, *, index: str, body: Mapping[str, object]) -> Mapping[str, object]:
         answer = await self.client.search(index=index, body=cast('dict[str, object]', body))
@@ -385,7 +400,8 @@ class _Request:
     flipped: list[_Query]  # the sort of a reversed page (PRD-C10), if counted
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
     #: async requests of one table run half way together. Empty when the table has no cache.
-    key: str
+    #: The exact JSON of the total's count, which the cache key holds; None: not cached (no cache, or no exact text)
+    key: str | None
     #: Every list the answer carries (PRD-R8)
     listing: Listing
     #: The query every list is read under: the base filter and the scope
@@ -488,7 +504,13 @@ class SearchTable:
         check_options(self._columns, _describe, _unlistable)
 
     async def fetch(
-        self, params: DTParams, client: AsyncSearchClient, /, *, scope: Mapping[str, object] | None = None
+        self,
+        params: DTParams,
+        client: AsyncSearchClient,
+        /,
+        *,
+        scope: Mapping[str, object] | None = None,
+        cache_namespace: str | None = None,
     ) -> DTResponse:
         """Answer one request with an async client (``AsyncOpenSearch`` or ``AsyncElasticsearch``).
 
@@ -507,7 +529,7 @@ class SearchTable:
         counts. Any other failure raises, a partial
         answer as ``PartialResultError``.
         """
-        return await self._fetch(params, _AsyncOS(client), scope)
+        return await self._fetch(params, _AsyncOS(client, check_cache_namespace(cache_namespace)), scope)
 
     async def _fetch(self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each call to the cluster goes through ``waits``."""
@@ -545,16 +567,23 @@ class SearchTable:
         return await self._with_lists(self._response(params, answer, total, filtered), request, waits)
 
     def fetch_sync(
-        self, params: DTParams, client: SearchClient, /, *, scope: Mapping[str, object] | None = None
+        self,
+        params: DTParams,
+        client: SearchClient,
+        /,
+        *,
+        scope: Mapping[str, object] | None = None,
+        cache_namespace: str | None = None,
     ) -> DTResponse:
-        """``fetch`` with a sync client (``OpenSearch`` or ``Elasticsearch``), with the same ``scope``.
+        """``fetch`` with a sync client (``OpenSearch`` or ``Elasticsearch``), with the same ``scope`` and
+        ``cache_namespace``.
 
         Raises:
             TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        return drive(self._fetch(params, _SyncOS(client), scope))
+        return drive(self._fetch(params, _SyncOS(client, check_cache_namespace(cache_namespace)), scope))
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 
@@ -697,11 +726,7 @@ class SearchTable:
         }
         count: _CountBody = {'query': _all(limits)}
         flipped = _sort(request, self._unique_key, flip=True) if counted else []
-        key = (
-            key_digest(f'{self._index} {json.dumps(limits, sort_keys=True, default=_tagged)}')
-            if self._total_cache is not None
-            else ''
-        )
+        key = exact_json(limits) if self._total_cache is not None else None  # None: the request is not cached
         asked = counts_asked(params, filtered=request.filtered)
         last_pane = _last_pane(request, limits, clauses)
         filtered = count if request.filtered else None
@@ -778,13 +803,19 @@ class SearchTable:
         if request.count is None:
             total = filtered
         else:
-            cached = await waits.read_total(self._total_cache, request.key) if self._total_cache is not None else None
+            key = self._key(waits, request.key)
+            cached = await waits.read_total(self._total_cache, key) if self._total_cache is not None and key else None
             if cached is not None:
                 return cached
             total = self._count(await waits.count(index=self._index, body=request.count))
-        if self._total_cache is not None:
-            await waits.write_total(self._total_cache, request.key, total)
+        if self._total_cache is not None and (key := self._key(waits, request.key)):
+            await waits.write_total(self._total_cache, key, total)
         return total
+
+    def _key(self, waits: _Waits, sent: str | None, facts: str = '') -> str | None:
+        """The cache key of what is ``sent`` (its exact JSON), whose documents (``waits.identity``) and from which
+        index, with ``facts`` that shape the answer; None where it has no exact text, which is then not cached."""
+        return None if sent is None else cache_key('opensearch', waits.identity, self._index, facts, sent)
 
     def _count(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self._index):
@@ -845,10 +876,10 @@ class SearchTable:
 
     async def _read(self, columns: Sequence[Column], query: _Query, waits: _Waits) -> dict[str, KeptList]:
         """Each column's list under ``query``, by its name: from the options cache, else in one search."""
-        kept, missing = self._cached(columns, query)
+        kept, missing = self._cached(columns, query, waits)
         if missing:
             body = self._list_body(missing, query)
-            kept |= self._lists(await waits.search(index=self._index, body=body), missing, query)
+            kept |= self._lists(await waits.search(index=self._index, body=body), missing, query, waits)
         return kept
 
     def _to_count(self, request: _Request, kept: Mapping[str, KeptList]) -> list[tuple[str, Column]]:
@@ -872,28 +903,32 @@ class SearchTable:
             counts[key] = self._read_list(top if f'values{index}' in top else inner, index, column)
         return counts
 
-    def _cached(self, columns: Sequence[Column], query: _Query) -> tuple[dict[str, KeptList], list[tuple[str, Column]]]:
+    def _cached(
+        self, columns: Sequence[Column], query: _Query, waits: _Waits
+    ) -> tuple[dict[str, KeptList], list[tuple[str, Column]]]:
         """The lists under ``query`` the options cache holds, by the column's name, and the other columns by theirs,
         which are searched for."""
         kept: dict[str, KeptList] = {}
         missing: list[tuple[str, Column]] = []
         cache = self._options_cache
         for column in columns:
-            found = lists_of(cache).get(self._list_key(column, query)) if cache is not None else None
+            key = self._list_key(column, query, waits) if cache is not None else None
+            found = lists_of(cache).get(key) if cache is not None and key is not None else None
             if found is None:
                 missing.append((column.name, column))
             else:
                 kept[column.name] = found
         return kept, missing
 
-    def _list_key(self, column: Column, query: _Query) -> str:
-        """The options cache's key of a column's list: the index and the column's own list search under ``query``,
-        the base filter and the scope, so two scopes never share a list (PRD-C19)."""
+    def _list_key(self, column: Column, query: _Query, waits: _Waits) -> str | None:
+        """The options cache's key of a column's list: the column's own list search under ``query``, the base filter
+        and the scope, so two scopes never share a list (PRD-C19), and how the column reads its values; None where the
+        search has no exact text."""
         body = self._list_body((('', column),), query)
-        return key_digest(f'{self._index} {json.dumps(body, sort_keys=True, default=_tagged)}')
+        return self._key(waits, exact_json(body), repr((column.type, column.fold_case, column.many, self._max_options)))
 
     def _lists(
-        self, answer: Mapping[str, object], lists: Sequence[tuple[str, Column]], query: _Query
+        self, answer: Mapping[str, object], lists: Sequence[tuple[str, Column]], query: _Query, waits: _Waits
     ) -> dict[str, KeptList]:
         """The option lists of the list search's ``answer``, by key, each kept in the options cache. Raises
         ``PartialResultError`` for an answer not known to cover every shard; an aggregation or a count missing from it
@@ -904,8 +939,8 @@ class SearchTable:
         kept: dict[str, KeptList] = {}
         for index, (key, column) in enumerate(lists):
             kept[key] = KeptList(()) if aggregations is None else self._read_list(aggregations, index, column)
-            if self._options_cache is not None:
-                lists_of(self._options_cache).put(self._list_key(column, query), kept[key])
+            if self._options_cache is not None and (stored := self._list_key(column, query, waits)) is not None:
+                lists_of(self._options_cache).put(stored, kept[key])
         return kept
 
     def _read_list(self, aggregations: Mapping[str, Mapping[str, object]], index: int, column: Column) -> KeptList:
@@ -1827,9 +1862,3 @@ def _unread(fields: Mapping[str, object], counts: Mapping[str, int | None]) -> l
     if 'timed_out' in fields and not isinstance(fields['timed_out'], bool):
         unreadable.append('timed_out')
     return unreadable
-
-
-def _tagged(value: object) -> object:
-    """A value JSON has no form for, in a cache key: its type and its ``repr`` under a key no query holds, so that it
-    shares a key with no text and no number (``Decimal('1.10')`` is sent as 1.1; PRD-C15)."""
-    return {'\u0000dtb': [type(value).__qualname__, repr(value)]}

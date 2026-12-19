@@ -74,10 +74,12 @@ from .cache import KeptList
 from .cache import OptionsCache
 from .cache import SyncWaits
 from .cache import TotalStore
+from .cache import cache_identity
+from .cache import cache_key
+from .cache import check_cache_namespace
 from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
-from .cache import key_digest
 from .cache import lists_of
 from .cache import require_sync_store
 from .columns import Column
@@ -159,23 +161,30 @@ class _Waits(Protocol):
 _NATURAL: _Query = {'$natural': 1}
 
 
-def _cache_key(database: str, collection: str, encoded: bytes) -> str:
-    """A key of the total cache or the options cache: the database's name, the collection and a document (the limits,
-    or a list's pipeline) as BSON, so that two values of different types (an ObjectId and its text) never share one.
-    The document is encoded with the database's own codec options, as PyMongo sends it: a value only they encode (a
-    UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused."""
-    return key_digest(f'{database} {collection} {encoded.hex()}')
+def _cache_key(identity: str, database: str, collection: str, encoded: bytes) -> str:
+    """A key of the total cache or the options cache: whose data (``identity``: the app's ``cache_namespace``, else the
+    client), the database's name, the collection and a document (the limits, or a list's pipeline) as BSON, so that
+    two values of different types (an ObjectId and its text) never share one. The document is encoded with the
+    database's own codec options, as PyMongo sends it: a value only they encode (a UUID under a ``uuidRepresentation``,
+    a type of a ``TypeRegistry``) is keyed, never refused."""
+    return cache_key('mongodb', identity, database, collection, encoded.hex())
 
 
 class _SyncMongo[D: Mapping[str, object]](SyncWaits):
     """``fetch_sync``'s database in the one flow: each call answers at once."""
 
-    def __init__(self, database: Database[D]) -> None:
+    def __init__(self, database: Database[D], namespace: str | None = None) -> None:
         self.database: Database[D] = database
+        self.namespace: str | None = namespace
 
     def key(self, collection: str, document: _Query) -> str:
+        """The cache key of ``document``: whose documents (the app's ``cache_namespace``, else this client: a stand-in
+        has none), which collection, and the document's exact BSON (PRD-C15)."""
         return _cache_key(
-            self.database.name, collection, bson.encode(document, codec_options=self.database.codec_options)
+            cache_identity(self.namespace, getattr(self.database, 'client', self.database)),
+            self.database.name,
+            collection,
+            bson.encode(document, codec_options=self.database.codec_options),
         )
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]:
@@ -196,12 +205,18 @@ class _SyncMongo[D: Mapping[str, object]](SyncWaits):
 class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
     """``fetch``'s database in the one flow: each call is awaited."""
 
-    def __init__(self, database: AsyncDatabase[D]) -> None:
+    def __init__(self, database: AsyncDatabase[D], namespace: str | None = None) -> None:
         self.database: AsyncDatabase[D] = database
+        self.namespace: str | None = namespace
 
     def key(self, collection: str, document: _Query) -> str:
+        """The cache key of ``document``: whose documents (the app's ``cache_namespace``, else this client: a stand-in
+        has none), which collection, and the document's exact BSON (PRD-C15)."""
         return _cache_key(
-            self.database.name, collection, bson.encode(document, codec_options=self.database.codec_options)
+            cache_identity(self.namespace, getattr(self.database, 'client', self.database)),
+            self.database.name,
+            collection,
+            bson.encode(document, codec_options=self.database.codec_options),
         )
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]:
@@ -306,7 +321,13 @@ class MongoTable:
         self._projection: _Query = _projection(self._columns)
 
     async def fetch[D: Mapping[str, object]](
-        self, params: DTParams, database: AsyncDatabase[D], /, *, scope: Mapping[str, object] | None = None
+        self,
+        params: DTParams,
+        database: AsyncDatabase[D],
+        /,
+        *,
+        scope: Mapping[str, object] | None = None,
+        cache_namespace: str | None = None,
     ) -> DTResponse:
         """Answer one request on a database of PyMongo's ``AsyncMongoClient``.
 
@@ -322,19 +343,25 @@ class MongoTable:
         (PRD-C11) and is answered when at most the ``max_length`` the request was read with match, else refused with
         ``page_out_of_range`` and the counts. Any other failure raises, as PyMongo raises it.
         """
-        return await self._fetch(params, _AsyncMongo(database), scope)
+        return await self._fetch(params, _AsyncMongo(database, check_cache_namespace(cache_namespace)), scope)
 
     def fetch_sync[D: Mapping[str, object]](
-        self, params: DTParams, database: Database[D], /, *, scope: Mapping[str, object] | None = None
+        self,
+        params: DTParams,
+        database: Database[D],
+        /,
+        *,
+        scope: Mapping[str, object] | None = None,
+        cache_namespace: str | None = None,
     ) -> DTResponse:
-        """``fetch`` on a database of PyMongo's ``MongoClient``, with the same ``scope``.
+        """``fetch`` on a database of PyMongo's ``MongoClient``, with the same ``scope`` and ``cache_namespace``.
 
         Raises:
             TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        return drive(self._fetch(params, _SyncMongo(database), scope))
+        return drive(self._fetch(params, _SyncMongo(database, check_cache_namespace(cache_namespace)), scope))
 
     async def _fetch(self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each call to the database goes through ``waits``. The lists come

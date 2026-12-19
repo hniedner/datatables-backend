@@ -525,20 +525,21 @@ number to give it.
 
 ### A shared `TotalCache` cannot tell two scopes apart that the session sets
 
-This is a limit of the library, not a rule of the databases: the cache keeps a total under the database's URL and
-the count statement with its bound values, and it sees nothing else.
+This is a limit of the library, not a rule of the databases: the cache keeps a total under whose data it is (the
+app's `cache_namespace`, else the engine's pool), the `schema_translate_map` and the count statement with its bound
+values, and it sees nothing else.
 
 - **What you see:** two requests whose rows differ only by the state of their database session share one cached
   `recordsTotal`, so one scope can be shown the total of another. That state is row-level security or `SET ROLE`
-  on PostgreSQL, a tenant per schema through `search_path` or SQLAlchemy's `schema_translate_map`, and `USE` of
+  on PostgreSQL, a tenant per schema through `search_path`, and `USE` of
   another database on MySQL or SQL Server. A scope written into the source, the base filter or the `scope` of `fetch`
   is told apart. Give each such scope a `TotalCache` of its own. An `OptionsCache` keeps its lists the same way
   (PRD-C19), so it shares them across such scopes too, which shows one scope the values of another: give each such
   scope an `OptionsCache` of its own as well.
 - **Example:** one engine, one `SQLTable` with a cache, and `SET ROLE` per request with a row-level security
   policy: the second role is answered the first role's total until the TTL ends.
-- **How it is known:** read in the code (the key is built from the URL and the compiled count); not run on a
-  server.
+- **How it is known:** read in the code (the key is built from the pool or namespace, the schema map and the compiled
+  count); not run on a server.
 - **Requirement:** PRD-C15.
 
 ### A date stored as a number is read by the engine's own function
@@ -634,19 +635,19 @@ the count statement with its bound values, and it sees nothing else.
   both servers (CI's `opensearch` job).
 - **Requirement:** PRD-C10, PRD-O3.
 
-### A shared `TotalCache` cannot tell two clusters or two users apart
+### A shared `TotalCache` cannot tell two users of one client apart
 
-This is a limit of the library, not of OpenSearch: the cache keeps a total under the index's name and the base
-filter, and it sees nothing else.
+This is a limit of the library, not of OpenSearch: the cache keeps a total under whose documents they are (the app's
+`cache_namespace`, else the client), the index's name and the query, and it sees nothing else.
 
-- **What you see:** two clusters that hold an index of the same name, and two users whose documents differ by
-  document-level security, share one cached `recordsTotal`. Give each cluster, and each such user or role, a
-  `TotalCache` of its own. An `OptionsCache` keys its lists by the index, the base filter, the scope and the column
-  (PRD-C19), so it shares them the same way, showing one user the values of another: give each its own as well.
-- **Example:** one `SearchTable` over `docs` with a cache, used with the clients of two clusters: the second
-  cluster is answered the first cluster's total until the TTL ends.
-- **How it is known:** read in the code (the key is built from the index name, the base filter and the request's
-  scope); not run on a server.
+- **What you see:** two users whose documents differ by document-level security share one cached `recordsTotal`
+  when their requests go through one client, or through clients under one `cache_namespace`. Give each such user or
+  role a `TotalCache` of its own. An `OptionsCache` keys its lists the same way (PRD-C19), so it shares them too,
+  showing one user the values of another: give each its own as well.
+- **Example:** one `SearchTable` over `docs` with a cache, used with one client that switches its credentials per
+  request: the second user is answered the first user's total until the TTL ends.
+- **How it is known:** read in the code (the key is built from the namespace or client, the index name and the
+  query); not run on a server.
 - **Requirement:** PRD-C15.
 
 ### The shard request cache answers a repeated option-list search until the index changes
@@ -1313,14 +1314,6 @@ in CI) unless an entry says otherwise.
 - **How it is known:** MEASURED, a scratch run: a view with `$unwind` over two documents gave three rows, two with
   one `_id`.
 - **Requirement:** PRD-D11, PRD-O3.
-
-### A shared `TotalCache` cannot tell two servers apart
-
-- **What you see:** the total cache's key holds the database name, the collection and the base filter and scope, but
-  nothing of the server, so two servers with a database and a collection of the same names share a cached total.
-- **What to do:** give each server its own `TotalCache` and `OptionsCache`.
-- **How it is known:** READ in `src/datatables_backend/mongodb.py` (`_total_key`, `_read`).
-- **Requirement:** PRD-C15, PRD-C18.
 
 ### Not tested: sharded clusters, sessions, Atlas and the compatible servers
 

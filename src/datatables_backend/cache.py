@@ -5,12 +5,17 @@ from __future__ import annotations
 from collections.abc import Awaitable
 from collections.abc import Coroutine
 from dataclasses import dataclass
+import datetime
+from decimal import Decimal
+import enum
 import hashlib
 import inspect
+import json
 import threading
 import time
 from typing import Protocol
 from typing import cast
+import uuid
 import weakref
 
 
@@ -28,10 +33,10 @@ class TotalStore(Protocol):
     """Where a table keeps ``recordsTotal``: any object with these two methods. ``TotalCache`` is the in-process one.
 
     The key is an opaque string, the SHA-256 digest of what the table's total depends on, so a store never sees a bound
-    value. It is stable across processes for bound values whose ``repr`` is deterministic (on OpenSearch, a value JSON
-    has no form for), and on SQL only for an engine whose URL says its database; a set or an object whose ``repr``
-    holds its address differs per process. It may change between
-    releases of this library, which gives a miss and never a wrong total. The store decides when a total ends; the
+    value. It is the same in two processes only under one ``cache_namespace`` of ``fetch`` and ``fetch_sync``, the
+    app's name for the data source; without one, each engine's pool or client keys its own totals, so a store without
+    expiry grows by each process's keys. It may change between releases of this library, which gives a miss and never
+    a wrong total. The store decides when a total ends; the
     library registers no hook that would tell it about a write, so an application that must show a write at once gives
     the table a store of its own and empties it after the write.
 
@@ -71,15 +76,14 @@ class TotalCache:
     Nothing outside the process tells it about writes: a total can be up to ``ttl`` seconds old. Call ``clear`` after a
     write that must show at once.
 
-    A total is kept under what the table sends: on SQL the database's URL and the count with every bound value (the
-    request's ``scope`` included), on OpenSearch the index's name, the base filter and the request's ``scope``. Rows
-    scoped by anything else share a total, so give each such
-    scope a cache of its own: a database session's state (row-level security, a role, a schema search path or
-    schema translation, the current database), OpenSearch's document-level security, or a second cluster with the
-    same index name.
+    A total is kept under whose data it is (the ``cache_namespace`` of ``fetch``, else the engine's pool or the client)
+    and what the table sends, exactly: on SQL the count with every bound value (the request's ``scope`` included), on
+    OpenSearch the index's name and the query, on MongoDB the collection and the query. Rows scoped by anything else
+    share a total, so give each such scope a cache of its own: a database session's state (row-level security, a role,
+    a schema search path, the current database) or OpenSearch's document-level security under one client.
 
-    A bound value enters the key by its ``repr``, which must not change between requests: a value whose ``repr``
-    holds its address never finds its total again. It keeps a key as given: the backends hand it the key's digest, so
+    A request with a bound value that has no exact text (a set, a numpy array) reads and keeps nothing. It keeps a key
+    as given: the backends hand it the key's digest, so
     no bound value is kept. A caller who uses it directly passes a key of their own choosing.
 
     It holds at most ``max_entries`` totals (10,000 by default, about 2.6 MB). When it is full, the total stored
@@ -292,6 +296,75 @@ def lists_of(cache: OptionsCache) -> ListStore:
 def key_digest(key: str) -> str:
     """A key holds bound values, which can be personal data or a long list: a store is handed only its digest."""
     return hashlib.sha256(key.encode()).hexdigest()
+
+
+#: The format of every cache key, in each key: a key of another format is never read, a miss and never a wrong answer
+KEY_FORMAT = 'datatables-backend cache key 2'
+#: A token of each pool or client that names no namespace, for as long as it lives
+_TOKENS: weakref.WeakKeyDictionary[object, str] = weakref.WeakKeyDictionary()
+
+
+def check_cache_namespace(namespace: object) -> str | None:
+    """``namespace`` as ``fetch`` and ``fetch_sync`` take it (PRD-C15): None, or the app's own name for the data source.
+
+    Raises:
+        TypeError: ``namespace`` is not a ``str``.
+        ValueError: ``namespace`` is empty or blank.
+    """
+    if namespace is None:
+        return None
+    if not isinstance(namespace, str):
+        raise TypeError(
+            f'cache_namespace is a {type(namespace).__name__}: pass a str that names the database, cluster or '
+            'deployment the table reads (and the tenant, where one source serves several).'
+        )
+    if not namespace.strip():
+        raise ValueError('cache_namespace is empty: pass a name for the data source, or None to share nothing.')
+    return namespace
+
+
+def cache_identity(namespace: str | None, owner: object) -> str:
+    """Whose data a key is of: the app's ``namespace``, which several processes may share, else a token of ``owner``
+    (an engine's pool, a client) for as long as it lives, which nothing outside the process shares (PRD-C15)."""
+    if namespace is not None:
+        return f'namespace {namespace!r}'
+    token = _TOKENS.get(owner)
+    if token is None:
+        token = _TOKENS.setdefault(owner, uuid.uuid4().hex)
+    return f'process {token}'
+
+
+def cache_key(backend: str, identity: str, *parts: str) -> str:
+    """The digest of a key of ``backend``: the format, whose data it is, and what was sent, exactly."""
+    return key_digest(' '.join((KEY_FORMAT, backend, identity, *parts)))
+
+
+class _InexactError(Exception):
+    """A value of a key that has no exact text."""
+
+
+def exact_json(value: object) -> str | None:
+    """``value`` as JSON in which no two values that differ share a text: a ``Decimal``, a date, a time, a ``UUID``,
+    bytes and an ``Enum`` member are written with their type; None when a value has no exact text (a numpy array's
+    ``repr`` shortens it), so the request reads and keeps nothing in a cache."""
+    try:
+        return json.dumps(value, sort_keys=True, default=_exact)
+    except (_InexactError, TypeError, ValueError):  # TypeError: keys that are not text
+        return None
+
+
+def _exact(value: object) -> object:
+    match value:
+        case Decimal() | uuid.UUID():
+            return {'\u0000dtb': [type(value).__name__, str(value)]}
+        case datetime.datetime() | datetime.date() | datetime.time():
+            return {'\u0000dtb': [type(value).__name__, value.isoformat()]}
+        case bytes():
+            return {'\u0000dtb': ['bytes', value.hex()]}
+        case enum.Enum():
+            return {'\u0000dtb': [f'{type(value).__module__}.{type(value).__qualname__}', value.name]}
+        case _:  # a set (whose order varies), a numpy array, any object: no exact text
+            raise _InexactError
 
 
 _ASYNC_STORE = (

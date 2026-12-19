@@ -6269,13 +6269,21 @@ def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_p
     assert totals == [4, 2]
 
 
-@pytest.mark.parametrize('shape', ['two engines of one URL', 'one engine of a creator'])
-def test_one_database_keeps_sharing_its_total_across_engines_of_its_url_and_requests_of_one_engine(
-    tmp_path: Path, shape: str
+@pytest.mark.parametrize(
+    ('shape', 'namespace', 'shared'),
+    [
+        ('two engines of one URL', 'people', True),  # as processes sharing a store do, under the app's name
+        ('two engines of one URL', None, False),  # nothing is shared that the app did not name: a URL may mislead
+        ('one engine of a creator', None, True),  # one engine keeps its key across its requests
+    ],
+    ids=['named', 'unnamed', 'one-engine'],
+)
+def test_a_total_is_shared_across_engines_only_under_the_apps_namespace(
+    tmp_path: Path, shape: str, namespace: str | None, shared: bool
 ):
     """SPEC-C15.12: two rows are added after the first count, so a second answer of 4 shows the cached total. Two
-    engines of a URL that names the database share it, as processes sharing a store do; an engine whose URL names
-    none keeps one key across its requests, or its total would never be read again."""
+    engines share it only under one `cache_namespace`: a URL cannot tell two servers behind one address apart, nor
+    two in-memory databases. One engine keeps its key across its requests, or its total would never be read again."""
     path = tmp_path / 'people.db'
     seeded = create_engine(f'sqlite:///{path}')
     people.metadata.create_all(seeded)
@@ -6286,13 +6294,21 @@ def test_one_database_keeps_sharing_its_total_across_engines_of_its_url_and_requ
     cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
     params = request(*ALL, search={'value': 'red'})
     with Session(first) as database_session:
-        before = cached.fetch_sync(params, database_session).recordsTotal
+        before = cached.fetch_sync(params, database_session, cache_namespace=namespace).recordsTotal
     with seeded.begin() as connection:
         connection.execute(people.insert(), ROWS[4:6])
     second = _engine(path, built) if shape == 'two engines of one URL' else first
     with Session(second) as database_session:
-        after = cached.fetch_sync(params, database_session).recordsTotal
-    assert (before, after) == (4, 4)
+        after = cached.fetch_sync(params, database_session, cache_namespace=namespace).recordsTotal
+    assert (before, after) == (4, 4 if shared else len(ROWS[:6]))
+
+
+@pytest.mark.parametrize(('given', 'error'), [(7, TypeError), ('', ValueError), ('  ', ValueError)])
+def test_a_cache_namespace_that_is_no_name_is_refused(session: Session, given: object, error: type[Exception]):
+    """SPEC-C15.18: the namespace is the app's name for the data source, given in code: a non-text or blank one is
+    the integrator's mistake, raised at the call."""
+    with pytest.raises(error, match='cache_namespace'):
+        table.fetch_sync(request(*ALL), session, cache_namespace=given)  # pyright: ignore[reportArgumentType]
 
 
 def test_one_cache_keeps_the_totals_of_two_schemas_a_translate_map_picks_apart(tmp_path: Path):

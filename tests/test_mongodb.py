@@ -186,11 +186,15 @@ def database(mode: str, *documents: Mapping[str, Any], **keywords: Any) -> Datab
 
 
 async def fetch(
-    mongo: MongoTable, params: DTParams, db: Database, scope: Mapping[str, Any] | None = None
+    mongo: MongoTable,
+    params: DTParams,
+    db: Database,
+    scope: Mapping[str, Any] | None = None,
+    cache_namespace: str | None = None,
 ) -> DTResponse:
     if isinstance(db, AsyncDatabase):
-        return await mongo.fetch(params, db, scope=scope)  # type: ignore[arg-type]
-    return mongo.fetch_sync(params, db, scope=scope)  # type: ignore[arg-type]
+        return await mongo.fetch(params, db, scope=scope, cache_namespace=cache_namespace)  # type: ignore[arg-type]
+    return mongo.fetch_sync(params, db, scope=scope, cache_namespace=cache_namespace)  # type: ignore[arg-type]
 
 
 def squashed(clause: Any) -> Any:
@@ -374,6 +378,23 @@ async def test_a_total_cache_is_shared_only_by_the_same_limits(mode: str):
     other = database(mode, name='other')
     await fetch(mine, params, other, {'t': 1})
     assert len(other.limits_counts()) == 1
+
+
+@MODES
+@pytest.mark.parametrize(('namespace', 'counts'), [(None, [1, 1]), ('people-db', [1, 0])])
+async def test_two_clients_share_a_total_only_under_the_apps_namespace(
+    mode: str, namespace: str | None, counts: list[int]
+):
+    """SPEC-C15.20: two clients reach databases of one name, which may be two servers: each counts its own total, unless
+    the app names them one source with `cache_namespace`. Catches a key that is only the database and collection
+    names, which answered one server's total for another."""
+    cache = TotalCache(60)
+    mine = MongoTable('people', COLUMNS, total_cache=cache)
+    params = request(*NAMES, column_search={'name': {'value': 'ann'}})
+    databases = [database(mode), database(mode)]
+    for db in databases:
+        await fetch(mine, params, db, cache_namespace=namespace)
+    assert [len(db.limits_counts()) for db in databases] == counts
 
 
 # -- a bounded filtered count (`max_filtered_count`) ---

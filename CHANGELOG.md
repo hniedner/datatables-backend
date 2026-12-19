@@ -5,18 +5,29 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Added
+
+- `fetch` and `fetch_sync` take `cache_namespace`, the app's name for the data source, on every table. The total and
+  option-list caches share entries between processes only under it (PRD-C15).
+
+### Changed
+
+- **Upgrade note:** a total or option-list cache that several processes share (a `TotalStore` in Redis, say) shares
+  nothing between them until the app passes `cache_namespace`: each process keys its entries by its own engines and
+  clients. Give each database, cluster, MongoDB deployment or tenant whose rows differ a name of its own. A store
+  without expiry grows by each process's keys.
+
 ### Fixed
 
-- `SQLTable`'s total and option-list caches keep apart two engines whose URL does not say which database they reach
-  (an engine of a `creator`, as cloud SQL connectors build one, or of `connect_args`, or an in-memory SQLite in any
-  spelling), and two schemas an engine's `schema_translate_map` picks. One table and one cache could answer one
-  database's or schema's request with the other's total or option values (GHSA-535f-p7jj-33cx). The map is read from
-  the connection that runs the statements (a session's own, scoped and async sessions included), and a source the
-  table does not recognise reads no cache. Such an engine's totals are no longer shared between processes; its copies
-  made by `execution_options()` share them. `DjangoTable`'s key holds the database alias too.
-- On OpenSearch, a value of a scope or base filter that JSON has no form for enters the cache key by its type and its
-  `repr`, not its `str`: a scope of `Decimal('1.10')`, which opensearch-py sends as 1.1, shared its key with one of the
-  text `'1.10'`.
+- The total and option-list caches of every backend keep apart two data sources that one URL or one set of names could
+  not tell apart: two engines of one URL that reach different databases (a `creator`, as cloud SQL connectors build
+  one, `connect_args`, a `do_connect` hook, an in-memory SQLite), two schemas an engine's `schema_translate_map`
+  picks, two clusters with an index of one name and two MongoDB deployments with a database and a collection of one
+  name. One table and one cache could answer one source's request with the other's total or option values
+  (GHSA-535f-p7jj-33cx). A key now holds the app's `cache_namespace`, else the engine's pool or the client, and the
+  statement or query sent with each bound value written exactly. A source the table does not recognise, and a request
+  with a bound value that has no exact text (a set, a numpy array, whose `repr` may shorten it), read and keep nothing
+  in a cache. `DjangoTable`'s key holds the database alias too.
 - `SQLTable` asks for `unique_key` when its source joins a table with an alias of itself and keeps one side's key, or
   reads a table-valued function (`json_each`, `unnest`) or a `VALUES` list: their rows repeat the key, and a page
   could show a row twice and skip another (#528).
@@ -30,8 +41,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Documentation
 
-- What the cache key of each backend holds, and what it cannot tell apart (a second MongoDB deployment with the same
-  names, engines that connect elsewhere through `connect_args`), is listed in the usage guide (GHSA-535f-p7jj-33cx).
+- What the cache key of each backend holds, what it cannot tell apart (a database session's state, document-level
+  security under one client), and when to pass `cache_namespace` are in the usage guide (GHSA-535f-p7jj-33cx).
 - On MongoDB, searching or listing a field of ObjectIds under a string column is stated as not supported, with the
   `search_value` hook as the way to an exact match (#526).
 - The example's DataTables 3 pages, and the versions the coverage page lists as tested, move from DataTables 3.1.6 to
