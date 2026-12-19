@@ -48,6 +48,7 @@ from .conftest import DJANGO_ON_MYSQL
 from .conftest import DJANGO_ON_POSTGRESQL
 from .conftest import DJANGO_OTHER_DATABASE
 from .conftest import DJANGO_VENDOR
+from .conftest import IN_MEMORY
 from .conftest import SQL_URLS
 from .conftest import criterion
 from .conftest import request
@@ -1058,6 +1059,19 @@ def test_shared_caches_keep_the_totals_and_lists_of_two_databases_apart(other_bo
         book.objects.using(alias).create(title='written after the fetch')
     for alias in ('default', 'other'):  # each from the caches, as their TTL allows
         assert total_and_titles(alias) == (len(held[alias]), held[alias]), alias
+
+
+def test_two_aliases_of_equal_settings_keep_their_totals_apart(books: None):
+    """SPEC-J1.8: two aliases of SQLite's `:memory:` have equal settings and two databases, one per connection, so a
+    key of the settings alone would answer one's total from the other's under one `TotalCache`."""
+    book = app().Book
+    for alias, titles in zip(IN_MEMORY, (['one'], ['two', 'three', 'four']), strict=True):
+        recreate_tables(alias)
+        for title in titles:
+            book.objects.using(alias).create(title=title)
+    table = django_table(book, [Column('id')], total_cache=TotalCache(ttl=60))
+    totals = [table.fetch_sync(every('id'), book.objects.using(alias).all()).recordsTotal for alias in IN_MEMORY]
+    assert totals == [1, 3]
 
 
 #: The columns and the request the psycopg2 test sends both ways: every type the books hold, a UUID among them, a
