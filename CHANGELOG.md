@@ -5,6 +5,16 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `DjangoTable`: an aggregate in `annotations` (`Count('tags')`) counts each row's own related values when the
+  request's QuerySet filters across a many-valued relation; it was multiplied by, or narrowed to, the rows that filter
+  joined (#523).
+- `DjangoTable`: a `distinct('field')` QuerySet (PostgreSQL's `DISTINCT ON`) answers the row its `order_by` picks; the
+  table's own order replaced that order, so any row of each group could be kept (#524).
+- `DjangoTable`: the QuerySet's SQL reaches the database as Django wrote it. A colon in a literal of SQL of the app's
+  own (`extra()`, `RawSQL`), such as `' :ab:'` or `'\:ab'`, was changed on its way (#525).
+
 ### Documentation
 
 - The example's DataTables 3 pages, and the versions the coverage page lists as tested, move from DataTables 3.1.6 to
