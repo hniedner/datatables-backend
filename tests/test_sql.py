@@ -5,6 +5,7 @@ It runs on SQLite, or on the database DTB_SQL_URL names (the database jobs of ci
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass
 from dataclasses import replace
 from datetime import UTC
 from datetime import date
@@ -136,6 +137,7 @@ from .conftest import form_request
 from .conftest import labelled
 from .conftest import nested
 from .conftest import people
+from .conftest import ranking
 from .conftest import request
 from .conftest import unwritten
 from .conftest import unwritten_async
@@ -9276,3 +9278,255 @@ async def test_every_column_type_of_a_dialect_answers_an_async_page_that_seriali
             await async_session.rollback()
             failures.append((repr(sql_type), problem))
     assert failures == []
+
+
+# -- a ranked list of keys (PRD-F48, PRD-O9, PRD-C6, #547) ------------------------------------------------------------
+# The reference property (tests/test_reference_properties.py) holds a list against the other filters, the list's order,
+# a key listed twice or held by no row, an empty list, an applied order, each spelling of no order and a bounded count,
+# on both drivers and through DjangoTable; these tests hold what it leaves out.
+
+#: A table whose key has two columns. It is never created: a list is refused before any statement runs
+pairs = Table(
+    'dtb_test_pairs',
+    MetaData(),
+    SQLColumn('a', Integer, primary_key=True),
+    SQLColumn('b', Integer, primary_key=True),
+)
+pair_table = SQLTable(pairs, [Column('a'), Column('b')])
+
+
+@dataclass(frozen=True)
+class RankedMistake:
+    """One of PRD-F48's mistakes of the app: the list, the table it is passed to, the request's columns, the exception,
+    and what its message names beside `ranked`, so that the app knows what to change."""
+
+    keys: object
+    on: SQLTable
+    names: tuple[str, ...]
+    error: type[Exception]
+    named: str
+
+
+#: PRD-F48's mistakes. A `bool` or a `float` for an integer key is #549's reading of "a type the key column cannot hold"
+RANKED_MISTAKES = [
+    pytest.param(RankedMistake({2, 1}, table, ALL, TypeError, 'set'), id='a set, which is no sequence'),
+    pytest.param(RankedMistake('12', table, ALL, TypeError, 'str'), id='a str'),
+    pytest.param(RankedMistake(b'12', table, ALL, TypeError, 'bytes'), id='bytes'),
+    pytest.param(RankedMistake([1, None], table, ALL, TypeError, 'None'), id='a None key'),
+    pytest.param(RankedMistake([1, [2]], table, ALL, TypeError, 'hash'), id='a key that cannot be hashed'),
+    pytest.param(RankedMistake([1, '2'], table, ALL, TypeError, 'str'), id='a str key of an integer key column'),
+    pytest.param(RankedMistake([1, True], table, ALL, TypeError, 'bool'), id='a bool key of an integer key column'),
+    pytest.param(RankedMistake([1, 2.0], table, ALL, TypeError, 'float'), id='a float key of an integer key column'),
+    pytest.param(RankedMistake(list(range(1, 258)), table, ALL, ValueError, '256'), id='257 keys'),
+    pytest.param(RankedMistake([1], pair_table, ('a', 'b'), ValueError, 'unique_key='), id='a key of two columns'),
+]
+
+
+@pytest.mark.parametrize('mistake', RANKED_MISTAKES)
+async def test_an_apps_mistake_in_a_ranked_list_raises_before_any_statement_and_says_what_to_change(
+    session: Session, async_session: AsyncSession, mistake: RankedMistake
+):
+    """PRD-F48: each mistake of the app in a list raises `TypeError` or `ValueError` from `fetch_sync` and from `fetch`
+    before anything is queried, with a message that names `ranked` and the mistake. Catches a mistake answered as a
+    user's (an `errorCode`), left to the database or the driver (a `str` key that SQLite compares as text and finds
+    nothing, a set whose order is lost), raised after the counts ran, checked on one of the two paths only, or told
+    with a message the app cannot act on."""
+    sent: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    params = request(*mistake.names)
+    with pytest.raises(mistake.error) as synced:
+        mistake.on.fetch_sync(params, session, **ranking(mistake.keys))
+    with pytest.raises(mistake.error) as fetched:
+        await mistake.on.fetch(params, async_session, **ranking(mistake.keys))
+    assert sent == []
+    for raised in (synced, fetched):
+        message = str(raised.value)
+        assert 'ranked' in message, message
+        assert mistake.named in message, message
+
+
+def test_a_ranked_list_of_256_keys_and_their_duplicates_is_answered(session: Session):
+    """PRD-F48: the cap of 256 counts the keys after duplicates are removed, so 256 distinct keys and three repeated
+    are answered, in the order of each key's first place (PRD-O9); 257 are refused (the mistakes above). Catches a cap
+    counted over the list as passed, which refuses a list a vector store answers with repeats."""
+    keys = [*range(256, 0, -1), 5, 1, 5]
+    assert ids(table.fetch_sync(request(*ALL), session, **ranking(keys))) == [5, 4, 3, 2, 1]
+
+
+def test_each_ranked_key_takes_one_condition_of_the_budget(session: Session):
+    """PRD-C17, PRD-F48: beside 256 keys (and two repeated, which count once), a request of 704 conditions is
+    answered, and one of 705 is answered `request_too_large` with no statement run; without the list the 705 are
+    answered. Catches keys left out of the budget (so a request reaches SQL Server's parameter limit), keys counted
+    with their duplicates, going over raised instead of answered, and the budget counted after a statement went
+    out."""
+    keys = [*range(1, 257), 1, 2]
+    within_table, within = wide_request(BUDGET - 256, search='ann')
+    answered = within_table.fetch_sync(within, session, **ranking(keys))
+    assert (answered.errorCode, answered.recordsFiltered) == (None, 1)
+    over_table, over = wide_request(BUDGET - 255, search='ann')
+    assert over_table.fetch_sync(over, session).errorCode is None
+    sent: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    response = over_table.fetch_sync(over, session, **ranking(keys))
+    assert response.errorCode == 'request_too_large'
+    assert response.data == []
+    assert sent == []
+
+
+def test_ranked_keys_count_among_no_list_of_the_request(session: Session):
+    """PRD-F48, PRD-F38: the keys bound no list of the client's: two lists of 256 values, the 512 one request may send,
+    are answered beside 256 keys (768 conditions, within the budget). Catches keys counted among the request's lists,
+    which refuses with `invalid_filter` a request the client cannot shorten."""
+    searches = {
+        'name': {'multi_values': exact_values(256, 'Ann')},
+        'email': {'multi_values': exact_values(256, 'ann@example.org')},
+    }
+    response = table.fetch_sync(request(*ALL, column_search=searches), session, **ranking(list(range(256, 0, -1))))
+    assert ids(response) == [1]
+
+
+async def test_a_ranked_list_of_none_answers_as_no_list(session: Session, async_session: AsyncSession):
+    """PRD-F48: `None`, the default, adds nothing, through `fetch_sync` and `fetch`, on a table with a bound of the
+    filtered count: a request that filters nothing keeps PRD-C8's exact total, the key false, and one that filters
+    keeps its answer. Catches `None` read as an empty list (no row) or as a filter (a bounded count where none is
+    due)."""
+    bounded = SQLTable(people, COLUMNS, max_filtered_count=2)
+    unfiltered = request(*ALL, order=[{'column': 3, 'dir': 'desc'}])
+    filtered = request(*ALL, search={'value': 'a'}, start=1, length=2)
+    assert bounded.fetch_sync(unfiltered, session).recordsFilteredBounded is False
+    for params in (unfiltered, filtered):
+        assert bounded.fetch_sync(params, session, **ranking(None)) == bounded.fetch_sync(params, session)
+        assert await bounded.fetch(params, async_session, **ranking(None)) == await bounded.fetch(params, async_session)
+
+
+def test_a_ranked_key_outside_the_base_filter_or_the_scope_shows_no_row(session: Session):
+    """PRD-F48: the list limits the rows together with the base filter and the scope, and `recordsTotal` stays theirs:
+    of the keys 4 (out of the scope), 2 (out of the base filter), 5 and 1, rows 5 and 1 are answered, of 3 in all.
+    Catches a list that replaces the base filter or the scope (a stale or another tenant's key shows its row) or
+    shrinks `recordsTotal` to the list."""
+    kept = SQLTable(people, COLUMNS, base_filter=people.c.id != 2)
+    response = kept.fetch_sync(request(*ALL), session, scope=people.c.team != 'green', **ranking([4, 2, 5, 1]))
+    assert ids(response) == [5, 1]
+    assert (response.recordsTotal, response.recordsFiltered) == (3, 2)
+
+
+def test_all_rows_come_in_the_ranked_lists_order(session: Session):
+    """PRD-O9, PRD-P13: a request for all rows (`length` -1) with a list and no order answers every match in the list's
+    order. Catches a ranking applied to paged requests only, the all-rows path keeping the tie-breaker's order."""
+    response = table.fetch_sync(request(*ALL, length=-1), session, **ranking([5, 3, 9, 1]))
+    assert ids(response) == [5, 3, 1]
+    assert response.recordsFiltered == 3
+
+
+def test_the_key_ranks_the_rows_and_never_reaches_a_row_or_its_hook(session: Session):
+    """PRD-C6, PRD-O9: with the list's order the key is read to rank the rows, and a row holds only the declared
+    columns, the key included only when a column declares it; the shape hook sees the same. Catches the key, or its
+    private label, left in the row or handed to the row hooks, and a key that ranks only when a column declares it."""
+    seen: list[list[str]] = []
+
+    def shape(row: dict[str, Any]) -> dict[str, Any]:
+        seen.append(sorted(row))
+        return row
+
+    unkeyed = SQLTable(people, [Column('name'), Column('team')], row_hooks=RowHooks(shape=shape))
+    response = unkeyed.fetch_sync(request('name', 'team'), session, **ranking([3, 1, 4]))
+    assert response.data == [
+        {'name': 'anna_100%', 'team': 'red'},
+        {'name': 'Ann', 'team': 'red'},
+        {'name': 'Cy', 'team': 'green'},
+    ]
+    assert seen == [['name', 'team']] * 3
+    keyed = SQLTable(people, [Column('id'), Column('name')])
+    assert keyed.fetch_sync(request('id', 'name'), session, **ranking([3, 1])).data == [
+        {'id': 3, 'name': 'anna_100%'},
+        {'id': 1, 'name': 'Ann'},
+    ]
+
+
+#: Codes that SQLite's `NOCASE` compares without case (no table of the leg: an in-memory database of its own)
+nocase_codes = Table(
+    'codes',
+    MetaData(),
+    SQLColumn('code', String(collation='NOCASE'), primary_key=True),
+    SQLColumn('label', String),
+)
+
+
+def test_a_row_matched_under_another_spelling_of_a_listed_key_comes_after_every_ranked_row():
+    """PRD-O9, PRD-F48: under a key column that ignores case, the listed `xyz` and `abc` match the rows `XYZ` and
+    `ABC`, which come after the ranked rows `c` and `b`, in the tie-breaker's ascending order; `d`, not listed, is
+    left out. Catches such a row dropped (keys matched in Python, not by the database), ranked at the place of the
+    spelling that matched it, or put first, and case folding added to the comparison (PRD-D21) or missing from it."""
+    engine = create_engine('sqlite://')
+    nocase_codes.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            nocase_codes.insert(), [{'code': code, 'label': code.lower()} for code in ('ABC', 'b', 'c', 'XYZ', 'd')]
+        )
+    codes = SQLTable(nocase_codes, [Column('code'), Column('label')])
+    with Session(engine) as database_session:
+        response = codes.fetch_sync(request('code', 'label'), database_session, **ranking(['xyz', 'c', 'abc', 'b']))
+    engine.dispose()
+    assert [row['code'] for row in response.data] == ['c', 'b', 'ABC', 'XYZ']
+    assert (response.recordsTotal, response.recordsFiltered) == (5, 4)
+
+
+def test_searchpanes_counts_are_read_under_a_ranked_list_and_totals_are_not(session: Session):
+    """PRD-F48, PRD-R8: in the cascade mode the counts are read under the list, the pane `searchPanesLast` names
+    without its own selection but with the list, while each `total` stays under the base filter and the scope. With
+    team `red` selected last and the keys 2, 1 and 4: team's counts are those of rows 2, 1 and 4, active's those of row
+    1. Catches counts read without the list, the last pane's counts rebuilt without it, and totals cut by it."""
+    panes = SQLTable(
+        people, [Column('id'), Column('name'), Column('team', options=True), Column('active', options=True)]
+    )
+    params = request('id', 'name', 'team', 'active', searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE)
+    response = panes.fetch_sync(params, session, **ranking([2, 1, 4]))
+    assert ids(response) == [1]
+    lists = {
+        name: {entry['value']: (entry['total'], entry['count']) for entry in entries}
+        for name, entries in listed(response).items()
+    }
+    assert lists == {
+        'team': {'blue': (2, 1), 'green': (1, 1), 'red': (2, 1)},
+        'active': {'false': (2, 0), 'true': (2, 1), None: (1, 0)},
+    }
+
+
+def test_two_ranked_lists_share_one_cached_total_and_each_is_counted(session: Session):
+    """PRD-F48, PRD-C8, PRD-C15: a list is a filter, so under a cached total its `recordsFiltered` is still counted (the
+    shortcut of PRD-C8 is not taken), and no cache key holds it: a request without a list and two with different lists
+    put one total, under one key. Catches a list's count answered by the cached total (5 rows where 2 match), and a
+    total cached per list."""
+    store = Store()
+    cached = SQLTable(people, COLUMNS, total_cache=store)
+    answers = [
+        cached.fetch_sync(request(*ALL), session, **extra) for extra in ({}, ranking([2, 1]), ranking([5, 4, 3]))
+    ]
+    assert [(answer.recordsTotal, answer.recordsFiltered, ids(answer)) for answer in answers] == [
+        (5, 5, [1, 2, 3, 4, 5]),
+        (5, 2, [2, 1]),
+        (5, 3, [5, 4, 3]),
+    ]
+    assert store.puts == 1
+    assert len(set(store.keys)) == 1
+
+
+def test_two_ranked_lists_share_the_cached_option_lists(session: Session):
+    """PRD-F48, PRD-C19: in SearchPanes' default mode a second list is answered from the option lists the first cached,
+    with the same statements as the first list again, and the same lists. Catches a list in the options cache's key,
+    which reads and caches the lists again for every list a vector store answers."""
+    listing = SQLTable(people, [Column('id'), Column('team', options=True)], options_cache=OptionsCache(ttl=60))
+    params = request('id', 'team', **PANE_OPTIONS)
+    sent: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    first = listing.fetch_sync(params, session, **ranking([1, 2]))
+    read = len(sent)
+    sent.clear()
+    listing.fetch_sync(params, session, **ranking([1, 2]))
+    served = len(sent)
+    sent.clear()
+    other = listing.fetch_sync(params, session, **ranking([5, 4, 3]))
+    assert served < read
+    assert len(sent) == served
+    assert other.searchPanes == first.searchPanes

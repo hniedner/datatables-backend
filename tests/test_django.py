@@ -51,6 +51,7 @@ from .conftest import DJANGO_VENDOR
 from .conftest import IN_MEMORY
 from .conftest import SQL_URLS
 from .conftest import criterion
+from .conftest import ranking
 from .conftest import request
 
 #: A case that only PostgreSQL's SQL can state (a `::` cast, a text search configuration)
@@ -973,6 +974,68 @@ def test_the_options_of_the_core_are_passed_on(books: None):
     )
     answer = shaped.fetch_sync(every('id', 'title', search={'value': 'Tie'}), book.objects.all())
     assert answer.data == [{'loud': 'TIE C'}, {'loud': 'TIE A'}, {'loud': 'TIE B'}]
+
+
+# -- a ranked list of keys (PRD-F48, PRD-O9, PRD-C6, #547) ------------------------------------------------------------
+# The reference property answers each of its requests with a list through DjangoTable too, over a model whose key is
+# declared; these tests hold Django's own key: `pk` that no column declares, `unique_key`, and the QuerySet.
+
+
+def test_a_ranked_list_orders_by_the_primary_key_no_column_declares_and_keeps_it_out_of_the_row(books: None):
+    """PRD-F48, PRD-O9, PRD-C6: the list names the model's primary key, which no column declares: the rows come in the
+    list's order, a key no book holds is ignored, and a row holds only the declared columns. Catches a list compared
+    with another column, refused because the key is not declared, or a key left in the row."""
+    book = app().Book
+    pk = dict(book.objects.values_list('title', 'pk'))
+    table = django_table(book, [Column('title'), Column('pages')])
+    answer = table.fetch_sync(
+        request('title', 'pages'), book.objects.all(), **ranking([pk['Plain'], 999, pk['50% off']])
+    )
+    assert answered(answer)
+    assert answer.data == [{'title': 'Plain', 'pages': None}, {'title': '50% off', 'pages': 10}]
+    assert (answer.recordsTotal, answer.recordsFiltered) == (6, 2)
+
+
+def test_a_ranked_list_names_the_unique_key_and_the_querysets_rows_only(books: None):
+    """PRD-F48, PRD-D11: with `unique_key='title'` the list holds titles, and a listed book the QuerySet leaves out
+    (Plain, no pages) shows no row, while `recordsTotal` is the QuerySet's. Catches a list compared with the primary
+    key in place of the declared key, and one that reaches past the QuerySet."""
+    book = app().Book
+    keyed = django_table(book, [Column('title'), Column('pages')], unique_key='title')
+    rows = book.objects.filter(pages__gt=5)
+    answer = keyed.fetch_sync(request('title', 'pages'), rows, **ranking(['Plain', 'No author', '50% off']))
+    assert answered(answer) == ['No author', '50% off']
+    assert (answer.recordsTotal, answer.recordsFiltered) == (4, 2)
+
+
+def test_an_apps_mistake_in_a_ranked_list_raises_before_django_runs_a_statement(books: None):
+    """PRD-F48: a `str` key of the integer primary key raises `TypeError` naming it before any statement reaches Django's
+    connection. Catches a mistake left to the database, which compares the text and finds nothing, and a check that
+    `DjangoTable` skips on its way to the SQL backend."""
+    book = app().Book
+    with recorder('default') as recording, pytest.raises(TypeError) as raised:
+        books_table().fetch_sync(request(*NAMES), book.objects.all(), **ranking(['1']))
+    assert recording.statements == []
+    assert 'ranked' in str(raised.value)
+    assert 'str' in str(raised.value)
+
+
+async def test_fetch_answers_a_ranked_list_as_fetch_sync(books: None):
+    """PRD-F48, PRD-O9: `fetch` passes the list on as `fetch_sync` does. Catches the async path dropping it."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    try:
+        book = app().Book
+        pk = await sync_to_async(lambda: dict(book.objects.values_list('title', 'pk')))()
+        table = await sync_to_async(books_table)()
+        keys = ranking([pk['Zoë again'], pk["It's café"]])
+        expected = await sync_to_async(lambda: table.fetch_sync(request(*NAMES), book.objects.all(), **keys))()
+        answer = await table.fetch(request(*NAMES), book.objects.all(), **keys)
+    finally:
+        await sync_to_async(connections.close_all)()
+    assert [row['title'] for row in expected.data] == ['Zoë again', "It's café"]
+    assert answer.model_dump_json() == expected.model_dump_json()
 
 
 class AsyncStore:

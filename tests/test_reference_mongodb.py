@@ -50,6 +50,7 @@ from .conftest import chance
 from .conftest import mongodb_live
 from .conftest import server_examples
 from .reference_evaluator import Answer
+from .reference_evaluator import Beside
 from .reference_evaluator import Declared
 from .reference_evaluator import Engine
 from .reference_evaluator import Kind
@@ -63,7 +64,9 @@ from .test_reference_properties import PANE_SELECTABLE
 from .test_reference_properties import RANGED
 from .test_reference_properties import STRINGS
 from .test_reference_properties import TYPED_EXAMPLES
+from .test_reference_properties import Listing
 from .test_reference_properties import answer_of
+from .test_reference_properties import beside_of
 from .test_reference_properties import cases
 from .test_reference_properties import cleared
 from .test_reference_properties import counting_requests
@@ -72,6 +75,9 @@ from .test_reference_properties import events
 from .test_reference_properties import extension_options_find_their_rows
 from .test_reference_properties import extension_selection
 from .test_reference_properties import joined
+from .test_reference_properties import listed
+from .test_reference_properties import listed_request
+from .test_reference_properties import listings
 from .test_reference_properties import options_find_their_counts
 from .test_reference_properties import options_find_their_totals
 from .test_reference_properties import pinned
@@ -157,14 +163,14 @@ def leg() -> Iterator[Leg]:
         client.close()
 
 
-def table_of(decl: tuple[Declared, ...]) -> MongoTable:
+def table_of(decl: tuple[Declared, ...], bound: int | None = None) -> MongoTable:
     """The declaration as an adopter of the documents above writes it: a string column with no type, a decimal one a
-    number."""
+    number; ``bound`` its `max_filtered_count` (PRD-C20)."""
     columns: list[Column] = []
     for name, kind, searchable, orderable in decl:
         declared = None if kind == 'string' else 'number' if kind == 'decimal' else kind
         columns.append(Column(name, type=declared, searchable=searchable, orderable=orderable))
-    return MongoTable(COLLECTION, columns, unique_key='id')
+    return MongoTable(COLLECTION, columns, unique_key='id', max_filtered_count=bound)
 
 
 @server_examples(SERVER_EXAMPLES)
@@ -187,6 +193,32 @@ def test_the_mongodb_backend_answers_as_the_reference_evaluator(
     synced = answer_of(table.fetch_sync(params, leg.database))
     assert synced == expected, '`fetch_sync` and the reference evaluator answer differently'
     fetched = answer_of(leg.runner.run(table.fetch(params, leg.async_database)))
+    assert fetched == expected, '`fetch` and the reference evaluator answer differently'
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=TypeError,
+    reason='#550: MongoTable.fetch and fetch_sync take no ranked list yet (PRD-F48, PRD-O9)',
+)
+@server_examples(SERVER_EXAMPLES)
+@given(cases(), listings(ranked_only=True))
+def test_the_mongodb_backend_answers_a_ranked_list_as_the_reference_evaluator(
+    leg: Leg, case: tuple[list[dict[str, Any]], Any, dict[str, Any]], listing: Listing
+):
+    """PRD-F48, PRD-O9, PRD-C20: the property above with the app's ranked list beside each request, and a bound now
+    and then, as `tests/test_reference_properties.py` draws them: the rows, their order and both counts of `fetch_sync`
+    and of `fetch` equal the evaluator's. Catches a list MongoDB's query reads otherwise (an `$in` on the key that
+    misses, a filter it replaces), a ranking in either read path that differs from the list's order, and a bound the
+    list escapes."""
+    rows, decl, body = case
+    _, params = listed_request(decl, body, listing)
+    expected = evaluate(decl, rows, params, leg.reading, beside_of(listing))
+    table = table_of(decl, listing.bound)
+    load(leg, rows)
+    synced = answer_of(table.fetch_sync(params, leg.database, **listed(listing)))
+    assert synced == expected, '`fetch_sync` and the reference evaluator answer differently'
+    fetched = answer_of(leg.runner.run(table.fetch(params, leg.async_database, **listed(listing))))
     assert fetched == expected, '`fetch` and the reference evaluator answer differently'
 
 
@@ -324,7 +356,7 @@ def expected_lists(
     if refused:
         return {'searchPanes': {}, 'columnControl': controls, 'searchBuilder': {}}
     modes = params.searchPanes_options
-    kept = matched(decl, rows, params, reading, many=names) if modes is not None and modes.counted else None
+    kept = matched(decl, rows, params, reading, Beside(many=names)) if modes is not None and modes.counted else None
     assert not isinstance(kept, Refusal)
     panes: dict[str, list[Any]] = {}
     for key, entries in totals.items():
@@ -348,7 +380,7 @@ def test_columns_of_several_values_answer_and_list_as_the_reference_evaluator(
     each element or each empty element, and counts read without the request's filters."""
     rows, decl, body, names = case
     params = parse_request(body)
-    expected = evaluate(decl, rows, params, engine=leg.reading, many=names)
+    expected = evaluate(decl, rows, params, leg.reading, Beside(many=names))
     wanted = expected_lists((rows, decl, params, names), leg.reading, refused=isinstance(expected, Refusal))
     if isinstance(expected, Answer):
         panes = wanted['searchPanes'].values()

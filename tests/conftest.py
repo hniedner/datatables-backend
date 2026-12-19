@@ -645,6 +645,14 @@ def many(name: str, **options: Any) -> Column:
     return Column(name, **declared)
 
 
+def ranking(keys: object) -> dict[str, Any]:
+    """The keyword of `fetch` and `fetch_sync` that passes the app's ranked list of keys (PRD-F48, #547), as
+    ``**ranking(keys)``. It goes in through a mapping so that, until the argument exists, each call fails at the call
+    with Python's own ``unexpected keyword argument``, as `many` does; ``keys`` is any object, since the tests also pass
+    the app's mistakes."""
+    return {'ranked': keys}
+
+
 def columncontrol(column: str, logic: str, value: str = '', **extra: Any) -> dict[str, dict[str, Any]]:
     """The ``flags`` of `request` that give ``column`` ColumnControl's search, as the client sends it (decision 007)."""
     search = {'value': value, 'logic': logic, 'type': 'text', **extra}

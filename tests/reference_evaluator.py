@@ -21,9 +21,13 @@ SQL (a `double` field on OpenSearch) whose cells are `Decimal`s (#217), which a 
 `type='number'` (on OpenSearch with `number='double'`).
 
 A cell that is a list is a field of several values (PRD-D24, `Column(many=True)`, MongoDB only): every filter and
-search reads its elements as that requirement says, and `evaluate`'s ``many`` names those columns, as a number or a
-date one is then searched as one value. `matched` gives the rows a request keeps, and `option_list` a listed column's
-entries with each value's rows counted once (PRD-R8, #493), so a test can check the lists and their counts.
+search reads its elements as that requirement says, and `Beside.many` names those columns, as a number or a date one
+is then searched as one value. `matched` gives the rows a request keeps, and `option_list` a listed column's entries
+with each value's rows counted once (PRD-R8, #493), so a test can check the lists and their counts.
+
+`Beside` also holds the app's ranked list of row keys, best first (PRD-F48, PRD-O9), and the table's bound of the
+filtered count (PRD-C20); `matched` reads the list too, so the counts of PRD-R8 under it are `option_list` over its
+rows.
 """
 
 from collections.abc import Callable
@@ -56,11 +60,13 @@ type Predicate = Callable[[Row], bool]
 
 @dataclass(frozen=True)
 class Answer:
-    """An answered request: the key of each row of the page, in order, and the two counts."""
+    """An answered request: the key of each row of the page, in order, the two counts, and `recordsFilteredBounded`,
+    which only a table with a bound of the filtered count sets (PRD-C20), None on any other."""
 
     ids: tuple[Any, ...]
     records_total: int
     records_filtered: int
+    bounded: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -103,6 +109,11 @@ def oracle_text(value: Decimal) -> str:
     """PRD-F23 and PRD section 5 on Oracle: a NUMBER keeps no scale, and the library writes it whole with the zero
     before its point (`docs/databases.md`), so 0.30 reads `0.3` and 0.00 reads `0`."""
     return f'{value.normalize():f}'
+
+
+def as_stored(key: Any) -> Any:
+    """PRD-F48: a key compared as stored, the key column's own comparison where it folds nothing."""
+    return key
 
 
 @dataclass(frozen=True)
@@ -157,6 +168,12 @@ class Engine:
     #: outside 64 bits is the column's own step-3.5 mistake; False on MongoDB, whose documents have no column type: the
     #: number is compared exactly and finds no 64-bit integer.
     integer_range: bool = True
+    #: PRD-F48, PRD-O9: a key as the key column compares it ("as the database compares the key column's own values"):
+    #: a listed key matches a row whose key is equal after this. A row whose key differs from every listed key as
+    #: stored, but matches one after this (a case-insensitive collation, an OpenSearch normalizer), is matched under
+    #: another spelling and comes after every ranked row. The keys of every property leg are integers, compared as
+    #: stored.
+    key_compared: Callable[[Any], Any] = as_stored
 
 
 SQLITE = Engine()
@@ -1122,27 +1139,70 @@ def _stored(rows: Sequence[Row], engine: Engine) -> Sequence[Row]:
     return [{name: None if value == '' else value for name, value in row.items()} for row in rows]
 
 
+@dataclass(frozen=True)
+class Beside:
+    """What a request is answered with beside the declaration and the backend: the declared columns of several values
+    (``many``: PRD-D24, `Column(many=True)`, MongoDB only, whose cells may be lists; none is orderable), the table's
+    bound of the filtered count (``max_filtered_count``: PRD-C20, None for none) and the app's ranked list of keys,
+    best first (``ranked``: PRD-F48, the keyword `ranked` of `fetch`; None for no list)."""
+
+    many: Collection[str] = ()
+    max_filtered_count: int | None = None
+    ranked: Sequence[Any] | None = None
+
+
+#: Nothing beside the request: no column of several values, no bound, no list
+PLAIN = Beside()
+
+
 def evaluate(
     decl: Sequence[Declared],
     rows: Sequence[Row],
     params: DTParams,
     engine: Engine = SQLITE,
-    *,
-    many: Collection[str] = (),
+    beside: Beside = PLAIN,
 ) -> Answer | Refusal:
     """The answer the requirements give `params` over `rows`. PRD-E3: a mistake of step 1 in read order, else the
     mistake of the lowest step, the first in read order within it. PRD-F12: every filter joins with AND. PRD-C1,
     PRD-C2: the counts before and after the filters. PRD-C3: a start at or past the end gives an empty page and both
-    counts. ``engine`` says what the requirements leave to the backend; the default is SQLite's reading. ``many``
-    names the declared columns of several values (PRD-D24, `Column(many=True)`, MongoDB only), whose cells may be
-    lists; none is orderable."""
-    read = _read(decl, rows, params, engine, many)
+    counts. ``engine`` says what the requirements leave to the backend; the default is SQLite's reading. ``beside``
+    holds the columns of several values, the table's bound and the app's ranked list.
+
+    A ranked list (PRD-F48) is a filter of the request beside every other, so `recordsTotal` is unchanged and an empty
+    list matches no row; the app's mistakes in it are not modelled (they raise before the request is read). With no
+    applied order (PRD-O4's case: no entry, or every entry skipped) the rows come in its order (PRD-O9, `_ranked`);
+    with one, the list only filters.
+
+    A bound N (PRD-C20): a request that filters (a filter of the request or a list) and that more than N rows match
+    answers `recordsFiltered` N, the key true, and its pages are the first N matches in its order; any other answer
+    of such a table carries the key false, and one of a table without the bound carries none (None)."""
+    read = _read(decl, rows, params, engine, beside)
     if isinstance(read, Refusal):
         return read
-    stored, kept, applied = read
+    stored, kept, applied, filters = read
     declared = {column[0]: column for column in decl}
-    page = _sorted(kept, applied, declared, decl[0][0], engine)[params.start : params.start + params.length]
-    return Answer(tuple(row[decl[0][0]] for row in page), len(stored), len(kept))
+    unique = decl[0][0]
+    ordered = _sorted(kept, applied, declared, unique, engine)
+    if beside.ranked is not None and not applied:
+        ordered = _ranked(ordered, beside.ranked, unique)
+    filtered, bounded, bound = len(kept), None, beside.max_filtered_count
+    if bound is not None:
+        bounded = filters and filtered > bound
+        if bounded:
+            ordered, filtered = ordered[:bound], bound
+    page = ordered[params.start : params.start + params.length]
+    return Answer(tuple(row[unique] for row in page), len(stored), filtered, bounded)
+
+
+def _ranked(ordered: list[Row], ranked: Sequence[Any], unique: str) -> list[Row]:
+    """PRD-O9: rows in the order of their key's first place in the list (a key listed twice ranks at its first place,
+    and a key no row holds is ignored); a row whose key is in the list only under another spelling (it matched by
+    `Engine.key_compared`, its key as stored is not listed) after every ranked row, those in the tie-breaker's
+    ascending order (PRD-O4), the order ``ordered`` holds them in, as no order is applied."""
+    first: dict[Any, int] = {}
+    for place, key in enumerate(ranked):
+        first.setdefault(key, place)
+    return sorted(ordered, key=lambda row: first.get(row[unique], len(ranked)))
 
 
 def matched(
@@ -1150,24 +1210,37 @@ def matched(
     rows: Sequence[Row],
     params: DTParams,
     engine: Engine = SQLITE,
-    *,
-    many: Collection[str] = (),
+    beside: Beside = PLAIN,
 ) -> Sequence[Row] | Refusal:
-    """The rows every filter of `params` keeps (`evaluate`'s `recordsFiltered`), in no order, or the refusal."""
-    read = _read(decl, rows, params, engine, many)
+    """The rows every filter of `params` and the ranked list of ``beside`` keep (`evaluate`'s `recordsFiltered`,
+    before a bound), in no order, or the refusal."""
+    read = _read(decl, rows, params, engine, beside)
     return read if isinstance(read, Refusal) else read[1]
 
 
 def _read(
-    decl: Sequence[Declared], rows: Sequence[Row], params: DTParams, engine: Engine, many: Collection[str]
-) -> tuple[Sequence[Row], list[Row], list[tuple[str, bool]]] | Refusal:
-    """`evaluate`'s reading of a request: the rows as stored, those the filters keep and the applied order, or the
-    refusal."""
+    decl: Sequence[Declared], rows: Sequence[Row], params: DTParams, engine: Engine, beside: Beside
+) -> tuple[Sequence[Row], list[Row], list[tuple[str, bool]], bool] | Refusal:
+    """`evaluate`'s reading of a request: the rows as stored, those the filters and the list keep, the applied order,
+    and whether anything filters beyond the base filter and the scope (PRD-C20); or the refusal."""
     declared = {column[0]: column for column in decl}
     rows = _stored(rows, engine)
-    reading = _Reading(engine, many)
+    reading = _Reading(engine, beside.many)
     if (code := _step_one(params, declared, reading)) is not None:
         return Refusal(code)
+    clauses = _clauses(params, declared, reading)
+    applied = _ordering(params, declared, reading)
+    if reading.mistakes:
+        return Refusal(min(reading.mistakes, key=lambda mistake: mistake[:2])[2])
+    if beside.ranked is not None:
+        clauses.append(_listed_keys(beside.ranked, decl[0][0], engine))
+    kept = [clause for clause in clauses if clause is not None]
+    return rows, [row for row in rows if all(clause(row) for clause in kept)], applied, bool(kept)
+
+
+def _clauses(params: DTParams, declared: Mapping[str, Declared], reading: _Reading) -> list[Predicate | None]:
+    """The request's filters in PRD-E3's read order: the global search, each column's search and ColumnControl's, then
+    the SearchBuilder tree; None for one that adds nothing."""
     clauses = [_global(params, declared, reading)]
     for column in params.columns:
         key = _key(column, declared)
@@ -1176,11 +1249,14 @@ def _read(
         clauses.extend(_columncontrol(column, key, found, reading))
     if params.searchBuilder is not None:
         clauses.append(_group(params.searchBuilder, declared, reading))
-    applied = _ordering(params, declared, reading)
-    if reading.mistakes:
-        return Refusal(min(reading.mistakes, key=lambda mistake: mistake[:2])[2])
-    kept = [clause for clause in clauses if clause is not None]
-    return rows, [row for row in rows if all(clause(row) for clause in kept)], applied
+    return clauses
+
+
+def _listed_keys(ranked: Sequence[Any], unique: str, engine: Engine) -> Predicate:
+    """PRD-F48: a row is kept when its unique key equals a listed key as the key column compares it
+    (`Engine.key_compared`); no case folding is added (PRD-D21)."""
+    wanted = {engine.key_compared(key) for key in ranked}
+    return lambda row: engine.key_compared(row[unique]) in wanted
 
 
 # -- option lists (PRD-R8, PRD-D24) ---

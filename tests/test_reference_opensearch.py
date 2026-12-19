@@ -59,13 +59,18 @@ from .reference_evaluator import evaluate
 from .test_reference_properties import PANE_SELECTABLE
 from .test_reference_properties import STRINGS
 from .test_reference_properties import TYPED_EXAMPLES
+from .test_reference_properties import Listing
 from .test_reference_properties import answer_of
+from .test_reference_properties import beside_of
 from .test_reference_properties import cases
 from .test_reference_properties import counting_requests
 from .test_reference_properties import engine_for
 from .test_reference_properties import events
 from .test_reference_properties import extension_options_find_their_rows
 from .test_reference_properties import extension_selection
+from .test_reference_properties import listed
+from .test_reference_properties import listed_request
+from .test_reference_properties import listings
 from .test_reference_properties import options_find_their_counts
 from .test_reference_properties import options_find_their_totals
 from .test_reference_properties import pinned
@@ -220,6 +225,31 @@ def test_the_opensearch_backend_answers_as_the_reference_evaluator(
     synced = answer_of(table.fetch_sync(params, leg.client))
     assert synced == expected, '`fetch_sync` and the reference evaluator answer differently'
     fetched = answer_of(leg.runner.run(table.fetch(params, leg.async_client)))
+    assert fetched == expected, '`fetch` and the reference evaluator answer differently'
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=TypeError,
+    reason='#551: SearchTable.fetch and fetch_sync take no ranked list yet (PRD-F48, PRD-O9)',
+)
+@server_examples(SERVER_EXAMPLES)
+@given(cases(), listings(ranked_only=True, bounded=False))
+def test_the_opensearch_backend_answers_a_ranked_list_as_the_reference_evaluator(
+    leg: Leg, case: tuple[list[dict[str, Any]], Any, dict[str, Any]], listing: Listing
+):
+    """PRD-F48, PRD-O9: the property above with the app's ranked list beside each request, as
+    `tests/test_reference_properties.py` draws it (no bound: `SearchTable` takes none, PRD-C20): the rows, their order
+    and both counts of `fetch_sync` and of `fetch` equal the evaluator's. Catches a `terms` clause on the key the
+    cluster reads otherwise, a list that replaces a filter, and a ranking that differs from the list's order."""
+    rows, decl, body = case
+    _, params = listed_request(decl, body, listing)
+    expected = evaluate(decl, rows, params, leg.reading, beside_of(listing))
+    table = table_of(decl)
+    load(leg, rows)
+    synced = answer_of(table.fetch_sync(params, leg.client, **listed(listing)))
+    assert synced == expected, '`fetch_sync` and the reference evaluator answer differently'
+    fetched = answer_of(leg.runner.run(table.fetch(params, leg.async_client, **listed(listing))))
     assert fetched == expected, '`fetch` and the reference evaluator answer differently'
 
 
