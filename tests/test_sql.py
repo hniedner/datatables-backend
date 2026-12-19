@@ -6334,6 +6334,30 @@ def test_one_cache_keeps_the_totals_of_two_schemas_a_translate_map_picks_apart(t
     assert totals == [4, 2]
 
 
+def test_a_schema_map_keys_its_total_alike_before_and_after_sqlalchemy_first_runs_under_it(session: Session):
+    """SPEC-C15.14: SQLAlchemy adds a key of its own (`'_none'`) to a `schema_translate_map` when it first runs a
+    statement under it, so the first request keyed its total without it and every later one with it: the second
+    request counted again and kept a second entry. The map is keyed as the app wrote it."""
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    ran: list[str] = []
+    engine = session.get_bind()
+    assert isinstance(engine, Engine)  # the fixture's session is bound to an engine
+
+    def record(*arguments: Any) -> None:
+        ran.append(arguments[2])
+
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        with engine.connect() as connection:
+            mapped = connection.execution_options(schema_translate_map={None: None})
+            for _ in range(2):
+                cached.fetch_sync(request(*ALL, search={'value': 'red'}), mapped)
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    totals = [statement for statement in ran if 'count(' in statement.lower() and 'WHERE' not in statement]
+    assert len(totals) == 1, totals
+
+
 def test_a_schema_map_set_on_the_sessions_connection_is_in_the_key(tmp_path: Path):
     """SPEC-C15.14 for a map set on the Session's own connection (`session.connection(execution_options=...)`): the
     Session's bind is the engine, which does not hold it, so `other` was answered the main schema's cached total."""

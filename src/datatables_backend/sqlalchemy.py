@@ -776,8 +776,10 @@ def _schema_map(bind: Engine | Connection | AsyncConnection) -> str:
     """The ``schema_translate_map`` the statements run under, which SQLAlchemy applies when a statement runs, not when
     it is compiled, so the key holds it (PRD-C15)."""
     synced = _synced(bind)
-    translated = cast('Mapping[object, object] | None', synced.get_execution_options().get('schema_translate_map'))
-    return repr(sorted(map(repr, translated.items()))) if translated else ''
+    translated = cast('Mapping[object, object]', synced.get_execution_options().get('schema_translate_map') or {})
+    # SQLAlchemy adds '_none' beside None to the map when it first runs under it: the map as the app wrote it
+    written = {key: value for key, value in translated.items() if key != '_none' or None not in translated}
+    return repr(sorted(map(repr, written.items()))) if written else ''
 
 
 def _pool(bind: Engine | Connection | AsyncConnection) -> object:
