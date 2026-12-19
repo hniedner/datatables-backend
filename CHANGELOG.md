@@ -7,6 +7,16 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Fixed
 
+- `SQLTable` compares an Oracle `NUMBER` column, which Oracle's reflection gives every NUMBER column, as the decimal
+  it holds: read as a 32-bit integer, `< 7.5` found nothing on 7.25 and `= 3000000000` was refused. DuckDB's
+  `UBIGINT`, `HUGEINT` and the other wide or unsigned integers take their own range, MySQL's `TINYINT` and
+  `MEDIUMINT` and SQL Server's `TINYINT` (0 to 255) too (#533).
+- An exact match never sends the client's text to a type that refuses it, which raised a server error (#534): a
+  binary column (`LargeBinary`, `BLOB`, `BYTEA`) is sent the value's UTF-8 bytes; a PostgreSQL `INET` or `CIDR` is
+  compared with an address alone, and matches nothing for other text; and a type the library does not know, a float
+  among them, is compared as its text (PostgreSQL's `JSONB`, `MONEY` and `BIT`, an `ARRAY`, MySQL's `YEAR`, Oracle's
+  `BINARY_DOUBLE`), where the database uses no index for the match. An Oracle `BLOB` takes no exact match
+  (`docs/databases.md`).
 - `SQLTable` asks for `unique_key` when its source joins a table with an alias of itself and keeps one side's key, or
   reads a table-valued function (`json_each`, `unnest`) or a `VALUES` list: their rows repeat the key, and a page
   could show a row twice and skip another (#528).
