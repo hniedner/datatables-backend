@@ -227,7 +227,11 @@ def test_all_rows_are_answered_when_they_fit_under_the_maximum(
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append((args[2], args[3])))
     response = table.fetch_sync(every_row(max_length, **body), session)
     assert (response.recordsTotal, response.recordsFiltered, ids(response)) == (5, 5, rows)
-    page, values = next((text, values) for text, values in sent if 'count(' not in text.lower())
+    pages = [(text, values) for text, values in sent if 'count(' not in text.lower()]
+    if body.get('start', 0) >= 5:  # past the counted end: the empty page runs no statement (SPEC-C3.4)
+        assert pages == []
+        return
+    page, values = pages[0]
     bound = list(values.values() if isinstance(values, dict) else values)
     assert -1 not in bound
     assert max_length in bound or re.search(rf'\b{max_length}\b', page)
@@ -4186,7 +4190,7 @@ class Compiling:
         return self
 
     def scalar_one(self) -> int:
-        return 0
+        return 1  # a row counted, so the page is not past the end and runs (SPEC-C3.4)
 
     def mappings(self) -> Any:
         return self
@@ -5214,7 +5218,7 @@ class ParameterRecorder:
         return self
 
     def scalar_one(self) -> int:
-        return 0
+        return 1  # a row counted, so the page is not past the end and runs (SPEC-C3.4)
 
     def mappings(self) -> Any:
         return self
@@ -6006,6 +6010,33 @@ def test_a_start_equal_to_the_row_count_is_an_empty_page_with_both_counts(sessio
     """SPEC-C3.1: the page after the last row is empty, not an error."""
     response = table.fetch_sync(request(*ALL, start=5, length=10), session)
     assert (response.recordsTotal, response.recordsFiltered, response.data, response.error) == (5, 5, [], None)
+
+
+@pytest.mark.parametrize(
+    ('body', 'counts'),
+    [({}, [True]), ({'search': {'value': 'example'}}, [True, True])],
+    ids=['unfiltered', 'filtered'],
+)
+def test_a_start_at_or_past_the_counted_end_runs_no_page(session: Session, body: dict[str, Any], counts: list[bool]):
+    """SPEC-C3.4: the counts run first, so a `start` at or past the filtered count answers the empty page without
+    its statement, which sorted every matching row to skip them all."""
+    statements: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    response = table.fetch_sync(request(*ALL, start=5, length=10, **body), session)
+    assert (response.data, response.error) == ([], None)
+    assert counts_then_page(statements) == counts
+
+
+def test_a_start_past_a_stored_total_still_runs_its_page(session: Session):
+    """SPEC-C3.4: an unfiltered request's filtered count is the total, which a total cache may hold from before
+    rows were added: the page runs, so the rows that are there are shown."""
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=math.inf))
+    statements: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+    _ = cached.fetch_sync(request(*ALL), session)
+    response = cached.fetch_sync(request(*ALL, start=5, length=10), session)
+    assert (response.recordsFiltered, response.data) == (5, [])
+    assert counts_then_page(statements) == [True, False, False]
 
 
 def test_a_negated_column_search_counts_with_count_statements_and_keeps_the_null_row(session: Session):

@@ -5,6 +5,14 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- On SQL a condition compares a column as the type its `with_variant` gives it on the database: a `String` that is
+  PostgreSQL's `INET` or Oracle's `BINARY_DOUBLE` there was searched and matched as text, which the server refused
+  (`function lower(inet) does not exist`, a float binder given `abc`).
+- On SQL a `start` at or past the filtered count taken for the request runs no page statement, which sorted every
+  matching row to skip them all (PRD-C3); past a total read from the total cache the page still runs.
+
 ## [1.5.0] - 2026-12-19
 
 This release fixes two security vulnerabilities. A request can no longer make the server spend memory or CPU out of
