@@ -9070,13 +9070,20 @@ def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_
 GENERATED = object()
 
 
-def _storable(dialect: str) -> list[tuple[TypeEngine[Any], object]]:
+def _storable(dialect: str, driver: str) -> list[tuple[TypeEngine[Any], object]]:
     """Every column type that ``dialect``'s SQLAlchemy module exports and a table can hold, each with one real value to
     store: the generic types and the dialect's own. Left out, as they cannot be created or hold a value without more
     than the table: PostgreSQL's HSTORE and CITEXT (an extension), its ENUM (a named type that outlives the table),
     REGCLASS and REGCONFIG, TSQUERY and PG_LSN; SQL Server's SQL_VARIANT, TEXT, NTEXT and IMAGE (deprecated, and the
     driver reads them as text or bytes as the types above do); Oracle's LONG, ROWID and BFILE; DuckDB's STRUCT, MAP and
-    UNION (a type with parameters of its own)."""
+    UNION (a type with parameters of its own); the generic Time on Oracle, which has no TIME type. SQLAlchemy has no
+    multirange adapter for psycopg2, so a multirange is stored there from its text (and psycopg2 reads it as text)."""
+
+    def multirange(*ranges: Range[Any]) -> object:
+        if driver != 'psycopg2':
+            return list(ranges)
+        return '{' + ','.join(f'["{each.lower}","{each.upper}")' for each in ranges) + '}'
+
     stamp, day, clock = datetime(2026, 7, 14, 20, 0, 5), date(2026, 7, 14), day_time(20, 0, 5)
     aware = stamp.replace(tzinfo=UTC)
     token = uuid.UUID('12345678-1234-5678-1234-567812345678')
@@ -9124,12 +9131,12 @@ def _storable(dialect: str) -> list[tuple[TypeEngine[Any], object]]:
             (postgresql.TSRANGE(), Range(stamp, stamp + timedelta(days=1))),
             (postgresql.TSTZRANGE(), Range(aware, aware + timedelta(days=1))),
             (postgresql.DATERANGE(), Range(day, day + timedelta(days=3))),
-            (postgresql.INT4MULTIRANGE(), [Range(1, 3), Range(5, 9)]),
-            (postgresql.INT8MULTIRANGE(), [Range(1, 3), Range(5, 9)]),
-            (postgresql.NUMMULTIRANGE(), [Range(Decimal('1.5'), Decimal('2.5'))]),
-            (postgresql.TSMULTIRANGE(), [Range(stamp, stamp + timedelta(days=1))]),
-            (postgresql.TSTZMULTIRANGE(), [Range(aware, aware + timedelta(days=1))]),
-            (postgresql.DATEMULTIRANGE(), [Range(day, day + timedelta(days=3))]),
+            (postgresql.INT4MULTIRANGE(), multirange(Range(1, 3), Range(5, 9))),
+            (postgresql.INT8MULTIRANGE(), multirange(Range(1, 3), Range(5, 9))),
+            (postgresql.NUMMULTIRANGE(), multirange(Range(Decimal('1.5'), Decimal('2.5')))),
+            (postgresql.TSMULTIRANGE(), multirange(Range(stamp, stamp + timedelta(days=1)))),
+            (postgresql.TSTZMULTIRANGE(), multirange(Range(aware, aware + timedelta(days=1)))),
+            (postgresql.DATEMULTIRANGE(), multirange(Range(day, day + timedelta(days=3)))),
             (postgresql.UUID(), token),
             (postgresql.TSVECTOR(), 'a b'),
             (postgresql.OID(), 12),
@@ -9203,13 +9210,18 @@ def _storable(dialect: str) -> list[tuple[TypeEngine[Any], object]]:
             (duck.UBigInteger(), 3),
             (duck.HugeInteger(), 3),
         ]
-    kept = [(sql_type, value) for sql_type, value in generic if not (dialect == 'mssql' and isinstance(sql_type, Time))]
+    kept = [
+        (sql_type, value)
+        for sql_type, value in generic
+        if not (dialect in ('mssql', 'oracle') and isinstance(sql_type, Time))
+    ]
     return [*kept, *own.get(dialect, [])]
 
 
-def _stamped(session: Session, dialect: str) -> tuple[Table, list[str], list[TypeEngine[Any]]]:
+def _stamped(session: Session) -> tuple[Table, list[str], list[TypeEngine[Any]]]:
     """`dtb_test_stamps` with one column of each storable type and one row holding the values, committed."""
-    cases = _storable(dialect)
+    dialect = session.get_bind().dialect
+    cases = _storable(dialect.name, dialect.driver)
     stamped = Table(
         'dtb_test_stamps',
         MetaData(),
@@ -9231,7 +9243,7 @@ def test_every_column_type_of_a_dialect_answers_a_page_that_serialises_or_fails_
     fetch fails with an error that names the declared column and `RowHooks(shape=...)` (or the cast in SQL): never
     Pydantic's bare serialisation error. A value with a faithful JSON form (a range, an address, a set) is written in
     it. Each type is fetched alone, so one failure does not hide another; the run collects them all."""
-    stamped, names, sql_types = _stamped(session, session.get_bind().dialect.name)
+    stamped, names, sql_types = _stamped(session)
     failures = []
     for name, sql_type in zip(names, sql_types, strict=True):
         columns = SQLTable(stamped, [Column('id'), Column(name)])
@@ -9247,7 +9259,7 @@ async def test_every_column_type_of_a_dialect_answers_an_async_page_that_seriali
 ):
     """SPEC-R1.3: the same table through an `AsyncSession`: the async driver gives other Python values for some types
     (asyncpg's `BitString` and `Range`, aiomysql's and asyncmy's own), and each is written or refused with the fix."""
-    stamped, names, sql_types = _stamped(session, session.get_bind().dialect.name)
+    stamped, names, sql_types = _stamped(session)
     failures = []
     for name, sql_type in zip(names, sql_types, strict=True):
         columns = SQLTable(stamped, [Column('id'), Column(name)])

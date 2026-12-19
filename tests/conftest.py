@@ -471,6 +471,9 @@ class Awaitable:
     async def run_sync(self, function: Callable[[Any], Any]) -> Any:
         return function(self.wrapped)
 
+    async def rollback(self) -> None:
+        self.wrapped.rollback()
+
     @property
     def sync_session(self) -> Session | Connection:
         return self.wrapped
