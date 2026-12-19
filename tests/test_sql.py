@@ -8932,6 +8932,37 @@ def test_an_exact_match_on_a_binary_column_compares_the_texts_bytes(tmp_path: Pa
     assert (response.errorCode, ids(response)) == (None, [1])
 
 
+def test_an_integer_variant_keeps_the_declared_range(tmp_path: Path):
+    """SPEC-F25.22: SQLAlchemy's recipe for a key that autoincrements on SQLite, `BigInteger().with_variant(Integer(),
+    'sqlite')`, keeps the 64-bit range it declares: SQLite's INTEGER holds 64 bits. Read as the variant, `=
+    3000000000` was refused as outside a 32-bit integer."""
+    engine, values = _numbers_table(tmp_path, BigInteger().with_variant(Integer(), 'sqlite'), [3_000_000_000, 1])
+    table = SQLTable(values, [Column('id'), Column('n', type='number')])
+    with Session(engine) as database_session:
+        response = table.fetch_sync(request('id', 'n', **criterion('n', '=', '3000000000')), database_session)
+    engine.dispose()
+    assert (response.errorCode, ids(response)) == (None, [1])
+
+
+def test_the_lists_of_a_column_follow_its_variant(session: Session):
+    """SPEC-F9.22: a `String` whose variant on PostgreSQL is `INET`, declared `options=True`: its list's empty count
+    compared the column with `''`, which PostgreSQL refuses for an `INET`, so every answer, which carries
+    ColumnControl's lists, was a server error. Elsewhere the column is text and lists the same."""
+    stamps = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('address', String(40).with_variant(postgresql.INET(), 'postgresql')),
+    )
+    stamps.create(session.connection())
+    session.execute(stamps.insert(), [{'id': 1, 'address': '10.0.0.1'}, {'id': 2, 'address': None}])
+    listed = SQLTable(stamps, [Column('id'), Column('address', type='string', options=True)])
+    response = listed.fetch_sync(request('id', 'address'), session)
+    assert response.error is None
+    assert response.columnControl is not None
+    assert [entry.value for entry in response.columnControl['address']] == ['10.0.0.1', '']
+
+
 class Opaque(UserDefinedType[Any]):
     """A type of the app's own that says nothing of its values (no `python_type`), stored as text."""
 
