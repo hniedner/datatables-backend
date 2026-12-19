@@ -750,13 +750,14 @@ def _running(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Co
 
 def _unnamed(url: URL) -> bool:
     """Whether ``url`` does not say which database it reaches: SQLite's private in-memory database, under any of its
-    spellings, or a URL with no database, which a ``creator``, ``connect_args`` or a ``do_connect`` hook completes,
-    unless its query names one (Oracle's ``service_name``, an ODBC DSN or connection string)."""
+    spellings, or a URL with no database (or ``:memory:``, as DuckDB's), which a ``creator``, ``connect_args`` or a
+    ``do_connect`` hook completes, unless its query names one (Oracle's ``service_name``, an ODBC DSN or connection
+    string)."""
     if url.get_backend_name() == 'sqlite':
         database = url.database or ''
         in_memory = url.query.get('mode') == 'memory' or url.query.get('vfs') == 'memdb'
         return in_memory or database in {'', ':memory:'} or database.startswith('file::memory:')
-    return not url.database and not _NAMING_QUERY.intersection(url.query)
+    return url.database in {None, '', ':memory:'} and not _NAMING_QUERY.intersection(url.query)
 
 
 #: The keys of a URL's query that name the database when its path does not

@@ -6194,6 +6194,7 @@ BUILT: dict[str, tuple[str, bool]] = {
     'memory-uri': ('sqlite:///file:people?mode=memory&uri=true', False),  # one database per engine's pool
     'memory-uri-unnamed': ('sqlite:///file::memory:?uri=true', False),
     'memdb': ('sqlite:///file:people?vfs=memdb&uri=true', False),  # SQLite's in-memory VFS, named like a file
+    'memory-other-dialect': ('dtb_named+pysqlite:///:memory:', False),  # `:memory:` as DuckDB's URL spells it too
 }
 
 
@@ -6205,9 +6206,7 @@ def _engine(path: Path, built: str) -> Engine:
     return create_engine(url.format(path=path), poolclass=StaticPool if 'memory' in built or built == 'memdb' else None)
 
 
-@pytest.mark.parametrize(
-    'built', ['url', 'creator', 'memory', 'memory-uri', 'memory-uri-unnamed', 'memdb', 'creator-with-query']
-)
+@pytest.mark.parametrize('built', list(BUILT))
 def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_path: Path, built: str):
     """SPEC-C15.2: two SQLite files holding 4 and 2 rows. The key holds the database URL on every dialect, so
     this proves it for all; under a URL that names no database it holds the engine, whose second database answered
