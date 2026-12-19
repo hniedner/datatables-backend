@@ -38,6 +38,7 @@ from sqlalchemy import Enum
 from sqlalchemy import Float
 from sqlalchemy import Integer
 from sqlalchemy import Interval
+from sqlalchemy import LargeBinary
 from sqlalchemy import MetaData
 from sqlalchemy import Numeric
 from sqlalchemy import PrimaryKeyConstraint
@@ -8424,3 +8425,73 @@ async def test_the_async_fetch_answers_column_control_and_searchbuilder_lists_an
     too_many = await table.fetch(beyond, async_session, scope=scope)
     refused(too_many, 'page_out_of_range')
     assert column_control(too_many)['colour'] == [entry('blue'), entry('reddish')]
+
+
+def _numbers_table(
+    tmp_path: Path, sql_type: Any, values: list[Any], stored_type: Any = Numeric
+) -> tuple[Engine, Table]:
+    """A table of one number column holding ``values`` on SQLite, which stores what it is given, and the same table
+    declared with ``sql_type``, as the app would reflect or declare it on its own database."""
+    tmp_path.mkdir(exist_ok=True)
+    engine = create_engine(f'sqlite:///{tmp_path / "numbers.db"}')
+    stored = Table(
+        'dtb_test_numbers', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', stored_type)
+    )
+    stored.metadata.create_all(engine)  # SQLite writes no other dialect's type
+    with engine.begin() as connection:
+        connection.execute(stored.insert(), [{'id': index, 'n': value} for index, value in enumerate(values, 1)])
+    declared = Table(
+        'dtb_test_numbers', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', sql_type)
+    )
+    return engine, declared
+
+
+@pytest.mark.parametrize('sql_type', [oracle.NUMBER(10, 2), oracle.NUMBER()], ids=['NUMBER(10,2)', 'NUMBER'])
+def test_an_oracle_number_is_compared_as_the_decimal_it_holds(tmp_path: Path, sql_type: Any):
+    """SPEC-F25.19 (#533): SQLAlchemy's `oracle.NUMBER`, which Oracle's reflection gives every NUMBER column, is both
+    a `Numeric` and an `Integer`; read as a 32-bit integer, `< 7.5` became `<= 7` and found nothing, `> 7.2` became
+    `>= 8`, and `= 3000000000` was refused. It is compared as a decimal."""
+    engine, numbers = _numbers_table(tmp_path, sql_type, [Decimal('12.50'), Decimal('7.25'), 3_000_000_000])
+    table = SQLTable(numbers, [Column('id'), Column('n')])
+    with Session(engine) as database_session:
+        found = {
+            condition: ids(table.fetch_sync(request('id', 'n', **criterion('n', condition, value)), database_session))
+            for condition, value in (('<', '7.5'), ('>', '7.2'), ('=', '3000000000'))
+        }
+    engine.dispose()
+    assert found == {'<': [2], '>': [1, 2, 3], '=': [3]}
+
+
+def test_duckdbs_wide_and_unsigned_integers_take_their_own_range(tmp_path: Path):
+    """SPEC-F25.20 (#533): duckdb_engine's UBIGINT and HUGEINT are plain `Integer`s with no unsigned flag; read as
+    32-bit, `= 3000000000` was refused. Each takes its own range: 3000000000 is found, and a negative number is no
+    UBIGINT's, which is the user's mistake."""
+    datatypes = pytest.importorskip('duckdb_engine.datatypes')
+    for sql_type in (datatypes.UBigInteger(), datatypes.HugeInteger()):
+        engine, numbers = _numbers_table(tmp_path / type(sql_type).__name__, sql_type, [3_000_000_000, 7])
+        table = SQLTable(numbers, [Column('id'), Column('n')])
+        with Session(engine) as database_session:
+            assert ids(table.fetch_sync(request('id', 'n', **criterion('n', '=', '3000000000')), database_session)) == [
+                1
+            ]
+            negative = table.fetch_sync(request('id', 'n', **criterion('n', '=', '-1')), database_session)
+        engine.dispose()
+        assert negative.errorCode == ('invalid_number' if isinstance(sql_type, datatypes.UBigInteger) else None)
+
+
+@pytest.mark.parametrize('exact', ['^abc$', 'searchBuilder'])
+def test_an_exact_match_on_a_column_of_another_type_is_compared_as_its_text(tmp_path: Path, exact: str):
+    """SPEC-F9.21 (#534): a column whose SQL type is no string and none the library compares as its text (here
+    `LargeBinary`) was sent the client's text for its own binder, which raised (a `TypeError` in memoryview): a
+    request became a server error. Such a column is compared as its text, as a number or a date is."""
+    engine, values = _numbers_table(tmp_path, LargeBinary(), [b'abc', b'xyz'], LargeBinary())
+    table = SQLTable(values, [Column('id'), Column('n', type='string')])
+    body = (
+        criterion('n', '=', 'abc')
+        if exact == 'searchBuilder'
+        else {'column_search': {'n': {'value': exact, 'regex': True}}}
+    )
+    with Session(engine) as database_session:
+        response = table.fetch_sync(request('id', 'n', **body), database_session)
+    engine.dispose()
+    assert response.errorCode is None

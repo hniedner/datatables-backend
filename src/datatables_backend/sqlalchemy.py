@@ -1057,7 +1057,7 @@ def _whole_bounds(node: Range, column: _Expr) -> tuple[Bound | None, Bound | Non
     of the fraction may equal a whole number (8.0000000000000000001 is 8.0), and SQL Server's driver refuses a decimal
     of more than 38 digits. A ``TypeDecorator`` over an integer may convert the number, so it keeps the fraction
     (``_integer``)."""
-    if not isinstance(column.type, Integer):
+    if not _is_integer(column.type):
         return node.lower, node.upper
     return _inward(node.lower, math.ceil), _inward(node.upper, math.floor)
 
@@ -1073,7 +1073,7 @@ def _left_out(column: _Expr, value: object) -> bool:
     """Whether ``value`` is a number with a fraction on an integer column (also under a ``TypeDecorator``), which no
     row equals: ``=`` matches nothing and a list leaves it out. Sent, it would be rounded on the way: PostgreSQL's cast
     to INTEGER makes 31.4 31, and a float makes 8.0000000000000000001 8."""
-    return isinstance(_stored_type(column), Integer) and isinstance(value, Decimal) and _fraction(value)
+    return _is_integer(_stored_type(column)) and isinstance(value, Decimal) and _fraction(value)
 
 
 def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool) -> _Compared:
@@ -1100,7 +1100,7 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
     one of several (a list, or the two of a ``between``), as for ``parse_number``."""
     sql_type = _stored_type(column)
     needed = filter_needs(declared, 'number', listed=listed)
-    if isinstance(sql_type, Integer):
+    if _is_integer(sql_type):
         return _integer(column, value, needed, declared, dialect)
     if not (
         isinstance(sql_type, Numeric) and not isinstance(sql_type, Float)
@@ -1153,11 +1153,38 @@ def _integer(column: _Expr, value: int | Decimal, needed: str, declared: Column,
     return number
 
 
+def _is_integer(sql_type: TypeEngine[object]) -> bool:
+    """Whether a type holds whole numbers in a range: an ``Integer`` that is no ``Numeric`` (Oracle's ``NUMBER`` is
+    both, and holds fractions), and not DuckDB's ``VARINT``, which has no range."""
+    return isinstance(sql_type, Integer) and not isinstance(sql_type, Numeric) and type(sql_type).__name__ != 'VarInt'
+
+
+#: The bits, and whether they are unsigned, of the integer types a dialect names for itself, by class name: MySQL's
+#: (whose ``unsigned`` flag decides the sign) and duckdb_engine's, which are plain ``Integer`` subclasses
+_INTEGER_TYPES: dict[str, tuple[int, bool]] = {
+    'TINYINT': (8, False),
+    'MEDIUMINT': (24, False),
+    'TinyInteger': (8, False),
+    'UTinyInteger': (8, True),
+    'UInt8': (8, True),
+    'USmallInteger': (16, True),
+    'UInt16': (16, True),
+    'UInteger': (32, True),
+    'UInt32': (32, True),
+    'UBigInteger': (64, True),
+    'UInt64': (64, True),
+    'HugeInteger': (128, False),
+    'UHugeInteger': (128, True),
+}
+
+
 def _integer_range(sql_type: TypeEngine[object]) -> tuple[int, int]:
-    """The lowest and the highest number an integer type holds: 16 bits for a ``SmallInteger``, 64 for a
-    ``BigInteger``, 32 for any other ``Integer``, from zero up where the type says it is unsigned (MySQL's)."""
-    bits = 16 if isinstance(sql_type, SmallInteger) else 64 if isinstance(sql_type, BigInteger) else 32
-    if getattr(sql_type, 'unsigned', False):
+    """The lowest and the highest number an integer type holds: by the dialect's own name where it has one
+    (``_INTEGER_TYPES``), else 16 bits for a ``SmallInteger``, 64 for a ``BigInteger`` and 32 for any other
+    ``Integer``; from zero up where the type says it is unsigned (MySQL's)."""
+    default = 16 if isinstance(sql_type, SmallInteger) else 64 if isinstance(sql_type, BigInteger) else 32
+    bits, unsigned = _INTEGER_TYPES.get(type(sql_type).__name__, (default, False))
+    if unsigned or getattr(sql_type, 'unsigned', False):
         return 0, 2**bits - 1
     return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
 
@@ -1295,27 +1322,30 @@ def _folds(declared: Column, column: _Expr) -> bool:
 #: The SQL types of a column that holds no text and has no conversion of its own: a number, a boolean, a date or a time,
 #: a PostgreSQL ``INTERVAL`` (SQLAlchemy's ``Interval`` is a ``TypeDecorator``)
 _NO_TEXT = (Integer, Numeric, Boolean, Date, DateTime, Time, INTERVAL)
+#: The SQL types an exact match sends the value to as it is: text, an ``Enum``, a ``Uuid`` (whose value ``_typed``
+#: converts), a ``TypeDecorator`` (which converts it itself) and an expression without a type
+_SENT_AS_IS = (String, Uuid, TypeDecorator, NullType)
 
 
 def _as_sent(declared: Column, column: _Expr, dialect: Dialect) -> tuple[_Expr, Collection[object] | None]:
     """What a string column's exact match compares a value with, as sent, and the only values that can match, or
     None for any.
 
-    A column that holds no text (``_NO_TEXT``) is compared as its text, as a search reads it: compared as it is
-    stored, PostgreSQL refuses a number, a boolean or a date beside text, MySQL turns ``abc`` into 0, and SQL Server
-    fails converting it. PostgreSQL refuses to compare a native enum with any text that is none of its labels, and
-    matches a label exactly, so only a label is sent there; elsewhere an ``Enum`` is text, and its collation decides
-    (PRD-D21). A hook's result is sent as the hook returns it."""
+    Only a string type (an ``Enum`` among them), SQLAlchemy's ``Uuid``, a ``TypeDecorator`` and an expression
+    without a type are compared as they are (``_SENT_AS_IS``); any other column, one that holds no text (``_NO_TEXT``)
+    or of a type the library does not know (a ``LargeBinary``, an ``ARRAY``), is compared as its text, as a search
+    reads it, since its own binder may refuse text (#534): compared as it is stored, PostgreSQL refuses a number, a
+    boolean or a date beside text, MySQL turns ``abc`` into 0, and SQL Server fails converting it. PostgreSQL refuses
+    to compare a native enum with any text that is none of its labels, and matches a label exactly, so only a label is
+    sent there; elsewhere an ``Enum`` is text, and its collation decides (PRD-D21). A hook's result is sent as the
+    hook returns it."""
     if declared.search_value is not None:
         return column, None
-    if isinstance(column.type, _NO_TEXT):
-        return cast('_Expr', _text(column)), None  # compared with what is sent, of any type, as the column itself is
-    if (
-        isinstance(column.type, Enum)
-        and bool(getattr(column.type, 'native_enum', False))
-        and dialect.name == 'postgresql'
-    ):
-        return column, column.type.enums
+    sql_type: TypeEngine[object] = column.type
+    if not isinstance(sql_type, _SENT_AS_IS):  # compared with what is sent, of any type, as the column itself is
+        return cast('_Expr', _text(column)), None
+    if isinstance(sql_type, Enum) and bool(getattr(sql_type, 'native_enum', False)) and dialect.name == 'postgresql':
+        return column, cast('Enum', sql_type).enums
     return column, None
 
 
