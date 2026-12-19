@@ -74,10 +74,12 @@ from .cache import KeptList
 from .cache import OptionsCache
 from .cache import SyncWaits
 from .cache import TotalStore
+from .cache import cache_identity
+from .cache import cache_key
+from .cache import check_cache_namespace
 from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
-from .cache import key_digest
 from .cache import lists_of
 from .cache import require_sync_store
 from .columns import Column
@@ -132,7 +134,7 @@ class _Find(TypedDict):
 class _Waits(Protocol):
     """The database a flow sends its calls through, and the total store it reads through."""
 
-    def key(self, collection: str, document: _Query) -> str:
+    def key(self, collection: str, document: _Query) -> str | None:
         """A cache key of ``document`` (``_cache_key``) under this database."""
         ...
 
@@ -159,23 +161,35 @@ class _Waits(Protocol):
 _NATURAL: _Query = {'$natural': 1}
 
 
-def _cache_key(database: str, collection: str, encoded: bytes) -> str:
-    """A key of the total cache or the options cache: the database's name, the collection and a document (the limits,
-    or a list's pipeline) as BSON, so that two values of different types (an ObjectId and its text) never share one.
-    The document is encoded with the database's own codec options, as PyMongo sends it: a value only they encode (a
-    UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused."""
-    return key_digest(f'{database} {collection} {encoded.hex()}')
+def _cache_key(identity: str, database: str, collection: str, encoded: bytes) -> str:
+    """A key of the total cache or the options cache: whose data (``identity``: the app's ``cache_namespace``, else the
+    client), the database's name, the collection and a document (the limits, or a list's pipeline) as BSON, so that
+    two values of different types (an ObjectId and its text) never share one. The document is encoded with the
+    database's own codec options, as PyMongo sends it: a value only they encode (a UUID under a ``uuidRepresentation``,
+    a type of a ``TypeRegistry``) is keyed, never refused."""
+    return cache_key('mongodb', identity, database, collection, encoded.hex())
 
 
 class _SyncMongo[D: Mapping[str, object]](SyncWaits):
     """``fetch_sync``'s database in the one flow: each call answers at once."""
 
-    def __init__(self, database: Database[D]) -> None:
+    def __init__(self, database: Database[D], namespace: str | None = None) -> None:
         self.database: Database[D] = database
+        self.namespace: str | None = namespace
 
-    def key(self, collection: str, document: _Query) -> str:
-        return _cache_key(
-            self.database.name, collection, bson.encode(document, codec_options=self.database.codec_options)
+    def key(self, collection: str, document: _Query) -> str | None:
+        """The cache key of ``document``: whose documents (the app's ``cache_namespace``, else this client: a stand-in
+        has none), which collection, and the document's exact BSON (PRD-C15)."""
+        identity = cache_identity(self.namespace, getattr(self.database, 'client', self.database))
+        return (
+            None
+            if identity is None
+            else _cache_key(
+                identity,
+                self.database.name,
+                collection,
+                bson.encode(document, codec_options=self.database.codec_options),
+            )
         )
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]:
@@ -196,12 +210,23 @@ class _SyncMongo[D: Mapping[str, object]](SyncWaits):
 class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
     """``fetch``'s database in the one flow: each call is awaited."""
 
-    def __init__(self, database: AsyncDatabase[D]) -> None:
+    def __init__(self, database: AsyncDatabase[D], namespace: str | None = None) -> None:
         self.database: AsyncDatabase[D] = database
+        self.namespace: str | None = namespace
 
-    def key(self, collection: str, document: _Query) -> str:
-        return _cache_key(
-            self.database.name, collection, bson.encode(document, codec_options=self.database.codec_options)
+    def key(self, collection: str, document: _Query) -> str | None:
+        """The cache key of ``document``: whose documents (the app's ``cache_namespace``, else this client: a stand-in
+        has none), which collection, and the document's exact BSON (PRD-C15)."""
+        identity = cache_identity(self.namespace, getattr(self.database, 'client', self.database))
+        return (
+            None
+            if identity is None
+            else _cache_key(
+                identity,
+                self.database.name,
+                collection,
+                bson.encode(document, codec_options=self.database.codec_options),
+            )
         )
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]:
@@ -230,7 +255,7 @@ class _Request:
     filtered: bool
     #: The total cache's key; empty when the table has no cache. It belongs to the request, since two async requests
     #: of one table run half way together.
-    key: str
+    key: str | None
     #: The base filter and the scope, which every list is read under (PRD-R8)
     limits: list[_Query]
     #: Every list the answer carries (PRD-R8)
@@ -306,7 +331,13 @@ class MongoTable:
         self._projection: _Query = _projection(self._columns)
 
     async def fetch[D: Mapping[str, object]](
-        self, params: DTParams, database: AsyncDatabase[D], /, *, scope: Mapping[str, object] | None = None
+        self,
+        params: DTParams,
+        database: AsyncDatabase[D],
+        /,
+        *,
+        scope: Mapping[str, object] | None = None,
+        cache_namespace: str | None = None,
     ) -> DTResponse:
         """Answer one request on a database of PyMongo's ``AsyncMongoClient``.
 
@@ -322,19 +353,25 @@ class MongoTable:
         (PRD-C11) and is answered when at most the ``max_length`` the request was read with match, else refused with
         ``page_out_of_range`` and the counts. Any other failure raises, as PyMongo raises it.
         """
-        return await self._fetch(params, _AsyncMongo(database), scope)
+        return await self._fetch(params, _AsyncMongo(database, check_cache_namespace(cache_namespace)), scope)
 
     def fetch_sync[D: Mapping[str, object]](
-        self, params: DTParams, database: Database[D], /, *, scope: Mapping[str, object] | None = None
+        self,
+        params: DTParams,
+        database: Database[D],
+        /,
+        *,
+        scope: Mapping[str, object] | None = None,
+        cache_namespace: str | None = None,
     ) -> DTResponse:
-        """``fetch`` on a database of PyMongo's ``MongoClient``, with the same ``scope``.
+        """``fetch`` on a database of PyMongo's ``MongoClient``, with the same ``scope`` and ``cache_namespace``.
 
         Raises:
             TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        return drive(self._fetch(params, _SyncMongo(database), scope))
+        return drive(self._fetch(params, _SyncMongo(database, check_cache_namespace(cache_namespace)), scope))
 
     async def _fetch(self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each call to the database goes through ``waits``. The lists come
@@ -391,7 +428,7 @@ class MongoTable:
             find=find,
             within=_and(limits),
             filtered=request.filtered,
-            key=waits.key(self._collection, {'limits': limits}) if self._total_cache is not None else '',
+            key=waits.key(self._collection, {'limits': limits}) if self._total_cache is not None else None,
             limits=limits,
             listing=lists,
             counts_asked=counts_asked(params, filtered=request.filtered),
@@ -433,12 +470,12 @@ class MongoTable:
         and takes the total from the store, else counts the limits and writes it."""
         if not request.filtered:
             total = await waits.count(self._collection, request.within)
-            if self._total_cache is not None:
+            if self._total_cache is not None and request.key is not None:
                 await waits.write_total(self._total_cache, request.key, total)
             return total, total
         limit = None if self._bound is None else self._bound + 1
         filtered = await waits.count(self._collection, request.find['filter'], limit)
-        if self._total_cache is None:
+        if self._total_cache is None or request.key is None:  # no key: a client no weak reference follows
             return filtered, await waits.count(self._collection, request.within)
         cached = await waits.read_total(self._total_cache, request.key)
         if cached is not None:
@@ -478,15 +515,15 @@ class MongoTable:
         cache = self._options_cache
         for column in columns:
             pipeline = _list_pipeline(column, limits, self._max_options)
-            key = waits.key(self._collection, {'pipeline': pipeline}) if cache is not None else ''
-            found = lists_of(cache).get(key) if cache is not None else None
+            key = waits.key(self._collection, {'pipeline': pipeline}) if cache is not None else None
+            found = lists_of(cache).get(key) if cache is not None and key is not None else None
             if found is None:
                 found = kept_list(
                     column,
                     self._counted(column, await waits.aggregate(self._collection, pipeline, natural=not limits)),
                     self._max_options,
                 )
-                if cache is not None:
+                if cache is not None and key is not None:
                     lists_of(cache).put(key, found)
             kept[column.name] = found
         return kept

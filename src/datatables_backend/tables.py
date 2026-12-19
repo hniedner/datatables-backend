@@ -26,7 +26,9 @@ class SyncTable[Handle, Scope](Protocol):
     """A table that ``fetch_sync`` answers a request on, with a ``Handle`` such as a ``Session`` and an optional
     ``Scope`` limiting the rows for this request only (PRD-F31)."""
 
-    def fetch_sync(self, params: DTParams, handle: Handle, /, *, scope: Scope | None = None) -> DTResponse:
+    def fetch_sync(
+        self, params: DTParams, handle: Handle, /, *, scope: Scope | None = None, cache_namespace: str | None = None
+    ) -> DTResponse:
         """Answer one request on ``handle``."""
         ...
 
@@ -35,6 +37,8 @@ class AsyncTable[Handle, Scope](Protocol):
     """``SyncTable`` for ``fetch``, which awaits: a table whose ``Handle`` is an ``AsyncSession``, an
     ``AsyncConnection`` or an async client."""
 
-    async def fetch(self, params: DTParams, handle: Handle, /, *, scope: Scope | None = None) -> DTResponse:
+    async def fetch(
+        self, params: DTParams, handle: Handle, /, *, scope: Scope | None = None, cache_namespace: str | None = None
+    ) -> DTResponse:
         """Answer one request on ``handle``."""
         ...

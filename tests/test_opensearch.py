@@ -2621,17 +2621,54 @@ def test_a_cached_total_is_read_and_not_written_again():
     """SPEC-C14.7: two draws with a global search put the total once; the second reads it and does not put it again."""
     store = Store()
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
+    client = Client(total=3, count=40)  # one client, as an app keeps it: a key is of its client (PRD-C15)
     for _ in range(2):
-        cached.fetch_sync(request(*NAMES, search={'value': 'x'}), Client(total=3, count=40))
+        cached.fetch_sync(request(*NAMES, search={'value': 'x'}), client)
     assert store.puts == 1
+
+
+@pytest.mark.parametrize(('namespace', 'totals'), [(None, [40, 50]), ('docs-cluster', [40, 40])])
+def test_two_clients_share_a_total_only_under_the_apps_namespace(namespace: str | None, totals: list[int]):
+    """SPEC-C15.20: two clients reach an index of one name, which may be on two clusters: each counts its own total,
+    unless the app names them one source with `cache_namespace`. Catches a key that is only the index name, which
+    answered one cluster's total for another."""
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60))
+    params = request(*NAMES, search={'value': 'x'})
+    answered = [
+        cached.fetch_sync(params, Client(count=count), cache_namespace=namespace).recordsTotal for count in (40, 50)
+    ]
+    assert answered == totals
+
+
+class Unreferenced:
+    """A client no weak reference can follow (``__slots__`` without ``__weakref__``), as a thin wrapper may be."""
+
+    __slots__ = ()
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        hits = {'total': {'value': 3, 'relation': 'eq'}, 'max_score': None, 'hits': []}
+        return {'timed_out': False, '_shards': SHARDS, 'hits': hits}
+
+    def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        return {'count': 40, '_shards': SHARDS}
+
+
+def test_a_client_no_weak_reference_follows_is_answered_without_the_cache():
+    """SPEC-C15.22: a key names its client by a token kept while the client lives, which needs a weak reference to
+    it. Without one, the request raised `TypeError` after its search had run; it is answered and nothing is kept."""
+    store = Store()
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
+    response = cached.fetch_sync(request(*NAMES, search={'value': 'x'}), Unreferenced())  # type: ignore[arg-type]
+    assert (response.recordsTotal, store.puts) == (40, 0)
 
 
 async def test_the_async_fetch_reads_a_cached_total_and_does_not_write_it_again():
     """SPEC-C14.7 through `fetch`, which reads and writes the store in a copy of its own."""
     store = AsyncStore()
     cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
+    client = AsyncClient(total=3, count=40)
     for _ in range(2):
-        await cached.fetch(request(*NAMES, search={'value': 'x'}), AsyncClient(total=3, count=40))
+        await cached.fetch(request(*NAMES, search={'value': 'x'}), client)
     assert store.inner.puts == 1
 
 
@@ -2893,6 +2930,44 @@ def test_a_total_counted_for_a_scope_is_served_to_that_scope_only():
     ]
     assert totals == [4, 2, 4]
     assert client.counts == [{'query': {'bool': {'must': [RED]}}}, {'query': {'bool': {'must': [GREEN]}}}]
+
+
+def test_a_scope_value_and_its_text_never_share_a_cached_total():
+    """SPEC-C15.13: as SPEC-C19.10 for the total cache. A scope of `Decimal('1.10')` and one of the text `'1.10'`
+    shared a key, so the second was answered the first one's total."""
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=TotalCache(ttl=60))
+    client = Scopes({Decimal('1.10'): 4, '1.10': 2})  # type: ignore[dict-item]
+    totals = [
+        cached.fetch_sync(
+            request(*NAMES, search={'value': 'red'}), client, scope={'term': {'team': value}}
+        ).recordsTotal  # type: ignore[arg-type]
+        for value in (Decimal('1.10'), '1.10')
+    ]
+    assert totals == [4, 2]
+
+
+class Shortened:
+    """A scope value whose `repr` leaves out its middle, as numpy's and pandas' do for a long array."""
+
+    def __repr__(self) -> str:
+        return 'array([1, 2, ..., 9999])'
+
+
+def test_a_scope_value_without_an_exact_text_is_never_cached():
+    """SPEC-C15.19: a value JSON has no form for entered the key by its `repr`, which a numpy array or a pandas Series
+    shortens, so two users' scopes that differ only in the middle shared a total, and the second user got the first
+    one's. Such a value has no exact text: the request is counted and nothing is kept."""
+    store = Store()
+    cached = SearchTable('docs', COLUMNS, unique_key='id', total_cache=store)
+    first, second = Shortened(), Shortened()
+    client = Scopes({first: 4, second: 2})  # type: ignore[dict-item]
+    totals = [
+        cached.fetch_sync(
+            request(*NAMES, search={'value': 'red'}), client, scope={'term': {'team': value}}
+        ).recordsTotal  # type: ignore[arg-type]
+        for value in (first, second)
+    ]
+    assert (totals, store.puts) == ([4, 2], 0)
 
 
 async def test_the_async_fetch_serves_a_total_to_the_scope_it_was_counted_for_too():
@@ -5068,6 +5143,19 @@ def test_one_options_cache_on_opensearch_keeps_the_lists_of_each_scope_base_filt
     assert len(colour_search.get('aggs', colour_search.get('aggregations', {}))) == 2
 
 
+def test_a_scope_value_and_its_text_never_share_a_cached_list():
+    """SPEC-C19.10, PRD-C15: the key wrote a value JSON has no form for by its `str`, so a server's scope of
+    `Decimal('1.10')` and one of the text `'1.10'` shared one key, and the second scope was answered the first one's
+    list, though opensearch-py sends the first as the number 1.1, which a keyword field does not hold as `1.10`. Keyed
+    by its `repr`, it shared one with the text `"Decimal('1.10')"`."""
+    cache = OptionsCache(ttl=60)
+    client = PanesClient()
+    scoped = cached_panes_table(cache, options=('colour',))
+    values = (Decimal('1.10'), '1.10', repr(Decimal('1.10')))  # its text, and the text of its repr
+    asked = [lists_searched(scoped, client, scope={'term': {'code': value}}) for value in values]
+    assert [len(searches) for _, searches in asked] == [1, 1, 1]
+
+
 def test_a_cached_column_over_max_options_on_opensearch_is_not_searched_again_and_warns_once_per_ttl(
     caplog: pytest.LogCaptureFixture,
 ):
@@ -5519,9 +5607,9 @@ def test_a_refused_answer_on_opensearch_carries_column_controls_lists_read_under
     assert lists['query'] == unfiltered.searches[0]['query']
     assert terms_of(lists) == {('colour.keyword', 1001)}
     cached = cached_panes_table(OptionsCache(ttl=60), options=('colour',))
-    cached.fetch_sync(request(*PANE_NAMES), PanesClient())
+    cached.fetch_sync(request(*PANE_NAMES), PanesClient(), cache_namespace='cluster')  # two clients of one cluster
     client = PanesClient()
-    response = cached.fetch_sync(request(*PANE_NAMES, **body), client)
+    response = cached.fetch_sync(request(*PANE_NAMES, **body), client, cache_namespace='cluster')
     refused(response, code)
     assert column_control(response) == {'colour': CC_COLOUR}
     assert (client.searches, client.counts) == ([], [])

@@ -21,14 +21,25 @@ users = SQLTable(users_table, columns, total_cache=cache)
 - When a request filters nothing beyond the base filter and the scope, its filtered count is its total (PRD-C8). On
   SQL the cached total then answers both and no count runs, so both are as old as the total. A request for all rows
   (`length` -1) counts each time, since its count decides whether every row is answered, and caches that count.
-- A total is kept under what the table sends: on SQL the database's URL and the count with every bound value (the
-  request's scope included), on OpenSearch the index's name, the base filter and the request's scope. Rows scoped by
-  anything else share a total, so give each such scope a cache of its own: a database session's state (row-level
-  security, a role, a schema search path, the current database), OpenSearch's document-level security, or a second
-  cluster with the same index name.
+- A total is kept under whose data it is and what the table sends, exactly. Whose data: the engine's pool on SQL
+  (which the engine's copies made by `execution_options()` share) or the client on OpenSearch and MongoDB, for as
+  long as it lives, so two engines or two client objects never share a total (even clients that compare equal, as
+  PyMongo's of one cluster do), nor do two processes. A client copied per request (Elasticsearch's
+  `client.options(...)`) is a new client each time and finds no total: keep the copy, or pass a `cache_namespace`. What is sent: on SQL the
+  dialect, the `schema_translate_map` the statements run under (read from the connection that runs them, a session's
+  own included) and the count with every bound value, the request's scope included; on OpenSearch the index's name
+  and the query; on MongoDB the database's and the collection's names and the query. A source the table recognises
+  as neither a session nor a connection reads and keeps nothing in a cache.
+  Rows scoped by anything the key cannot see share a total, so give each such scope a cache of its own: a database
+  session's state (row-level security, a role, a schema search path, the current database), an option a listener sets
+  per statement (`do_orm_execute`) or per copy of an engine (an event that reads an option of `execution_options()`;
+  the copies share one pool), one pool that reaches several databases (a `creator` that picks one per request;
+  `sqlite://`, one in-memory database per thread), or OpenSearch's document-level security under one client.
   [databases.md](databases.md#a-shared-totalcache-cannot-tell-two-scopes-apart-that-the-session-sets) has the case.
-- A bound value enters the key by its `repr`, which must not change between requests. A store is handed only a
-  SHA-256 digest of the key, never a bound value.
+- A bound value enters the key by an exact text: JSON, with a `Decimal`, a date or time, a `UUID`, bytes and an
+  `Enum` member written with their type (MongoDB: the query's BSON). A value with no exact text (a set, a numpy array,
+  any other object) keeps that request out of the cache: it is counted each time. A store is handed only a SHA-256
+  digest of the key, never a bound value.
 - The cache holds at most `max_entries` totals (10,000 by default, about 2.6 MB; PRD-C14). When it is full, the total
   stored longest ago is dropped, and a read changes nothing. With more distinct totals inside one `ttl` than that, most
   requests count again, so set `max_entries` to at least the number of tables, tenants or users that each have their own
@@ -59,16 +70,25 @@ users = SQLTable(users_table, columns, total_cache=RedisTotals())
 
 With the sync client (`redis.Redis`), the same methods without `async` and `await` make a `TotalStore` for `fetch_sync`.
 
-- The key is an opaque string: a SHA-256 digest, stable across processes for bound values whose `repr` (SQL) or `str`
-  (OpenSearch) is deterministic, and it may change between releases of this library, which gives a miss and never a
-  wrong total. Keep it as it is.
+- The key is an opaque string, a SHA-256 digest; keep it as it is. It may change between releases of this library,
+  which gives a miss and never a wrong total.
+- Each process keys its totals by its own engines and clients, so a store that several processes share shares
+  nothing between them, and a store without expiry grows by each process's keys. To share, pass `fetch` and
+  `fetch_sync` a `cache_namespace`: your name for the data source, which replaces the engine or the client in the key.
+  Give each database, cluster, MongoDB deployment or tenant whose rows differ a name of its own, and take it from
+  your configuration, never from the request: two sources under one name share their totals and option lists.
+
+  ```python
+  users.fetch_sync(params, session, cache_namespace='crm-primary')
+  ```
+
 - Under `fetch` a sync store runs inline and blocks the event loop on every draw, so give `fetch` an `AsyncTotalStore`.
 - An exception from the store propagates and the request fails (Redis is down, say). To count again instead, catch it
   inside the store and return `None` from `get`.
 - The protocol has no `clear`. An application that must show a write at once gives the table a store of its own and
   empties that store after the write.
 - The scope caveat above applies, and a store that several processes share widens it: rows scoped by session state
-  share a total across every process that uses the store, so give each such scope a store of its own.
+  share a total across every process under one `cache_namespace`, so give each such scope a store of its own.
 
 ## A bounded filtered count
 
@@ -435,9 +455,9 @@ On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={
 - A scope is written in the terms of the stored fields, as `base_filter` is, so column hooks (`search_value`, `field=`,
   `IndexColumn.text`) do not apply to it. On SQL it is a condition on the source's columns.
 - The total cache keeps a total per scope (the docstring of `TotalCache`), so one shared cache stays right; set its
-  `max_entries` to at least the number of users, as above. Pass only values whose `repr` is the same on each request: a
-  value whose `repr` holds an address, or a `datetime.now()`, never finds its total again, and one entry is stored for
-  each request until `max_entries` (the cache stays bounded).
+  `max_entries` to at least the number of users, as above. Pass only values that are the same on each request: a
+  `datetime.now()` never finds its total again, and one entry is stored for each request until `max_entries` (the
+  cache stays bounded); a value with no exact text (above) is counted each time.
 - A table per request still works, and is needed only when the columns differ per user: building a table opens no
   connection and makes no request.
 

@@ -136,10 +136,13 @@ from .cache import KeptList
 from .cache import OptionsCache
 from .cache import SyncWaits
 from .cache import TotalStore
+from .cache import cache_identity
+from .cache import cache_key
+from .cache import check_cache_namespace
 from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
-from .cache import key_digest
+from .cache import exact_json
 from .cache import lists_of
 from .cache import require_sync_store
 from .columns import Column  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
@@ -301,8 +304,18 @@ _OWN_CACHE: Mapping[str, object] = {'compiled_cache': _CompiledStatements(_COMPI
 class _SyncSQL(SyncWaits):
     """``fetch_sync``'s handle in the one flow: each statement runs at once."""
 
-    def __init__(self, source: SyncSource) -> None:
+    def __init__(self, source: SyncSource, namespace: str | None = None) -> None:
         self.source: SyncSource = source
+        #: The app's name for the data source, which a cache key holds in place of the engine's pool (PRD-C15)
+        self.namespace: str | None = namespace
+
+    async def running(self, table: FromClause) -> Engine | Connection | AsyncConnection | None:
+        """What the statements run on, whose options the cache key reads, asked for only when a cache is read: a
+        session's own connection (any object with ``get_bind``, scoped sessions included), else the connection
+        itself; None for a source of another kind, which then reads no cache (``_running``)."""
+        if callable(getattr(self.source, 'get_bind', None)):
+            return cast('Session', self.source).connection(bind_arguments={'clause': table})
+        return _running(self.source)
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
         return self.source.execute(statement, execution_options=_OWN_CACHE)
@@ -311,8 +324,16 @@ class _SyncSQL(SyncWaits):
 class _AsyncSQL(AsyncWaits):
     """``fetch``'s handle in the one flow: each statement is awaited."""
 
-    def __init__(self, source: AsyncSource) -> None:
+    def __init__(self, source: AsyncSource, namespace: str | None = None) -> None:
         self.source: AsyncSource = source
+        #: As ``_SyncSQL.namespace``
+        self.namespace: str | None = namespace
+
+    async def running(self, table: FromClause) -> Engine | Connection | AsyncConnection | None:
+        """As ``_SyncSQL.running``, the session's connection awaited."""
+        if callable(getattr(self.source, 'get_bind', None)):
+            return await cast('AsyncSession', self.source).connection(bind_arguments={'clause': table})
+        return _running(self.source)
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
         return await self.source.execute(statement, execution_options=_OWN_CACHE)
@@ -398,9 +419,19 @@ class SQLTable:
         self._tie_breakers = _tie_breakers_of(self._columns, source, unique_key)
 
     async def fetch(
-        self, params: DTParams, source: AsyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
+        self,
+        params: DTParams,
+        source: AsyncSource,
+        /,
+        *,
+        scope: SQLColumnExpression[bool] | TextClause | None = None,
+        cache_namespace: str | None = None,
     ) -> DTResponse:
         """Answer one request on an ``AsyncSession`` or ``AsyncConnection``.
+
+        ``cache_namespace`` is the app's name for the database the source reaches (and the tenant, where one source
+        serves several): entries of the table's caches are shared between processes only under the same name. Without
+        it they are kept for this engine's pool alone (PRD-C15).
 
         ``scope`` limits the rows for this request only, together with the table's ``base_filter``, to ``recordsTotal``,
         ``recordsFiltered`` and the page alike (PRD-F31). It is a condition on the source's columns, such as
@@ -414,19 +445,27 @@ class SQLTable:
         at most the ``max_length`` it was read with, and otherwise refused with ``page_out_of_range`` and the counts,
         which alone run before it (PRD-C11).
         """
-        return await self._fetch(params, _AsyncSQL(source), scope)
+        return await self._fetch(params, _AsyncSQL(source, check_cache_namespace(cache_namespace)), scope)
 
     def fetch_sync(
-        self, params: DTParams, source: SyncSource, /, *, scope: SQLColumnExpression[bool] | TextClause | None = None
+        self,
+        params: DTParams,
+        source: SyncSource,
+        /,
+        *,
+        scope: SQLColumnExpression[bool] | TextClause | None = None,
+        cache_namespace: str | None = None,
     ) -> DTResponse:
-        """``fetch`` for a ``Session`` or ``Connection``, with the same ``scope``.
+        """``fetch`` for a ``Session`` or ``Connection``, with the same ``scope`` and ``cache_namespace``.
 
         Raises:
-            TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await.
+            TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await, or
+                ``cache_namespace`` is not a ``str``.
+            ValueError: ``cache_namespace`` is empty.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        return drive(self._fetch(params, _SyncSQL(source), scope))
+        return drive(self._fetch(params, _SyncSQL(source, check_cache_namespace(cache_namespace)), scope))
 
     async def _fetch(self, params: DTParams, waits: _Waits, scope: _Limit | None) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``."""
@@ -658,17 +697,27 @@ class SQLTable:
 
     # -- running ----------------------------------------------------------------------------------------------------
 
-    def _total_key(self, source: AsyncSource | SyncSource, *statements: Select[int] | Select[object, int]) -> str:
-        """The database (its URL without the password) and the statements as this database runs them, with every
-        bound value of the source, the base filter and the request's scope: two scopes that differ only in a value
-        never share a total, nor a list (PRD-C15, PRD-C19)."""
-        bind = _bind(source, self._source)
-        key = bind.engine.url.render_as_string(hide_password=True)
+    async def _total_key(
+        self, waits: _Waits, *statements: Select[int] | Select[object, int], facts: str = ''
+    ) -> str | None:
+        """Whose data (the app's ``cache_namespace``, else the engine's pool) and the statements as this database runs
+        them, under the schema map they run under, with every bound value of the source, the base filter and the
+        request's scope written exactly, and ``facts`` that shape the answer: two scopes that differ only in a value
+        never share a total, nor a list (PRD-C15, PRD-C19). None for a source whose connection the table does not
+        recognise or a bound value that has no exact text: the request reads and keeps nothing in a cache."""
+        running = await waits.running(self._source)
+        if running is None:
+            return None
+        bind = _bind(waits.source, self._source)
+        parts = [bind.dialect.name, _schema_map(running), facts]
         for statement in statements:
             compiled = statement.compile(dialect=bind.dialect)
-            values = sorted(compiled.params.items(), key=lambda item: item[0])
-            key += f' {compiled} {values!r}'
-        return key_digest(key)
+            values = exact_json(sorted(compiled.params.items(), key=lambda item: item[0]))
+            if values is None:
+                return None
+            parts.append(f'{compiled} {values}')
+        identity = cache_identity(waits.namespace, _pool(running))
+        return None if identity is None else cache_key('sql', identity, *parts)
 
     async def _kept(self, waits: _Waits, listed: _Listed, held: _Held) -> KeptList:
         """A column's option list: the one the options cache ``held`` (``_held``), else read and then kept."""
@@ -694,7 +743,7 @@ class SQLTable:
         counted: dict[str, KeptList] = {}
         for key, column in panes.items():
             listed = statements.plain[column.name]
-            held = self._held(waits.source, listed)
+            held = await self._held(waits, listed)
             if asked and not _over(held):
                 found, counted[key] = await self._read_counted(waits, statements.counts[key])
                 kept[column.name] = self._keep(held[0], found)
@@ -715,17 +764,19 @@ class SQLTable:
         for column in lists.columns(refused=response.errorCode is not None):
             if column.name not in kept:
                 listed = plain[column.name]
-                kept[column.name] = await self._kept(waits, listed, self._held(waits.source, listed))
+                kept[column.name] = await self._kept(waits, listed, await self._held(waits, listed))
         return extension_lists(response, lists, kept)
 
-    def _held(self, source: AsyncSource | SyncSource, listed: _Listed) -> _Held:
+    async def _held(self, waits: _Waits, listed: _Listed) -> _Held:
         """The options cache's key of a column's list, its two plain statements as this database runs them
         (``_total_key``), and the list the cache holds under it; ``('', None)`` without a cache."""
         cache = self._options_cache
         if cache is None:
             return '', None
-        key = self._total_key(source, listed[1], listed[2])
-        return key, lists_of(cache).get(key)
+        column = listed[0]  # how the list's values are read shapes them (PRD-R8)
+        facts = repr((column.type, column.fold_case, column.many, self._max_options))
+        key = await self._total_key(waits, listed[1], listed[2], facts=facts)
+        return ('', None) if key is None else (key, lists_of(cache).get(key))
 
     async def _read_counted(self, waits: _Waits, counts: _Counts) -> tuple[KeptList, KeptList]:
         """A column's list and its counts under the request, read in one statement (PRD-R8); the caller keeps the list
@@ -752,7 +803,7 @@ class SQLTable:
 
     def _keep(self, key: str, kept: KeptList) -> KeptList:
         """``kept``, put in the options cache under ``key`` (``_held``) where there is one."""
-        if self._options_cache is not None:
+        if self._options_cache is not None and key:  # no key: a source the table does not recognise
             lists_of(self._options_cache).put(key, kept)
         return kept
 
@@ -760,8 +811,9 @@ class SQLTable:
         """``recordsTotal`` and ``recordsFiltered``: the total from the store, else counted (and then stored); the
         filtered count is the total when nothing filters (PRD-C8). All rows of an unfiltered request are counted
         afresh, as their count decides the answer."""
-        store = self._total_cache
-        key = self._total_key(waits.source, statements.total) if store is not None else ''
+        key = await self._total_key(waits, statements.total) if self._total_cache is not None else None
+        store = self._total_cache if key is not None else None
+        key = key or ''
         fresh = statements.unfiltered and statements.all_rows
         total = await waits.read_total(store, key) if store is not None and not fresh else None
         if total is None:
@@ -794,6 +846,36 @@ def _escape_like(value: str, dialect: Dialect) -> str:
     except on Oracle, which refuses an escape before any character but ``%``, ``_`` and the escape (ORA-01424)."""
     escaped = value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
     return escaped if dialect.name == 'oracle' else escaped.replace('[', '\\[')
+
+
+def _schema_map(bind: Engine | Connection | AsyncConnection) -> str:
+    """The ``schema_translate_map`` the statements run under, which SQLAlchemy applies when a statement runs, not when
+    it is compiled, so the key holds it (PRD-C15)."""
+    synced = _synced(bind)
+    translated = cast('Mapping[object, object]', synced.get_execution_options().get('schema_translate_map') or {})
+    # SQLAlchemy adds '_none' beside None to the map when it first runs under it: the map as the app wrote it
+    written = {key: value for key, value in translated.items() if key != '_none' or None not in translated}
+    return repr(sorted(map(repr, written.items()))) if written else ''
+
+
+def _pool(bind: Engine | Connection | AsyncConnection) -> object:
+    """The pool behind ``bind``, which an engine's copies made by ``execution_options()`` share: whose data a key is
+    of when the app names no namespace (``cache_identity``)."""
+    return _synced(bind).engine.pool
+
+
+def _synced(bind: Engine | Connection | AsyncConnection) -> Engine | Connection:
+    """The sync engine or connection of ``bind``; an async one wraps one."""
+    return cast('Engine | Connection', getattr(bind, 'sync_connection', None) or getattr(bind, 'sync_engine', bind))
+
+
+def _running(source: object) -> Engine | Connection | AsyncConnection | None:
+    """A connection the caller passed, whose options the cache key reads: one with an ``engine`` and its execution
+    options (``Connection``, or an ``AsyncConnection``, whose sync connection holds them); None for anything else,
+    which then reads no cache."""
+    synced = getattr(source, 'sync_connection', None) or source
+    has_options = callable(getattr(synced, 'get_execution_options', None))
+    return cast('Connection | AsyncConnection', source) if has_options and hasattr(source, 'engine') else None
 
 
 def _bind(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:

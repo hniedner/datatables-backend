@@ -20,6 +20,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import time
 import tracemalloc
 from typing import Any
@@ -76,6 +77,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.orm import Mapped
@@ -83,6 +85,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm import aliased
 from sqlalchemy.orm import mapped_column
 from sqlalchemy.pool import Pool
+from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.expression import ColumnElement
 from sqlalchemy.types import TypeDecorator
@@ -489,6 +492,7 @@ class ListedUntestedDriver(SQLiteDialect_pysqlite):
 
 registry.register('sqlite.dtb_untested', __name__, 'UntestedDriver')
 registry.register('sqlite.dtb_listed', __name__, 'ListedUntestedDriver')
+registry.register('dtb_named.pysqlite', 'sqlalchemy.dialects.sqlite.pysqlite', 'SQLiteDialect_pysqlite')
 
 
 def test_an_untested_driver_is_logged_once_naming_the_dialect_and_the_driver(
@@ -6273,20 +6277,235 @@ def test_a_total_cache_of_infinite_ttl_keeps_a_total_as_time_passes(monkeypatch:
     assert cache.get('key') == 5
 
 
-def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_path: Path):
+#: Engines of two SQLite databases, by how the URL says (or does not say) which: each built for a file of its own,
+#: of which the in-memory spellings use none
+BUILT: dict[str, tuple[str, bool]] = {
+    'url': ('sqlite:///{path}', False),
+    'creator': ('sqlite+pysqlite://', True),  # as the connectors of cloud databases build one
+    'creator-with-query': ('dtb_named+pysqlite://?timeout=5', True),  # another dialect's name: a driver option only
+    'memory': ('sqlite:///:memory:', False),
+    'memory-uri': ('sqlite:///file:people?mode=memory&uri=true', False),  # one database per engine's pool
+    'memory-uri-unnamed': ('sqlite:///file::memory:?uri=true', False),
+    'memdb': ('sqlite:///file:people?vfs=memdb&uri=true', False),  # SQLite's in-memory VFS, named like a file
+    'memory-other-dialect': ('dtb_named+pysqlite:///:memory:', False),  # `:memory:` as DuckDB's URL spells it too
+    'temporary-uri': ('sqlite:///file:?uri=true', False),  # an empty URI filename: a private temporary database
+    'temporary-uri-fragment': ('sqlite:///file:#x?uri=true', False),  # so is one of a fragment alone
+    'temporary-uri-host': ('sqlite:///file://localhost?uri=true', False),  # and one of an authority alone
+}
+
+
+def _engine(path: Path, built: str) -> Engine:
+    """An engine of the SQLite database at ``path`` (or in memory), built as ``BUILT`` says."""
+    url, created = BUILT[built]
+    if created:
+        return create_engine(url, creator=lambda: sqlite3.connect(path))
+    return create_engine(url.format(path=path), poolclass=None if built == 'url' else StaticPool)
+
+
+@pytest.mark.parametrize('built', list(BUILT))
+def test_one_table_and_one_cache_never_share_a_total_between_two_databases(tmp_path: Path, built: str):
     """SPEC-C15.2: two SQLite files holding 4 and 2 rows. The key holds the database URL on every dialect, so
-    this proves it for all."""
+    this proves it for all; under a URL that names no database it holds the engine, whose second database answered
+    the first one's total."""
     cache = TotalCache(ttl=60)
     cached = SQLTable(people, COLUMNS, total_cache=cache)
     totals: list[int] = []
     for name, rows in (('four.db', ROWS[:4]), ('two.db', ROWS[:2])):
-        engine = create_engine(f'sqlite:///{tmp_path / name}')
+        engine = _engine(tmp_path / name, built)
         people.metadata.create_all(engine)
         with engine.begin() as connection:
             connection.execute(people.insert(), rows)
         with Session(engine) as database_session:
             totals.append(cached.fetch_sync(request(*ALL, search={'value': 'red'}), database_session).recordsTotal)
         engine.dispose()
+    assert totals == [4, 2]
+
+
+@pytest.mark.parametrize(
+    ('shape', 'namespace', 'shared'),
+    [
+        ('two engines of one URL', 'people', True),  # as processes sharing a store do, under the app's name
+        ('two engines of one URL', None, False),  # nothing is shared that the app did not name: a URL may mislead
+        ('one engine of a creator', None, True),  # one engine keeps its key across its requests
+    ],
+    ids=['named', 'unnamed', 'one-engine'],
+)
+def test_a_total_is_shared_across_engines_only_under_the_apps_namespace(
+    tmp_path: Path, shape: str, namespace: str | None, shared: bool
+):
+    """SPEC-C15.12: two rows are added after the first count, so a second answer of 4 shows the cached total. Two
+    engines share it only under one `cache_namespace`: a URL cannot tell two servers behind one address apart, nor
+    two in-memory databases. One engine keeps its key across its requests, or its total would never be read again."""
+    path = tmp_path / 'people.db'
+    seeded = create_engine(f'sqlite:///{path}')
+    people.metadata.create_all(seeded)
+    with seeded.begin() as connection:
+        connection.execute(people.insert(), ROWS[:4])
+    built = 'url' if shape == 'two engines of one URL' else 'creator'
+    first = _engine(path, built)
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    params = request(*ALL, search={'value': 'red'})
+    with Session(first) as database_session:
+        before = cached.fetch_sync(params, database_session, cache_namespace=namespace).recordsTotal
+    with seeded.begin() as connection:
+        connection.execute(people.insert(), ROWS[4:6])
+    second = _engine(path, built) if shape == 'two engines of one URL' else first
+    with Session(second) as database_session:
+        after = cached.fetch_sync(params, database_session, cache_namespace=namespace).recordsTotal
+    assert (before, after) == (4, 4 if shared else len(ROWS[:6]))
+
+
+@pytest.mark.parametrize(('given', 'error'), [(7, TypeError), ('', ValueError), ('  ', ValueError)])
+def test_a_cache_namespace_that_is_no_name_is_refused(session: Session, given: object, error: type[Exception]):
+    """SPEC-C15.18: the namespace is the app's name for the data source, given in code: a non-text or blank one is
+    the integrator's mistake, raised at the call."""
+    with pytest.raises(error, match='cache_namespace'):
+        table.fetch_sync(request(*ALL), session, cache_namespace=given)  # pyright: ignore[reportArgumentType]
+
+
+def test_one_cache_keeps_the_totals_of_two_schemas_a_translate_map_picks_apart(tmp_path: Path):
+    """SPEC-C15.14: `schema_translate_map`, SQLAlchemy's way to run one tenant per schema, is applied when a statement
+    runs, not when it is compiled, so the compiled count of `other` was the main schema's and its cached total, 4, was
+    answered for the 2 rows of `other`. The map is part of the key."""
+    main = create_engine(f'sqlite:///{tmp_path / "main.db"}')
+
+    @event.listens_for(main, 'connect')
+    def attach(connection: Any, _: Any) -> None:  # the test's own engine: a second schema on every connection
+        connection.execute(f"ATTACH DATABASE '{tmp_path / 'other.db'}' AS other")
+
+    people.metadata.create_all(main)
+    with main.begin() as connection:
+        connection.execute(people.insert(), ROWS[:4])
+        connection.execute(text(f'CREATE TABLE other.{people.name} AS SELECT * FROM {people.name} WHERE id <= 2'))  # noqa: S608  # the test's own table names
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    params = request(*ALL, search={'value': 'red'})
+    totals = []
+    for engine in (main, main.execution_options(schema_translate_map={None: 'other'})):
+        with Session(engine) as database_session:
+            totals.append(cached.fetch_sync(params, database_session).recordsTotal)
+    assert totals == [4, 2]
+
+
+def test_a_schema_map_keys_its_total_alike_before_and_after_sqlalchemy_first_runs_under_it(session: Session):
+    """SPEC-C15.14: SQLAlchemy adds a key of its own (`'_none'`) to a `schema_translate_map` when it first runs a
+    statement under it, so the first request keyed its total without it and every later one with it: the second
+    request counted again and kept a second entry. The map is keyed as the app wrote it."""
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    ran: list[str] = []
+    engine = session.get_bind()
+    assert isinstance(engine, Engine)  # the fixture's session is bound to an engine
+
+    def record(*arguments: Any) -> None:
+        ran.append(arguments[2])
+
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        with engine.connect() as connection:
+            mapped = connection.execution_options(schema_translate_map={None: None})
+            for _ in range(2):
+                cached.fetch_sync(request(*ALL, search={'value': 'red'}), mapped)
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    totals = [statement for statement in ran if 'count(' in statement.lower() and 'WHERE' not in statement]
+    assert len(totals) == 1, totals
+
+
+def test_a_schema_map_set_on_the_sessions_connection_is_in_the_key(tmp_path: Path):
+    """SPEC-C15.14 for a map set on the Session's own connection (`session.connection(execution_options=...)`): the
+    Session's bind is the engine, which does not hold it, so `other` was answered the main schema's cached total."""
+    main = create_engine(f'sqlite:///{tmp_path / "main.db"}')
+
+    @event.listens_for(main, 'connect')
+    def attach(connection: Any, _: Any) -> None:
+        connection.execute(f"ATTACH DATABASE '{tmp_path / 'other.db'}' AS other")
+
+    people.metadata.create_all(main)
+    with main.begin() as connection:
+        connection.execute(people.insert(), ROWS[:4])
+        connection.execute(text(f'CREATE TABLE other.{people.name} AS SELECT * FROM {people.name} WHERE id <= 2'))  # noqa: S608  # the test's own table names
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    params = request(*ALL, search={'value': 'red'})
+    totals = []
+    for translated in ({}, {'schema_translate_map': {None: 'other'}}):
+        with Session(main) as database_session:
+            database_session.connection(execution_options=translated)
+            totals.append(cached.fetch_sync(params, database_session).recordsTotal)
+    assert totals == [4, 2]
+
+
+async def test_a_schema_map_set_on_an_async_sessions_connection_is_in_the_key(tmp_path: Path):
+    """SPEC-C15.14 under `fetch` on an `AsyncSession` whose own connection carries the map (SQLAlchemy's recipe of one
+    tenant per schema): the key read the engine's options, so `other` was answered the main schema's cached total."""
+    import aiosqlite  # the async driver, present wherever the async tests run
+
+    main = create_engine(f'sqlite:///{tmp_path / "main.db"}')
+    people.metadata.create_all(main)
+    with main.begin() as connection:
+        connection.execute(people.insert(), ROWS[:4])
+    other = create_engine(f'sqlite:///{tmp_path / "other.db"}')
+    people.metadata.create_all(other)
+    with other.begin() as connection:
+        connection.execute(people.insert(), ROWS[:2])
+
+    async def attached() -> Any:
+        connection = await aiosqlite.connect(tmp_path / 'main.db')
+        await connection.execute(f"ATTACH DATABASE '{tmp_path / 'other.db'}' AS other")
+        return connection
+
+    engine = create_async_engine('sqlite+aiosqlite:///main.db', async_creator=attached)
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    params = request(*ALL, search={'value': 'red'})
+    totals = []
+    for translated in ({}, {'schema_translate_map': {None: 'other'}}):
+        async with AsyncSession(engine) as database_session:
+            await database_session.connection(execution_options=translated)
+            totals.append((await cached.fetch(params, database_session)).recordsTotal)
+    await engine.dispose()
+    assert totals == [4, 2]
+
+
+def test_an_engine_and_its_copies_with_other_options_share_a_token(tmp_path: Path):
+    """SPEC-C15.15: an engine whose URL names no database keys its totals by a token; `execution_options()` makes a copy
+    of the engine on the same pool, which an app may make per request. Keyed by the engine object, each copy missed
+    the cache and left a token behind; keyed by the pool, the copy reads the total the engine cached (4, though two
+    rows were added after it)."""
+    path = tmp_path / 'people.db'
+    seeded = create_engine(f'sqlite:///{path}')
+    people.metadata.create_all(seeded)
+    with seeded.begin() as connection:
+        connection.execute(people.insert(), ROWS[:4])
+    engine = _engine(path, 'creator')
+    cached = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    params = request(*ALL, search={'value': 'red'})
+    with Session(engine) as database_session:
+        before = cached.fetch_sync(params, database_session).recordsTotal
+    with seeded.begin() as connection:
+        connection.execute(people.insert(), ROWS[4:6])
+    with Session(engine.execution_options(isolation_level='SERIALIZABLE')) as database_session:
+        after = cached.fetch_sync(params, database_session).recordsTotal
+    assert (before, after) == (4, 4)
+
+
+async def test_one_table_and_one_cache_never_share_a_total_between_two_async_connections_of_creators(tmp_path: Path):
+    """SPEC-C15.2 under `fetch` on an `AsyncConnection`, whose engine is an `AsyncEngine`: two SQLite files of 4 and 2
+    rows, each engine built by an `async_creator` under a URL that names no database."""
+    import aiosqlite  # the async driver, present wherever the async tests run
+
+    cache = TotalCache(ttl=60)
+    cached = SQLTable(people, COLUMNS, total_cache=cache)
+    totals: list[int] = []
+    for name, rows in (('four.db', ROWS[:4]), ('two.db', ROWS[:2])):
+        path = tmp_path / name
+        seeded = create_engine(f'sqlite:///{path}')
+        people.metadata.create_all(seeded)
+        with seeded.begin() as connection:
+            connection.execute(people.insert(), rows)
+        seeded.dispose()
+        engine = create_async_engine('sqlite+aiosqlite://', async_creator=lambda path=path: aiosqlite.connect(path))
+        async with engine.connect() as connection:
+            response = await cached.fetch(request(*ALL, search={'value': 'red'}), connection)
+        totals.append(response.recordsTotal)
+        await engine.dispose()
     assert totals == [4, 2]
 
 

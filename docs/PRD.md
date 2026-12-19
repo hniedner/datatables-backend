@@ -1507,14 +1507,24 @@ refused when the cache is built; an infinite TTL keeps a total until it is dropp
 
 #### PRD-C15
 
-Two tables that differ only in a bound value (e.g. per tenant), in the source or in the base filter, and two requests to
-one table that differ in their scope, never share a cached total: the cache key covers the count's statement or query
-with its bound values, and the database (its URL) or the index (its name).
+Two tables that differ only in a bound value (e.g. per tenant), in the source or in the base filter, two requests to
+one table that differ in their scope, and two data sources never share a cached total: the cache key covers the
+count's statement or query exactly, with its bound values, and whose data it is.
+
+Whose data it is: the `cache_namespace` that `fetch` or `fetch_sync` is given, else the engine's pool (SQL) or the
+client (OpenSearch, MongoDB) for as long as it lives, so without a namespace no two engines, clients or processes
+share a total. The key also holds, on SQL, the dialect and the `schema_translate_map` of the connection that runs the
+count, on OpenSearch the index, and on MongoDB the database and the collection. A bound value is written exactly (JSON
+with a `Decimal`, a date, a time, a `UUID`, bytes and an `Enum` member tagged with their type; on MongoDB the BSON); a
+request with a value that has no exact text reads and keeps nothing in a cache. A `cache_namespace` that is not a `str`
+raises `TypeError`, an empty or blank one `ValueError`.
 
 Two requests with equal scopes may share a total within the TTL. That is a saving the cache happens to make, not a
 promise: nothing may rely on it.
 
-- **Reason:** A shared total would show one tenant another's count.
+- **Reason:** A shared total would show one tenant another's count. Neither a URL nor a client's settings say which
+  data a source reaches (two servers behind one address, two in-memory databases), so only the app can name a source
+  that several processes share: the namespace is its word, never the client's.
 - **Priority:** must
 
 #### PRD-C16
@@ -1565,8 +1575,8 @@ queried when `get` or `put` is a coroutine function, at the first store call whe
 An exception from the store propagates, so the request fails.
 
 The library hands the store a key that is an opaque SHA-256 digest of what PRD-C15 names, never a bound value. The key
-is stable across processes for bound values whose `repr` (SQL) or `str` (OpenSearch) is deterministic, and may change
-between releases, which gives a miss and never a wrong total. A store is in use because it was given, not because it
+is the same in two processes only under one `cache_namespace` (PRD-C15), and may change between releases, which gives
+a miss and never a wrong total. A store is in use because it was given, not because it
 is truthy. The protocol has no `clear`: an application that needs fresher totals than a TTL gives, owns its store and
 empties it itself.
 
@@ -1581,8 +1591,8 @@ number of listed values, the oldest list dropped first.
 
 The table is given it as `options_cache`; any other object raises `TypeError` when the table is built. Its bound and TTL
 are refused as `TotalCache`'s are (PRD-C14). A list is kept per column under an SHA-256 digest of what the list is read
-from: on SQL the database (its URL) and the list's statements with their bound values, on OpenSearch the index, the base
-filter, the scope and the column's aggregation. So two scopes, two base filters or two columns never share a list, by
+from: whose data it is (PRD-C15), the column's declaration, and on SQL the list's statements with their bound values, on
+OpenSearch the index, the base filter, the scope and the column's aggregation. So two scopes, two base filters or two columns never share a list, by
 PRD-C15's rule. A column with more entries than `max_options` is kept as such: it is not read again, and its WARNING is
 logged when it is read, once per TTL. A cached list can be up to the TTL old: a value can be listed that no row holds
 any more, and an entry's `total` can differ from the rows its selection finds. The counts of PRD-R8's cascade and

@@ -5,8 +5,29 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Added
+
+- `fetch` and `fetch_sync` take `cache_namespace`, the app's name for the data source, on every table. The total and
+  option-list caches share entries between processes only under it (PRD-C15).
+
+### Changed
+
+- **Upgrade note:** a total or option-list cache that several processes share (a `TotalStore` in Redis, say) shares
+  nothing between them until the app passes `cache_namespace`: each process keys its entries by its own engines and
+  clients. Give each database, cluster, MongoDB deployment or tenant whose rows differ a name of its own. A store
+  without expiry grows by each process's keys.
+
 ### Fixed
 
+- The total and option-list caches of every backend keep apart two data sources that one URL or one set of names could
+  not tell apart: two engines of one URL that reach different databases (a `creator`, as cloud SQL connectors build
+  one, `connect_args`, a `do_connect` hook, an in-memory SQLite), two schemas an engine's `schema_translate_map`
+  picks, two clusters with an index of one name, two MongoDB deployments with a database and a collection of one
+  name, and two users' clients of one MongoDB cluster, which PyMongo compares equal. One table and one cache could answer one source's request with the other's total or option values
+  (GHSA-535f-p7jj-33cx). A key now holds the app's `cache_namespace`, else the engine's pool or the client, and the
+  statement or query sent with each bound value written exactly. A source the table does not recognise, and a request
+  with a bound value that has no exact text (a set, a numpy array, whose `repr` may shorten it), read and keep nothing
+  in a cache. `DjangoTable`'s key holds the database alias too.
 - A request is refused as malformed (HTTP 422 in the FastAPI adapter) when it holds more than 1,024 columns or more
   than 32,768 values in all, before any part of it is read (PRD-P22). Before, a JSON body was read whatever it held,
   and memory grew about 600 times its size; a flat request is counted by the segments and values of its keys before
@@ -49,6 +70,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Documentation
 
+- What the cache key of each backend holds, what it cannot tell apart (a database session's state, document-level
+  security under one client), and when to pass `cache_namespace` are in the usage guide (GHSA-535f-p7jj-33cx).
 - First-run fixes from two cold reads: the README's Quickstart says what `users_table` and `SessionDep` are, with a
   sketch and a link to the example's, and names its route `list_users`; "Without FastAPI" names the columns its table
   has; the Safety section says every row holds every declared column unless a row hook reshapes it; the Django guide
