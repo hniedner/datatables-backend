@@ -120,6 +120,7 @@ from .conftest import async_engine
 from .conftest import checked_database
 from .conftest import columncontrol
 from .conftest import columncontrol_list
+from .conftest import cost
 from .conftest import criterion
 from .conftest import exact_values
 from .conftest import flat
@@ -5060,7 +5061,8 @@ def test_a_request_far_over_the_budget_is_refused_without_building_its_condition
     """SPEC-C17.5: 40 columns, and a global search, 64 fixed searches, 64 groups and 64 fixed groups of 16 words each
     over all of them: 123,520 conditions in about 30 KB. Every condition was built before the refusal, about 8
     microseconds each, so this took about a second on SQLite and grows with the columns; the plan alone takes a
-    fraction of that. The bound has a margin of ten over the plan and is half the build."""
+    fraction of that. Its function calls are counted, not timed, so a slow runner cannot fail it: about 180,000 with
+    the searches past the budget built over one column each, 810,000 with every search built over every column."""
     names = [f'e{number}' for number in range(40)]
     wide = SQLTable(people, [Column(name, field='email_address') for name in names])
     every = list(range(40))
@@ -5068,10 +5070,10 @@ def test_a_request_far_over_the_budget_is_refused_without_building_its_condition
     groups = [{'columns': every, 'term': LARGEST_WORDS} for _ in range(64)]
     search = {'value': LARGEST_WORDS, 'fixed': terms, 'groups': groups, 'groupsFixed': groups}
     params = request(*names, search=search)
-    started = time.perf_counter()
-    response = wide.fetch_sync(params, session)
-    assert time.perf_counter() - started < 0.5
-    assert response.errorCode == 'request_too_large'
+    answers: list[DTResponse] = []
+    calls = cost(lambda: answers.append(wide.fetch_sync(params, session)))[1]
+    assert answers[0].errorCode == 'request_too_large'
+    assert calls < 400_000
 
 
 def test_the_plan_stops_building_a_global_search_once_it_is_over_the_budget(session: Session):
