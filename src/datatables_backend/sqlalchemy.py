@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Collection
-from collections.abc import Iterator
+from collections.abc import Container
 from collections.abc import Mapping
 from collections.abc import Sequence
 from collections.abc import Sized
@@ -1334,7 +1334,7 @@ _NO_TEXT = (Integer, Numeric, Boolean, Date, DateTime, Time, INTERVAL)
 _SENT_AS_IS = (String, Uuid, TypeDecorator, NullType)
 
 
-class _Addresses(Collection[object]):
+class _Addresses(Container[object]):
     """The values a PostgreSQL ``INET`` or ``CIDR`` column can match: an address as Python's ``ipaddress`` reads it
     (a network with no host bits set, for a ``CIDR``). PostgreSQL refuses any other text with an error, and the text of
     an address always carries its mask (``10.0.0.1/32``), so neither the text nor the column's own binder serves."""
@@ -1344,24 +1344,14 @@ class _Addresses(Collection[object]):
 
     @override
     def __contains__(self, value: object) -> bool:
-        if not isinstance(value, str):
-            return False
         try:
-            _ = ipaddress.ip_network(value) if self._network else ipaddress.ip_interface(value)
+            _ = ipaddress.ip_network(str(value)) if self._network else ipaddress.ip_interface(str(value))
         except ValueError:
             return False
         return True
 
-    @override
-    def __iter__(self) -> Iterator[object]:
-        return iter(())
 
-    @override
-    def __len__(self) -> int:
-        return 0
-
-
-def _as_sent(declared: Column, column: _Expr, dialect: Dialect) -> tuple[_Expr, Collection[object] | None]:
+def _as_sent(declared: Column, column: _Expr, dialect: Dialect) -> tuple[_Expr, Container[object] | None]:
     """What a string column's exact match compares a value with, as sent, and the only values that can match, or
     None for any. A client's text never reaches a binder or a database that refuses it (#534).
 

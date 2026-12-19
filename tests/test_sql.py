@@ -85,6 +85,7 @@ from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.expression import ColumnElement
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
+from sqlalchemy.types import UserDefinedType
 
 from datatables_backend import USER_ERROR_CODES
 from datatables_backend import Column
@@ -8513,6 +8514,15 @@ def test_an_exact_match_on_a_binary_column_compares_the_texts_bytes(tmp_path: Pa
     assert (response.errorCode, ids(response)) == (None, [1])
 
 
+class Opaque(UserDefinedType[Any]):
+    """A type of the app's own that says nothing of its values (no `python_type`), stored as text."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **_: Any) -> str:
+        return 'VARCHAR(20)'
+
+
 def _types_of(dialect: str) -> list[TypeEngine[Any]]:
     """Column types of ``dialect`` whose binder or server may refuse a client's text, or that the library does not
     know: every database's float and binary types, and each server's own."""
@@ -8535,7 +8545,7 @@ def _types_of(dialect: str) -> list[TypeEngine[Any]]:
     }
     own['mariadb'] = own['mysql']
     kept = [] if dialect == 'oracle' else [LargeBinary()]  # Oracle's BLOB is a stated exception (docs/databases.md)
-    return [Float(), *kept, *own.get(dialect, [])]
+    return [Float(), Opaque(), *kept, *own.get(dialect, [])]
 
 
 def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_raises(session: Session):
