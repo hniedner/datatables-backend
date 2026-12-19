@@ -7,9 +7,12 @@ async with AsyncSession(engine) as session:
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Callable
 from collections.abc import Collection
+from collections.abc import Iterator
 from collections.abc import Mapping
+from collections.abc import MutableMapping
 from collections.abc import Sequence
 from collections.abc import Sized
 from dataclasses import dataclass
@@ -19,10 +22,12 @@ from datetime import datetime
 from decimal import Decimal
 import logging
 import math
+import threading
 from typing import TYPE_CHECKING
 from typing import assert_never
 from typing import cast
 from typing import final
+from typing import override
 import uuid
 
 from sqlalchemy import DOUBLE_PRECISION
@@ -55,7 +60,6 @@ from sqlalchemy import literal
 from sqlalchemy import not_
 from sqlalchemy import or_
 from sqlalchemy import select
-from sqlalchemy import true
 from sqlalchemy import type_coerce
 from sqlalchemy.dialects.mssql import DATETIMEOFFSET
 from sqlalchemy.dialects.oracle import BINARY_DOUBLE
@@ -110,7 +114,6 @@ from ._plan import check_name
 from ._plan import check_options
 from ._plan import check_searchbuilder_options
 from ._plan import check_single_values
-from ._plan import conditions_of
 from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
@@ -149,6 +152,7 @@ from .rows import check_row_hooks
 
 # Annotations only; the asyncio ones need greenlet, which a sync-only install may not have
 if TYPE_CHECKING:
+    from sqlalchemy.engine import Compiled
     from sqlalchemy.engine import Result
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -223,37 +227,67 @@ class _Statements:
     counts: dict[str, _Counts]
     #: The statements of the own list of each column whose list the answer carries (PRD-R8), by the column's name
     plain: dict[str, _Listed]
-    #: The request's filters hold more than ``_CACHED_CONDITIONS`` conditions: its statements are compiled afresh, not
-    #: kept in the engine's cache of compiled statements, where each distinct shape of such a request would hold about
-    #: a megabyte for the life of the process
-    heavy: bool = False
 
 
-#: The most conditions a request's statements hold and are still kept in the engine's cache of compiled statements: a
-#: statement of the 960 PRD-C17 allows compiles to about a megabyte, and the cache keeps 500 to 750 of them
-_CACHED_CONDITIONS = 64
+#: The most SQL text, in characters, the library's cache of compiled statements holds: a compiled statement holds
+#: about 80 to 110 bytes per character of its SQL, so about 20 MB in all
+_COMPILED_TEXT = 200_000
 
 
 @final
-class _Uncached(ColumnElement[bool]):
-    """A condition that always holds and that SQLAlchemy cannot key, so a statement holding it is compiled each time it
-    runs and never kept in the engine's cache of compiled statements (``compiled_cache`` is a connection's option,
-    which a statement cannot set without changing the caller's connection)."""
+class _CompiledStatements(MutableMapping[object, 'Compiled']):
+    """The library's own cache of compiled statements, which every table's statements run with (PRD-C17). A request
+    decides its statements' shape (its columns, order and conditions), and the engine's cache, which keeps 500 to 750
+    shapes for the life of the process, held about half a megabyte for each shape of a wide table. This one is bounded
+    by the SQL it holds, ``_COMPILED_TEXT``, and drops the statement used longest ago first."""
 
-    inherit_cache = False
-    type = Boolean()
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._entries: OrderedDict[object, tuple[Compiled, int]] = OrderedDict()
+        self._size = 0
+        self._lock = threading.Lock()
+
+    @override
+    def __getitem__(self, key: object) -> Compiled:
+        with self._lock:
+            compiled, _ = self._entries[key]
+            self._entries.move_to_end(key)
+            return compiled
+
+    @override
+    def __setitem__(self, key: object, compiled: Compiled) -> None:
+        weight = len(compiled.string)
+        with self._lock:
+            self._drop(key)
+            if weight > self._limit:
+                return
+            self._entries[key] = compiled, weight
+            self._size += weight
+            while self._size > self._limit:
+                self._drop(next(iter(self._entries)))
+
+    @override
+    def __delitem__(self, key: object) -> None:
+        with self._lock:
+            self._drop(key)
+
+    def _drop(self, key: object) -> None:
+        entry = self._entries.pop(key, None)
+        if entry is not None:
+            self._size -= entry[1]
+
+    @override
+    def __iter__(self) -> Iterator[object]:
+        return iter(list(self._entries))
+
+    @override
+    def __len__(self) -> int:
+        return len(self._entries)
 
 
-@compiles(_Uncached)
-def _compile_uncached(_: _Uncached, compiler: SQLCompiler, **kw: object) -> str:
-    return compiler.process(true(), **kw)
-
-
-def _compiled_once[*Ts](statement: TypedReturnsRows[*Ts]) -> TypedReturnsRows[*Ts]:
-    """``statement``, compiled when it runs and not kept in the engine's cache of compiled statements."""
-    if isinstance(statement, Select):
-        return cast('TypedReturnsRows[*Ts]', cast('Select[object]', statement).where(_Uncached()))
-    return statement
+#: How every statement of the library runs: with its own cache of compiled statements (``_CompiledStatements``), which
+#: an execution's options may name without changing the caller's connection
+_OWN_CACHE: Mapping[str, object] = {'compiled_cache': _CompiledStatements(_COMPILED_TEXT)}
 
 
 class _SyncSQL(SyncWaits):
@@ -261,11 +295,9 @@ class _SyncSQL(SyncWaits):
 
     def __init__(self, source: SyncSource) -> None:
         self.source: SyncSource = source
-        #: Run each statement without the engine's cache of compiled statements (``_Statements.heavy``)
-        self.uncached: bool = False
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
-        return self.source.execute(_compiled_once(statement) if self.uncached else statement)
+        return self.source.execute(statement, execution_options=_OWN_CACHE)
 
 
 class _AsyncSQL(AsyncWaits):
@@ -273,11 +305,9 @@ class _AsyncSQL(AsyncWaits):
 
     def __init__(self, source: AsyncSource) -> None:
         self.source: AsyncSource = source
-        #: As ``_SyncSQL.uncached``
-        self.uncached: bool = False
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
-        return await self.source.execute(_compiled_once(statement) if self.uncached else statement)
+        return await self.source.execute(statement, execution_options=_OWN_CACHE)
 
 
 #: The handle a flow runs its statements and reads its stores through; ``source`` is the caller's own, which the
@@ -400,7 +430,6 @@ class SQLTable:
         except InvalidFilterError as found:
             plain = self._plain(lists.columns(refused=True), scope, dialect)
             return await self._with_lists(refused(params, found), waits, lists, plain, {})
-        waits.uncached = statements.heavy
         total, counted = await self._counts(waits, statements)
         filtered, bounded = bounded_count(counted, self._bound, filters=not statements.unfiltered)
         if (refusal := too_many_rows(params, total, filtered, params.max_length, bounded)) is not None:
@@ -459,7 +488,6 @@ class SQLTable:
             all_rows=all_rows,
             counts=counts,
             plain=plain,
-            heavy=conditions_of(request) > _CACHED_CONDITIONS,
         )
 
     def _limits(self, scope: _Limit | None) -> list[_Limit]:

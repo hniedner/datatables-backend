@@ -913,11 +913,11 @@ _MAX_COLUMNS = 1024
 #: The most values a request holds under its request parameters, each object, list and value at any depth counting one
 #: (PRD-P22): 1,024 columns as DataTables 3.1.8 sends them with a ColumnControl search and list, ordered by each, are
 #: 16,388, so this leaves room for longer lists
-_MAX_VALUES = 32_768
+MAX_VALUES = 32_768
 
 
 def _within_size(body: _Tree) -> None:
-    """Raise ``MalformedRequestError`` for a request of more than ``_MAX_COLUMNS`` columns or ``_MAX_VALUES`` values,
+    """Raise ``MalformedRequestError`` for a request of more than ``_MAX_COLUMNS`` columns or ``MAX_VALUES`` values,
     before a model is built for any part of it: each column, order entry, criterion or selection is one, and without
     this bound memory grew about 600 times the size of a JSON body (PRD-P22). Keys that are not request parameters
     are not counted (PRD-P3)."""
@@ -925,7 +925,7 @@ def _within_size(body: _Tree) -> None:
     if isinstance(columns, list | tuple) and len(cast('list[object] | tuple[object, ...]', columns)) > _MAX_COLUMNS:
         raise _malformed('columns', f'the request holds more than {_MAX_COLUMNS} columns. Send at most {_MAX_COLUMNS}.')
     counted = _count([value for key, value in body.items() if key in DTParams.model_fields])
-    if counted > _MAX_VALUES:
+    if counted > MAX_VALUES:
         raise _too_large()
 
 
@@ -939,7 +939,7 @@ _MAX_KEY_LENGTH = 1024
 
 def _counted(data: _Request) -> list[tuple[object, object]]:
     """A flat request's pairs, refused before they are put together when the keys under a request parameter hold more
-    than ``_MAX_VALUES`` segments that each could build an object or a value (PRD-P22): a key's segments past those it
+    than ``MAX_VALUES`` segments that each could build an object or a value (PRD-P22): a key's segments past those it
     shares with the key before it, since the shared ones are built once (DataTables sends a column's keys together).
     A key of another shape is left to ``_add``, which refuses it."""
     pairs = list(_items_of(data))
@@ -958,7 +958,7 @@ def _counted(data: _Request) -> list[tuple[object, object]]:
             max(built, 1) + values - 1 if path else 0
         )  # each pair is one or more, its first value in its last part
         previous = path
-        if counted > _MAX_VALUES:
+        if counted > MAX_VALUES:
             raise _too_large()
     return pairs
 
@@ -981,20 +981,20 @@ def _segments(key: object) -> list[str]:
 
 def _too_large() -> MalformedRequestError:
     return MalformedRequestError(
-        f'The table request is too large: it holds more than {_MAX_VALUES} values. Send fewer columns, order entries '
+        f'The table request is too large: it holds more than {MAX_VALUES} values. Send fewer columns, order entries '
         'or filter values.'
     )
 
 
 def _count(values: list[object]) -> int:
-    """The objects, lists and values in ``values`` at any depth, counting stopped once past ``_MAX_VALUES``."""
+    """The objects, lists and values in ``values`` at any depth, counting stopped once past ``MAX_VALUES``."""
     counted = len(values)
-    while values and counted <= _MAX_VALUES:
+    while values and counted <= MAX_VALUES:
         node = values.pop()
         if isinstance(node, dict | list | tuple):  # a caller in the process may pass a tuple, which Pydantic reads
             inner = cast('dict[object, object] | list[object] | tuple[object, ...]', node)
             counted += len(inner)
-            if counted <= _MAX_VALUES:  # a larger object or list is not copied
+            if counted <= MAX_VALUES:  # a larger object or list is not copied
                 values.extend(inner.values() if isinstance(inner, dict) else inner)
     return counted
 

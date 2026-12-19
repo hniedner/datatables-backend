@@ -17,8 +17,15 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - A request over the budget of 960 conditions builds no query, and its global, fixed and grouped searches are built
   over all their columns only until the budget is passed; on SQL a request of 30 KB took a second to refuse, and one
   of 23 KB held 100 MB in the plan (GHSA-6gxx-h2mv-fg2h).
+- `SQLTable` runs its statements with a cache of compiled statements of its own, bounded by the SQL it holds (about
+  20 MB), instead of the engine's, which keeps 500 to 750 shapes whatever their size: a request decides its shape (its
+  columns, order and conditions), and on a table of 300 columns 600 orders held 380 MB (GHSA-6gxx-h2mv-fg2h).
 - The FastAPI adapter answers 422 to a JSON body that repeats a key, as to a form that does; JSON decoding kept the
-  last value. It reads a body up to 2 MiB and answers a longer one 413 before reading more (GHSA-6gxx-h2mv-fg2h).
+  last value. It reads a body or a query string up to 2 MiB and answers a longer one 413 before reading more
+  (GHSA-6gxx-h2mv-fg2h); the body it read stays readable for the route (`request.body()`, `request.form()`).
+- The FastAPI adapter reads a form of up to 32,768 fields, the values a request may hold, where Starlette's limit of
+  1,000 refused a table of about 70 ColumnControl columns posted as DataTables' default form; the same request was
+  read as JSON. The Django recipe says to raise `DATA_UPLOAD_MAX_NUMBER_FIELDS` for the same reason.
 - `SQLTable` asks for `unique_key` when its source joins a table with an alias of itself and keeps one side's key, or
   reads a table-valued function (`json_each`, `unnest`) or a `VALUES` list: their rows repeat the key, and a page
   could show a row twice and skip another (#528).

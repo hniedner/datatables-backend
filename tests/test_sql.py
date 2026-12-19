@@ -14,6 +14,7 @@ from datetime import timedelta
 from datetime import timezone
 from decimal import Decimal
 import enum
+import gc
 import logging
 import math
 import os
@@ -4168,7 +4169,7 @@ class Compiling:
         self.types: list[Any] = []
         self.statements: list[str] = []
 
-    def execute(self, statement: Any) -> Any:
+    def execute(self, statement: Any, **_: Any) -> Any:  # execution_options, as a Session takes them
         compiled = statement.compile(dialect=self.dialect, compile_kwargs={'render_postcompile': True})
         binds = [bind for bind in compiled.binds.values() if isinstance(bind.value, Decimal)]
         self.decimals += [bind.value for bind in binds]
@@ -5198,7 +5199,7 @@ class ParameterRecorder:
         self.dialect = dialect
         self.sent = sent
 
-    def execute(self, statement: Any) -> Any:
+    def execute(self, statement: Any, **_: Any) -> Any:  # execution_options, as a Session takes them
         compiled = statement.compile(dialect=self.dialect, compile_kwargs={'render_postcompile': True})
         self.sent.append(len(compiled.params))
         return self
@@ -8498,26 +8499,57 @@ def test_a_long_categorical_regex_is_read_in_memory_linear_in_its_length(session
     assert peak < 15_000_000  # the 1 MB value itself, a copy or two, and no more
 
 
-def test_heavy_requests_do_not_fill_the_engines_cache_of_compiled_statements(tmp_path: Path):
-    """SPEC-C17.7: each request of many conditions and a shape of its own (here 10 to 16 words over 59 columns, up to
-    944 conditions, and the global search moved over the columns) compiles to about a megabyte, which SQLAlchemy kept
-    in the engine's cache of compiled statements, 500 to 750 entries for the life of the process: 20 such requests
-    held 509 MB. A request over 64 conditions is compiled afresh; a light one still uses the cache."""
+def test_requests_of_their_own_shapes_hold_a_bounded_cache_of_compiled_statements(tmp_path: Path):
+    """SPEC-C17.7: a request decides its statements' shape (its columns, its order, its conditions), and SQLAlchemy
+    kept each shape compiled in the engine's cache, 500 to 750 of them for the life of the process: a shape of a wide
+    table compiles to about half a megabyte, so 600 orders of 300 columns held 380 MB. The library's statements are
+    kept in a cache of their own, bounded by the SQL it holds: 240 orders of 150 columns, each a shape of its own (a
+    permutation), hold a fifth of what the engine's cache kept of them."""
+    engine = create_engine(f'sqlite:///{tmp_path / "wide.db"}')
+    names = [f'c{number}' for number in range(150)]
+    columns = Table(
+        'dtb_test_wide',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True),
+        *(SQLColumn(name, String) for name in names),
+    )
+    columns.metadata.create_all(engine)
+    wide = SQLTable(columns, [Column(name) for name in names], unique_key='c0')
+    orders = [[(shift + 11 * place) % len(names) for place in range(len(names))] for shift in range(240)]
+    with Session(engine) as database_session:
+        wide.fetch_sync(request(*names), database_session)  # what every request shares is built once
+        gc.collect()
+        tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            for order in orders:
+                by = [{'column': column, 'dir': 'asc'} for column in order]
+                wide.fetch_sync(request(*names, order=by), database_session)
+            gc.collect()
+            held = tracemalloc.get_traced_memory()[0] - before
+        finally:
+            tracemalloc.stop()
+    engine.dispose()
+    assert held < 20_000_000, held  # about 8 MB; 40 MB in the engine's cache
+
+
+def test_a_repeated_request_of_many_conditions_is_compiled_once(tmp_path: Path):
+    """SPEC-C17.7: a statement kept in the library's cache is compiled once however many conditions it holds; compiled
+    afresh each time, a one-word search over 300 columns cost its full compile on every draw."""
     engine = create_engine(f'sqlite:///{tmp_path / "people.db"}')
     people.metadata.create_all(engine)
     names = [f'e{number}' for number in range(59)]
     wide = SQLTable(people, [Column(name, field='email_address') for name in names])
-    words = LARGEST_WORDS.split()
-    cache = getattr(engine, '_compiled_cache')  # noqa: B009  # SQLAlchemy's own, which the finding measured
+    hits: list[bool] = []
+
+    @event.listens_for(engine, 'before_cursor_execute')
+    def record(*arguments: Any) -> None:  # the test's own engine: whether each statement came from a cache
+        hits.append(arguments[4].cache_hit == engine.dialect.CACHE_HIT)
+
+    params = request(*names, search={'value': ' '.join(LARGEST_WORDS.split()[:16])})
     with Session(engine) as database_session:
-        for count in range(10, 17):
-            for searchable in (names, names[1:], names[2:]):
-                flags = {name: {'searchable': name in searchable} for name in names}
-                wide.fetch_sync(
-                    request(*names, flags=flags, search={'value': ' '.join(words[:count])}), database_session
-                )
-        heavy = len(cache) if cache is not None else 0
-        wide.fetch_sync(request(*names[:2], search={'value': 'ann'}), database_session)
-        light = len(cache) if cache is not None else 0
+        wide.fetch_sync(params, database_session)
+        first = len(hits)
+        wide.fetch_sync(params, database_session)
     engine.dispose()
-    assert (heavy <= 3, light > heavy) == (True, True), (heavy, light)
+    assert hits[first:] == [True] * (len(hits) - first) and len(hits) > first, hits

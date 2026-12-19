@@ -93,8 +93,10 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   names and the request's `draw` in `{"detail": {...}}`. Put nothing else of the request into the 422: its message
   names at most a parameter, never a value. `model_dump_json()` writes a date as ISO 8601 text (`2026-12-08`).
 - **Size.** Django refuses a form or query string of more than `DATA_UPLOAD_MAX_NUMBER_FIELDS` fields (1,000 by
-  default) with a 400, where the FastAPI dependency answers 422, and a body over `DATA_UPLOAD_MAX_MEMORY_SIZE`
-  (2.5 MB by default) with a 400 too.
+  default) with a 400, where the FastAPI dependency answers 422 beyond 32,768, and a body over
+  `DATA_UPLOAD_MAX_MEMORY_SIZE` (2.5 MB by default) with a 400 too. DataTables posts 14 fields a column with
+  ColumnControl and 6 without, so 1,000 refuses a table of about 70 such columns: set it to 32,768, the values a
+  request may hold (PRD-P22).
 - **Other failures.** A failure that is not the user's (a lost connection, a missing table) raises out of `fetch_sync`;
   [A failure that is not the user's](usage.md#a-failure-that-is-not-the-users) says how to answer it to the page too.
 
