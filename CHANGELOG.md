@@ -5,6 +5,17 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- On OpenSearch a substring search with a character that a keyword normalizer folds to `*`, `?` or `\` is sent so the
+  server reads it as that character, for every such character: those whose NFKC or NFKD form is the mark (the small
+  and vertical forms joined the three fullwidth ones), and the low asterisk and the asterisk operator, which
+  `asciifolding` folds. Inside such a search a combining mark, a format character and a symbol that folds to letters
+  (`™`) no longer take a backslash, which a normalizer turned into a class the server refused or a wrong match.
+- A cross-cluster answer is partial, and raises `PartialResultError`, when a remote cluster answered in part or is
+  still running (Elasticsearch's `_clusters.partial` and `running`), or fewer clusters are `successful` than its
+  `total`; before, only a skipped or failed one counted (PRD-E9).
+
 ## [1.5.0] - 2026-12-19
 
 This release fixes two security vulnerabilities. A request can no longer make the server spend memory or CPU out of
