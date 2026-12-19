@@ -30,7 +30,6 @@ from pydantic import BeforeValidator
 from pydantic import ConfigDict
 from pydantic import Discriminator
 from pydantic import Field
-from pydantic import FieldSerializationInfo
 from pydantic import PrivateAttr
 from pydantic import SerializerFunctionWrapHandler
 from pydantic import Tag
@@ -42,7 +41,6 @@ from pydantic import model_serializer
 from pydantic import model_validator
 from pydantic_core import ErrorDetails
 from pydantic_core import PydanticCustomError
-from pydantic_core import PydanticSerializationError
 
 from .cache import check_at_least_one
 
@@ -681,20 +679,13 @@ class DTResponse(_Model):
     searchBuilder: BuilderLists | None = None
 
     #: No return type, as for ``_leave_out_unset``: Pydantic would document it in place of the field's own
-    @field_serializer('data', mode='wrap')
-    def _binary_as_text(
-        self, data: list[dict[str, object]], handler: SerializerFunctionWrapHandler, info: FieldSerializationInfo
-    ):
+    @field_serializer('data')
+    def _binary_as_text(self, data: list[dict[str, object]]):
         """The rows with every binary value (``bytes``, ``bytearray``, ``memoryview``) as text, inside lists and
         mappings too (``_readable``), in every dump, ``to_dict()`` too, after every backend and row hook. ``data``
-        itself keeps what the rows hold. A JSON dump writes UTF-8 bytes as their text already, so it walks the rows
-        only when they fail as they are: a page without such a value costs what it did."""
-        if info.mode_is_json():
-            try:
-                return cast('object', handler(data))
-            except (PydanticSerializationError, UnicodeDecodeError):  # an unknown type; bytes that are no UTF-8
-                pass
-        return cast('object', handler(_readable(data)))
+        itself keeps what the rows hold. The rows are walked once, before Pydantic writes them: a second pass after a
+        failed one would find a one-shot iterator of a row hook already spent."""
+        return _readable(data)
 
     @classmethod
     def query_failed(cls, draw: int, message: str = 'The table query failed.') -> DTResponse:
@@ -715,6 +706,10 @@ class DTResponse(_Model):
         return {key: value for key, value in dumped.items() if value is not None or key not in _UNSET_LEFT_OUT}
 
 
+#: What ``_readable`` changes or looks into
+_WALKED = (bytes, bytearray, memoryview, dict, list, tuple)
+
+
 def _readable(value: object) -> object:
     """``value`` with each binary value as its text where it is UTF-8, as Pydantic writes bytes, and as hex where it is
     not, which no JSON can hold as it is (PRD-R1): hex is how a person reads a hash, a ``BINARY(16)`` UUID or a
@@ -724,9 +719,7 @@ def _readable(value: object) -> object:
         case bytes() | bytearray() | memoryview():
             return _binary_text(bytes(cast('bytes', value)))
         case dict():
-            mapping = cast('dict[object, object]', value)
-            changed = {key: _readable(each) for key, each in mapping.items()}
-            return mapping if all(changed[key] is each for key, each in mapping.items()) else changed
+            return _readable_mapping(cast('dict[object, object]', value))
         case list() | tuple():
             items = cast('list[object] | tuple[object, ...]', value)
             read = [_readable(each) for each in items]
@@ -735,6 +728,15 @@ def _readable(value: object) -> object:
             return read if isinstance(items, list) else tuple(read)
         case _:
             return value
+
+
+def _readable_mapping(mapping: dict[object, object]) -> dict[object, object]:
+    """``_readable`` for a mapping: itself when it holds no binary value. A row of plain values, the most common one,
+    is looked at once."""
+    if not any(isinstance(each, _WALKED) for each in mapping.values()):
+        return mapping
+    changed = {key: _readable(each) for key, each in mapping.items()}
+    return mapping if all(changed[key] is each for key, each in mapping.items()) else changed
 
 
 def _binary_text(data: bytes) -> str:

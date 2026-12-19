@@ -1902,3 +1902,10 @@ def test_the_binary_rule_leaves_the_answers_schema_as_it_is():
     own, in the OpenAPI answer of a route annotated `-> DTResponse` too (decision 014)."""
     dumped = DTResponse.model_json_schema(mode='serialization')['properties']['data']
     assert dumped == DTResponse.model_json_schema(mode='validation')['properties']['data']
+
+
+def test_a_page_with_a_binary_cell_writes_its_other_cells_once():
+    """SPEC-R1.2: an answer written twice, once as it is and again with its binary cells as text, would find a
+    one-shot iterator a row hook returned spent the second time and write it as `[]`."""
+    answer = DTResponse(draw=1, data=[{'ids': iter([1, 2]), 'b': b'\xff'}])
+    assert json.loads(answer.model_dump_json())['data'] == [{'ids': [1, 2], 'b': 'ff'}]
