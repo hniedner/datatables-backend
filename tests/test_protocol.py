@@ -1795,3 +1795,32 @@ def test_a_form_of_1024_columns_as_datatables_sends_it_is_read_as_its_json_is():
         for key, value in (('column', str(index)), ('dir', 'asc'))
     ]
     assert len(parse_request(pairs).columns) == 1024
+
+
+def test_a_flat_key_deeper_than_any_datatables_sends_is_refused():
+    """SPEC-P22.4: DataTables' deepest key is a SearchBuilder criterion's, about 20 segments at the 8 levels PRD-F38
+    allows; a key of 900 segments with 10,000 values (53 KB) walked its 900 levels once per value and was read after
+    2 s. A key of more than 64 segments is refused before anything is put together."""
+    with pytest.raises(MalformedRequestError) as refused:
+        parse_request({'draw': 1, 'columns[0]' + '[a]' * 900 + '[]': ['x'] * 10_000})
+    assert str(refused.value) == 'Invalid columns parameter: a key holds more than 64 parts. Send at most 64.'
+
+
+@pytest.mark.parametrize('form', ['list', 'pairs'])
+def test_the_values_of_a_flat_key_are_counted_and_put_together_at_once(form: str):
+    """SPEC-P22.3: a flat key's values were not counted, and each walked the key's path again: 30,000 values under a
+    key of 60 segments took about a second, and 300,000 repeated `key[]` pairs four. Now each value counts one, so
+    32,769 are too large before anything is put together, and a key's path is walked once for all its values. The
+    fastest of three runs is timed."""
+    key = 'columns[0]' + '[a]' * 58 + '[]'
+    body: Any = {'draw': 1, key: ['x'] * 30_000}
+    if form == 'pairs':
+        body = [('draw', '1'), *((key, 'x') for _ in range(30_000))]
+    timings: list[float] = []
+    for _ in range(3):
+        started = time.perf_counter()
+        assert parse_request(body).draw == 1  # an unknown field under a column is ignored (PRD-P4)
+        timings.append(time.perf_counter() - started)
+    assert min(timings) < 0.15
+    with pytest.raises(MalformedRequestError, match='too large'):
+        parse_request({'draw': 1, 'search[fixed][]': ['x'] * 32_769})

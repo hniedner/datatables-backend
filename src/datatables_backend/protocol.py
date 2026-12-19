@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from itertools import groupby
 import json
 import logging
 import re
@@ -928,6 +929,11 @@ def _within_size(body: _Tree) -> None:
         raise _too_large()
 
 
+#: The most segments a flat key holds (PRD-P22): DataTables' deepest, a SearchBuilder criterion's at the 8 levels
+#: PRD-F38 allows, holds about 20
+_MAX_SEGMENTS = 64
+
+
 def _counted(data: _Request) -> list[tuple[object, object]]:
     """A flat request's pairs, refused before they are put together when the keys under a request parameter hold more
     than ``_MAX_VALUES`` segments that each could build an object or a value (PRD-P22): a key's segments past those it
@@ -936,10 +942,16 @@ def _counted(data: _Request) -> list[tuple[object, object]]:
     pairs = list(_items_of(data))
     counted = 0
     previous: list[str] = []
-    for key, _ in pairs:
-        path = _segments(key)
+    previous_key: object = None
+    for key, raw in pairs:
+        path = previous if key == previous_key else _segments(key)  # a key repeated in a row is read once
+        previous_key = key
+        if len(path) > _MAX_SEGMENTS:
+            raise _malformed(path[0], f'a key holds more than {_MAX_SEGMENTS} parts. Send at most {_MAX_SEGMENTS}.')
         shared = next((index for index, (a, b) in enumerate(zip(previous, path, strict=False)) if a != b), None)
-        counted += len(path) - (min(len(previous), len(path)) if shared is None else shared)
+        built = len(path) - (min(len(previous), len(path)) if shared is None else shared)
+        values = len(raw) if _is_list(raw) else 1
+        counted += max(built, 1) + values - 1 if path else 0  # each value is one, the first in its last segment
         previous = path
         if counted > _MAX_VALUES:
             raise _too_large()
@@ -1096,8 +1108,8 @@ def _unflatten(pairs: list[tuple[object, object]]) -> _Tree:
     A ``key[]`` repeated is a list. Keys that are not the request's own are left out.
     """
     root: _Tree = {}
-    for key, raw in pairs:
-        _add(root, key, raw)
+    for key, run in groupby(pairs, key=_first):  # a key repeated in a row (`key[]`) is put together once
+        _add(root, key, [raw for _, raw in run])
     # The keys of root are request parameters, never indexes; those of `searchPanes` are columns' `data`, which stay
     # keys even when every one is a number, as they are under a JSON body
     return {key: _keyed(value) if key == _KEYED_BY_DATA else _lists(value) for key, value in root.items()}
@@ -1115,17 +1127,20 @@ def _items_of(data: _Request) -> Iterable[tuple[object, object]]:
     return cast('list[tuple[object, object]]', data)  # each item is a pair, tuple or list (`_is_pair`), only unpacked
 
 
-def _add(root: _Tree, key: object, raw: object) -> None:
-    """Put the value or values of one flat key into ``root``, under its path; a key that is not the request's own is
-    left out. Raises ``MalformedRequestError`` for a key that is no text, and as ``_path``, ``_values_of`` and
-    ``_assign`` do."""
+def _first(pair: tuple[object, object]) -> object:
+    return pair[0]
+
+
+def _add(root: _Tree, key: object, raws: list[object]) -> None:
+    """Put the values of one flat key, sent ``raws`` times in a row, into ``root``, under its path; a key that is not
+    the request's own is left out. Raises ``MalformedRequestError`` for a key that is no text, and as ``_path``,
+    ``_values_of`` and ``_assign`` do."""
     if not isinstance(key, str):
         raise _malformed()
     path = _path(key)
     if path is None:
         return
-    for value in _values_of(key, raw, path):
-        _assign(root, path, value)
+    _assign(root, path, [value for raw in raws for value in _values_of(key, raw, path)])
 
 
 def _values_of(key: str, raw: object, path: list[str]) -> list[object]:
@@ -1150,17 +1165,19 @@ def _descend(node: _Tree, path: list[str]) -> _Tree:
     return node
 
 
-def _assign(node: _Tree, path: list[str], value: object) -> None:
+def _assign(node: _Tree, path: list[str], values: list[object]) -> None:
+    """Put ``values`` at the end of ``path`` below ``node``, which is walked once for all of them."""
     node = _descend(node, path[:-1])
     last = path[-1]
     if last == '':  # key[]: append
         appended = node.setdefault('', list[object]())
         if not _is_list(appended):  # a field was put under this append first (key[][part])
             raise _malformed()
-        appended.append(value)
-    elif last in node:
-        raise _malformed()
-    else:
+        appended.extend(values)
+        return
+    for value in values:
+        if last in node:
+            raise _malformed()
         node[last] = value
 
 

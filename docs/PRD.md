@@ -315,15 +315,18 @@ SearchBuilder criterion with no column adds nothing (PRD-F30).
 
 A request of more than 1,024 columns, or of more than 32,768 values under its request parameters (each object, list
 and value at any depth counting one; a tuple from a caller in the process counts as a list), raises
-`MalformedRequestError` before a model is built for any part of it. A flat request is counted first by the segments of
-its keys under a request parameter, each of which becomes an object or a value, before they are put together.
+`MalformedRequestError` before a model is built for any part of it. A flat request is counted first, before its keys
+are put together, by the segments of its keys under a request parameter that each could build an object or a value
+and by every value a key holds; a flat key of more than 64 segments raises `MalformedRequestError` too.
 
 - **Reason:** Each column, order entry, criterion and selection is read into a model, and without a bound memory grew
   about 600 times the size of a JSON body (a 40 KB body of empty columns held 24 MB; MEASURED with `tracemalloc`). The
   bounds leave room for the widest request the other bounds answer: PRD-C17 lets one global-search word cover 960
   columns, and 1,024 columns as DataTables 3.1.8 sends them with a ColumnControl search and a one-entry list on each,
-  ordered by each, are 16,388 values (counted from the example's capture), so a list of several entries still fits. A
-  key that is not a request parameter is not counted, as it is not read (PRD-P3).
+  ordered by each, are 16,388 values (counted from the example's capture), so a list of several entries still fits.
+  The example's captured keys hold at most 5 segments (a SearchBuilder criterion's value at one level); each level
+  of PRD-F38's 8 adds two, so DataTables' deepest key holds about 19. A key that is not a request parameter is not
+  counted, as it is not read (PRD-P3).
 - **Priority:** must
 
 ### 4.2 Column declaration (D)
