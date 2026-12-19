@@ -7,6 +7,21 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Fixed
 
+- On OpenSearch a substring search with a character that a keyword normalizer folds to `*`, `?` or `\` is sent so the
+  server reads it as that character, for every such character: those whose NFKC or NFKD form is the mark (the small
+  and vertical forms joined the three fullwidth ones), and the low asterisk and the asterisk operator, which
+  `asciifolding` folds. Inside such a search a combining mark, a format character and a symbol that folds to letters
+  (`™`) no longer take a backslash, which a normalizer turned into a class the server refused or a wrong match.
+- A cross-cluster answer is partial, and raises `PartialResultError`, when a remote cluster answered in part or is
+  still running (Elasticsearch's `_clusters.partial` and `running`), or fewer clusters are `successful` than its
+  `total`; before, only a skipped or failed one counted (PRD-E9).
+- A `MongoTable` row that held a regular expression, a timestamp, MinKey, MaxKey, a DBRef, a date outside Python's
+  (`DatetimeMS`) or binary data that is not UTF-8 made the answer a server error: no response can be written from
+  them. Each is now shown as MongoDB's relaxed Extended JSON (`{"$binary": ...}`, `{"$timestamp": ...}`), and a DBRef
+  as its document. This happens after the row hooks, which receive the values as before. Binary data of subtype 0
+  (`bytes`) that is UTF-8 is shown as its text, as before; binary data of another subtype (a UUID PyMongo does not
+  decode, say) is always Extended JSON, so one field has one shape: such a value whose bytes happened to be UTF-8 was
+  shown as that text before.
 - On SQL a condition and an option list read a column as the type its `with_variant` gives it on the database: a
   `String` that is PostgreSQL's `INET` or Oracle's `BINARY_DOUBLE` there was searched, matched and listed as text,
   which the server refused (`function lower(inet) does not exist`, a float binder given `abc`). An integer whose

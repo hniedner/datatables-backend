@@ -222,6 +222,11 @@ NOT_COVERED = [
     # SPEC-L1.4: Elasticsearch counts a remote cluster that failed as `failed`, not `skipped`, and its shards in no
     # count of `_shards`, every one of which answered
     {'_clusters': {'total': 2, 'successful': 1, 'skipped': 0, 'running': 0, 'partial': 0, 'failed': 1}},
+    # SPEC-L1.4: a remote cluster that answered in part, or is still running, with every shard counted as answered
+    {'_clusters': {'total': 2, 'successful': 1, 'skipped': 0, 'running': 0, 'partial': 1, 'failed': 0}},
+    {'_clusters': {'total': 2, 'successful': 1, 'skipped': 0, 'running': 1, 'partial': 0, 'failed': 0}},
+    # SPEC-E9.6: a cluster not counted as successful, under a name of a later server's
+    {'_clusters': {'total': 2, 'successful': 1, 'skipped': 0}},
 ]
 
 
@@ -1030,16 +1035,39 @@ def test_the_longest_value_a_request_may_hold_is_a_regexp():
 
 
 FULLWIDTH_MARKS = [chr(0xFF0A), chr(0xFF1F), chr(0xFF3C)]  # the fullwidth asterisk, question mark and backslash
+#: Every other character outside ASCII that NFKC makes `*`, `?` or `\\` (the small and vertical forms, computed over
+#: all of Unicode), and the two that only `asciifolding` makes `*` (the low asterisk and the asterisk operator)
+FOLDED_MARKS = [*FULLWIDTH_MARKS, *map(chr, (0xFE16, 0xFE56, 0xFE61, 0xFE68, 0x204E, 0x2217))]
 
 
-@pytest.mark.parametrize('mark', FULLWIDTH_MARKS)
-def test_a_search_for_a_fullwidth_mark_is_a_regexp_with_the_mark_behind_a_backslash(mark: str):
-    """SPEC-F9.19: a normalizer can make the mark an ASCII `*`, `?` or `\\`, which a `wildcard` query then reads as
-    its own syntax: the search finds too much, or misses its own row. A row turns red when its mark is sent in a
+@pytest.mark.parametrize('mark', FOLDED_MARKS)
+def test_a_search_for_a_mark_outside_ascii_is_a_regexp_with_the_mark_behind_a_backslash(mark: str):
+    """SPEC-F9.19: a normalizer can make such a mark an ASCII `*`, `?` or `\\`, which a `wildcard` query then reads
+    as its own syntax: the search finds too much, or misses its own row. A row turns red when its mark is sent in a
     `wildcard` again."""
     client = Client()
     table.fetch_sync(request(*NAMES, **criterion('id', 'contains', f'a{mark}b')), client)
     assert query(client) == [{'regexp': {'id': {'value': f'.*a\\{mark}b.*', 'case_insensitive': True}}}]
+
+
+@pytest.mark.parametrize('value', ['a™b', 'a❤️b', 'a…b', 'a€b', 'O\u2019Brien', 'a\u2013b', 'a⁇b'])
+def test_a_symbol_no_normalizer_makes_a_wildcard_mark_keeps_its_wildcard(value: str):
+    """SPEC-F9.19: only a character that folds to `*`, `?` or `\\` alone is a regexp. A regexp of `™` would read
+    `\\tm` after an NFKC normalizer, a class that does not exist (the server refuses the search), and `…` would read
+    as `\\...`, two characters of any kind; `⁇` folds to two marks, for which no query measured is right."""
+    client = Client()
+    table.fetch_sync(request(*NAMES, **criterion('id', 'contains', value)), client)
+    assert query(client) == [{'wildcard': {'id': {'value': f'*{value}*', 'case_insensitive': True}}}]
+
+
+def test_a_regexp_gives_no_backslash_to_what_a_normalizer_makes_a_letter_or_drops():
+    """SPEC-F9.19: a cased letter outside ASCII makes the search a regexp. `™` (NFKC `TM`) and a combining accent or
+    variation selector (which a normalizer composes or drops) go in bare: a backslash before them would become a
+    class (`\\t`) or land on the next character. Another symbol (`❤`, `…`) keeps its backslash."""
+    client = Client()
+    table.fetch_sync(request(*NAMES, **criterion('id', 'contains', 'Ä™❤\ufe0fe\u0301…')), client)
+    pattern = '.*Ä™\\❤\ufe0fe\u0301\\….*'
+    assert query(client) == [{'regexp': {'id': {'value': pattern, 'case_insensitive': True}}}]
 
 
 def test_a_fullwidth_mark_changes_no_exact_match():
