@@ -2,7 +2,6 @@
 
 import json
 import logging
-import time
 import tracemalloc
 from typing import Any
 
@@ -1160,12 +1159,16 @@ def test_a_columncontrol_value_with_no_logic_is_refused_not_dropped(search: dict
 
 
 def test_a_columncontrol_list_is_read_by_sorting_its_keys_not_by_building_a_list_as_long_as_the_largest():
-    """SPEC-P5.9: a gap in the keys is closed up, and a key of nine digits costs no more than a key of one."""
-    started = time.perf_counter()
-    parsed = parse_request(_with_columncontrol({'list': {'999999999': 'b', '0': 'a'}}))
+    """SPEC-P5.9: a gap in the keys is closed up, and a key of nine digits costs no more than a key of one (counted,
+    not timed: a list as long as the key held 8 GB, a walk to it made a billion calls)."""
+    parsed: list[DTParams] = []
+    peak, calls = cost(
+        lambda: parsed.append(parse_request(_with_columncontrol({'list': {'999999999': 'b', '0': 'a'}})))
+    )
+    assert peak < 1_000_000  # a request without the list peaks at about 13 KB
+    assert calls < 2_000  # and makes about 650 calls
     alone = parse_request(_with_columncontrol({'list': {'999999999': 'b'}}))
-    assert time.perf_counter() - started < 1.0
-    assert parsed.columns[2].columnControl.list == ['a', 'b']
+    assert parsed[0].columns[2].columnControl.list == ['a', 'b']
     assert alone.columns[2].columnControl.list == ['b']
 
 
@@ -1846,15 +1849,24 @@ def test_a_key_repeated_in_other_spellings_with_empty_lists_still_counts_each_pa
 
 def test_a_starlette_multi_dict_is_read_in_one_pass():
     """SPEC-P1.1: a multi-dict is read through `multi_items()` where it has one. `getlist` per key scans every pair of
-    a Starlette multi-dict, so 20,000 keys of an app's own cost 2.9 s. The fastest of three runs is timed."""
+    a Starlette multi-dict, so 20,000 keys of an app's own cost 2.9 s. The pairs scanned are counted, not timed: one
+    pass reads each pair once, a `getlist` per key 400 million times."""
     from starlette.datastructures import QueryParams
 
-    query = QueryParams(
-        [('draw', '1'), ('columns[0][data]', 'a'), *((f'app{number}', 'x') for number in range(20_000))]
-    )
-    timings: list[float] = []
-    for _ in range(3):
-        started = time.perf_counter()
-        assert parse_request(query).draw == 1
-        timings.append(time.perf_counter() - started)
-    assert min(timings) < 0.3
+    class Scanned(QueryParams):
+        """A Starlette multi-dict that counts the pairs each read of it walks."""
+
+        pairs = 0
+
+        def multi_items(self) -> list[tuple[str, str]]:
+            items = super().multi_items()
+            Scanned.pairs += len(items)
+            return items
+
+        def getlist(self, key: Any) -> list[str]:
+            Scanned.pairs += len(super().multi_items())
+            return super().getlist(key)
+
+    sent = [('draw', '1'), ('columns[0][data]', 'a'), *((f'app{number}', 'x') for number in range(20_000))]
+    assert parse_request(Scanned(sent)).draw == 1
+    assert Scanned.pairs == len(sent)
