@@ -1982,7 +1982,7 @@ request bodies, with no DSL dependency.
 An optional FastAPI dependency parses the request from a non-empty body when there is one, otherwise from the query
 string; the two are never merged. A body that decodes to a JSON object is read as JSON whatever its Content-Type; any
 other body is read as a form. A JSON body in which any object repeats a key, an app's own keys included, is answered
-422, as colliding form keys are (PRD-P6).
+422, as colliding form keys are (PRD-P6). A body longer than 2 MiB is answered 413 before more of it is read.
 
 A client that disconnects while the body is read is answered HTTP 400 with a text that names no value, and no exception
 leaves the dependency; it is no 422, since a disconnect is neither the integrator's nor the user's mistake (PRD-E6).

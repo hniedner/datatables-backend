@@ -313,10 +313,10 @@ def test_a_body_nested_deeper_than_it_can_be_decoded_answers_422_never_500(
         assert response.json() == {'detail': {'message': message, 'event': 'datatables_request_malformed'}}
 
 
-def test_a_body_of_several_megabytes_nested_deeper_than_it_can_be_decoded_answers_422_never_500():
+def test_a_body_of_two_megabytes_nested_deeper_than_it_can_be_decoded_answers_422_never_500():
     """SPEC-A9.7 for a body Starlette's form parser would refuse (HTTP 400): under a JSON Content-Type there is none."""
     response = TestClient(app, raise_server_exceptions=False).post(
-        '/echo', content='{"a":' * 1_000_000, headers={'content-type': 'application/json'}
+        '/echo', content='{"a":' * 400_000, headers={'content-type': 'application/json'}
     )
     assert response.status_code == 422
 
@@ -330,6 +330,24 @@ def test_a_form_of_more_fields_than_the_limit_is_refused(content_type: str):
     assert (response.status_code, response.json()) == (
         422,
         {'detail': {'message': MALFORMED, 'event': 'datatables_request_malformed'}},
+    )
+
+
+@pytest.mark.parametrize('content_type', ['application/json', FORM_TYPE])
+def test_a_body_over_two_mebibytes_is_answered_413_before_it_is_read(content_type: str):
+    """SPEC-A9.10: the body is read up to 2 MiB and a longer one refused with 413: nothing bounded it, so keys the
+    library ignores were decoded and re-encoded (3 MB of them held 80 MB). 1,024 columns as DataTables sends them with
+    ColumnControl, ordered by each, are 272 KB as JSON and 582 KB as a form."""
+    body = '{"draw": 2, "x": "' + 'a' * (2 * 1024 * 1024) + '"}'
+    response = client.post('/echo', content=body, headers={'content-type': content_type})
+    assert (response.status_code, response.json()) == (
+        413,
+        {
+            'detail': {
+                'message': 'The table request is larger than 2 MiB: send fewer columns or shorter values.',
+                'event': 'datatables_request_too_large',
+            }
+        },
     )
 
 

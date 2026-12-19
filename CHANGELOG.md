@@ -18,7 +18,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   over all their columns only until the budget is passed; on SQL a request of 30 KB took a second to refuse, and one
   of 23 KB held 100 MB in the plan (GHSA-6gxx-h2mv-fg2h).
 - The FastAPI adapter answers 422 to a JSON body that repeats a key, as to a form that does; JSON decoding kept the
-  last value.
+  last value. It reads a body up to 2 MiB and answers a longer one 413 before reading more (GHSA-6gxx-h2mv-fg2h).
 - `SQLTable` asks for `unique_key` when its source joins a table with an alias of itself and keeps one side's key, or
   reads a table-valued function (`json_each`, `unnest`) or a `VALUES` list: their rows repeat the key, and a page
   could show a row twice and skip another (#528).

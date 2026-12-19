@@ -12,6 +12,7 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 import json
+from typing import TYPE_CHECKING
 from typing import Annotated
 from typing import NotRequired
 from typing import TypedDict
@@ -23,6 +24,9 @@ from fastapi import HTTPException
 from fastapi import Request
 from starlette.exceptions import HTTPException as StarletteHTTPException  # what its form parser raises
 from starlette.requests import ClientDisconnect  # Starlette is FastAPI's own dependency; FastAPI does not re-export it
+
+if TYPE_CHECKING:
+    from starlette.types import Message
 
 from .cache import check_at_least_one
 from .protocol import MAX_PAGE_LENGTH
@@ -43,6 +47,10 @@ _MALFORMED = 'The table request is malformed: send it as a JSON object or as a f
 _DISCONNECTED = 'The request body could not be read: the client disconnected; send the request again.'
 #: The most fields Starlette reads from a form, which a form read here without its parser is held to as well
 _FORM_FIELD_LIMIT = 1000
+#: The longest body read (PRD-A9): 1,024 columns as DataTables sends them with ColumnControl, ordered by each, are
+#: 272 KB as JSON and 582 KB as a form
+_BODY_LIMIT = 2 * 1024 * 1024
+_TOO_LARGE = 'The table request is larger than 2 MiB: send fewer columns or shorter values.'
 
 
 async def parse_datatables_request(request: Request) -> DTParams:
@@ -96,11 +104,36 @@ async def _parsed(request: Request, max_length: int) -> DTParams:
 async def _data(request: Request) -> Mapping[str, object] | Sequence[tuple[str, object]]:
     """What the request holds of the DataTables parameters, for ``parse_request``: the query string when the body is
     empty, else the body as a JSON object when it is one, else as a form."""
-    body = await request.body()
+    body = await _body(request)
     if not body.strip():
         return list(request.query_params.multi_items())
     data = _json_object(body)
     return data if data is not None else await _form(request, body)
+
+
+async def _body(request: Request) -> bytes:
+    """The request's body, read up to ``_BODY_LIMIT``; a longer one is answered 413 before more of it is read.
+
+    Raises:
+        HTTPException: the body is longer than ``_BODY_LIMIT``.
+    """
+    read = bytearray()
+    async for chunk in request.stream():
+        read += chunk
+        if len(read) > _BODY_LIMIT:
+            raise HTTPException(
+                status_code=413, detail={'message': _TOO_LARGE, 'event': 'datatables_request_too_large'}
+            )
+    return bytes(read)
+
+
+def _replayed(request: Request, body: bytes) -> Request:
+    """``request`` again, its body ``body``, which ``_body`` already read from the stream, for Starlette's parsers."""
+
+    async def receive() -> Message:
+        return {'type': 'http.request', 'body': body, 'more_body': False}
+
+    return Request(request.scope, receive)
 
 
 def _unprocessable(exc: MalformedRequestError) -> HTTPException:
@@ -156,7 +189,7 @@ async def _form(request: Request, body: bytes) -> Sequence[tuple[str, object]]:
     media_type = request.headers.get('content-type', '').split(';')[0].strip().lower()
     if media_type == 'multipart/form-data':
         try:
-            return list((await request.form()).multi_items())
+            return list((await _replayed(request, body).form()).multi_items())
         except StarletteHTTPException:  # too many fields or a part too large; its message is Starlette's
             raise ValueError('a multipart form Starlette refuses') from None
     return parse_qsl(body.decode(), keep_blank_values=True, max_num_fields=_FORM_FIELD_LIMIT)
