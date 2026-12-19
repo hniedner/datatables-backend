@@ -317,7 +317,10 @@ A request of more than 1,024 columns, or of more than 32,768 values under its re
 and value at any depth counting one; a tuple from a caller in the process counts as a list), raises
 `MalformedRequestError` before a model is built for any part of it. A flat request is counted first, before its keys
 are put together, by the segments of its keys under a request parameter that each could build an object or a value
-and by every value a key holds; a flat key of more than 64 segments raises `MalformedRequestError` too.
+and by every value a key holds, each pair counting at least one; a flat key of more than 64 segments, or longer than
+1,024 characters (checked before it is split), raises `MalformedRequestError` too. Reading a request then costs at
+most a constant times its size in bytes (the amplification property, `tests/test_intake_property.py`); the size
+itself is the server's or the proxy's to bound.
 
 - **Reason:** Each column, order entry, criterion and selection is read into a model, and without a bound memory grew
   about 600 times the size of a JSON body (a 40 KB body of empty columns held 24 MB; MEASURED with `tracemalloc`). The

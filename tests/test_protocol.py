@@ -3,6 +3,7 @@
 import json
 import logging
 import time
+import tracemalloc
 from typing import Any
 
 from pydantic import BaseModel
@@ -1799,11 +1800,21 @@ def test_a_form_of_1024_columns_as_datatables_sends_it_is_read_as_its_json_is():
 
 def test_a_flat_key_deeper_than_any_datatables_sends_is_refused():
     """SPEC-P22.4: DataTables' deepest key is a SearchBuilder criterion's, about 20 segments at the 8 levels PRD-F38
-    allows; a key of 900 segments with 10,000 values (53 KB) walked its 900 levels once per value and was read after
-    2 s. A key of more than 64 segments is refused before anything is put together."""
+    allows, and its longest about 130 characters; a key of 900 segments with 10,000 values (53 KB) walked its 900
+    levels once per value and was read after 2 s, and one of 1,000,000 segments (2 MB) was split into 195 MB before
+    its refusal. A key of more than 64 segments, or longer than 1,024 characters, is refused before it is split."""
     with pytest.raises(MalformedRequestError) as refused:
-        parse_request({'draw': 1, 'columns[0]' + '[a]' * 900 + '[]': ['x'] * 10_000})
+        parse_request({'draw': 1, 'columns[0]' + '[a]' * 63 + '[]': ['x'] * 10_000})
     assert str(refused.value) == 'Invalid columns parameter: a key holds more than 64 parts. Send at most 64.'
+    tracemalloc.start()
+    try:
+        with pytest.raises(MalformedRequestError) as refused:
+            parse_request({'draw': 1, 'columns' + '.a' * 1_000_000: 'x'})
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert str(refused.value) == 'Invalid columns parameter: a key is longer than 1024 characters. Send at most 1024.'
+    assert peak < 10_000_000
 
 
 @pytest.mark.parametrize('form', ['list', 'pairs'])
@@ -1824,3 +1835,31 @@ def test_the_values_of_a_flat_key_are_counted_and_put_together_at_once(form: str
     assert min(timings) < 0.15
     with pytest.raises(MalformedRequestError, match='too large'):
         parse_request({'draw': 1, 'search[fixed][]': ['x'] * 32_769})
+
+
+def test_a_key_repeated_in_other_spellings_with_empty_lists_still_counts_each_pair():
+    """SPEC-P22.3: one path spelled in many ways (`[a]` and `.a` mixed), each with an empty list, shared its whole path
+    with the key before it and held no value, so it counted nothing: 120,000 such keys (22 MB) were walked and read.
+    Each pair counts at least one."""
+    spellings = (
+        'columns[0]' + ''.join('[a]' if bit == '1' else '.a' for bit in f'{number:016b}') + '[]'
+        for number in range(40_000)
+    )
+    with pytest.raises(MalformedRequestError, match='too large'):
+        parse_request({'draw': 1, **{key: [] for key in spellings}})
+
+
+def test_a_starlette_multi_dict_is_read_in_one_pass():
+    """SPEC-P1.1: a multi-dict is read through `multi_items()` where it has one. `getlist` per key scans every pair of
+    a Starlette multi-dict, so 20,000 keys of an app's own cost 2.9 s. The fastest of three runs is timed."""
+    from starlette.datastructures import QueryParams
+
+    query = QueryParams(
+        [('draw', '1'), ('columns[0][data]', 'a'), *((f'app{number}', 'x') for number in range(20_000))]
+    )
+    timings: list[float] = []
+    for _ in range(3):
+        started = time.perf_counter()
+        assert parse_request(query).draw == 1
+        timings.append(time.perf_counter() - started)
+    assert min(timings) < 0.3

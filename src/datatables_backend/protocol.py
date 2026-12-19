@@ -932,6 +932,9 @@ def _within_size(body: _Tree) -> None:
 #: The most segments a flat key holds (PRD-P22): DataTables' deepest, a SearchBuilder criterion's at the 8 levels
 #: PRD-F38 allows, holds about 20
 _MAX_SEGMENTS = 64
+#: The longest flat key under a request parameter, in characters (PRD-P22): DataTables' longest, a SearchBuilder
+#: criterion's at 8 levels, is about 130, and a SearchPanes key holds a column's `data`
+_MAX_KEY_LENGTH = 1024
 
 
 def _counted(data: _Request) -> list[tuple[object, object]]:
@@ -950,8 +953,10 @@ def _counted(data: _Request) -> list[tuple[object, object]]:
             raise _malformed(path[0], f'a key holds more than {_MAX_SEGMENTS} parts. Send at most {_MAX_SEGMENTS}.')
         shared = next((index for index, (a, b) in enumerate(zip(previous, path, strict=False)) if a != b), None)
         built = len(path) - (min(len(previous), len(path)) if shared is None else shared)
-        values = len(raw) if _is_list(raw) else 1
-        counted += max(built, 1) + values - 1 if path else 0  # each value is one, the first in its last segment
+        values = max(len(raw), 1) if _is_list(raw) else 1  # an empty list is one pair all the same
+        counted += (
+            max(built, 1) + values - 1 if path else 0
+        )  # each pair is one or more, its first value in its last part
         previous = path
         if counted > _MAX_VALUES:
             raise _too_large()
@@ -963,6 +968,10 @@ def _segments(key: object) -> list[str]:
     parameter that is malformed counts as one segment of its own."""
     if not isinstance(key, str) or _head(key) not in DTParams.model_fields:
         return []
+    if len(key) > _MAX_KEY_LENGTH:  # before it is split: the split's cost grows with the key
+        raise _malformed(
+            _head(key), f'a key is longer than {_MAX_KEY_LENGTH} characters. Send at most {_MAX_KEY_LENGTH}.'
+        )
     try:
         path = _path(key)
     except MalformedRequestError:  # refused by `_add` in its turn, as every key is read
@@ -1119,12 +1128,27 @@ def _items_of(data: _Request) -> Iterable[tuple[object, object]]:
     """The key-value pairs of a flat request: every value of a repeated key of a multi-dict, the items of a mapping, or
     the pairs of a list. A decoded JSON list of anything else, or a value that is no list at all, is refused."""
     if _is_multi(data):  # a multi-dict (Starlette, Werkzeug, Django): every value of a repeated key
-        return [(key, value) for key in data for value in data.getlist(key)]
+        return _multi_items(data)
     if isinstance(data, Mapping):
         return cast('Mapping[object, object]', data).items()  # keys are whatever the caller sent (SPEC-P6.3)
     if not _is_list(data) or not all(_is_pair(item) for item in data):
         raise _malformed()
     return cast('list[tuple[object, object]]', data)  # each item is a pair, tuple or list (`_is_pair`), only unpacked
+
+
+def _multi_items(data: _MultiDict) -> list[tuple[object, object]]:
+    """Every key-value pair of a multi-dict, read in one pass where it offers one: Starlette's ``multi_items()``, or
+    ``lists()`` (Werkzeug, Django). ``getlist`` per key scans a Starlette multi-dict's every pair, so many keys cost
+    keys times pairs."""
+    multi_items = getattr(data, 'multi_items', None)
+    if callable(multi_items):
+        return list(cast('Iterable[tuple[object, object]]', multi_items()))
+    lists = getattr(data, 'lists', None)
+    if callable(lists):
+        return [
+            (key, value) for key, values in cast('Iterable[tuple[object, list[object]]]', lists()) for value in values
+        ]
+    return [(key, value) for key in data for value in data.getlist(key)]
 
 
 def _first(pair: tuple[object, object]) -> object:
