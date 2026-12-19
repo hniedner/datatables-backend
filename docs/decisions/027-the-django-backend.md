@@ -20,9 +20,11 @@ Django's own connection, and what was measured on the way. Nothing here is a req
   `UPPER(...) LIKE UPPER(...)`), with no words, no text of a number or a date and none of section 4.3's other rules,
   and would answer otherwise than the library's SQL and search backends. Every rule would be written twice.
 - **What it does.** `DjangoTable` builds `qs.order_by().annotate(**annotations).values(dtb_c0=F(path0), ...,
-  dtb_key=F('pk'))` from the request's QuerySet, compiles it with Django's compiler (`get_compiler(using,
-  elide_empty=False).as_sql()`), turns Django's `%s` into named binds sent as they are (`NullType`) and `%%` into `%`,
-  escapes every colon `text()` would read as a bind, and hands `text(sql).columns(...).subquery()` to `SQLTable`,
+  dtb_key=F('pk'))` from the request's QuerySet (from `Model.objects.filter(pk__in=qs.values('pk'))` when the table
+  aggregates and `qs` joins over a many-valued relation, or `qs` is `DISTINCT ON`: #523, #524), compiles it with
+  Django's compiler (`get_compiler(using, elide_empty=False).as_sql()`), turns Django's `%s` into named binds sent as
+  they are (`NullType`) and `%%` into `%`, keeps every other character as Django wrote it (a `TextClause` of its own,
+  since `text()` reads colons as binds: #525), and hands it with `.columns(...).subquery()` to `SQLTable`,
   each column typed from the model field or the annotation's output field, and the key typed as the primary key.
   The library's rules (conditions, counts, paging, panes, caches, the bounded count) then hold unchanged, with no new
   rule per engine.
