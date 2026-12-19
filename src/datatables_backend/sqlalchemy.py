@@ -936,11 +936,10 @@ def _name(sql_type: TypeEngine[object]) -> str:
 
 
 def _is_text(column: _Expr) -> bool:
-    """Whether the column holds text. A ``TypeDecorator`` without ``python_type`` is not assumed to."""
-    try:
-        return issubclass(column.type.python_type, str)
-    except NotImplementedError:
-        return False
+    """Whether the column holds text: a string type, or one whose values read as ``str`` itself. A subclass of ``str``
+    is no text type's (PostgreSQL's ``BIT`` reads as SQLAlchemy's ``BitString``, and compares with no text), and a
+    ``TypeDecorator`` without ``python_type`` is not assumed to hold text."""
+    return isinstance(column.type, String) or _python_type(column.type) is str
 
 
 def _condition(node: Filter, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:

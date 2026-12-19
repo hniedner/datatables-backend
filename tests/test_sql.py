@@ -8553,6 +8553,7 @@ def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_
     )
     values.create(session.connection())
     session.execute(values.insert(), [{'id': 1}])
+    session.commit()  # kept when a case fails and its transaction is rolled back
     names = [f'c{number}' for number in range(len(sql_types))]
     table = SQLTable(values, [Column('id'), *(Column(name, type='string') for name in names)])
     cases = [
@@ -8568,8 +8569,8 @@ def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_
     raised, codes = [], set()
     for sql_type, body in cases:
         try:
-            with session.begin_nested():  # a failure leaves the table for the next case
-                codes.add(table.fetch_sync(request('id', *names, **body), session).errorCode)
+            codes.add(table.fetch_sync(request('id', *names, **body), session).errorCode)
         except DBAPIError as error:  # every type's failure in one run
+            session.rollback()
             raised.append((repr(sql_type), body, str(error.orig)[:80]))
     assert (raised, codes <= {None, *ERROR_CODES}) == ([], True), (raised, codes)
