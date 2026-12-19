@@ -29,6 +29,7 @@ import weakref
 from pydantic import BaseModel
 import pytest
 from sqlalchemy import CHAR
+from sqlalchemy import JSON
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
@@ -8512,19 +8513,57 @@ def test_an_exact_match_on_a_binary_column_compares_the_texts_bytes(tmp_path: Pa
     assert (response.errorCode, ids(response)) == (None, [1])
 
 
-@pytest.mark.parametrize(
-    ('sql_type', 'dialect'),
-    [(postgresql.MONEY(), postgresql.dialect), (postgresql.INET(), postgresql.dialect), (mysql.YEAR(), mysql.dialect)],
-    ids=['MONEY', 'INET', 'YEAR'],
-)
-def test_an_exact_match_on_a_type_whose_binder_takes_text_sends_the_value_as_it_is(sql_type: Any, dialect: Any):
-    """SPEC-F9.22: a type the library does not know, whose binder takes text, is compared as it is stored, the value
-    sent through its own binder. Compared as its text, PostgreSQL's `MONEY` matched only `$1.00`, not `1.00`, an
-    `INET` only its text with a mask, and MySQL's `YEAR` left its index unused. MEASURED as a compile."""
-    values = Table('dtb_test_tags', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', sql_type))
-    source: Any = Compiling(dialect())
-    SQLTable(values, [Column('id'), Column('n', type='string')]).fetch_sync(
-        request('id', 'n', **criterion('n', '=', '1')), source
+def _types_of(dialect: str) -> list[TypeEngine[Any]]:
+    """Column types of ``dialect`` whose binder or server may refuse a client's text, or that the library does not
+    know: every database's float and binary types, and each server's own."""
+    own: dict[str, list[TypeEngine[Any]]] = {
+        'postgresql': [
+            postgresql.INET(),
+            postgresql.CIDR(),
+            postgresql.MACADDR(),
+            postgresql.BIT(3),
+            postgresql.MONEY(),
+            postgresql.JSON(),
+            postgresql.JSONB(),
+            postgresql.ARRAY(String(10)),
+            postgresql.INTERVAL(),
+        ],
+        'mysql': [mysql.YEAR(), mysql.BIT(3), mysql.JSON(), mysql.SET('a', 'b')],
+        'mssql': [mssql.MONEY(), mssql.BIT()],
+        'oracle': [oracle.BINARY_DOUBLE(), oracle.RAW(16), oracle.INTERVAL()],
+        'sqlite': [JSON()],
+    }
+    own['mariadb'] = own['mysql']
+    kept = [] if dialect == 'oracle' else [LargeBinary()]  # Oracle's BLOB is a stated exception (docs/databases.md)
+    return [Float(), *kept, *own.get(dialect, [])]
+
+
+def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_raises(session: Session):
+    """SPEC-F9.22 (#534): the client's text `abc`, and an address, reach a column of each type through a regex column
+    search, a SearchBuilder `=` and a pane selection: each is answered, with rows, none or a user error's code, and
+    none raises. Sent as it
+    is, a type the library does not know reached its binder or the server, which refused it (a binary column's
+    binder, PostgreSQL's `INET`, `JSONB` and `MONEY`, Oracle's `BINARY_DOUBLE`): a server error caused by a value."""
+    sql_types = _types_of(session.get_bind().dialect.name)
+    values = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        *(SQLColumn(f'c{number}', sql_type) for number, sql_type in enumerate(sql_types)),
     )
-    conditions = [text.split('WHERE')[1] for text in source.statements if 'WHERE' in text]
-    assert conditions and not any('CAST' in condition for condition in conditions), conditions
+    values.create(session.connection())
+    session.execute(values.insert(), [{'id': 1}])
+    names = [f'c{number}' for number in range(len(sql_types))]
+    table = SQLTable(values, [Column('id'), *(Column(name, type='string') for name in names)])
+    bodies = [
+        body
+        for name in names
+        for value in ('abc', '10.0.0.1')
+        for body in (
+            {'column_search': {name: {'value': f'^{value}$', 'regex': True}}},
+            criterion(name, '=', value),
+            {'searchPanes': {name: [value]}},
+        )
+    ]
+    codes = {table.fetch_sync(request('id', *names, **body), session).errorCode for body in bodies}
+    assert codes <= {None, *ERROR_CODES}, codes
