@@ -171,6 +171,10 @@ def django_database(sqlite_path: Path) -> dict[str, Any]:
     }
 
 
+#: Two Django aliases whose settings are equal (SQLite's `:memory:`) and whose databases are not
+IN_MEMORY = ('memory_one', 'memory_two')
+
+
 @pytest.fixture(scope='session')
 def django_configured(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """Django, configured once for the run (settings can be configured only once in a process): the URLconf of
@@ -178,8 +182,9 @@ def django_configured(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None
     name the same database; only the recording test of tests/test_django.py uses `recorded`, so the library's first
     connection to it runs under that test's recorder. The alias `other` names another database (another SQLite file,
     or DJANGO_OTHER_DATABASE on the leg's server, which its test creates). The alias `reference` is the reference
-    property's database (tests/test_reference_properties.py): its own SQLite file, or the leg's database. Every
-    connection of the main thread is closed at the end."""
+    property's database (tests/test_reference_properties.py): its own SQLite file, or the leg's database. The aliases
+    of `IN_MEMORY` are two in-memory SQLite databases of equal settings, on every leg. Every connection of the main
+    thread is closed at the end."""
     # Django ships no type stubs, and the dev group installs none
     import django
     from django.conf import settings
@@ -197,6 +202,8 @@ def django_configured(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None
                 'recorded': dict(database),
                 'other': other,
                 'reference': django_database(folder / 'reference.db'),
+                # Two in-memory SQLite databases of equal settings: each alias's connection holds a database of its own
+                **{alias: {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'} for alias in IN_MEMORY},
             },
             INSTALLED_APPS=['django.contrib.contenttypes', 'tests.djangoapp'],
             DEFAULT_AUTO_FIELD='django.db.models.BigAutoField',
