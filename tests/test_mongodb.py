@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
+import json
 import logging
 import re
 from typing import Any
@@ -19,9 +20,12 @@ import uuid
 
 from bson import DEFAULT_CODEC_OPTIONS
 from bson import CodecOptions
+from bson import DBRef
 from bson import Decimal128
+from bson import MinKey
 from bson import ObjectId
 from bson import Regex
+from bson import Timestamp
 from bson.binary import UuidRepresentation
 import pytest
 
@@ -752,6 +756,41 @@ async def test_a_row_reads_each_field_by_its_path_and_turns_bson_values_into_pyt
             'missing': None,
         }
     ]
+
+
+@MODES
+async def test_a_bson_value_with_no_json_form_is_shown_as_mongodb_extended_json(mode: str):
+    """SPEC-M1.25: binary data, a regular expression, a timestamp and MinKey have no JSON form of their own, so a row
+    shows each as MongoDB's relaxed Extended JSON, also inside a sub-document, and a DBRef as its document (its
+    ObjectId as text, as SPEC-M1.9 shows one). Catches a row the response
+    cannot be written from: each one made the answer a server error (bytes that are no UTF-8 too)."""
+    ref = ObjectId()
+    document = {
+        '_id': 1,
+        'blob': b'\x00\xff',
+        'meta': {
+            'pattern': Regex('^a.b', 'i'),
+            'stamp': Timestamp(1_700_000_000, 2),
+            'low': MinKey(),
+            'link': DBRef('people', ref),
+        },
+    }
+    rows = MongoTable('people', [Column('id', field='_id', type='number'), Column('blob'), Column('meta')])
+    response = await fetch(rows, request('id', 'blob', 'meta'), database(mode, document))
+    assert response.error is None
+    assert response.data == [
+        {
+            'id': 1,
+            'blob': {'$binary': {'base64': 'AP8=', 'subType': '00'}},
+            'meta': {
+                'pattern': {'$regularExpression': {'pattern': '^a.b', 'options': 'i'}},
+                'stamp': {'$timestamp': {'t': 1_700_000_000, 'i': 2}},
+                'low': {'$minKey': 1},
+                'link': {'$ref': 'people', '$id': str(ref)},
+            },
+        }
+    ]
+    assert json.loads(response.model_dump_json())['data'] == response.data
 
 
 # -- a column of several values (`many=True`, #489) ---

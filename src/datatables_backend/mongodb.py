@@ -28,9 +28,14 @@ from typing import assert_never
 from typing import cast
 
 import bson
+from bson import DBRef
 from bson import Decimal128
+from bson import MaxKey
+from bson import MinKey
 from bson import ObjectId
 from bson import Regex
+from bson import Timestamp
+from bson import json_util
 
 from ._plan import MAX_OPTIONS
 from ._plan import AnyEquals
@@ -1053,17 +1058,32 @@ def _get(document: Mapping[str, object], path: str) -> object:
     return node.get(last)
 
 
+#: The BSON values with no JSON form of their own: binary data (``bytes``, also when it is UTF-8, and ``Binary``), a
+#: regular expression, a timestamp, MinKey and MaxKey. A row shows each as MongoDB's relaxed Extended JSON.
+_EXTENDED_JSON = (bytes, Regex, re.Pattern, Timestamp, MinKey, MaxKey)
+
+
 def _plain(value: object) -> object:
-    """``value`` with each ``ObjectId`` as its hex text and each ``Decimal128`` as a ``Decimal``, inside sub-documents
-    and lists too, so the row is plain JSON-ready data."""
+    """``value`` with each BSON value as ``_scalar`` gives it and a ``DBRef`` as its document, inside sub-documents and
+    lists too, so the row is plain JSON-ready data."""
     match value:
-        case ObjectId():
-            return str(value)
-        case Decimal128():
-            return value.to_decimal()
+        case DBRef():
+            return _plain(value.as_doc())
         case Mapping():
             return {key: _plain(each) for key, each in cast('Mapping[str, object]', value).items()}
         case list():
             return [_plain(each) for each in cast('list[object]', value)]
         case _:
-            return value
+            return _scalar(value)
+
+
+def _scalar(value: object) -> object:
+    """An ``ObjectId`` as its hex text, a ``Decimal128`` as a ``Decimal``, a value of ``_EXTENDED_JSON`` as MongoDB's
+    relaxed Extended JSON, and any other value as it is."""
+    if isinstance(value, ObjectId):
+        return str(value)
+    if isinstance(value, Decimal128):
+        return value.to_decimal()
+    if isinstance(value, _EXTENDED_JSON):
+        return cast('object', json_util.default(value, json_options=json_util.RELAXED_JSON_OPTIONS))
+    return value

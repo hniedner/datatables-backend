@@ -339,7 +339,9 @@ response = await people.fetch(params, AsyncMongoClient('mongodb://localhost:2701
 ```
 
 `scope` and `base_filter` are filter documents, as `find` takes them. A row shows each declared field, a dotted path
-read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Decimal`; searching or listing a field
+read through sub-documents, an `ObjectId` as its text, a Decimal128 as a `Decimal`, a DBRef as its document and any
+other value with no JSON form (binary data, a regular expression, a timestamp, MinKey, MaxKey) as MongoDB's relaxed
+Extended JSON, such as `{"$binary": {"base64": "AP8=", "subType": "00"}}`; searching or listing a field
 of ObjectIds is not supported ([its entry](databases.md#a-field-of-objectids-is-shown-but-not-searched-or-listed)). A
 date is matched only when it is stored as a BSON date. MongoDB's own answers, its case folding among them, are in
 [databases.md](databases.md#mongodb). CI runs MongoDB 9.0.9 and 8.0.40.
