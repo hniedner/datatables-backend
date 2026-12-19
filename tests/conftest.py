@@ -1,12 +1,15 @@
 import asyncio
 from collections.abc import AsyncIterator
+from collections.abc import Awaitable as AwaitableOf
 from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC
 from datetime import date
 from datetime import datetime
 import gc
+import json
 import os
 from pathlib import Path
 import re
@@ -519,6 +522,66 @@ def logged_text(caplog: pytest.LogCaptureFixture) -> str:
             for record in caplog.records
         ]
     )
+
+
+@dataclass
+class Wrapped:
+    """A dataclass a row hook may return a cell of, holding bytes that are not UTF-8."""
+
+    blob: bytes
+
+
+class WrappedModel(BaseModel):
+    """A Pydantic model a row hook may return a cell of, holding bytes that are not UTF-8."""
+
+    blob: bytes
+
+
+#: Cells a row hook may return, each holding bytes that are no UTF-8 (no JSON form as they are), by what they are
+HOOK_CELLS: dict[str, Callable[[], object]] = {
+    'bytes': lambda: b'\x00\xff',
+    'set': lambda: {b'\x00\xff'},
+    'frozenset': lambda: frozenset({b'\x00\xff'}),
+    'dict-bytes-key': lambda: {b'\x00\xff': 1},
+    'dataclass': lambda: Wrapped(b'\x00\xff'),
+    'model': lambda: WrappedModel(blob=b'\x00\xff'),
+}
+
+
+def _written(response: Any) -> None:
+    json.loads(response.model_dump_json())
+    response.to_dict()
+
+
+def _refusal(error: Exception, column: str) -> str | None:
+    """None where ``error`` is a clear refusal (it names the ``column`` and `RowHooks`), else what it says. Pydantic
+    wraps an error raised while it writes an answer in its own class, so the message decides, not the class: a bare
+    "Unable to serialize unknown type" names neither."""
+    message = str(error)
+    if f'"{column}"' in message and 'RowHooks' in message:
+        return None
+    return f'{type(error).__name__}: {message[:160]}'
+
+
+def unwritten(fetch: Callable[[], Any], column: str) -> str | None:
+    """SPEC-R1.3's outcome of ``fetch``, an answer, as what is wrong with it, or None when it is right: the answer is
+    written by `model_dump_json()` (as JSON that parses) and `to_dict()`, or the fetch or the dump fails with an error
+    that names the declared ``column`` and the fix (`RowHooks(shape=...)`). A bare Pydantic serialisation error ("Unable to serialize unknown type"), or any
+    error that names neither, is wrong. It does not look for the value's Python type in the message."""
+    try:
+        _written(fetch())
+    except Exception as error:  # the outcome of every type's failure, in one run
+        return _refusal(error, column)
+    return None
+
+
+async def unwritten_async(fetch: Callable[[], AwaitableOf[Any]], column: str) -> str | None:
+    """``unwritten`` for an async fetch."""
+    try:
+        _written(await fetch())
+    except Exception as error:  # the outcome of every type's failure, in one run
+        return _refusal(error, column)
+    return None
 
 
 def request(

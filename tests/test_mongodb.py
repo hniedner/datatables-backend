@@ -41,9 +41,11 @@ from datatables_backend import TotalCache
 from datatables_backend import parse_request
 from datatables_backend.mongodb import MongoTable
 
+from .conftest import HOOK_CELLS
 from .conftest import criterion
 from .conftest import many
 from .conftest import request
+from .conftest import unwritten
 
 COLUMNS = [
     Column('name'),
@@ -823,6 +825,24 @@ async def test_a_row_hook_receives_bson_values_as_pymongo_gives_them(mode: str):
     response = await fetch(table, request('id', 'blob', 'pattern'), database(mode, document))
     assert seen == [{'id': 1, 'blob': b'\x00\xff', 'pattern': Regex('^a', 'i')}]
     assert response.data == [{'id': 1, 'blob': '00ff'}]
+
+
+@pytest.mark.parametrize('cell', HOOK_CELLS)
+def test_a_cell_a_row_hook_returns_is_written_or_refused_with_the_fix(cell: str):
+    """SPEC-R1.3: a hook returns a cell holding bytes that are not UTF-8 (bytes, a set or frozenset of them, a dict
+    keyed by them, a dataclass or a model that holds them). Every answer the library builds is written: the cell
+    in a form that is faithful (bytes, and what holds them, as hex; PRD-R1), or the fetch fails with an error that names
+    the declared column and `RowHooks(shape=...)`, never Pydantic's bare serialisation error. Reading: a set has no
+    faithful order, but its members do have a form, so either outcome passes; where unsure the clear error is the
+    better one."""
+    hooked = MongoTable(
+        'people',
+        [Column('id', field='_id', type='number'), Column('blob')],
+        row_hooks=RowHooks(shape=lambda row: {**row, 'blob': HOOK_CELLS[cell]()}),
+    )
+    document = {'_id': 1, 'blob': 'x'}
+    db = database('sync', document)
+    assert unwritten(lambda: hooked.fetch_sync(request('id', 'blob'), db), 'blob') is None  # type: ignore[arg-type]
 
 
 # -- a column of several values (`many=True`, #489) ---

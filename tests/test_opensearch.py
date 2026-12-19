@@ -39,6 +39,7 @@ from datatables_backend.opensearch import SearchTable
 from datatables_backend.opensearch import partial_answer
 
 from .conftest import ERROR_CODES
+from .conftest import HOOK_CELLS
 from .conftest import KIND_BOUNDS
 from .conftest import NUMBER_EDGES
 from .conftest import AsyncStore
@@ -57,6 +58,7 @@ from .conftest import logged_text
 from .conftest import nested
 from .conftest import number_edge
 from .conftest import request
+from .conftest import unwritten
 
 SHARDS = {'total': 2, 'successful': 2, 'failed': 0}
 COLUMNS = [
@@ -2361,6 +2363,23 @@ def test_a_row_shaped_through_a_model_carries_the_field_the_model_adds():
     rows = shaped.fetch_sync(request(*NAMES), Client(hits=HITS)).data
     assert [(row['id'], row['label']) for row in rows] == [('a', 'label a'), ('b', 'label b')]
     assert all(set(row) == {*NAMES, 'label'} for row in rows)
+
+
+@pytest.mark.parametrize('cell', HOOK_CELLS)
+def test_a_cell_a_row_hook_returns_is_written_or_refused_with_the_fix(cell: str):
+    """SPEC-R1.3: a hook returns a cell holding bytes that are not UTF-8 (bytes, a set or frozenset of them, a dict
+    keyed by them, a dataclass or a model that holds them). Every answer the library builds is written: the cell
+    in a form that is faithful (bytes, and what holds them, as hex; PRD-R1), or the fetch fails with an error that names
+    the declared column and `RowHooks(shape=...)`, never Pydantic's bare serialisation error. Reading: a set has no
+    faithful order, but its members do have a form, so either outcome passes; where unsure the clear error is the
+    better one."""
+    hooked = SearchTable(
+        'docs',
+        [IndexColumn('id', text='keyword'), Column('blob')],
+        unique_key='id',
+        row_hooks=RowHooks(shape=lambda row: {**row, 'blob': HOOK_CELLS[cell]()}),
+    )
+    assert unwritten(lambda: hooked.fetch_sync(request('id', 'blob'), Client(hits=HITS)), 'blob') is None
 
 
 def test_the_row_id_hook_adds_dt_rowid_and_without_it_no_row_has_one():
