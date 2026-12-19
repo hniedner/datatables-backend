@@ -28,9 +28,16 @@ from typing import assert_never
 from typing import cast
 
 import bson
+from bson import Binary
+from bson import DBRef
 from bson import Decimal128
+from bson import MaxKey
+from bson import MinKey
 from bson import ObjectId
 from bson import Regex
+from bson import Timestamp
+from bson import json_util
+from bson.datetime_ms import DatetimeMS
 
 from ._plan import MAX_OPTIONS
 from ._plan import AnyEquals
@@ -458,7 +465,9 @@ class MongoTable:
         self, params: DTParams, documents: Sequence[Mapping[str, object]], total: int, counted: tuple[int, bool | None]
     ) -> DTResponse:
         """The answer: ``counted`` is ``recordsFiltered`` and ``recordsFilteredBounded`` (``_bounded``)."""
-        data = [self._row_hooks.apply(self._row(document)) for document in documents]
+        data = [
+            cast('dict[str, object]', _json_ready(self._row_hooks.apply(self._row(document)))) for document in documents
+        ]
         filtered, bounded = counted
         return DTResponse(
             draw=params.draw, recordsTotal=total, recordsFiltered=filtered, recordsFilteredBounded=bounded, data=data
@@ -1055,7 +1064,7 @@ def _get(document: Mapping[str, object], path: str) -> object:
 
 def _plain(value: object) -> object:
     """``value`` with each ``ObjectId`` as its hex text and each ``Decimal128`` as a ``Decimal``, inside sub-documents
-    and lists too, so the row is plain JSON-ready data."""
+    and lists too: the row the hooks receive."""
     match value:
         case ObjectId():
             return str(value)
@@ -1067,3 +1076,44 @@ def _plain(value: object) -> object:
             return [_plain(each) for each in cast('list[object]', value)]
         case _:
             return value
+
+
+#: The BSON values no response can be written from: a regular expression, a timestamp, MinKey, MaxKey, a date outside
+#: Python's (``DatetimeMS``, under the codec option ``datetime_conversion``) and binary data of a subtype other than 0
+#: (a ``Binary``); binary data of subtype 0, which PyMongo gives as ``bytes``, too unless it is UTF-8, which the
+#: response writes as its text.
+_EXTENDED_JSON = (bytes, Regex, Timestamp, MinKey, MaxKey, DatetimeMS)
+
+
+def _json_ready(value: object) -> object:
+    """A shaped row (``RowHooks.apply``) with each BSON value no response can be written from as MongoDB's relaxed
+    Extended JSON (``_EXTENDED_JSON``) and a ``DBRef`` as its document, inside sub-documents and lists too. It runs
+    after the hooks, so a hook receives these values as PyMongo gives them, and a value that was answered before is
+    answered the same."""
+    match value:
+        case Mapping():
+            return {key: _json_ready(each) for key, each in cast('Mapping[str, object]', value).items()}
+        case list():
+            return [_json_ready(each) for each in cast('list[object]', value)]
+        case DBRef():
+            return _json_ready(_plain(value.as_doc()))
+        case _:
+            return _extended_json(value)
+
+
+def _extended_json(value: object) -> object:
+    """``value`` as MongoDB's relaxed Extended JSON where it is one of ``_EXTENDED_JSON``, else as it is."""
+    if not isinstance(value, _EXTENDED_JSON) or (isinstance(value, bytes) and _text(value)):
+        return value
+    return cast('object', json_util.default(value, json_options=json_util.RELAXED_JSON_OPTIONS))
+
+
+def _text(data: bytes) -> bool:
+    """Whether ``data`` is binary data of subtype 0 that is UTF-8, which the response writes as its text."""
+    if isinstance(data, Binary) and data.subtype != 0:
+        return False
+    try:
+        _ = data.decode()
+    except UnicodeDecodeError:
+        return False
+    return True
