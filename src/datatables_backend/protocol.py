@@ -767,8 +767,9 @@ def _readable(value: object) -> object:
 
 def _readable_mapping(mapping: dict[object, object]) -> dict[object, object]:
     """``_readable`` for a mapping: itself when it holds no binary value, and also when two of its keys would read
-    alike once binary keys are text (``{b'a': 1, 'a': 2}``), so that no entry is dropped; a key that is not UTF-8 then
-    fails the JSON dump, naming the column. Its keys are looked at by their type alone."""
+    alike once binary keys are text. A key that is not UTF-8 (``{b'\\xff': 1, 'ff': 2}``) then fails the JSON dump,
+    naming the column, where hex would drop an entry; a UTF-8 key (``{b'a': 1, 'a': 2}``) is merged as Pydantic writes
+    it. Its keys are looked at by their type alone."""
     if _BINARY_TYPES.isdisjoint(map(type, mapping)) and not any(isinstance(each, _WALKED) for each in mapping.values()):
         return mapping
     changed = {_readable(key): _readable(each) for key, each in mapping.items()}
@@ -809,7 +810,9 @@ def _unwritable_value(cell: object) -> object:
 
 
 #: What Pydantic's message says of a value that has no JSON form: an unknown type, or bytes that are not UTF-8
-_NO_JSON_FORM = ('Unable to serialize unknown type', 'invalid utf-8')
+#: ("invalid utf-8 sequence ...", a key's "...: invalid utf-8", a cut sequence's "incomplete utf-8 byte sequence ...").
+#: Python's own codec never says "invalid utf-8", so an app serializer's decode error is not taken for one
+_NO_JSON_FORM = ('Unable to serialize unknown type', 'invalid utf-8', 'incomplete utf-8')
 
 
 def _no_json_form(error: Exception) -> bool:

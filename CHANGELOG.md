@@ -15,8 +15,9 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   failure inside a serializer of the app's own stays Pydantic's own error.
 - A binary value that is not UTF-8 inside a set or a frozenset (a pickled value, a row hook's) or as a mapping's key
   made the answer a server error. It is now written as hex, and as its text where it is UTF-8, like any other binary
-  value; such a set is written as a list, so two members that read alike are both kept. A mapping whose keys would
-  read alike that way is left as it is, so no entry is dropped.
+  value; such a set is written as a list, so two members that read alike are both kept. A mapping whose binary key
+  would read as hex like one of its text keys (`{b'\xff': 1, 'ff': 2}`) fails the JSON dump naming the column,
+  rather than dropping an entry.
 
 ## [1.5.2] - 2026-12-19
 

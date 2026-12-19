@@ -26,6 +26,8 @@ from datatables_backend import parse_request
 from datatables_backend.protocol import InvalidFilterError
 
 from .conftest import BRACKETED
+from .conftest import Wrapped
+from .conftest import WrappedModel
 from .conftest import cost
 from .conftest import form_request
 from .conftest import logged_text
@@ -1924,12 +1926,16 @@ def test_a_dumps_include_and_exclude_reach_inside_the_rows():
 
 def test_a_cell_no_json_can_hold_is_refused_naming_its_column_its_type_and_the_fix():
     """SPEC-R1.3: a value Pydantic cannot write made the dump fail with "Unable to serialize unknown type", which names
-    neither the column nor what to do; the message names the column, the innermost value's type and the fix."""
+    neither the column nor what to do; the message names the column, the innermost value's type (inside a mapping, a
+    list and a tuple) and the fix, wherever on the page the value is."""
 
     class Stamp:
         """A value of an app's own type that Pydantic does not know."""
 
-    answer = DTResponse(draw=1, data=[{'id': 1, 'stamp': {'at': [Stamp()]}}])
+    answer = DTResponse(
+        draw=1,
+        data=[{'id': 1, 'stamp': None, 'note': 'a'}, {'id': 2, 'stamp': {'at': [(Stamp(),)]}, 'note': 'b'}],
+    )
     with pytest.raises(PydanticSerializationError) as refused:
         answer.model_dump_json()
     assert (
@@ -1937,6 +1943,19 @@ def test_a_cell_no_json_can_hold_is_refused_naming_its_column_its_type_and_the_f
         '<locals>.Stamp, which no JSON can hold. Cast the column in SQL (or the field in the index or collection) to '
         'a type the database writes as text or a number, or shape the value with RowHooks(shape=...).'
     ) in str(refused.value)
+
+
+@pytest.mark.parametrize('blob', [b'\x00\xff', b'abc\xe2\x82'], ids=['not-utf-8', 'cut-utf-8'])
+@pytest.mark.parametrize('holder', [Wrapped, WrappedModel], ids=['dataclass', 'model'])
+def test_a_dataclass_or_a_model_holding_bytes_not_utf_8_is_refused_naming_its_column(holder: Any, blob: bytes):
+    """SPEC-R1.3: the library does not look into a dataclass or a model, so bytes inside one that are not UTF-8 (or a
+    UTF-8 sequence cut short, which Pydantic words otherwise) fail the dump naming the column and the fix, not with a
+    bare UnicodeDecodeError."""
+    answer = DTResponse(draw=1, data=[{'blob': holder(blob=blob)}])
+    with pytest.raises(
+        PydanticSerializationError, match=r'The column "blob" holds a Wrapped.*RowHooks\(shape=\.\.\.\)'
+    ):
+        answer.model_dump_json()
 
 
 class Pair(NamedTuple):

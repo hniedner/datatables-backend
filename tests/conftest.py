@@ -540,43 +540,12 @@ class WrappedModel(BaseModel):
     blob: bytes
 
 
-#: What `written_cell` answers for a cell whose dump fails with an error that names the column and the fix
-REFUSED = 'refused, naming the column and RowHooks(shape=...)'
-
-#: Cells a row hook may return, each holding bytes that are no UTF-8 (no JSON form as they are), by what they are, with
-#: what the answer writes for each: the bytes as hex (PRD-R1), or REFUSED inside a dataclass or a model, which the
-#: library does not look into
-HOOK_CELLS: dict[str, tuple[Callable[[], object], object]] = {
-    'bytes': (lambda: b'\x00\xff', '00ff'),
-    'set': (lambda: {b'\x00\xff'}, ['00ff']),
-    'frozenset': (lambda: frozenset({b'\x00\xff'}), ['00ff']),
-    'dict-bytes-key': (lambda: {b'\x00\xff': 1}, {'00ff': 1}),
-    'dataclass': (lambda: Wrapped(b'\x00\xff'), REFUSED),
-    'model': (lambda: WrappedModel(blob=b'\x00\xff'), REFUSED),
-}
-
-
-def written_cell(fetch: Callable[[], Any], column: str) -> object:
-    """What the answer of ``fetch`` writes for ``column`` in its first row by `model_dump_json()`, after `to_dict()`
-    did not fail either; REFUSED where the fetch or the dump fails with an error that names the ``column`` and the fix.
-    Any other error is raised."""
-    try:
-        response = fetch()
-        response.to_dict()
-        written = json.loads(response.model_dump_json())
-    except Exception as error:  # a refusal is one outcome; any other error is the test's failure
-        if _refusal(error, column) is None:
-            return REFUSED
-        raise
-    return written['data'][0][column]
-
-
 def _written(response: Any) -> None:
     json.loads(response.model_dump_json())
     response.to_dict()
 
 
-def _refusal(error: Exception, column: str) -> str | None:
+def refusal(error: Exception, column: str) -> str | None:
     """None where ``error`` is a clear refusal (it names the ``column`` and `RowHooks`), else what it says. Pydantic
     wraps an error raised while it writes an answer in its own class, so the message decides, not the class: a bare
     "Unable to serialize unknown type" names neither."""
@@ -594,7 +563,7 @@ def unwritten(fetch: Callable[[], Any], column: str) -> str | None:
     try:
         _written(fetch())
     except Exception as error:  # the outcome of every type's failure, in one run
-        return _refusal(error, column)
+        return refusal(error, column)
     return None
 
 
@@ -603,7 +572,7 @@ async def unwritten_async(fetch: Callable[[], AwaitableOf[Any]], column: str) ->
     try:
         _written(await fetch())
     except Exception as error:  # the outcome of every type's failure, in one run
-        return _refusal(error, column)
+        return refusal(error, column)
     return None
 
 
