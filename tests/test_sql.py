@@ -8555,9 +8555,9 @@ def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_
     session.execute(values.insert(), [{'id': 1}])
     names = [f'c{number}' for number in range(len(sql_types))]
     table = SQLTable(values, [Column('id'), *(Column(name, type='string') for name in names)])
-    bodies = [
-        body
-        for name in names
+    cases = [
+        (sql_type, body)
+        for name, sql_type in zip(names, sql_types, strict=True)
         for value in ('abc', '10.0.0.1')
         for body in (
             {'column_search': {name: {'value': f'^{value}$', 'regex': True}}},
@@ -8565,5 +8565,11 @@ def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_
             {'searchPanes': {name: [value]}},
         )
     ]
-    codes = {table.fetch_sync(request('id', *names, **body), session).errorCode for body in bodies}
-    assert codes <= {None, *ERROR_CODES}, codes
+    raised, codes = [], set()
+    for sql_type, body in cases:
+        try:
+            with session.begin_nested():  # a failure leaves the table for the next case
+                codes.add(table.fetch_sync(request('id', *names, **body), session).errorCode)
+        except DBAPIError as error:  # every type's failure in one run
+            raised.append((repr(sql_type), body, str(error.orig)[:80]))
+    assert (raised, codes <= {None, *ERROR_CODES}) == ([], True), (raised, codes)

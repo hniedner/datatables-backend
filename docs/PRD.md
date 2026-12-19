@@ -2330,6 +2330,16 @@ decides. Each difference is stated here; every other answer is the same.
   PostgreSQL, MySQL and MariaDB answer.
   - **Between:** Oracle and PostgreSQL, MySQL, MariaDB
   - **Requirement:** PRD-F25
+- On Oracle an `INTEGER` column, which Oracle's reflection gives SQLAlchemy's generic `INTEGER` though it is a
+  `NUMBER(38)`, is bounded as 32 bits, as the declared type is on every database: `= 3000000000` is `invalid_number`
+  although a row may hold it. Declaring the column `BigInteger` or `Numeric(38, 0)` lifts the bound.
+  - **Between:** Oracle and the other SQL databases
+  - **Requirement:** PRD-F25
+- On Oracle a `BLOB` column takes no exact match and no search: Oracle compares no `BLOB` with `=` and casts none to
+  text, so the query fails. Declare such a column `searchable=False`; elsewhere a binary column is compared with the
+  value's UTF-8 bytes.
+  - **Between:** Oracle and the other SQL databases
+  - **Requirement:** PRD-F9
 - On OpenSearch 3.0 and 2.19, case folds for ASCII letters only in a substring search and in an exact match; from 3.1 on
   it folds letters outside ASCII too. So `äpf` and `=` `äpfel` find `ÄPFEL` from 3.1 on and not before. A whole word on
   an analysed column folds as its analyser does on every version: the word `äpfel` finds `ÄPFEL` everywhere.

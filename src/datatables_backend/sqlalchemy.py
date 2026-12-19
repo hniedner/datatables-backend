@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Collection
+from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from collections.abc import Sized
@@ -17,11 +18,13 @@ from datetime import UTC
 from datetime import date
 from datetime import datetime
 from decimal import Decimal
+import ipaddress
 import logging
 import math
 from typing import TYPE_CHECKING
 from typing import assert_never
 from typing import cast
+from typing import override
 import uuid
 
 from sqlalchemy import DOUBLE_PRECISION
@@ -1326,26 +1329,67 @@ def _folds(declared: Column, column: _Expr) -> bool:
 _NO_TEXT = (Integer, Numeric, Boolean, Date, DateTime, Time, INTERVAL)
 
 
+#: The SQL types an exact match sends the value to as it is, as any text is one they can hold or a value they read:
+#: text, an ``Enum``, a ``Uuid`` (whose value ``_typed`` reads), a ``TypeDecorator`` (which converts it itself) and an
+#: expression without a type
+_SENT_AS_IS = (String, Uuid, TypeDecorator, NullType)
+
+
+class _Addresses(Collection[object]):
+    """The values a PostgreSQL ``INET`` or ``CIDR`` column can match: an address as Python's ``ipaddress`` reads it
+    (a network with no host bits set, for a ``CIDR``). PostgreSQL refuses any other text with an error, and the text of
+    an address always carries its mask (``10.0.0.1/32``), so neither the text nor the column's own binder serves."""
+
+    def __init__(self, network: bool) -> None:
+        self._network: bool = network
+
+    @override
+    def __contains__(self, value: object) -> bool:
+        if not isinstance(value, str):
+            return False
+        try:
+            _ = ipaddress.ip_network(value) if self._network else ipaddress.ip_interface(value)
+        except ValueError:
+            return False
+        return True
+
+    @override
+    def __iter__(self) -> Iterator[object]:
+        return iter(())
+
+    @override
+    def __len__(self) -> int:
+        return 0
+
+
 def _as_sent(declared: Column, column: _Expr, dialect: Dialect) -> tuple[_Expr, Collection[object] | None]:
     """What a string column's exact match compares a value with, as sent, and the only values that can match, or
-    None for any.
+    None for any. A client's text never reaches a binder or a database that refuses it (#534).
 
-    A column that holds no text (``_NO_TEXT``) is compared as its text, as a search reads it: compared as it is
-    stored, PostgreSQL refuses a number, a boolean or a date beside text, MySQL turns ``abc`` into 0, and SQL Server
-    fails converting it. So is an array (PostgreSQL's ``ARRAY``), whose binder takes a list (#534). Any other column
-    is sent the value as it is, through its own binder (a JSON column writes it as JSON, PostgreSQL's ``MONEY`` and
-    network types read it); a binary one is sent its UTF-8 bytes (``_typed``). PostgreSQL refuses
-    to compare a native enum with any text that is none of its labels, and matches a label exactly, so only a label is
-    sent there; elsewhere an ``Enum`` is text, and its collation decides (PRD-D21). A hook's result is sent as the
-    hook returns it."""
+    Only a type any text suits is sent the value as it is (``_SENT_AS_IS``), and a binary one its UTF-8 bytes
+    (``_typed``). Any other column is compared as its text, as a search reads it: a number, a boolean or a date, which
+    PostgreSQL refuses beside text, MySQL turns ``abc`` into 0 for, and SQL Server fails converting, and a type the
+    library does not know, which may refuse text too (PostgreSQL's ``JSONB``, ``MONEY`` and ``BIT``, an ``ARRAY``):
+    there a match is the column's text, and the database uses no index for it. A PostgreSQL ``INET`` or ``CIDR`` is
+    compared as it is, with an address alone (``_Addresses``). PostgreSQL refuses to compare a native enum with any
+    text that is none of its labels, and matches a label exactly, so only a label is sent there; elsewhere an
+    ``Enum`` is text, and its collation decides (PRD-D21). A hook's result is sent as the hook returns it."""
     if declared.search_value is not None:
         return column, None
     sql_type: TypeEngine[object] = column.type
-    if isinstance(sql_type, _NO_TEXT) or _python_type(sql_type) is list:
+    name = type(sql_type).__name__
+    if name in {'INET', 'CIDR'} and dialect.name == 'postgresql':
+        return column, _Addresses(network=name == 'CIDR')
+    if not isinstance(sql_type, _SENT_AS_IS) and not _binary(sql_type):
         return cast('_Expr', _text(column)), None
     if isinstance(sql_type, Enum) and bool(getattr(sql_type, 'native_enum', False)) and dialect.name == 'postgresql':
         return column, cast('Enum', sql_type).enums
     return column, None
+
+
+def _binary(sql_type: TypeEngine[object]) -> bool:
+    """Whether a type holds bytes, which an exact match sends the value's UTF-8 bytes (``_typed``)."""
+    return _python_type(sql_type) is bytes and not isinstance(sql_type, TypeDecorator)
 
 
 def _text(column: _Expr) -> ColumnElement[str]:
@@ -1459,7 +1503,7 @@ def _typed(declared: Column, column: _Expr, value: object, *, listed: bool) -> o
     sql_type = column.type
     if declared.search_value is not None or not isinstance(value, str):
         return value
-    if _python_type(sql_type) is bytes and not isinstance(sql_type, TypeDecorator):  # which converts it itself
+    if _binary(sql_type):
         return value.encode()
     if not isinstance(sql_type, Uuid):
         return value
