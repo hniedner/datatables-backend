@@ -1850,7 +1850,7 @@ def test_a_key_repeated_in_other_spellings_with_empty_lists_still_counts_each_pa
 def test_a_starlette_multi_dict_is_read_in_one_pass():
     """SPEC-P1.1: a multi-dict is read through `multi_items()` where it has one. `getlist` per key scans every pair of
     a Starlette multi-dict, so 20,000 keys of an app's own cost 2.9 s. The pairs scanned are counted, not timed: one
-    pass reads each pair once (and `draw` once more), a `getlist` per key 400 million times."""
+    pass reads each pair once, a `getlist` per key 400 million times."""
     from starlette.datastructures import QueryParams
 
     class Scanned(QueryParams):
@@ -1869,4 +1869,4 @@ def test_a_starlette_multi_dict_is_read_in_one_pass():
 
     sent = [('draw', '1'), ('columns[0][data]', 'a'), *((f'app{number}', 'x') for number in range(20_000))]
     assert parse_request(Scanned(sent)).draw == 1
-    assert Scanned.pairs <= 2 * len(sent)
+    assert Scanned.pairs == len(sent)
