@@ -22,6 +22,7 @@ import math
 from typing import TYPE_CHECKING
 from typing import assert_never
 from typing import cast
+from typing import final
 import uuid
 
 from sqlalchemy import DOUBLE_PRECISION
@@ -54,6 +55,7 @@ from sqlalchemy import literal
 from sqlalchemy import not_
 from sqlalchemy import or_
 from sqlalchemy import select
+from sqlalchemy import true
 from sqlalchemy import type_coerce
 from sqlalchemy.dialects.mssql import DATETIMEOFFSET
 from sqlalchemy.dialects.oracle import BINARY_DOUBLE
@@ -108,6 +110,7 @@ from ._plan import check_name
 from ._plan import check_options
 from ._plan import check_searchbuilder_options
 from ._plan import check_single_values
+from ._plan import conditions_of
 from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
@@ -220,6 +223,37 @@ class _Statements:
     counts: dict[str, _Counts]
     #: The statements of the own list of each column whose list the answer carries (PRD-R8), by the column's name
     plain: dict[str, _Listed]
+    #: The request's filters hold more than ``_CACHED_CONDITIONS`` conditions: its statements are compiled afresh, not
+    #: kept in the engine's cache of compiled statements, where each distinct shape of such a request would hold about
+    #: a megabyte for the life of the process
+    heavy: bool = False
+
+
+#: The most conditions a request's statements hold and are still kept in the engine's cache of compiled statements: a
+#: statement of the 960 PRD-C17 allows compiles to about a megabyte, and the cache keeps 500 to 750 of them
+_CACHED_CONDITIONS = 64
+
+
+@final
+class _Uncached(ColumnElement[bool]):
+    """A condition that always holds and that SQLAlchemy cannot key, so a statement holding it is compiled each time it
+    runs and never kept in the engine's cache of compiled statements (``compiled_cache`` is a connection's option,
+    which a statement cannot set without changing the caller's connection)."""
+
+    inherit_cache = False
+    type = Boolean()
+
+
+@compiles(_Uncached)
+def _compile_uncached(_: _Uncached, compiler: SQLCompiler, **kw: object) -> str:
+    return compiler.process(true(), **kw)
+
+
+def _compiled_once[*Ts](statement: TypedReturnsRows[*Ts]) -> TypedReturnsRows[*Ts]:
+    """``statement``, compiled when it runs and not kept in the engine's cache of compiled statements."""
+    if isinstance(statement, Select):
+        return cast('TypedReturnsRows[*Ts]', cast('Select[object]', statement).where(_Uncached()))
+    return statement
 
 
 class _SyncSQL(SyncWaits):
@@ -227,9 +261,11 @@ class _SyncSQL(SyncWaits):
 
     def __init__(self, source: SyncSource) -> None:
         self.source: SyncSource = source
+        #: Run each statement without the engine's cache of compiled statements (``_Statements.heavy``)
+        self.uncached: bool = False
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
-        return self.source.execute(statement)
+        return self.source.execute(_compiled_once(statement) if self.uncached else statement)
 
 
 class _AsyncSQL(AsyncWaits):
@@ -237,9 +273,11 @@ class _AsyncSQL(AsyncWaits):
 
     def __init__(self, source: AsyncSource) -> None:
         self.source: AsyncSource = source
+        #: As ``_SyncSQL.uncached``
+        self.uncached: bool = False
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
-        return await self.source.execute(statement)
+        return await self.source.execute(_compiled_once(statement) if self.uncached else statement)
 
 
 #: The handle a flow runs its statements and reads its stores through; ``source`` is the caller's own, which the
@@ -362,6 +400,7 @@ class SQLTable:
         except InvalidFilterError as found:
             plain = self._plain(lists.columns(refused=True), scope, dialect)
             return await self._with_lists(refused(params, found), waits, lists, plain, {})
+        waits.uncached = statements.heavy
         total, counted = await self._counts(waits, statements)
         filtered, bounded = bounded_count(counted, self._bound, filters=not statements.unfiltered)
         if (refusal := too_many_rows(params, total, filtered, params.max_length, bounded)) is not None:
@@ -420,6 +459,7 @@ class SQLTable:
             all_rows=all_rows,
             counts=counts,
             plain=plain,
+            heavy=conditions_of(request) > _CACHED_CONDITIONS,
         )
 
     def _limits(self, scope: _Limit | None) -> list[_Limit]:

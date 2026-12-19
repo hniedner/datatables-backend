@@ -850,6 +850,11 @@ def _too_many_conditions(parts: Sequence[Filter | Group], mistakes: Mistakes) ->
     return True
 
 
+def conditions_of(request: Plan) -> int:
+    """The conditions ``request``'s filters hold, as PRD-C17's budget counts them."""
+    return sum(_conditions(part) for part in request.filters)
+
+
 def _conditions(node: Filter | Group) -> int:
     """The conditions ``node`` holds, as the budget counts them (PRD-C17): a word on a column, a value of a list (the
     empty entry too) and a range each count one, whatever the database makes of them. The tree is at most

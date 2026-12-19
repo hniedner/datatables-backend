@@ -8496,3 +8496,28 @@ def test_a_long_categorical_regex_is_read_in_memory_linear_in_its_length(session
         tracemalloc.stop()
     assert response.errorCode == code
     assert peak < 15_000_000  # the 1 MB value itself, a copy or two, and no more
+
+
+def test_heavy_requests_do_not_fill_the_engines_cache_of_compiled_statements(tmp_path: Path):
+    """SPEC-C17.7: each request of many conditions and a shape of its own (here 10 to 16 words over 59 columns, up to
+    944 conditions, and the global search moved over the columns) compiles to about a megabyte, which SQLAlchemy kept
+    in the engine's cache of compiled statements, 500 to 750 entries for the life of the process: 20 such requests
+    held 509 MB. A request over 64 conditions is compiled afresh; a light one still uses the cache."""
+    engine = create_engine(f'sqlite:///{tmp_path / "people.db"}')
+    people.metadata.create_all(engine)
+    names = [f'e{number}' for number in range(59)]
+    wide = SQLTable(people, [Column(name, field='email_address') for name in names])
+    words = LARGEST_WORDS.split()
+    cache = getattr(engine, '_compiled_cache')  # noqa: B009  # SQLAlchemy's own, which the finding measured
+    with Session(engine) as database_session:
+        for count in range(10, 17):
+            for searchable in (names, names[1:], names[2:]):
+                flags = {name: {'searchable': name in searchable} for name in names}
+                wide.fetch_sync(
+                    request(*names, flags=flags, search={'value': ' '.join(words[:count])}), database_session
+                )
+        heavy = len(cache) if cache is not None else 0
+        wide.fetch_sync(request(*names[:2], search={'value': 'ann'}), database_session)
+        light = len(cache) if cache is not None else 0
+    engine.dispose()
+    assert (heavy <= 3, light > heavy) == (True, True), (heavy, light)
