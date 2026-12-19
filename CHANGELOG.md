@@ -13,6 +13,9 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Documentation
 
+- On MongoDB, searching or listing a field of ObjectIds under a string column is stated as not supported, with the
+  `search_value` hook as the way to an exact match (#526).
+
 - The example's DataTables 3 pages, and the versions the coverage page lists as tested, move from DataTables 3.1.6 to
   3.1.8. The requests 3.1.8 sends on those pages, captured again, are the same as 3.1.6's.
 

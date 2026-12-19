@@ -57,6 +57,9 @@ past 9999).
 - A field that holds an array is not supported unless its column is declared `many=True`, which matches any element,
   shows a list and is not sorted by; undeclared, a filter matches its elements one by one, a list leaves the document
   out and an empty array sorts before a missing value ([the entries](databases.md#mongodb)).
+- Searching or listing a field that holds ObjectIds (or another non-string value such as a UUID `Binary`) under a
+  string column is not supported: the column shows and sorts each as its text, but its text conditions and option
+  lists read strings ([the entry](databases.md#a-field-of-objectids-is-shown-but-not-searched-or-listed)).
 
 ## Django
 

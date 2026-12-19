@@ -319,8 +319,9 @@ response = await people.fetch(params, AsyncMongoClient('mongodb://localhost:2701
 ```
 
 `scope` and `base_filter` are filter documents, as `find` takes them. A row shows each declared field, a dotted path
-read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Decimal`. A date is matched only when it
-is stored as a BSON date. MongoDB's own answers, its case folding among them, are in
+read through sub-documents, an `ObjectId` as its text and a Decimal128 as a `Decimal`; searching or listing a field
+of ObjectIds is not supported ([its entry](databases.md#a-field-of-objectids-is-shown-but-not-searched-or-listed)). A
+date is matched only when it is stored as a BSON date. MongoDB's own answers, its case folding among them, are in
 [databases.md](databases.md#mongodb). CI runs MongoDB 9.0.9 and 8.0.40.
 
 A field that holds several values, an array of scalars, is declared `many=True`:
