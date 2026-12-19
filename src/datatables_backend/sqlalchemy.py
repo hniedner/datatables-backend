@@ -21,6 +21,7 @@ from decimal import Decimal
 import ipaddress
 import logging
 import math
+import re
 from typing import TYPE_CHECKING
 from typing import assert_never
 from typing import cast
@@ -1334,6 +1335,10 @@ _NO_TEXT = (Integer, Numeric, Boolean, Date, DateTime, Time, INTERVAL)
 _SENT_AS_IS = (String, Uuid, TypeDecorator, NullType)
 
 
+#: An address as PostgreSQL's ``inet`` and ``cidr`` read it: digits, dots and colons, and a prefix length
+_ADDRESS = re.compile(r'[0-9A-Fa-f:.]+(?:/[0-9]{1,3})?')
+
+
 class _Addresses(Container[object]):
     """The values a PostgreSQL ``INET`` or ``CIDR`` column can match: an address as Python's ``ipaddress`` reads it
     (a network with no host bits set, for a ``CIDR``). PostgreSQL refuses any other text with an error, and the text of
@@ -1344,6 +1349,8 @@ class _Addresses(Container[object]):
 
     @override
     def __contains__(self, value: object) -> bool:
+        if not _ADDRESS.fullmatch(str(value)):  # Python reads a netmask (`/255.0.0.0`) and a scope (`%eth0`) too
+            return False
         try:
             _ = ipaddress.ip_network(str(value)) if self._network else ipaddress.ip_interface(str(value))
         except ValueError:
