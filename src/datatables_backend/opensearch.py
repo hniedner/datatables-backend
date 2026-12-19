@@ -27,6 +27,7 @@ from typing import TypedDict
 from typing import assert_never
 from typing import cast
 from typing import get_args
+import unicodedata
 
 from ._plan import MAX_OPTIONS
 from ._plan import AnyEquals
@@ -1455,36 +1456,58 @@ def _cased_beyond_ascii(value: str) -> bool:
     return any(not char.isascii() and _cased(char) for char in value)
 
 
+#: The characters ``asciifolding`` makes a ``*`` that no compatibility form of Unicode does: the low asterisk and the
+#: asterisk operator (Lucene's ``ASCIIFoldingFilter``); every other one it folds to a mark NFKC folds too.
+_FOLDED_TO_A_MARK = frozenset({chr(0x204E), chr(0x2217)})
+
+
 def _may_fold_to_a_wildcard(char: str) -> bool:
     r"""Whether a normalizer may make ``char`` a ``*``, ``?`` or ``\``, in the pattern of a ``wildcard`` query too,
     where it is then that query's own syntax; a backslash before it does not help there (measured for the fullwidth
-    forms, docs/decisions/003). Which characters a normalizer folds is the server's (``asciifolding`` makes the low
-    asterisk ``*``, NFKC the small question mark ``?``), so this is every character outside ASCII that is not
-    alphanumeric, cased or whitespace: no form of a letter, a digit or a space is one of the three marks."""
-    return not char.isascii() and not (char.isalnum() or _cased(char) or char.isspace())
+    forms, docs/decisions/003). It is computed, not listed: a character outside ASCII whose NFKC or NFKD form is one
+    of the three (the fullwidth, small and vertical forms), or one ``asciifolding`` makes ``*``. A character folded to
+    several (``⁇`` to ``??``) keeps its ``wildcard``: no form of query measured is right for it (PRD section 5)."""
+    if char.isascii():
+        return False
+    forms = {unicodedata.normalize('NFKC', char), unicodedata.normalize('NFKD', char)}
+    return char in _FOLDED_TO_A_MARK or not forms.isdisjoint({'*', '?', '\\'})
+
+
+def _bare(char: str) -> bool:
+    """Whether ``char`` goes into a ``regexp`` without a backslash (``_regexp`` says why each kind does)."""
+    if char.isalnum() or _cased(char) or char.isspace():
+        return True
+    if unicodedata.category(char)[0] == 'M' or unicodedata.category(char) == 'Cf':
+        return True
+    folded = unicodedata.normalize('NFKC', char)[:1]
+    return folded.isascii() and folded.isalnum()
 
 
 def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = False) -> _Query | None:
     """The whole string is ``value`` in any case, between the patterns ``before`` and ``after``; None for a value
     that keeps its ``term`` or ``wildcard`` query: one without a cased character outside ASCII (and, where ``marks``
-    is asked, without a mark that a ``wildcard`` could misread, ``_may_fold_to_a_wildcard``). A value is at most
+    is asked, without a character a ``wildcard`` could misread, ``_may_fold_to_a_wildcard``). A value is at most
     255 code points (PRD-F14), the longest measured as a ``regexp`` on every server: a pattern is then at most 768
     UTF-16 units, under the 1,000 of the default ``index.max_regex_length``.
 
     A character of ``value`` gets a backslash, also when it is outside ASCII: the server runs the pattern through
     the field's normalizer, which can make an ASCII bracket of a fullwidth one. The backslash makes it that
     character and nothing else, except where a normalizer turns one character into several (PRD section 5 states
-    that limit). Three kinds of character get none:
+    that limit). Five kinds of character get none (``_bare``):
 
     - an alphanumeric one, which is no operator of the syntax;
     - a cased one that is not alphanumeric (a circled letter): a normalizer can make it an ASCII letter, and a
       backslash before a letter is a class of the syntax or an error;
+    - one whose NFKC form starts with an ASCII letter or digit (``™``, ``㎗``), for the same reason;
     - whitespace, which is no operator either: a normalizer that trims takes a space at the end of the pattern and
-      would leave its backslash there, which is an error."""
+      would leave its backslash there, which is an error;
+    - a combining mark or a format character (an accent, a variation selector, a joiner), which a normalizer may
+      drop, leaving its backslash before what follows, or compose with the character before it. No such character
+      has a compatibility form that is an operator of the syntax."""
     wanted = _cased_beyond_ascii(value) or (marks and any(map(_may_fold_to_a_wildcard, value)))
     if not wanted:
         return None
-    literal = ''.join(char if char.isalnum() or _cased(char) or char.isspace() else f'\\{char}' for char in value)
+    literal = ''.join(char if _bare(char) else f'\\{char}' for char in value)
     return {'regexp': {field: {'value': f'{before}{literal}{after}', 'case_insensitive': True}}}
 
 

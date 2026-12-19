@@ -886,11 +886,11 @@ A word on analysed text is a `match_phrase`, which needs the token positions the
 A keyword field with a normalizer that folds to ASCII (`asciifolding`) turns some characters into `*`, `?` or `\`,
 in what it stores and in a search pattern, where they are then the pattern's own syntax. No request reads the
 mapping, and the start-up check does not see a normalizer (`_field_caps` does not report it). The library sends a substring search (the global search, a column search, `contains`, `starts`, `ends`
-and their negations) with a character outside ASCII that is not a letter, a digit or a space, such as the fullwidth
-`＊` (U+FF0A), the small `﹖` (U+FE56) or the low asterisk `⁎` (U+204E), in a form the server reads as that
-character, so it finds the rows holding the ASCII or the other character there. Which characters a normalizer folds
-is the server's, so every such character is sent that way, not a list of known marks. What is left is a limit of
-the library.
+and their negations) with a character whose compatibility form (NFKC or NFKD) is `*`, `?` or `\`, such as the
+fullwidth `＊` (U+FF0A) or the small `﹖` (U+FE56), or that `asciifolding` makes `*` (the low asterisk `⁎`, U+204E,
+and the asterisk operator `∗`, U+2217), in a form the server reads as that character, so it finds the rows holding
+the ASCII or the other character there. The set is computed from Unicode, not listed. Another symbol, such as `™`,
+`…` or `’`, keeps its `wildcard`. What is left is a limit of the library.
 
 - **What you see:**
   - A character the normalizer turns into several, as `⁇` (U+2047) into `??`, matches too much in a substring
