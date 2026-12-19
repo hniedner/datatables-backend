@@ -5462,6 +5462,7 @@ def join_of_values() -> Any:
         self_join_keeping_one_key,  # SPEC-D11.3: the alias's key is not kept
         join_of_a_table_valued_function,  # SPEC-D11.2
         join_of_values,  # SPEC-D11.2
+        lambda: self_join_keeping_one_key().alias('again'),  # SPEC-D11.3: found under an alias of the subquery too
     ],
     ids=[
         'table',
@@ -5478,6 +5479,7 @@ def join_of_values() -> Any:
         'self-join-keeping-one-key',
         'join-of-a-table-valued-function',
         'join-of-values',
+        'alias-of-a-self-join',
     ],
 )
 def test_a_source_that_has_no_unique_key_needs_one_declared(make_source: Callable[[], Any]):
