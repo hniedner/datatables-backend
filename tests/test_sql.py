@@ -8932,7 +8932,9 @@ def _types_of(dialect: str) -> list[TypeEngine[Any]]:
     }
     own['mariadb'] = own['mysql']
     kept = [] if dialect == 'oracle' else [LargeBinary()]  # Oracle's BLOB is a stated exception (docs/databases.md)
-    return [Float(), Opaque(), *kept, *own.get(dialect, [])]
+    # A type whose variant for the database is another: the variant is what the database stores and compares
+    variants = [String(40).with_variant(postgresql.INET(), 'postgresql').with_variant(oracle.BINARY_DOUBLE(), 'oracle')]
+    return [Float(), Opaque(), *kept, *variants, *own.get(dialect, [])]
 
 
 def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_raises(session: Session):
@@ -8941,7 +8943,8 @@ def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_
     search, a SearchBuilder `=` and a pane selection: each is answered, with rows, none or a user error's code, and
     none raises. Sent as it
     is, a type the library does not know reached its binder or the server, which refused it (a binary column's
-    binder, PostgreSQL's `INET`, `JSONB` and `MONEY`, Oracle's `BINARY_DOUBLE`): a server error caused by a value."""
+    binder, PostgreSQL's `INET`, `JSONB` and `MONEY`, Oracle's `BINARY_DOUBLE`): a server error caused by a value.
+    A `String` whose variant on the database is `INET` or `BINARY_DOUBLE` was classed by the `String`."""
     sql_types = _types_of(session.get_bind().dialect.name)
     values = Table(
         'dtb_test_stamps',
