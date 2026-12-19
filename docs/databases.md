@@ -395,6 +395,27 @@ unless an entry says otherwise.
   job.
 - **Requirement:** PRD-F25.
 
+### An `INTEGER` column is bounded as 32 bits, though Oracle's holds 38 digits
+
+- **What you see:** Oracle has no binary integer: its `INTEGER` and `SMALLINT` are a `NUMBER(38)`, which its
+  reflection gives SQLAlchemy's generic `INTEGER`. The library bounds a number by the declared SQLAlchemy type, alike
+  on every database (PRD-F25), so `= 3000000000` on such a column is `invalid_number` although a row may hold it.
+- **What to do:** declare the column `BigInteger` (64 bits) or `Numeric(38, 0)` in the table the app gives the
+  library.
+- **How it is known:** READ in SQLAlchemy's Oracle reflection (`NUMBER` with no precision and scale 0 is `INTEGER`)
+  and in `_integer_range`; not run on a server.
+- **Requirement:** PRD-F25.
+
+### A `BLOB` column takes no exact match and no search
+
+- **What you see:** Oracle compares no `BLOB` with `=` and casts none to text (`ORA-00932`), so an exact match on a
+  `LargeBinary` column, and a search over it, fail the query and raise. Other databases compare a binary column with
+  the UTF-8 bytes of the value (PRD-F9).
+- **What to do:** declare such a column `searchable=False`.
+- **How it is known:** INFERRED from the SQL the library writes for Oracle (`col = :p`, and `CAST(col AS VARCHAR2(...))`
+  for a search); not run on a server.
+- **Requirement:** PRD-F9.
+
 ### An aware value is written without its offset
 
 - **What you see:** python-oracledb writes an aware datetime's wall time and drops its offset, without converting it.

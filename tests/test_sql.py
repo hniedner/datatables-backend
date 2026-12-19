@@ -30,6 +30,7 @@ import weakref
 from pydantic import BaseModel
 import pytest
 from sqlalchemy import CHAR
+from sqlalchemy import JSON
 from sqlalchemy import BigInteger
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
@@ -39,6 +40,7 @@ from sqlalchemy import Enum
 from sqlalchemy import Float
 from sqlalchemy import Integer
 from sqlalchemy import Interval
+from sqlalchemy import LargeBinary
 from sqlalchemy import MetaData
 from sqlalchemy import Numeric
 from sqlalchemy import PrimaryKeyConstraint
@@ -86,6 +88,7 @@ from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.expression import ColumnElement
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
+from sqlalchemy.types import UserDefinedType
 
 from datatables_backend import USER_ERROR_CODES
 from datatables_backend import Column
@@ -8643,3 +8646,161 @@ async def test_the_async_fetch_answers_column_control_and_searchbuilder_lists_an
     too_many = await table.fetch(beyond, async_session, scope=scope)
     refused(too_many, 'page_out_of_range')
     assert column_control(too_many)['colour'] == [entry('blue'), entry('reddish')]
+
+
+def _numbers_table(
+    tmp_path: Path, sql_type: Any, values: list[Any], stored_type: Any = Numeric
+) -> tuple[Engine, Table]:
+    """A table of one number column holding ``values`` on SQLite, which stores what it is given, and the same table
+    declared with ``sql_type``, as the app would reflect or declare it on its own database."""
+    tmp_path.mkdir(exist_ok=True)
+    engine = create_engine(f'sqlite:///{tmp_path / "numbers.db"}')
+    stored = Table(
+        'dtb_test_numbers', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', stored_type)
+    )
+    stored.metadata.create_all(engine)  # SQLite writes no other dialect's type
+    with engine.begin() as connection:
+        connection.execute(stored.insert(), [{'id': index, 'n': value} for index, value in enumerate(values, 1)])
+    declared = Table(
+        'dtb_test_numbers', MetaData(), SQLColumn('id', Integer, primary_key=True), SQLColumn('n', sql_type)
+    )
+    return engine, declared
+
+
+@pytest.mark.parametrize('sql_type', [oracle.NUMBER(10, 2), oracle.NUMBER()], ids=['NUMBER(10,2)', 'NUMBER'])
+def test_an_oracle_number_is_compared_as_the_decimal_it_holds(tmp_path: Path, sql_type: Any):
+    """SPEC-F25.19 (#533): SQLAlchemy's `oracle.NUMBER`, which Oracle's reflection gives every NUMBER column, is both
+    a `Numeric` and an `Integer`; read as a 32-bit integer, `< 7.5` became `<= 7` and found nothing, `> 7.2` became
+    `>= 8`, and `= 3000000000` was refused. It is compared as a decimal."""
+    engine, numbers = _numbers_table(tmp_path, sql_type, [Decimal('12.50'), Decimal('7.25'), 3_000_000_000])
+    table = SQLTable(numbers, [Column('id'), Column('n')])
+    with Session(engine) as database_session:
+        found = {
+            condition: ids(table.fetch_sync(request('id', 'n', **criterion('n', condition, value)), database_session))
+            for condition, value in (('<', '7.5'), ('>', '7.2'), ('=', '3000000000'))
+        }
+    engine.dispose()
+    assert found == {'<': [2], '>': [1, 2, 3], '=': [3]}
+
+
+def test_duckdbs_wide_and_unsigned_integers_take_their_own_range(tmp_path: Path):
+    """SPEC-F25.20 (#533): duckdb_engine's UBIGINT and HUGEINT are plain `Integer`s with no unsigned flag; read as
+    32-bit, `= 3000000000` was refused. Each takes its own range: 3000000000 is found, and a negative number is no
+    UBIGINT's, which is the user's mistake."""
+    datatypes = pytest.importorskip('duckdb_engine.datatypes')
+    for sql_type in (datatypes.UBigInteger(), datatypes.HugeInteger(), datatypes.VarInt()):
+        engine, numbers = _numbers_table(tmp_path / type(sql_type).__name__, sql_type, [3_000_000_000, 7])
+        table = SQLTable(numbers, [Column('id'), Column('n')])
+        with Session(engine) as database_session:
+            assert ids(table.fetch_sync(request('id', 'n', **criterion('n', '=', '3000000000')), database_session)) == [
+                1
+            ]
+            negative = table.fetch_sync(request('id', 'n', **criterion('n', '=', '-1')), database_session)
+        engine.dispose()
+        assert negative.errorCode == ('invalid_number' if isinstance(sql_type, datatypes.UBigInteger) else None)
+
+
+@pytest.mark.parametrize(
+    ('sql_type', 'held', 'refused'), [(mssql.TINYINT(), 200, -1), (mysql.TINYINT(), -100, 200)], ids=['mssql', 'mysql']
+)
+def test_a_tinyint_takes_its_own_dialects_range(tmp_path: Path, sql_type: Any, held: int, refused: int):
+    """SPEC-F25.21 (#533): SQL Server's TINYINT (`mssql.TINYINT`) holds 0 to 255, MySQL's of the same name -128 to
+    127 unless it says it is unsigned. Read as MySQL's, SQL Server's `= 200` was refused although a row holds it."""
+    engine, numbers = _numbers_table(tmp_path, sql_type, [held, 7], stored_type=Integer)
+    table = SQLTable(numbers, [Column('id'), Column('n')])
+    with Session(engine) as database_session:
+        found = ids(table.fetch_sync(request('id', 'n', **criterion('n', '=', str(held))), database_session))
+        outside = table.fetch_sync(request('id', 'n', **criterion('n', '=', str(refused))), database_session)
+    engine.dispose()
+    assert (found, outside.errorCode) == ([1], 'invalid_number')
+
+
+@pytest.mark.parametrize('exact', ['^abc$', 'searchBuilder'])
+def test_an_exact_match_on_a_binary_column_compares_the_texts_bytes(tmp_path: Path, exact: str):
+    """SPEC-F9.21 (#534): a `LargeBinary` column was sent the client's text for its binder, which takes bytes and
+    raised (a `TypeError` in memoryview): a request became a server error. It is sent the text's UTF-8 bytes, so the
+    row that holds them matches, on every engine that compares bytes (Oracle's `BLOB` does not: docs/databases.md)."""
+    engine, values = _numbers_table(tmp_path, LargeBinary(), [b'abc', b'xyz'], LargeBinary())
+    table = SQLTable(values, [Column('id'), Column('n', type='string')])
+    body = (
+        criterion('n', '=', 'abc')
+        if exact == 'searchBuilder'
+        else {'column_search': {'n': {'value': exact, 'regex': True}}}
+    )
+    with Session(engine) as database_session:
+        response = table.fetch_sync(request('id', 'n', **body), database_session)
+    engine.dispose()
+    assert (response.errorCode, ids(response)) == (None, [1])
+
+
+class Opaque(UserDefinedType[Any]):
+    """A type of the app's own that says nothing of its values (no `python_type`), stored as text."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **_: Any) -> str:
+        return 'VARCHAR(20)'
+
+
+def _types_of(dialect: str) -> list[TypeEngine[Any]]:
+    """Column types of ``dialect`` whose binder or server may refuse a client's text, or that the library does not
+    know: every database's float and binary types, and each server's own."""
+    own: dict[str, list[TypeEngine[Any]]] = {
+        'postgresql': [
+            postgresql.INET(),
+            postgresql.CIDR(),
+            postgresql.MACADDR(),
+            postgresql.BIT(3),
+            postgresql.MONEY(),
+            postgresql.JSON(),
+            postgresql.JSONB(),
+            postgresql.ARRAY(String(10)),
+            postgresql.INTERVAL(),
+        ],
+        'mysql': [mysql.YEAR(), mysql.BIT(3), mysql.JSON(), mysql.SET('a', 'b')],
+        'mssql': [mssql.MONEY(), mssql.BIT()],
+        'oracle': [oracle.BINARY_DOUBLE(), oracle.RAW(16), oracle.INTERVAL()],
+        'sqlite': [JSON()],
+    }
+    own['mariadb'] = own['mysql']
+    kept = [] if dialect == 'oracle' else [LargeBinary()]  # Oracle's BLOB is a stated exception (docs/databases.md)
+    return [Float(), Opaque(), *kept, *own.get(dialect, [])]
+
+
+def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_raises(session: Session):
+    """SPEC-F9.22 (#534): the client's text `abc`, an address, and addresses Python reads and PostgreSQL does not (a
+    netmask, an IPv6 scope) reach a column of each type through a regex column
+    search, a SearchBuilder `=` and a pane selection: each is answered, with rows, none or a user error's code, and
+    none raises. Sent as it
+    is, a type the library does not know reached its binder or the server, which refused it (a binary column's
+    binder, PostgreSQL's `INET`, `JSONB` and `MONEY`, Oracle's `BINARY_DOUBLE`): a server error caused by a value."""
+    sql_types = _types_of(session.get_bind().dialect.name)
+    values = Table(
+        'dtb_test_stamps',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        *(SQLColumn(f'c{number}', sql_type) for number, sql_type in enumerate(sql_types)),
+    )
+    values.create(session.connection())
+    session.execute(values.insert(), [{'id': 1}])
+    session.commit()  # kept when a case fails and its transaction is rolled back
+    names = [f'c{number}' for number in range(len(sql_types))]
+    table = SQLTable(values, [Column('id'), *(Column(name, type='string') for name in names)])
+    cases = [
+        (sql_type, body)
+        for name, sql_type in zip(names, sql_types, strict=True)
+        for value in ('abc', '10.0.0.1', '10.0.0.1/255.0.0.0', 'fe80::1%1')
+        for body in (
+            {'column_search': {name: {'value': f'^{value}$', 'regex': True}}},
+            criterion(name, '=', value),
+            {'searchPanes': {name: [value]}},
+        )
+    ]
+    raised, codes = [], set()
+    for sql_type, body in cases:
+        try:
+            codes.add(table.fetch_sync(request('id', *names, **body), session).errorCode)
+        except DBAPIError as error:  # every type's failure in one run
+            session.rollback()
+            raised.append((repr(sql_type), body, str(error.orig)[:80]))
+    assert (raised, codes <= {None, *ERROR_CODES}) == ([], True), (raised, codes)
