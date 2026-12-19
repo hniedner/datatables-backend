@@ -79,10 +79,10 @@ async def list_users(params: DataTablesParams, session: SessionDep) -> dict[str,
 ```
 
 `users_table` is your SQLAlchemy `Table` with the columns `id`, `email` and `team` (a join or a subquery works too),
-and `SessionDep` is your dependency that yields an `AsyncSession`, such as
-`SessionDep = Annotated[AsyncSession, Depends(session)]` over `async def session(): async with AsyncSession(engine) as
-opened: yield opened` ([the example application][example-app] has both, on SQLite through `aiosqlite`);
-`fetch_sync` takes a `Session` or a `Connection`. On the page, point a DataTable at the
+and `SessionDep` is your dependency that yields an `AsyncSession`:
+`SessionDep = Annotated[AsyncSession, Depends(session)]`, where `session` is an async generator that opens
+`AsyncSession(engine)` with `async with` and yields it ([the example application][example-app] has the same pieces, `items_table` and `SessionDep`, on SQLite
+through `aiosqlite`); `fetch_sync` takes a `Session` or a `Connection`. On the page, point a DataTable at the
 route:
 
 ```js
@@ -175,8 +175,9 @@ The declaration limits the columns a client reaches, not the rows: to limit rows
 pass `scope` to `fetch` for one user ([usage][usage-scope]).
 
 - A client can search, sort or filter only the columns you declared; another name is refused as `invalid_filter`
-  ([the rule][rules-columns]). Every row holds every declared column, also one the page does not show: declare only
-  what the user may see, and filter by anything else in `base_filter` or `scope`.
+  ([the rule][rules-columns]). Unless `RowHooks(shape=...)` reshapes it, every row holds every declared column, also
+  one the page does not show: declare only what the user may see, and filter by anything else in `base_filter` or
+  `scope`.
 - Values reach SQL as bound parameters, OpenSearch and Elasticsearch as the values of structured queries, and MongoDB
   as the values of query documents, never as query text. A
   pattern built from a value has its special characters escaped; its limits are in section 5 of [the PRD][prd].

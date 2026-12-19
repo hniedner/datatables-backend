@@ -8,7 +8,8 @@ request, hands it to `parse_request`, and answers with what `fetch_sync` returns
 
 `Member` below is a model of your app, in an app listed in `INSTALLED_APPS`, with the fields `email`, `joined` and
 `is_active`; import it as you import any model (`from members.models import Member`). The view needs no setting
-beyond the `DATABASES` Django already uses, and no middleware.
+beyond the `DATABASES` Django already uses and no middleware of its own; a POST still needs Django's CSRF token
+under its default middleware (the CSRF item below).
 
 ```python
 import json
