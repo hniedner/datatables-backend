@@ -928,12 +928,27 @@ def _within_size(body: _Tree) -> None:
 
 
 def _counted(data: _Request) -> list[tuple[object, object]]:
-    """A flat request's pairs, refused before they are put together when more than ``_MAX_VALUES`` keys are under a
-    request parameter, each being at least one value (PRD-P22)."""
+    """A flat request's pairs, refused before they are put together when the keys under a request parameter hold more
+    than ``_MAX_VALUES`` segments: each segment becomes an object or a value (PRD-P22). A key of another shape is
+    left to ``_add``, which refuses it."""
     pairs = list(_items_of(data))
-    if sum(isinstance(key, str) and _head(key) in DTParams.model_fields for key, _ in pairs) > _MAX_VALUES:
-        raise _too_large()
+    counted = 0
+    for key, _ in pairs:
+        counted += _segments(key)
+        if counted > _MAX_VALUES:
+            raise _too_large()
     return pairs
+
+
+def _segments(key: object) -> int:
+    """The segments of a flat key under a request parameter (``columns[0][data]`` has three), else none."""
+    if not isinstance(key, str) or _head(key) not in DTParams.model_fields:
+        return 0
+    try:
+        path = _path(key)
+    except MalformedRequestError:  # refused by `_add` in its turn, as every key is read
+        return 1
+    return len(path) if path is not None else 0
 
 
 def _too_large() -> MalformedRequestError:

@@ -9,9 +9,12 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 - A request is refused as malformed (HTTP 422 in the FastAPI adapter) when it holds more than 1,024 columns or more
   than 16,384 values in all, before any part of it is read (PRD-P22). Before, a JSON body was read whatever it held,
-  and memory grew about 600 times its size (GHSA-6gxx-h2mv-fg2h).
-- A request over the budget of 960 conditions is refused before any of its conditions is built; on SQL a request of
-  30 KB took a second to refuse (GHSA-6gxx-h2mv-fg2h).
+  and memory grew about 600 times its size; a flat request is counted by the segments of its keys before they are put
+  together. A request over these bounds that was answered before (in full, or with `request_too_large`) is now refused
+  (GHSA-6gxx-h2mv-fg2h).
+- A request over the budget of 960 conditions builds no query, and its global, fixed and grouped searches are built
+  over all their columns only until the budget is passed; on SQL a request of 30 KB took a second to refuse, and one
+  of 23 KB held 100 MB in the plan (GHSA-6gxx-h2mv-fg2h).
 - The FastAPI adapter answers 422 to a JSON body that repeats a key, as to a form that does; JSON decoding kept the
   last value.
 

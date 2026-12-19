@@ -1756,3 +1756,15 @@ def test_a_tuple_of_columns_from_a_caller_in_the_process_is_bounded_as_a_list(sh
     columns = [{'data': f'c{index}'} for index in range(1025)]
     with pytest.raises(MalformedRequestError, match='more than 1024 columns'):
         parse_request({'draw': 1, 'columns': columns if shape == 'list' else tuple(columns)})
+
+
+@pytest.mark.parametrize('form', ['json', 'pairs'])
+def test_a_flat_request_is_counted_by_the_segments_of_its_keys(form: str):
+    """SPEC-P22.3: each segment of a flat key becomes an object or a value when the keys are put together, so a key is
+    counted as its segments. 16,000 keys of 31 segments (1.8 MB, under a JSON body too, where no form parser limits
+    the fields) were counted as 16,000 values, put together into half a million objects (180 MB), and only then
+    refused, for their 16,000 columns; counted by segments they are too large before anything is put together."""
+    pairs = [('draw', '1'), *((f'columns[{index}]' + '[a]' * 30, 'x') for index in range(16_000))]
+    body: Any = dict(pairs) if form == 'json' else pairs
+    with pytest.raises(MalformedRequestError, match='too large'):
+        parse_request(body)

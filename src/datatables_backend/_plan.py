@@ -872,30 +872,57 @@ def _global_searches(
     mistakes: Mistakes,
 ) -> tuple[Filter | Group, ...]:
     """The global search, its fixed searches and the grouped searches, in the order PRD-E3 reads them, each one more
-    filter joined by AND (PRD-F46); one with a mistake (kept in ``mistakes``) or with nothing to add is left out."""
+    filter joined by AND (PRD-F46); one with a mistake (kept in ``mistakes``) or with nothing to add is left out.
+
+    Once those built are over ``MAX_CONDITIONS``, each further one is built over one of its columns: it finds the same
+    mistakes of step 1, which come before ``request_too_large``, and the request is refused, so the conditions it would
+    add over every column are never built (a search costs words times columns; PRD-C17)."""
     found = _searchable_columns(params, declared, describe)
-    built: list[Filter | Group | None] = []
-    with mistakes.part():
-        built.append(_smart_search(params.search, found, SEARCH_CONTROL_CHARACTER, NO_SEARCHABLE_COLUMN))
-    for fixed in params.search.fixed:
+    parts: list[_Part] = [
+        (params.search, found, _GLOBAL_REASONS, _nothing),
+        *((Search(value=fixed.term), found, _FIXED_REASONS, _nothing) for fixed in params.search.fixed),
+        *(_group_part(group, params, declared, describe) for group in params.search.grouped),
+    ]
+    built: list[Filter | Group] = []
+    counted = 0
+    for search, columns, reasons, offered in parts:
+        within = counted <= MAX_CONDITIONS
         with mistakes.part():
-            built.append(_smart_search(Search(value=fixed.term), found, *_FIXED_REASONS))
-    for group in params.search.grouped:
-        with mistakes.part():
-            built.append(_group_search(group, params, declared, describe))
-    return tuple(search for search in built if search is not None)
+            made = _smart_search(
+                search, columns if within else _one_of(columns), *reasons, offered if within else _nothing
+            )
+            if made is not None:
+                built.append(made)
+                counted += _conditions(made)
+    return tuple(built)
 
 
+#: A search of the global row: its value, its columns, the reasons of its control character and of its having no
+#: column, and the refusal of a column it may not be on
+type _Part = tuple[Search, Sequence[Column], tuple[str, str], Callable[[], None]]
+#: The reasons of the global search's control character and of its having no column to search
+_GLOBAL_REASONS = (SEARCH_CONTROL_CHARACTER, NO_SEARCHABLE_COLUMN)
 #: The reasons of a fixed or grouped search's control character and of its having no column to search
 _FIXED_REASONS = (FIXED_CONTROL_CHARACTER, FIXED_NO_SEARCHABLE_COLUMN)
 
 
-def _group_search(
+def _nothing() -> None:
+    """No column to refuse."""
+
+
+def _one_of(columns: Sequence[Column]) -> list[Column]:
+    """One of ``columns``, a plain one where there is one, so that the cap of words is decided as over all of them
+    (PRD-D12 lifts it only where every column is hooked)."""
+    plain = [column for column in columns if column.search_value is None]
+    return (plain or list(columns))[:1]
+
+
+def _group_part(
     group: GroupedSearch,
     params: DTParams,
     declared: Mapping[str, Column],
     describe: Callable[[Column], Capabilities],
-) -> Filter | Group | None:
+) -> _Part:
     """A grouped search: the global search's rules over the request columns it lists, each once (PRD-F46). A column
     the server did not declare, or declares unsearchable, is refused as a column search on it is (PRD-F41), once the
     term is known to add something; the request's ``searchable`` is not read, since the server decides."""
@@ -907,7 +934,7 @@ def _group_search(
             _ = _filterable(column)
 
     found = [column for column in listed if column is not None and column.searchable and describe(column).searched]
-    return _smart_search(Search(value=group.term), found, *_FIXED_REASONS, offered=offered)
+    return Search(value=group.term), found, _FIXED_REASONS, offered
 
 
 def _smart_search(

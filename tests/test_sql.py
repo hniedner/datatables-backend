@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import time
+import tracemalloc
 from typing import Any
 from typing import get_args
 import uuid
@@ -5060,6 +5061,35 @@ def test_a_request_far_over_the_budget_is_refused_without_building_its_condition
     response = wide.fetch_sync(params, session)
     assert time.perf_counter() - started < 0.5
     assert response.errorCode == 'request_too_large'
+
+
+def test_the_plan_stops_building_a_global_search_once_it_is_over_the_budget(session: Session):
+    """SPEC-C17.6: 1,024 columns and a global search and 64 fixed searches of 16 words each over all of them, 23 KB:
+    the plan built all 1,064,960 conditions (1.5 s, 105 MB) before it counted them. Once the searches built are over
+    the budget, each further one is built over one column, which finds the same mistakes of step 1, so the answer is
+    the same. Memory is measured, as it does not depend on the machine: the plan held about 100 MB."""
+    names = [f'e{number}' for number in range(1024)]
+    wide = SQLTable(people, [Column(name, field='email_address') for name in names])
+    terms = [{'name': f'f{number}', 'term': LARGEST_WORDS} for number in range(64)]
+    params = request(*names, search={'value': LARGEST_WORDS, 'fixed': terms})
+    tracemalloc.start()
+    try:
+        response = wide.fetch_sync(params, session)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert response.errorCode == 'request_too_large'
+    assert peak < 20_000_000
+
+
+def test_a_mistake_of_step_1_after_the_budget_is_passed_is_still_the_answer(session: Session):
+    """SPEC-C17.6 with PRD-E3: a fixed search after the budget is passed is still read, so its control character is
+    the answer and not `request_too_large`, which comes last in step 1."""
+    names = [f'e{number}' for number in range(120)]
+    wide = SQLTable(people, [Column(name, field='email_address') for name in names])
+    terms = [{'name': 'f', 'term': 'ann'}, {'name': 'g', 'term': 'a\u0007b'.encode().decode('unicode_escape')}]
+    response = wide.fetch_sync(request(*names, search={'value': LARGEST_WORDS, 'fixed': terms}), session)
+    assert response.errorCode == 'invalid_character'
 
 
 @pytest.mark.parametrize(
