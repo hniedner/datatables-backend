@@ -1909,3 +1909,11 @@ def test_a_page_with_a_binary_cell_writes_its_other_cells_once():
     one-shot iterator a row hook returned spent the second time and write it as `[]`."""
     answer = DTResponse(draw=1, data=[{'ids': iter([1, 2]), 'b': b'\xff'}])
     assert json.loads(answer.model_dump_json())['data'] == [{'ids': [1, 2], 'b': 'ff'}]
+
+
+def test_a_dumps_include_and_exclude_reach_inside_the_rows():
+    """SPEC-R1.2: the binary rule writes the rows through Pydantic, so `include` and `exclude` inside `data` (and so
+    FastAPI's `response_model_include`) still apply; a serializer that returned the rows itself dropped them."""
+    answer = DTResponse(draw=1, data=[{'a': 1, 'b': b'\xff'}, {'a': 2, 'b': b'ok'}])
+    assert answer.model_dump(exclude={'data': {'__all__': {'b'}}})['data'] == [{'a': 1}, {'a': 2}]
+    assert answer.model_dump(include={'data': {0: {'b'}}})['data'] == [{'b': 'ff'}]

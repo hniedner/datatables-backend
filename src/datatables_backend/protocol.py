@@ -679,13 +679,14 @@ class DTResponse(_Model):
     searchBuilder: BuilderLists | None = None
 
     #: No return type, as for ``_leave_out_unset``: Pydantic would document it in place of the field's own
-    @field_serializer('data')
-    def _binary_as_text(self, data: list[dict[str, object]]):
+    @field_serializer('data', mode='wrap')
+    def _binary_as_text(self, data: list[dict[str, object]], handler: SerializerFunctionWrapHandler):
         """The rows with every binary value (``bytes``, ``bytearray``, ``memoryview``) as text, inside lists and
         mappings too (``_readable``), in every dump, ``to_dict()`` too, after every backend and row hook. ``data``
         itself keeps what the rows hold. The rows are walked once, before Pydantic writes them: a second pass after a
-        failed one would find a one-shot iterator of a row hook already spent."""
-        return _readable(data)
+        failed one would find a one-shot iterator of a row hook already spent. Pydantic's ``handler`` writes them, so a
+        dump's ``include`` and ``exclude`` inside ``data`` still apply."""
+        return cast('object', handler(_readable(data)))
 
     @classmethod
     def query_failed(cls, draw: int, message: str = 'The table query failed.') -> DTResponse:
