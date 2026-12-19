@@ -41,6 +41,8 @@ from pydantic import model_serializer
 from pydantic import model_validator
 from pydantic_core import ErrorDetails
 from pydantic_core import PydanticCustomError
+from pydantic_core import PydanticSerializationError
+from pydantic_core import to_json
 
 from .cache import check_at_least_one
 
@@ -685,8 +687,25 @@ class DTResponse(_Model):
         mappings too (``_readable``), in every dump, ``to_dict()`` too, after every backend and row hook. ``data``
         itself keeps what the rows hold. The rows are walked once, before Pydantic writes them: a second pass after a
         failed one would find a one-shot iterator of a row hook already spent. Pydantic's ``handler`` writes them, so a
-        dump's ``include`` and ``exclude`` inside ``data`` still apply."""
-        return cast('object', handler(_readable(data)))
+        dump's ``include`` and ``exclude`` inside ``data`` still apply.
+
+        Raises:
+            TypeError: a value no JSON can hold, naming its column, its type and the fix (PRD-R1); Pydantic reports it
+                inside its own ``PydanticSerializationError``.
+        """
+        rows = cast('list[dict[str, object]]', _readable(data))
+        try:
+            return cast('object', handler(rows))
+        except (PydanticSerializationError, UnicodeDecodeError):  # an unknown type; bytes no UTF-8 inside a model
+            unwritable = _unwritable(rows)
+            if unwritable is None:  # nothing a cell holds: raised for another reason, which is Pydantic's to report
+                raise
+            column, value = unwritable
+            raise TypeError(
+                f'The column "{column}" holds a {type(value).__qualname__}, which no JSON can hold. Cast the column in '
+                'SQL (or the field in the index or collection) to a type the database writes as text or a number, or '
+                'shape the value with RowHooks(shape=...).'
+            ) from None
 
     @classmethod
     def query_failed(cls, draw: int, message: str = 'The table query failed.') -> DTResponse:
@@ -707,26 +726,27 @@ class DTResponse(_Model):
         return {key: value for key, value in dumped.items() if value is not None or key not in _UNSET_LEFT_OUT}
 
 
-#: What ``_readable`` changes or looks into
-_WALKED = (bytes, bytearray, memoryview, dict, list, tuple)
+#: A binary value, and what ``_readable`` changes or looks into
+_BINARY = (bytes, bytearray, memoryview)
+_WALKED = (*_BINARY, dict, list, tuple, set, frozenset)
 
 
 def _readable(value: object) -> object:
     """``value`` with each binary value as its text where it is UTF-8, as Pydantic writes bytes, and as hex where it is
     not, which no JSON can hold as it is (PRD-R1): hex is how a person reads a hash, a ``BINARY(16)`` UUID or a
-    rowversion. A column that holds both kinds shows both. A list, tuple or dict that holds no binary value is
-    returned itself."""
+    rowversion. A column that holds both kinds shows both. A list, tuple, set or dict that holds no binary value, a
+    dict's keys included, is returned itself; one that does keeps its kind."""
     match value:
         case bytes() | bytearray() | memoryview():
             return _binary_text(bytes(cast('bytes', value)))
         case dict():
             return _readable_mapping(cast('dict[object, object]', value))
-        case list() | tuple():
-            items = cast('list[object] | tuple[object, ...]', value)
+        case list() | tuple() | set() | frozenset():
+            items = cast('list[object] | tuple[object, ...] | set[object] | frozenset[object]', value)
             read = [_readable(each) for each in items]
             if all(new is old for new, old in zip(read, items, strict=True)):
                 return items
-            return read if isinstance(items, list) else tuple(read)
+            return read if isinstance(items, list) else type(items)(read)
         case _:
             return value
 
@@ -734,10 +754,50 @@ def _readable(value: object) -> object:
 def _readable_mapping(mapping: dict[object, object]) -> dict[object, object]:
     """``_readable`` for a mapping: itself when it holds no binary value. A row of plain values, the most common one,
     is looked at once."""
-    if not any(isinstance(each, _WALKED) for each in mapping.values()):
+    if not any(isinstance(each, _WALKED) for each in mapping.values()) and not any(map(_is_binary, mapping)):
         return mapping
-    changed = {key: _readable(each) for key, each in mapping.items()}
-    return mapping if all(changed[key] is each for key, each in mapping.items()) else changed
+    changed = {_readable(key): _readable(each) for key, each in mapping.items()}
+    unchanged = len(changed) == len(mapping) and all(changed.get(key) is each for key, each in mapping.items())
+    return mapping if unchanged else changed
+
+
+def _is_binary(value: object) -> bool:
+    return isinstance(value, _BINARY)
+
+
+def _unwritable(rows: list[dict[str, object]]) -> tuple[str, object] | None:
+    """The first cell of ``rows`` that no JSON can hold, as its column and the value inside it that cannot be written,
+    or None; looked for only once writing the rows failed."""
+    for row in rows:
+        for column, cell in row.items():
+            value = _unwritable_value(cell)
+            if value is not _WRITABLE:
+                return str(column), value
+    return None
+
+
+#: What ``_unwritable_value`` answers for a value that JSON can hold
+_WRITABLE = object()
+
+
+def _unwritable_value(cell: object) -> object:
+    """The innermost value in ``cell`` that ``to_json`` cannot write, or ``_WRITABLE``."""
+    try:
+        _ = to_json(cell)
+    except (PydanticSerializationError, UnicodeDecodeError):
+        found = (_unwritable_value(each) for each in _inside(cell))
+        return next((each for each in found if each is not _WRITABLE), cell)
+    return _WRITABLE
+
+
+def _inside(cell: object) -> list[object]:
+    """What a mapping (its keys and values), a list, a tuple or a set holds; nothing for any other value."""
+    if isinstance(cell, dict):
+        mapping = cast('dict[object, object]', cell)
+        return [*mapping.keys(), *mapping.values()]
+    if isinstance(cell, list | tuple | set | frozenset):
+        return list(cast('Iterable[object]', cell))
+    return []
 
 
 def _binary_text(data: bytes) -> str:

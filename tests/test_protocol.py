@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel
 from pydantic import ValidationError
+from pydantic_core import PydanticSerializationError
 import pytest
 
 from datatables_backend import BuilderCriterion
@@ -1917,3 +1918,27 @@ def test_a_dumps_include_and_exclude_reach_inside_the_rows():
     answer = DTResponse(draw=1, data=[{'a': 1, 'b': b'\xff'}, {'a': 2, 'b': b'ok'}])
     assert answer.model_dump(exclude={'data': {'__all__': {'b'}}})['data'] == [{'a': 1}, {'a': 2}]
     assert answer.model_dump(include={'data': {0: {'b'}}})['data'] == [{'b': 'ff'}]
+
+
+def test_a_cell_no_json_can_hold_is_refused_naming_its_column_its_type_and_the_fix():
+    """SPEC-R1.3: a value Pydantic cannot write made the dump fail with "Unable to serialize unknown type", which names
+    neither the column nor what to do; the message names the column, the innermost value's type and the fix."""
+
+    class Stamp:
+        """A value of an app's own type that Pydantic does not know."""
+
+    answer = DTResponse(draw=1, data=[{'id': 1, 'stamp': {'at': [Stamp()]}}])
+    with pytest.raises(PydanticSerializationError) as refused:
+        answer.model_dump_json()
+    assert (
+        'The column "stamp" holds a test_a_cell_no_json_can_hold_is_refused_naming_its_column_its_type_and_the_fix.'
+        '<locals>.Stamp, which no JSON can hold. Cast the column in SQL (or the field in the index or collection) to '
+        'a type the database writes as text or a number, or shape the value with RowHooks(shape=...).'
+    ) in str(refused.value)
+
+
+def test_a_set_and_a_mapping_key_of_binary_values_are_written_as_text():
+    """SPEC-R1.3: a set (MySQL's `SET`, a pickled value) and a mapping's key hold binary values too, written as their
+    text or as hex like any other (SPEC-R1.2)."""
+    answer = DTResponse(draw=1, data=[{'flags': {b'\xff'}, 'by': {b'\xff': 1}}])
+    assert json.loads(answer.model_dump_json())['data'] == [{'flags': ['ff'], 'by': {'ff': 1}}]
