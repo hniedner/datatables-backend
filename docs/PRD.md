@@ -54,7 +54,8 @@ What exists (READ, researched 2026-11-19):
    SQLAlchemy 2 (async and sync), OpenSearch (async and sync clients), and Elasticsearch behind the same
    contract.
 2. A search, filter and order mean the same on every backend, and the same as DataTables' client-side search, except
-   where the database decides (section 5).
+   where the database decides (section 5). Search by meaning (PRD-F49) exists only on the tables PRD-D25 names; it is
+   not in the `SyncTable` / `AsyncTable` Protocols.
 3. Every user mistake is found before the page is queried and answered with a stable code and a fixed text that never
    quotes the input.
 
