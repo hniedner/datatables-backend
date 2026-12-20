@@ -5,7 +5,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
-## [1.6.0] - 2026-12-21
+## [1.6.0] - 2026-12-20
 
 This release adds `ranked=` to `fetch` and `fetch_sync` on every table, for a semantic search or any other ranking the
 app computes: the app passes the row keys it found, best first, and the table answers with those rows, under the base
