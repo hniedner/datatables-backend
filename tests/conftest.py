@@ -50,10 +50,12 @@ from sqlalchemy import MetaData
 from sqlalchemy import SmallInteger
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import cast as sql_cast
 from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.dialects import oracle
 from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Dialect
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -62,6 +64,9 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateColumn
 from sqlalchemy.sql.compiler import DDLCompiler
+from sqlalchemy.sql.elements import BindParameter
+from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.types import UserDefinedType
 
 from datatables_backend import Column
 from datatables_backend import DTParams
@@ -355,8 +360,20 @@ if SQL_URLS[0] and make_url(SQL_URLS[0]).get_backend_name() == 'duckdb':
 
 metadata = MetaData()
 #: `dtb_test_tags` and `dtb_test_stamps` are created by tests in test_sql.py, `dtb_test_tags` also by test_sql_ranked.py
-#: and the reference property, and `dtb_test_panes` by the option-list property (tests/test_reference_properties.py)
-TEST_TABLES = frozenset({'dtb_test_people', 'dtb_test_tags', 'dtb_test_stamps', 'dtb_test_panes'})
+#: and the reference property, and `dtb_test_panes` by the option-list property (tests/test_reference_properties.py);
+#: `dtb_test_vec_items` and `dtb_test_vec_keys` by tests/test_sql_vector.py and `dtb_test_vec_tags` by the reference
+#: property's vector leg, on PostgreSQL with pgvector only
+TEST_TABLES = frozenset(
+    {
+        'dtb_test_people',
+        'dtb_test_tags',
+        'dtb_test_stamps',
+        'dtb_test_panes',
+        'dtb_test_vec_items',
+        'dtb_test_vec_keys',
+        'dtb_test_vec_tags',
+    }
+)
 
 people = Table(
     'dtb_test_people',
@@ -710,6 +727,78 @@ def ranking(keys: object) -> dict[str, Any]:
     mapping because ``keys`` is any object, since the tests also pass the app's mistakes (a set, a str, a key of
     another kind), which the keyword's declared type would refuse."""
     return {'ranked': keys}
+
+
+# -- search by meaning (PRD-D25, PRD-F49, #553) -------------------------------------------------------------------------
+
+
+class Unbuilt(Exception):  # noqa: N818  # a state of the library, named as the xfails read it
+    """The library has no `VectorSearch` yet (#570 builds it): the one exception each test of search by meaning that
+    declares a vector column raises until then, which its strict xfail names, so that the test fails at the
+    declaration and never by an unknown keyword of `fetch`."""
+
+
+def vector_search(*args: Any, **kwargs: Any) -> Any:
+    """`datatables_backend.VectorSearch(*args, **kwargs)` (PRD-D25), looked up when a test runs: until #570 exports it
+    the test raises `Unbuilt` here, and every module that declares one still imports."""
+    import datatables_backend
+
+    declaration = getattr(datatables_backend, 'VectorSearch', None)
+    if declaration is None:
+        raise Unbuilt('datatables_backend exports no VectorSearch yet (#570)')
+    return declaration(*args, **kwargs)
+
+
+def declaring(declaration: object) -> dict[str, Any]:
+    """The keyword of `SQLTable` that declares a vector column (PRD-D25), as ``**declaring(vector_search(...))``:
+    through a mapping, as `many` passes its keyword, so that the tests type-check before #570 adds it."""
+    return {'vector_search': declaration}
+
+
+def nearest(vector: object) -> dict[str, Any]:
+    """The keyword of `fetch` and `fetch_sync` that passes a query vector (PRD-F49), as ``**nearest(vector)``: through a
+    mapping, since the tests also pass the app's mistakes (text, a mapping, a NaN), which its declared type would
+    refuse."""
+    return {'query_vector': vector}
+
+
+def vector_text(vector: object) -> str | None:
+    """A vector as pgvector reads it in text (`[1,2,3]`), None for NULL."""
+    return None if vector is None else '[' + ','.join(str(each) for each in cast('list[object]', vector)) + ']'
+
+
+class Vector(UserDefinedType[list[int]]):
+    """A pgvector `vector(n)` column, declared without pgvector's Python package (PRD-D25 needs none): created as
+    `vector(n)`, and written from a list of numbers as its text with a cast, which every PostgreSQL driver binds. The
+    tests load rows through the sync driver only; how the library binds a query vector is its own."""
+
+    cache_ok = True
+
+    def __init__(self, dimensions: int) -> None:
+        self.dimensions = dimensions
+
+    def get_col_spec(self, **kw: Any) -> str:
+        return f'vector({self.dimensions})'
+
+    def bind_processor(self, dialect: Dialect) -> Any:
+        return vector_text
+
+    def bind_expression(self, bindvalue: BindParameter[list[int]]) -> ColumnElement[list[int]]:
+        return sql_cast(bindvalue, self)
+
+
+def _pgvector_leg() -> bool:
+    """Whether the leg's database is PostgreSQL, the only one whose extension pgvector is (PRD-D25)."""
+    return bool(SQL_URLS[0]) and make_url(SQL_URLS[0]).get_backend_name() == 'postgresql'
+
+
+PGVECTOR_LEG = _pgvector_leg()
+#: The reason a test of search by meaning against the database does not run elsewhere, said in its skip
+NO_PGVECTOR = (
+    'search by meaning runs on PostgreSQL with pgvector only (PRD-D25): SQLite, MySQL, MariaDB, SQL Server, Oracle and '
+    'DuckDB have no pgvector, so this leg has none to test'
+)
+ON_PGVECTOR = pytest.mark.skipif(not PGVECTOR_LEG, reason=NO_PGVECTOR)
 
 
 def columncontrol(column: str, logic: str, value: str = '', **extra: Any) -> dict[str, dict[str, Any]]:

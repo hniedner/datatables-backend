@@ -28,6 +28,16 @@ with each value's rows counted once (PRD-R8, #493), so a test can check the list
 `Beside` also holds the app's ranked list of row keys, best first (PRD-F48, PRD-O9), and the table's bound of the
 filtered count (PRD-C20); `matched` reads the list too, so the counts of PRD-R8 under it are `option_list` over its
 rows.
+
+`Beside.nearest` holds a query vector with the table's declaration of its vector column (PRD-D25, PRD-F49, `Nearest`):
+the rows the filters leave whose vector is usable, the `top_k` nearest by the declared distance computed as pgvector
+computes it (`pgvector_distance`), ties broken by the key (PRD-C21, PRD-O10). That is the exact answer, the database's
+at or below `max_exact_rows`; above it the database answers under the adopter's index, which the evaluator does not
+model, so a test compares it there only where no index serves the draw (a table without one, where the database's
+answer is the exact one) and never where rows tie at the `top_k` cut: which of them the database keeps is its own
+(PRD-C21), and the evaluator raises `TieAtTheCutError` instead of guessing. Its vectors hold small whole numbers, so
+pgvector's sums in single precision are exact and its order is the evaluator's (decision 029, "Fit";
+`tests/test_sql_vector.py` measures it on each PostgreSQL leg).
 """
 
 from collections.abc import Callable
@@ -40,6 +50,7 @@ from datetime import date
 from datetime import timedelta
 from decimal import Decimal
 from decimal import InvalidOperation
+import math
 import re
 import string
 from typing import Any
@@ -1128,16 +1139,82 @@ def _stored(rows: Sequence[Row], engine: Engine) -> Sequence[Row]:
     return [{name: None if value == '' else value for name, value in row.items()} for row in rows]
 
 
+type Distance = Literal['cosine', 'l2', 'inner_product']
+
+#: The largest coordinate the evaluator reads: pgvector sums in single precision, which holds every whole number up to
+#: 2**24 exactly, so a sum of products of such coordinates over a few dimensions is exact (decision 029, "Fit")
+_LARGEST_COORDINATE = 2**8
+_EXACT_SUM = 2**24
+
+
+@dataclass(frozen=True)
+class Nearest:
+    """A query vector beside the request (PRD-F49, the keyword `query_vector` of `fetch`) and the table's declaration
+    of its vector column (PRD-D25, `VectorSearch`): the row field that holds each row's vector (a tuple of whole
+    numbers, or None for NULL; it is no declared column and never shown), the query, the declared distance and
+    `top_k`, and `max_exact_rows`, which decides only whether the evaluator answers: it gives the exact answer on
+    either side (the module docstring says where a test may compare it above)."""
+
+    field: str
+    query: tuple[int, ...]
+    distance: Distance = 'cosine'
+    top_k: int = 100
+    #: PRD-D25: None means 10,000
+    max_exact_rows: int | None = None
+
+
+#: PRD-D25: what `max_exact_rows` None means
+DEFAULT_MAX_EXACT_ROWS = 10_000
+
+
+class TieAtTheCutError(OutOfScopeError):
+    """Above `max_exact_rows`, rows tie in distance across the `top_k` cut: the database keeps the ones its draw
+    returns (PRD-C21), which no requirement names, so the evaluator gives no answer."""
+
+
+def pgvector_distance(distance: Distance, stored: Sequence[int], query: Sequence[int]) -> float | None:
+    """The distance pgvector computes between a stored vector and the query, or None where it is not a number (NaN),
+    so the row takes no part (PRD-F49). pgvector sums in single precision, which is exact for the small whole numbers
+    the evaluator reads (else `OutOfScopeError`), and then: `<->` (l2) the square root of the sum of squared
+    differences, in double; `<#>` (inner_product) the negative sum of products; `<=>` (cosine) one minus the sum of
+    products divided by the square root of the product of the two sums of squares, in double, the quotient kept
+    within -1 and 1. A zero vector under cosine divides zero by zero: NaN (decision 029, "NULL and zero vectors")."""
+    _exactly_summed(stored, query)
+    if distance == 'l2':
+        return math.sqrt(float(sum((a - b) ** 2 for a, b in zip(stored, query, strict=True))))
+    if distance == 'inner_product':
+        return float(-sum(a * b for a, b in zip(stored, query, strict=True)))
+    product = sum(a * b for a, b in zip(stored, query, strict=True))
+    norms = float(sum(a * a for a in stored)) * float(sum(b * b for b in query))
+    if norms == 0:
+        return None
+    similarity = min(1.0, max(-1.0, float(product) / math.sqrt(norms)))
+    return 1.0 - similarity
+
+
+def _exactly_summed(stored: Sequence[int], query: Sequence[int]) -> None:
+    """`OutOfScopeError` unless pgvector sums the two vectors exactly: as long as each other, of small whole numbers,
+    and of so few dimensions that no sum of squares passes 2**24, which single precision holds exactly."""
+    if len(stored) != len(query):
+        raise OutOfScopeError('a stored vector of another length than the query')
+    if any(type(each) is not int or abs(each) > _LARGEST_COORDINATE for each in (*stored, *query)):
+        raise OutOfScopeError('a coordinate that is no small whole number: pgvector would round its sums')
+    if len(stored) * _LARGEST_COORDINATE**2 >= _EXACT_SUM:
+        raise OutOfScopeError('so many dimensions that a sum of squares could pass 2**24')
+
+
 @dataclass(frozen=True)
 class Beside:
     """What a request is answered with beside the declaration and the backend: the declared columns of several values
     (``many``: PRD-D24, `Column(many=True)`, MongoDB only, whose cells may be lists; none is orderable), the table's
-    bound of the filtered count (``max_filtered_count``: PRD-C20, None for none) and the app's ranked list of keys,
-    best first (``ranked``: PRD-F48, the keyword `ranked` of `fetch`; None for no list)."""
+    bound of the filtered count (``max_filtered_count``: PRD-C20, None for none), the app's ranked list of keys,
+    best first (``ranked``: PRD-F48, the keyword `ranked` of `fetch`; None for no list) and a query vector with the
+    table's vector column (``nearest``: PRD-F49; None for none)."""
 
     many: Collection[str] = ()
     max_filtered_count: int | None = None
     ranked: Sequence[Any] | None = None
+    nearest: Nearest | None = None
 
 
 #: Nothing beside the request: no column of several values, no bound, no list
@@ -1162,25 +1239,40 @@ def evaluate(
     applied order (PRD-O4's case: no entry, or every entry skipped) the rows come in its order (PRD-O9, `_ranked`);
     with one, the list only filters.
 
-    A bound N (PRD-C20): a request that filters (a filter of the request or a list) and that more than N rows match
-    answers `recordsFiltered` N, the key true, and its pages are the first N matches in its order; any other answer
-    of such a table carries the key false, and one of a table without the bound carries none (None)."""
+    A query vector (PRD-F49) is a filter of the request beside every other, so `recordsTotal` is unchanged: the rows
+    kept are those `_nearest` keeps, and `recordsFiltered` is their number, at most `top_k`. With no applied order
+    they come nearest first, a tie broken by the key (PRD-O10); with one, the vector only filters (PRD-O3, PRD-O8).
+    The app's mistakes in it, and `ranked` beside it, are not modelled (they raise before the request is read).
+
+    A bound N (PRD-C20): a request that filters (a filter of the request, a list or a query vector) and that more than
+    N rows match answers `recordsFiltered` N, the key true, and its pages are the first N matches in its order; any
+    other answer of such a table carries the key false, and one of a table without the bound carries none (None)."""
     read = _read(decl, rows, params, engine, beside)
     if isinstance(read, Refusal):
         return read
     stored, kept, applied, filters = read
-    declared = {column[0]: column for column in decl}
-    unique = decl[0][0]
-    ordered = _sorted(kept, applied, declared, unique, engine)
-    if beside.ranked is not None and not applied:
-        ordered = _ranked(ordered, beside.ranked, unique)
+    ordered = _ordered(decl, kept, applied, engine, beside)
     filtered, bounded, bound = len(kept), None, beside.max_filtered_count
     if bound is not None:
         bounded = filters and filtered > bound
         if bounded:
             ordered, filtered = ordered[:bound], bound
     page = ordered[params.start : params.start + params.length]
-    return Answer(tuple(row[unique] for row in page), len(stored), filtered, bounded)
+    return Answer(tuple(row[decl[0][0]] for row in page), len(stored), filtered, bounded)
+
+
+def _ordered(
+    decl: Sequence[Declared], kept: list[Row], applied: list[tuple[str, bool]], engine: Engine, beside: Beside
+) -> list[Row]:
+    """The rows kept in the answer's order: the applied order (PRD-O3, PRD-O8); with none, the ranked list's (PRD-O9)
+    or, with a query vector, `_nearest`'s, nearest first and a tie by the key (PRD-O10)."""
+    if beside.nearest is not None and not applied:
+        return list(kept)
+    unique = decl[0][0]
+    ordered = _sorted(kept, applied, {column[0]: column for column in decl}, unique, engine)
+    if beside.ranked is not None and not applied:
+        ordered = _ranked(ordered, beside.ranked, unique)
+    return ordered
 
 
 def _ranked(ordered: list[Row], ranked: Sequence[Any], unique: str) -> list[Row]:
@@ -1200,8 +1292,8 @@ def matched(
     engine: Engine = SQLITE,
     beside: Beside = PLAIN,
 ) -> Sequence[Row] | Refusal:
-    """The rows every filter of `params` and the ranked list of ``beside`` keep (`evaluate`'s `recordsFiltered`,
-    before a bound), in no order, or the refusal."""
+    """The rows every filter of `params`, the ranked list and the query vector of ``beside`` keep (`evaluate`'s
+    `recordsFiltered`, before a bound), in no order, or the refusal."""
     read = _read(decl, rows, params, engine, beside)
     return read if isinstance(read, Refusal) else read[1]
 
@@ -1209,8 +1301,9 @@ def matched(
 def _read(
     decl: Sequence[Declared], rows: Sequence[Row], params: DTParams, engine: Engine, beside: Beside
 ) -> tuple[Sequence[Row], list[Row], list[tuple[str, bool]], bool] | Refusal:
-    """`evaluate`'s reading of a request: the rows as stored, those the filters and the list keep, the applied order,
-    and whether anything filters beyond the base filter and the scope (PRD-C20); or the refusal."""
+    """`evaluate`'s reading of a request: the rows as stored, those the filters, the list and the query vector keep
+    (with a query vector nearest first, `_nearest`), the applied order, and whether anything filters beyond the base
+    filter and the scope (PRD-C20); or the refusal."""
     declared = {column[0]: column for column in decl}
     rows = _stored(rows, engine)
     reading = _Reading(engine, beside.many)
@@ -1223,7 +1316,44 @@ def _read(
     if beside.ranked is not None:
         clauses.append(_listed_keys(beside.ranked, decl[0][0]))
     kept = [clause for clause in clauses if clause is not None]
-    return rows, [row for row in rows if all(clause(row) for clause in kept)], applied, bool(kept)
+    matching = [row for row in rows if all(clause(row) for clause in kept)]
+    kept_rows, filters = _beside_vector(matching, bool(kept), decl[0][0], engine, beside)
+    return rows, kept_rows, applied, filters
+
+
+def _beside_vector(
+    matching: list[Row], filters: bool, unique: str, engine: Engine, beside: Beside
+) -> tuple[list[Row], bool]:
+    """The rows kept and whether anything filters: the matching rows as they are, or with a query vector those
+    `_nearest` keeps, which a vector filters (PRD-F49)."""
+    if beside.nearest is None:
+        return matching, filters
+    if beside.ranked is not None:
+        raise OutOfScopeError('a ranked list beside a query vector, which the library refuses (PRD-F49)')
+    return _nearest(matching, beside.nearest, unique, engine), True
+
+
+def _nearest(rows: Sequence[Row], nearest: Nearest, unique: str, engine: Engine) -> list[Row]:
+    """PRD-F49, PRD-C21, PRD-O10: of the rows the filters leave, those with a usable vector (not NULL, and a distance
+    that is a number: not a zero vector under cosine), the `top_k` with the smallest distances, nearest first, a tie
+    broken by the unique key in its column's own order (PRD-O6, `Engine.order_key` for text). PRD-C21: when more rows
+    with a vector (NULL left out, a zero vector counted) than `max_exact_rows` match, a tie in distance across the
+    cut is the database's to settle (`TieAtTheCutError`)."""
+    if nearest.distance == 'cosine' and not any(nearest.query):
+        raise OutOfScopeError('a zero query vector under cosine, which the library refuses (PRD-F49)')
+    measured = [
+        (distance, row)
+        for row in rows
+        if row[nearest.field] is not None
+        and (distance := pgvector_distance(nearest.distance, row[nearest.field], nearest.query)) is not None
+    ]
+    measured.sort(key=lambda pair: (pair[0], _order_key(pair[1][unique], engine)))
+    bound = DEFAULT_MAX_EXACT_ROWS if nearest.max_exact_rows is None else nearest.max_exact_rows
+    above = sum(row[nearest.field] is not None for row in rows) > bound
+    cut = nearest.top_k
+    if above and 0 < cut < len(measured) and measured[cut - 1][0] == measured[cut][0]:
+        raise TieAtTheCutError('above max_exact_rows, rows tie in distance across the top_k cut')
+    return [row for _, row in measured[:cut]]
 
 
 def _clauses(params: DTParams, declared: Mapping[str, Declared], reading: _Reading) -> list[Predicate | None]:

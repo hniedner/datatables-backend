@@ -103,11 +103,22 @@ page of three rows or more. DjangoTable gets the list and the bound too. Its eve
 order in 12%, a bound that cuts in 8%, an empty list in 9%. `RANKED_EXAMPLES` pins the clauses of PRD-F48, PRD-O9 and
 PRD-C20 a draw may miss.
 
+A query vector (PRD-F49, #553) has a leg of its own, on PostgreSQL with pgvector only; on SQLite, MySQL, MariaDB, SQL
+Server, Oracle and DuckDB, which have no pgvector, its three tests skip, saying so (`vector_leg`). Beside each request
+of `cases` it draws, with `vector_cases`, a vector of three coordinates from -2 to 2 for each row (NULL and the zero
+vector now and then), a query, a distance of the three, `top_k` 1 to 8, the order spellings and cleared filters of the
+ranked list's property, and: in the first test a `max_exact_rows` no request reaches; in the second one the matching
+rows fall on either side of; in the third that and a bound of the filtered count (PRD-C20). The table
+(`dtb_test_vec_tags`) has no index, so above the bound the database's answer is the exact one, and an example there
+whose rows tie across the `top_k` cut is rejected, since which of them the database keeps is its own (PRD-C21). The
+evaluator computes each distance as pgvector does (`tests/test_sql_vector.py` holds it to pgvector bit for bit).
+DjangoTable is not asked (#573), nor `extension_schema`, an index, or a short answer (`tests/test_sql_vector.py`).
+
 Covered (PRD): the smart search's grammar (F3, F4, F6, F7 for LF and CR, F8, F35); the global and column searches (F1,
 F2, F11, F12, F13, F41, F44, and F23: on SQL a number or date column is searched as its text); ASCII case folding (F9);
 categorical filters and lists (F16 to F20, F33, F39, F40); SearchBuilder (F21 for days, F22, F24, F25, F26, F27, F28,
 F30, F36, F37, F43); ColumnControl (F45); ordering (O1 to O4, O8, and O6 as each leg's measured collation); counts and
-paging (C1 to C3, C20); a ranked list (F48, O9); the error codes and which one a request with several mistakes gets (E2,
+paging (C1 to C3, C20); a ranked list (F48, O9); a query vector on PostgreSQL (F49, O10, C21, D25); the error codes and which one a request with several mistakes gets (E2,
 E3, F14, F15); section 5's PAD SPACE, which each SQL leg measures and asserts against the dialect's documented
 comparison; on a `Numeric` column (#217) F25's reading of a number with a point or an exponent (a decimal; not finite at
 step 2, more than 16,383 digits after the point at step 3, more than 38 digits in all on SQL Server at the column's own
@@ -192,6 +203,7 @@ import unicodedata
 from hypothesis import event
 from hypothesis import example
 from hypothesis import given
+from hypothesis import reject
 from hypothesis import strategies as st
 import pytest
 from sqlalchemy import BigInteger
@@ -219,23 +231,34 @@ from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
 from .conftest import DJANGO_VENDOR
+from .conftest import NO_PGVECTOR
 from .conftest import SQL_URLS
+from .conftest import Unbuilt
+from .conftest import Vector
 from .conftest import async_engine
 from .conftest import chance
+from .conftest import declaring
+from .conftest import nearest
 from .conftest import ranking
 from .conftest import rarely
 from .conftest import server_examples
+from .conftest import vector_search
+from .reference_evaluator import DEFAULT_MAX_EXACT_ROWS
 from .reference_evaluator import SQLITE
 from .reference_evaluator import Answer
 from .reference_evaluator import Beside
 from .reference_evaluator import Declared
+from .reference_evaluator import Distance
 from .reference_evaluator import Engine
 from .reference_evaluator import Kind
+from .reference_evaluator import Nearest
 from .reference_evaluator import Refusal
+from .reference_evaluator import TieAtTheCutError
 from .reference_evaluator import categorical
 from .reference_evaluator import code_points
 from .reference_evaluator import evaluate
 from .reference_evaluator import fixed_scale
+from .reference_evaluator import matched
 from .reference_evaluator import oracle_text
 from .reference_evaluator import sqlite_text
 from .reference_evaluator import words
@@ -2302,6 +2325,240 @@ def test_the_library_answers_a_ranked_list_as_the_reference_evaluator(
     synced, fetched = library(leg, decl, rows, params, listing)
     assert synced == expected, '`fetch_sync` and the reference evaluator answer differently'
     assert fetched == expected, '`fetch` and the reference evaluator answer differently'
+
+
+# -- search by meaning: a query vector beside the request (PRD-F49, PRD-O10, PRD-C21, PRD-C20), PostgreSQL only ---
+
+#: The SQL tests' own table of the vector leg (tests/conftest.py, TEST_TABLES): `dtb_test_tags`' columns and a vector
+#: of 3 dimensions, with no index, so the database's answer above `max_exact_rows` is the exact one too (the evaluator's
+#: module docstring). Dropped and created by the module fixture `vector_leg`, which replaces its rows per example
+vector_rows = Table(
+    'dtb_test_vec_tags',
+    MetaData(),
+    *(SQLColumn(column.name, column.type, primary_key=column.primary_key, autoincrement=False)
+      for column in reference_rows.columns),
+    SQLColumn('v', Vector(3)),
+)  # fmt: skip
+#: The examples of each vector property on the `ci` profile: each also pays the draw's queries
+VECTOR_EXAMPLES = 100
+#: A coordinate: small whole numbers, so pgvector's sums are exact and many distances tie (decision 029, "Fit")
+COORDINATE = st.integers(-2, 2)
+DISTANCES: list[Distance] = ['cosine', 'l2', 'inner_product']
+
+
+class Probe(NamedTuple):
+    """What the app passes beside a request in the vector leg: a vector per row (None for NULL), the query vector, the
+    table's declaration (distance, `top_k`, `max_exact_rows`) and bound of the filtered count, and the request's order
+    spelling and whether its own filters are cleared, as `Listing` says."""
+
+    vectors: list[tuple[int, int, int] | None]
+    query: tuple[int, int, int]
+    distance: Distance
+    top_k: int
+    max_exact_rows: int | None
+    bound: int | None
+    order: OrderSpelling
+    alone: bool
+
+
+@st.composite
+def vector_cases(
+    draw: st.DrawFn, *, exact: bool, bounded: bool
+) -> tuple[tuple[list[dict[str, Any]], tuple[Declared, ...], dict[str, Any]], Probe]:
+    """A case of `cases` and a `Probe`: each row's vector of three coordinates from -2 to 2, NULL about once in six
+    and the zero vector about once in eight; a query (not the zero vector under cosine, which the library refuses);
+    a distance; `top_k` 1 to 8. With ``exact`` a `max_exact_rows` no request of at most 8 rows passes (None, 8 or 9),
+    else `top_k` plus 0 to 4, so the rows matching fall on either side, and now and then None. With ``bounded`` a bound
+    of 1, 2, 3 or 5 about once in three."""
+    case = draw(cases())
+    vector = st.tuples(COORDINATE, COORDINATE, COORDINATE)
+    stored = rarely(rarely(vector, st.just((0, 0, 0)), 8), st.none(), 6)
+    distance = draw(st.sampled_from(DISTANCES))
+    query = draw(vector)
+    if distance == 'cosine' and not any(query):
+        query = (1, 0, 0)
+    top_k = draw(st.sampled_from([3, 1, 2, 5, 8]))
+    if exact:
+        max_exact_rows = draw(st.sampled_from([None, 8, 9]))
+    else:
+        max_exact_rows = draw(rarely(st.sampled_from([top_k, top_k + 1, top_k + 2, top_k + 4]), st.none(), 8))
+    bound = draw(rarely(st.none(), st.sampled_from([1, 2, 3, 5]), 3)) if bounded else None
+    spellings: list[OrderSpelling] = ['drawn', 'empty', 'absent', 'form', 'skipped']
+    probe = Probe(
+        [draw(stored) for _ in case[0]],
+        query,
+        distance,
+        top_k,
+        max_exact_rows,
+        bound,
+        draw(st.sampled_from(spellings)),
+        draw(st.sampled_from([True, False])),
+    )
+    return case, probe
+
+
+@dataclass(frozen=True)
+class VectorLeg:
+    """The reference leg (`leg`) on PostgreSQL with pgvector, its vector table created, and pgvector's iterative scan
+    setting as a new connection reads it beside a vector cast."""
+
+    leg: Leg
+    iterative_scan: str
+
+
+@pytest.fixture(scope='module')
+def vector_leg(leg: Leg) -> Iterator[VectorLeg]:
+    """`leg` on PostgreSQL, with `dtb_test_vec_tags` dropped first and at the end. On any other leg the vector leg
+    skips, saying why: SQLite, MySQL, MariaDB, SQL Server, Oracle and DuckDB have no pgvector (PRD-D25). A PostgreSQL
+    leg without pgvector fails: the library creates no extension, and CI's legs install it."""
+    if leg.sync.dialect.name != 'postgresql':
+        pytest.skip(NO_PGVECTOR)
+    with leg.sync.begin() as connection:
+        version = connection.execute(sql_text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")).scalar()
+        assert version is not None, 'the PostgreSQL legs need pgvector in the test database: CREATE EXTENSION vector'
+        scan = connection.execute(
+            sql_text("SELECT current_setting('hnsw.iterative_scan', true), CAST('[0]' AS vector)")
+        ).scalar_one()
+        vector_rows.drop(connection, checkfirst=True)
+        vector_rows.create(connection)
+    try:
+        yield VectorLeg(leg, str(scan))
+    finally:
+        with leg.sync.begin() as connection:
+            vector_rows.drop(connection, checkfirst=True)
+
+
+def nearest_answers(
+    vector_leg: VectorLeg, decl: tuple[Declared, ...], rows: list[dict[str, Any]], params: DTParams, probe: Probe
+) -> tuple[Answer | Refusal, Answer | Refusal]:
+    """The answers of `fetch_sync` and of `fetch` over the rows with their vectors, loaded once, with the probe's
+    query vector, declaration and bound."""
+    declaration = vector_search('v', 3, distance=probe.distance, top_k=probe.top_k, max_exact_rows=probe.max_exact_rows)
+    table = SQLTable(
+        vector_rows,
+        [
+            Column(name, type=declared_type(kind), searchable=searchable, orderable=orderable)
+            for name, kind, searchable, orderable in decl
+        ],
+        max_filtered_count=probe.bound,
+        **declaring(declaration),
+    )
+    leg = vector_leg.leg
+    with leg.sync.begin() as connection:
+        connection.execute(vector_rows.delete())
+        if rows:
+            connection.execute(vector_rows.insert(), rows)
+    with Session(leg.sync) as session:
+        synced = answer_of(table.fetch_sync(params, session, **nearest(list(probe.query))))
+    engine = leg.async_
+    assert engine is not None, 'every PostgreSQL leg has an async driver'
+
+    async def fetched() -> DTResponse:
+        async with AsyncSession(engine) as session:
+            return await table.fetch(params, session, **nearest(list(probe.query)))
+
+    return synced, answer_of(leg.runner.run(fetched()))
+
+
+def nearest_events(
+    decl: tuple[Declared, ...], rows: list[dict[str, Any]], params: DTParams, probe: Probe, reading: Engine
+) -> list[str]:
+    """The vector leg's own events: the distance, the side of `max_exact_rows` the request's matching rows fall on,
+    NULL and zero vectors among them, and `top_k` cutting the usable rows."""
+    reached = [f'vector: distance {probe.distance}']
+    matching = matched(decl, rows, params, reading)
+    if isinstance(matching, Refusal):
+        return [*reached, 'vector: refused']
+    with_vector = [row for row in matching if row['v'] is not None]
+    bound = DEFAULT_MAX_EXACT_ROWS if probe.max_exact_rows is None else probe.max_exact_rows
+    reached.append('vector: above max_exact_rows' if len(with_vector) > bound else 'vector: at or below max_exact_rows')
+    if len(with_vector) < len(matching):
+        reached.append('vector: a matching row with a NULL vector')
+    if any(not any(row['v']) for row in with_vector):
+        reached.append('vector: a matching row with a zero vector')
+    if len(with_vector) > probe.top_k:
+        reached.append('vector: top_k cuts the matching rows')
+    return reached
+
+
+def check_nearest(vector_leg: VectorLeg, case: tuple[list[dict[str, Any]], Any, dict[str, Any]], probe: Probe) -> None:
+    """The vector leg's comparison: the library's answer, through `fetch_sync` and `fetch`, equals the evaluator's
+    with the probe beside the request. An example above `max_exact_rows` whose rows tie across the `top_k` cut is
+    rejected: which of them the database keeps is its own (`TieAtTheCutError`)."""
+    rows, decl, body = case
+    rows = [{**row, 'v': vector} for row, vector in zip(rows, probe.vectors, strict=True)]
+    params = listed_request(decl, body, Listing(None, probe.bound, probe.order, probe.alone))
+    beside = Beside(
+        max_filtered_count=probe.bound,
+        nearest=Nearest('v', probe.query, probe.distance, probe.top_k, probe.max_exact_rows),
+    )
+    try:
+        expected = evaluate(decl, rows, params, vector_leg.leg.reading, beside)
+    except TieAtTheCutError:
+        reject()
+    for name in nearest_events(decl, rows, params, probe, vector_leg.leg.reading):
+        event(name)
+    synced, fetched = nearest_answers(vector_leg, decl, rows, params, probe)
+    assert synced == expected, '`fetch_sync` and the reference evaluator answer differently'
+    assert fetched == expected, '`fetch` and the reference evaluator answer differently'
+
+
+@pytest.mark.xfail(
+    strict=True, raises=Unbuilt, reason='#570 builds VectorSearch, query_vector and the exact nearest rows'
+)
+@server_examples(VECTOR_EXAMPLES)
+@given(vector_cases(exact=True, bounded=False))
+def test_the_library_answers_a_query_vector_as_the_reference_evaluator(
+    vector_leg: VectorLeg, case_and_probe: tuple[tuple[list[dict[str, Any]], Any, dict[str, Any]], Probe]
+):
+    """PRD-F49, PRD-O10, PRD-C21, PRD-D25: the main property with a query vector beside each request, at or below
+    `max_exact_rows`, on PostgreSQL with pgvector (elsewhere it skips, saying why): the rows, their order and both
+    counts, or the error code, of `fetch_sync` and `fetch` equal the evaluator's under cosine, l2 and inner_product.
+    Catches a vector that replaces a filter instead of joining it, shrinks `recordsTotal`, counts the rows the filters
+    leave instead of those kept, keeps a NULL or a zero vector under cosine, drops a zero vector under l2 or
+    inner_product, breaks a tie otherwise than by the key, picks the nearest rows before the filters, orders under an
+    applied order or misses a spelling of no order, in a combination no hand-written test lists."""
+    check_nearest(vector_leg, *case_and_probe)
+
+
+@pytest.mark.xfail(
+    strict=True, raises=(Unbuilt, AssertionError), reason='#571 builds the answer above max_exact_rows (after #570)'
+)
+@server_examples(VECTOR_EXAMPLES)
+@given(vector_cases(exact=False, bounded=False))
+def test_the_library_answers_a_query_vector_on_either_side_of_max_exact_rows_as_the_reference_evaluator(
+    vector_leg: VectorLeg, case_and_probe: tuple[tuple[list[dict[str, Any]], Any, dict[str, Any]], Probe]
+):
+    """PRD-C21, PRD-F49, PRD-O10: the property above with a `max_exact_rows` that the rows matching fall on either side
+    of; on a table with no index the database's answer above the bound is the exact one, ranked by distance and key.
+    pgvector's iterative scan must not be off (asserted): a short answer above the bound would raise (PRD-C21), which
+    the evaluator does not model, and 0.8.x's leg (#571) must settle that. Catches the side's count taken with NULL
+    vectors or without zero ones changing which rows come back, an answer above the bound that keeps a NULL or a zero
+    vector, or one ranked by the scan instead of by distance and key."""
+    assert vector_leg.iterative_scan != 'off', (
+        "pgvector's iterative scan is off: a short answer above max_exact_rows raises (PRD-C21); see #571"
+    )
+    check_nearest(vector_leg, *case_and_probe)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=(Unbuilt, AssertionError),
+    reason='#573 builds PRD-C20 with a query vector (after #570 and #571)',
+)
+@server_examples(VECTOR_EXAMPLES)
+@given(vector_cases(exact=False, bounded=True))
+def test_the_library_answers_a_query_vector_under_a_bounded_count_as_the_reference_evaluator(
+    vector_leg: VectorLeg, case_and_probe: tuple[tuple[list[dict[str, Any]], Any, dict[str, Any]], Probe]
+):
+    """PRD-C20, PRD-O10, PRD-F49: the property above with a bound of the filtered count now and then: a query vector
+    filters, so when more rows are kept than the bound `recordsFiltered` is the bound, the key true, and the pages are
+    the first rows kept in their order. Catches a bound the vector escapes, a bound applied to the rows the filters
+    leave before the nearest are picked, and the key wrong."""
+    assert vector_leg.iterative_scan != 'off', (
+        "pgvector's iterative scan is off: a short answer above max_exact_rows raises (PRD-C21); see #571"
+    )
+    check_nearest(vector_leg, *case_and_probe)
 
 
 # -- SearchPanes: every option finds its count (SPEC-R8.5) ---
