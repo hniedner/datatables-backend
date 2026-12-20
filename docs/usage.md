@@ -746,7 +746,8 @@ documents = DjangoTable(
 On `SearchTable` the callable returns a query, which the text half puts in `bool.must` beside the request's filters
 in `bool.filter`, so only it scores; it is called with the text on each request and once when the table is built, to
 check that it returns a mapping. Use a query that never refuses its text: `match`, `multi_match` or
-`simple_query_string`, not `query_string`, whose syntax errors fail the request.
+`simple_query_string` over text and keyword fields, or with `lenient: true` where a field is a number, a date or a
+boolean, which rejects text of another form; not `query_string`, whose syntax errors fail the request.
 
 ```python
 documents = SearchTable(

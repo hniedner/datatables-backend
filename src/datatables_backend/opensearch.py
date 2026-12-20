@@ -413,7 +413,7 @@ class _AsyncOS(AsyncWaits):
 #: The client a flow sends its calls and reads its stores through
 type _Waits = _SyncOS | _AsyncOS
 
-#: What a request carries beside its parameters: the app's ranked list and its query vector, either or neither
+#: What a request carries beside its parameters: the app's ranked list, its query vector and its query text
 type _Beside = tuple[tuple[object, ...] | None, _Vector | None, str | None]
 #: A draw: the search of the nearest documents, and with a query text the search of its matches, whose ids are fused
 #: with the nearest ones (PRD-F50)
@@ -832,7 +832,7 @@ class SearchTable:
         query_text: str | None = None,
     ) -> DTResponse:
         """``fetch`` with a sync client (``OpenSearch`` or ``Elasticsearch``), with the same ``scope``,
-        ``cache_namespace``, ``ranked`` and ``query_vector``.
+        ``cache_namespace``, ``ranked``, ``query_vector`` and ``query_text``.
 
         Raises:
             TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await, or as
@@ -1078,8 +1078,8 @@ class SearchTable:
         limited: tuple[Mapping[str, object] | None, tuple[object, ...] | None, _Vector | None, str | None],
         lists: Listing,
     ) -> _Request:
-        """Both request bodies, built before either is sent: ``limited`` is the scope, the app's ranked list and its
-        query vector, whose draw (``_nearest``) is built here too.
+        """Both request bodies, built before either is sent: ``limited`` is the scope, the app's ranked list, its
+        query vector, whose draw (``_nearest``) is built here too, and its query text, read in the draw.
 
         Raises:
             InvalidFilterError: the one of the user's mistakes that decides the answer, from the plan or from the

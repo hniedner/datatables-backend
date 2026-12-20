@@ -3079,7 +3079,8 @@ decides. Each difference is stated here; every other answer is the same.
   indices whose `_id`s repeat, a document that shares a nearest one's `_id` and passes the request's filters can take
   its place on the page and in the counts, unnoticed (one outside the scope never does). Telling them apart needs the
   index in every query of the page, which this release does not send. With a query text (PRD-F50), two such
-  documents found one by each half are one row of the fusion.
+  documents found one by each half are one row of the fusion, and an `_id` a half lists twice counts at its first
+  place.
   - **Between:** A table over one index, and one over several whose `_id`s repeat
   - **Requirement:** PRD-F49, PRD-F50
 

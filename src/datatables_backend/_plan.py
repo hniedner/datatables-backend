@@ -1043,8 +1043,8 @@ def fused[K](nearest: Sequence[K], matched: Sequence[K], top_k: int) -> list[K]:
     its place counted from 1, the sum exact; a tie goes by the place among the nearest rows (a row missing from them
     after every row in them), then among the matched rows. Keys are never compared with each other: each list's order
     is the database's."""
-    near = {key: place for place, key in enumerate(nearest, start=1)}
-    text = {key: place for place, key in enumerate(matched, start=1)}
+    near = _first_places(nearest)
+    text = _first_places(matched)
     missing = len(near) + len(text) + 1
 
     def rank(key: K) -> tuple[Fraction, int, int]:
@@ -1052,6 +1052,15 @@ def fused[K](nearest: Sequence[K], matched: Sequence[K], top_k: int) -> list[K]:
         return -score, near.get(key, missing), text.get(key, missing)
 
     return sorted({**near, **text}, key=rank)[:top_k]
+
+
+def _first_places[K](keys: Sequence[K]) -> dict[K, int]:
+    """Each key's first place in ``keys``, counted from 1: a search over several indices whose ids repeat can list one
+    id twice (PRD-F50, section 5)."""
+    places: dict[K, int] = {}
+    for place, key in enumerate(keys, start=1):
+        _ = places.setdefault(key, place)
+    return places
 
 
 def draw_window[K](drawn: Sequence[K], window: tuple[int, int], *, by_rank: bool) -> Sequence[K]:
