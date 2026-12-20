@@ -71,6 +71,7 @@ from sqlalchemy import literal_column
 from sqlalchemy import not_
 from sqlalchemy import or_
 from sqlalchemy import select
+from sqlalchemy import true
 from sqlalchemy import type_coerce
 from sqlalchemy.dialects.mssql import DATETIMEOFFSET
 from sqlalchemy.dialects.oracle import BINARY_DOUBLE
@@ -255,13 +256,29 @@ class _PGVector(UserDefinedType[object]):
         return 'vector'
 
 
+#: pgvector's iterative-scan settings (PRD-C21), the role the app logged in as (whose settings apply at login, also
+#: after a `SET ROLE`) and the database, read where an index's draw comes back short. `current_setting(name, true)` is
+#: NULL for a setting no loaded library defines, and a server backend loads pgvector's library only once a statement
+#: there uses its type: a statement-mode pooler, or autocommit behind a transaction-mode one, may give this statement a
+#: backend that never ran the draw, so the constant cast beside the settings loads it first, and NULL then means
+#: pgvector before 0.8.0. Typed `str`, a setting no loaded library defines reads None
+_SCAN_SETTINGS = select(
+    func.current_setting(literal_column("'hnsw.iterative_scan'"), true(), type_=String()),
+    func.current_setting(literal_column("'ivfflat.iterative_scan'"), true(), type_=String()),
+    func.session_user(type_=String()),
+    func.current_database(type_=String()),
+    sql_cast(literal_column("'[0]'"), _PGVector()).is_not(None),
+)
+
+
 @dataclass(frozen=True)
 class _Nearest:
     """A query vector's draw (PRD-F49, PRD-C21), built before any statement runs. ``counted`` counts the rows with a
     vector the filters leave, at most ``exact_up_to`` + 1: at most ``exact_up_to`` take the ``exact`` draw, more the
     one an ``index`` serves. Each reads the keys of at most ``top_k`` rows with a usable vector, nearest first, a tie by
     the key (PRD-O10). ``window`` is the page's start and length. ``by_rank``: the page comes in the draw's order and
-    reads only its own keys; under an applied order it reads every key of the draw and cuts its own window."""
+    reads only its own keys; under an applied order it reads every key of the draw and cuts its own window. ``field`` is
+    the vector column's name, which the WARNING of a short draw gives (PRD-C21)."""
 
     counted: Select[int]
     exact_up_to: int
@@ -269,6 +286,8 @@ class _Nearest:
     index: Select[object]
     window: tuple[int, int]
     by_rank: bool
+    top_k: int
+    field: str
 
 
 @dataclass(frozen=True)
@@ -801,6 +820,8 @@ class SQLTable:
             select(served.c.k).where(served.c.d < nan).order_by(served.c.d + 0, served.c.k),
             window,
             not request.order,
+            declaration.top_k,
+            declaration.field,
         )
         start, length = window
         if not length:
@@ -1121,8 +1142,32 @@ class SQLTable:
         """The keys of a query vector's nearest rows, nearest first (PRD-F49): the exact draw when at most
         ``exact_up_to`` rows with a vector match, else the one an index serves (PRD-C21)."""
         matching = (await waits.execute(nearest.counted)).scalar_one()
-        draw = nearest.exact if matching <= nearest.exact_up_to else nearest.index
-        return (await waits.execute(draw)).scalars().all()
+        if matching <= nearest.exact_up_to:
+            return (await waits.execute(nearest.exact)).scalars().all()
+        drawn = (await waits.execute(nearest.index)).scalars().all()
+        if len(drawn) < nearest.top_k:
+            await self._short(waits, nearest, len(drawn))
+        return drawn
+
+    async def _short(self, waits: _Waits, nearest: _Nearest, found: int) -> None:
+        """An index's draw of fewer than ``top_k`` rows (PRD-C21): with neither of pgvector's iterative scans on, or
+        neither known (pgvector before 0.8.0), ``SchemaError``, as a scan under a filter then stops at its candidate
+        list; else the rows are kept and the WARNING ``datatables_nearest_rows_short`` gives the vector column, the
+        bound in effect, ``top_k`` and the rows found. With one scan on and the other off the rows are kept, as which
+        index answered is not known. The settings are read on the draw's own connection, beside a vector cast
+        (``_SCAN_SETTINGS``)."""
+        hnsw, ivfflat, role, database, _ = (await waits.execute(_SCAN_SETTINGS)).one()
+        if all(setting in (None, 'off') for setting in (hnsw, ivfflat)):
+            raise SchemaError(_scans_off(nearest, found, (hnsw, ivfflat), (role, database)))
+        log.warning(
+            'datatables_nearest_rows_short',
+            extra={
+                'vector_field': nearest.field,
+                'max_exact_rows': nearest.exact_up_to,
+                'top_k': nearest.top_k,
+                'rows': found,
+            },
+        )
 
     def _response(
         self, params: DTParams, total: int, filtered: int, rows: Sequence[Mapping[str, object]]
@@ -1249,6 +1294,36 @@ class _RankedKey:
         if self.kind == 'text' and not isinstance(value, str):
             return str(value)
         return value
+
+
+def _scans_off(
+    nearest: _Nearest, found: int, settings: tuple[str | None, str | None], connected: tuple[str, str]
+) -> str:
+    """``SchemaError``'s message for an index's short draw with neither iterative scan on (PRD-C21): both settings as
+    the server gave them, how to set one for the role the app logs in as or the database, the other cause (rows the
+    index does not hold), and the floor 0.8.0. It holds no value of the request."""
+    hnsw, ivfflat = (setting or 'not set' for setting in settings)
+    role, database = (_pg_quoted(name) for name in connected)
+    return (
+        f'The nearest rows of the vector column {nearest.field} came back short: above max_exact_rows '
+        f"({nearest.exact_up_to}) the index answered {found} of top_k ({nearest.top_k}) rows, and pgvector's "
+        f'iterative scans are both disabled (hnsw.iterative_scan: {hnsw}; ivfflat.iterative_scan: {ivfflat}), so an '
+        'index scan stops at its candidate list (hnsw.ef_search, 40 by default) or its probed lists (ivfflat.probes), '
+        'and returns fewer rows still under a filter. Enable the setting of your index type for the role the app logs '
+        "in as or for the database, in a session that has first run SELECT CAST('[0]' AS vector); (until a session "
+        'has used the vector type, a role without superuser is refused the setting), then reconnect: ALTER ROLE '
+        f'{role} SET hnsw.iterative_scan = strict_order; or ALTER DATABASE {database} SET hnsw.iterative_scan = '
+        'strict_order; (ivfflat.iterative_scan = relaxed_order for an IVFFlat index; relaxed_order for HNSW too after '
+        "reading the library's docs/databases.md, as it changes the order of the app's own vector queries). Rows the "
+        'index does not hold (a zero vector under cosine) also shorten the answer; '
+        'with the setting on, such a short answer is kept and logged. Neither setting exists before pgvector 0.8.0: an '
+        'older pgvector needs an upgrade to 0.8.0 or later.'
+    )
+
+
+def _pg_quoted(name: str) -> str:
+    """``name`` as a PostgreSQL identifier in double quotes."""
+    return '"' + name.replace('"', '""') + '"'
 
 
 def _without_collation(stored: TypeEngine[object]) -> TypeEngine[object]:

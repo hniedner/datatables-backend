@@ -547,6 +547,50 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Search by meaning on pgvector 0.8.x, which managed services ship and whose iterative scans are off by default: a
+  # short answer above max_exact_rows raises there (PRD-C21), and 0.8.0 is the floor PRD-D25 states. The vector tests
+  # alone, on psycopg 3.
+  postgresql-pgvector-0-8:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+        env:
+          POSTGRES_PASSWORD: dtb-test-only
+          POSTGRES_DB: dtb
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d dtb" --health-interval 2s --health-timeout 5s --health-retries 60
+    env:
+      DTB_SQL_URL: postgresql+psycopg://postgres:dtb-test-only@localhost:5432/dtb
+      DTB_SQL_ASYNC_URL: postgresql+psycopg_async://postgres:dtb-test-only@localhost:5432/dtb
+      DTB_SQL_DIALECT: postgresql
+      PGTZ: Pacific/Kiritimati
+      TZ: America/Adak
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.14'
+      - run: uv sync --locked --group containers
+      - run: PGPASSWORD=dtb-test-only psql -h localhost -U postgres -d dtb -c 'CREATE EXTENSION IF NOT EXISTS vector'
+      # The leg runs what it says: pgvector 0.8.7, with its iterative scan off by default
+      - run: >-
+          test "$(PGPASSWORD=dtb-test-only psql -h localhost -U postgres -d dtb -tA -c "SELECT extversion FROM pg_extension
+          WHERE extname = 'vector'")" = 0.8.7
+      - run: >-
+          uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
+          tests/test_sql_vector.py tests/test_reference_properties.py -k 'vector or nearest'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-postgresql-pgvector-0-8
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
   mysql:
     runs-on: ubuntu-latest
     services:
@@ -1057,8 +1101,8 @@ jobs:
   # before it.
   coverage:
     needs:
-      [tests, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, mariadb-mysqlclient, duckdb,
-       oracle, sqlserver, opensearch, elasticsearch, mongodb]
+      [tests, postgresql, postgresql-psycopg2-asyncpg, postgresql-pgvector-0-8, mysql, mysql-mysqlclient, mariadb,
+       mariadb-mysqlclient, duckdb, oracle, sqlserver, opensearch, elasticsearch, mongodb]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1098,8 +1142,8 @@ jobs:
     if: always()
     needs:
       [lint, types, tests, pre-commit, commits, release-version, docs-site, secrets, install-isolation, dist, dist-check,
-       minimum-versions, postgresql, postgresql-psycopg2-asyncpg, mysql, mysql-mysqlclient, mariadb, mariadb-mysqlclient,
-       duckdb, oracle, sqlserver, opensearch, elasticsearch, mongodb, coverage]
+       minimum-versions, postgresql, postgresql-psycopg2-asyncpg, postgresql-pgvector-0-8, mysql, mysql-mysqlclient,
+       mariadb, mariadb-mysqlclient, duckdb, oracle, sqlserver, opensearch, elasticsearch, mongodb, coverage]
     runs-on: ubuntu-latest
     outputs:
       passed: ${{ steps.passed.outputs.passed }}

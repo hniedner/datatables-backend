@@ -62,6 +62,77 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `docs/decisions/006-number-search-text.md`).
 - **Requirement:** PRD-F23.
 
+### With pgvector 0.8.x, a search by meaning above `max_exact_rows` can raise until an iterative scan is on
+
+- **What you see:** above `max_exact_rows` the nearest rows are the index's answer (PRD-C21). With the iterative
+  scans off, an HNSW scan stops at its first `hnsw.ef_search` (40) candidates and applies the filter after it reads
+  them: an unfiltered draw holds at most 40 rows, so `top_k` 100 (the default) comes back short, and a filtered draw
+  holds only the matching rows among those 40.
+  pgvector 0.8.x, which managed services ship, leaves both `hnsw.iterative_scan` and `ivfflat.iterative_scan` off;
+  pgvector 1.0.0 sets `hnsw.iterative_scan` to `strict_order` and leaves `ivfflat.iterative_scan` off. A short draw
+  with neither on raises `SchemaError`, naming both settings with their values and the `ALTER ROLE` or `ALTER
+  DATABASE` statement that turns one on (for the role the app logs in as: a role's settings apply at login, not after
+  `SET ROLE`); a short draw with one on is kept, with the WARNING `datatables_nearest_rows_short`. On pgvector before
+  1.0.0 the setting is a setup step, not a fix for a rare case: at the defaults every request above the bound comes
+  back short, unfiltered too. The statement takes two steps for a role without superuser, as on managed services:
+  until the session has used the vector type, PostgreSQL does not know the setting and refuses to store it
+  (`permission denied to set parameter "hnsw.iterative_scan"`), so run `SELECT CAST('[0]' AS vector);` first in the
+  same session, then `ALTER DATABASE app SET hnsw.iterative_scan = strict_order;`, then reconnect. The error message
+  and these steps name `strict_order`, pgvector 1.0.0's default: the setting applies to the app's own vector queries
+  too, and `strict_order` keeps their order. `relaxed_order` finds at least as many of the true nearest rows in every
+  cell decision 029 measured (more under a filter that keeps few rows), and the library re-sorts its own draw either
+  way, but the app's own `ORDER BY ... LIMIT` queries then get rows slightly out of distance order: choose it knowing
+  that. `ivfflat.iterative_scan` takes only `off` and `relaxed_order` (MEASURED on 0.8.7). Even with the scan on, a draw stops at `hnsw.max_scan_tuples` (20,000 by default)
+  tuples, so a filter that keeps a small share of the rows gets a short draw once `top_k` divided by that share passes
+  20,000 (`top_k` 100 under a filter keeping 0.5% of the rows); raise `hnsw.max_scan_tuples`, or `max_exact_rows` so
+  that such a filter is answered exactly. The library sets no pgvector setting itself.
+- **Example:** on pgvector 0.8.7 with an HNSW index, `top_k` 100 and a filter keeping 10% of a million rows: about 4
+  rows come back and the request raises; after `ALTER DATABASE app SET hnsw.iterative_scan = strict_order` and a new
+  connection, 100 rows come back.
+- **How it is known:** the defaults are MEASURED on 2026-12-20 (`SHOW` on `pgvector/pgvector:1.0.0-pg18` and
+  `0.8.7-pg18`), and so is the refused `ALTER` (a role without superuser that owns its database, on both images: the
+  `ALTER DATABASE` fails on a new connection and passes after `SELECT CAST('[0]' AS vector)` in the same session); the
+  short draws, the rows found by each order and the role of `hnsw.max_scan_tuples` are MEASURED in
+  [decision 029](decisions/029-search-by-meaning.md); the share at which a draw comes back short is INFERRED from
+  that limit. The raise and the warning are pinned by `tests/test_sql_vector.py`
+  (`test_a_short_answer_with_the_iterative_scan_off_raises_naming_both_settings`,
+  `test_a_short_answer_above_max_exact_rows_keeps_the_rows_found_and_says_so_once`), which CI's `postgresql`,
+  `postgresql-psycopg2-asyncpg` and `postgresql-pgvector-0-8` jobs run. IVFFlat is not measured: its
+  `ivfflat.probes` and `ivfflat.max_probes` limit a draw as `hnsw.ef_search` and `hnsw.max_scan_tuples` do
+  (documented, not run: https://github.com/pgvector/pgvector/tree/v0.8.7#iterative-index-scans, opened 2026-12-20).
+- **Requirement:** PRD-C21, PRD-D25.
+
+### A server backend reads pgvector's settings only once it has used a vector
+
+- **What you see:** nothing; this is why the library reads the settings as it does. `current_setting(name, true)` is
+  NULL for a setting no loaded library defines, and a backend loads pgvector's library only once a statement uses
+  its type. The draw and the reading run in one transaction, which a transaction-mode pooler keeps on one backend;
+  behind a statement-mode pooler, or under autocommit behind a transaction-mode one, the reading may run on a backend
+  that never ran the draw, and would find neither setting. So it carries a constant `CAST('[0]' AS vector)` beside
+  them, and NULL then means pgvector before 0.8.0, which has neither setting.
+- **Example:** on a new connection, `SELECT current_setting('hnsw.iterative_scan', true)` gives NULL;
+  `SELECT current_setting('hnsw.iterative_scan', true), CAST('[0]' AS vector)` gives `strict_order` on 1.0.0.
+- **How it is known:** the NULL without the cast is MEASURED on 1.0.0 and 0.8.7, pinned by `tests/test_sql_vector.py`
+  (`test_a_new_connection_reads_the_iterative_scan_setting_only_beside_a_vector_cast`, and
+  `test_the_reading_of_the_settings_holds_on_a_connection_that_never_ran_the_draw`, which replays the library's own
+  statement on a new connection), in the three PostgreSQL jobs above. Which poolers move a statement to another backend
+  is INFERRED from their modes, not run.
+- **Requirement:** PRD-C21.
+
+### An index's draw is ranked again with `ORDER BY distance + 0`
+
+- **What you see:** nothing; the rows above `max_exact_rows` come nearest first. An index returns rows slightly out
+  of distance order under `relaxed_order`, so the library ranks the draw
+  again by distance and key. PostgreSQL 17 and later plan a plain `ORDER BY distance, key` over the draw as an
+  incremental sort that trusts the index's order and sorts only ties; `distance + 0` makes it a full sort.
+- **Example:** under `relaxed_order`, a draw whose index order puts a row at distance 0.31 before one at 0.30 is
+  answered 0.30 first.
+- **How it is known:** the incremental sort is MEASURED (EXPLAIN on pgvector 1.0.0, PostgreSQL 18, 2026-12-20) and
+  pinned by `tests/test_sql_vector.py` (`test_above_max_exact_rows_the_index_answer_is_ranked_again_by_distance`). pgvector's
+  README gives the same form, a materialized CTE re-sorted by `distance + 0`, "needed for Postgres 17+" (documented:
+  https://github.com/pgvector/pgvector/tree/v0.8.7#iterative-index-scans, opened 2026-12-20).
+- **Requirement:** PRD-O10.
+
 ## MySQL
 
 ### An exact match ignores trailing spaces under a PAD SPACE collation
