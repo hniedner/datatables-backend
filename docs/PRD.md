@@ -1318,7 +1318,9 @@ whole double or a whole `Decimal128` as the `int` MongoDB found equal. Any other
 `Decimal128`, a `bson.Code`, bytes, a date, a document, a list) raises `TypeError`, as does a database without
 PyMongo's codec options; codec options that hold a type decoder or a document class other than PyMongo's own (`dict`,
 `SON`, `OrderedDict`, `RawBSONDocument`), either of which may change the key a row holds, a key they do not encode (text that does not encode as UTF-8, a `uuid.UUID` without a UUID representation) and an `int`
-outside signed 64 bits raise `ValueError`, before anything is queried. The
+outside signed 64 bits raise `ValueError`, before anything is queried; what is checked is each key's kind, range and
+encoding, so a list whose keys together near the server's document size (16 MiB) fails in PyMongo with its own
+`DocumentTooLarge`. The
 global search text is matched as always (PRD-F1): a list does not replace it.
 
 - **Reason:** A semantic search (a vector store, a pgvector query, a reranker) answers with the keys of the rows it
