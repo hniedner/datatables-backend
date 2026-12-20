@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from dataclasses import field
 from decimal import Decimal
 from fractions import Fraction
+from itertools import pairwise
 import logging
 import math
 import numbers
@@ -734,6 +735,19 @@ KEYS_DRAW = text('SELECT k FROM dtb_test_vec_keys WHERE team = :team ORDER BY v 
 KEYS_RANKED = text('SELECT k FROM dtb_test_vec_keys WHERE k IN :keys ORDER BY v <=> CAST(:q AS vector), k').bindparams(
     bindparam('keys', expanding=True)
 )
+#: `KEYS_RANKED` with each key's distance
+KEYS_DISTANCES = text(
+    'SELECT k, v <=> CAST(:q AS vector) FROM dtb_test_vec_keys WHERE k IN :keys ORDER BY 2, k'
+).bindparams(bindparam('keys', expanding=True))
+
+
+def tied_against_code_points(session: Session, keys: list[str]) -> list[tuple[str, str]]:
+    """The neighbours of the database's ranking of ``keys`` that tie in distance and come against code-point order:
+    the pairs only the key column's collation puts in their place."""
+    ranked = session.execute(KEYS_DISTANCES, {'keys': keys, 'q': vector_literal(QUERY)}).all()
+    return [
+        (first[0], second[0]) for first, second in pairwise(ranked) if first[1] == second[1] and first[0] > second[0]
+    ]
 
 
 @ON_PGVECTOR
@@ -744,7 +758,9 @@ async def test_a_short_answer_above_max_exact_rows_is_ranked_by_distance_then_th
     """PRD-O10, PRD-C21: above `max_exact_rows` (40 `crimson` rows over a bound of 37, `top_k` 37), the index's answer,
     cut short by an iterative scan stopped after one tuple (asserted), comes ranked as the database ranks those keys:
     by distance, then by the key column's collation (ICU's root, not code-point order: asserted), through `fetch_sync`
-    and `fetch`; the rows tie in three groups of distance. It cannot pass with the exact rows, which are 37. Catches
+    and `fetch`; the rows tie in three groups of distance. Asserted first: the cut answer holds at least two rows and
+    two neighbours tied in distance whose collation order is not their code-point order (MEASURED on pgvector 1.0.0,
+    five builds: 32 to 36 rows, 14 to 17 such pairs). It cannot pass with the exact rows, which are 37. Catches
     the index's own order kept, ties broken in Python, and the exact rows answered above the bound."""
     declaration = vector_search('v', 3, top_k=37, max_exact_rows=37)
     table = SQLTable(collated_teams, [Column('k'), Column('team')], **declaring(declaration))
@@ -762,6 +778,11 @@ async def test_a_short_answer_above_max_exact_rows_is_ranked_by_distance_then_th
     set_locally(session, SCAN_CUT)
     cut = session.execute(KEYS_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 37}).scalars().all()
     precondition(len(cut) < 37, 'the cut index scan found every row: the test would not see the index answer')
+    precondition(len(cut) >= 2, f'the cut index scan found {len(cut)} rows: no order to check')
+    precondition(
+        bool(tied_against_code_points(session, list(cut))),
+        'no two rows of the cut answer tie in distance against code-point order: the collation would not be exercised',
+    )
     synced = table.fetch_sync(params, session, **nearest(QUERY))
     await set_locally_async(async_session, SCAN_CUT)
     fetched = await table.fetch(params, async_session, **nearest(QUERY))

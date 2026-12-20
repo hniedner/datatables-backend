@@ -2600,11 +2600,32 @@ def test_the_library_answers_a_query_vector_as_the_reference_evaluator(
     check_nearest(vector_leg, *case_and_probe)
 
 
+def forced_example(vectors: list[tuple[int, int, int] | None]) -> Any:
+    """A pinned example of the second vector leg: one row per vector (every cell but the key NULL), `DECLARED`, a
+    request of `id` with no order, and a forced probe under cosine with the query (1, 0, 0), `top_k` 3 and
+    `max_exact_rows` 3."""
+    rows = [{**dict.fromkeys(NAMES), 'id': key} for key in range(1, len(vectors) + 1)]
+    probe = Probe(vectors, (1, 0, 0), 'cosine', 3, 3, None, 'empty', False, forced=True)
+    return (rows, DECLARED, request_of({'data': 'id'})), probe
+
+
+#: The pinned examples of the second vector leg, each with its reason
+FORCED_PINNED = {
+    # PRD-C21: five rows with a vector over a bound of 3, three of them zero vectors, never indexed under cosine: the
+    # index's answer holds 2 rows, fewer than `top_k`, and with the iterative scans off the request raises
+    # `SchemaError`. The exact rows answered above the bound miss it, so the test cannot pass before #571
+    'short above the bound': forced_example([(1, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0), (2, 1, 0)]),
+    # PRD-C21, PRD-O10: five usable rows over a bound of 3, no tie at the cut: the index's full answer, rows 1, 2, 4
+    'full above the bound': forced_example([(1, 0, 0), (2, 1, 0), (0, 1, 0), (1, 1, 0), (-1, 0, 0)]),
+}
+
+
 @pytest.mark.xfail(
     strict=True, raises=(Unbuilt, AssertionError), reason='#571 builds the answer above max_exact_rows (after #570)'
 )
 @server_examples(VECTOR_EXAMPLES)
 @given(vector_cases(exact=False, bounded=False, forced=True))
+@pinned(FORCED_PINNED.values())
 def test_the_library_answers_a_query_vector_under_a_forced_index_as_the_reference_evaluator(
     vector_leg: VectorLeg, case_and_probe: tuple[tuple[list[dict[str, Any]], Any, dict[str, Any]], Probe]
 ):
@@ -2613,7 +2634,7 @@ def test_the_library_answers_a_query_vector_under_a_forced_index_as_the_referenc
     index's answer, which on these tables is every usable matching row, ranked by distance and key, and which raises
     `SchemaError` when it holds fewer than `top_k` rows (a zero vector under cosine, counted but never indexed). Which
     side the library took is not seen, but the exact rows answered above the bound miss the `SchemaError`, so this
-    cannot pass before #571. Catches a short answer kept or answered with an error code, the side's count taken without
+    cannot pass before #571 (the example `short above the bound` of `FORCED_PINNED` makes sure one is drawn). Catches a short answer kept or answered with an error code, the side's count taken without
     zero vectors, an answer above the bound that keeps a NULL or a zero vector, or one ranked by the scan."""
     check_nearest(vector_leg, *case_and_probe)
 

@@ -664,8 +664,8 @@ A table may declare one vector column, with its dimensions and its distance, tha
 
 The declaration is `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None,
 extension_schema=None)`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with pgvector 0.8.0 or later
-(tested on 0.8.7 and 1.0.0), and `DjangoTable` over it; `MongoTable` and `SearchTable` have no `vector_search` (the
-search engines' follow, #577, #578). `field` is the source's name for the
+(measured on 0.8.7, tested on 1.0.0; #571 adds a 0.8.7 leg), and `DjangoTable` over it; `MongoTable` and
+`SearchTable` have no `vector_search` (the search engines follow, #577, #578). `field` is the source's name for the
 vector column, as `Column.field` names a column's (it is never shown), and a source without it raises `SchemaError`
 when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000 (pgvector's largest),
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
@@ -1854,7 +1854,7 @@ vectors (section 5).
 #### PRD-E1
 
 A request the user can fix is answered, not raised: the response carries an `error` text and an `errorCode`. Its
-`recordsTotal` and `recordsFiltered` are 0 and its `data` is empty, even when the counts of PRD-C11 ran before the
+`recordsTotal` and `recordsFiltered` are 0 and its `data` is empty, even when the queries of PRD-C11 ran before the
 refusal; only `page_out_of_range` carries the real counts (PRD-C12).
 
 - **Reason:** The user changes the filter; the app needs no error handling for it.
