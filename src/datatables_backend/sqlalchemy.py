@@ -412,9 +412,11 @@ _OWN_CACHE: Mapping[str, object] = {'compiled_cache': _CompiledStatements(_COMPI
 
 
 class _SyncSQL(SyncWaits):
-    """``fetch_sync``'s handle in the one flow: each statement runs at once, on a session through the bind of
-    ``table``, the table's source, so that a statement naming no table of the app's (the catalogue, the settings)
-    runs where the table's rows are (a session may bind each table to its own engine)."""
+    """``fetch_sync``'s handle in the one flow: each statement runs at once. On a session, a statement that names no
+    table of the app's (the catalogue, the settings: ``beside``) runs with a select of ``table``, the table's source,
+    as its bind clause, so that the session's ``get_bind`` routes it as the table's own selects, where the table's
+    rows are (a session may bind each table to its own engine, or route by the kind of statement); every other
+    statement reaches ``get_bind`` as itself."""
 
     def __init__(self, source: SyncSource, table: FromClause, namespace: str | None = None) -> None:
         self.source: SyncSource = source
@@ -430,10 +432,10 @@ class _SyncSQL(SyncWaits):
             return cast('Session', self.source).connection(bind_arguments={'clause': table})
         return _running(self.source)
 
-    async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
-        if callable(getattr(self.source, 'get_bind', None)):
+    async def execute[*Ts](self, statement: TypedReturnsRows[*Ts], *, beside: bool = False) -> Result[*Ts]:
+        if beside and callable(getattr(self.source, 'get_bind', None)):
             session = cast('Session', self.source)
-            return session.execute(statement, execution_options=_OWN_CACHE, bind_arguments={'clause': self.table})
+            return session.execute(statement, execution_options=_OWN_CACHE, bind_arguments=_beside(self.table))
         return self.source.execute(statement, execution_options=_OWN_CACHE)
 
 
@@ -453,11 +455,17 @@ class _AsyncSQL(AsyncWaits):
             return await cast('AsyncSession', self.source).connection(bind_arguments={'clause': table})
         return _running(self.source)
 
-    async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
-        if callable(getattr(self.source, 'get_bind', None)):
+    async def execute[*Ts](self, statement: TypedReturnsRows[*Ts], *, beside: bool = False) -> Result[*Ts]:
+        if beside and callable(getattr(self.source, 'get_bind', None)):
             session = cast('AsyncSession', self.source)
-            return await session.execute(statement, execution_options=_OWN_CACHE, bind_arguments={'clause': self.table})
+            return await session.execute(statement, execution_options=_OWN_CACHE, bind_arguments=_beside(self.table))
         return await self.source.execute(statement, execution_options=_OWN_CACHE)
+
+
+def _beside(table: FromClause) -> dict[str, object]:
+    """The bind arguments of a statement that names no table of the app's: a select of ``table`` as the clause, which
+    a session's ``get_bind`` routes as the table's own selects."""
+    return {'clause': select(table)}
 
 
 #: The handle a flow runs its statements and reads its stores through; ``source`` is the caller's own, which the
@@ -698,13 +706,13 @@ class SQLTable:
         read beside a cast to its type in its own schema, and the column."""
         errors: list[str] = []
         warnings: list[str] = []
-        installed = (await waits.execute(_PGVECTOR_EXTENSION)).one_or_none()
+        installed = (await waits.execute(_PGVECTOR_EXTENSION, beside=True)).one_or_none()
         if installed is None:
             return ['pgvector is not installed in this database: run CREATE EXTENSION vector; (0.8.0 or later).'], []
         version, schema = cast('tuple[str, str]', tuple(installed))
         older = await self._check_extension(waits, (version, schema), errors)
         installed_type = f'{dialect.identifier_preparer.quote_schema(schema)}.vector'
-        hnsw, ivfflat, role, database, _ = (await waits.execute(_scan_settings(installed_type))).one()
+        hnsw, ivfflat, role, database, _ = (await waits.execute(_scan_settings(installed_type), beside=True)).one()
         if not older and all(setting in (None, 'off') for setting in (hnsw, ivfflat)):
             vector_type = _pgvector_names(cast('VectorSearch', self._vector_search), dialect)[0]
             errors.append(_scans_fix((hnsw, ivfflat), (role, database), vector_type))
@@ -729,7 +737,10 @@ class SQLTable:
                 f'pgvector is installed in the schema {schema}, and extension_schema declares {declared}: declare '
                 f'extension_schema={schema!r}.'
             )
-        if declared is None and cast('str | None', (await waits.execute(_VECTOR_ON_PATH)).scalar_one()) is None:
+        if (
+            declared is None
+            and cast('str | None', (await waits.execute(_VECTOR_ON_PATH, beside=True)).scalar_one()) is None
+        ):
             errors.append(
                 f'pgvector is installed in the schema {schema}, which the search_path does not reach: declare '
                 f'extension_schema={schema!r}, or add the schema to the search_path.'
@@ -756,7 +767,7 @@ class SQLTable:
             return
         name = _relation_name((source.schema, source.name), await waits.running(self._source), dialect)
         column = cast('ColumnClause[object]', self._source.c[declaration.field]).name
-        found = (await waits.execute(_VECTOR_COLUMN.params(relation=name, column=column))).one_or_none()
+        found = (await waits.execute(_VECTOR_COLUMN.params(relation=name, column=column), beside=True)).one_or_none()
         error, warning = _column_findings(name, column, found, declaration.dimensions)
         if error is not None:
             errors.append(error)
@@ -767,7 +778,7 @@ class SQLTable:
         if cast('Row[str, str, int, str]', found)[3] not in ('r', 'p'):
             warnings.append(f'{name} is no table but a view or another relation, so the index is not checked.')
             return
-        indexes = (await waits.execute(_VECTOR_INDEXES.params(relation=name, column=column))).all()
+        indexes = (await waits.execute(_VECTOR_INDEXES.params(relation=name, column=column), beside=True)).all()
         warnings.extend(_index_findings(column, declaration.distance, indexes, settings))
 
     def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> _Query | None:
@@ -1357,7 +1368,7 @@ class SQLTable:
         bound in effect, ``top_k`` and the rows found. With one scan on and the other off the rows are kept, as which
         index answered is not known. The settings are read on the draw's own connection, beside a vector cast
         (``_scan_settings``)."""
-        hnsw, ivfflat, role, database, _ = (await waits.execute(_scan_settings(nearest.vector_type))).one()
+        hnsw, ivfflat, role, database, _ = (await waits.execute(_scan_settings(nearest.vector_type), beside=True)).one()
         if all(setting in (None, 'off') for setting in (hnsw, ivfflat)):
             raise SchemaError(_scans_off(nearest, found, (hnsw, ivfflat), (role, database)))
         log.warning(
