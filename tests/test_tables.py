@@ -78,6 +78,7 @@ FETCH_OPTIONS_OF_ONE_TABLE = {
 # Public methods only one backend has:
 METHODS_OF_ONE_TABLE = {
     SearchTable: {'check_mapping', 'check_mapping_sync'},  # the start-up check of PRD-D8: SQL has no mapping to read
+    SQLTable: {'check_vector_search', 'check_vector_search_sync'},  # PRD-D25's check, outside the Protocols (goal 2)
 }
 
 

@@ -678,14 +678,32 @@ operator and the vector type in every statement. A declaration that breaks one o
 another dialect raises `SchemaError` before any query, naming PostgreSQL with pgvector, after the app's mistakes of
 PRD-F49, so that an app's own tests on SQLite find those. A column that is no pgvector `vector` of `dimensions`, or an
 extension the search_path does not find while `extension_schema` is unset, fails in the database at the first request,
-as any schema mistake the source does not show does; the read-only declaration check (#574) reports each. The library
+as any schema mistake the source does not show does; the read-only declaration check reports each. The library
 needs no pgvector Python package, creates no extension and no index, and sets no pgvector setting. A `halfvec` column
 is not supported yet (#576).
+
+The declaration check is `SQLTable.check_vector_search(source)` (`check_vector_search_sync` for a sync source). It is
+optional, reads only the catalogue and the settings, and nothing else depends on it. It raises one `SchemaError` that
+lists every finding by which a request would raise: another dialect than PostgreSQL, no pgvector extension or one
+before 0.8.0, the extension in another schema than `extension_schema` (or, with none declared, in one the search_path
+does not find), a vector column that does not exist or is no `vector` of `dimensions` (a `halfvec` included), and
+neither `hnsw.iterative_scan` nor `ivfflat.iterative_scan` on, whatever `top_k`, the index and the table's size, with
+the fix PRD-C21's `SchemaError` gives. It logs one WARNING for each finding that costs speed or leaves something
+unchecked: no index on the column (right for a table that stays at or below `max_exact_rows`), an index on it under
+another distance's operator class (naming the class found and the class needed), an index whose own iterative scan is
+off while the other's is on (its short answers are kept), a column declared `vector` without dimensions (no index can
+serve it, and its dimensions are not checked), a table whose source is a join or a select (its vector column's type
+and index are not checked), and one over a view (its index is not checked). The WARNINGs are logged before the raise.
+It returns False exactly when it logged a WARNING and True when it found nothing. A table without `vector_search`
+raises `TypeError`.
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters
   inside the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows
   match further down. pgvector is the most used of these engines. A declared length and schema cost no query per
-  request; the defaults and the bounds are measured in [decision 029](decisions/029-search-by-meaning.md).
+  request; the defaults and the bounds are measured in [decision 029](decisions/029-search-by-meaning.md). Managed
+  services ship pgvector 0.8.x with both iterative scans off, where a development table at or below `max_exact_rows`
+  works and production above it raises; the check, as `check_mapping` does for an index (PRD-D8), fires that at
+  start-up, and it raises only for what a request would raise for (agreed with the advisor 2026-12-20, #574).
 - **Priority:** should
 
 ### 4.3 Filtering and search (F)
