@@ -861,12 +861,40 @@ WIDE_ANSWERS = {'sqlite': ['one', 'k64', 'k37']}
 
 def test_whole_numbers_past_64_bits_rank_their_rows_on_a_decimal_key(session: Session):
     """PRD-F48, PRD-O9: on a `Numeric(38, 0)` key column, the keys 2**64 + 1, 2**55 + 1, 1 and 10**37 + 3 rank their
-    rows in the list's order, on every database but SQLite (`WIDE_ANSWERS`). Catches a key bound or read back through
-    a float (2**55 + 1 read as 2**55 ranks its row last), a list typed by its first number (PostgreSQL's INTEGER), a
-    digit limit that refuses the 38 digits the column declares, and a number past 64 bits bound as an `int`."""
+    rows in the list's order, on every database but SQLite (`WIDE_ANSWERS`). Catches a list typed by its first number
+    (PostgreSQL's INTEGER, or a 64-bit integer for the 38 digits), a key bound through a float, a digit limit that
+    refuses the 38 digits the column declares, and a number past 64 bits bound as an `int`. The read-back through a
+    float shows on SQLite alone, where the next test holds it."""
     wide = loaded(Numeric(38, 0), {Decimal(key): label for key, label in WIDE.items()}, session)
     answer = ranked_labels(wide, [2**64 + 1, 2**55 + 1, 1, 10**37 + 3], session)
     assert answer == WIDE_ANSWERS.get(session.get_bind().dialect.name, ['k64', 'k55', 'one', 'k37'])
+
+
+#: A key of SQLite's own `NUMERIC(18, 0)`, which SQLite holds as an integer (no table of the leg: an in-memory database)
+sqlite_decimal_keys = Table(
+    'decimal_keys',
+    MetaData(),
+    SQLColumn('k', Numeric(18, 0), primary_key=True),
+    SQLColumn('label', String),
+)
+
+
+def test_a_decimal_key_past_53_bits_ranks_its_row_as_the_database_holds_it():
+    """PRD-F48, PRD-O9: on SQLite, a `Numeric(18, 0)` key holding 2**55 + 1 (written by SQLite itself, which keeps it
+    an integer) ranks its row at the key's place, before the row of 7. Catches the key read back through SQLAlchemy's
+    conversion of the column's type, which on a driver without decimals of its own (SQLite's, DuckDB's) goes through a
+    float, reads 2**55 and ranks the row last."""
+    engine = create_engine('sqlite://')
+    sqlite_decimal_keys.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "INSERT INTO decimal_keys VALUES (36028797018963969, 'k55'), (7, 'seven')"
+        )  # 2**55 + 1
+    keys = SQLTable(sqlite_decimal_keys, [Column('label')])
+    with Session(engine) as database_session:
+        labels = ranked_labels(keys, [2**55 + 1, 7], database_session)
+    engine.dispose()
+    assert labels == ['k55', 'seven']
 
 
 #: What a CHAR(8) key held as `abc` answers for the keys `abc` and `abcdefgh` in that order, by database. The
