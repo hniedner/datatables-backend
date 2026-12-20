@@ -653,6 +653,8 @@ values, and it sees nothing else.
   `nested` object matches no key, as it matches no other query outside a `nested` query. The search reads at most
   `max_result_window` matching rows, so a list longer than it is refused (`ValueError`), and a key column whose values
   are not unique can match more rows than that, which are then not read.
+  The clauses are named `datatables_backend.ranked.` and the key's place, as the request body and a slow log show
+  them; that prefix is the library's, so a named query of the app's own in a base filter or scope does not use it.
 - **What to do:** pass each key as the key field holds it: a `str` for a string column, an `int` for a whole-number
   column, a UUID as its text. Keep the key field outside `nested` objects.
 - **How it is known:** MEASURED 2026-12-20 in CI on OpenSearch 3.10.0 and 2.19.7 and Elasticsearch 9.5.7 and

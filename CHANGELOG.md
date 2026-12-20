@@ -30,6 +30,12 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   cluster reports it matched, so a row ranks at its key's place whatever its `_source` holds, a value its key field's
   normalizer matched included. The `SyncTable` and `AsyncTable` Protocols take `ranked=` now.
 
+### Changed
+
+- `SearchTable`: a unique key of one column may declare a whole-number kind, `IndexColumn(..., number='long')` and the
+  like, when it is declared `searchable=False`, which raised `SchemaError` before, as no filter read the kind; a ranked
+  list checks its keys against it (PRD-D23, #551).
+
 ### Documentation
 
 - Outside FastAPI, the README and the route without FastAPI in docs/usage.md now send `model_dump_json()` or

@@ -199,8 +199,8 @@ class IndexColumn(Column):
     ``searchable`` says (an id has no text to match), and never orderable: the server deprecates sorting on ``_id``, so
     ``orderable=True`` on it raises ``SchemaError``, and so do a ``search_value``, a ``text`` and a ``number``: nothing
     would read them. The same holds for a ``search_value`` on any column declared ``searchable=False``, for a
-    ``number`` on one that is not the key (a ranked list reads the key's kind), and for a ``text`` on one that is also
-    ``orderable=False`` and is not the key (see ``docs/rules.md``).
+    ``number`` on one but a whole-number kind on a key of one column (a ranked list reads it), and for a ``text`` on
+    one that is also ``orderable=False`` and is not the key (see ``docs/rules.md``).
 
     A number column (``type='number'``) says the mapping type of its field with ``number``. A number that the server
     refuses for that type is then answered with ``invalid_number`` before the query (PRD-D23), where OpenSearch would
@@ -1320,10 +1320,13 @@ def _unused_on_document_id(column: IndexColumn) -> str | None:
 
 def _unused_on_unsearchable(column: IndexColumn, key: Sequence[Column]) -> str | None:
     """The message for a ``number`` on a column declared unsearchable (a number column: another type was refused
-    earlier, by ``_check_number_fits``) that is not in the ``key``, whose kind a ranked list reads, or a ``text`` on one
+    earlier, by ``_check_number_fits``) but a whole-number kind on a ``key`` of one column, which a ranked list reads,
+    or a ``text`` on one
     that is also declared ``orderable=False`` and is not in the ``key``; None otherwise. The fix for a ``text`` is to
     let the column be searched, not ordered: ``text='text'`` has no whole string to sort by."""
-    if column.number is not None and column not in key:  # the key's kind decides a ranked list's keys (PRD-F48)
+    # A ranked list checks its keys against the whole-number kind of a key of one column (PRD-F48)
+    read_by_ranked = len(key) == 1 and column in key and column.number in _WHOLE_KINDS
+    if column.number is not None and not read_by_ranked:
         return (
             f'The column "{column.name}" declares number={column.number!r} but is declared '
             f'searchable={column.searchable!r}, so no filter reaches it and no number range applies. Drop number=, or '

@@ -624,8 +624,8 @@ finite as a double (PRD-F25). A searchable number column that declares no kind, 
 column declared `searchable=False` or one that reads the document id needs none. `number=` on a column that is no number
 column raises `SchemaError` when the table is built, and so does a `number=`, `text=` or `type=` outside its accepted
 values, naming the column, what was written and the accepted values; so does a `number=` on a column declared
-`searchable=False` or on a column that reads the document id, which no filter reaches, unless that column is the
-unique key, whose kind a ranked list's keys are checked against (PRD-F48). A kind that is not the field's is found by the start-up check (PRD-D8).
+`searchable=False` or on a column that reads the document id, which no filter reaches, but for a whole-number kind
+on a unique key of one column, which a ranked list's keys are checked against (PRD-F48). A kind that is not the field's is found by the start-up check (PRD-D8).
 
 - **Reason:** A number the field refuses fails the whole request with the client's error, where PRD-E7 wants a user's
   mistake answered before the query; it also wrongly answers `-1` in a list on an `unsigned_long`, which OpenSearch reads

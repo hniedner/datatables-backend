@@ -4399,6 +4399,27 @@ def test_a_number_kind_on_an_unsearchable_column_is_a_schema_error_that_says_no_
     assert 'Drop number=, or declare the column searchable' in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    ('columns', 'unique_key'),
+    [
+        pytest.param(
+            [IndexColumn('a', type='number', number='long', searchable=False), IndexColumn('b', text='keyword')],
+            ('a', 'b'),
+            id='a column of a key of two',
+        ),
+        pytest.param([IndexColumn('a', type='number', number='double', searchable=False)], 'a', id='a double key'),
+    ],
+)
+def test_a_number_kind_no_ranked_list_reads_on_an_unsearchable_key_is_still_a_schema_error(
+    columns: list[IndexColumn], unique_key: str | tuple[str, ...]
+):
+    """SPEC-D23.18, PRD-F48: a ranked list reads only the whole-number kind of a key of one column, so a kind on an
+    unsearchable column of a key of several, or a float kind on the key, is read by nothing and still refused. Catches
+    the exemption of the key widened to every column of any key."""
+    with pytest.raises(SchemaError, match=r'"a".*no filter reaches it'):
+        SearchTable('docs', [*columns, IndexColumn('label')], unique_key=unique_key)
+
+
 def test_a_number_kind_on_an_unsearchable_key_builds_and_bounds_its_ranked_keys():
     """SPEC-D23.18, PRD-F48: a ranked list reads the key column's kind, so the key, which no filter needs searchable,
     may declare it: the table builds, a key within the kind's range is sent and one beyond it is refused before any
