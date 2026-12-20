@@ -412,10 +412,13 @@ _OWN_CACHE: Mapping[str, object] = {'compiled_cache': _CompiledStatements(_COMPI
 
 
 class _SyncSQL(SyncWaits):
-    """``fetch_sync``'s handle in the one flow: each statement runs at once."""
+    """``fetch_sync``'s handle in the one flow: each statement runs at once, on a session through the bind of
+    ``table``, the table's source, so that a statement naming no table of the app's (the catalogue, the settings)
+    runs where the table's rows are (a session may bind each table to its own engine)."""
 
-    def __init__(self, source: SyncSource, namespace: str | None = None) -> None:
+    def __init__(self, source: SyncSource, table: FromClause, namespace: str | None = None) -> None:
         self.source: SyncSource = source
+        self.table: FromClause = table
         #: The app's name for the data source, which a cache key holds in place of the engine's pool (PRD-C15)
         self.namespace: str | None = namespace
 
@@ -428,14 +431,19 @@ class _SyncSQL(SyncWaits):
         return _running(self.source)
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
+        if callable(getattr(self.source, 'get_bind', None)):
+            session = cast('Session', self.source)
+            return session.execute(statement, execution_options=_OWN_CACHE, bind_arguments={'clause': self.table})
         return self.source.execute(statement, execution_options=_OWN_CACHE)
 
 
 class _AsyncSQL(AsyncWaits):
     """``fetch``'s handle in the one flow: each statement is awaited."""
 
-    def __init__(self, source: AsyncSource, namespace: str | None = None) -> None:
+    def __init__(self, source: AsyncSource, table: FromClause, namespace: str | None = None) -> None:
         self.source: AsyncSource = source
+        #: As ``_SyncSQL.table``
+        self.table: FromClause = table
         #: As ``_SyncSQL.namespace``
         self.namespace: str | None = namespace
 
@@ -446,6 +454,9 @@ class _AsyncSQL(AsyncWaits):
         return _running(self.source)
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
+        if callable(getattr(self.source, 'get_bind', None)):
+            session = cast('AsyncSession', self.source)
+            return await session.execute(statement, execution_options=_OWN_CACHE, bind_arguments={'clause': self.table})
         return await self.source.execute(statement, execution_options=_OWN_CACHE)
 
 
@@ -597,7 +608,7 @@ class SQLTable:
                 given and the table's unique key has several columns.
             SchemaError: ``query_vector`` is given on a database other than PostgreSQL, after every mistake above.
         """
-        waits = _AsyncSQL(source, check_cache_namespace(cache_namespace))
+        waits = _AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
         return await self._fetch(params, waits, scope, keys, vector)
@@ -624,7 +635,7 @@ class SQLTable:
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        waits = _SyncSQL(source, check_cache_namespace(cache_namespace))
+        waits = _SyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
         return drive(self._fetch(params, waits, scope, keys, vector))
@@ -644,7 +655,7 @@ class SQLTable:
                 the search_path does not find it), a vector column that does not exist or is no ``vector`` of
                 ``dimensions``, or neither iterative scan on.
         """
-        return await self._check_vector(_AsyncSQL(source))
+        return await self._check_vector(_AsyncSQL(source, self._source))
 
     def check_vector_search_sync(self, source: SyncSource) -> bool:
         """``check_vector_search`` for a ``Session`` or ``Connection``.
@@ -656,7 +667,7 @@ class SQLTable:
             TypeError: as ``check_vector_search`` raises it.
             SchemaError: as ``check_vector_search`` raises it.
         """
-        return drive(self._check_vector(_SyncSQL(source)))
+        return drive(self._check_vector(_SyncSQL(source, self._source)))
 
     async def _check_vector(self, waits: _Waits) -> bool:
         """``check_vector_search`` and its sync form, written once (PRD-D25): every finding is gathered, the WARNINGs
@@ -739,11 +750,11 @@ class SQLTable:
         source = self._source
         if not isinstance(source, Table):
             warnings.append(
-                "the table reads no database table but a join or a select, so the vector column's type and its "
-                'index are not checked.'
+                "the table's source is no Table but a join, a select or an alias, so the vector column's type and "
+                'its index are not checked.'
             )
             return
-        name = dialect.identifier_preparer.format_table(self._source)
+        name = _relation_name((source.schema, source.name), await waits.running(self._source), dialect)
         column = cast('ColumnClause[object]', self._source.c[declaration.field]).name
         found = (await waits.execute(_VECTOR_COLUMN.params(relation=name, column=column))).one_or_none()
         error, warning = _column_findings(name, column, found, declaration.dimensions)
@@ -1541,6 +1552,7 @@ _PG_INDEX = table(
     sql_column('indrelid', Integer()),
     sql_column('indkey', ARRAY(Integer())),
     sql_column('indclass', ARRAY(Integer())),
+    sql_column('indisvalid', Boolean()),
     schema='pg_catalog',
 )
 _PG_AM = table('pg_am', sql_column('oid', Integer()), sql_column('amname', String()), schema='pg_catalog')
@@ -1572,8 +1584,8 @@ _VECTOR_COLUMN = (
         _PG_ATTRIBUTE.c.attrelid == _RELATION, _PG_ATTRIBUTE.c.attname == _COLUMN, not_(_PG_ATTRIBUTE.c.attisdropped)
     )
 )
-#: The access method and operator class of each index whose first column is the vector column: pgvector's HNSW and
-#: IVFFlat indexes take one column
+#: The access method and operator class of each valid index whose first column is the vector column: pgvector's HNSW
+#: and IVFFlat indexes take one column, and the planner uses no index a failed `CREATE INDEX CONCURRENTLY` left
 _VECTOR_INDEXES = (
     select(_PG_AM.c.amname, _PG_OPCLASS.c.opcname)
     .select_from(_PG_INDEX)
@@ -1584,8 +1596,21 @@ _VECTOR_INDEXES = (
         _PG_ATTRIBUTE,
         and_(_PG_ATTRIBUTE.c.attrelid == _PG_INDEX.c.indrelid, _PG_ATTRIBUTE.c.attnum == _PG_INDEX.c.indkey[0]),
     )
-    .where(_PG_INDEX.c.indrelid == _RELATION, _PG_ATTRIBUTE.c.attname == _COLUMN)
+    .where(_PG_INDEX.c.indrelid == _RELATION, _PG_ATTRIBUTE.c.attname == _COLUMN, _PG_INDEX.c.indisvalid)
 )
+
+
+def _relation_name(
+    table: tuple[str | None, str], running: Engine | Connection | AsyncConnection | None, dialect: Dialect
+) -> str:
+    """A table's name, its schema and name, as the dialect quotes it, in the schema the connection's
+    ``schema_translate_map`` gives it, as the requests read it."""
+    schema, name = table
+    if running is not None:
+        translate = _synced(running).get_execution_options().get('schema_translate_map')
+        schema = cast('str | None', cast('Mapping[object, object]', translate or {}).get(schema, schema))
+    preparer = dialect.identifier_preparer
+    return preparer.quote(name) if schema is None else f'{preparer.quote_schema(schema)}.{preparer.quote(name)}'
 
 
 def _column_findings(
@@ -1594,7 +1619,10 @@ def _column_findings(
     """The vector column's error or WARNING, or neither (PRD-D25): ``found`` is its type as PostgreSQL spells it, its
     type's name, its dimensions (-1 for none) and the relation's kind, None where the table has no such column."""
     if found is None:
-        return f'the table {name} has no column {column}, which vector_search names.', None
+        return (
+            f'the table {name} has no column {column}, which vector_search names, or the connection finds no table '
+            f'{name} (its schema, the schema_translate_map and the search_path decide).'
+        ), None
     spelled, type_name, held, _ = found
     if type_name != 'vector' or held not in (-1, dimensions):
         return (

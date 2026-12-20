@@ -689,13 +689,14 @@ before 0.8.0, the extension in another schema than `extension_schema` (or, with 
 does not find), a vector column that does not exist or is no `vector` of `dimensions` (a `halfvec` included), and
 neither `hnsw.iterative_scan` nor `ivfflat.iterative_scan` on, whatever `top_k`, the index and the table's size, with
 the fix PRD-C21's `SchemaError` gives. It logs one WARNING for each finding that costs speed or leaves something
-unchecked: no index on the column (right for a table that stays at or below `max_exact_rows`), an index on it under
-another distance's operator class (naming the class found and the class needed), an index whose own iterative scan is
+unchecked: no valid index on the column (right for a table that stays at or below `max_exact_rows`), an index on it
+under another operator class (naming the class found and the class needed), an index whose own iterative scan is
 off while the other's is on (its short answers are kept), a column declared `vector` without dimensions (no index can
-serve it, and its dimensions are not checked), a table whose source is a join or a select (its vector column's type
-and index are not checked), and one over a view (its index is not checked). The WARNINGs are logged before the raise.
-It returns False exactly when it logged a WARNING and True when it found nothing. A table without `vector_search`
-raises `TypeError`.
+serve it, and its dimensions are not checked), a table whose source is no `Table` (a join, a select or an alias: its
+vector column's type and index are not checked), and one over a view (its index is not checked). The table is looked
+up as requests read it, in the schema the connection's `schema_translate_map` gives it. The WARNINGs are logged
+before the raise. It returns False exactly when it logged a WARNING and True when it found nothing. A table without
+`vector_search` raises `TypeError`.
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters
   inside the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows
