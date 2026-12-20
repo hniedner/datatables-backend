@@ -12,6 +12,7 @@ nothing of SQLAlchemy reaches Django's connection but cursors (``_Connection``).
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Collection
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import replace
@@ -25,6 +26,7 @@ import re
 import threading
 from typing import TYPE_CHECKING
 from typing import Protocol
+from typing import SupportsFloat
 from typing import cast
 from typing import final
 from typing import override
@@ -72,6 +74,7 @@ from sqlalchemy.types import NullType
 
 from ._plan import MAX_OPTIONS
 from .cache import check_cache_namespace
+from .columns import VectorSearch
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import SchemaError
@@ -98,6 +101,8 @@ __all__ = ['DjangoTable']
 #: The column of the subquery that holds the row's primary key: the tie-breaker of every order (PRD-O3) unless the
 #: table names a unique key
 _KEY = 'dtb_key'
+#: The alias of the declared vector column (PRD-D25), selected for the draw and never shown
+_VECTOR = 'dtb_vector'
 
 _REPEATS = (
     'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
@@ -125,6 +130,10 @@ class DjangoTable:
             breaks ties on the model's primary key.
         total_cache: As for ``SQLTable``, a ``TotalStore``: ``fetch`` runs ``fetch_sync`` in a thread, so an
             ``AsyncTotalStore`` raises ``TypeError``.
+        vector_search: As for ``SQLTable``, a ``VectorSearch`` whose ``field`` is a field path or an annotation, as a
+            column's is; the vector is selected for the draw only, so a field that converts in Python (pgvector's
+            ``VectorField``) is accepted. Under an annotation that aggregates, the draw cannot use the index and sorts
+            every row the filters leave (exact, and slower).
         row_hooks, max_options, options_cache, searchbuilder_options, max_filtered_count: As for ``SQLTable``.
     """
 
@@ -141,6 +150,7 @@ class DjangoTable:
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
         max_filtered_count: int | None = None,
+        vector_search: VectorSearch | None = None,
     ) -> None:
         self._model: type[Model] = model
         self._annotations: dict[str, Expression] = dict(annotations or {})
@@ -152,6 +162,13 @@ class DjangoTable:
         self._grouped: bool = bool(self._annotations) and _groups(model, self._annotations)
         for column in self._columns:
             _check_path(model, column, selected)
+        #: The vector column's path, read under `_VECTOR`; a declaration that is no VectorSearch goes to SQLTable as
+        #: it is, which refuses it
+        self._vector: str | None = None
+        if isinstance(vector_search, VectorSearch):
+            self._vector = vector_search.field
+            _ = _path_field(model, 'vector_search', vector_search.field, selected)
+            vector_search = replace(vector_search, field=_VECTOR)
         self._sql_table: Callable[[FromClause, Sequence[Column]], SQLTable] = partial(
             SQLTable,
             unique_key=unique_key,
@@ -161,6 +178,7 @@ class DjangoTable:
             options_cache=options_cache,
             searchbuilder_options=searchbuilder_options,
             max_filtered_count=max_filtered_count,
+            vector_search=vector_search,
         )
         _ = self._table(model._default_manager.all())  # the declaration is checked once, as SQLTable checks it
 
@@ -172,27 +190,32 @@ class DjangoTable:
         *,
         cache_namespace: str | None = None,
         ranked: Sequence[object] | None = None,
+        query_vector: Collection[SupportsFloat] | None = None,
     ) -> DTResponse:
         """Answer one request from ``queryset``, which selects the rows the request may see. ``cache_namespace`` names
         the database for the table's caches, which then share entries between processes (PRD-C15). ``ranked`` is a
         list of row keys, best first, as ``SQLTable.fetch`` takes it (PRD-F48, PRD-O9): the key is the table's unique
-        key, else the model's primary key.
+        key, else the model's primary key. ``query_vector`` is a vector to rank the rows by, on a table built with
+        ``vector_search``, as ``SQLTable.fetch`` takes it (PRD-F49).
 
         Raises:
-            TypeError: ``queryset`` is no QuerySet, ``cache_namespace`` is no ``str``, or ``ranked`` is refused for the
-                key column, is no sequence, is text or bytes, or holds a key that is no row key, as
-                ``SQLTable.fetch`` says.
+            TypeError: ``queryset`` is no QuerySet, ``cache_namespace`` is no ``str``, ``ranked`` is refused for the
+                key column, is no sequence, is text or bytes, or holds a key that is no row key, or ``query_vector``
+                is refused, as ``SQLTable.fetch`` says.
             ValueError: ``cache_namespace`` is empty, ``ranked`` holds a key ``SQLTable.fetch`` refuses with it (a
-                whole number outside the key column's range, among others) or more than 256 different keys, or the
-                unique key has several columns.
+                whole number outside the key column's range, among others) or more than 256 different keys, the
+                unique key has several columns, or ``query_vector`` holds a value ``SQLTable.fetch`` refuses.
             SchemaError: the table cannot serve ``queryset``: another model's, a sliced or combined one, one of
                 ``values()``, or one that joins over a many-valued relation without ``distinct()`` or an aggregate; or
-                Django's database is not one the table answers (SQLite, PostgreSQL, MySQL, MariaDB).
+                Django's database is not one the table answers (SQLite, PostgreSQL, MySQL, MariaDB); or
+                ``query_vector`` is given as ``SQLTable.fetch`` refuses it (no ``vector_search``, another database).
         """
         namespace = check_cache_namespace(cache_namespace)
         table = self._table(queryset)
         with _engine(queryset.db).connect() as connection:
-            return table.fetch_sync(params, connection, cache_namespace=namespace, ranked=ranked)
+            return table.fetch_sync(
+                params, connection, cache_namespace=namespace, ranked=ranked, query_vector=query_vector
+            )
 
     async def fetch(
         self,
@@ -202,9 +225,12 @@ class DjangoTable:
         *,
         cache_namespace: str | None = None,
         ranked: Sequence[object] | None = None,
+        query_vector: Collection[SupportsFloat] | None = None,
     ) -> DTResponse:
         """``fetch_sync`` in a worker thread, as Django runs its own ORM from async code."""
-        return await sync_to_async(self.fetch_sync)(params, queryset, cache_namespace=cache_namespace, ranked=ranked)
+        return await sync_to_async(self.fetch_sync)(
+            params, queryset, cache_namespace=cache_namespace, ranked=ranked, query_vector=query_vector
+        )
 
     def _table(self, queryset: QuerySet[Model]) -> SQLTable:
         columns = [replace(column, field=self._aliases[column.name]) for column in self._columns]
@@ -215,6 +241,8 @@ class DjangoTable:
         _check_queryset(self._model, queryset)
         expressions: dict[str, object] = {self._aliases[column.name]: F(column.source) for column in self._columns}
         expressions[_KEY] = F('pk')
+        if self._vector is not None:
+            expressions[_VECTOR] = F(self._vector)
         rows = _rows(queryset, grouped=self._grouped)
         return cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
 
@@ -263,7 +291,7 @@ def _check_path(model: type[Model], column: Column, annotated: Mapping[str, Fiel
     """Raise ``SchemaError`` for a column whose ``field`` is no path of single-valued fields from ``model`` nor an
     annotation, or that reads a field converting its values in Python, which the SQL the library runs does not."""
     path = column.source
-    field = annotated[path] if path in annotated else _last_field(model, column, path.split('__'))
+    field = _path_field(model, f'The column "{column.name}"', path, annotated)
     if hasattr(field, 'from_db_value'):  # Django's Field has none: a field class that defines or inherits one converts
         raise SchemaError(
             f'The column "{column.name}" reads {path!r}, whose values Django converts in Python (from_db_value), '
@@ -271,40 +299,49 @@ def _check_path(model: type[Model], column: Column, annotated: Mapping[str, Fiel
         )
 
 
-def _last_field(model: type[Model], column: Column, parts: Sequence[str]) -> Field[object, object]:
-    """The field ``parts`` names, walking single-valued relations from ``model``."""
+def _path_field(
+    model: type[Model], reader: str, path: str, annotated: Mapping[str, Field[object, object]]
+) -> Field[object, object]:
+    """The field ``path`` names: an annotation's output field, else the field at the end of single-valued relations
+    from ``model``. ``reader`` names what reads it, for the ``SchemaError`` of a path that is neither."""
+    return annotated[path] if path in annotated else _last_field(model, reader, path)
+
+
+def _last_field(model: type[Model], reader: str, path: str) -> Field[object, object]:
+    """The field ``path`` names, walking single-valued relations from ``model``."""
+    parts = path.split('__')
     current = model
     field: Field[object, object] | ForeignObjectRel | None = None
     for index, part in enumerate(parts):
-        field = _field(current, column, part)
+        field = _field(current, reader, path, part)
         if field.many_to_many or field.one_to_many:
             raise SchemaError(
-                f'The column "{column.name}" reads {column.source!r} across a many-valued relation, which holds '
-                'several values per row: name a single-valued path, or show the values through RowHooks.'
+                f'{reader} reads {path!r} across a many-valued relation, which holds several values per row: name a '
+                'single-valued path, or show the values through RowHooks.'
             )
         if index < len(parts) - 1:
             related = field.related_model if field.is_relation else None
             if not isinstance(related, type):
-                raise _unknown(column, model)
+                raise _unknown(reader, path, model)
             current = cast('type[Model]', related)
     return cast('Field[object, object]', field)
 
 
-def _field(model: type[Model], column: Column, part: str) -> Field[object, object] | ForeignObjectRel:
+def _field(model: type[Model], reader: str, path: str, part: str) -> Field[object, object] | ForeignObjectRel:
     meta = model._meta
     try:
         found = meta.pk if part == 'pk' else meta.get_field(part)
     except FieldDoesNotExist:
-        raise _unknown(column, model) from None
+        raise _unknown(reader, path, model) from None
     if found is None:
-        raise _unknown(column, model)
+        raise _unknown(reader, path, model)
     return cast('Field[object, object] | ForeignObjectRel', found)
 
 
-def _unknown(column: Column, model: type[Model]) -> SchemaError:
+def _unknown(reader: str, path: str, model: type[Model]) -> SchemaError:
     return SchemaError(
-        f'The column "{column.name}" reads {column.source!r}, which is no field path of {model.__name__}: name a '
-        'field, a path across forward relations (author__name), or an annotation.'
+        f'{reader} reads {path!r}, which is no field path of {model.__name__}: name a field, a path across forward '
+        'relations (author__name), or an annotation.'
     )
 
 
@@ -418,14 +455,15 @@ def _selectable(values: QuerySet[Model]) -> FromClause:
     sent as they are (``NullType``), so each parameter reaches the driver as Django would send it, ``%%`` becomes ``%``,
     and every other character stays as Django wrote it. A QuerySet Django knows selects nothing (``none()``) is
     compiled too, as a condition that never holds, where Django would raise ``EmptyResultSet``. The key column is the
-    primary key, the tie-breaker of ``SQLTable``."""
+    primary key, the tie-breaker of ``SQLTable``; the vector column, which only the draw reads, is untyped, as the
+    distance operator types what it computes."""
     query = cast('_Query', cast('object', values.query))
     sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
     binds = [bindparam(f'dtb_p{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [
         SQLColumn(alias, _sql_type(query.annotations[alias]), primary_key=alias == _KEY)
         if alias == _KEY
-        else sql_column(alias, _sql_type(query.annotations[alias]))
+        else sql_column(alias, NullType() if alias == _VECTOR else _sql_type(query.annotations[alias]))
         for alias in query.annotations
         if alias.startswith('dtb_')
     ]

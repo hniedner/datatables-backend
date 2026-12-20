@@ -146,7 +146,8 @@ class RefRow(models.Model):
 
 class VectorField(models.Field):  # pyright: ignore[reportMissingTypeArgument]  # a column type only, never read
     """A pgvector `vector(n)` column without pgvector's Python package (PRD-D25 needs none): the type its table has.
-    Search by meaning never selects the vector column, so the field reads and writes nothing of its own."""
+    Like pgvector-python's `VectorField`, it converts what it reads in Python (`from_db_value`), which DjangoTable
+    refuses for a column's value; search by meaning never selects the vector as a value, so it must take this field."""
 
     def __init__(self, *args: Any, dimensions: int = 3, **kwargs: Any) -> None:
         self.dimensions = dimensions
@@ -154,6 +155,10 @@ class VectorField(models.Field):  # pyright: ignore[reportMissingTypeArgument]  
 
     def db_type(self, connection: Any) -> str:
         return f'vector({self.dimensions})'
+
+    def from_db_value(self, value: str | None, expression: Any, connection: Any) -> list[float] | None:
+        """pgvector's text (`[1,2,3]`) as numbers, as pgvector-python's field reads it."""
+        return None if value is None else [float(each) for each in value.strip('[]').split(',')]
 
 
 class VecItem(models.Model):

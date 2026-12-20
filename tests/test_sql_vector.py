@@ -12,7 +12,7 @@ exact side below `max_exact_rows` where a forced index would miss rows, NULL and
 the side, the key column's own order for a tie on either side, every key column type through the draw's keys, each
 accepted form of a vector, the user's mistakes beside a vector answered before any statement (PRD-A6, PRD-C11), the
 count of rows kept deciding a request for all rows, the total cache, the side `None` chooses, the short answer above
-the bound (PRD-C21), a declared extension schema and DjangoTable (#573), SearchPanes within the nearest rows (PRD-R8),
+the bound (PRD-C21), a declared extension schema, DjangoTable's query vector, SearchPanes within the nearest rows (PRD-R8),
 and two engine facts the evaluator and the short answer lean on. Each setup that a test leans on is asserted first
 with `precondition`, whose `Failed` no xfail names. The reference property's vector leg
 (tests/test_reference_properties.py) holds the answer against the filters, the order, NULL and zero vectors and the
@@ -20,13 +20,15 @@ bound in combinations these tests do not list.
 
 The tables: `dtb_test_vec_items` and `dtb_test_vec_keys` (tests/conftest.py, PGVECTOR_TABLES), created only by the tests of
 the second part; the first part's are never created, so a refusal that came after a statement fails as the database's
-missing table too.
+missing table too. The extension schema's tests own the database `dtb_test_vec_ext` on the leg's server
+(`EXTENSION_DATABASE`, created when it is missing), its schema `Ext-Vec` with pgvector, and its `dtb_test_vec_items`.
 
-Until a part of #553 lands, its tests are strict xfails naming it: #573 DjangoTable's query vector
-and `extension_schema`'s statements. The tests of a refusal assert on what `raised` returns, never with `pytest.raises`,
-so an answer where the library should raise fails by an `AssertionError`.
+The tests of a refusal on the server, and of DjangoTable's, assert on what `raised` returns, never with
+`pytest.raises`, so an answer where the library should raise fails by an `AssertionError` that shows what came
+instead.
 """
 
+from collections.abc import AsyncIterator
 from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Iterable
@@ -58,6 +60,7 @@ from sqlalchemy import bindparam
 from sqlalchemy import create_engine
 from sqlalchemy import event
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -78,6 +81,7 @@ from .conftest import ON_PGVECTOR
 from .conftest import SQL_URLS
 from .conftest import Store
 from .conftest import Vector
+from .conftest import async_engine
 from .conftest import criterion
 from .conftest import logged_text
 from .conftest import nearest
@@ -256,6 +260,27 @@ def test_a_vector_search_that_is_no_declaration_raises_type_error_naming_vectors
     with pytest.raises(TypeError) as raised:
         SQLTable(items, ITEM_COLUMNS, vector_search=cast('Any', 'v'))
     assert 'VectorSearch(' in str(raised.value), str(raised.value)
+
+
+@pytest.mark.parametrize(
+    'path',
+    [pytest.param('embedding', id='a field the model lacks'), pytest.param('tags__name', id='a many-valued path')],
+)
+def test_a_djangotable_vector_field_that_is_no_single_valued_path_raises_schema_error_when_built(
+    path: str, django_configured: None
+):
+    """PRD-D25: `DjangoTable`'s `vector_search` names a Django field path, checked as a column's is when the table is
+    built: one the model lacks, or one across a many-valued relation (`Book.tags`), raises `SchemaError` naming
+    `vector_search` and the path. The path it takes is the test of the query vector on PostgreSQL below. Catches an
+    unknown path left to Django's `FieldError`, and a path across a many-valued relation taken, which repeats a row
+    per related value and draws the nearest rows among the repeats."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import Book
+
+    error = raised(lambda: DjangoTable(Book, [Column('title')], vector_search=VectorSearch(path, 3)))
+    assert isinstance(error, SchemaError), repr(error)
+    assert path in str(error), error
+    assert 'vector_search' in str(error), error
 
 
 async def test_a_table_with_a_vector_column_answers_without_a_query_vector_on_any_dialect(tmp_path: Any):
@@ -1531,16 +1556,67 @@ def test_the_reference_evaluator_computes_each_distance_as_pgvector_does(session
     assert wrong == []
 
 
-#: `items` named by its schema, `public`, where pgvector is installed in the test database
-public_items = Table(
-    'dtb_test_vec_items',
-    MetaData(schema='public'),
-    *(
-        SQLColumn(column.name, column.type, primary_key=column.primary_key, autoincrement=False)
-        for column in items.columns
-    ),
-)
+#: A schema whose name needs quoting (a capital letter and a hyphen): pgvector's schema in `EXTENSION_DATABASE`
+EXTENSION_SCHEMA = 'Ext-Vec'
+#: The database whose pgvector is in `EXTENSION_SCHEMA`, off its search_path: a database holds an extension in one
+#: schema, and the leg's own holds it in `public`. `beside_extension` creates it when it is missing; the tests own it
+EXTENSION_DATABASE = 'dtb_test_vec_ext'
 UNQUALIFIED = text("SELECT CAST('[1,0,0]' AS vector) <=> CAST('[1,0,0]' AS vector)")
+#: `PLAIN_DRAW` with pgvector's operator and type named by their schema, as `EXTENSION_DATABASE` needs them
+QUALIFIED_DRAW = text(
+    'SELECT id FROM dtb_test_vec_items WHERE team = :team '
+    'ORDER BY v OPERATOR("Ext-Vec".<=>) CAST(:q AS "Ext-Vec".vector) LIMIT :k'
+)
+
+
+def in_extension_database(url: str) -> str:
+    return make_url(url).set(database=EXTENSION_DATABASE).render_as_string(hide_password=False)
+
+
+@pytest.fixture
+async def beside_extension() -> AsyncIterator[tuple[Session, AsyncSession]]:
+    """A sync and an async session on `EXTENSION_DATABASE`, on the leg's server: the database created when it is
+    missing, pgvector installed in `EXTENSION_SCHEMA` (asserted, as an earlier run may have left it elsewhere), and
+    `items` dropped there. The leg's user creates both, as CI's superuser can."""
+    admin = create_engine(SQL_URLS[0], isolation_level='AUTOCOMMIT')
+    try:
+        with admin.connect() as connection:
+            found = connection.execute(
+                text('SELECT 1 FROM pg_database WHERE datname = :name'), {'name': EXTENSION_DATABASE}
+            ).scalar()
+            if found is None:
+                connection.execute(text(f'CREATE DATABASE {EXTENSION_DATABASE}'))
+    finally:
+        admin.dispose()
+    engine = create_engine(in_extension_database(SQL_URLS[0]))
+    engine_async = async_engine(in_extension_database(SQL_URLS[1]))
+    with engine.begin() as connection:
+        connection.execute(text('CREATE SCHEMA IF NOT EXISTS "Ext-Vec"'))
+        connection.execute(text('CREATE EXTENSION IF NOT EXISTS vector SCHEMA "Ext-Vec"'))
+        schema = connection.execute(
+            text(
+                'SELECT nspname FROM pg_extension JOIN pg_namespace ON pg_namespace.oid = extnamespace '
+                "WHERE extname = 'vector'"
+            )
+        ).scalar()
+        items.drop(connection, checkfirst=True)
+    try:
+        precondition(schema == EXTENSION_SCHEMA, f'pgvector is in the schema {schema} of {EXTENSION_DATABASE}')
+        with Session(engine) as session:
+            async with AsyncSession(engine_async) as async_session:
+                yield session, async_session
+    finally:
+        engine.dispose()
+        await engine_async.dispose()
+
+
+def loaded_off_the_search_path(session: Session, rows: list[dict[str, Any]], *, index: bool = False) -> None:
+    """`loaded` in `EXTENSION_DATABASE`: the table's type, the rows' casts and the index's operator class find pgvector
+    through a search_path set for that transaction alone, which `loaded`'s commit ends. After it, unqualified,
+    pgvector is out of the session's reach (asserted)."""
+    set_locally(session, {'search_path': f'public, "{EXTENSION_SCHEMA}"'})
+    loaded(session, rows, index=index)
+    precondition(unqualified_fails(session), 'the search_path reaches pgvector: the test would not bite')
 
 
 def unqualified_fails(session: Session) -> bool:
@@ -1557,57 +1633,79 @@ def unqualified_fails(session: Session) -> bool:
 
 
 @ON_PGVECTOR
-@pytest.mark.xfail(
-    strict=True,
-    raises=DBAPIError,
-    reason="#573 qualifies the operator and the cast by extension_schema: until then the database's error",
-)
 async def test_a_declared_extension_schema_qualifies_the_operator_and_the_cast(
-    session: Session, async_session: AsyncSession
+    beside_extension: tuple[Session, AsyncSession],
 ):
     """PRD-D25: with `extension_schema` declared, the distance operator and the vector type are qualified in every
-    statement, so a query vector is answered, through `fetch_sync` and `fetch`, on a connection whose search_path does
-    not reach pgvector (`pg_catalog` alone, set for the transaction; unqualified, the cast fails: asserted). The schema
-    is `public`, where the test database has pgvector: a database holds the extension in one schema, so a schema whose
-    name needs quoting would need a database of its own, which #573's measurements set up. Catches the operator or the
-    cast left unqualified, which only a search_path that reaches the extension answers (Supabase installs it in
-    `extensions`)."""
-    table = SQLTable(public_items, ITEM_COLUMNS, vector_search=VectorSearch('v', 3, top_k=3, extension_schema='public'))
-    loaded(session, [*FAR_ROWS, *NEAR_ROWS])
+    statement, quoted by the identifier rules, so a query vector is answered, through `fetch_sync` and `fetch`, in a
+    database whose pgvector lives in a schema off the search_path whose name needs quoting (`Ext-Vec`; unqualified,
+    the cast fails: asserted). Catches the operator or the cast left unqualified, which only a search_path that reaches
+    the extension answers (Supabase installs it in `extensions`), and a schema put in by string formatting, which a
+    hyphen or a capital letter breaks."""
+    session, async_session = beside_extension
+    table = searching(top_k=3, extension_schema=EXTENSION_SCHEMA)
+    loaded_off_the_search_path(session, [*FAR_ROWS, *NEAR_ROWS])
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
-    set_locally(session, {'search_path': 'pg_catalog'})
-    precondition(unqualified_fails(session), 'the search_path still reaches pgvector: the test would not bite')
     synced = table.fetch_sync(params, session, **nearest(QUERY))
-    await set_locally_async(async_session, {'search_path': 'pg_catalog'})
     fetched = await table.fetch(params, async_session, **nearest(QUERY))
     for response in (synced, fetched):
         assert (ids(response), response.recordsFiltered) == (exact(FAR_ROWS, QUERY, 3), 3)
 
 
 @ON_PGVECTOR
-@pytest.mark.xfail(
-    strict=True,
-    raises=(TypeError, AssertionError),
-    reason="#573 builds DjangoTable's query_vector: until then its unknown keyword vector_search",
-)
-def test_djangotable_answers_a_query_vector_as_sqltable_does(session: Session, django_configured: None):
-    """PRD-D25, PRD-F49: DjangoTable over the model of `items` (`VecItem`, whose vector column is a field it never
-    selects), on Django's alias `reference` (the leg's database), answers a query vector under a filter as SQLTable
-    does: the whole answer, rows, counts and all. Catches DjangoTable's draw dropped, run otherwise, or refused for its
-    vector field."""
+async def test_a_short_answer_under_a_declared_extension_schema_raises_naming_the_schema_in_its_fix(
+    beside_extension: tuple[Session, AsyncSession],
+):
+    """PRD-C21, PRD-D25: in the database of the test above, above `max_exact_rows` (40 `crimson` rows over a bound of
+    2) with both iterative scans off, the index's short answer (asserted on the same draw in raw SQL) raises
+    `SchemaError` from `fetch_sync` and `fetch`: the statement that reads the settings after a short draw casts to the
+    qualified type too, and the message's first step, the cast that loads pgvector before the settings are set, names
+    the schema as the statements do. Catches that statement left unqualified (the database's 'type vector does not
+    exist' in place of the error that says what to set), and a fix whose cast fails as the operator copies it."""
+    session, async_session = beside_extension
+    table = searching(top_k=2, max_exact_rows=2, extension_schema=EXTENSION_SCHEMA)
+    loaded_off_the_search_path(session, [*MANY_FAR, *NEAR_ROWS], index=True)
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    set_locally(session, SCAN_OFF)
+    missed = session.execute(QUALIFIED_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all()
+    precondition(len(missed) < 2, 'the forced index found every row: the test would not see a short answer')
+    await set_locally_async(async_session, SCAN_OFF)
+    synced = raised(lambda: table.fetch_sync(params, session, **nearest(QUERY)))
+    fetched = await raised_async(lambda: table.fetch(params, async_session, **nearest(QUERY)))
+    for error in (synced, fetched):
+        assert isinstance(error, SchemaError), repr(error)
+        assert f"""SELECT CAST('[0]' AS "{EXTENSION_SCHEMA}".vector);""" in str(error), error
+
+
+@ON_PGVECTOR
+async def test_djangotable_answers_a_query_vector_as_sqltable_does(session: Session, django_configured: None):
+    """PRD-D25, PRD-F49: DjangoTable over the model of `items` (`VecItem`, whose vector field converts what it reads in
+    Python, as pgvector-python's does), on Django's alias `reference` (the leg's database), answers a query vector
+    under a filter through `fetch_sync` and `fetch` as SQLTable does: the whole answer, rows, counts and all. Catches
+    DjangoTable without the keywords, its vector field refused as a column reading a `from_db_value` field is (which
+    every adopter of pgvector-python's field would meet), the draw dropped or run otherwise, and `fetch` not passing
+    the vector on to `fetch_sync`."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
     from datatables_backend.django import DjangoTable
     from tests.djangoapp.models import VecItem
 
     precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
     declaration = VectorSearch('v', 3, top_k=3)
-    declared: dict[str, Any] = {'vector_search': declaration}  # a mapping until #573 adds DjangoTable's keyword
-    django = DjangoTable(VecItem, ITEM_COLUMNS, **declared)
     table = SQLTable(items, ITEM_COLUMNS, vector_search=declaration)
     loaded(session, [*FAR_ROWS, *NEAR_ROWS])
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
     expected = table.fetch_sync(params, session, **nearest(QUERY))
-    answered = django.fetch_sync(params, VecItem.objects.using('reference').all(), **nearest(QUERY))
-    assert answered.model_dump_json() == expected.model_dump_json()
+    rows = VecItem.objects.using('reference').all()
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        django = await sync_to_async(lambda: DjangoTable(VecItem, ITEM_COLUMNS, vector_search=declaration))()
+        synced = await sync_to_async(lambda: django.fetch_sync(params, rows, **nearest(QUERY)))()
+        fetched = await django.fetch(params, rows, **nearest(QUERY))
+    finally:
+        await sync_to_async(connections.close_all)()
+    for answered in (synced, fetched):
+        assert answered.model_dump_json() == expected.model_dump_json()
 
 
 #: Seven rows at distances 1 to 7 from the zero query under l2, in three teams, active, not or unknown (PRD-F47's empty
