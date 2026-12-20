@@ -7,7 +7,8 @@ test fails when what the helper sends and that file differ; here the copy is che
 new pin is a deliberate change: copy the file at the new commit and update `REQUESTS_PIN`.
 
 `fixtures/sveltedt/answers.json` is what this library answers: every state, and one request for each user-error code
-and one refused with 422, on the table below. SvelteDT copies it at a pinned commit of this repository and reads each
+and one refused with 422, on the table below, and three requests whose search text the route answers with a ranked
+list of keys (PRD-F48), which SvelteDT's browser proof of the list's order reads (hniedner/sveltedt#1730). SvelteDT copies it at a pinned commit of this repository and reads each
 answer with its answer mapper (its #327). The same file must come out of SQLite here and out of OpenSearch in the live
 job, so a change of an answer on either backend fails. After a deliberate change of an answer, rewrite the file with
 `DTB_WRITE_ANSWERS=1 uv run pytest tests/test_sveltedt_fixtures.py` and review its diff as a change of the wire.
@@ -90,7 +91,13 @@ ROUTES = {
     'items': 'the table id, n, c, s, d, p over `rows`',
     'few': f'the same table, its pages held to {FEW} rows (datatables_request_parser(max_length={FEW}))',
     'wide': 'a table of the 61 columns w0 to w60, each reading the name',
+    'ranked': (
+        'the table of `items`, whose search text a stand-in semantic search answers with a ranked list of ids '
+        '(`semantic` below), the text cleared before `fetch`, as docs/usage.md shows'
+    ),
 }
+#: The stand-in semantic search of the route `ranked`: each text's ids, best first; `r99` is a key no row holds
+SEMANTIC: dict[str, list[str]] = {'greek letters': ['r07', 'r03', 'r99', 'r01'], 'nothing alike': []}
 
 sql_metadata = MetaData()
 sql_items = Table(
@@ -146,8 +153,8 @@ SEARCH_TABLES = {
     ),
 }
 
-#: Answers a request of a route: the route's name and the parsed request in, the response out
-Backend = Callable[[str, DTParams], DTResponse]
+#: Answers a request of a route: the route's name, the parsed request and the app's ranked list in, the response out
+Backend = Callable[[str, DTParams, list[str] | None], DTResponse]
 
 
 def server(backend: Backend, heard: list[DTParams] | None = None) -> TestClient:
@@ -171,7 +178,11 @@ def endpoint(
     def answer(params: Annotated[DTParams, Depends(parser)]) -> dict[str, Any]:
         if heard is not None:
             heard.append(params)
-        return backend(table, params).to_dict()
+        ranked = None
+        if route == 'ranked' and (text := params.search.value.strip()):
+            ranked = SEMANTIC.get(text, [])
+            params.search = params.search.model_copy(update={'value': ''})
+        return backend(table, params, ranked).to_dict()
 
     return answer
 
@@ -184,9 +195,9 @@ def sqlite() -> Iterator[Backend]:
     with engine.begin() as connection:
         connection.execute(sql_items.insert(), [{**row, 'day': date.fromisoformat(row['day'])} for row in ROWS])
 
-    def backend(route: str, params: DTParams) -> DTResponse:
+    def backend(route: str, params: DTParams, ranked: list[str] | None) -> DTResponse:
         with Session(engine) as session:
-            return SQL_TABLES[route].fetch_sync(params, session)
+            return SQL_TABLES[route].fetch_sync(params, session, ranked=ranked)
 
     yield backend
     engine.dispose()
@@ -240,17 +251,21 @@ def answer_set(client: TestClient) -> dict[str, Any]:
 
     answers = [{'state': state['name'], **sent('items', state['json'])} for state in STATES]
     refusals = [{'refusal': name, **sent(route, request), 'request': request} for name, route, request in REFUSALS]
+    ranked = [{'ranked': name, **sent('ranked', request), 'request': request} for name, request in RANKED]
     return {
         'about': (
             "datatables-backend's answers to SvelteDT's request fixtures (datatables-backend#48): each state of the "
-            'requests file answered, then one request for each user-error code and one refused with 422. The routes '
-            'are described in `routes`; each answer is the HTTP status and the JSON body the route sent.'
+            'requests file answered, then one request for each user-error code and one refused with 422, then three '
+            'requests of a ranked list of keys (PRD-F48, hniedner/sveltedt#1730). The routes are described in '
+            '`routes`; each answer is the HTTP status and the JSON body the route sent.'
         ),
         'requests': REQUESTS_PIN,
         'routes': ROUTES,
+        'semantic': SEMANTIC,
         'rows': ROWS,
         'answers': answers,
         'refusals': refusals,
+        'ranked': ranked,
     }
 
 
@@ -298,6 +313,23 @@ REFUSALS: list[tuple[str, str, dict[str, Any]]] = [
 ]
 
 
+def searched(text: str, order: list[dict[str, Any]]) -> dict[str, Any]:
+    """The first state's request with the global search ``text`` and the ``order``."""
+    request = copy.deepcopy(STATES[0]['json'])
+    request['search']['value'] = text
+    request['order'] = order
+    return request
+
+
+# (the request's name, the request) of the route `ranked`: with no order the rows come in the list's order (PRD-O9),
+# with one the list only filters, and a search that found nothing is an empty list, which matches no row
+RANKED: list[tuple[str, dict[str, Any]]] = [
+    ('a search answered by a list, no order', searched('greek letters', [])),
+    ('the same, ordered by n', searched('greek letters', [{'column': 0, 'dir': 'asc', 'name': 'n'}])),
+    ('a search answered by an empty list', searched('nothing alike', [])),
+]
+
+
 def checked_answers(client: TestClient) -> None:
     """``client``'s answers are the answer set; with DTB_WRITE_ANSWERS=1 they are written to it first."""
     found = answer_set(client)
@@ -326,6 +358,10 @@ def test_sql_gives_the_checked_in_answers(sqlite: Backend):
         assert {'draw', 'recordsTotal', 'recordsFiltered', 'data'} <= entry['body'].keys()
     assert answers['refusals'][-1]['status'] == 422
     assert answers['refusals'][-1]['body']['detail'].keys() == {'message', 'event', 'parameter', 'draw'}
+    # PRD-O9: the list's order without an order, the order with one, no row for an empty list; the stale key is ignored
+    ranked = [[row['id'] for row in entry['body']['data']] for entry in answers['ranked']]
+    assert ranked == [['r07', 'r03', 'r01'], ['r01', 'r07', 'r03'], []]
+    assert [entry['body']['recordsFiltered'] for entry in answers['ranked']] == [3, 3, 0]
 
 
 @opensearch_live()
@@ -342,8 +378,8 @@ def test_opensearch_gives_the_checked_in_answers():
             )
         client.indices.refresh(index=INDEX)
 
-        def backend(route: str, params: DTParams) -> DTResponse:
-            return SEARCH_TABLES[route].fetch_sync(params, client)
+        def backend(route: str, params: DTParams, ranked: list[str] | None) -> DTResponse:
+            return SEARCH_TABLES[route].fetch_sync(params, client, ranked=ranked)
 
         found = answer_set(server(backend))
         assert found == json.loads(ANSWERS_FILE.read_text(encoding='utf-8'))

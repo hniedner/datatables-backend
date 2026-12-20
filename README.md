@@ -26,6 +26,9 @@ expects.
   has a ceiling ([Safety](#safety)).
 - **A user's mistake is an answer, not a crash:** a bad date, number or filter comes back with one of eight stable
   error codes and a message that says how to fix it.
+- **Rows found by meaning:** the keys a semantic search answers (pgvector, a vector database, a k-NN query) go to
+  `fetch` as `ranked`, and the table shows those rows, under every filter and scope, in that order while the request
+  sends no column order ([the recipe][usage-ranked]).
 - **Any framework:** a FastAPI dependency is included; a Django view, a Flask route or a route in any other framework
   calls `parse_request` and `fetch` ([Django][django], [Flask][flask]).
 - **Typed:** Pydantic models for the request and the answer, and type hints throughout (`py.typed`).
@@ -294,6 +297,7 @@ Licence: MIT ([LICENSE](https://github.com/hniedner/datatables-backend/blob/main
 [usage-errors]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#show-a-users-error-on-the-page
 [usage-check-mapping]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#check-the-declaration-against-the-mapping
 [usage-scope]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-filter-per-user-pass-it-to-fetch
+[usage-ranked]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#rows-found-by-meaning-pass-their-keys-to-fetch
 [usage-length]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#page-length
 [usage-timeouts]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#slow-queries-and-timeouts
 [usage-no-fastapi]: https://github.com/hniedner/datatables-backend/blob/main/docs/usage.md#a-route-without-fastapi

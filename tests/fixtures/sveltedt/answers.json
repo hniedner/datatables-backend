@@ -1,5 +1,5 @@
 {
-  "about": "datatables-backend's answers to SvelteDT's request fixtures (datatables-backend#48): each state of the requests file answered, then one request for each user-error code and one refused with 422. The routes are described in `routes`; each answer is the HTTP status and the JSON body the route sent.",
+  "about": "datatables-backend's answers to SvelteDT's request fixtures (datatables-backend#48): each state of the requests file answered, then one request for each user-error code and one refused with 422, then three requests of a ranked list of keys (PRD-F48, hniedner/sveltedt#1730). The routes are described in `routes`; each answer is the HTTP status and the JSON body the route sent.",
   "requests": {
     "repository": "hniedner/sveltedt",
     "commit": "003742d0980d49cd6b67f8c9677a5f582cab5557",
@@ -9,7 +9,17 @@
   "routes": {
     "items": "the table id, n, c, s, d, p over `rows`",
     "few": "the same table, its pages held to 3 rows (datatables_request_parser(max_length=3))",
-    "wide": "a table of the 61 columns w0 to w60, each reading the name"
+    "wide": "a table of the 61 columns w0 to w60, each reading the name",
+    "ranked": "the table of `items`, whose search text a stand-in semantic search answers with a ranked list of ids (`semantic` below), the text cleared before `fetch`, as docs/usage.md shows"
+  },
+  "semantic": {
+    "greek letters": [
+      "r07",
+      "r03",
+      "r99",
+      "r01"
+    ],
+    "nothing alike": []
   },
   "rows": [
     {
@@ -2107,6 +2117,253 @@
             "name": "n"
           }
         ]
+      }
+    }
+  ],
+  "ranked": [
+    {
+      "ranked": "a search answered by a list, no order",
+      "route": "ranked",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 3,
+        "data": [
+          {
+            "id": "r07",
+            "n": "Epsilon",
+            "c": "k07",
+            "s": "a.b",
+            "d": "2024-07-04",
+            "p": 70
+          },
+          {
+            "id": "r03",
+            "n": "Gamma",
+            "c": "k03",
+            "s": "a|b",
+            "d": "2024-03-15",
+            "p": 30
+          },
+          {
+            "id": "r01",
+            "n": "Beta",
+            "c": "k01",
+            "s": "active",
+            "d": "2024-01-05",
+            "p": 10
+          }
+        ]
+      },
+      "request": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "greek letters",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": []
+      }
+    },
+    {
+      "ranked": "the same, ordered by n",
+      "route": "ranked",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 3,
+        "data": [
+          {
+            "id": "r01",
+            "n": "Beta",
+            "c": "k01",
+            "s": "active",
+            "d": "2024-01-05",
+            "p": 10
+          },
+          {
+            "id": "r07",
+            "n": "Epsilon",
+            "c": "k07",
+            "s": "a.b",
+            "d": "2024-07-04",
+            "p": 70
+          },
+          {
+            "id": "r03",
+            "n": "Gamma",
+            "c": "k03",
+            "s": "a|b",
+            "d": "2024-03-15",
+            "p": 30
+          }
+        ]
+      },
+      "request": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "greek letters",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": [
+          {
+            "column": 0,
+            "dir": "asc",
+            "name": "n"
+          }
+        ]
+      }
+    },
+    {
+      "ranked": "a search answered by an empty list",
+      "route": "ranked",
+      "status": 200,
+      "body": {
+        "draw": 1,
+        "recordsTotal": 10,
+        "recordsFiltered": 0,
+        "data": []
+      },
+      "request": {
+        "draw": 1,
+        "start": 0,
+        "length": 10,
+        "search": {
+          "value": "nothing alike",
+          "regex": false
+        },
+        "columns": [
+          {
+            "data": "name",
+            "name": "n",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "code",
+            "name": "c",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "status",
+            "name": "s",
+            "searchable": true,
+            "orderable": true,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          },
+          {
+            "data": "note",
+            "name": "",
+            "searchable": false,
+            "orderable": false,
+            "search": {
+              "value": "",
+              "regex": false
+            }
+          }
+        ],
+        "order": []
       }
     }
   ]
