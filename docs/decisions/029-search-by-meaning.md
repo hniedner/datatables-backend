@@ -17,8 +17,15 @@ indicative; the spike measures mechanics and cost, and ranking quality stays the
   its `tsvector`. Vectors from a continuous latent model; a first model of tight clusters left 15% of queries
   unreachable by HNSW, reproduced with hnswlib, and was replaced. Profile B: 250,000 rows of 1,536 dimensions, no
   filter. A child shape: 200,000 parents, 1,052,214 chunks, 20 parents with 500 to 5,000 chunks.
-- HNSW with pgvector's defaults (m 16, ef_construction 64), cosine. Recall@N is the MEAN over 20 to 100 queries
-  against an exact scan (ties by the key), latency the median (p50); a few cells used fewer queries, named there.
+- HNSW with pgvector's defaults (m 16, ef_construction 64), cosine. A cell is one combination of filter, N and
+  settings, run over 20 to 100 queries; recall@N is the MEAN over a cell's queries against an exact scan (ties by the
+  key), latency the median (p50); a few cells used fewer queries, named there.
+- Terms: a *draw* is the N best rows the engine returns for one query vector under the request's filters. The *exact
+  shape* is the filter and the distance in a `MATERIALIZED` CTE, sorted outside it, so that no index can order it.
+  pgvector's settings: `hnsw.ef_search` (the candidate list of a scan, default 40, at most 1,000);
+  `hnsw.iterative_scan` (whether a scan goes on when the filter rejects candidates: `off`, `strict_order` keeping the
+  distance order, `relaxed_order` allowing rows slightly out of order); `hnsw.max_scan_tuples` (where an iterative
+  scan stops, default 20,000).
 - READ (each service's documentation, 2026-12-20): no managed PostgreSQL service offers
   pgvector 1.0.0 (released 2026-12-08); documented versions are 0.8.2 to 0.8.7 (RDS, Aurora, Cloud SQL, AlloyDB,
   Azure, Neon, Aiven). Supabase installs the extension in the schema `extensions`. Adopters run 0.8.x today.
@@ -32,12 +39,20 @@ returned rows by (distance, key).
 - MEASURED, the iterative scan OFF (0.8.x's default; what a server nobody configured does): a draw returns only the
   rows that pass the filter among the first ef_search candidates. No filter, N 100 at ef_search 40: 40 rows; a 10%
   filter at N 100: 3.9 rows; a 1% filter: 0.3 rows. Every such draw is short.
-- MEASURED, the iterative scan on, both versions within a few points of each other (mean, with the worst query in
-  brackets; strict_order / relaxed_order at ef_search 40): no filter N 100 0.957 (0.01) on 1.0.0 and 0.989 (0.92) on
-  0.8.7 / 0.978-0.990 (0.61-0.92); N 1,000 0.774 (0.26) to 0.788 / 0.911 (0.83), 0.911 also with strict at ef_search
-  1,000; category 50% N 100 0.936 (0.02) / 0.971 (0.81), N 1,000 0.783-0.789 / 0.927 (0.85); category 10% N 100
-  0.770-0.782 (0.21-0.48) / 0.906-0.908 (0.82), N 1,000 0.715-0.811 (0.56-0.64) at every setting; the 10% region with
-  queries near it, N 100, strict at ef_search 40: 0.922-0.960 (0.0). No short draw: the loss is silent, and a single query can lose all.
+- MEASURED, the iterative scan on, ef_search 40; mean recall with the worst query in brackets, the range spanning
+  1.0.0 and 0.8.7, which stayed within a few points of each other:
+
+  | Filter | N | `strict_order` | `relaxed_order` |
+  |---|---|---|---|
+  | none | 100 | 0.957 (0.01) on 1.0.0, 0.989 (0.92) on 0.8.7 | 0.978-0.990 (0.61-0.92) |
+  | none | 1,000 | 0.774-0.788 (0.26-0.56); 0.911 at ef_search 1,000 | 0.911 (0.83) |
+  | category 50% | 100 | 0.936-0.970 (0.02-0.82) | 0.971-0.978 (0.81-0.85) |
+  | category 50% | 1,000 | 0.783-0.789 (0.46-0.61) | 0.927-0.928 (0.85-0.87) |
+  | category 10% | 100 | 0.770-0.782 (0.21-0.48) | 0.906-0.908 (0.82-0.83) |
+  | category 10% | 1,000 | 0.715-0.718 (0.56-0.57) | 0.748-0.749 (0.63) |
+  | 10% region, queries near it | 100 | 0.922-0.960 (0.0) | 0.989-0.993 (0.93-0.94) |
+
+  No draw came back short: the loss is silent, and a single query can lose all its rows.
 - MEASURED, a filter that selects a region of the space (10% of the rows) and a query far from it: N 100 0.648 (strict)
   and 0.855-0.861 (relaxed), no short draw; at N 1,000 and ef_search 40, 3 of 30 draws short. This is the residual
   risk: full draws holding 65 to 86% of the true best rows, with nothing to tell.
@@ -49,10 +64,10 @@ returned rows by (distance, key).
   `hnsw.scan_mem_multiplier` 8 changed nothing. A tenant of 3,000 rows far from the query: N 100 returned 52 rows on
   average (27 of 30 draws short), N 1,000 returned 72; with max_scan_tuples 1,000,000 the draws were full (recall
   0.94-0.999) at 0.3 to 2 s. A short draw is visible against a known count; a full draw can still miss rows.
-- MEASURED at LIMIT 10 (the first cells, raw psycopg): the 1% filter 0.800 with `strict_order`, 0.916 relaxed; the far
+- MEASURED at LIMIT 10 (the first measurements, through psycopg without SQLAlchemy): the 1% filter 0.800 with `strict_order`, 0.916 relaxed; the far
   3,000-row tenant 0.604 through HNSW with 2 of 50 pages short. Queries off every centre: 0.60 even unfiltered. At a
   draw's size the planner ran both filters exactly.
-- MEASURED, one EXPLAIN of the first query each (raw psycopg, filter as a literal, no rows compared): OFFSET 390 LIMIT
+- MEASURED, one EXPLAIN of the first query each (psycopg without SQLAlchemy, filter as a literal, no rows compared): OFFSET 390 LIMIT
   10 planned the 1% filter and the 3,000-row tenant exactly where LIMIT 10 planned HNSW. A LIMIT that varies with
   the page changes the plan; a fixed inner LIMIT paged outside it gave identical pages in every cell (below).
 - MEASURED (bound value, LIMIT and vector, 16 executions per scenario): the generic plan of the prepared statement
@@ -69,7 +84,7 @@ returned rows by (distance, key).
 - MEASURED, after ranking by (distance, key): the first 100 of a draw of 1,000 hold the same ids, in the same order,
   as a draw of 100 in 21-22 of 30 queries without a filter, 12-14 under 50%, 0-1 under 10% and the far region, 30 of
   30 under the exact plan. The sets differ as often as the orders, so near-ties do not explain it; the two draws
-  differ in LIMIT and ef_search. Two draws with the same settings were equal (20 of 20, raw psycopg). After `REINDEX`
+  differ in LIMIT and ef_search. Two draws with the same settings were equal (20 of 20, psycopg without SQLAlchemy). After `REINDEX`
   on 100,000 rows, draws of 10 were equal (30 of 30), draws of 1,000 in 15 of 30 (the same set in 17).
 - MEASURED, page and count over a draw of N = 100 / 1,000 / 5,000, four shapes: identical pages. Against one statement
   with a `MATERIALIZED` CTE, the page's keys only (`= ANY` of 10 keys) cost within +20%; every key of the draw back as
@@ -83,9 +98,9 @@ returned rows by (distance, key).
   the draw and `ROLLBACK TO SAVEPOINT` applied the settings inside and left none after, on psycopg 3 (sync, async),
   psycopg2 and asyncpg through SQLAlchemy; under autocommit the savepoint fails with an error on all four.
 - MEASURED, Profile B without a filter: LIMIT 1,000 recall 0.893 at ef_search 40 and 0.971 at 1,000 (19 ms).
-- MEASURED, Part 2: OpenSearch refuses k above 10,000; Elasticsearch refuses num_candidates below k (the script never
+- MEASURED, Part 2: OpenSearch refuses k above 10,000; Elasticsearch refuses num_candidates below k (the harness never
   sent more than 10,000); both refuse from + size above `index.max_result_window` (10,000). `hits.total` is not the
-  matching documents: OpenSearch reported about k times the shards (30 for k 10, also 29 and 140), Elasticsearch k.
+  matching documents: OpenSearch reported about k times the shards (30 for k 10; 140 once, and 29 where a shard held fewer matches than k), Elasticsearch k.
   One 10-row window, positions 391 to 400 of one knn request of k 400, overlapped exact's window by 0.81 (Lucene),
   0.09 (Faiss) and 0.84 (Elasticsearch): a window's overlap, which falls with every row missed before it. Lucene
   held 99.8% of the best 1,000 at k 1,000 (Faiss 0.842, Elasticsearch 0.997) and still overlapped that window by only
@@ -122,7 +137,7 @@ returned rows by (distance, key).
 
 ## SearchPanes
 
-- INFERRED from the rule (the script ran three draws, the panes' own included): a request needs at most two draws
+- INFERRED from the rule (the harness ran three draws, the panes' own included): a request needs at most two draws
   whatever the client selects, the table's and the `searchPanesLast` pane's without its own selection; both panes'
   counts can come from the first. MEASURED: of the table's draw under a category selection, 11% of the rows are in the
   pane's unfiltered draw, which is the selection's share of the rows (10% + 1%); under category and tenant, 50%.
@@ -161,8 +176,7 @@ returned rows by (distance, key).
   over the same `ids` query equalled the draw's counts (p50 1.8-3.3 ms). An aggregation attached to the knn request
   itself counts k times the shards on OpenSearch (Lucene and Faiss) and k on Elasticsearch's top-level knn; `_count`
   with a knn query returned k times the shards on both. So the draw's count is its length, and panes go through the
-  `ids` query. (The window figures of this run, 0.764 / 0.148 / 0.76, compare a draw holding the 200 duplicates with an
-  exact list over the originals only, so the first run's figures above are the ones to read.) Not measured: replicas (two copies of a shard can answer an approximate query differently; the
+  `ids` query. Not measured: replicas (two copies of a shard can answer an approximate query differently; the
   engines' tool is `preference`) and a cluster of several nodes.
 
 ## Fit
@@ -178,8 +192,8 @@ returned rows by (distance, key).
 
 1. **One draw per ranking, of a size the table declares, paged by the library.** A LIMIT that varies with the page
    changes the plan, and the draw's size changes its best rows, so N is fixed per table and every page, the count
-   and the panes come from the draw. A request holds one draw, two with the `searchPanesLast` pane, two halves with
-   fusion, several in the child shape. The count is the draw's length, never `hits.total`, an aggregation on the
+   and the panes come from the draw. A plain request holds one draw, two with the `searchPanesLast` pane; fusion (two
+   halves) and the child shape (doubling draws) are the stated exceptions, see point 16. The count is the draw's length, never `hits.total`, an aggregation on the
    knn request or `_count`, and never the rows matching the filter. N at most 1,000 in the first release, default
    100: no recall cell ran above N 1,000, ef_search stops at 1,000, and with max_scan_tuples at 20,000 a filtered
    draw comes back short whenever N divided by the filter's share passes 20,000. Raising the ceiling later is a
