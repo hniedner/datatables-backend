@@ -1288,8 +1288,8 @@ unique key has several columns refuses a list, with a message that names `unique
 duplicates are removed; each counts one condition in the budget (PRD-C17), and none counts among the request's lists
 (PRD-F38), which bound what the client sends. A key is compared as the database compares the key column's own values;
 no case folding is added (PRD-D21). A key is the value the app would compare the key column with in a query; for a
-plain column that is the value its rows carry. The key column stores whole numbers, text or UUIDs, in a type of
-SQLAlchemy or of the database's dialect, or in a custom type over one: its type on the database the request runs on,
+plain column that is the value its rows carry. On SQL, the key column stores whole numbers, text or UUIDs, in a type
+of SQLAlchemy or of the database's dialect, or in a custom type over one: its type on the database the request runs on,
 its variant there included, or for a column of a custom type the type the custom type stores there. A list is refused
 for a key column that stores anything else (a decimal type with a fraction, a float, an integer type wider than 64
 bits), a type of the app's own, or a custom type over another custom type or that defines more than its stored type
@@ -1306,8 +1306,22 @@ or `memoryview`; an element that is `None`, is not of the key column's kind, or 
 refuses; text that is no UUID for a UUID key column, text that does not encode as UTF-8 or holds a NUL character,
 which not every database binds, and a whole number outside the range the key column's declared type holds (an
 integer type's range, a `Numeric(p, 0)`'s `p` digits) or outside signed 64 bits (`ValueError`); more than 256
-different keys; a key of several columns. The global search text is
-matched as always (PRD-F1): a list does not replace it.
+different keys; a key of several columns. On MongoDB the list's own mistakes, a `None` key, more than 256
+keys and a key of several columns are refused as on SQL, and so is a key column declared `many=True`; the rules above
+on the key column's type and on a key's form are SQL's, as MongoDB's fields declare no type. There each key is of one kind on its own: an
+`ObjectId`, a `str` (a NUL character included), an `int` (not a `bool`) within signed 64 bits, or a `uuid.UUID`, and
+is sent as it is. It matches only stored values of its kind, an `int` also the doubles and `Decimal128`s of its value,
+as the app's own query would: a key of another kind matches no row. A `str` of 24 hex digits also matches the
+`ObjectId` of that text, since a row shows an `ObjectId` as its hex text; each row ranks at the first place of a key
+that matches it. The key a row holds is read, to rank the rows only and never into the row, as PyMongo decodes it, a
+whole double or a whole `Decimal128` as the `int` MongoDB found equal. Any other key (a `float`, a `Decimal`, a
+`Decimal128`, a `bson.Code`, bytes, a date, a document, a list) raises `TypeError`, as does a database without
+PyMongo's codec options; codec options that hold a type decoder or a document class other than PyMongo's own (`dict`,
+`SON`, `OrderedDict`, `RawBSONDocument`), either of which may change the key a row holds, a key they do not encode (text that does not encode as UTF-8, a `uuid.UUID` without a UUID representation) and an `int`
+outside signed 64 bits raise `ValueError`, before anything is queried; what is checked is each key's kind, range and
+encoding, so a list whose keys together near the server's document size (16 MiB) fails in PyMongo with its own
+`DocumentTooLarge`. The
+global search text is matched as always (PRD-F1): a list does not replace it.
 
 - **Reason:** A semantic search (a vector store, a pgvector query, a reranker) answers with the keys of the rows it
   found, best first, the one form every store, model and text-chunk layout can produce; the library cannot run that
@@ -2709,6 +2723,12 @@ decides. Each difference is stated here; every other answer is the same.
   no text (docs/databases.md).
   - **Between:** MongoDB and SQL
   - **Requirement:** PRD-F23, PRD-F24
+- On MongoDB a key of a ranked list is not checked against the key field, which declares no type: a key of another
+  kind than the stored values matches no row, where SQL raises `TypeError`, and a UUID passed as text matches no UUID,
+  where SQL reads it as one; a whole `Decimal` raises `TypeError`, where SQL ranks it; and a text key of 24 hex digits
+  also matches the `ObjectId` of that text (docs/databases.md).
+  - **Between:** MongoDB and SQL
+  - **Requirement:** PRD-F48
 - On MongoDB a field that holds an array is not supported unless its column is declared `many=True` (PRD-D24): a
   filter matches its elements one by one, a list leaves the document out, and an empty array sorts before a missing
   value (SPEC-M1.18, docs/databases.md).

@@ -10,6 +10,8 @@ decides how it is compared (a string when none is declared).
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -20,15 +22,19 @@ from decimal import ROUND_FLOOR
 from decimal import Context
 from decimal import Decimal
 from decimal import Inexact
+import math
 import re
+import string
 from typing import TYPE_CHECKING
 from typing import Protocol
 from typing import TypedDict
 from typing import assert_never
 from typing import cast
+from uuid import UUID
 
 import bson
 from bson import Binary
+from bson import Code
 from bson import DBRef
 from bson import Decimal128
 from bson import MaxKey
@@ -37,7 +43,11 @@ from bson import ObjectId
 from bson import Regex
 from bson import Timestamp
 from bson import json_util
+from bson.codec_options import CodecOptions
 from bson.datetime_ms import DatetimeMS
+from bson.errors import InvalidDocument
+from bson.raw_bson import RawBSONDocument
+from bson.son import SON
 
 from ._plan import MAX_OPTIONS
 from ._plan import AnyEquals
@@ -72,6 +82,9 @@ from ._plan import kept_list
 from ._plan import listing
 from ._plan import option_lists
 from ._plan import plan
+from ._plan import ranked_key_column
+from ._plan import ranked_keys
+from ._plan import ranked_rows
 from ._plan import refused
 from ._plan import too_many_rows
 from ._plan import without_trailing_zeros
@@ -113,6 +126,9 @@ _DOCUMENT_ID = '_id'
 
 #: The int64 range: a whole number within it is sent as an int, which MongoDB compares exactly with every number type
 _INT64 = (-(2**63), 2**63 - 1)
+
+#: The highest power of ten below 2**63, as ``Decimal.adjusted`` gives it: an int64 has at most 19 digits
+_INT64_DIGITS = 18
 
 #: Decimal128's own arithmetic (IEEE 754-2008 decimal128), with no trap: a value it cannot hold is rounded, and the
 #: ``Inexact`` flag says so
@@ -274,6 +290,8 @@ class _Request:
     #: The pane ``searchPanesLast`` names, by key, and the clauses its own counts are read under, without its
     #: selection; None when it names no pane holding a value
     last_pane: tuple[str, list[_Query]] | None
+    #: In the ranked list's order (PRD-O9): how the rows the page's ``find`` reads are ranked; None otherwise
+    ranking: _Ranking | None
 
 
 class MongoTable:
@@ -345,6 +363,7 @@ class MongoTable:
         *,
         scope: Mapping[str, object] | None = None,
         cache_namespace: str | None = None,
+        ranked: Sequence[object] | None = None,
     ) -> DTResponse:
         """Answer one request on a database of PyMongo's ``AsyncMongoClient``.
 
@@ -359,8 +378,28 @@ class MongoTable:
         anything is sent. The page is read first, then the counts; a request for all rows (``length`` -1) counts first
         (PRD-C11) and is answered when at most the ``max_length`` the request was read with match, else refused with
         ``page_out_of_range`` and the counts. Any other failure raises, as PyMongo raises it.
+
+        ``ranked`` is a list of row keys, best first, such as a semantic search answers: the documents are those whose
+        unique key it holds, together with every other filter, and with no applied order they come in the list's
+        order (PRD-F48, PRD-O9). It is a filter, so ``recordsTotal`` and both caches' keys do not change. A field
+        declares no type, so each key is sent as it is: an ``ObjectId``, a ``str``, an ``int`` within signed 64 bits
+        or a ``uuid.UUID``, and a key of another kind than the stored values matches no document. A ``str`` of 24 hex
+        digits also matches the ``ObjectId`` of that text, as a row shows an ``ObjectId``. At most 256 different keys,
+        each taking one condition of the request's budget.
+
+        Raises:
+            TypeError: ``cache_namespace`` is not a ``str``; or ``ranked`` is given for a database without PyMongo's
+                ``codec_options``, or is no sequence, is text or bytes, or holds a key that is None or of none of the
+                kinds above (a ``bool``, a ``bson.Code``, a ``float``, a ``Decimal`` among them).
+            ValueError: ``cache_namespace`` is empty; or ``ranked`` is given for a database whose codec options hold
+                a ``TypeDecoder`` or a ``document_class`` other than ``dict``, ``SON``, ``OrderedDict`` and
+                ``RawBSONDocument``, which may change the key a document holds, or holds an ``int`` outside
+                signed 64 bits or a key the database's codec options do not encode (text that does not encode as
+                UTF-8, a ``uuid.UUID`` without a ``uuidRepresentation``), or more than 256 different keys; or the
+                table's unique key has several columns or is a column declared ``many=True``.
         """
-        return await self._fetch(params, _AsyncMongo(database, check_cache_namespace(cache_namespace)), scope)
+        keys = self._ranked(ranked, database)
+        return await self._fetch(params, _AsyncMongo(database, check_cache_namespace(cache_namespace)), scope, keys)
 
     def fetch_sync[D: Mapping[str, object]](
         self,
@@ -370,23 +409,47 @@ class MongoTable:
         *,
         scope: Mapping[str, object] | None = None,
         cache_namespace: str | None = None,
+        ranked: Sequence[object] | None = None,
     ) -> DTResponse:
-        """``fetch`` on a database of PyMongo's ``MongoClient``, with the same ``scope`` and ``cache_namespace``.
+        """``fetch`` on a database of PyMongo's ``MongoClient``, with the same ``scope``, ``cache_namespace`` and
+        ``ranked``.
 
         Raises:
-            TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await.
+            TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await, or as
+                ``fetch`` raises it.
+            ValueError: as ``fetch`` raises it.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        return drive(self._fetch(params, _SyncMongo(database, check_cache_namespace(cache_namespace)), scope))
+        keys = self._ranked(ranked, database)
+        return drive(self._fetch(params, _SyncMongo(database, check_cache_namespace(cache_namespace)), scope, keys))
 
-    async def _fetch(self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None) -> DTResponse:
+    def _ranked(self, ranked: object, database: object) -> tuple[object, ...] | None:
+        """The app's ranked list, each key once, checked against the database's codec options (PRD-F48,
+        ``_ranked_key``). Without a list nothing of the database is read.
+
+        Raises:
+            ValueError: the key is no one column of one value per document.
+        """
+        if ranked is None:
+            return None
+        column = ranked_key_column(self._unique_key)
+        if column.many:
+            raise ValueError(
+                f'ranked needs a unique key of one value per document, and this table\'s, "{column.name}", is declared '
+                'many=True: declare unique_key= with one column whose values are unique for every document.'
+            )
+        return ranked_keys(ranked, _ranked_key(_decoding_codec(database)))
+
+    async def _fetch(
+        self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None, ranked: tuple[object, ...] | None
+    ) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each call to the database goes through ``waits``. The lists come
         after the page and the counts, or after a refusal, which carries ColumnControl's only (PRD-R8)."""
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
         limits = [limit for limit in (self._base_filter, dict(scope) if scope else None) if limit]
         try:
-            request = self._request(params, limits, lists, waits)
+            request = self._request(params, (limits, ranked), lists, waits)
         except InvalidFilterError as found:
             kept = await self._read(lists.columns(refused=True), limits, waits)
             return extension_lists(refused(params, found), lists, kept)
@@ -400,29 +463,38 @@ class MongoTable:
         """A page and its counts. A page of a bounded search ends at the bound (PRD-C20), and one that starts at or
         past it reads no document: PyMongo reads ``limit`` 0 as no limit."""
         length = bounded_length(params.length, params.start, self._bound, filters=request.filtered)
-        documents: Sequence[Mapping[str, object]] = (
-            await waits.find(self._collection, {**request.find, 'limit': length}) if length else ()
-        )
+        documents: Sequence[Mapping[str, object]] = ()
+        if length and request.ranking is not None:
+            documents = await request.ranking.window(waits, self._collection, request.find, (params.start, length))
+        elif length:
+            documents = await waits.find(self._collection, {**request.find, 'limit': length})
         counted, total = await self._counts(waits, request)
         return self._response(params, documents, total, self._bounded(request, counted))
 
-    def _request(self, params: DTParams, limits: list[_Query], lists: Listing, waits: _Waits) -> _Request:
-        """What one request sends, built before anything is.
+    def _request(
+        self, params: DTParams, limited: tuple[list[_Query], tuple[object, ...] | None], lists: Listing, waits: _Waits
+    ) -> _Request:
+        """What one request sends, built before anything is: ``limited`` is the limits and the app's ranked list.
 
         Raises:
             InvalidFilterError: the one of the user's mistakes that decides the answer, from the plan.
         """
+        limits, ranked = limited
         mistakes = Mistakes()
-        request = plan(params, self._columns, _describe, mistakes)
+        request = plan(params, self._columns, _describe, mistakes, ranked)
         compiled: list[tuple[Filter | Group, _Query]] = []
         for node in request.filters:
             with mistakes.part():
                 compiled.append((node, _compile(node)))
         mistakes.raise_first()
-        clauses = [*limits, *(clause for _, clause in compiled)]
+        # The ranked list is a filter as any other, under every count (PRD-F48)
+        field = self._unique_key[0].source
+        listed: list[_Query] = [] if request.ranked is None else [{field: {'$in': _sent(request.ranked)}}]
+        clauses = [*limits, *(clause for _, clause in compiled), *listed]
+        ranking = _Ranking(field, request.ranked) if request.ranked is not None and request.by_rank else None
         find: _Find = {
             'filter': _and(clauses),
-            'projection': self._projection,
+            'projection': self._projection if ranking is None else _with_key(self._projection, field),
             'sort': _sort(request, self._unique_key),
             'skip': params.start,
             'limit': params.length,  # all rows: `_all_rows` sets it from the filtered count
@@ -430,7 +502,7 @@ class MongoTable:
         last_pane = None
         if request.last_pane is not None:
             key, selection = request.last_pane
-            last_pane = key, [*limits, *(clause for node, clause in compiled if node is not selection)]
+            last_pane = key, [*limits, *(clause for node, clause in compiled if node is not selection), *listed]
         return _Request(
             find=find,
             within=_and(limits),
@@ -441,6 +513,7 @@ class MongoTable:
             counts_asked=counts_asked(params, filtered=request.filtered),
             clauses=clauses,
             last_pane=last_pane,
+            ranking=ranking,
         )
 
     async def _all_rows(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
@@ -454,7 +527,12 @@ class MongoTable:
             return self._response(params, [], total, (filtered, bounded))
         if (refusal := too_many_rows(params, total, filtered, params.max_length, bounded)) is not None:
             return refusal
-        documents = await waits.find(self._collection, {**request.find, 'limit': filtered - params.start})
+        window = (params.start, filtered - params.start)
+        documents = (
+            await waits.find(self._collection, {**request.find, 'limit': window[1]})
+            if request.ranking is None
+            else await request.ranking.window(waits, self._collection, request.find, window)
+        )
         return self._response(params, documents, total, (filtered, bounded))
 
     def _bounded(self, request: _Request, counted: int) -> tuple[int, bool | None]:
@@ -554,6 +632,197 @@ class MongoTable:
 
     def _row(self, document: Mapping[str, object]) -> dict[str, object]:
         return {column.name: _cell(column, _get(document, column.source)) for column in self._columns}
+
+
+# -- a ranked list of keys (PRD-F48, PRD-O9) ---
+
+#: What a row's key is ranked as when no ranked key can equal it: a value of no key kind, such as a fraction, a NaN, a
+#: bool, a document or an array. Its row, which the database matched under another spelling of a key, comes after
+#: every ranked row (PRD-O9)
+_ANOTHER_SPELLING = object()
+
+_HEX_DIGITS = frozenset(string.hexdigits)
+
+#: The hex digits of an ``ObjectId``'s text
+_OBJECT_ID_DIGITS = 24
+
+#: The kinds of key a ranked list holds on MongoDB (PRD-F48); a ``bool`` is an ``int`` to Python and a ``Code`` a
+#: ``str``, and neither is one of them
+type _Key = int | str | ObjectId | UUID
+
+
+def _is_key(value: object) -> bool:
+    """Whether ``value`` is of a kind of ``_Key``."""
+    return isinstance(value, int | str | ObjectId | UUID) and not isinstance(value, bool | Code)
+
+
+def _exact(value: _Key) -> _Key:
+    """``value`` of exactly its kind's type: an ``int`` or a ``str`` whatever a subclass (``Int64``) adds, so that it
+    hashes and equals as any key of its kind does."""
+    if isinstance(value, int):
+        return int.__int__(value)
+    return str.__str__(value) if isinstance(value, str) else value
+
+
+#: The document classes a ranked list is read through: PyMongo's own, which keep each value as bson decodes it. Any
+#: other may change a value as it is set (a key's ObjectId stored as its text), so that the ranking misses it
+_PLAIN_DOCUMENTS = (dict, SON, OrderedDict, RawBSONDocument)
+
+
+def _decoding_codec(database: object) -> CodecOptions[Mapping[str, object]]:
+    """The database's codec options, which decode BSON into PyMongo's own types, as the ranking reads a document's
+    key (``_ranked_value``, PRD-F48).
+
+    Raises:
+        TypeError: the database has no ``CodecOptions``: it is no PyMongo database.
+        ValueError: they hold a ``TypeDecoder``, or a ``document_class`` of none of ``_PLAIN_DOCUMENTS``, either of
+            which may turn a key into a value of the app's own.
+    """
+    codec_options: object = getattr(database, 'codec_options', None)
+    if not isinstance(codec_options, CodecOptions):
+        raise TypeError(
+            'ranked needs a PyMongo Database or AsyncDatabase, whose codec_options say how a key is sent and read, '
+            'and this database has none: pass the database of a MongoClient or an AsyncMongoClient.'
+        )
+    options = cast('CodecOptions[Mapping[str, object]]', codec_options)
+    # bson's own map of the decoders it applies, on every supported PyMongo: the public `codecs` came after 4.13
+    if vars(options.type_registry)['_decoder_map']:
+        raise ValueError(
+            "ranked needs a database whose codec options decode BSON into PyMongo's own types, and this one's "
+            'type_registry holds a TypeDecoder, which changes the type of the key a document holds: pass '
+            'database.with_options(codec_options=database.codec_options.with_options(type_registry=TypeRegistry())).'
+        )
+    if options.document_class not in _PLAIN_DOCUMENTS:
+        raise ValueError(
+            "ranked needs a database whose codec options decode documents into PyMongo's own mappings, and this one's "
+            f'document_class is {options.document_class.__name__}, which may change the key a document holds: '
+            'pass database.with_options(codec_options=database.codec_options.with_options(document_class=dict)).'
+        )
+    return options
+
+
+#: The number types a key of a ranked list is not, though rows may hold them: the key is the int they equal
+_NUMBERS = (float, Decimal, Decimal128)
+
+
+def _check_kind(place: int, key: object) -> None:
+    """Raise ``TypeError`` for a key at ``place`` of none of the kinds of ``_Key``; for a number, which rows of
+    doubles and Decimal128s carry, the message names the ``int`` that matches them."""
+    if isinstance(key, _NUMBERS):
+        raise TypeError(
+            f'ranked[{place}] is of type {type(key).__name__}, and a number key of a ranked list on MongoDB is an int, '
+            'which also matches the doubles and Decimal128s MongoDB finds equal to it: pass a whole number as '
+            'int(key); a fraction is no key.'
+        )
+    if not _is_key(key):
+        raise TypeError(
+            f'ranked[{place}] is of type {type(key).__name__}, and a key of a ranked list on MongoDB is an int, a str, '
+            'an ObjectId or a uuid.UUID: pass each key as the rows carry it.'
+        )
+
+
+def _ranked_key(codec_options: CodecOptions[Mapping[str, object]]) -> Callable[[int, object], object]:
+    """The word on one key of a ranked list and its place (``ranked_keys``): the key as it is sent, of exactly its
+    kind's type (``_exact``), once the database's codec options encode it as PyMongo would send it.
+
+    Raises:
+        TypeError: the key is of none of the kinds of ``_Key``.
+        ValueError: an ``int`` outside signed 64 bits, or a key the codec options do not encode.
+    """
+
+    def key_of(place: int, key: object) -> object:
+        _check_kind(place, key)
+        sent = _exact(cast('_Key', key))
+        if isinstance(sent, int) and not _INT64[0] <= sent <= _INT64[1]:
+            raise ValueError(
+                f'ranked[{place}] is a whole number outside the signed 64 bits MongoDB holds, {_INT64[0]} to '
+                f'{_INT64[1]}: no document holds it, so leave it out.'
+            )
+        try:
+            _ = bson.encode({'key': sent}, codec_options=codec_options)
+        except (ValueError, InvalidDocument) as cause:
+            raise ValueError(
+                f"ranked[{place}] is a key of type {type(key).__name__} the database's codec options do not encode: "
+                'pass text that encodes as UTF-8, and a uuid.UUID only through a client with a uuidRepresentation.'
+            ) from cause
+        return sent
+
+    return key_of
+
+
+def _forms(key: object) -> tuple[object, ...]:
+    """The values a ranked key is sent as: itself, and for text of 24 hex digits the ``ObjectId`` of that text too,
+    which a row shows as that text (PRD-F48)."""
+    if isinstance(key, str) and len(key) == _OBJECT_ID_DIGITS and _HEX_DIGITS.issuperset(key):
+        return key, ObjectId(key)
+    return (key,)
+
+
+def _sent(ranked: Sequence[object]) -> list[object]:
+    """The values of the ranked list's ``$in``: each key's forms, each value once."""
+    return list(dict.fromkeys(form for key in ranked for form in _forms(key)))
+
+
+def _ranked_value(value: object) -> object:
+    """A row's key in the form a ranked key equals it: of a kind of ``_Key`` as ``_exact`` gives it, and a whole double
+    or a whole ``Decimal128`` as the ``int`` MongoDB finds equal to it; any other value, a ``bool`` and a ``Code``
+    among them, as ``_ANOTHER_SPELLING``. It never raises, whatever the thread's decimal context traps: a value the
+    list cannot rank only comes last."""
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) and value.is_integer() else _ANOTHER_SPELLING
+    if isinstance(value, Decimal128):
+        return _whole_key(value.to_decimal())
+    return _exact(cast('_Key', value)) if _is_key(value) else _ANOTHER_SPELLING
+
+
+def _whole_key(number: Decimal) -> object:
+    """``number`` as the ``int`` it equals when it is a whole number of at most 19 digits, which every key within
+    signed 64 bits is; else ``_ANOTHER_SPELLING``. The magnitude is read before ``int()``, which would write out every
+    digit of an exponent of thousands, and nothing here rounds, so no trap of the decimal context is signalled."""
+    if not number.is_finite() or (not number.is_zero() and number.adjusted() > _INT64_DIGITS):
+        return _ANOTHER_SPELLING
+    return int(number) if number == number.to_integral_value() else _ANOTHER_SPELLING
+
+
+@dataclass(frozen=True)
+class _Ranking:
+    """How the documents of a page in the ranked list's order are read and ranked (PRD-O9)."""
+
+    #: The key's field
+    field: str
+    #: The app's list, each key once at its first place
+    ranked: tuple[object, ...]
+
+    async def window(
+        self, waits: _Waits, collection: str, find: _Find, window: tuple[int, int]
+    ) -> list[Mapping[str, object]]:
+        """The documents of ``window``, a start and a length, in the list's order: ``find`` reads every match, at most
+        a few for each key, in the tie-breaker's order (``limit`` 0 is PyMongo's no limit), and they are ranked here,
+        each at the first place of a key that holds its key's value."""
+        found = await waits.find(collection, {**find, 'skip': 0, 'limit': 0})
+        first: dict[object, object] = {}
+        for key in self.ranked:
+            for form in _forms(key):
+                _ = first.setdefault(form, key)
+        rows = ranked_rows(
+            found, self.ranked, lambda document: first.get(_ranked_value(_get(document, self.field)), _ANOTHER_SPELLING)
+        )
+        start, length = window
+        return rows[start : start + length]
+
+
+def _with_key(projection: _Query, field: str) -> _Query:
+    """``projection`` reading the whole key field too, which ranks the rows (PRD-O9): unchanged when it reads the field
+    or a field the key is inside, as a declared key column's is; else (the document id) the field replaces its
+    exclusion and the parts of it a column reads (``_id.x``), which MongoDB refuses beside it and which the whole field
+    holds. The row is built from the declared columns, so the key goes no further."""
+    if any(kept == 1 and (field == name or field.startswith(f'{name}.')) for name, kept in projection.items()):
+        return projection
+    inside = f'{field}.'
+    return {
+        **{name: kept for name, kept in projection.items() if name != field and not name.startswith(inside)},
+        field: 1,
+    }
 
 
 def _cell(column: Column, value: object) -> object:

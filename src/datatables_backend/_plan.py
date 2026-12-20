@@ -861,6 +861,20 @@ def _too_many_conditions(parts: Sequence[Filter | Group], mistakes: Mistakes, ke
     return True
 
 
+def ranked_key_column[K](key: Sequence[K]) -> K:
+    """The one column of a table's unique key that a ranked list is matched on (PRD-F48).
+
+    Raises:
+        ValueError: the key has several columns.
+    """
+    if len(key) != 1:
+        raise ValueError(
+            f"ranked needs a unique key of one column, and this table's has {len(key)}: declare unique_key= with one "
+            'column whose values are unique for every row.'
+        )
+    return key[0]
+
+
 def ranked_keys(ranked: object, key_of: Callable[[int, object], object]) -> tuple[object, ...]:
     """The app's ranked list (PRD-F48) as each key once, at its first place, in the form the backend ranks the rows
     by. ``key_of`` is the backend's word on one key and its place in the list: that form, which is hashable, or

@@ -10,8 +10,12 @@ named in v1.2.0's `spec/api.md` (SPEC-M1.4, SPEC-M1.5) and the later live tests 
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from decimal import FloatOperation
+from decimal import Inexact
+from decimal import localcontext
 import json
 import logging
 import re
@@ -20,6 +24,7 @@ import uuid
 
 from bson import DEFAULT_CODEC_OPTIONS
 from bson import Binary
+from bson import Code
 from bson import CodecOptions
 from bson import DBRef
 from bson import Decimal128
@@ -28,7 +33,13 @@ from bson import ObjectId
 from bson import Regex
 from bson import Timestamp
 from bson.binary import UuidRepresentation
+from bson.codec_options import TypeDecoder
+from bson.codec_options import TypeRegistry
 from bson.datetime_ms import DatetimeMS
+from bson.int64 import Int64
+from bson.son import SON
+from hypothesis import given
+from hypothesis import strategies as st
 import pytest
 
 from datatables_backend import Column
@@ -41,10 +52,12 @@ from datatables_backend import TotalCache
 from datatables_backend import parse_request
 from datatables_backend.mongodb import MongoTable
 
+from .conftest import Store
 from .conftest import Wrapped
 from .conftest import WrappedModel
 from .conftest import criterion
 from .conftest import many
+from .conftest import ranking
 from .conftest import refusal
 from .conftest import request
 
@@ -201,10 +214,13 @@ async def fetch(
     db: Database,
     scope: Mapping[str, Any] | None = None,
     cache_namespace: str | None = None,
+    **extra: Any,
 ) -> DTResponse:
+    """``mongo``'s answer through `fetch` on an `AsyncDatabase`, else `fetch_sync`; ``extra`` holds the keywords of a
+    ranked list (`ranking`)."""
     if isinstance(db, AsyncDatabase):
-        return await mongo.fetch(params, db, scope=scope, cache_namespace=cache_namespace)  # type: ignore[arg-type]
-    return mongo.fetch_sync(params, db, scope=scope, cache_namespace=cache_namespace)  # type: ignore[arg-type]
+        return await mongo.fetch(params, db, scope=scope, cache_namespace=cache_namespace, **extra)  # type: ignore[arg-type]
+    return mongo.fetch_sync(params, db, scope=scope, cache_namespace=cache_namespace, **extra)  # type: ignore[arg-type]
 
 
 def squashed(clause: Any) -> Any:
@@ -1455,3 +1471,515 @@ async def test_a_value_only_the_clients_codec_encodes_keys_the_caches(mode: str)
     for _ in range(2):
         assert (await fetch(kept, request('name'), db)).columnControl is not None
     assert len(db.aggregates) == 2  # one for `listed`, one for `kept`: its second answer came from the cache
+
+
+# -- a ranked list of keys (PRD-F48, PRD-O9, #550) ---
+# The reference property (tests/test_reference_mongodb.py) holds a list against the other filters, the list's order,
+# a key listed twice or held by no row, an empty list, an applied order, each spelling of no order and a bounded count
+# on a live server; tests/test_mongodb_live.py holds what MongoDB matches for each kind of key. These tests pin what is
+# sent, and how the rows the stand-in gives are ranked.
+
+#: A text key of 24 hex digits, in upper case: it binds as itself and as the ObjectId of that text (PRD-F48)
+HEX = '507F1F77BCF86CD799439011'
+
+
+def sent_keys(query: Mapping[str, Any], field: str = '_id') -> tuple[set[Any], list[Any]]:
+    """The values of the one `$in` on ``field`` among the items of ``query``'s `$and` (`flat`), and the other items.
+    The values are a set: the order of an `$in`'s values decides nothing."""
+    parts = flat(query)
+    listed = [
+        part
+        for part in parts
+        if isinstance(part, dict)
+        and set(part) == {field}
+        and isinstance(part[field], dict)
+        and set(part[field]) == {'$in'}
+    ]
+    assert len(listed) == 1, parts
+    return set(listed[0][field]['$in']), [part for part in parts if part is not listed[0]]
+
+
+def under_a_list(matches: int) -> Callable[[Mapping[str, Any]], int]:
+    """A counter: ``matches`` for a count that holds an `$in` (the list's; no other filter of these tests holds one),
+    else 40."""
+    return lambda query: matches if "'$in'" in repr(query) else 40
+
+
+@MODES
+async def test_a_ranked_list_is_one_in_on_the_key_under_every_count_and_its_page_is_cut_from_the_ranked_matches(
+    mode: str,
+):
+    """PRD-F48, PRD-O9: the list is one `$in` on the key's field (`_id` by default) in the `$and` beside the base
+    filter and the scope, in the page's `find` and the filtered count, and not in the total's count; though it is the
+    only filter, `recordsFiltered` is counted (PRD-C8's shortcut is not taken). With no order, the page's `find` reads
+    every match (`skip` 0, `limit` 0: no limit) in the tie-breaker's order, with `_id` projected for the ranking though
+    no column reads it, and the page is the window of the ranked rows; all rows (`length` -1) count first and read every
+    match too. No row, nor the shape hook, sees `_id`. Catches a list left out of a count or put into the total's, the
+    window sent as `skip` and `limit` (the page of the tie-breaker's order, then ranked), `_id: 0` kept (no key to rank
+    by), the key leaking into the row, and all rows left in the tie-breaker's order."""
+    base, scope = {'tenant': 'a'}, {'team': 7}
+    seen: list[list[str]] = []
+
+    def shape(row: dict[str, Any]) -> dict[str, Any]:
+        seen.append(sorted(row))
+        return row
+
+    keyed = MongoTable(
+        'people', [Column('name'), Column('age', type='number')], base_filter=base, row_hooks=RowHooks(shape=shape)
+    )
+    documents = [{'_id': key, 'name': name, 'age': key} for key, name in enumerate('abcd', 1)]
+    db = database(mode, *documents, counter=under_a_list(4))
+    response = await fetch(keyed, request('name', 'age', start=1, length=2), db, scope, **ranking([3, 1, 4, 2]))
+    [find] = db.finds
+    assert {key: value for key, value in find.items() if key != 'filter'} == {
+        'projection': {'name': 1, 'age': 1, '_id': 1},
+        'sort': [('_id', 1)],
+        'skip': 0,
+        'limit': 0,
+    }
+    assert sent_keys(find['filter']) == ({3, 1, 4, 2}, [base, scope])
+    assert db.counts == [find['filter'], {'$and': [base, scope]}]
+    assert (response.recordsTotal, response.recordsFiltered) == (40, 4)
+    assert response.data == [{'name': 'a', 'age': 1}, {'name': 'd', 'age': 4}]
+    assert seen == [['age', 'name']] * 2
+    every = database(mode, *documents, counter=under_a_list(4))
+    response = await fetch(keyed, request('name', 'age', start=1, length=-1), every, scope, **ranking([3, 1, 4, 2]))
+    assert [kind for kind, _ in every.calls] == ['count', 'count', 'find']
+    assert [(find['skip'], find['limit']) for find in every.finds] == [(0, 0)]
+    assert [row['name'] for row in response.data] == ['a', 'd', 'b']
+
+
+@MODES
+async def test_with_an_applied_order_a_ranked_list_only_filters(mode: str):
+    """PRD-O9: with an order, the list is the `$in` beside the request's filters and nothing else changes: the
+    `find` sorts by the order and the key, pages by `skip` and `limit`, projects no `_id`, and the rows come as read.
+    Catches the rows ranked against the user's order, and the page read whole when the order pages it."""
+    db = database(mode, {'name': 'b'}, {'name': 'a'}, counter=under_a_list(5))
+    params = request('name', start=1, length=2, order=[{'column': 0, 'dir': 'desc'}])
+    response = await fetch(MongoTable('people', [Column('name')]), params, db, **ranking([1, 2, 3, 4, 5]))
+    [find] = db.finds
+    assert {key: value for key, value in find.items() if key != 'filter'} == {
+        'projection': {'name': 1, '_id': 0},
+        'sort': [('name', -1), ('_id', -1)],
+        'skip': 1,
+        'limit': 2,
+    }
+    assert sent_keys(find['filter']) == ({1, 2, 3, 4, 5}, [])
+    assert [row['name'] for row in response.data] == ['b', 'a']
+
+
+def test_a_text_key_of_24_hex_digits_binds_as_itself_and_its_object_id_and_any_other_key_as_it_is():
+    """PRD-F48: on a key field of the app's own (`unique_key`), a text key of 24 hex digits is sent as the text, in the
+    case given, and as the ObjectId of that text, so the two spellings `507F...` and `507f...` share one ObjectId; an
+    ObjectId key, text that is no 24 hex digits, an int and a UUID (under a codec that encodes one) are sent as they
+    are, an ObjectId without its text. Catches a hex key sent as one of its two forms only (no row of the other found),
+    a key lowercased or otherwise folded, an ObjectId key also sent as its text, and the rule kept to `_id`."""
+    other = ObjectId('65a1b2c3d4e5f60718293a4b')
+    owner = uuid.UUID(int=7)
+    keys = [HEX, HEX.lower(), other, HEX[:23], 'g' + HEX[1:], 'z' * 24, 5, owner]
+    codes = MongoTable('people', [Column('code'), Column('label')], unique_key='code')
+    db = Database(codec_options=CodecOptions(uuid_representation=UuidRepresentation.STANDARD))
+    response = codes.fetch_sync(request('code', 'label'), db, **ranking(keys))  # type: ignore[arg-type]
+    assert response.error is None, response.error
+    [find] = db.finds
+    assert sent_keys(find['filter'], 'code') == (
+        {HEX, HEX.lower(), ObjectId(HEX), other, HEX[:23], 'g' + HEX[1:], 'z' * 24, 5, owner},
+        [],
+    )
+    assert find['sort'] == [('code', 1)]
+
+
+#: A table whose key has two columns
+PAIR = MongoTable('people', [Column('a'), Column('b')], unique_key=('a', 'b'))
+#: A table whose key is a column of several values
+MANY_KEYED = MongoTable('people', [many('tags')], unique_key='tags')
+
+#: What the message about a key of no key kind names besides its type: the kinds a key is (PRD-F48)
+KEY_KINDS = ('ObjectId', 'UUID')
+
+
+@dataclass(frozen=True)
+class RankedMistake:
+    """One of PRD-F48's mistakes of the app on MongoDB: the list, the table it is passed to, the exception, what its
+    message names beside `ranked`, so that the app knows what to change, what it must not say (the key's value), and
+    whether it is chained from the encoder's error."""
+
+    keys: object
+    error: type[Exception]
+    named: tuple[str, ...]
+    unsaid: tuple[str, ...] = ()
+    on: MongoTable = table
+    names: tuple[str, ...] = NAMES
+    chained: bool = False
+
+
+def kind_mistake(key: object, *unsaid: str) -> RankedMistake:
+    """A list whose second key is ``key``, of no key kind: a `TypeError` naming its place, its type and the kinds."""
+    return RankedMistake([1, key], TypeError, ('ranked[1]', type(key).__name__, *KEY_KINDS), unsaid)
+
+
+def number_mistake(key: object, *unsaid: str) -> RankedMistake:
+    """A list whose second key is ``key``, a number of no key kind, which rows of doubles and Decimal128s carry: a
+    `TypeError` naming its place, its type and the fix, an int."""
+    return RankedMistake([1, key], TypeError, ('ranked[1]', type(key).__name__, 'int(key)'), unsaid)
+
+
+#: PRD-F48's mistakes of the app on MongoDB: the list's own (shared with SQL), a key of no key kind (each element type
+#: PyMongo writes that is no ObjectId, text, whole number or UUID), a whole number past signed 64 bits, and a key the
+#: database's codec options do not encode (text with a lone surrogate, a UUID under PyMongo's default representation)
+RANKED_MONGO_MISTAKES = [
+    pytest.param(RankedMistake({2, 1}, TypeError, ('set',)), id='a set, which is no sequence'),
+    pytest.param(RankedMistake('12', TypeError, ('str',)), id='a str'),
+    pytest.param(RankedMistake([1, None], TypeError, ('ranked[1]', 'None')), id='a None key'),
+    pytest.param(number_mistake(7.25, '7.25'), id='a float'),
+    pytest.param(number_mistake(5.0, '5.0'), id='a whole float, as a row of doubles carries it'),
+    pytest.param(kind_mistake(True), id='a bool'),
+    pytest.param(number_mistake(Decimal('7.25'), '7.25'), id='a Decimal'),
+    pytest.param(number_mistake(Decimal128('7')), id='a Decimal128'),
+    pytest.param(kind_mistake(b'ab'), id='bytes'),
+    pytest.param(kind_mistake(Binary(uuid.UUID(int=7).bytes, 4)), id='a Binary'),
+    pytest.param(kind_mistake(datetime(2024, 3, 5)), id='a datetime'),
+    pytest.param(kind_mistake({'a': 1}), id='a document'),
+    pytest.param(kind_mistake([1]), id='a list'),
+    pytest.param(kind_mistake(Code('kept-secret'), 'kept-secret'), id='a Code, which MongoDB holds as JavaScript'),
+    pytest.param(
+        RankedMistake([1, 2**63], ValueError, ('ranked[1]', '-9223372036854775808', '9223372036854775807')),
+        id='an int past signed 64 bits',
+    ),
+    pytest.param(
+        RankedMistake([-(2**63) - 1], ValueError, ('ranked[0]', '9223372036854775807'), ('9223372036854775809',)),
+        id='an int below signed 64 bits',
+    ),
+    pytest.param(
+        RankedMistake(['ok', 'kept-secret\ud800'], ValueError, ('ranked[1]',), ('kept-secret', '\ud800'), chained=True),
+        id='text with a lone surrogate',
+    ),
+    pytest.param(
+        RankedMistake(
+            [uuid.UUID(int=7)], ValueError, ('ranked[0]',), (str(uuid.UUID(int=7)), uuid.UUID(int=7).hex), chained=True
+        ),
+        id='a UUID under the default codec options',
+    ),
+    pytest.param(RankedMistake(list(range(257)), ValueError, ('256',)), id='257 keys'),
+    pytest.param(
+        RankedMistake([1], ValueError, ('unique_key=',), on=PAIR, names=('a', 'b')), id='a key of two columns'
+    ),
+    pytest.param(
+        RankedMistake([1], ValueError, ('unique_key=', 'many=True'), on=MANY_KEYED, names=('tags',)),
+        id='a key of several values',
+    ),
+]
+
+
+@pytest.mark.parametrize('mistake', RANKED_MONGO_MISTAKES)
+async def test_an_apps_mistake_in_a_ranked_list_raises_before_any_call_and_says_what_to_change(
+    mistake: RankedMistake,
+):
+    """PRD-F48: each mistake of the app in a list raises `TypeError` or `ValueError` from `fetch_sync` and from `fetch`
+    before any call to the database, with a message that names `ranked`, the key's place and the fix, never the key's
+    value, and, for a key the codec options refuse, chained from the encoder's error. Catches a key of another kind
+    sent (a float, a Decimal or a date the server compares by its own rules, a bool MongoDB never equals to 1), a
+    number PyMongo fails to encode after the page was asked for, a UUID that fails in the driver, a refusal on one path
+    only, an error the app cannot act on (no place, no kind), and the key quoted in the message (it may be the app's
+    secret)."""
+    synced_db, fetched_db = Database(), AsyncDatabase()
+    params = request(*mistake.names)
+    with pytest.raises(mistake.error) as synced:
+        mistake.on.fetch_sync(params, synced_db, **ranking(mistake.keys))  # type: ignore[arg-type]
+    with pytest.raises(mistake.error) as fetched:
+        await mistake.on.fetch(params, fetched_db, **ranking(mistake.keys))  # type: ignore[arg-type]
+    assert (synced_db.calls, fetched_db.calls) == ([], [])
+    for raised in (synced, fetched):
+        message = str(raised.value)
+        assert 'ranked' in message, message
+        assert [name for name in mistake.named if name not in message] == [], message
+        assert [word for word in mistake.unsaid if word in message] == [], message
+        if mistake.chained:
+            assert isinstance(raised.value.__cause__, ValueError), repr(raised.value.__cause__)
+
+
+class DecimalDecoded(TypeDecoder):
+    """PyMongo's documented decoder of a Decimal128 as a `Decimal`: a key a document holds then reads as a type of the
+    app's choice."""
+
+    @property
+    def bson_type(self) -> type:
+        return Decimal128
+
+    def transform_bson(self, value: Any) -> Any:
+        return value.to_decimal()
+
+
+class Stringified(dict[str, Any]):
+    """A document class of the app's own that stores an ObjectId as its text as it is set, as an app may make its
+    documents ready for JSON: the key a document holds changes as it is decoded."""
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        super().__setitem__(key, str(value) if isinstance(value, ObjectId) else value)
+
+
+def without_codec_options(db: Database) -> Database:
+    """``db`` without PyMongo's `codec_options`, as a database of the app's own may be."""
+    del db.codec_options
+    return db
+
+
+@MODES
+async def test_a_ranked_list_needs_a_database_that_decodes_bson_into_pymongos_own_types(mode: str):
+    """PRD-F48: a list is refused before any call when the database's codec options hold a `TypeDecoder` or a
+    `document_class` of the app's own (a `ValueError` naming the way out, a database without it) and when the database
+    has no `codec_options` (a `TypeError`); without a list each answers, as before, and PyMongo's own `SON` takes a
+    list. Catches the rows ranked by what a decoder or a document class made of their keys (MEASURED on the builds
+    before: the document matched for a key after every ranked row, the list's order lost, no error), defaults assumed
+    for a database whose codec options cannot be read, and `codec_options` read for a request without a list."""
+    decoding = CodecOptions(type_registry=TypeRegistry([DecimalDecoded()]))
+    cases: list[tuple[Database, type[Exception], str]] = [
+        (database(mode, codec_options=decoding), ValueError, 'type_registry=TypeRegistry()'),
+        (database(mode, codec_options=CodecOptions(document_class=Stringified)), ValueError, 'document_class=dict'),
+        (without_codec_options(database(mode)), TypeError, 'codec_options'),
+    ]
+    for db, error, named in cases:
+        with pytest.raises(error) as raised:
+            await fetch(table, request(*NAMES), db, **ranking([1, 2]))
+        assert named in str(raised.value)
+        assert db.calls == []
+        assert (await fetch(table, request(*NAMES), db)).error is None
+    son = database(mode, codec_options=CodecOptions(document_class=SON))
+    assert (await fetch(table, request(*NAMES), son, **ranking([1, 2]))).error is None
+
+
+#: Values a document's key may hold, as PyMongo decodes them: every kind a list ranks and many it cannot, numbers at
+#: their edges (NaN, a signalling NaN, infinities, the largest exponents) and nested ones
+KEY_VALUES = st.recursive(
+    st.none()
+    | st.booleans()
+    | st.integers(-(2**63), 2**63 - 1)
+    | st.integers(-(2**63), 2**63 - 1).map(Int64)
+    | st.floats()
+    | st.text(max_size=4)
+    | st.binary(max_size=4)
+    | st.binary(min_size=12, max_size=12).map(ObjectId)
+    | st.uuids()
+    | st.builds(Code, st.text(max_size=3))
+    | st.integers(-(10**33), 10**33).map(lambda number: Decimal128(str(number)))
+    | st.sampled_from(
+        [
+            Decimal128(text)
+            for text in ('NaN', '-NaN', 'sNaN', 'Infinity', '-Infinity', '-0', '0E+6111', '5.000', '7E+0', '1E-6176')
+        ]
+        + [Decimal128('9.999999999999999999999999999999999E+6144'), Regex('a'), MinKey(), datetime(2024, 3, 5)]
+    ),
+    lambda children: st.lists(children, max_size=3) | st.dictionaries(st.text(max_size=2), children, max_size=2),
+    max_leaves=6,
+)
+
+
+@given(st.lists(KEY_VALUES, max_size=6))
+def test_reading_the_key_a_document_holds_never_fails_a_ranked_request(keys: list[Any]):
+    """PRD-F48, PRD-O9: whatever the key the database matched holds, under a decimal context that traps
+    `FloatOperation` and `Inexact`, the ranked page is answered and holds every document read, a row the list cannot
+    rank after the ranked ones. Catches a read of the row's key that raises after the `find` (MEASURED on the build
+    before: a double read through `Decimal` under the `FloatOperation` trap), and one that drops a row."""
+    keyed = MongoTable('people', [Column('n', type='number')])
+    documents = [{'_id': key, 'n': number} for number, key in enumerate(keys)]
+    db = Database(documents, counter=under_a_list(len(documents)))
+    with localcontext() as context:
+        context.traps[FloatOperation] = context.traps[Inexact] = True
+        response = keyed.fetch_sync(request('n', length=10), db, **ranking([7, 'x', 0, ObjectId(HEX)]))  # type: ignore[arg-type]
+    assert sorted(row['n'] for row in response.data) == list(range(len(documents)))
+
+
+def test_the_ranked_find_reads_the_whole_key_field_where_a_column_reads_a_part_of_it():
+    """PRD-F48, PRD-O9: with a column reading `_id.x` and the default key `_id`, the ranked page's `find` reads the
+    whole `_id` (MongoDB refuses `_id` beside `_id.x`), so a document whose `_id` is no sub-document still ranks, and the
+    column reads its part from the whole field; with an order the projection is the columns' own. Catches the key
+    read through the column's part only (a scalar `_id` then comes back without it and goes last) and a projection
+    MongoDB refuses."""
+    parts = MongoTable('people', [Column('x', field='_id.x'), Column('n', type='number')])
+    db = Database([{'_id': 1, 'n': 1}, {'_id': {'x': 'b'}, 'n': 2}, {'_id': 3, 'n': 3}], counter=under_a_list(3))
+    response = parts.fetch_sync(request('x', 'n'), db, **ranking([3, 1]))  # type: ignore[arg-type]
+    assert db.finds[0]['projection'] == {'n': 1, '_id': 1}
+    assert [(row['x'], row['n']) for row in response.data] == [(None, 3), (None, 1), ('b', 2)]
+    ordered = Database(counter=under_a_list(3))
+    parts.fetch_sync(request('x', 'n', order=[{'column': 1, 'dir': 'asc'}]), ordered, **ranking([3, 1]))  # type: ignore[arg-type]
+    assert ordered.finds[0]['projection'] == {'_id.x': 1, 'n': 1}
+
+
+#: PRD-C17's budget of conditions
+BUDGET = 960
+
+
+def test_each_ranked_key_takes_one_condition_of_the_budget_though_a_hex_key_sends_two_values():
+    """PRD-C17, PRD-F48: beside 256 hex keys (each sent as its text and its ObjectId, and two repeated, which count
+    once), a request of 704 conditions is answered, and one of 705 is answered `request_too_large` with no call; without
+    the list the 705 are answered. Catches keys left out of the budget, a key counted by the values it sends (512), keys
+    counted with their duplicates, and the budget counted after a call went out."""
+    keys = [f'{number:024x}' for number in range(256)]
+    keys += keys[:2]
+
+    def wide(columns: int) -> tuple[MongoTable, DTParams]:
+        names = [f'e{number}' for number in range(columns)]
+        return MongoTable('people', [Column(name, field='name') for name in names]), request(
+            *names, search={'value': 'ann'}
+        )
+
+    within_table, within = wide(BUDGET - 256)
+    db = Database()
+    assert within_table.fetch_sync(within, db, **ranking(keys)).errorCode is None  # type: ignore[arg-type]
+    over_table, over = wide(BUDGET - 255)
+    assert over_table.fetch_sync(over, Database()).errorCode is None  # type: ignore[arg-type]
+    refused = Database()
+    response = over_table.fetch_sync(over, refused, **ranking(keys))  # type: ignore[arg-type]
+    assert (response.errorCode, response.data, refused.calls) == ('request_too_large', [], [])
+
+
+def test_the_cap_of_256_keys_counts_each_key_as_passed_once():
+    """PRD-F48: the cap counts the keys once duplicates are removed on the key as passed: 254 ints, the two spellings of
+    one hex key and repeats are 256 keys and answered; one more int makes 257, refused with a `ValueError` naming 256.
+    Catches the cap counted over the list as passed (a vector store's repeats refused), and duplicates removed on what
+    a key is sent as, which takes `507F...` and `507f...` for one key and lets 257 through."""
+    keys: list[object] = [*range(254), HEX, HEX.lower(), 3, HEX]
+    assert table.fetch_sync(request(*NAMES), Database(), **ranking(keys)).error is None  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match='256'):
+        table.fetch_sync(request(*NAMES), Database(), **ranking([*keys, 254]))  # type: ignore[arg-type]
+
+
+#: A key's rows as the stand-in reads them, in the tie-breaker's order: each kind PyMongo decodes, labelled
+MIXED_KEYS: list[dict[str, Any]] = [
+    {'k': 1.5, 'label': 'fraction'},
+    {'k': True, 'label': 'bool'},
+    {'k': 5.0, 'label': 'double'},
+    {'k': Decimal128('7'), 'label': 'decimal'},
+    {'k': HEX, 'label': 'text'},
+    {'k': [7], 'label': 'array'},
+    {'k': {'a': 1}, 'label': 'document'},
+    {'k': float('nan'), 'label': 'nan'},
+    {'k': Decimal128('NaN'), 'label': 'decimal-nan'},
+    {'k': float('inf'), 'label': 'infinity'},
+    {'k': ObjectId(HEX), 'label': 'oid'},
+]
+
+
+@MODES
+async def test_a_row_ranks_at_the_first_place_of_its_key_as_mongodb_found_it_equal_and_any_other_comes_last(mode: str):
+    """PRD-O9, PRD-F48: each row is ranked by the key it holds as PyMongo decodes it: the Decimal128 `7` at the place of
+    7, the double 5.0 at the place of 5, the text and the ObjectId of one hex text at the place of the first key that
+    holds either (the text, not the later ObjectId key), in the order read; a key that no listed key is (a fraction, a
+    bool, whatever 1 equals in Python, an array, a document, a NaN, an infinity) comes after every ranked row in the order
+    read, and none raises. Catches keys compared by Python's equality (the bool `True` ranked as 1), each form of a key
+    mapped to its last key (the ObjectId after the double), the ObjectId row mapped by no key, and a row's key that
+    cannot be hashed or made an int (a list, a document, a NaN, an infinity) failing the request."""
+    keyed = MongoTable('people', [Column('k'), Column('label')], unique_key='k')
+    db = database(mode, *MIXED_KEYS, counter=under_a_list(len(MIXED_KEYS)))
+    response = await fetch(keyed, request('k', 'label', length=20), db, **ranking([7, HEX, 5, ObjectId(HEX), 1]))
+    assert response.error is None, response.error
+    assert [row['label'] for row in response.data] == [
+        'decimal',
+        'text',
+        'oid',
+        'double',
+        'fraction',
+        'bool',
+        'array',
+        'document',
+        'nan',
+        'decimal-nan',
+        'infinity',
+    ]
+    assert [(find['sort'], find['skip'], find['limit']) for find in db.finds] == [([('k', 1)], 0, 0)]
+
+
+@MODES
+async def test_the_pages_of_a_bounded_count_are_the_first_matches_in_the_lists_order(mode: str):
+    """PRD-O9, PRD-C20: bounded at 2, three keys that match answer `recordsFiltered` 2 and the key true, and the pages
+    are the first two matches in the list's order: from `start` 0 the keys 3 and 1, from 1 the key 1, from 2 none, with
+    no `find`. Each page that reads reads every match. Catches the bound taken in the tie-breaker's order (a `limit` of
+    2, then ranked: 1 and 2), and the ranked rows past the bound answered."""
+    documents = [{'_id': key, 'name': name} for key, name in enumerate('abc', 1)]
+    answers: list[tuple[list[str], tuple[int, int, bool | None], list[tuple[int, int]]]] = []
+    for start in (0, 1, 2):
+        db = database(mode, *documents, counter=under_a_list(3))
+        response = await fetch(bounded(2), request(*NAMES, start=start), db, **ranking([3, 1, 2]))
+        counted = (response.recordsTotal, response.recordsFiltered, response.recordsFilteredBounded)
+        answers.append(([row['name'] for row in response.data], counted, [(f['skip'], f['limit']) for f in db.finds]))
+    assert answers == [
+        (['c', 'a'], (40, 2, True), [(0, 0)]),
+        (['a'], (40, 2, True), [(0, 0)]),
+        ([], (40, 2, True), []),
+    ]
+
+
+def unordered_match(stages: list[dict[str, Any]]) -> str:
+    """An option list's `aggregate` with the items of its `$match` in a fixed order: their order decides nothing."""
+    items = sorted(map(repr, stages[0]['$match']['$and']))
+    return repr([items, stages[1:]])
+
+
+async def test_searchpanes_counts_are_read_under_a_ranked_list_and_totals_are_not():
+    """PRD-F48, PRD-R8: in the cascade mode each pane's counts are read under the list beside the request's filters,
+    the pane `searchPanesLast` names without its own selection but with the list, while each list (the totals) stays
+    under the limits. Catches counts read without the list, the last pane's counts rebuilt without it, and totals cut by
+    it."""
+    selected = {'searchPanes': {'name': ['Bo'], 'active': ['true']}, 'searchPanesLast': 'active'}
+    db = database('sync', groups=answering(LIST_ANSWERS, {'name': [group('Bo', 1)], 'active': [group(True, 1)]}))
+    await fetch(MongoTable('people', LISTED), request(*LISTED_NAMES, **selected, **CASCADE), db, **ranking([1, 2]))
+    [find] = db.finds
+    keys, selections = sent_keys(find['filter'])
+    assert (keys, len(selections)) == ({1, 2}, 2)
+    whole = find['filter']['$and']
+    without_active = [clause for clause in whole if 'active' not in clause]
+    assert len(without_active) == 2
+    for field, kind in LISTED_KINDS.items():
+        counted = without_active if field == 'active' else whole
+        assert {unordered_match(stages) for stages in pipelines(db)[field]} == {
+            unordered_match(pipeline(field, kind)),
+            unordered_match(pipeline(field, kind, counted)),
+        }, field
+
+
+async def test_searchpanes_counts_are_read_under_a_ranked_list_that_is_the_requests_only_filter():
+    """PRD-F48, PRD-R8: in the cascade mode, with no selection and no search, the list alone makes the counts differ
+    from the totals, so each pane's counts are read under it. Catches counts taken as the totals because the request
+    itself filters nothing (the shortcut a request without a filter may take, which a list must not)."""
+    db = database('sync', groups=answering(LIST_ANSWERS))
+    await fetch(MongoTable('people', LISTED), request(*LISTED_NAMES, **CASCADE), db, **ranking([4, 2]))
+    [find] = db.finds
+    assert sent_keys(find['filter']) == ({4, 2}, [])
+    for field, kind in LISTED_KINDS.items():
+        assert {unordered_match(stages) for stages in pipelines(db)[field]} == {
+            unordered_match(pipeline(field, kind)),
+            unordered_match(pipeline(field, kind, find['filter']['$and'])),
+        }, field
+
+
+def test_two_ranked_lists_share_one_cached_total_and_each_is_counted():
+    """PRD-F48, PRD-C8, PRD-C15: a list is a filter, so under a cached total its `recordsFiltered` is still counted,
+    and no cache key holds it: a request without a list and two with different lists put one total, under one key.
+    Catches a list's count answered by the cached total (40 where 2 match), and a total cached per list."""
+    store = Store()
+    cached = MongoTable('people', COLUMNS, total_cache=store)
+
+    def counter(query: Mapping[str, Any]) -> int:
+        return len(sent_keys(query)[0]) if "'$in'" in repr(query) else 40
+
+    db = Database(counter=counter)
+    answers = [
+        cached.fetch_sync(request(*NAMES), db, **extra)  # type: ignore[arg-type]
+        for extra in ({}, ranking([2, 1]), ranking([5, 4, 3]))
+    ]
+    assert [(answer.recordsTotal, answer.recordsFiltered) for answer in answers] == [(40, 40), (40, 2), (40, 3)]
+    assert store.puts == 1
+    assert len(set(store.keys)) == 1
+
+
+def test_two_ranked_lists_share_the_cached_option_lists():
+    """PRD-F48, PRD-C19: in SearchPanes' default mode a second, different list is answered from the option lists the
+    first cached, with no `aggregate` of its own, and the same lists. Catches a list in the options cache's key, which
+    reads and caches the lists again for every list a vector store answers."""
+    listing = MongoTable('people', [Column('name', options=True)], options_cache=OptionsCache(60))
+    db = Database(groups=answering(LIST_ANSWERS))
+    first = listing.fetch_sync(request('name', **PANES), db, **ranking([1, 2]))  # type: ignore[arg-type]
+    read = len(db.aggregates)
+    other = listing.fetch_sync(request('name', **PANES), db, **ranking([5, 4, 3]))  # type: ignore[arg-type]
+    assert (read, len(db.aggregates)) == (1, 1)
+    assert other.searchPanes == first.searchPanes

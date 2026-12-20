@@ -129,6 +129,7 @@ from ._plan import listing
 from ._plan import mistake
 from ._plan import option_lists
 from ._plan import plan
+from ._plan import ranked_key_column
 from ._plan import ranked_keys
 from ._plan import ranked_rows
 from ._plan import refused
@@ -509,12 +510,8 @@ class SQLTable:
         (PRD-F48, ``_RankedKey``)."""
         if ranked is None:
             return None
-        if len(self._tie_breakers) != 1:
-            raise ValueError(
-                f"ranked needs a unique key of one column, and this table's has {len(self._tie_breakers)}: declare "
-                'unique_key= with one column whose values are unique for every row.'
-            )
-        return ranked_keys(ranked, _ranked_key(self._tie_breakers[0], _dialect(source, self._source)).key)
+        column = ranked_key_column(self._tie_breakers)
+        return ranked_keys(ranked, _ranked_key(column, _dialect(source, self._source)).key)
 
     async def _fetch(
         self, params: DTParams, waits: _Waits, scope: _Limit | None, ranked: tuple[object, ...] | None
