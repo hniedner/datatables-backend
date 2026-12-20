@@ -27,8 +27,8 @@ expects.
 - **A user's mistake is an answer, not a crash:** a bad date, number or filter comes back with one of eight stable
   error codes and a message that says how to fix it.
 - **Rows found by meaning:** the keys a semantic search answers (pgvector, a vector database, a k-NN query) go to
-  `fetch` as `ranked`, and the table shows those rows in that order, under every filter and scope
-  ([the recipe][usage-ranked]).
+  `fetch` as `ranked`, and the table shows those rows, under every filter and scope, in that order while the request
+  sends no column order ([the recipe][usage-ranked]).
 - **Any framework:** a FastAPI dependency is included; a Django view, a Flask route or a route in any other framework
   calls `parse_request` and `fetch` ([Django][django], [Flask][flask]).
 - **Typed:** Pydantic models for the request and the answer, and type hints throughout (`py.typed`).

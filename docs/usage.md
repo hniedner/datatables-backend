@@ -481,35 +481,45 @@ On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={
 
 ## Rows found by meaning: pass their keys to `fetch`
 
-A semantic search (an embedding model with pgvector, a vector database, a reranker) answers with the keys of the rows
-it found, best first. Pass them to `fetch` or `fetch_sync` as `ranked`: the rows are those whose unique key the list
-holds, under the `base_filter`, the `scope` and every filter of the request, and with no applied order they come in the
-list's order (PRD-F48, PRD-O9). It is a filter, not a scope: `recordsTotal` stays the table's, and the filtered count
-and SearchPanes' counts are taken under the list. Every table takes it, `SQLTable`, `DjangoTable`, `SearchTable` and
-`MongoTable`. The library cannot run the search itself, which needs a model and a layout only the app knows, so the
-route runs it and hands over the keys:
+A semantic search (an embedding model with pgvector, a vector database, an OpenSearch k-NN query) answers with the
+keys of the rows it found, best first. Pass them to `fetch` or `fetch_sync` as `ranked`: the rows are those whose
+unique key the list holds (on SQL the primary key, or the column `unique_key=` names; on OpenSearch and MongoDB the
+`unique_key` column), under the `base_filter`, the `scope` and every filter of the request, and with no column order in
+the request they come in the list's order (PRD-F48, PRD-O9). It is a filter, not a scope: `recordsTotal` stays the
+table's, and the filtered count and SearchPanes' counts are taken under the list. An empty list, a search that found
+nothing, shows no row; `None` is no list. Every table takes it, `SQLTable`, `DjangoTable`, `SearchTable` and
+`MongoTable`. The library runs no model, so the route runs the search and hands over the keys:
 
 ```python
-from sqlalchemy.orm import Session
+from typing import Annotated, Any
 
-from datatables_backend import DTParams, DTResponse
+from fastapi import Depends
+from sqlalchemy.ext.asyncio import AsyncSession
 
-MAX_SEARCH = 255  # the most characters a search text holds (PRD-F14)
+from datatables_backend.fastapi import DataTablesParams
+
+MAX_SEARCH = 255  # the most characters the library takes in a search text (PRD-F14)
 MAX_KEYS = 256  # the most different keys a ranked list holds (PRD-F48)
 
 
-def documents_answer(params: DTParams, session: Session, tenant: int) -> DTResponse:
-    scope = documents_table.c.tenant_id == tenant  # the tenant's rows, from the authenticated user
+@app.post('/documents/table')
+async def documents_route(
+    params: DataTablesParams,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    tenant: Annotated[int, Depends(current_tenant)],  # from the authenticated user, never from the request
+) -> dict[str, Any]:
+    scope = documents_table.c.tenant_id == tenant
     text = params.search.value.strip()
     if not text or len(text) > MAX_SEARCH:
         # No word: the table as it is. Too long: nothing is embedded, and fetch answers value_too_long
-        return documents.fetch_sync(params, session, scope=scope)
-    keys = nearest_keys(session, text, tenant, MAX_KEYS)  # the app's semantic search, best first
+        return (await documents.fetch(params, session, scope=scope)).to_dict()
+    keys = await nearest_keys(session, text, tenant, MAX_KEYS)  # the app's semantic search, best first
     params.search.value = ''  # the text is answered: do not also match it against the columns
-    return documents.fetch_sync(params, session, scope=scope, ranked=[int(key) for key in keys])
+    ranked = [int(key) for key in keys]  # as the key column holds it: a store may answer ids as text
+    return (await documents.fetch(params, session, scope=scope, ranked=ranked)).to_dict()
 ```
 
-Each step is easy to miss:
+`fetch_sync` takes `ranked` alike. Each step is easy to miss:
 
 - **Bound the text before it is embedded**, and pass no list when it has no word: the request is read before `fetch`,
   so nothing `fetch` checks can protect the embedding call. A text past the bound goes to `fetch` unchanged, which
@@ -523,45 +533,59 @@ Each step is easy to miss:
   ordered column cycles between ascending and descending and never removes it. SvelteDT sends no order until the user
   sorts, so its page needs nothing. To keep the list's order whatever the page sends, set `params.order = []` in the
   route, which turns ordering off while a search is answered.
-- **Convert the store's ids to the key's type**: a key is compared as the key column holds it, so a vector database
-  that returns ids as text needs `int(key)` for an integer key. On SQL and OpenSearch a key of another type raises
-  `TypeError` before anything is queried; on MongoDB, whose fields declare no type, it matches no row.
+- **Pass each key as the key column holds it.** On SQL that is the column's type: an `int` for an integer key, a `str`
+  for text, a `uuid.UUID` or its text for a UUID; another type raises `TypeError` before anything is queried. On
+  OpenSearch the declared type decides: a `str` for a keyword key, an `int` for a number key, which declares its
+  field's kind, `IndexColumn('id', type='number', number='long')` for a `long` field, also when it is
+  `searchable=False`. On MongoDB, whose fields declare no type, a key is sent as it is passed, and one of another type
+  than the stored values matches no row ([the entry](databases.md#a-ranked-key-is-matched-in-the-type-it-is-passed-in)).
 - **Filter by tenant inside the vector search too.** The `scope` keeps other tenants' rows out of the answer, but a
   list filled with their keys leaves fewer of the tenant's rows to show.
+- **Each draw runs the search again**: a page, a sort and a pane click each send a request with the same text. Keep
+  the keys of a text for a while when the search is costly; an approximate index may otherwise answer a slightly
+  different list on the next page.
 
 With pgvector the search runs on the same session, in the same transaction as the table's queries. A sketch, with
-`embed` the app's model and `chunks` a table of passages and their vectors (not run here; CI has no pgvector):
+`embed` the app's model and `chunks` a table of passages, their document and tenant, and their vectors (not run here;
+CI has no pgvector):
 
 ```python
-def nearest_keys(session: Session, text: str, tenant: int, limit: int) -> list[int]:
+async def nearest_keys(session: AsyncSession, text: str, tenant: int, limit: int) -> list[int]:
     query = (
         select(chunks.c.document_id)
         .where(chunks.c.tenant_id == tenant)
         .order_by(chunks.c.embedding.cosine_distance(embed(text)))
         .limit(limit)
     )
-    return list(session.scalars(query))  # a document of several passages is listed again: it ranks at its first place
+    return list(await session.scalars(query))
 ```
 
-With a vector database of its own, each record carries the row's key, and its own filter keeps the tenant's
-records (a sketch in a generic client's terms; the session is not used):
+A document of several passages is listed once for each, and ranks at its first place, so a long document can fill
+several of the 256 places. An HNSW index scan answers at most `hnsw.ef_search` rows, 40 by default, and fewer under a
+filter (pgvector's README): raise it for the transaction, `SET LOCAL hnsw.ef_search = 256`, or use its iterative scans.
+
+With a vector database of its own, each record carries the row's key, and its own filter keeps the tenant's records
+(a sketch in a generic client's terms; the session is not used). On OpenSearch the k-NN query runs on the table's own
+index, and each hit's `_source` holds the key field:
 
 ```python
-def nearest_keys(session: Session, text: str, tenant: int, limit: int) -> list[str]:
-    hits = vectors.query(vector=embed(text), top_k=limit, filter={'tenant_id': tenant})
-    return [hit.metadata['document_id'] for hit in hits]
+async def nearest_keys(session: AsyncSession, text: str, tenant: int, limit: int) -> list[str]:
+    hits = await vectors.query(vector=embed(text), top_k=limit, filter={'tenant_id': tenant})
+    return [hit.metadata['document_id'] for hit in hits]  # ids as text: the route converts them
 ```
 
 The limits, plainly:
 
 - The request's own filters (a column search, SearchPanes, SearchBuilder) narrow only the listed rows: a row the
   vector search did not return is not shown, however well it matches a filter.
-- At most 256 different keys, each one condition of the request's budget (PRD-C17); more raise `ValueError`. On
-  OpenSearch the list also holds at most the table's `max_result_window` keys.
+- At most 256 different keys; more raise `ValueError`. Each key is one condition of the request's budget of 960
+  (PRD-C17), so with 256 keys a request of more than 704 other conditions (words times searched columns, and each
+  filter's values) is answered `request_too_large`. On OpenSearch the list also holds at most the table's
+  `max_result_window` keys.
 - A row the vector store has not indexed yet is not found, and a key whose row is gone or out of scope shows nothing.
 - A table whose unique key has several columns takes no list (`ValueError`, naming `unique_key=`).
-- Each backend's rules on a key's type are in PRD-F48, and where a database matches a key in another spelling (a
-  case-insensitive collation) that row comes after the ranked rows ([docs/databases.md](databases.md)).
+- Where a database matches a key in another spelling (a case-insensitive collation, a padded `CHAR(n)`), that row
+  comes after the ranked rows ([the entry](databases.md#a-ranked-key-that-matches-under-another-spelling-comes-after-the-ranked-rows)).
 
 The list serves other uses too, where the search text stays as it is: a user's favourites, or "rows like this one"
 from a recommendation, passed as `ranked` beside the user's own search, which then narrows them.
@@ -1039,8 +1063,9 @@ new DataTable('#tickets', {
   changed last (`searchPanesLast`) leaves out its own selection in its own list, so another of its values can still be
   added. That is what SearchPanes shows when it counts the rows itself ([decision
   022](decisions/022-searchpanes-cascade-and-view-total.md)); SpryMedia's Editor library counts under the panes'
-  selections only. Counts are read on each filtered draw and never cached; a draw that filters nothing reads none, as
-  `count` then equals `total`. On SQL a filtered draw reads each list with its counts in one statement, the grouping
+  selections only. A ranked list (`ranked=`) is one more filter here: `count` is taken under it. Counts are read on
+  each filtered draw and never cached; a draw that filters nothing (no search, no pane, no list) reads none, as `count`
+  then equals `total`. On SQL a filtered draw reads each list with its counts in one statement, the grouping
   over every row joined to the grouping under the request, so the database matches them under its own collation;
   MEASURED on SQLite with 1 million rows and an index on the column, that statement took 43 ms against 44 ms for the
   list alone. So with `options_cache` on, a filtered draw in these modes still reads the list (every row, or every

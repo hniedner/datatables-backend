@@ -661,7 +661,8 @@ values, and it sees nothing else.
   8.19.26 (run 50568851952 of PR #563): 256 named `term` clauses under `must` each named their key in
   `matched_queries` through both clients, and so did each source above, a key holding a NUL and an `unsigned_long` of
   2^64 - 1; 256 of them beside a request of 704 conditions, the budget of 960 with the keys (PRD-C17), were
-  answered, and so were 256 beside one of 960, past the budget. The walk of `tests/test_opensearch_live.py`
+  answered, and so were 256 beside one of 960, past the budget, which the library itself refuses with
+  `request_too_large`: the cluster's margin. The walk of `tests/test_opensearch_live.py`
   over each key mapping and these sources
   (`test_each_key_mapping_ranks_every_document_at_its_keys_place_on_the_cluster`) keeps it on every leg. That a
   `nested` field matches nothing is INFERRED from the documentation of the `nested` type, not run.

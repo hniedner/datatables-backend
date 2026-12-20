@@ -148,8 +148,15 @@ NEAREST = ['3', '4', '99', '1']
 
 @pytest.fixture
 def ranked_answer() -> Iterator[Any]:
-    """docs/usage.md's route of a ranked list as written, on a SQLite table of four documents of two tenants, with the
-    app's semantic search supplied: it answers `NEAREST` whatever the text, and keeps each call."""
+    """docs/usage.md's route of a ranked list as written, behind FastAPI on an aiosqlite table of four documents of two
+    tenants, for tenant 1, with the app's semantic search supplied: it answers `NEAREST` whatever the text, and keeps
+    each text it is called with."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import StaticPool
+
     metadata = sa.MetaData()
     documents_table = sa.Table(
         'documents',
@@ -158,35 +165,46 @@ def ranked_answer() -> Iterator[Any]:
         sa.Column('tenant_id', sa.Integer),
         sa.Column('title', sa.String),
     )
-    engine = sa.create_engine('sqlite://')
-    metadata.create_all(engine)
+    engine = create_async_engine('sqlite+aiosqlite://', poolclass=StaticPool)
     titles = ['Alpha report', 'Beta notes', 'Gamma survey', 'Delta memo']
-    with engine.begin() as connection:
-        connection.execute(
-            sa.insert(documents_table),
-            [{'id': key, 'tenant_id': 2 if key == 4 else 1, 'title': title} for key, title in enumerate(titles, 1)],
-        )
+
+    async def create() -> None:
+        async with engine.begin() as connection:
+            await connection.run_sync(metadata.create_all)
+            rows = [
+                {'id': key, 'tenant_id': 2 if key == 4 else 1, 'title': title} for key, title in enumerate(titles, 1)
+            ]
+            await connection.execute(sa.insert(documents_table), rows)
+
+    asyncio.run(create())
     calls: list[str] = []
 
-    def nearest_keys(session: Session, text: str, tenant: int, limit: int) -> list[str]:
+    async def nearest_keys(session: AsyncSession, text: str, tenant: int, limit: int) -> list[str]:
         calls.append(text)
         return NEAREST
 
+    async def get_session() -> Any:
+        async with AsyncSession(engine) as session:
+            yield session
+
     scope: dict[str, Any] = {
         '__name__': 'routes',
+        'app': FastAPI(),
+        'get_session': get_session,
+        'current_tenant': lambda: 1,
         'documents_table': documents_table,
         'documents': SQLTable(documents_table, [Column('id'), Column('title')]),
         'nearest_keys': nearest_keys,
     }
     exec(compile(RANKED_ROUTE, 'docs/usage.md', 'exec'), scope)  # noqa: S102
-    with Session(engine) as session:
-        yield lambda **body: (scope['documents_answer'](ranked_request(**body), session, 1).to_dict(), calls)
-    engine.dispose()
+    with TestClient(scope['app']) as client:
+        yield lambda **body: (client.post('/documents/table', json=ranked_body(**body)).json(), calls)
+    asyncio.run(engine.dispose())
 
 
-def ranked_request(**body: Any) -> Any:
+def ranked_body(**body: Any) -> dict[str, Any]:
     columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ('id', 'title')]
-    return parse_request({'draw': 1, 'start': 0, 'length': 10, 'columns': columns, **body})
+    return {'draw': 1, 'start': 0, 'length': 10, 'columns': columns, **body}
 
 
 def test_the_ranked_route_answers_the_tenants_rows_of_the_list_in_its_order_and_the_text_is_not_matched(
