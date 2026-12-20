@@ -62,6 +62,31 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `docs/decisions/006-number-search-text.md`).
 - **Requirement:** PRD-F23.
 
+### pgvector: the versions the library takes and the bounds it checks
+
+- **What you see:** a search by meaning runs on pgvector 0.8.0 or later. An older one has no iterative scan, so an
+  index answer it cuts short raises as at 0.8.x's defaults (the next entry) and no setting turns that off; the
+  declaration check raises naming the version. The library's own bounds follow pgvector's: a declared
+  vector holds 1 to 16,000 dimensions, pgvector's largest, and a query vector's element at most 3.4028235e38 in
+  magnitude, the largest single-precision (`real`) value, which is how pgvector stores each element; the library
+  refuses a larger one before anything is sent, with a message that does not quote the vector (PRD-F49). An HNSW or
+  IVFFlat index on a `vector` column holds at most 2,000 dimensions, so a wider column (3,072, as some models give)
+  has no index: its requests are exact below `max_exact_rows` and read every matching row above it, and the
+  declaration check warns that the column has no index. The managed services document pgvector 0.8.2 to 0.8.7 (RDS,
+  Aurora, Cloud SQL, AlloyDB, Azure, Neon, Aiven); none offers 1.0.0 yet, so their defaults are 0.8.x's (the next
+  entry).
+- **Example:** `VectorSearch('embedding', 16_001)` raises `ValueError` when it is built; a query vector holding
+  `1e39` raises `ValueError` naming the largest magnitude.
+- **How it is known:** CI runs pgvector 1.0.0 (the `postgresql` and `postgresql-psycopg2-asyncpg` jobs) and 0.8.7
+  (`postgresql-pgvector-0-8`). The floor is MEASURED on 0.7.4 by hand (2026-12-20, PR #586): the declaration check
+  raises naming the version, and a short draw finds neither iterative-scan setting, so the request raises; 0.8.0 to
+  0.8.6 were not run. That the largest magnitude is stored is pinned by `tests/test_sql_vector.py`
+  (`test_each_accepted_form_of_a_vector_finds_the_rows_its_floats_find`) on those jobs. The 16,000 and 2,000
+  dimensions and the single-precision element are documented, not run
+  (https://github.com/pgvector/pgvector/tree/v0.8.7, opened 2026-12-20). The services' versions are READ from each
+  service's documentation on 2026-12-20 ([decision 029](decisions/029-search-by-meaning.md#setup)).
+- **Requirement:** PRD-D25, PRD-F49.
+
 ### With pgvector 0.8.x, a search by meaning above `max_exact_rows` can raise until an iterative scan is on
 
 - **What you see:** above `max_exact_rows` the nearest rows are the index's answer (PRD-C21). With the iterative
@@ -132,6 +157,22 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   README gives the same form, a materialized CTE re-sorted by `distance + 0`, "needed for Postgres 17+" (documented:
   https://github.com/pgvector/pgvector/tree/v0.8.7#iterative-index-scans, opened 2026-12-20).
 - **Requirement:** PRD-O10.
+
+### A nearest row the page cannot find again is logged as lost
+
+- **What you see:** a search by meaning runs two statements: the draw finds the nearest rows' keys, and the page reads
+  those rows by their keys. A row the page does not find again is left out, and one WARNING on the
+  `datatables_backend` logger, `datatables_nearest_rows_lost`, gives the number lost and names the key column. Now and
+  then it is normal on a table that changes between the two statements (a row deleted, or its key changed). A steady
+  one points at the key column's declared type: declared another type than the database stores (a shorter text, a
+  text over a `CHAR(n)` column), the keys bound for the page are not the keys stored. Such a page is shorter than
+  asked, while `recordsFiltered` still counts the lost rows. Declare the key column's type as stored.
+- **Example:** a key column declared `String(3)` over a `varchar(10)`: the draw's key `abcdef` is bound as `abc`,
+  which finds no row.
+- **How it is known:** MEASURED, pinned by `tests/test_sql_vector.py`
+  (`test_a_nearest_row_the_page_cannot_find_again_is_logged_naming_the_key_column`) in CI's three PostgreSQL jobs with
+  pgvector. A row changed between the statements is INFERRED from the two statements, not run.
+- **Requirement:** PRD-F49.
 
 ### pgvector outside the search_path needs `extension_schema`
 
