@@ -301,12 +301,23 @@ type MappingClient = _SyncParamsCaps | _SyncFieldsCaps
 type AsyncMappingClient = _AsyncParamsCaps | _AsyncFieldsCaps
 
 
-class _FieldMappings(Protocol):
-    def get_field_mapping(self, *, fields: str, index: str) -> object: ...
+#: What the vector check asks of a client's ``indices``: ``get_field_mapping`` with the defaults, which opensearch-py
+#: takes through ``params`` (its decorator reads them) and elasticsearch-py as the keyword ``include_defaults``
+#: (``_ask_field_mapping``)
+class _ParamsMappings(Protocol):
+    def get_field_mapping(self, *, fields: str, index: str, params: Mapping[str, str]) -> object: ...
 
 
-class _AsyncFieldMappings(Protocol):
-    def get_field_mapping(self, *, fields: str, index: str) -> Awaitable[object]: ...
+class _DefaultsMappings(Protocol):
+    def get_field_mapping(self, *, fields: str, index: str, include_defaults: bool) -> object: ...
+
+
+class _AsyncParamsMappings(Protocol):
+    def get_field_mapping(self, *, fields: str, index: str, params: Mapping[str, str]) -> Awaitable[object]: ...
+
+
+class _AsyncDefaultsMappings(Protocol):
+    def get_field_mapping(self, *, fields: str, index: str, include_defaults: bool) -> Awaitable[object]: ...
 
 
 class VectorMappingClient(Protocol):
@@ -314,7 +325,7 @@ class VectorMappingClient(Protocol):
     ``get_field_mapping``."""
 
     @property
-    def indices(self) -> _FieldMappings: ...
+    def indices(self) -> _ParamsMappings | _DefaultsMappings: ...
 
 
 class AsyncVectorMappingClient(Protocol):
@@ -322,7 +333,7 @@ class AsyncVectorMappingClient(Protocol):
     has ``get_field_mapping``."""
 
     @property
-    def indices(self) -> _AsyncFieldMappings: ...
+    def indices(self) -> _AsyncParamsMappings | _AsyncDefaultsMappings: ...
 
 
 def _ask_field_caps(client: MappingClient | AsyncMappingClient, index: str, fields: list[str]) -> object:
@@ -399,8 +410,6 @@ class _AsyncOS(AsyncWaits):
 #: The client a flow sends its calls and reads its stores through
 type _Waits = _SyncOS | _AsyncOS
 
-#: A query vector as floats, with the table's declaration (``query_vector``)
-type _Vector = tuple[VectorSearch, tuple[float, ...]]
 #: What a request carries beside its parameters: the app's ranked list and its query vector, either or neither
 type _Beside = tuple[tuple[object, ...] | None, _Vector | None]
 
@@ -448,6 +457,16 @@ class _Terms(TypedDict):
 
 #: The whole-number kinds a list is read from: a float's bucket key and its equality are not shown to agree (PRD-R8)
 _LISTED_NUMBERS = frozenset({'long', 'integer', 'short', 'byte'})
+
+
+@dataclass(frozen=True)
+class _Vector:
+    """A query vector as floats, with the table's declaration (``query_vector``)."""
+
+    declaration: VectorSearch
+    floats: tuple[float, ...]
+    #: The client is elasticsearch-py's: the draw takes Elasticsearch's form (``_knn``)
+    elastic: bool
 
 
 @dataclass(frozen=True)
@@ -798,17 +817,12 @@ class SearchTable:
         )
 
     def _query_vector(self, vector: object, ranked: object, client: object) -> _Vector | None:
-        """The app's query vector as floats, with the table's declaration (PRD-F49): the app's mistakes first, then
-        the server (PRD-D25)."""
+        """The app's query vector as floats, with the table's declaration and whether the client serves
+        Elasticsearch, whose draw has its own form (PRD-F49, ``_knn``)."""
         if vector is None:
             return None
-        checked = query_vector(vector, self._vector_search, ranked=ranked is not None)
-        if _elastic(client):
-            raise SchemaError(
-                'query_vector needs OpenSearch in this release, and this table was given an Elasticsearch client: '
-                'find the nearest documents with a knn search and pass their keys as ranked.'
-            )
-        return checked
+        declaration, floats = query_vector(vector, self._vector_search, ranked=ranked is not None)
+        return _Vector(declaration, floats, elastic=_elastic(client))
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 
@@ -870,14 +884,14 @@ class SearchTable:
                 another space than ``distance`` names, or is mapped two ways across the indices; or the client is
                 Elasticsearch's.
         """
-        declaration = self._vector_declared(client)
+        declaration, engine = self._vector_declared(), _engine(client)
         try:
-            answer = await client.indices.get_field_mapping(index=self._index, fields=declaration.field)
+            answer = await cast('Awaitable[object]', _ask_field_mapping(client, self._index, declaration.field))
         except Exception as error:
             if not _forbidden(error):
                 raise
-            return self._vector_not_checked()
-        return self._vector_fits(declaration, answer)
+            return self._vector_not_checked(engine)
+        return self._vector_fits(engine, declaration, answer)
 
     def check_vector_search_sync(self, client: VectorMappingClient, /) -> bool:
         """``check_vector_search`` with a sync client (``OpenSearch``).
@@ -889,41 +903,37 @@ class SearchTable:
             TypeError: as ``check_vector_search`` raises it.
             SchemaError: as ``check_vector_search`` raises it.
         """
-        declaration = self._vector_declared(client)
+        declaration, engine = self._vector_declared(), _engine(client)
         try:
-            answer = client.indices.get_field_mapping(index=self._index, fields=declaration.field)
+            answer = _ask_field_mapping(client, self._index, declaration.field)
         except Exception as error:
             if not _forbidden(error):
                 raise
-            return self._vector_not_checked()
-        return self._vector_fits(declaration, answer)
+            return self._vector_not_checked(engine)
+        return self._vector_fits(engine, declaration, answer)
 
-    def _vector_declared(self, client: object) -> VectorSearch:
-        """The table's ``vector_search``, which the check reads the mapping for, with a client of OpenSearch's."""
+    def _vector_declared(self) -> VectorSearch:
+        """The table's ``vector_search``, which the check reads the mapping for."""
         if self._vector_search is None:
             raise TypeError(
                 'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
                 'dimensions) to SearchTable, or do not call it.'
             )
-        if _elastic(client):
-            raise SchemaError(
-                'vector_search needs OpenSearch in this release, and the check was given an Elasticsearch client: '
-                'search by meaning on SearchTable runs on OpenSearch.'
-            )
         return self._vector_search
 
-    def _vector_not_checked(self) -> bool:
-        """Log that the server refused (403) to read the vector field's mapping, naming the index and the privilege."""
+    def _vector_not_checked(self, engine: _Engine) -> bool:
+        """Log that the server refused (403) to read the vector field's mapping, naming the index and the privilege
+        ``engine`` asks for it."""
         log.warning(
             'datatables_vector_search_check: the server refused (403) to read the mapping of "%s", so vector_search '
             'is not checked against it. The user may lack %s, or may not reach that index.',
             self._index,
-            _FIELD_MAPPING_PRIVILEGE,
-            extra={'index': self._index, 'privilege': _FIELD_MAPPING_PRIVILEGE},
+            engine.privilege,
+            extra={'index': self._index, 'privilege': engine.privilege},
         )
         return False
 
-    def _vector_fits(self, declaration: VectorSearch, answer: object) -> bool:
+    def _vector_fits(self, engine: _Engine, declaration: VectorSearch, answer: object) -> bool:
         """Log each WARNING of the mapping's ``answer``, then raise ``SchemaError`` listing every finding against
         ``declaration``; True when there is neither."""
         mappings = _vector_mappings(answer, declaration.field)
@@ -932,23 +942,25 @@ class SearchTable:
                 f'No index matches "{self._index}", so its vector field cannot be checked. Name an index, an alias or '
                 'a pattern that matches one.'
             )
-        errors = self._vector_errors(declaration, mappings)
-        unchecked = _unchecked(declaration.field, mappings)
+        errors = self._vector_errors(engine, declaration, mappings)
+        unchecked = _unchecked(engine, declaration.field, mappings)
         if errors:
             listed = '\n'.join(f'- {problem}' for problem in errors)
             raise SchemaError(f'The mapping of "{self._index}" does not fit vector_search:\n{listed}')
         return not unchecked
 
     def _vector_errors(
-        self, declaration: VectorSearch, mappings: Mapping[str, Mapping[str, object] | None]
+        self, engine: _Engine, declaration: VectorSearch, mappings: Mapping[str, Mapping[str, object] | None]
     ) -> list[str]:
         """Every finding against ``declaration`` in the vector field's ``mappings``, by index, and one for a field
         mapped two ways across them."""
         errors = [
-            problem for index, mapping in mappings.items() for problem in _vector_mismatch(declaration, index, mapping)
+            problem
+            for index, mapping in mappings.items()
+            for problem in _vector_mismatch(engine, declaration, index, mapping)
         ]
-        if len({_vector_shape(mapping) for mapping in mappings.values()}) > 1:
-            each = '; '.join(f'"{index}" {_shape_text(mapping)}' for index, mapping in mappings.items())
+        if len({_vector_shape(engine, mapping) for mapping in mappings.values()}) > 1:
+            each = '; '.join(f'"{index}" {_shape_text(engine, mapping)}' for index, mapping in mappings.items())
             errors.append(
                 f'"{declaration.field}" is mapped two ways across the indices of "{self._index}" ({each}): map it '
                 'alike in each.'
@@ -1450,17 +1462,33 @@ def _draw_body(vector: _Vector, query: _Query, key: list[_Query]) -> _Query:
     ``knn`` clause of ``k`` = ``top_k`` with the filters inside it (none when nothing filters), sorted by the score and
     then the key, which orders ties (measured in 219 of 219 runs); no ``_source``, as only the ids are read, and no
     total, which counts about ``k`` per shard."""
-    declaration, floats = vector
-    knn: _Query = {'vector': list(floats), 'k': declaration.top_k}
-    if query != _all(()):
-        knn['filter'] = query
     return {
-        'size': declaration.top_k,
-        'query': {'knn': {declaration.field: knn}},
+        'size': vector.declaration.top_k,
+        **_knn(vector, query),
         'sort': [{'_score': {'order': 'desc'}}, *key],
         '_source': False,
         'track_total_hits': False,
     }
+
+
+def _knn(vector: _Vector, query: _Query) -> _Query:
+    """A draw's ``knn`` clause in its engine's form, with the filters inside it: OpenSearch's query-level ``knn``
+    {field: {vector, k, filter}}, Elasticsearch's top-level ``knn`` {field, query_vector, k, num_candidates, filter}
+    (decision 029)."""
+    declaration = vector.declaration
+    knn: _Query = {'k': declaration.top_k}
+    if query != _all(()):
+        knn['filter'] = query
+    if vector.elastic:
+        candidates = {'num_candidates': _candidates(declaration.top_k)}
+        return {'knn': {'field': declaration.field, 'query_vector': list(vector.floats), **candidates, **knn}}
+    return {'query': {'knn': {declaration.field: {'vector': list(vector.floats), **knn}}}}
+
+
+def _candidates(top_k: int) -> int:
+    """Elasticsearch's ``num_candidates`` for a draw of ``top_k``: twice it, at least 100 and at most 10,000, as the
+    spike measured (recall 0.96 to 1.0; decision 029), where Elasticsearch's own default is 1.5 times ``k``."""
+    return min(max(2 * top_k, 100), 10_000)
 
 
 def _within(ids: Sequence[str], query: _Query) -> _Query:
@@ -1470,10 +1498,130 @@ def _within(ids: Sequence[str], query: _Query) -> _Query:
     return {'bool': {'filter': [{'ids': {'values': list(ids)}}, query]}}
 
 
-#: The privilege ``indices.get_field_mapping`` needs on OpenSearch (``check_vector_search``)
-_FIELD_MAPPING_PRIVILEGE = 'indices:admin/mappings/fields/get'
-#: The library's distances by OpenSearch's names of the spaces (PRD-D25)
-_SPACES: dict[str, Distance] = {'cosinesimil': 'cosine', 'l2': 'l2', 'innerproduct': 'inner_product'}
+@dataclass(frozen=True)
+class _Engine:
+    """How one search engine maps a vector field, as ``check_vector_search`` reads it (PRD-D25)."""
+
+    #: The engine's name, as a message names it
+    name: str
+    #: The field type a vector field is mapped as
+    kind: str
+    #: The mapping's key of the vector's length
+    dimension: str
+    #: What the engine calls the measure a field ranks by
+    space_word: str
+    #: The library's distances by the engine's names of its spaces
+    spaces: Mapping[str, Distance]
+    #: The space a mapping ranks by, None where it reports none
+    space: Callable[[Mapping[str, object]], object]
+    #: What the mapping stores or indexes that a query vector cannot be compared with, as a finding (``_stored``)
+    stored: Callable[[str, str, Mapping[str, object]], str | None]
+    #: What the check compares across indices, each with its name (``_vector_shape``)
+    shape: Callable[[Mapping[str, object]], tuple[tuple[str, object], ...]]
+    #: The privilege ``indices.get_field_mapping`` needs
+    privilege: str
+
+
+def _method(mapping: Mapping[str, object]) -> Mapping[str, object]:
+    return cast('Mapping[str, object]', mapping.get('method', {}))
+
+
+def _knn_space(mapping: Mapping[str, object]) -> object:
+    """The space a ``knn_vector`` mapping ranks by: its own ``space_type``, else its method's."""
+    return mapping.get('space_type', _method(mapping).get('space_type'))
+
+
+def _knn_stored(index: str, field: str, mapping: Mapping[str, object]) -> str | None:
+    """A ``data_type`` other than ``float``, which a query vector of floats is not compared with, or the ``nmslib``
+    engine, which refuses a filter inside the ``knn`` clause."""
+    data_type = mapping.get('data_type', 'float')
+    if data_type != 'float':
+        return f'In "{index}", "{field}" stores {data_type} vectors, and a query vector is floats: map it as float.'
+    if _method(mapping).get('engine') == 'nmslib':
+        return (
+            f'In "{index}", "{field}" is indexed by nmslib, which refuses a filter inside the knn query: map it with '
+            'the lucene or the faiss engine.'
+        )
+    return None
+
+
+def _knn_shape(mapping: Mapping[str, object]) -> tuple[tuple[str, object], ...]:
+    return (
+        ('type', mapping.get('type')),
+        ('dimension', mapping.get('dimension')),
+        ('data_type', mapping.get('data_type', 'float')),
+        ('engine', _method(mapping).get('engine', 'default')),
+        ('space', _knn_space(mapping)),
+    )
+
+
+def _dense_shape(mapping: Mapping[str, object]) -> tuple[tuple[str, object], ...]:
+    return (
+        ('type', mapping.get('type')),
+        ('dims', mapping.get('dims')),
+        ('element_type', mapping.get('element_type', 'float')),
+        ('index', mapping.get('index', True)),
+        ('similarity', mapping.get('similarity')),
+    )
+
+
+def _dense_space(mapping: Mapping[str, object]) -> object:
+    return mapping.get('similarity')
+
+
+def _dense_stored(index: str, field: str, mapping: Mapping[str, object]) -> str | None:
+    """An ``element_type`` other than ``float``, which a query vector of floats is not compared with, or a field
+    mapped ``index: false``, which no ``knn`` search reaches."""
+    element_type = mapping.get('element_type', 'float')
+    if element_type != 'float':
+        return f'In "{index}", "{field}" stores {element_type} vectors, and a query vector is floats: map it as float.'
+    if mapping.get('index') is False:
+        return f'In "{index}", "{field}" is mapped index: false, which no knn search reaches: map it index: true.'
+    return None
+
+
+#: OpenSearch's ``knn_vector`` (PRD-D25)
+_OPENSEARCH = _Engine(
+    'OpenSearch',
+    'knn_vector',
+    'dimension',
+    'space',
+    {'cosinesimil': 'cosine', 'l2': 'l2', 'innerproduct': 'inner_product'},
+    _knn_space,
+    _knn_stored,
+    _knn_shape,
+    'indices:admin/mappings/fields/get',
+)
+#: Elasticsearch's ``dense_vector`` (PRD-D25): ``dot_product`` ranks as the inner product of unit-length vectors, the
+#: only ones it takes, a rule Elasticsearch enforces itself (PRD-F49)
+_ELASTICSEARCH = _Engine(
+    'Elasticsearch',
+    'dense_vector',
+    'dims',
+    'similarity',
+    {'cosine': 'cosine', 'l2_norm': 'l2', 'max_inner_product': 'inner_product', 'dot_product': 'inner_product'},
+    _dense_space,
+    _dense_stored,
+    _dense_shape,
+    # READ: Elasticsearch's get field mapping API page, "Required authorization"
+    'view_index_metadata or manage',
+)
+
+
+def _engine(client: object) -> _Engine:
+    """The engine ``client`` serves: Elasticsearch for elasticsearch-py's (``_elastic``), else OpenSearch."""
+    return _ELASTICSEARCH if _elastic(client) else _OPENSEARCH
+
+
+def _ask_field_mapping(client: VectorMappingClient | AsyncVectorMappingClient, index: str, field: str) -> object:
+    """Call ``client.indices.get_field_mapping`` for ``field`` with its defaults, so that a space or similarity the
+    mapping leaves to the engine is reported: as a keyword where its signature declares ``include_defaults``
+    (elasticsearch-py), else through ``params`` (opensearch-py, whose decorator reads it)."""
+    indices = client.indices
+    if 'include_defaults' in inspect.signature(indices.get_field_mapping).parameters:
+        return cast('_DefaultsMappings', indices).get_field_mapping(index=index, fields=field, include_defaults=True)
+    params = {'include_defaults': 'true'}
+    return cast('_ParamsMappings', indices).get_field_mapping(index=index, fields=field, params=params)
 
 
 def _vector_mappings(answer: object, field: str) -> dict[str, Mapping[str, object] | None]:
@@ -1487,14 +1635,18 @@ def _vector_mappings(answer: object, field: str) -> dict[str, Mapping[str, objec
     return found
 
 
-def _unchecked(field: str, mappings: Mapping[str, Mapping[str, object] | None]) -> list[tuple[str, str, str]]:
-    """What a ``knn_vector`` mapping of the vector field leaves unreported, by index, so the declaration is not
-    checked for it (``_UNREPORTED``), each logged as a WARNING."""
+def _unchecked(
+    engine: _Engine, field: str, mappings: Mapping[str, Mapping[str, object] | None]
+) -> list[tuple[str, str, str]]:
+    """What a vector mapping of the field leaves unreported, by index, so the declaration is not checked for it: a
+    space the index sets (OpenSearch's ``index.knn.space_type``), and a dimension a trained model holds (``model_id``),
+    each logged as a WARNING."""
+    unreported = ((engine.space_word, 'distance', engine.space), ('dimension', 'dimensions', _dimension_of(engine)))
     found = [
         (index, what, declared)
         for index, mapping in mappings.items()
-        if mapping is not None and mapping.get('type') == 'knn_vector'
-        for what, declared, reported in _UNREPORTED
+        if mapping is not None and mapping.get('type') == engine.kind
+        for what, declared, reported in unreported
         if reported(mapping) is None
     ]
     for index, what, declared in found:
@@ -1509,68 +1661,45 @@ def _unchecked(field: str, mappings: Mapping[str, Mapping[str, object] | None]) 
     return found
 
 
-def _method(mapping: Mapping[str, object]) -> Mapping[str, object]:
-    return cast('Mapping[str, object]', mapping.get('method', {}))
+def _dimension_of(engine: _Engine) -> Callable[[Mapping[str, object]], object]:
+    """How a mapping of ``engine`` gives the vector's length; None for one a trained model holds."""
+    return lambda mapping: mapping.get(engine.dimension)
 
 
-def _space(mapping: Mapping[str, object]) -> object:
-    """The space a ``knn_vector`` mapping ranks by: its own ``space_type``, else its method's; None where it reports
-    none."""
-    return mapping.get('space_type', _method(mapping).get('space_type'))
+def _vector_shape(engine: _Engine, mapping: Mapping[str, object] | None) -> tuple[tuple[str, object], ...]:
+    """What the check compares across the indices of a vector field's mappings; nothing where an index does not map
+    it."""
+    return () if mapping is None else engine.shape(mapping)
 
 
-def _vector_shape(mapping: Mapping[str, object] | None) -> tuple[object, ...]:
-    """What the check compares across the indices of a vector field's mappings."""
-    if mapping is None:
-        return ()
-    method = _method(mapping)
-    return (
-        mapping.get('type'),
-        mapping.get('dimension'),
-        mapping.get('data_type'),
-        method.get('engine'),
-        _space(mapping),
-    )
-
-
-def _shape_text(mapping: Mapping[str, object] | None) -> str:
+def _shape_text(engine: _Engine, mapping: Mapping[str, object] | None) -> str:
     """How an index maps the vector field, as the finding of a field mapped two ways names it."""
     if mapping is None:
         return 'does not map it'
-    kind, dimension, data_type, engine, space = _vector_shape(mapping)
-    return (
-        f'maps a {kind} of {dimension} dimensions, data_type {data_type or "float"}, engine {engine or "default"}, '
-        f'space {space or "not reported"}'
-    )
+    return 'maps ' + ', '.join(f'{key} {value}' for key, value in engine.shape(mapping))
 
 
-def _vector_mismatch(declaration: VectorSearch, index: str, mapping: Mapping[str, object] | None) -> list[str]:
+def _vector_mismatch(
+    engine: _Engine, declaration: VectorSearch, index: str, mapping: Mapping[str, object] | None
+) -> list[str]:
     """What does not fit between ``declaration`` and its field's ``mapping`` in ``index``, each with the fix."""
-    field = declaration.field
+    field, kind = declaration.field, engine.kind
     if mapping is None:
-        return [f'"{index}" does not map "{field}": map it as a knn_vector of {declaration.dimensions} dimensions.']
-    if mapping.get('type') != 'knn_vector':
-        return [f'In "{index}", "{field}" is a {mapping.get("type")}, no knn_vector: name the knn_vector field.']
+        return [f'"{index}" does not map "{field}": map it as a {kind} of {declaration.dimensions} dimensions.']
+    if mapping.get('type') != kind:
+        return [f'In "{index}", "{field}" is a {mapping.get("type")}, no {kind}: name the {kind} field.']
     found = (
-        _dimension_mismatch(declaration, index, mapping),
-        _stored_mismatch(index, field, mapping),
-        _space_mismatch(declaration, index, mapping),
+        _dimension_mismatch(engine, declaration, index, mapping),
+        engine.stored(index, field, mapping),
+        _space_mismatch(engine, declaration, index, mapping),
     )
     return [problem for problem in found if problem is not None]
 
 
-def _dimension(mapping: Mapping[str, object]) -> object:
-    """A ``knn_vector`` mapping's dimension; None for one a trained model holds (``model_id``)."""
-    return mapping.get('dimension')
-
-
-#: What a ``knn_vector`` mapping may leave unreported, with the declaration then not checked and how it is read: a
-#: space the index sets (``index.knn.space_type``), and a dimension a trained model holds
-_UNREPORTED = (('space', 'distance', _space), ('dimension', 'dimensions', _dimension))
-
-
-def _dimension_mismatch(declaration: VectorSearch, index: str, mapping: Mapping[str, object]) -> str | None:
-    dimension = _dimension(mapping)
+def _dimension_mismatch(
+    engine: _Engine, declaration: VectorSearch, index: str, mapping: Mapping[str, object]
+) -> str | None:
+    dimension = mapping.get(engine.dimension)
     if dimension is None or dimension == declaration.dimensions:
         return None
     return (
@@ -1579,30 +1708,19 @@ def _dimension_mismatch(declaration: VectorSearch, index: str, mapping: Mapping[
     )
 
 
-def _stored_mismatch(index: str, field: str, mapping: Mapping[str, object]) -> str | None:
-    """A ``data_type`` other than ``float``, which a query vector of floats is not compared with, or the ``nmslib``
-    engine, which refuses a filter inside the ``knn`` clause."""
-    data_type = mapping.get('data_type', 'float')
-    if data_type != 'float':
-        return f'In "{index}", "{field}" stores {data_type} vectors, and a query vector is floats: map it as float.'
-    if _method(mapping).get('engine') == 'nmslib':
-        return (
-            f'In "{index}", "{field}" is indexed by nmslib, which refuses a filter inside the knn query: map it with '
-            'the lucene or the faiss engine.'
-        )
-    return None
-
-
-def _space_mismatch(declaration: VectorSearch, index: str, mapping: Mapping[str, object]) -> str | None:
-    """A space other than ``distance`` names; one the mapping does not report is a WARNING (``_vector_fits``)."""
-    space = _space(mapping)
-    if space is None or _SPACES.get(cast('str', space)) == declaration.distance:
+def _space_mismatch(
+    engine: _Engine, declaration: VectorSearch, index: str, mapping: Mapping[str, object]
+) -> str | None:
+    """A space other than ``distance`` names; one the mapping does not report is a WARNING (``_unchecked``)."""
+    space = engine.space(mapping)
+    fits = engine.spaces.get(cast('str', space))
+    if space is None or fits == declaration.distance:
         return None
-    fits = _SPACES.get(cast('str', space))
-    fix = f"declare distance='{fits}'" if fits else 'map the field with cosinesimil, l2 or innerproduct'
+    *others, last = engine.spaces
+    fix = f"declare distance='{fits}'" if fits else f'map the field with {", ".join(others)} or {last}'
     return (
-        f'In "{index}", "{declaration.field}" is ranked by the space {space}, and vector_search declares '
-        f"distance='{declaration.distance}': {fix}."
+        f'In "{index}", "{declaration.field}" is ranked by the {engine.space_word} {space}, and vector_search '
+        f"declares distance='{declaration.distance}': {fix}."
     )
 
 
