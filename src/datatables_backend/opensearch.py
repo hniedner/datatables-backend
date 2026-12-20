@@ -12,6 +12,7 @@ names).
 from __future__ import annotations
 
 from collections.abc import Awaitable
+from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -67,6 +68,9 @@ from ._plan import listing
 from ._plan import mistake
 from ._plan import option_lists
 from ._plan import plan
+from ._plan import ranked_key_column
+from ._plan import ranked_keys
+from ._plan import ranked_rows
 from ._plan import refused
 from ._plan import refused_with_counts
 from ._plan import too_many_rows
@@ -168,6 +172,19 @@ _DOCUMENT_ID = '_id'
 _PRODUCT = 'x-elastic-product'
 #: The aggregation of the counts search that holds the selection of the pane changed last (PRD-R8)
 _SELECTED = 'selected'
+#: The prefix of the name of each key's clause of a ranked list (PRD-F48), followed by the key's place: a hit's
+#: ``matched_queries`` names the keys the cluster matched it with, which rank it (PRD-O9)
+_RANKED_NAME = 'datatables_backend.ranked.'
+#: The whole-number kinds a key column of a ranked list may declare, each with its own range, outside which no key can
+#: match (PRD-F48). Not ``_NUMBER_BOUNDS``, which gives ``byte`` and ``short`` the range a filter's number is refused
+#: beyond
+_WHOLE_KINDS: dict[str, tuple[int, int]] = {
+    'byte': (-(2**7), 2**7 - 1),
+    'short': (-(2**15), 2**15 - 1),
+    'integer': _INTEGER_BOUNDS,
+    'long': (-(2**63), 2**63 - 1),
+    'unsigned_long': (0, 2**64 - 1),
+}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -210,6 +227,8 @@ class _Total(TypedDict):
 class _Hit(TypedDict, total=False):
     _id: str
     _source: Mapping[str, object]
+    #: The names of the named queries the hit matched: a list, or a mapping by name where the scores are asked for
+    matched_queries: Sequence[str] | Mapping[str, object]
 
 
 class _Hits(TypedDict):
@@ -412,6 +431,11 @@ class _Request:
     #: The pane ``searchPanesLast`` names, by key, the clause of its selection, which its own list's counts leave out,
     #: and the search's query without it; None when it names no pane holding a value
     last_pane: tuple[str, _Query, _Query] | None
+    #: The app's ranked list, each key once (PRD-F48): its search reads the window from the first row, and the page is
+    #: cut from it; None without one
+    ranked: tuple[object, ...] | None = None
+    #: The rows come in the list's order (PRD-O9)
+    by_rank: bool = False
 
     @property
     def filtered_count(self) -> _CountBody:
@@ -512,6 +536,7 @@ class SearchTable:
         *,
         scope: Mapping[str, object] | None = None,
         cache_namespace: str | None = None,
+        ranked: Sequence[object] | None = None,
     ) -> DTResponse:
         """Answer one request with an async client (``AsyncOpenSearch`` or ``AsyncElasticsearch``).
 
@@ -529,14 +554,55 @@ class SearchTable:
         request was read with and ``max_result_window``, and otherwise refused with ``page_out_of_range`` and the
         counts. Any other failure raises, a partial
         answer as ``PartialResultError``.
-        """
-        return await self._fetch(params, _AsyncOS(client, check_cache_namespace(cache_namespace)), scope)
 
-    async def _fetch(self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None) -> DTResponse:
+        ``ranked`` is a list of row keys, best first, such as a semantic search or a k-NN query answers: the documents
+        are those whose unique key it holds, together with every other filter, and with no applied order they come in
+        the list's order (PRD-F48, PRD-O9). It is a filter, so ``recordsTotal`` and both caches' keys do not change.
+        The key column's declared type decides a key's kind: a ``str`` for a string column, matched on its keyword
+        field, an ``int`` within its kind's range for a number column of a whole-number kind (``byte`` to
+        ``unsigned_long``). Each key is a ``term`` clause of its own, and a document ranks at the first place of a key
+        the cluster reports it matched, whatever its ``_source`` holds. The search reads the matching documents from
+        the first, at most ``max_result_window`` of them, and the page is cut from those; no count runs first. At most
+        256 different keys, each taking one condition of the request's budget. A key is compared as it is stored,
+        never through the column's ``search_value``.
+
+        Raises:
+            TypeError: ``cache_namespace`` is not a ``str``; or ``ranked`` is given for a key column of another type
+                (a float kind, ``scaled_float``, a number column that declares no kind, a date, a boolean), or is no
+                sequence, is text or bytes, or holds a key that is None or of another kind than the key column's (a
+                ``bool``, a ``uuid.UUID``, a ``float``, a ``Decimal`` among them).
+            ValueError: ``cache_namespace`` is empty; or ``ranked`` holds a whole number outside the key column's
+                kind's range, or text that does not encode as UTF-8, or more than 256 different keys or more than
+                ``max_result_window``; or the table's unique key has several columns.
+        """
+        keys = self._ranked(ranked)
+        return await self._fetch(params, _AsyncOS(client, check_cache_namespace(cache_namespace)), scope, keys)
+
+    def _ranked(self, ranked: object) -> tuple[object, ...] | None:
+        """The app's ranked list, each key once, checked against the key column's declared type (PRD-F48,
+        ``_ranked_key``).
+
+        Raises:
+            ValueError: the key has several columns, or the list more different keys than ``max_result_window``.
+        """
+        if ranked is None:
+            return None
+        keys = ranked_keys(ranked, _ranked_key(ranked_key_column(self._unique_key)))
+        if len(keys) > self._max_result_window:
+            raise ValueError(
+                f'ranked holds {len(keys)} different keys, and this table reads at most {self._max_result_window} '
+                'rows of a search (max_result_window): pass fewer keys, or declare max_result_window= as the '
+                "index's index.max_result_window where it is larger."
+            )
+        return keys
+
+    async def _fetch(
+        self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None, ranked: tuple[object, ...] | None
+    ) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each call to the cluster goes through ``waits``."""
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
         try:
-            request = self._request(params, scope, lists)
+            request = self._request(params, (scope, ranked), lists)
         except InvalidFilterError as found:
             kept = await self._read(lists.columns(refused=True), self._limits_query(scope), waits)
             return extension_lists(refused(params, found), lists, kept)
@@ -565,7 +631,14 @@ class SearchTable:
         if _lower_bound(answer):
             filtered = self._count(await waits.count(index=self._index, body=request.filtered_count))
         total = await self._total(waits, request, filtered)
-        return await self._with_lists(self._response(params, answer, total, filtered), request, waits)
+        if request.ranked is None:
+            response = self._response(params, answer, total, filtered)
+        else:  # all rows of a list are refused over the maximum as any others (`_counted_page`)
+            maximum = min(params.max_length, self._max_result_window)
+            response = too_many_rows(params, total, filtered, maximum) or self._ranked_response(
+                params, answer, (total, filtered), request
+            )
+        return await self._with_lists(response, request, waits)
 
     def fetch_sync(
         self,
@@ -575,16 +648,20 @@ class SearchTable:
         *,
         scope: Mapping[str, object] | None = None,
         cache_namespace: str | None = None,
+        ranked: Sequence[object] | None = None,
     ) -> DTResponse:
-        """``fetch`` with a sync client (``OpenSearch`` or ``Elasticsearch``), with the same ``scope`` and
-        ``cache_namespace``.
+        """``fetch`` with a sync client (``OpenSearch`` or ``Elasticsearch``), with the same ``scope``,
+        ``cache_namespace`` and ``ranked``.
 
         Raises:
-            TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await.
+            TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await, or as
+                ``fetch`` raises it.
+            ValueError: as ``fetch`` raises it.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        return drive(self._fetch(params, _SyncOS(client, check_cache_namespace(cache_namespace)), scope))
+        keys = self._ranked(ranked)
+        return drive(self._fetch(params, _SyncOS(client, check_cache_namespace(cache_namespace)), scope, keys))
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 
@@ -696,8 +773,10 @@ class SearchTable:
 
     # -- building ---------------------------------------------------------------------------------------------------
 
-    def _request(self, params: DTParams, scope: Mapping[str, object] | None, lists: Listing) -> _Request:
-        """Both request bodies, built before either is sent.
+    def _request(
+        self, params: DTParams, limited: tuple[Mapping[str, object] | None, tuple[object, ...] | None], lists: Listing
+    ) -> _Request:
+        """Both request bodies, built before either is sent: ``limited`` is the scope and the app's ranked list.
 
         Raises:
             InvalidFilterError: the one of the user's mistakes that decides the answer, from the plan or from the
@@ -705,21 +784,28 @@ class SearchTable:
                 window and too many rows for all rows are no raise: they are the last step of PRD-E3, decided once
                 the counts have run first.
         """
+        scope, ranked = limited
         mistakes = Mistakes()
-        request = plan(params, self._columns, _describe, mistakes)
+        request = plan(params, self._columns, _describe, mistakes, ranked)
         limits = self._limits(scope)
         clauses: list[tuple[Filter | Group, _Query]] = []
         for node in request.filters:
             with mistakes.part():  # a number the field refuses (step 3) waits for the plan's own, earlier mistakes
                 clauses.append((node, _compile(node)))
         mistakes.raise_first()
-        must = [*limits, *(clause for _, clause in clauses)]
-        # The last step of PRD-E3, so any other mistake won
-        counted = params.length == ALL_ROWS or params.start + params.length > self._max_result_window
+        # The ranked list is a filter as any other, under every count but the total's (PRD-F48)
+        key = self._unique_key[0]
+        listed = [] if request.ranked is None else [_ranked_clause(_keyword(key) or key.source, request.ranked)]
+        must = [*limits, *(clause for _, clause in clauses), *listed]
+        # The last step of PRD-E3, so any other mistake won. A ranked list reads the window from the first row, and its
+        # page is cut from that (`_response`), so none is counted
+        within = params.length != ALL_ROWS and params.start + params.length <= self._max_result_window
+        counted = request.ranked is None and not within
+        start, size = (0, self._max_result_window) if request.ranked is not None else (params.start, params.length)
         search: _SearchBody = {
             'query': _all(must),
-            'from': params.start,
-            'size': params.length,  # all rows: `_counted_page` sets it from the filtered count
+            'from': start,
+            'size': size,  # all rows: `_counted_page` sets it from the filtered count
             'track_total_hits': True,
             # The id is in the hit, not in `_source`; the key is a column of another field, so the list is never empty
             '_source': [column.source for column in self._columns if column.source != _DOCUMENT_ID],
@@ -727,20 +813,22 @@ class SearchTable:
         }
         count: _CountBody = {'query': _all(limits)}
         flipped = _sort(request, self._unique_key, flip=True) if counted else []
-        key = exact_json(limits) if self._total_cache is not None else None  # None: the request is not cached
+        cached = exact_json(limits) if self._total_cache is not None else None  # None: the request is not cached
         asked = counts_asked(params, filtered=request.filtered)
-        last_pane = _last_pane(request, limits, clauses)
+        last_pane = _last_pane(request, [*limits, *listed], clauses)
         filtered = count if request.filtered else None
         return _Request(
             search=search,
             count=filtered,
             counted=counted,
             flipped=flipped,
-            key=key,
+            key=cached,
             listing=lists,
             list_query=count['query'],
             counts_asked=asked,
             last_pane=last_pane,
+            ranked=request.ranked,
+            by_rank=request.by_rank,
         )
 
     def _limits(self, scope: Mapping[str, object] | None) -> list[_Query]:
@@ -976,6 +1064,20 @@ class SearchTable:
         data = [self._row_hooks.apply(self._row(hit)) for hit in hits]
         return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=data)
 
+    def _ranked_response(
+        self, params: DTParams, answer: Mapping[str, object], counts: tuple[int, int], request: _Request
+    ) -> DTResponse:
+        """The page of a ranked list, cut from the hits of its one search, which read the window from the first row:
+        in the list's order when no order applies (PRD-O9), each hit at the lowest place among the keys the cluster
+        reports it matched, else as the search sorted them."""
+        hits = cast('_SearchAnswer', answer)['hits']['hits']
+        if request.by_rank:
+            hits = ranked_rows(hits, range(len(request.ranked or ())), _first_place)
+        end = None if params.length == ALL_ROWS else params.start + params.length
+        data = [self._row_hooks.apply(self._row(hit)) for hit in hits[params.start : end]]
+        total, filtered = counts
+        return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=data)
+
     def _row(self, hit: _Hit) -> dict[str, object]:
         source = hit.get('_source') or {}
         return {
@@ -994,6 +1096,92 @@ def _last_pane(
     key, node = request.last_pane
     selection = next(clause for each, clause in clauses if each is node)
     return key, selection, _all([*limits, *(clause for each, clause in clauses if each is not node)])
+
+
+# -- a ranked list of keys (PRD-F48, PRD-O9) ---
+
+
+def _ranked_key(column: Column) -> Callable[[int, object], object]:
+    """The word on one key of a ranked list and its place (``ranked_keys``) for the key ``column``: the key as it is
+    sent, a plain ``str`` for a string column and a plain ``int`` within its kind's range for a number column of a
+    whole-number kind (``_WHOLE_KINDS``).
+
+    Raises:
+        TypeError: the column is of another type, whose values the cluster compares otherwise than a key is checked
+            here (a float kind or ``scaled_float`` rounds, a number column that declares no kind may be any).
+    """
+    kind = _type_of(column)
+    number = column.number if isinstance(column, IndexColumn) else None
+    if kind == 'string':
+        return _text_key
+    if kind == 'number' and number in _WHOLE_KINDS:
+        return _whole_key(number, _WHOLE_KINDS[number])
+    held = f'number="{number}"' if number else 'no number= kind' if kind == 'number' else f'type="{kind}"'
+    raise TypeError(
+        f'ranked needs a key column of text or of whole numbers, and this table\'s, "{column.name}", is declared '
+        f'{held}: key the table by a string column, or by a number column declared IndexColumn(..., type="number", '
+        f'number=...) with a whole-number kind, one of {", ".join(_WHOLE_KINDS)}.'
+    )
+
+
+def _text_key(place: int, key: object) -> str:
+    """A key of a string key column: a ``str`` that encodes as UTF-8, as the request body is sent, sent as a plain
+    ``str`` whatever a subclass adds."""
+    if not isinstance(key, str):
+        raise TypeError(
+            f'ranked[{place}] is of type {type(key).__name__}, and a key of a string key column is a str: pass each '
+            'key as the text its field holds (str(key) for a number or a UUID).'
+        )
+    try:
+        _ = key.encode()
+    except UnicodeEncodeError:
+        raise ValueError(
+            f'ranked[{place}] is text that does not encode as UTF-8 (it holds a lone surrogate), which no field '
+            'holds: pass each key as the text its field holds.'
+        ) from None
+    return str.__str__(key)
+
+
+def _whole_key(kind: str, bounds: tuple[int, int]) -> Callable[[int, object], object]:
+    """The word on a key of a number key column of the whole-number ``kind``, whose range is ``bounds``: a plain
+    ``int`` (not a ``bool``) within it."""
+    low, high = bounds
+
+    def whole(place: int, key: object) -> int:
+        if isinstance(key, bool) or not isinstance(key, int):
+            raise TypeError(
+                f'ranked[{place}] is of type {type(key).__name__}, and a key of a number key column of kind {kind} '
+                'is an int: pass int(key) for a whole number held in another type.'
+            )
+        if not low <= key <= high:
+            raise ValueError(
+                f'ranked[{place}] is a whole number outside the range of {kind}, {low} to {high}, which no document '
+                'of the key field holds: leave it out.'
+            )
+        return int.__int__(key)
+
+    return whole
+
+
+def _ranked_clause(field: str, keys: Sequence[object]) -> _Query:
+    """The clause of a ranked list on the key ``field``: a ``term`` for each key, named after its place, so that each
+    hit's ``matched_queries`` says which keys the cluster matched it with (``_first_place``); an empty list matches
+    no document."""
+    if not keys:
+        return {'match_none': {}}
+    should = [{'term': {field: {'value': key, '_name': f'{_RANKED_NAME}{place}'}}} for place, key in enumerate(keys)]
+    return {'bool': {'should': should, 'minimum_should_match': 1}}
+
+
+def _first_place(hit: _Hit) -> int | None:
+    """The lowest place among the keys of a ranked list that ``hit`` matched, by the names of its ``matched_queries``
+    (``_ranked_clause``); a name of the app's own named queries is no place. None when it names none."""
+    places = [
+        int(place)
+        for name in hit.get('matched_queries') or ()
+        if (place := name.removeprefix(_RANKED_NAME)) != name and place.isascii() and place.isdigit()
+    ]
+    return min(places, default=None)
 
 
 def _lower_bound(answer: Mapping[str, object]) -> bool:
