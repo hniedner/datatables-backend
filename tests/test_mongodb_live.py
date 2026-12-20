@@ -821,7 +821,7 @@ async def test_a_row_a_collations_case_folding_matched_comes_after_every_ranked_
 
 
 async def test_the_default_key_ranks_its_rows_though_no_column_reads_it(database: Any):
-    """PRD-F48, PRD-O9, PRD-C6: with the default key `_id` and no column that reads it, ObjectIds listed as their text
+    """PRD-F48, PRD-O9: with the default key `_id` and no column that reads it, ObjectIds listed as their text
     and as themselves rank their rows on a page, a later page and all rows (`length` -1), and no row holds `_id`.
     Catches `_id` left out of the projection (every row then ranked last, in the tie-breaker's order), the window cut
     before the rows are ranked, and the key leaking into the row."""

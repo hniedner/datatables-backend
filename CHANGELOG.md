@@ -21,7 +21,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   passed: an `ObjectId`, a `str`, an `int` within signed 64 bits or a `uuid.UUID` (under a `uuidRepresentation`), and
   a key of another kind than the stored values matches no document. Text of 24 hex digits also matches the `ObjectId`
   of that text, as a row shows an `ObjectId`, so ids taken from the rows match. A whole double or `Decimal128` that
-  MongoDB finds equal to an `int` key ranks at its place.
+  MongoDB finds equal to an `int` key ranks at its place. The ranking compares keys as PyMongo decodes them, so a list
+  is refused for a database whose codec options hold a `TypeDecoder`, and for a key column declared `many=True`.
 
 ### Documentation
 

@@ -21,6 +21,7 @@ from decimal import ROUND_FLOOR
 from decimal import Context
 from decimal import Decimal
 from decimal import Inexact
+import math
 import re
 import string
 from typing import TYPE_CHECKING
@@ -41,6 +42,8 @@ from bson import ObjectId
 from bson import Regex
 from bson import Timestamp
 from bson import json_util
+from bson.codec_options import CodecOptions
+from bson.codec_options import TypeDecoder
 from bson.datetime_ms import DatetimeMS
 from bson.errors import InvalidDocument
 
@@ -108,7 +111,6 @@ from .rows import RowHooks
 from .rows import check_row_hooks
 
 if TYPE_CHECKING:
-    from bson.codec_options import CodecOptions
     from pymongo.asynchronous.database import AsyncDatabase
     from pymongo.synchronous.database import Database
 
@@ -122,6 +124,9 @@ _DOCUMENT_ID = '_id'
 
 #: The int64 range: a whole number within it is sent as an int, which MongoDB compares exactly with every number type
 _INT64 = (-(2**63), 2**63 - 1)
+
+#: The highest power of ten below 2**63, as ``Decimal.adjusted`` gives it: an int64 has at most 19 digits
+_INT64_DIGITS = 18
 
 #: Decimal128's own arithmetic (IEEE 754-2008 decimal128), with no trap: a value it cannot hold is rounded, and the
 #: ``Inexact`` flag says so
@@ -381,14 +386,16 @@ class MongoTable:
         each taking one condition of the request's budget.
 
         Raises:
-            TypeError: ``cache_namespace`` is not a ``str``; or ``ranked`` is no sequence, is text or bytes, or holds
-                a key that is None or of none of the kinds above.
-            ValueError: ``cache_namespace`` is empty; or ``ranked`` holds an ``int`` outside signed 64 bits or a key
-                the database's codec options do not encode (text that does not encode as UTF-8, a ``uuid.UUID``
-                without a ``uuidRepresentation``), or more than 256 different keys, or the table's unique key has
-                several columns.
+            TypeError: ``cache_namespace`` is not a ``str``; or ``ranked`` is given for a database without PyMongo's
+                ``codec_options``, or is no sequence, is text or bytes, or holds a key that is None or of none of the
+                kinds above (a ``bool``, a ``bson.Code``, a ``float``, a ``Decimal`` among them).
+            ValueError: ``cache_namespace`` is empty; or ``ranked`` is given for a database whose codec options hold
+                a ``TypeDecoder``, which changes the type of the key a document holds, or holds an ``int`` outside
+                signed 64 bits or a key the database's codec options do not encode (text that does not encode as
+                UTF-8, a ``uuid.UUID`` without a ``uuidRepresentation``), or more than 256 different keys; or the
+                table's unique key has several columns or is a column declared ``many=True``.
         """
-        keys = self._ranked(ranked, database.codec_options)
+        keys = self._ranked(ranked, database)
         return await self._fetch(params, _AsyncMongo(database, check_cache_namespace(cache_namespace)), scope, keys)
 
     def fetch_sync[D: Mapping[str, object]](
@@ -411,16 +418,25 @@ class MongoTable:
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        keys = self._ranked(ranked, database.codec_options)
+        keys = self._ranked(ranked, database)
         return drive(self._fetch(params, _SyncMongo(database, check_cache_namespace(cache_namespace)), scope, keys))
 
-    def _ranked(self, ranked: object, codec_options: CodecOptions[Mapping[str, object]]) -> tuple[object, ...] | None:
+    def _ranked(self, ranked: object, database: object) -> tuple[object, ...] | None:
         """The app's ranked list, each key once, checked against the database's codec options (PRD-F48,
-        ``_ranked_key``)."""
+        ``_ranked_key``). Without a list nothing of the database is read.
+
+        Raises:
+            ValueError: the key is no one column of one value per document.
+        """
         if ranked is None:
             return None
-        _ = ranked_key_column(self._unique_key)
-        return ranked_keys(ranked, _ranked_key(codec_options))
+        column = ranked_key_column(self._unique_key)
+        if column.many:
+            raise ValueError(
+                f'ranked needs a unique key of one value per document, and this table\'s, "{column.name}", is declared '
+                'many=True: declare unique_key= with one column whose values are unique for every document.'
+            )
+        return ranked_keys(ranked, _ranked_key(_decoding_codec(database)))
 
     async def _fetch(
         self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None, ranked: tuple[object, ...] | None
@@ -645,6 +661,49 @@ def _exact(value: _Key) -> _Key:
     return str.__str__(value) if isinstance(value, str) else value
 
 
+def _decoding_codec(database: object) -> CodecOptions[Mapping[str, object]]:
+    """The database's codec options, which decode BSON into PyMongo's own types, as the ranking reads a document's
+    key (``_ranked_value``, PRD-F48).
+
+    Raises:
+        TypeError: the database has no ``CodecOptions``: it is no PyMongo database.
+        ValueError: they hold a ``TypeDecoder``, which turns a key into a type of the app's own.
+    """
+    codec_options: object = getattr(database, 'codec_options', None)
+    if not isinstance(codec_options, CodecOptions):
+        raise TypeError(
+            'ranked needs a PyMongo Database or AsyncDatabase, whose codec_options say how a key is sent and read, '
+            'and this database has none: pass the database of a MongoClient or an AsyncMongoClient.'
+        )
+    if any(isinstance(codec, TypeDecoder) for codec in codec_options.type_registry.codecs):
+        raise ValueError(
+            "ranked needs a database whose codec options decode BSON into PyMongo's own types, and this one's "
+            'type_registry holds a TypeDecoder, which changes the type of the key a document holds: pass '
+            'database.with_options(codec_options=database.codec_options.with_options(type_registry=TypeRegistry())).'
+        )
+    return cast('CodecOptions[Mapping[str, object]]', codec_options)
+
+
+#: The number types a key of a ranked list is not, though rows may hold them: the key is the int they equal
+_NUMBERS = (float, Decimal, Decimal128)
+
+
+def _check_kind(place: int, key: object) -> None:
+    """Raise ``TypeError`` for a key at ``place`` of none of the kinds of ``_Key``; for a number, which rows of
+    doubles and Decimal128s carry, the message names the ``int`` that matches them."""
+    if isinstance(key, _NUMBERS):
+        raise TypeError(
+            f'ranked[{place}] is of type {type(key).__name__}, and a number key of a ranked list on MongoDB is an int, '
+            'which also matches the doubles and Decimal128s MongoDB finds equal to it: pass a whole number as '
+            'int(key); a fraction is no key.'
+        )
+    if not _is_key(key):
+        raise TypeError(
+            f'ranked[{place}] is of type {type(key).__name__}, and a key of a ranked list on MongoDB is an int, a str, '
+            'an ObjectId or a uuid.UUID: pass each key as the rows carry it.'
+        )
+
+
 def _ranked_key(codec_options: CodecOptions[Mapping[str, object]]) -> Callable[[int, object], object]:
     """The word on one key of a ranked list and its place (``ranked_keys``): the key as it is sent, of exactly its
     kind's type (``_exact``), once the database's codec options encode it as PyMongo would send it.
@@ -655,11 +714,7 @@ def _ranked_key(codec_options: CodecOptions[Mapping[str, object]]) -> Callable[[
     """
 
     def key_of(place: int, key: object) -> object:
-        if not _is_key(key):
-            raise TypeError(
-                f'ranked[{place}] is of type {type(key).__name__}, and a key of a ranked list on MongoDB is an int, a '
-                'str, an ObjectId or a uuid.UUID: pass each key as the rows carry it.'
-            )
+        _check_kind(place, key)
         sent = _exact(cast('_Key', key))
         if isinstance(sent, int) and not _INT64[0] <= sent <= _INT64[1]:
             raise ValueError(
@@ -694,11 +749,22 @@ def _sent(ranked: Sequence[object]) -> list[object]:
 def _ranked_value(value: object) -> object:
     """A row's key in the form a ranked key equals it: of a kind of ``_Key`` as ``_exact`` gives it, and a whole double
     or a whole ``Decimal128`` as the ``int`` MongoDB finds equal to it; any other value, a ``bool`` and a ``Code``
-    among them, as ``_ANOTHER_SPELLING``. It never raises: a value the list cannot rank only comes last."""
-    if isinstance(value, float | Decimal128):
-        number = Decimal(value) if isinstance(value, float) else value.to_decimal()
-        return int(number) if number.is_finite() and number == number.to_integral_value() else _ANOTHER_SPELLING
+    among them, as ``_ANOTHER_SPELLING``. It never raises, whatever the thread's decimal context traps: a value the
+    list cannot rank only comes last."""
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) and value.is_integer() else _ANOTHER_SPELLING
+    if isinstance(value, Decimal128):
+        return _whole_key(value.to_decimal())
     return _exact(cast('_Key', value)) if _is_key(value) else _ANOTHER_SPELLING
+
+
+def _whole_key(number: Decimal) -> object:
+    """``number`` as the ``int`` it equals when it is a whole number of at most 19 digits, which every key within
+    signed 64 bits is; else ``_ANOTHER_SPELLING``. The magnitude is read before ``int()``, which would write out every
+    digit of an exponent of thousands, and nothing here rounds, so no trap of the decimal context is signalled."""
+    if not number.is_finite() or (not number.is_zero() and number.adjusted() > _INT64_DIGITS):
+        return _ANOTHER_SPELLING
+    return int(number) if number == number.to_integral_value() else _ANOTHER_SPELLING
 
 
 @dataclass(frozen=True)
@@ -729,10 +795,17 @@ class _Ranking:
 
 
 def _with_key(projection: _Query, field: str) -> _Query:
-    """``projection`` reading the key's field too, which ranks the rows (PRD-O9): the document id, left out unless a
-    column reads it; any other key is a declared column's field, read already. The row is built from the declared
-    columns, so the key goes no further."""
-    return {name: kept for name, kept in projection.items() if (name, kept) != (field, 0)}
+    """``projection`` reading the whole key field too, which ranks the rows (PRD-O9): unchanged when it reads the field
+    or a field the key is inside, as a declared key column's is; else (the document id) the field replaces its
+    exclusion and the parts of it a column reads (``_id.x``), which MongoDB refuses beside it and which the whole field
+    holds. The row is built from the declared columns, so the key goes no further."""
+    if any(kept == 1 and (field == name or field.startswith(f'{name}.')) for name, kept in projection.items()):
+        return projection
+    inside = f'{field}.'
+    return {
+        **{name: kept for name, kept in projection.items() if name != field and not name.startswith(inside)},
+        field: 1,
+    }
 
 
 def _cell(column: Column, value: object) -> object:
