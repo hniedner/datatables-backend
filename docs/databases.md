@@ -1366,11 +1366,14 @@ in CI) unless an entry says otherwise.
   text, where SQL reads it as a UUID. An `int` matches every number MongoDB finds equal to it (the
   double 5.0 and the Decimal128 `5` for 5), and those rows rank at its place too. Under a collection's case-insensitive
   default collation a key matches a row whose key is in another case, and that row comes after every ranked row
-  (PRD-O9). The ranking compares the key a row holds as PyMongo decodes it, so a list is refused (`ValueError`) for a
-  database whose codec options hold a `TypeDecoder`, which would decode it into a type of the app's own.
+  (PRD-O9), and so does a document whose key field holds an array, which MongoDB matches by an element (an array is
+  not supported in a key field). The ranking compares the key a row holds as PyMongo decodes it, so a list is refused
+  (`ValueError`) for a database whose codec options hold a `TypeDecoder` or a `document_class` other than `dict`,
+  `SON`, `OrderedDict` and `RawBSONDocument`, either of which may turn the key into a value of the app's own.
 - **What to do:** pass each key as the rows carry it: an `int` for a field of numbers (`int(key)` for a whole double
   or `Decimal128`), the text or the `ObjectId` for a field of ObjectIds, a `uuid.UUID` for a field of UUIDs, which the
-  client encodes only under a `uuidRepresentation`. With type decoders, pass the request a database without them:
+  client encodes only under a `uuidRepresentation`. With type decoders or a document class of your own, pass the
+  request a database without them, such as
   `database.with_options(codec_options=database.codec_options.with_options(type_registry=TypeRegistry()))`; its rows
   show an `ObjectId` as its text and a `Decimal128` as a `Decimal`, as a decoder of those types would.
 - **How it is known:** MEASURED 2026-12-20 in CI on 9.0.9 and 8.0.40 (PR #562) by `tests/test_mongodb_live.py`: each

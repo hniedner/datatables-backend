@@ -10,6 +10,7 @@ decides how it is compared (a string when none is declared).
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -45,6 +46,8 @@ from bson import json_util
 from bson.codec_options import CodecOptions
 from bson.datetime_ms import DatetimeMS
 from bson.errors import InvalidDocument
+from bson.raw_bson import RawBSONDocument
+from bson.son import SON
 
 from ._plan import MAX_OPTIONS
 from ._plan import AnyEquals
@@ -389,7 +392,8 @@ class MongoTable:
                 ``codec_options``, or is no sequence, is text or bytes, or holds a key that is None or of none of the
                 kinds above (a ``bool``, a ``bson.Code``, a ``float``, a ``Decimal`` among them).
             ValueError: ``cache_namespace`` is empty; or ``ranked`` is given for a database whose codec options hold
-                a ``TypeDecoder``, which changes the type of the key a document holds, or holds an ``int`` outside
+                a ``TypeDecoder`` or a ``document_class`` other than ``dict``, ``SON``, ``OrderedDict`` and
+                ``RawBSONDocument``, which may change the key a document holds, or holds an ``int`` outside
                 signed 64 bits or a key the database's codec options do not encode (text that does not encode as
                 UTF-8, a ``uuid.UUID`` without a ``uuidRepresentation``), or more than 256 different keys; or the
                 table's unique key has several columns or is a column declared ``many=True``.
@@ -660,13 +664,19 @@ def _exact(value: _Key) -> _Key:
     return str.__str__(value) if isinstance(value, str) else value
 
 
+#: The document classes a ranked list is read through: PyMongo's own, which keep each value as bson decodes it. Any
+#: other may change a value as it is set (a key's ObjectId stored as its text), so that the ranking misses it
+_PLAIN_DOCUMENTS = (dict, SON, OrderedDict, RawBSONDocument)
+
+
 def _decoding_codec(database: object) -> CodecOptions[Mapping[str, object]]:
     """The database's codec options, which decode BSON into PyMongo's own types, as the ranking reads a document's
     key (``_ranked_value``, PRD-F48).
 
     Raises:
         TypeError: the database has no ``CodecOptions``: it is no PyMongo database.
-        ValueError: they hold a ``TypeDecoder``, which turns a key into a type of the app's own.
+        ValueError: they hold a ``TypeDecoder``, or a ``document_class`` of none of ``_PLAIN_DOCUMENTS``, either of
+            which may turn a key into a value of the app's own.
     """
     codec_options: object = getattr(database, 'codec_options', None)
     if not isinstance(codec_options, CodecOptions):
@@ -674,14 +684,21 @@ def _decoding_codec(database: object) -> CodecOptions[Mapping[str, object]]:
             'ranked needs a PyMongo Database or AsyncDatabase, whose codec_options say how a key is sent and read, '
             'and this database has none: pass the database of a MongoClient or an AsyncMongoClient.'
         )
+    options = cast('CodecOptions[Mapping[str, object]]', codec_options)
     # bson's own map of the decoders it applies, on every supported PyMongo: the public `codecs` came after 4.13
-    if vars(codec_options.type_registry)['_decoder_map']:
+    if vars(options.type_registry)['_decoder_map']:
         raise ValueError(
             "ranked needs a database whose codec options decode BSON into PyMongo's own types, and this one's "
             'type_registry holds a TypeDecoder, which changes the type of the key a document holds: pass '
             'database.with_options(codec_options=database.codec_options.with_options(type_registry=TypeRegistry())).'
         )
-    return cast('CodecOptions[Mapping[str, object]]', codec_options)
+    if options.document_class not in _PLAIN_DOCUMENTS:
+        raise ValueError(
+            "ranked needs a database whose codec options decode documents into PyMongo's own mappings, and this one's "
+            f'document_class is {options.document_class.__name__}, which may change the key a document holds: '
+            'pass database.with_options(codec_options=database.codec_options.with_options(document_class=dict)).'
+        )
+    return options
 
 
 #: The number types a key of a ranked list is not, though rows may hold them: the key is the int they equal

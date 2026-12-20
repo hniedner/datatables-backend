@@ -37,6 +37,7 @@ from bson.codec_options import TypeDecoder
 from bson.codec_options import TypeRegistry
 from bson.datetime_ms import DatetimeMS
 from bson.int64 import Int64
+from bson.son import SON
 from hypothesis import given
 from hypothesis import strategies as st
 import pytest
@@ -1709,6 +1710,14 @@ class DecimalDecoded(TypeDecoder):
         return value.to_decimal()
 
 
+class Stringified(dict[str, Any]):
+    """A document class of the app's own that stores an ObjectId as its text as it is set, as an app may make its
+    documents ready for JSON: the key a document holds changes as it is decoded."""
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        super().__setitem__(key, str(value) if isinstance(value, ObjectId) else value)
+
+
 def without_codec_options(db: Database) -> Database:
     """``db`` without PyMongo's `codec_options`, as a database of the app's own may be."""
     del db.codec_options
@@ -1717,14 +1726,16 @@ def without_codec_options(db: Database) -> Database:
 
 @MODES
 async def test_a_ranked_list_needs_a_database_that_decodes_bson_into_pymongos_own_types(mode: str):
-    """PRD-F48: a list is refused before any call when the database's codec options hold a `TypeDecoder` (a
-    `ValueError` naming the way out, a database without it) and when the database has no `codec_options` (a
-    `TypeError`); without a list both answer, as before. Catches the rows ranked by what a decoder made of their keys
-    (MEASURED on the build before: every row after the ranked ones, the list's order lost, no error), defaults assumed
+    """PRD-F48: a list is refused before any call when the database's codec options hold a `TypeDecoder` or a
+    `document_class` of the app's own (a `ValueError` naming the way out, a database without it) and when the database
+    has no `codec_options` (a `TypeError`); without a list each answers, as before, and PyMongo's own `SON` takes a
+    list. Catches the rows ranked by what a decoder or a document class made of their keys (MEASURED on the builds
+    before: the document matched for a key after every ranked row, the list's order lost, no error), defaults assumed
     for a database whose codec options cannot be read, and `codec_options` read for a request without a list."""
     decoding = CodecOptions(type_registry=TypeRegistry([DecimalDecoded()]))
     cases: list[tuple[Database, type[Exception], str]] = [
         (database(mode, codec_options=decoding), ValueError, 'type_registry=TypeRegistry()'),
+        (database(mode, codec_options=CodecOptions(document_class=Stringified)), ValueError, 'document_class=dict'),
         (without_codec_options(database(mode)), TypeError, 'codec_options'),
     ]
     for db, error, named in cases:
@@ -1733,6 +1744,8 @@ async def test_a_ranked_list_needs_a_database_that_decodes_bson_into_pymongos_ow
         assert named in str(raised.value)
         assert db.calls == []
         assert (await fetch(table, request(*NAMES), db)).error is None
+    son = database(mode, codec_options=CodecOptions(document_class=SON))
+    assert (await fetch(table, request(*NAMES), son, **ranking([1, 2]))).error is None
 
 
 #: Values a document's key may hold, as PyMongo decodes them: every kind a list ranks and many it cannot, numbers at

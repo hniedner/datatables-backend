@@ -1316,8 +1316,8 @@ as the app's own query would: a key of another kind matches no row. A `str` of 2
 that matches it. The key a row holds is read, to rank the rows only and never into the row, as PyMongo decodes it, a
 whole double or a whole `Decimal128` as the `int` MongoDB found equal. Any other key (a `float`, a `Decimal`, a
 `Decimal128`, a `bson.Code`, bytes, a date, a document, a list) raises `TypeError`, as does a database without
-PyMongo's codec options; codec options that hold a type decoder, which changes the type of the key a row holds, a key
-they do not encode (text that does not encode as UTF-8, a `uuid.UUID` without a UUID representation) and an `int`
+PyMongo's codec options; codec options that hold a type decoder or a document class other than PyMongo's own (`dict`,
+`SON`, `OrderedDict`, `RawBSONDocument`), either of which may change the key a row holds, a key they do not encode (text that does not encode as UTF-8, a `uuid.UUID` without a UUID representation) and an `int`
 outside signed 64 bits raise `ValueError`, before anything is queried. The
 global search text is matched as always (PRD-F1): a list does not replace it.
 
