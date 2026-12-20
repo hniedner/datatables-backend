@@ -26,6 +26,7 @@ import time
 import tracemalloc
 from typing import Any
 from typing import get_args
+from typing import override
 import uuid
 import warnings
 import weakref
@@ -49,6 +50,7 @@ from sqlalchemy import MetaData
 from sqlalchemy import Numeric
 from sqlalchemy import PickleType
 from sqlalchemy import PrimaryKeyConstraint
+from sqlalchemy import Select
 from sqlalchemy import SmallInteger
 from sqlalchemy import String
 from sqlalchemy import Table
@@ -552,6 +554,45 @@ async def test_an_async_session_that_binds_each_table_works_too(database: tuple[
     async with AsyncSession(binds={people: engine}) as bound:
         assert ids(await cached.fetch(request(*ALL), bound)) == [1, 2, 3, 4, 5]
     await engine.dispose()
+
+
+class ByStatement(Session):
+    """A session that routes by the kind of statement, as an app with a read replica may: a `Select` to the engine of
+    `selects`, anything else to the engine of `others`."""
+
+    def __init__(self, selects: Any, others: Any, **options: Any) -> None:
+        super().__init__(**options)
+        self.selects, self.others = selects, others
+
+    @override
+    def get_bind(self, mapper: Any = None, clause: Any = None, **kw: Any) -> Any:
+        return self.selects if isinstance(clause, Select) else self.others
+
+
+def test_a_session_that_routes_by_the_statement_gets_each_statement_of_an_ordinary_table(database: tuple[str, str]):
+    """#591: a session whose own `get_bind` sends a `Select` to the table's engine and anything else to an engine
+    without the table answers an ordinary request, sync and async: each statement reaches `get_bind` as itself, as in
+    2.0.0. Catches a bind clause passed for every statement (the table's source, no `Select`), which sends them all to
+    the other engine, where the table does not exist."""
+    engine = create_engine(database[0])
+    elsewhere = create_engine('sqlite://')  # no table: a statement routed here fails
+    with ByStatement(engine, elsewhere) as routed:
+        assert ids(SQLTable(people, COLUMNS).fetch_sync(request(*ALL), routed)) == [1, 2, 3, 4, 5]
+    engine.dispose()
+    elsewhere.dispose()
+
+
+async def test_an_async_session_that_routes_by_the_statement_gets_each_statement_of_an_ordinary_table(
+    database: tuple[str, str],
+):
+    engine = async_engine(database[1])
+    elsewhere = create_async_engine('sqlite+aiosqlite://')
+    async with AsyncSession(
+        sync_session_class=ByStatement, selects=engine.sync_engine, others=elsewhere.sync_engine
+    ) as routed:
+        assert ids(await SQLTable(people, COLUMNS).fetch(request(*ALL), routed)) == [1, 2, 3, 4, 5]
+    await engine.dispose()
+    await elsewhere.dispose()
 
 
 def test_the_base_filter_limits_the_total_too(session: Session):
