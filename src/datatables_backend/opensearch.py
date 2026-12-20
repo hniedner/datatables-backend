@@ -655,7 +655,7 @@ class SearchTable:
         (PRD-F49, PRD-O10, PRD-C21). It is a filter, so ``recordsTotal`` and the caches' keys do not change, and
         ``recordsFiltered`` is the number of hits kept. One search draws them, every filter inside its ``knn`` clause;
         the page and the counts find them again by ``_id`` under the same filters. It is checked as ``SQLTable.fetch``
-        checks it, and raises ``SchemaError`` with an Elasticsearch client, before any request.
+        checks it, before any request; the draw takes the form of the engine the client serves.
 
         Raises:
             TypeError: ``cache_namespace`` is not a ``str``; or ``ranked`` is given for a key column of another type
@@ -666,7 +666,6 @@ class SearchTable:
                 kind's range, or text that does not encode as UTF-8, or more than 256 different keys or more than
                 ``max_result_window``; or the table's unique key has several columns; or ``query_vector`` is
                 refused as ``SQLTable.fetch`` refuses it.
-            SchemaError: ``query_vector`` is given with an Elasticsearch client, after every mistake above.
         """
         vector = self._query_vector(query_vector, ranked, client)
         keys = self._ranked(ranked)
@@ -805,7 +804,6 @@ class SearchTable:
             TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await, or as
                 ``fetch`` raises it.
             ValueError: as ``fetch`` raises it.
-            SchemaError: as ``fetch`` raises it.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
@@ -872,16 +870,16 @@ class SearchTable:
         for each finding that leaves something unchecked, before any raise.
 
         Returns:
-            False when it logged a WARNING (the server refused the call with a 403, or a mapping reports no space, so
-            ``distance`` is not checked), True when it found nothing.
+            False when it logged a WARNING (the server refused the call with a 403, or a mapping reports no space or no
+            dimension, which is then not checked), True when it found nothing.
 
         Raises:
             TypeError: the table has no ``vector_search``.
             SchemaError: one, listing every finding, each with the declaration that fits: no index matches
-                ``index``, or the field is not mapped, is no ``knn_vector``, has other dimensions, a ``data_type``
-                other than ``float``, the ``nmslib`` engine (which refuses a filter inside the ``knn`` clause) or
-                another space than ``distance`` names, or is mapped two ways across the indices; or the client is
-                Elasticsearch's.
+                ``index``, or the field is not mapped, is no ``knn_vector`` (``dense_vector`` on Elasticsearch), has
+                other dimensions, holds no floats, is indexed by ``nmslib`` (which refuses a filter inside the ``knn``
+                clause) or mapped ``index: false``, is ranked by another space or similarity than ``distance`` names,
+                or is mapped two ways across the indices.
         """
         declaration, engine = self._vector_declared(), _engine(client)
         try:
