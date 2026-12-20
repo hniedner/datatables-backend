@@ -4,7 +4,6 @@ Its DuckDB route in an async app runs too, where the `duckdb` group is installed
 
 import asyncio
 from collections.abc import Iterator
-from decimal import Decimal
 import json
 from pathlib import Path
 import re
@@ -132,7 +131,8 @@ async def test_the_duckdb_route_answers_eight_requests_at_once_each_in_its_own_t
         connection.execute(sa.text("INSERT INTO events VALUES (1, 'open', 12345678901234567.89), (2, 'close', 0.50)"))
     body = {'draw': 1, 'start': 0, 'length': 10, 'columns': [{'data': name} for name in ('id', 'kind', 'amount')]}
     answers = await asyncio.gather(*(scope['events_table_route'](parse_request(body)) for _ in range(8)))
-    assert [row['amount'] for row in answers[0]['data']] == [Decimal('12345678901234567.89'), Decimal('0.50')]
+    # to_dict() holds a Decimal as its text, every digit of it
+    assert [row['amount'] for row in answers[0]['data']] == ['12345678901234567.89', '0.50']
     assert all(answer == answers[0] for answer in answers)
     with TestClient(scope['app']) as client:
         assert client.post('/events/table', json=body).json()['recordsTotal'] == 2
