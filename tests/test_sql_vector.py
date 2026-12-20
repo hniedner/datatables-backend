@@ -22,9 +22,9 @@ The tables: `dtb_test_vec_items` and `dtb_test_vec_keys` (tests/conftest.py, PGV
 the second part; the first part's are never created, so a refusal that came after a statement fails as the database's
 missing table too.
 
-Until a part of #553 lands, its tests are strict xfails naming it: #571 the short answer above `max_exact_rows`, #572
-SearchPanes, #573 DjangoTable's query vector and `extension_schema`'s statements. The tests of #571 assert on what `raised` returns, never with `pytest.raises`, so an answer where #571
-raises fails by the `AssertionError` its xfail names.
+Until a part of #553 lands, its tests are strict xfails naming it: #572 SearchPanes, #573 DjangoTable's query vector
+and `extension_schema`'s statements. The tests of a refusal assert on what `raised` returns, never with `pytest.raises`,
+so an answer where the library should raise fails by an `AssertionError`.
 """
 
 from collections.abc import Awaitable
@@ -100,9 +100,6 @@ from .test_sql_ranked import key_cases
 #: The xfail of a behaviour a later part builds: until it lands, the test's own assertion fails (a part that leaves
 #: another exception behind changes this mark). A test's setup that does not hold calls `precondition`, whose `Failed`
 #: no `raises=` names, so a broken setup is a failure, never an xfail
-BY_571 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason='#571 builds the short answer above max_exact_rows'
-)
 BY_572 = pytest.mark.xfail(strict=True, raises=AssertionError, reason='#572 builds SearchPanes within the nearest rows')
 
 #: The table of the tests: a key, a label, a team, a flag and a vector of 3 dimensions. The first part never creates it
@@ -695,8 +692,8 @@ async def test_above_max_exact_rows_a_row_without_a_usable_vector_takes_no_part_
     by sorting the matching rows, a row with a zero vector under cosine (whose distance is NaN, sorted above every
     number) or a NULL one (sorted last) still takes no part: two usable `crimson` rows, three zero vectors and two
     NULLs pass the bound of 3 (five rows with a vector), and the answer is the two usable rows, through `fetch_sync`
-    and `fetch`. An iterative scan is set on for #571, whose short answer above the bound then keeps the rows on
-    every pgvector (the table has no index, so it changes nothing today). Catches the draw above the bound filling
+    and `fetch`. An iterative scan is set on, so that this short answer above the bound is kept on every pgvector
+    (PRD-C21). Catches the draw above the bound filling
     `top_k` with what sorts after every distance, as an index never does."""
     table = searching(top_k=3, max_exact_rows=3)
     usable = FAR_ROWS[:2]
@@ -826,8 +823,8 @@ def test_a_nearest_row_the_page_cannot_find_again_is_logged_naming_the_key_colum
 
 
 def raised(call: Callable[[], object]) -> Exception | None:
-    """What ``call`` raises, or None: a test of #571's refusal asserts on it, so that a library which answers instead
-    fails by an `AssertionError`, as its xfail names, and not by `pytest.raises`' `Failed`."""
+    """What ``call`` raises, or None: a test of a refusal asserts on it, so that a library which answers instead
+    fails by an `AssertionError`, as a strict xfail names, and not by `pytest.raises`' `Failed`."""
     try:
         call()
     except Exception as error:  # the outcome, asserted by the caller
@@ -845,7 +842,6 @@ async def raised_async(call: Callable[[], Awaitable[object]]) -> Exception | Non
 
 
 @ON_PGVECTOR
-@BY_571
 async def test_rows_with_a_zero_vector_count_toward_max_exact_rows(session: Session, async_session: AsyncSession):
     """PRD-C21: the count that decides the side counts every row whose vector is not NULL, a zero vector under cosine
     too, though such a row takes no part (PRD-F49). With `max_exact_rows` 3, three `crimson` rows with a vector and five
@@ -1284,7 +1280,7 @@ def statements_setting_pgvector(sent: list[str]) -> list[str]:
 @ON_PGVECTOR
 @pytest.mark.parametrize(
     'matching',
-    [10_000, pytest.param(10_001, marks=BY_571)],
+    [10_000, 10_001],
     ids=['ten thousand', 'one more'],
 )
 def test_max_exact_rows_of_none_means_ten_thousand(session: Session, caplog: pytest.LogCaptureFixture, matching: int):
@@ -1322,7 +1318,6 @@ MANY_FAR = [item(key, 'crimson', [-1, key % 3, 2]) for key in range(61, 101)]
 
 
 @ON_PGVECTOR
-@BY_571
 async def test_a_short_answer_above_max_exact_rows_keeps_the_rows_found_and_says_so_once(
     session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture
 ):
@@ -1364,7 +1359,6 @@ async def test_a_short_answer_above_max_exact_rows_keeps_the_rows_found_and_says
 
 
 @ON_PGVECTOR
-@BY_571
 async def test_a_short_answer_with_the_iterative_scan_off_raises_naming_both_settings(
     session: Session, async_session: AsyncSession
 ):
@@ -1399,8 +1393,8 @@ def test_a_new_connection_reads_the_iterative_scan_setting_only_beside_a_vector_
     on a backend a pooler hands out, would find neither setting known and raise where pgvector 1.0.0 keeps the short
     answer. Asserted first: no role or
     database sets the setting and no preload names pgvector, either of which makes the reading alone a value. It pins
-    the engine, not the library: a change in either fact turns this red, and #571's reading must follow it. #571's own
-    test of the reading must read it on a fresh connection that never ran the draw, which this test does not."""
+    the engine, not the library: a change in either fact turns this red, and the library's reading must follow it. The
+    test after it replays the library's own reading on such a connection."""
     engine = create_engine(SQL_URLS[0], poolclass=NullPool)
     try:
         with engine.connect() as connection:
@@ -1431,6 +1425,33 @@ def test_a_new_connection_reads_the_iterative_scan_setting_only_beside_a_vector_
     assert alone is None
     assert beside is not None
     assert beside[0] in ('off', 'strict_order', 'relaxed_order'), beside
+
+
+@ON_PGVECTOR
+def test_the_reading_of_the_settings_holds_on_a_connection_that_never_ran_the_draw(session: Session):
+    """PRD-C21: the statement that reads the iterative-scan settings after a short draw (captured from a real one, the
+    forced index with the scans off), run alone on a new connection that has touched no vector, as a pooler may hand
+    it one, reads both settings: `hnsw.iterative_scan` one of its values, not NULL. Catches a reading without the
+    constant vector cast, which there finds neither setting known and raises where pgvector 1.0.0 keeps the rows."""
+    table = searching(top_k=2, max_exact_rows=2)
+    loaded(session, [*MANY_FAR, *NEAR_ROWS], index=True)
+    set_locally(session, SCAN_OFF)
+    sent: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    error = raised(lambda: table.fetch_sync(params, session, **nearest(QUERY)))
+    precondition(isinstance(error, SchemaError), f'no short draw with the scans off: {error!r}')
+    reading = [each for each in sent if 'current_setting' in each]
+    assert len(reading) == 1, reading
+    engine = create_engine(SQL_URLS[0], poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            read = connection.exec_driver_sql(reading[0]).first()
+    finally:
+        engine.dispose()
+    assert read is not None
+    assert read[0] in ('off', 'strict_order', 'relaxed_order'), read
+    assert read[1] in ('off', 'relaxed_order'), read
 
 
 #: pgvector's operator of each distance, in raw SQL, never the library's

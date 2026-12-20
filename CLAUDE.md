@@ -38,7 +38,7 @@ requirements and milestones. Notes about the application this was derived from l
   `oracle+oracledb://dtb_test:...@127.0.0.1:1521/?service_name=FREEPDB1` and `oracle+oracledb_async://...`); DuckDB
   needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has no async
   driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; the search-by-meaning tests that need a database run on PostgreSQL only,
-  on a server with pgvector (CI uses `pgvector/pgvector:1.0.0-pg18`) and `CREATE EXTENSION vector` run in the
+  on a server with pgvector (CI uses `pgvector/pgvector:1.0.0-pg18`, and `0.8.7-pg18` for the vector tests alone) and `CREATE EXTENSION vector` run in the
   database; or
   `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py` with
   `DTB_OPENSEARCH_URL` naming an OpenSearch or an Elasticsearch cluster (the tests pick the client from its answer; an
