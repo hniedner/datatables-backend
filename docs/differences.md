@@ -13,9 +13,16 @@ past 9999).
 
 ## Search by meaning
 
-- Only `SQLTable` on PostgreSQL with pgvector, and `DjangoTable` over it, run a search by meaning (`query_vector`),
-  which is not in the `SyncTable` and `AsyncTable` Protocols. The search engines follow (#577, #578), and MongoDB
-  has none: a neighbour query has no portable form.
+- Only `SQLTable` on PostgreSQL with pgvector, `DjangoTable` over it, and `SearchTable` on OpenSearch run a search by
+  meaning (`query_vector`), which is not in the `SyncTable` and `AsyncTable` Protocols. Elasticsearch follows (#578),
+  and MongoDB has none: a neighbour query has no portable form.
+- On OpenSearch the nearest documents are the engine's answer at every size: the library has no exact side there, so
+  `max_exact_rows` raises when the table is built. An answer of fewer than `top_k` documents is kept as found, with no
+  error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
+  ([decision 029](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)), a cut answer looks the same as
+  fewer matches.
+- On OpenSearch the mapping's space ranks the documents, and no request names `distance`: a `distance` the mapping
+  contradicts goes unnoticed until `check_vector_search` runs, which raises for it.
 - The search keeps the nearest rows, not the matching ones: a row without a vector (not yet embedded) or with a zero
   vector under cosine is left out even when it matches every filter, as it has no distance to rank it by, and
   `recordsFiltered` is never more than `top_k`, the most rows one request ranks.

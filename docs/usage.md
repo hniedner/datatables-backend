@@ -616,12 +616,61 @@ While the app runs, two WARNINGs on the `datatables_backend` logger tell of a pa
 `datatables_nearest_rows_lost`, nearest rows the page could not find again by the key
 ([the entry](databases.md#a-nearest-row-the-page-cannot-find-again-is-logged-as-lost)).
 
+### On OpenSearch
+
+A `SearchTable` over an index with a `knn_vector` field takes the same declaration, and `fetch` and `fetch_sync` the
+same `query_vector`; the route above works with the client in place of the session and the scope written as a query,
+`{'term': {'tenant_id': tenant}}`. Declare `distance` as the mapping
+ranks: `'cosine'` for the space `cosinesimil`, `'l2'` for `l2`, `'inner_product'` for `innerproduct`. The library's
+default is cosine, and OpenSearch's is `l2`, so pass it:
+
+```python
+from datatables_backend import VectorSearch
+from datatables_backend.opensearch import IndexColumn
+from datatables_backend.opensearch import SearchTable
+
+documents = SearchTable(
+    'documents',
+    [IndexColumn('id', text='keyword'), IndexColumn('title')],
+    unique_key='id',
+    vector_search=VectorSearch('embedding', 768, distance='l2'),  # the mapping's dimension and space_type
+)
+```
+
+No request names the distance: the mapping's space ranks the documents, so a `distance` the mapping contradicts goes
+unnoticed without the check below, and the documents come ranked by the mapping's space. One search draws the `top_k`
+nearest documents with every filter of the request, the `base_filter` and the `scope` inside its `knn` clause, sorted
+by the score and then the key; the page and the SearchPanes counts find them again by `_id` under the same filters,
+so a document of another index that shares an `_id` never comes back. Any `unique_key` serves, one of several columns
+too.
+
+The answer is the engine's at every size, so `max_exact_rows` raises when the table is built, as do
+`extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window`. Lucene's recall was 0.98 to 1.0
+under every filter measured, Faiss's 0.84 for the nearest 1,000 ([decision 029](decisions/029-search-by-meaning.md)). An answer of
+fewer than `top_k` documents is kept as found, with no error and no WARNING: it cannot be told from fewer matching
+documents. The `nmslib` engine refuses a filter inside the `knn` clause; index the field with `lucene` or `faiss`.
+
+Check the declaration once, at start-up, with the client:
+
+```python
+if not await documents.check_vector_search(client):  # check_vector_search_sync with OpenSearch
+    ...  # it logged a WARNING: something was not checked; requests still work
+```
+
+One `indices.get_field_mapping` call reads the field in every index `index` names. One `SchemaError` lists every
+finding, each with the declaration that fits: no index matches, or the field is not mapped, no `knn_vector`, of other
+dimensions, of a `data_type` other than `float`, under `nmslib`, of another space than `distance` names, or mapped two
+ways across the indices. The WARNING `datatables_vector_search_check` names an index whose mapping reports no space,
+where `distance` is not checked, and a refusal (403) of the call, which needs the privilege
+`indices:admin/mappings/fields/get`. It returns `False` exactly when it logged a WARNING (PRD-D25). An Elasticsearch
+client raises `SchemaError` for now, and so does a request with a query vector.
+
 The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
 
-- Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, and `DjangoTable` over it. On another database a
-  request with a query vector raises `SchemaError` before any query, after the app's own mistakes above, so the
-  app's tests on SQLite find those. The search engines follow in a later release; `query_vector` is not in the
-  `SyncTable` and `AsyncTable` Protocols.
+- Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, `DjangoTable` over it, and `SearchTable` on OpenSearch.
+  On another database a request with a query vector raises `SchemaError` before any query, after the app's own
+  mistakes above, so the app's tests on SQLite find those. Elasticsearch follows in a later release; `query_vector` is
+  not in the `SyncTable` and `AsyncTable` Protocols.
 - A row without a vector (not yet embedded, NULL), or with a zero vector under cosine, is never found by meaning,
   however well it matches the filters.
 - The rows carry no score: the rank is their order while the request applies none.
@@ -629,8 +678,8 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
 - The check takes an expression index over the vector column of the right type and operator class as serving, also one
   whose expression is more than the plain cast (`l2_normalize(...)`), which no request uses. It reports an index with a
   WHERE clause as serving no request, since it serves only one whose filters imply that clause.
-- The unique key is one column of the kinds `ranked` takes (whole numbers, text, UUIDs): the rows are found again by
-  it, and another key raises at `fetch` (PRD-F49).
+- On SQL the unique key is one column of the kinds `ranked` takes (whole numbers, text, UUIDs): the rows are found
+  again by it, and another key raises at `fetch` (PRD-F49). On OpenSearch the documents are found again by `_id`.
 - With SearchPanes' `cascade` or `viewTotal`, a count is taken within the nearest rows, and a click on the entry
   takes the nearest rows again under the new filter: a count of 3 can be followed by up to `top_k` rows.
 - If pgvector is installed in a schema the search_path does not reach, declare it:
