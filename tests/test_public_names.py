@@ -40,6 +40,7 @@ APPROVED = {
         'OptionsCache',  # PRD-C19 (#341)
         'ListOption',  # owner-approved on #343
         'BuilderLists',
+        'VectorSearch',  # #569 (PRD-D25)
     },
     'datatables_backend.sqlalchemy': {'SQLTable', 'SyncSource', 'AsyncSource'},  # #456: the handle types
     'datatables_backend.mongodb': {'MongoTable'},  # #459

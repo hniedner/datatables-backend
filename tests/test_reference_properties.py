@@ -230,22 +230,20 @@ from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
 from datatables_backend import SchemaError
+from datatables_backend import VectorSearch
 from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
 from .conftest import DJANGO_VENDOR
 from .conftest import NO_PGVECTOR
 from .conftest import SQL_URLS
-from .conftest import Unbuilt
 from .conftest import Vector
 from .conftest import async_engine
 from .conftest import chance
-from .conftest import declaring
 from .conftest import nearest
 from .conftest import ranking
 from .conftest import rarely
 from .conftest import server_examples
-from .conftest import vector_search
 from .reference_evaluator import DEFAULT_MAX_EXACT_ROWS
 from .reference_evaluator import SQLITE
 from .reference_evaluator import Answer
@@ -2454,7 +2452,7 @@ SHORT_ANSWER_RAISED = 'SchemaError'
 
 def nearest_table(decl: tuple[Declared, ...], probe: Probe) -> SQLTable:
     """`vector_rows` with the declared columns, the probe's declaration of its vector column and its bound."""
-    declaration = vector_search('v', 3, distance=probe.distance, top_k=probe.top_k, max_exact_rows=probe.max_exact_rows)
+    declaration = VectorSearch('v', 3, distance=probe.distance, top_k=probe.top_k, max_exact_rows=probe.max_exact_rows)
     return SQLTable(
         vector_rows,
         [
@@ -2462,7 +2460,7 @@ def nearest_table(decl: tuple[Declared, ...], probe: Probe) -> SQLTable:
             for name, kind, searchable, orderable in decl
         ],
         max_filtered_count=probe.bound,
-        **declaring(declaration),
+        vector_search=declaration,
     )
 
 
@@ -2580,9 +2578,6 @@ VECTOR_PINNED = {
 }
 
 
-@pytest.mark.xfail(
-    strict=True, raises=Unbuilt, reason='#570 builds VectorSearch, query_vector and the exact nearest rows'
-)
 @server_examples(VECTOR_EXAMPLES)
 @given(vector_cases(exact=True, bounded=False))
 @pinned(VECTOR_PINNED.values())
@@ -2620,9 +2615,7 @@ FORCED_PINNED = {
 }
 
 
-@pytest.mark.xfail(
-    strict=True, raises=(Unbuilt, AssertionError), reason='#571 builds the answer above max_exact_rows (after #570)'
-)
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason='#571 builds the short answer above max_exact_rows')
 @server_examples(VECTOR_EXAMPLES)
 @given(vector_cases(exact=False, bounded=False, forced=True))
 @pinned(FORCED_PINNED.values())
@@ -2639,11 +2632,6 @@ def test_the_library_answers_a_query_vector_under_a_forced_index_as_the_referenc
     check_nearest(vector_leg, *case_and_probe)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(Unbuilt, AssertionError),
-    reason='#573 builds PRD-C20 with a query vector (after #570 and #571)',
-)
 @server_examples(VECTOR_EXAMPLES)
 @given(vector_cases(exact=False, bounded=True))
 def test_the_library_answers_a_query_vector_under_a_bounded_count_as_the_reference_evaluator(

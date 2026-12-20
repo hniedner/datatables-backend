@@ -13,6 +13,7 @@ from .cache import TotalCache
 from .cache import TotalStore
 from .columns import Column
 from .columns import ColumnType
+from .columns import VectorSearch
 from .protocol import MAX_PAGE_LENGTH
 from .protocol import USER_ERROR_CODES
 from .protocol import BuilderCriterion
@@ -76,5 +77,6 @@ __all__ = [
     'SyncTable',
     'TotalCache',
     'TotalStore',
+    'VectorSearch',
     'parse_request',
 ]

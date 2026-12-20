@@ -11,6 +11,8 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
+from collections.abc import Sized
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
@@ -23,7 +25,9 @@ from functools import partial
 import html
 import logging
 import math
+from numbers import Real
 import re
+import sys
 from typing import Literal
 from typing import assert_never
 from typing import cast
@@ -34,6 +38,7 @@ from .cache import KeptList
 from .cache import check_at_least_one
 from .columns import Column
 from .columns import ColumnType
+from .columns import VectorSearch
 from .protocol import ALL_ROWS
 from .protocol import BuilderCriterion
 from .protocol import BuilderGroup
@@ -861,15 +866,16 @@ def _too_many_conditions(parts: Sequence[Filter | Group], mistakes: Mistakes, ke
     return True
 
 
-def ranked_key_column[K](key: Sequence[K]) -> K:
-    """The one column of a table's unique key that a ranked list is matched on (PRD-F48).
+def ranked_key_column[K](key: Sequence[K], name: str = 'ranked') -> K:
+    """The one column of a table's unique key that a ranked list, or the nearest rows of a query vector (``name``), is
+    matched on (PRD-F48, PRD-F49).
 
     Raises:
         ValueError: the key has several columns.
     """
     if len(key) != 1:
         raise ValueError(
-            f"ranked needs a unique key of one column, and this table's has {len(key)}: declare unique_key= with one "
+            f"{name} needs a unique key of one column, and this table's has {len(key)}: declare unique_key= with one "
             'column whose values are unique for every row.'
         )
     return key[0]
@@ -925,6 +931,95 @@ def ranked_rows[R](rows: Sequence[R], ranked: Sequence[object], key_of: Callable
     place = {key: index for index, key in enumerate(ranked)}
     last = len(place)
     return sorted(rows, key=lambda row: place.get(key_of(row), last))
+
+
+#: The largest magnitude pgvector stores in a vector, float4's largest as PRD-F49 writes it
+LARGEST_VECTOR_ELEMENT = 3.4028235e38
+
+
+def query_vector(
+    vector: object, declaration: VectorSearch | None, *, ranked: bool
+) -> tuple[VectorSearch, tuple[float, ...]]:
+    """The app's query vector (PRD-F49), not None, as floats, checked against the table's declaration of its vector
+    column, with that declaration. No message quotes the vector or an element of it.
+
+    Raises:
+        TypeError: the table declares no vector column; ``ranked`` is passed beside it; or the vector is no sized,
+            ordered iterable of real numbers: text, bytes, a mapping, a set, an iterator, or an element that is a bool
+            or no ``numbers.Real``.
+        ValueError: its length is not the declared dimensions; an element is NaN, infinite or larger in magnitude
+            than ``LARGEST_VECTOR_ELEMENT``; or it is the zero vector under cosine.
+    """
+    if declaration is None:
+        raise TypeError(
+            'query_vector needs a table that declares a vector column: build the table with '
+            'vector_search=VectorSearch(field, dimensions).'
+        )
+    if ranked:
+        raise TypeError(
+            'query_vector and ranked were both passed, and a request takes one of them: pass query_vector for the '
+            'nearest rows the database finds, or ranked for the keys the app found.'
+        )
+    values = _vector_values(vector, declaration.dimensions)
+    floats = tuple(_vector_element(place, value) for place, value in enumerate(values))
+    if declaration.distance == 'cosine' and not any(floats):
+        raise ValueError(
+            'query_vector is the zero vector, whose cosine distance to any vector is no number: pass a vector with a '
+            'number other than 0.'
+        )
+    return declaration, floats
+
+
+def _vector_values(vector: object, dimensions: int) -> list[object]:
+    """The elements of a query vector, read once, ``dimensions`` of them (PRD-F49)."""
+    name = type(vector).__name__
+    unordered = isinstance(vector, str | bytes | bytearray | memoryview | Mapping | AbstractSet)
+    if unordered or not isinstance(vector, Sized) or not isinstance(vector, Iterable):
+        raise TypeError(
+            f'query_vector takes {dimensions} real numbers in order, and got a {name}: pass a list '
+            'or a tuple of floats, or array.tolist() for an array.'
+        )
+    values = list(cast('Iterable[object]', vector))
+    if len(values) != dimensions:
+        raise ValueError(
+            f'query_vector holds {len(values)} numbers, and the vector column has {dimensions} dimensions: pass a '
+            "vector made by the model that made the column's vectors."
+        )
+    return values
+
+
+def _vector_element(place: int, value: object) -> float:
+    """An element of a query vector as a float that pgvector stores (PRD-F49)."""
+    number = _real_number(place, value)
+    if math.isnan(number):
+        raise ValueError(
+            f'query_vector[{place}] is NaN, to which no distance is a number: pass the vector the model made.'
+        )
+    if math.isinf(number):
+        raise ValueError(f'query_vector[{place}] is infinite: pass the vector the model made.')
+    if abs(number) > LARGEST_VECTOR_ELEMENT:
+        raise ValueError(
+            f'query_vector[{place}] is larger in magnitude than {LARGEST_VECTOR_ELEMENT}, the largest number pgvector '
+            'stores: pass the vector the model made.'
+        )
+    return number
+
+
+def _real_number(place: int, value: object) -> float:
+    """An element of a query vector read through ``float()``: a ``numbers.Real`` that is no bool, so a NumPy number
+    passes without the library importing NumPy. A whole number or a fraction too large for a float reads as the
+    largest float, which is larger than pgvector stores."""
+    if isinstance(value, bool) or not isinstance(value, Real):
+        kind = (
+            'a bool, which is no number of a vector'
+            if isinstance(value, bool)
+            else f'of type {type(value).__name__}, which is no real number'
+        )
+        raise TypeError(f'query_vector[{place}] is {kind}: pass a list of floats, such as array.tolist() for an array.')
+    try:
+        return float(value)
+    except OverflowError:
+        return sys.float_info.max
 
 
 def _conditions(node: Filter | Group) -> int:

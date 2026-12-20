@@ -723,29 +723,6 @@ def ranking(keys: object) -> dict[str, Any]:
 # -- search by meaning (PRD-D25, PRD-F49, #553) -------------------------------------------------------------------------
 
 
-class Unbuilt(Exception):  # noqa: N818  # a state of the library, named as the xfails read it
-    """The library has no `VectorSearch` yet (#570 builds it): the one exception each test of search by meaning that
-    declares a vector column raises until then, which its strict xfail names, so that the test fails at the
-    declaration and never by an unknown keyword of `fetch`."""
-
-
-def vector_search(*args: Any, **kwargs: Any) -> Any:
-    """`datatables_backend.VectorSearch(*args, **kwargs)` (PRD-D25), looked up when a test runs: until #570 exports it
-    the test raises `Unbuilt` here, and every module that declares one still imports."""
-    import datatables_backend
-
-    declaration = getattr(datatables_backend, 'VectorSearch', None)
-    if declaration is None:
-        raise Unbuilt('datatables_backend exports no VectorSearch yet (#570)')
-    return declaration(*args, **kwargs)
-
-
-def declaring(declaration: object) -> dict[str, Any]:
-    """The keyword of `SQLTable` that declares a vector column (PRD-D25), as ``**declaring(vector_search(...))``:
-    through a mapping, as `many` passes its keyword, so that the tests type-check before #570 adds it."""
-    return {'vector_search': declaration}
-
-
 def nearest(vector: object) -> dict[str, Any]:
     """The keyword of `fetch` and `fetch_sync` that passes a query vector (PRD-F49), as ``**nearest(vector)``: through a
     mapping, since the tests also pass the app's mistakes (text, a mapping, a NaN), which its declared type would

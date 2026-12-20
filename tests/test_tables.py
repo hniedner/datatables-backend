@@ -57,6 +57,11 @@ OPTIONS_OF_ONE_TABLE = {
         {SQLTable, MongoTable},
         'a count reads every match on SQL and MongoDB; on OpenSearch the exact count costs milliseconds (decision 019)',
     ),
+    'vector_search': (
+        {SQLTable},
+        'a search by meaning runs where the vectors are stored: PostgreSQL with pgvector (PRD-D25); the search engines '
+        'follow (#577, #578)',
+    ),
 }
 # Options both have, with the same name and default, that mean something else on one (the test cannot see meaning; the
 # list records it so that a reviewer finds it here):
@@ -64,6 +69,11 @@ OPTIONS_OF_ANOTHER_MEANING = {
     'unique_key': (
         "None means the source's primary key on SQL and `_id` on MongoDB; OpenSearch has none, so a key is required there"
     )
+}
+# Keyword options of `fetch` and `fetch_sync` only some tables have, after the common ones, with why; the Protocols
+# leave them out (PRD section 5):
+FETCH_OPTIONS_OF_ONE_TABLE = {
+    SQLTable: ['query_vector'],  # with `vector_search`, above
 }
 # Public methods only one backend has:
 METHODS_OF_ONE_TABLE = {
@@ -123,16 +133,17 @@ def test_both_tables_have_the_same_public_methods(table: type):
 @pytest.mark.parametrize('table', [SQLTable, SearchTable, MongoTable])
 def test_a_table_takes_the_params_and_the_handle_by_position_and_the_scope_by_keyword(table: type, method: str):
     """SPEC-A12.1, PRD-F48: ``fetch(params, handle, /, *, scope=None, cache_namespace=None, ranked=None)`` on every
-    table. The handle is named ``source`` on SQLTable, ``client`` on SearchTable and ``database`` on MongoTable, so only
-    its position is common: a caller who passes it by name does not serve them all."""
+    table, then only the keyword options `FETCH_OPTIONS_OF_ONE_TABLE` lists, each None by default. The handle is named
+    ``source`` on SQLTable, ``client`` on SearchTable and ``database`` on MongoTable, so only its position is common: a
+    caller who passes it by name does not serve them all."""
+    own = FETCH_OPTIONS_OF_ONE_TABLE.get(table, [])
     assert call_shape(table, method) == [
         (Parameter.POSITIONAL_ONLY, Parameter.empty),
         (Parameter.POSITIONAL_ONLY, Parameter.empty),
-        (Parameter.KEYWORD_ONLY, None),
-        (Parameter.KEYWORD_ONLY, None),
-        (Parameter.KEYWORD_ONLY, None),
+        *[(Parameter.KEYWORD_ONLY, None)] * (3 + len(own)),
     ]
-    assert list(inspect.signature(getattr(table, method)).parameters)[-3:] == ['scope', 'cache_namespace', 'ranked']
+    named = list(inspect.signature(getattr(table, method)).parameters)[3:]
+    assert named == ['scope', 'cache_namespace', 'ranked', *own]
 
 
 def constructor_options(table: type) -> dict[str, Any]:
