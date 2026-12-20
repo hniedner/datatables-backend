@@ -4,11 +4,13 @@ covers the rules of the PRD; this module pins the server's own readings: the anc
 beyond ASCII, numbers of two types, the order of an empty array, arrays in a list, a collection's collation, and the
 text a word finds in a number or a date (PRD-F23), with values of another type and dates beyond Python's range,
 what a filter on a column of several values (`many=True`, #489) finds in arrays and scalars, what the lists of such
-a column count (#493), and what a string column over ObjectIds shows, finds and lists (#526).
+a column count (#493), what a string column over ObjectIds shows, finds and lists (#526), and which rows a ranked list
+of keys of each kind matches (PRD-F48, #550).
 
 Runs only when DTB_MONGODB_URL names a server (`mongodb_live` in `tests/conftest.py`). The collections
 `dtb_test_live` and `dtb_test_live_folded` of the database `dtb_test` are this module's own: dropped first and at the end.
-One test switches on the database's profiler for its own request and reads `system.profile`, which it drops first.
+One test switches on the database's profiler for its own request and reads `system.profile`, which it drops first; one
+opens clients of its own that record each command they send.
 """
 
 from collections.abc import Iterator
@@ -16,14 +18,27 @@ from datetime import datetime
 from datetime import timedelta
 import os
 from typing import Any
+import uuid
 
+from bson import Binary
+from bson import Code
+from bson import CodecOptions
 from bson import DatetimeMS
 from bson import Decimal128
+from bson import Int64
+from bson import MaxKey
+from bson import MinKey
 from bson import ObjectId
+from bson import Regex
+from bson import Timestamp
+from bson.binary import UuidRepresentation
+from pymongo import AsyncMongoClient
 from pymongo import MongoClient
+from pymongo import monitoring
 import pytest
 
 from datatables_backend import Column
+from datatables_backend import DTResponse
 from datatables_backend.mongodb import MongoTable
 
 from .conftest import MONGODB_DATABASE
@@ -32,6 +47,7 @@ from .conftest import columncontrol
 from .conftest import criterion
 from .conftest import many
 from .conftest import mongodb_live
+from .conftest import ranking
 from .conftest import request
 
 pytestmark = mongodb_live()
@@ -598,3 +614,226 @@ def test_a_string_column_over_object_ids_shows_and_sorts_them_and_no_text_condit
 def as_object_id(text: str) -> object:
     """A `search_value` hook: a 24-digit hex text as the ObjectId it writes, any other text as it is."""
     return ObjectId(text) if ObjectId.is_valid(text) else text
+
+
+# -- a ranked list of keys (PRD-F48, PRD-O9, #550) ---
+# The invariant: a key ranks the row the database matched for it at its place, or is refused before any command. The
+# walk holds it for every BSON type a key field can hold, with the keys in the form the rows carry them; the tests after
+# it hold a key field of mixed types, a collection's collation and the default key `_id`.
+
+#: A table keyed by a field `k` of its own, beside a `label`; `k` is shown as the table answers it, the form a list takes
+KEYED = MongoTable(COLLECTION, [Column('k'), Column('label')], unique_key='k')
+#: The codec options under which PyMongo encodes and decodes a `uuid.UUID` as binary data of subtype 4
+STANDARD: CodecOptions[dict[str, Any]] = CodecOptions(uuid_representation=UuidRepresentation.STANDARD)
+UUIDS = [
+    uuid.UUID('0a1b2c3d-4e5f-4a6b-8c7d-9e0fa1b2c3d4'),
+    uuid.UUID('f0e1d2c3-b4a5-4968-8776-655443322110'),
+    uuid.UUID('7c6b5a49-3827-4165-a4b3-c2d1e0f9a8b7'),
+]
+#: The outcome of a list that ranks every row it lists, in the list's order
+RANKS = 'ranks'
+
+
+class Commands(monitoring.CommandListener):
+    """The names of the commands a client sends, as each starts."""
+
+    def __init__(self) -> None:
+        self.names: list[str] = []
+
+    def started(self, event: monitoring.CommandStartedEvent) -> None:
+        self.names.append(event.command_name)
+
+    def succeeded(self, event: monitoring.CommandSucceededEvent) -> None:
+        pass
+
+    def failed(self, event: monitoring.CommandFailedEvent) -> None:
+        pass
+
+
+#: Each BSON type a key field can hold, as `(name, values, codec options, outcomes)`: the documents' keys, the codec
+#: options of the database they are written and read through (None: PyMongo's default), and what a list of the keys as
+#: the rows carry them may answer (PRD-F48): `RANKS`, or the exception it is refused with. A key is an ObjectId (which a
+#: row carries as its hex text), text, a whole number of 64 bits or a UUID (under a codec that encodes one); a `Code`,
+#: text to Python, is refused, as MongoDB holds JavaScript
+KEY_KINDS: list[tuple[str, list[Any], CodecOptions[dict[str, Any]] | None, tuple[object, ...]]] = [
+    ('double, whole', [1.0, 2.0, -3.0], None, (TypeError,)),
+    ('double, fraction', [1.5, -2.25], None, (TypeError,)),
+    ('string', ['b', 'a', 'É'], None, (RANKS,)),
+    (
+        'ObjectId',
+        [
+            ObjectId('65a1b2c3d4e5f60718293a4b'),
+            ObjectId('0123456789abcdef01234567'),
+            ObjectId('fedcba9876543210fedcba98'),
+        ],
+        None,
+        (RANKS,),
+    ),
+    ('int32', [3, -1, 2], None, (RANKS,)),
+    ('int64', [Int64(2**62), Int64(-(2**63)), Int64(2**63 - 1)], None, (RANKS,)),
+    ('Decimal128, whole', [Decimal128('1'), Decimal128('20')], None, (TypeError,)),
+    ('Decimal128, fraction', [Decimal128('1.5'), Decimal128('-2.25')], None, (TypeError,)),
+    ('bool', [True, False], None, (TypeError,)),
+    ('date', [datetime(2024, 3, 5), datetime(1999, 1, 1)], None, (TypeError,)),
+    ('null', [None], None, (TypeError,)),
+    ('binary, subtype 0', [b'ok', b'\x00\xff'], None, (TypeError,)),
+    ('binary, subtype 4, standard UUIDs', UUIDS, STANDARD, (RANKS,)),
+    ('binary, subtype 4, default codec', [Binary(key.bytes, 4) for key in UUIDS], None, (TypeError,)),
+    ('regex', [Regex('a'), Regex('b', 'i')], None, (TypeError,)),
+    ('timestamp', [Timestamp(1_700_000_000, 1), Timestamp(1_700_000_000, 2)], None, (TypeError,)),
+    ('MinKey and MaxKey', [MinKey(), MaxKey()], None, (TypeError,)),
+    ('document', [{'a': 1}, {'a': 2}], None, (TypeError,)),
+    ('array', [[1], [2, 3]], None, (TypeError,)),
+    ('code', [Code('x'), Code('y')], None, (TypeError,)),
+]
+
+
+def refused_as(error: Exception, sent: list[str]) -> object:
+    """The exception a list is refused with, when it is refused before any command and its message names `ranked`;
+    else what went wrong."""
+    if sent:
+        return f'{type(error).__name__} after the commands {sent}: {str(error)[:80]}'
+    if 'ranked' not in str(error):
+        return f'{type(error).__name__} that does not name ranked: {str(error)[:80]}'
+    return ValueError if isinstance(error, ValueError) else TypeError
+
+
+def labels_of(response: DTResponse) -> object:
+    """The labels of an answer's rows in order, or the error it was answered with."""
+    return [row['label'] for row in response.data] if response.error is None else f'answered {response.error}'
+
+
+async def outcomes(db: Any, async_db: Any, keys: list[Any], commands: Commands) -> list[object]:
+    """What `fetch_sync` and `fetch` make of the list ``keys`` on `KEYED`: `labels_of` the answer, or `refused_as`."""
+    found: list[object] = []
+    for path in ('fetch_sync', 'fetch'):
+        commands.names.clear()
+        try:
+            if path == 'fetch_sync':
+                response = KEYED.fetch_sync(request('k', 'label'), db, **ranking(keys))
+            else:
+                response = await KEYED.fetch(request('k', 'label'), async_db, **ranking(keys))
+        except (TypeError, ValueError) as error:
+            found.append(refused_as(error, commands.names))
+        else:
+            found.append(labels_of(response))
+    return found
+
+
+async def test_every_kind_of_key_ranks_its_rows_in_the_lists_order_or_is_refused_before_any_command():
+    """PRD-F48, PRD-O9: for each BSON type a key field can hold (`KEY_KINDS`), the keys as the rows carry them (what
+    the table answers for the field: an ObjectId as its hex text, an int64 as an `Int64`, a Decimal128 as a `Decimal`, a
+    UUID as a `uuid.UUID` under standard UUIDs and as Extended JSON under the default codec), listed in the reverse of
+    the tie-breaker's order, either rank every row in the list's order through `fetch_sync` and `fetch`, or are refused
+    with the `TypeError` or `ValueError` the rule names, naming `ranked`, before any command reaches the server; a
+    `uuid.UUID` under the default codec is refused with a `ValueError`. Catches a key MongoDB matches otherwise than the
+    ranking reads it (a hex text that finds no ObjectId, an `Int64` refused or read back as no int, a UUID ranked as
+    binary data), a key of another kind sent to the server, an error of PyMongo's (an unencodable UUID, an unhashable
+    `Code`) after a command or not naming `ranked`, and a kind refused that the rule takes."""
+    commands = Commands()
+    client: MongoClient[dict[str, Any]] = MongoClient(MONGODB_URL, event_listeners=[commands])
+    async_client: AsyncMongoClient[dict[str, Any]] = AsyncMongoClient(MONGODB_URL, event_listeners=[commands])
+    wrong: list[tuple[str, list[Any], object]] = []
+    try:
+        for name, values, codec, allowed in KEY_KINDS:
+            db = client.get_database(MONGODB_DATABASE, codec_options=codec)
+            async_db = async_client.get_database(MONGODB_DATABASE, codec_options=codec)
+            holding(db, *({'k': value, 'label': f'{name} {place}'} for place, value in enumerate(values)))
+            carried = [(row['k'], row['label']) for row in KEYED.fetch_sync(request('k', 'label'), db).data]
+            assert len(carried) == len(values), name
+            keys = [key for key, _ in reversed(carried)]
+            ranked = [label for _, label in reversed(carried)]
+            lists: list[tuple[list[Any], tuple[object, ...]]] = [(keys, allowed)]
+            if name == 'binary, subtype 4, default codec':
+                lists.append((list(UUIDS), (ValueError,)))
+            for listed, expected in lists:
+                answers = [ranked if answer == RANKS else answer for answer in expected]
+                wrong += [
+                    (name, listed, got) for got in await outcomes(db, async_db, listed, commands) if got not in answers
+                ]
+    finally:
+        client.close()
+        await async_client.close()
+    assert wrong == [], '\n'.join(map(repr, wrong))
+
+
+async def ranked_both(
+    table: MongoTable, names: tuple[str, ...], db: Any, keys: list[Any], **body: Any
+) -> list[list[str]]:
+    """The labels `fetch_sync` and `fetch` answer, in order, for a request of the columns ``names`` with the list
+    ``keys`` and no order, through a client of the test's own for `fetch`."""
+    async_client: AsyncMongoClient[dict[str, Any]] = AsyncMongoClient(MONGODB_URL)
+    try:
+        answers = [
+            table.fetch_sync(request(*names, **body), db, **ranking(keys)),
+            await table.fetch(request(*names, **body), async_client[MONGODB_DATABASE], **ranking(keys)),
+        ]
+    finally:
+        await async_client.close()
+    for answer in answers:
+        assert answer.error is None, answer.error
+    return [[row['label'] for row in answer.data] for answer in answers]
+
+
+#: A hex text whose ObjectId, text and text in upper case a field of mixed types holds
+MIXED_HEX = '65a1b2c3d4e5f60718293a4b'
+
+
+async def test_a_hex_key_and_a_whole_number_rank_every_row_mongodb_finds_equal_at_the_first_place_holding_it(
+    database: Any,
+):
+    """PRD-F48, PRD-O9: on a key field holding the ObjectId of one hex text, that text in lower and in upper case, the
+    int 5, the double 5.0 and the Decimal128 `5`: the upper-case text ranks its own row and the ObjectId's at its place
+    (text before ObjectId, the tie-breaker's order), 5 ranks the three numbers at its place, and the lower-case text,
+    listed last, ranks its own row only, as the ObjectId took the first place holding it; an ObjectId key finds the
+    ObjectId alone. Catches a hex text that finds one of its two forms only, an ObjectId's place taken from the last key
+    holding it, a number MongoDB finds equal to the key ranked as another spelling, a hex text folded to lower case
+    (the upper-case row then missed), and an ObjectId key also sent as its text."""
+    db = holding(
+        database,
+        {'k': ObjectId(MIXED_HEX), 'label': 'oid'},
+        {'k': MIXED_HEX, 'label': 'lower'},
+        {'k': MIXED_HEX.upper(), 'label': 'upper'},
+        {'k': 5, 'label': 'int'},
+        {'k': 5.0, 'label': 'double'},
+        {'k': Decimal128('5'), 'label': 'decimal'},
+        {'k': 'other', 'label': 'other'},
+    )
+    for labels in await ranked_both(KEYED, ('k', 'label'), db, [MIXED_HEX.upper(), 5, MIXED_HEX]):
+        assert (labels[:2], set(labels[2:5]), labels[5:]) == (['upper', 'oid'], {'int', 'double', 'decimal'}, ['lower'])
+    assert await ranked_both(KEYED, ('k', 'label'), db, [ObjectId(MIXED_HEX)]) == [['oid'], ['oid']]
+
+
+async def test_a_row_a_collations_case_folding_matched_comes_after_every_ranked_row(database: Any):
+    """PRD-O9, PRD-F48: on a collection whose default collation ignores case, the listed `abc` also matches `ABC`, which
+    comes after the ranked rows `abc` and `y`, though it sorts before `y`; nothing is folded by the library. Catches such a
+    row dropped (keys matched in Python), ranked at the place of the key that matched it, or put first."""
+    folded = MongoTable(FOLDED, [Column('k'), Column('label')], unique_key='k')
+    db = holding(
+        database,
+        {'k': 'abc', 'label': 'lower'},
+        {'k': 'ABC', 'label': 'upper'},
+        {'k': 'y', 'label': 'y'},
+        {'k': 'z', 'label': 'z'},
+        collection=FOLDED,
+    )
+    assert await ranked_both(folded, ('k', 'label'), db, ['abc', 'y']) == [['lower', 'y', 'upper']] * 2
+
+
+async def test_the_default_key_ranks_its_rows_though_no_column_reads_it(database: Any):
+    """PRD-F48, PRD-O9, PRD-C6: with the default key `_id` and no column that reads it, ObjectIds listed as their text
+    and as themselves rank their rows on a page, a later page and all rows (`length` -1), and no row holds `_id`.
+    Catches `_id` left out of the projection (every row then ranked last, in the tie-breaker's order), the window cut
+    before the rows are ranked, and the key leaking into the row."""
+    db = holding(database, *({'label': label} for label in 'abcd'))
+    ids = [document['_id'] for document in db[COLLECTION].find({}, sort=[('_id', 1)])]
+    keys = [str(ids[2]), ids[0], str(ids[3])]
+    labels = MongoTable(COLLECTION, [Column('label')])
+    assert await ranked_both(labels, ('label',), db, keys) == [['c', 'a', 'd']] * 2
+    assert await ranked_both(labels, ('label',), db, keys, start=1, length=1) == [['a']] * 2
+    assert await ranked_both(labels, ('label',), db, keys, length=-1) == [['c', 'a', 'd']] * 2
+    assert labels.fetch_sync(request('label'), db, **ranking(keys)).data == [
+        {'label': 'c'},
+        {'label': 'a'},
+        {'label': 'd'},
+    ]

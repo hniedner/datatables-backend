@@ -196,11 +196,6 @@ def test_the_mongodb_backend_answers_as_the_reference_evaluator(
     assert fetched == expected, '`fetch` and the reference evaluator answer differently'
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=TypeError,
-    reason='#550: MongoTable.fetch and fetch_sync take no ranked list yet (PRD-F48, PRD-O9)',
-)
 @server_examples(SERVER_EXAMPLES)
 @given(cases(), listings())
 def test_the_mongodb_backend_answers_a_ranked_list_as_the_reference_evaluator(

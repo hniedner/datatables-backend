@@ -128,10 +128,7 @@ def test_both_tables_have_the_same_public_methods(table: type):
             SearchTable,
             marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason='PRD-F48: ranked on SearchTable, #551'),
         ),
-        pytest.param(
-            MongoTable,
-            marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason='PRD-F48: ranked on MongoTable, #550'),
-        ),
+        MongoTable,
     ],
 )
 def test_a_table_takes_the_params_and_the_handle_by_position_and_the_scope_by_keyword(table: type, method: str):

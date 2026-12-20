@@ -62,6 +62,9 @@ past 9999).
   out and an empty array sorts before a missing value ([the entries](databases.md#mongodb)).
 - Searching or listing a field that holds ObjectIds under a string column is not supported: the column shows each as
   its text and sorts by the field, but its text conditions and option lists read strings ([the entry](databases.md#a-field-of-objectids-is-shown-but-not-searched-or-listed)).
+- A key of a ranked list is sent in the type it is passed in, as a field declares none: a key of another kind than the
+  stored values matches no row, where SQL raises `TypeError`, and text of 24 hex digits also matches the `ObjectId` of
+  that text ([the entry](databases.md#a-ranked-key-is-matched-in-the-type-it-is-passed-in)).
 
 ## Django
 

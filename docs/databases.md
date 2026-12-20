@@ -1356,6 +1356,25 @@ in CI) unless an entry says otherwise.
   (`test_a_collections_collation_decides_an_exact_match_that_does_not_fold`, SPEC-M1.18).
 - **Requirement:** PRD-D21, PRD-F47.
 
+### A ranked key is matched in the type it is passed in
+
+- **What you see:** a field declares no type, so each key of a ranked list (PRD-F48) is sent as it is: a list of
+  `int`s against a key field that holds text answers no row and raises nothing, where SQL raises `TypeError` for a key
+  of another kind than its column. Text of 24 hex digits is the exception: it also matches the `ObjectId` of that
+  text, which a row shows as that text, so the ids an app took from the rows match, and a row holding the text and one
+  holding the `ObjectId` both rank at the key's place. An `int` matches every number MongoDB finds equal to it (the
+  double 5.0 and the Decimal128 `5` for 5), and those rows rank at its place too. Under a collection's case-insensitive
+  default collation a key matches a row whose key is in another case, and that row comes after every ranked row
+  (PRD-O9).
+- **What to do:** pass each key as the rows carry it: an `int` for a field of numbers, the text or the `ObjectId` for
+  a field of ObjectIds, a `uuid.UUID` for a field of UUIDs, which the client encodes only under a `uuidRepresentation`.
+- **How it is known:** INFERRED from MongoDB's comparison of values of several types; to be MEASURED in CI by
+  `tests/test_mongodb_live.py`: each BSON type a key field holds
+  (`test_every_kind_of_key_ranks_its_rows_in_the_lists_order_or_is_refused_before_any_command`), a field of mixed
+  types (`test_a_hex_key_and_a_whole_number_rank_every_row_mongodb_finds_equal_at_the_first_place_holding_it`) and a
+  case-insensitive collation (`test_a_row_a_collations_case_folding_matched_comes_after_every_ranked_row`).
+- **Requirement:** PRD-F48, PRD-O9.
+
 ### A date is a BSON date
 
 - **What you see:** a `date` column compares the field with BSON dates at UTC midnight; a date stored as a string is
