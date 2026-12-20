@@ -32,6 +32,7 @@ jobs:
   # `pypi` environment (a required reviewer, deployments from `v*` tags only) and a tag ruleset on `v*`.
   check-tag:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -94,6 +95,7 @@ jobs:
       github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true' &&
       needs.ci.outputs.dist-artifact-id != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write # creates the draft release and attaches the files
     steps:
@@ -139,6 +141,7 @@ jobs:
       github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true' &&
       needs.ci.outputs.dist-artifact-id != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: pypi
       url: https://pypi.org/project/datatables-backend/
@@ -158,6 +161,7 @@ jobs:
   publish-release:
     needs: publish
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write # turns the draft into a public release
     steps:
@@ -180,6 +184,7 @@ jobs:
   site:
     needs: publish-release
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -217,6 +222,7 @@ jobs:
     needs: site
     if: needs.site.outputs.final == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}

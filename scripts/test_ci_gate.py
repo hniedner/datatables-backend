@@ -1,5 +1,5 @@
-"""Invariants of the workflows: gate waits for every job, a tag run restores no cache, and a rehearsal runs the
-release check."""
+"""Invariants of the workflows: gate waits for every job, every job has a time limit, a tag run restores no cache, and
+a rehearsal runs the release check."""
 
 from __future__ import annotations
 
@@ -14,6 +14,18 @@ def test_gate_needs_every_other_job() -> None:
     """`gate` is ci.yml's one required check: a job it does not need blocks neither a merge nor a release."""
     jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
     assert set(jobs) - {'gate'} == set(jobs['gate']['needs'])
+
+
+def test_every_job_on_a_runner_has_a_time_limit() -> None:
+    """Without `timeout-minutes` a job runs up to GitHub's six hours: a lost runner held a tests leg until it was
+    cancelled by hand. A job that calls a workflow has no runner of its own; the jobs it calls have limits."""
+    unlimited = [
+        f'{path.name}: {name}'
+        for path in sorted((ROOT / '.github/workflows').glob('*.y*ml'))
+        for name, job in yaml.safe_load(path.read_text())['jobs'].items()
+        if 'uses' not in job and 'timeout-minutes' not in job
+    ]
+    assert unlimited == []
 
 
 def test_the_release_check_runs_in_a_rehearsal() -> None:
