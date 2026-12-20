@@ -21,16 +21,18 @@ LOCKED = {
 
 
 def image_versions(job: dict[str, Any], engine: str) -> set[str]:
-    """The server versions a job's services run: each image's tag up to its first `-` (`2025-CU11-...` is 2025), the
-    images of a matrix included. A job without a service runs an embedded database, the package of uv.lock named as
-    the dialect (`duckdb`)."""
+    """The server versions a job's services run: each image's tag up to its first `-` (`2025-CU11-...` is 2025), or
+    for an extension's image the server version after `-pg` (pgvector's `1.0.0-pg18` is PostgreSQL 18), the images of
+    a matrix included. A job without a service runs an embedded database, the package of uv.lock named as the dialect
+    (`duckdb`)."""
     if 'services' not in job:
         return {LOCKED[engine]}
     images = [service['image'] for service in job['services'].values()]
     if '${{ matrix.image }}' in images:
         images.remove('${{ matrix.image }}')
         images += [leg['image'] for leg in job['strategy']['matrix']['include']]
-    return {image.split('@')[0].split(':')[1].split('-')[0] for image in images}
+    tags = [image.split('@')[0].split(':')[1] for image in images]
+    return {tag.rpartition('-pg')[2] if '-pg' in tag else tag.split('-')[0] for tag in tags}
 
 
 def sql_legs() -> dict[tuple[str, str], set[str]]:
