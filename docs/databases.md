@@ -133,6 +133,39 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   https://github.com/pgvector/pgvector/tree/v0.8.7#iterative-index-scans, opened 2026-12-20).
 - **Requirement:** PRD-O10.
 
+### pgvector outside the search_path needs `extension_schema`
+
+- **What you see:** with pgvector installed in a schema the search_path does not reach (Supabase installs it in
+  `extensions`), a query vector fails in the database ("type vector does not exist") until `VectorSearch` declares
+  `extension_schema`. A declared schema qualifies the type and the operator in every statement, quoted by PostgreSQL's
+  identifier rules: `CAST(... AS "Ext".vector)` and `OPERATOR("Ext".<=>)`, the reading of the settings after a short
+  draw and the setup step its error message gives included. SQLAlchemy's `schema_translate_map` does not rewrite it:
+  the map names the schemas of tables, and the operator is text inside `OPERATOR(...)`.
+- **Example:** `VectorSearch('embedding', 1536, extension_schema='extensions')` on Supabase.
+- **How it is known:** unqualified, the cast fails and the bare operator is not found, and `OPERATOR(schema.<=>)` runs
+  and uses the index: MEASURED on 0.8.7 and 1.0.0
+  ([decision 029](decisions/029-search-by-meaning.md#pgvector-versions-schemas-and-drivers)), pinned by
+  `tests/test_sql_vector.py` with pgvector in a schema off the search_path whose name needs quoting (`Ext-Vec`), for
+  the draw and for a short draw's error. That the map leaves the operator alone is INFERRED from SQLAlchemy's
+  documentation of `schema_translate_map`, which rewrites a `Table`'s schema.
+- **Requirement:** PRD-D25.
+
+### Under an aggregating annotation or `distinct()`, DjangoTable's draw sorts every row
+
+- **What you see:** a `DjangoTable` whose annotations aggregate (a `Count` over a relation), or that is given a
+  `distinct()` QuerySet, answers a query vector exactly also above `max_exact_rows`, and as slowly as an exact draw:
+  PostgreSQL does not flatten a subquery that groups or is distinct into the draw, so no index orders it and every
+  row the filters leave is sorted. Otherwise the draw uses the index through the QuerySet's subquery. A request
+  without a query vector does not select the vector column, so it pays nothing for it.
+- **Example:** `DjangoTable(Article, columns, annotations={'tags': Count('tags')}, vector_search=...)`, or a
+  `filter(tags__name='x').distinct()` QuerySet, sorts every matching article for each query vector; filtering with
+  `Exists()` in place of `distinct()` keeps the index.
+- **How it is known:** MEASURED by EXPLAIN on pgvector 1.0.0, PostgreSQL 18, 20,000 rows, 2026-12-20: the plain
+  subquery plans an index scan ordered by the distance; the grouped one a sequential scan, a hash aggregate and a
+  sort; the distinct one a sequential scan, a sort and `Unique`, then a sort by the distance. That a subquery using
+  `Exists()` keeps the index is INFERRED: it is a plain subquery with one more condition.
+- **Requirement:** PRD-D25, PRD-C21.
+
 ## MySQL
 
 ### An exact match ignores trailing spaces under a PAD SPACE collation

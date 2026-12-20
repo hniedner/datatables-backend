@@ -114,7 +114,7 @@ raises `SchemaError` (PRD-C21); in the third the planner's own plan and a bound 
 table (`dtb_test_vec_tags`) has an HNSW index for each distance. An example above the bound whose rows tie across the
 `top_k` cut is rejected, since which of them the database keeps is its own (PRD-C21). Which side the library took is
 not seen. The evaluator computes each distance as pgvector does (`tests/test_sql_vector.py` holds it to pgvector bit for
-bit). DjangoTable is not asked here (#573), nor `extension_schema` (`tests/test_sql_vector.py`).
+bit). DjangoTable is not asked here, nor `extension_schema`: `tests/test_sql_vector.py` holds each.
 
 Covered (PRD): the smart search's grammar (F3, F4, F6, F7 for LF and CR, F8, F35); the global and column searches (F1,
 F2, F11, F12, F13, F41, F44, and F23: on SQL a number or date column is searched as its text); ASCII case folding (F9);

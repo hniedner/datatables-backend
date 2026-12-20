@@ -45,7 +45,9 @@ requirements and milestones. Notes about the application this was derived from l
   8.x Elasticsearch needs `uv pip install 'elasticsearch[async]<9'` and `uv run --no-sync`). SQL Server also needs
   Microsoft's ODBC Driver 18. The SQL tests own the tables `dtb_test_people`, `dtb_test_tags`, `dtb_test_stamps`,
   `dtb_test_panes` (with its PostgreSQL enum type `dtb_test_pane_level`), `dtb_test_vec_items`, `dtb_test_vec_keys`
-  and `dtb_test_vec_tags`, `tests/test_django.py` owns the tables
+  and `dtb_test_vec_tags` (and on a pgvector server the database `dtb_test_vec_ext`, which `tests/test_sql_vector.py`
+  creates when it is missing, with pgvector in its schema `Ext-Vec`, so the user must be allowed to create both, and
+  its `dtb_test_vec_items`), `tests/test_django.py` owns the tables
   named `dtb_test_dj_...` and Django's `django_content_type` (on PostgreSQL also in the database
   `dtb_test_django_other`, which it creates when it is missing), and the live OpenSearch tests own the indices
   `dtb-test-docs`, `dtb-test-docs-phrases`, `dtb-test-docs-lines`, `dtb-test-docs-panes`, `dtb-test-docs-oracle`,

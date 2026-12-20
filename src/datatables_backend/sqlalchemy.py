@@ -247,28 +247,46 @@ _DISTANCE_OPERATORS: dict[Distance, str] = {'cosine': '<=>', 'l2': '<->', 'inner
 
 class _PGVector(UserDefinedType[object]):
     """pgvector's ``vector``, which the query vector, bound as text, is cast to: every PostgreSQL driver binds text,
-    so the library needs no pgvector package (decision 029)."""
+    so the library needs no pgvector package (decision 029). ``name`` is the type as a statement names it, qualified
+    by a declared ``extension_schema`` (``_pgvector_names``)."""
 
     cache_ok: bool | None = True
 
+    def __init__(self, name: str = 'vector') -> None:
+        self.name: str = name
+
     @override
     def get_col_spec(self, **_: object) -> str:
-        return 'vector'
+        return self.name
 
 
-#: pgvector's iterative-scan settings (PRD-C21), the role the app logged in as (whose settings apply at login, also
-#: after a `SET ROLE`) and the database, read where an index's draw comes back short. `current_setting(name, true)` is
-#: NULL for a setting no loaded library defines, and a server backend loads pgvector's library only once a statement
-#: there uses its type: a statement-mode pooler, or autocommit behind a transaction-mode one, may give this statement a
-#: backend that never ran the draw, so the constant cast beside the settings loads it first, and NULL then means
-#: pgvector before 0.8.0. Typed `str`, a setting no loaded library defines reads None
-_SCAN_SETTINGS = select(
-    func.current_setting(literal_column("'hnsw.iterative_scan'"), true(), type_=String()),
-    func.current_setting(literal_column("'ivfflat.iterative_scan'"), true(), type_=String()),
-    func.session_user(type_=String()),
-    func.current_database(type_=String()),
-    sql_cast(literal_column("'[0]'"), _PGVector()).is_not(None),
-)
+def _pgvector_names(declaration: VectorSearch, dialect: Dialect) -> tuple[str, str]:
+    """pgvector's type and the declared distance's operator as a statement names them (PRD-D25): with an
+    ``extension_schema``, qualified by it, quoted by the dialect's identifier rules, as ``"Ext".vector`` and
+    ``OPERATOR("Ext".<=>)``, the only forms that find them outside the search_path. SQLAlchemy's
+    ``schema_translate_map`` rewrites neither, as the operator is text inside ``OPERATOR(...)``."""
+    operator = _DISTANCE_OPERATORS[declaration.distance]
+    if declaration.extension_schema is None:
+        return 'vector', operator
+    schema = dialect.identifier_preparer.quote_schema(declaration.extension_schema)
+    return f'{schema}.vector', f'OPERATOR({schema}.{operator})'
+
+
+def _scan_settings(vector_type: str) -> Select[str | None, str | None, str, str, bool]:
+    """pgvector's iterative-scan settings (PRD-C21), the role the app logged in as (whose settings apply at login, also
+    after a `SET ROLE`) and the database, read where an index's draw comes back short. `current_setting(name, true)` is
+    NULL for a setting no loaded library defines, and a server backend loads pgvector's library only once a statement
+    there uses its type: a statement-mode pooler, or autocommit behind a transaction-mode one, may give this statement
+    a backend that never ran the draw, so a constant cast to ``vector_type`` (``_pgvector_names``) beside the settings
+    loads it first, and NULL then means pgvector before 0.8.0. Typed `str`, a setting no loaded library defines reads
+    None."""
+    return select(
+        func.current_setting(literal_column("'hnsw.iterative_scan'"), true(), type_=String()),
+        func.current_setting(literal_column("'ivfflat.iterative_scan'"), true(), type_=String()),
+        func.session_user(type_=String()),
+        func.current_database(type_=String()),
+        sql_cast(literal_column("'[0]'"), _PGVector(vector_type)).is_not(None),
+    )
 
 
 @dataclass(frozen=True)
@@ -278,7 +296,8 @@ class _Nearest:
     one an ``index`` serves. Each reads the keys of at most ``top_k`` rows with a usable vector, nearest first, a tie by
     the key (PRD-O10). ``window`` is the page's start and length. ``by_rank``: the page comes in the draw's order and
     reads only its own keys; under an applied order it reads every key of the draw and cuts its own window. ``field`` is
-    the vector column's name, which the WARNING of a short draw gives (PRD-C21)."""
+    the vector column's name, which the WARNING of a short draw gives (PRD-C21), and ``vector_type`` pgvector's type as
+    the statements name it (``_pgvector_names``), which reading the settings after a short draw casts to."""
 
     counted: Select[int]
     exact_up_to: int
@@ -288,6 +307,7 @@ class _Nearest:
     by_rank: bool
     top_k: int
     field: str
+    vector_type: str
 
 
 @dataclass(frozen=True)
@@ -816,8 +836,9 @@ class SQLTable:
         key = _ranked_key(self._tie_breakers[0], dialect, 'query_vector')
         vectors = self._source.columns[declaration.field]
         text = '[' + ','.join(map(repr, floats)) + ']'
-        distance = vectors.op(_DISTANCE_OPERATORS[declaration.distance], return_type=Float())(
-            sql_cast(bindparam(_QUERY_VECTOR, text, type_=String()), _PGVector())
+        vector_type, operator = _pgvector_names(declaration, dialect)
+        distance = vectors.op(operator, return_type=Float())(
+            sql_cast(bindparam(_QUERY_VECTOR, text, type_=String()), _PGVector(vector_type))
         )
         nan = sql_cast(literal_column("'NaN'"), DOUBLE_PRECISION)
         drawn = rows.with_only_columns(key.column.label('k'), distance.label('d')).where(vectors.is_not(None))
@@ -836,6 +857,7 @@ class SQLTable:
             not request.order,
             declaration.top_k,
             declaration.field,
+            vector_type,
         )
         start, length = window
         if not length:
@@ -1189,8 +1211,8 @@ class SQLTable:
         list; else the rows are kept and the WARNING ``datatables_nearest_rows_short`` gives the vector column, the
         bound in effect, ``top_k`` and the rows found. With one scan on and the other off the rows are kept, as which
         index answered is not known. The settings are read on the draw's own connection, beside a vector cast
-        (``_SCAN_SETTINGS``)."""
-        hnsw, ivfflat, role, database, _ = (await waits.execute(_SCAN_SETTINGS)).one()
+        (``_scan_settings``)."""
+        hnsw, ivfflat, role, database, _ = (await waits.execute(_scan_settings(nearest.vector_type))).one()
         if all(setting in (None, 'off') for setting in (hnsw, ivfflat)):
             raise SchemaError(_scans_off(nearest, found, (hnsw, ivfflat), (role, database)))
         log.warning(
@@ -1344,7 +1366,8 @@ def _scans_off(
         f'iterative scans are both disabled (hnsw.iterative_scan: {hnsw}; ivfflat.iterative_scan: {ivfflat}), so an '
         'index scan stops at its candidate list (hnsw.ef_search, 40 by default) or its probed lists (ivfflat.probes), '
         'and returns fewer rows still under a filter. Enable the setting of your index type for the role the app logs '
-        "in as or for the database, in a session that has first run SELECT CAST('[0]' AS vector); (until a session "
+        f"in as or for the database, in a session that has first run SELECT CAST('[0]' AS {nearest.vector_type}); "
+        '(until a session '
         'has used the vector type, a role without superuser is refused the setting), then reconnect: ALTER ROLE '
         f'{role} SET hnsw.iterative_scan = strict_order; or ALTER DATABASE {database} SET hnsw.iterative_scan = '
         'strict_order; (ivfflat.iterative_scan = relaxed_order for an IVFFlat index; relaxed_order for HNSW too after '
