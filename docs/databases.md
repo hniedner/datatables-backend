@@ -150,17 +150,20 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   documentation of `schema_translate_map`, which rewrites a `Table`'s schema.
 - **Requirement:** PRD-D25.
 
-### Under an aggregating annotation, DjangoTable's draw sorts every row
+### Under an aggregating annotation or `distinct()`, DjangoTable's draw sorts every row
 
-- **What you see:** a `DjangoTable` whose annotations aggregate (a `Count` over a relation) answers a query vector
-  exactly also above `max_exact_rows`, and as slowly as an exact draw: the query is grouped by the primary key, which
-  PostgreSQL does not flatten into the draw, so no index orders it and every row the filters leave is sorted. Without
-  an aggregate, the draw uses the index through the QuerySet's subquery.
-- **Example:** `DjangoTable(Article, columns, annotations={'tags': Count('tags')}, vector_search=...)` sorts every
-  matching article for each query vector.
+- **What you see:** a `DjangoTable` whose annotations aggregate (a `Count` over a relation), or that is given a
+  `distinct()` QuerySet, answers a query vector exactly also above `max_exact_rows`, and as slowly as an exact draw:
+  PostgreSQL does not flatten a subquery that groups or is distinct into the draw, so no index orders it and every
+  row the filters leave is sorted. Otherwise the draw uses the index through the QuerySet's subquery. A request
+  without a query vector does not select the vector column, so it pays nothing for it.
+- **Example:** `DjangoTable(Article, columns, annotations={'tags': Count('tags')}, vector_search=...)`, or a
+  `filter(tags__name='x').distinct()` QuerySet, sorts every matching article for each query vector; filtering with
+  `Exists()` in place of `distinct()` keeps the index.
 - **How it is known:** MEASURED by EXPLAIN on pgvector 1.0.0, PostgreSQL 18, 20,000 rows, 2026-12-20: the plain
-  subquery plans an index scan ordered by the distance, the grouped one a sequential scan, a hash aggregate and a
-  sort.
+  subquery plans an index scan ordered by the distance; the grouped one a sequential scan, a hash aggregate and a
+  sort; the distinct one a sequential scan, a sort and `Unique`, then a sort by the distance. That a subquery using
+  `Exists()` keeps the index is INFERRED: it is a plain subquery with one more condition.
 - **Requirement:** PRD-D25, PRD-C21.
 
 ## MySQL

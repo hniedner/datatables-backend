@@ -264,16 +264,21 @@ def test_a_vector_search_that_is_no_declaration_raises_type_error_naming_vectors
 
 @pytest.mark.parametrize(
     'path',
-    [pytest.param('embedding', id='a field the model lacks'), pytest.param('tags__name', id='a many-valued path')],
+    [
+        pytest.param('embedding', id='a field the model lacks'),
+        pytest.param('tags__name', id='a many-valued path'),
+        pytest.param('title__x', id='a path past a field that is no relation'),
+    ],
 )
 def test_a_djangotable_vector_field_that_is_no_single_valued_path_raises_schema_error_when_built(
     path: str, django_configured: None
 ):
     """PRD-D25: `DjangoTable`'s `vector_search` names a Django field path, checked as a column's is when the table is
-    built: one the model lacks, or one across a many-valued relation (`Book.tags`), raises `SchemaError` naming
-    `vector_search` and the path. The path it takes is the test of the query vector on PostgreSQL below. Catches an
-    unknown path left to Django's `FieldError`, and a path across a many-valued relation taken, which repeats a row
-    per related value and draws the nearest rows among the repeats."""
+    built: one the model lacks, one across a many-valued relation (`Book.tags`), or one that goes on past a field that
+    is no relation (`title__x`), raises `SchemaError` naming `vector_search` and the path. The path it takes is the
+    test of the query vector on PostgreSQL below. Catches an unknown path left to Django's `FieldError`, a path across
+    a many-valued relation taken, which repeats a row per related value and draws the nearest rows among the repeats,
+    and a path past a plain field walked on into an `AttributeError`."""
     from datatables_backend.django import DjangoTable
     from tests.djangoapp.models import Book
 
@@ -281,6 +286,20 @@ def test_a_djangotable_vector_field_that_is_no_single_valued_path_raises_schema_
     assert isinstance(error, SchemaError), repr(error)
     assert path in str(error), error
     assert 'vector_search' in str(error), error
+
+
+def test_a_djangotable_vector_search_that_is_no_declaration_raises_type_error_naming_vectorsearch(
+    django_configured: None,
+):
+    """PRD-D25: `DjangoTable`'s `vector_search` given the vector field's name, not a `VectorSearch`, raises `TypeError`
+    when the table is built, naming what to pass, as `SQLTable`'s does. Catches the name read as a declaration on the
+    way (an `AttributeError` without the fix)."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    error = raised(lambda: DjangoTable(VecItem, ITEM_COLUMNS, vector_search=cast('Any', 'v')))
+    assert isinstance(error, TypeError), repr(error)
+    assert 'VectorSearch(' in str(error), error
 
 
 async def test_a_table_with_a_vector_column_answers_without_a_query_vector_on_any_dialect(tmp_path: Any):
@@ -1576,8 +1595,10 @@ def in_extension_database(url: str) -> str:
 @pytest.fixture
 async def beside_extension() -> AsyncIterator[tuple[Session, AsyncSession]]:
     """A sync and an async session on `EXTENSION_DATABASE`, on the leg's server: the database created when it is
-    missing, pgvector installed in `EXTENSION_SCHEMA` (asserted, as an earlier run may have left it elsewhere), and
-    `items` dropped there. The leg's user creates both, as CI's superuser can."""
+    missing, from `template0` (a `template1` that holds pgvector would give it the extension in `public`), pgvector
+    installed in `EXTENSION_SCHEMA` (asserted, as an earlier run may have left it elsewhere), and `items` dropped
+    there. The leg's user creates both, as CI's superuser can. Neither engine connects before the `try`, which
+    disposes both however the setup ends."""
     admin = create_engine(SQL_URLS[0], isolation_level='AUTOCOMMIT')
     try:
         with admin.connect() as connection:
@@ -1585,22 +1606,22 @@ async def beside_extension() -> AsyncIterator[tuple[Session, AsyncSession]]:
                 text('SELECT 1 FROM pg_database WHERE datname = :name'), {'name': EXTENSION_DATABASE}
             ).scalar()
             if found is None:
-                connection.execute(text(f'CREATE DATABASE {EXTENSION_DATABASE}'))
+                connection.execute(text(f'CREATE DATABASE {EXTENSION_DATABASE} TEMPLATE template0'))
     finally:
         admin.dispose()
     engine = create_engine(in_extension_database(SQL_URLS[0]))
     engine_async = async_engine(in_extension_database(SQL_URLS[1]))
-    with engine.begin() as connection:
-        connection.execute(text('CREATE SCHEMA IF NOT EXISTS "Ext-Vec"'))
-        connection.execute(text('CREATE EXTENSION IF NOT EXISTS vector SCHEMA "Ext-Vec"'))
-        schema = connection.execute(
-            text(
-                'SELECT nspname FROM pg_extension JOIN pg_namespace ON pg_namespace.oid = extnamespace '
-                "WHERE extname = 'vector'"
-            )
-        ).scalar()
-        items.drop(connection, checkfirst=True)
     try:
+        with engine.begin() as connection:
+            connection.execute(text('CREATE SCHEMA IF NOT EXISTS "Ext-Vec"'))
+            connection.execute(text('CREATE EXTENSION IF NOT EXISTS vector SCHEMA "Ext-Vec"'))
+            schema = connection.execute(
+                text(
+                    'SELECT nspname FROM pg_extension JOIN pg_namespace ON pg_namespace.oid = extnamespace '
+                    "WHERE extname = 'vector'"
+                )
+            ).scalar()
+            items.drop(connection, checkfirst=True)
         precondition(schema == EXTENSION_SCHEMA, f'pgvector is in the schema {schema} of {EXTENSION_DATABASE}')
         with Session(engine) as session:
             async with AsyncSession(engine_async) as async_session:
@@ -1706,6 +1727,39 @@ async def test_djangotable_answers_a_query_vector_as_sqltable_does(session: Sess
         await sync_to_async(connections.close_all)()
     for answered in (synced, fetched):
         assert answered.model_dump_json() == expected.model_dump_json()
+
+
+@ON_PGVECTOR
+def test_djangotables_short_answer_names_the_declared_vector_field(session: Session, django_configured: None):
+    """PRD-C21, PRD-D25: DjangoTable over `VecItem`, above `max_exact_rows` (40 `crimson` rows over a bound of 2) with
+    both iterative scans off in a transaction of Django's alias `reference`, where the forced index's draw comes back
+    short (asserted on the same draw in raw SQL on that transaction), raises `SchemaError` naming the vector column as
+    the app declared it, `v`. Catches the name DjangoTable selects the vector under in its own SQL named in its place,
+    which the operator finds nowhere in the model."""
+    from django.db import connections
+    from django.db import transaction
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    table = DjangoTable(VecItem, ITEM_COLUMNS, vector_search=VectorSearch('v', 3, top_k=2, max_exact_rows=2))
+    loaded(session, [*MANY_FAR, *NEAR_ROWS], index=True)
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    with transaction.atomic(using='reference'), connections['reference'].cursor() as cursor:
+        for name, value in SCAN_OFF.items():
+            cursor.execute('SELECT set_config(%s, %s, true)', [name, value])
+        cursor.execute(
+            'SELECT id FROM dtb_test_vec_items WHERE team = %s ORDER BY v <=> CAST(%s AS vector) LIMIT %s',
+            ['crimson', vector_literal(QUERY), 2],
+        )
+        precondition(
+            len(cursor.fetchall()) < 2, 'the forced index found every row: the test would not see a short answer'
+        )
+        error = raised(lambda: table.fetch_sync(params, VecItem.objects.using('reference').all(), **nearest(QUERY)))
+    assert isinstance(error, SchemaError), repr(error)
+    assert 'vector column v ' in str(error), error
+    assert 'dtb_vector' not in str(error), error
 
 
 #: Seven rows at distances 1 to 7 from the zero query under l2, in three teams, active, not or unknown (PRD-F47's empty

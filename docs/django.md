@@ -71,8 +71,8 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
 - **Search by meaning.** On PostgreSQL with pgvector, `vector_search=VectorSearch('embedding', 1536)` names the
   vector field as a column's `field` names its own (a field, a forward path or an annotation), and `fetch_sync(...,
   query_vector=...)` ranks the rows by it, as on `SQLTable`. pgvector's `VectorField` works as it is: the vector is
-  read by the draw only, never as a value. Under an aggregating annotation the draw sorts every row
-  ([Databases](databases.md#under-an-aggregating-annotation-djangotables-draw-sorts-every-row)).
+  read by the draw only, never as a value. Under an aggregating annotation or a `distinct()` QuerySet the draw sorts
+  every row ([Databases](databases.md#under-an-aggregating-annotation-or-distinct-djangotables-draw-sorts-every-row)).
 - **The QuerySet.** Pass a QuerySet of the table's model, as the view would list it: filtered, through a manager,
   with `select_related` or `defer` if you like. The table selects the declared columns itself and pages, orders and
   counts the rows, so pass the QuerySet whole: not sliced, not combined (`union`) and not `values()`. A QuerySet that

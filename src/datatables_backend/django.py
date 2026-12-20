@@ -85,6 +85,7 @@ if TYPE_CHECKING:
 
     from django.db.backends.base.base import BaseDatabaseWrapper
     from sqlalchemy import BindParameter
+    from sqlalchemy import ColumnClause
     from sqlalchemy import Connection as SAConnection
     from sqlalchemy import FromClause
     from sqlalchemy.engine.interfaces import DBAPIConnection
@@ -132,8 +133,8 @@ class DjangoTable:
             ``AsyncTotalStore`` raises ``TypeError``.
         vector_search: As for ``SQLTable``, a ``VectorSearch`` whose ``field`` is a field path or an annotation, as a
             column's is; the vector is selected for the draw only, so a field that converts in Python (pgvector's
-            ``VectorField``) is accepted. Under an annotation that aggregates, the draw cannot use the index and sorts
-            every row the filters leave (exact, and slower).
+            ``VectorField``) is accepted. Under an annotation that aggregates, or for a ``distinct()`` QuerySet, the
+            draw cannot use the index and sorts every row the filters leave (exact, and slower).
         row_hooks, max_options, options_cache, searchbuilder_options, max_filtered_count: As for ``SQLTable``.
     """
 
@@ -162,14 +163,14 @@ class DjangoTable:
         self._grouped: bool = bool(self._annotations) and _groups(model, self._annotations)
         for column in self._columns:
             _check_path(model, column, selected)
-        #: The vector column's path, read under `_VECTOR`; a declaration that is no VectorSearch goes to SQLTable as
-        #: it is, which refuses it
+        #: The declaration, passed to SQLTable as it is (one that is no VectorSearch, SQLTable refuses), and the vector
+        #: column's path, read under `_VECTOR` for a request with a query vector only
+        self._vector_search: VectorSearch | None = vector_search
         self._vector: str | None = None
         if isinstance(vector_search, VectorSearch):
             self._vector = vector_search.field
             _ = _path_field(model, 'vector_search', vector_search.field, selected)
-            vector_search = replace(vector_search, field=_VECTOR)
-        self._sql_table: Callable[[FromClause, Sequence[Column]], SQLTable] = partial(
+        self._sql_table: partial[SQLTable] = partial(
             SQLTable,
             unique_key=unique_key,
             row_hooks=row_hooks,
@@ -178,9 +179,10 @@ class DjangoTable:
             options_cache=options_cache,
             searchbuilder_options=searchbuilder_options,
             max_filtered_count=max_filtered_count,
-            vector_search=vector_search,
         )
-        _ = self._table(model._default_manager.all())  # the declaration is checked once, as SQLTable checks it
+        _ = self._table(
+            model._default_manager.all(), vector=True
+        )  # the declaration is checked once, as SQLTable checks it
 
     def fetch_sync(
         self,
@@ -201,17 +203,17 @@ class DjangoTable:
         Raises:
             TypeError: ``queryset`` is no QuerySet, ``cache_namespace`` is no ``str``, ``ranked`` is refused for the
                 key column, is no sequence, is text or bytes, or holds a key that is no row key, or ``query_vector``
-                is refused, as ``SQLTable.fetch`` says.
+                is given on a table without ``vector_search`` or is refused, as ``SQLTable.fetch`` says.
             ValueError: ``cache_namespace`` is empty, ``ranked`` holds a key ``SQLTable.fetch`` refuses with it (a
                 whole number outside the key column's range, among others) or more than 256 different keys, the
                 unique key has several columns, or ``query_vector`` holds a value ``SQLTable.fetch`` refuses.
             SchemaError: the table cannot serve ``queryset``: another model's, a sliced or combined one, one of
                 ``values()``, or one that joins over a many-valued relation without ``distinct()`` or an aggregate; or
                 Django's database is not one the table answers (SQLite, PostgreSQL, MySQL, MariaDB); or
-                ``query_vector`` is given as ``SQLTable.fetch`` refuses it (no ``vector_search``, another database).
+                ``query_vector`` is given on another database than PostgreSQL, as ``SQLTable.fetch`` says.
         """
         namespace = check_cache_namespace(cache_namespace)
-        table = self._table(queryset)
+        table = self._table(queryset, vector=query_vector is not None)
         with _engine(queryset.db).connect() as connection:
             return table.fetch_sync(
                 params, connection, cache_namespace=namespace, ranked=ranked, query_vector=query_vector
@@ -232,17 +234,26 @@ class DjangoTable:
             params, queryset, cache_namespace=cache_namespace, ranked=ranked, query_vector=query_vector
         )
 
-    def _table(self, queryset: QuerySet[Model]) -> SQLTable:
+    def _table(self, queryset: QuerySet[Model], *, vector: bool) -> SQLTable:
+        """The SQLTable that answers a request from ``queryset``; with ``vector``, a request with a query vector (and
+        the declaration's check), it selects the vector column and takes ``vector_search``. Without, neither: a
+        ``distinct()`` QuerySet or an aggregating annotation would carry the vector through every statement."""
         columns = [replace(column, field=self._aliases[column.name]) for column in self._columns]
-        return self._sql_table(_selectable(self._values(queryset)), columns)
+        vector_path = self._vector if vector else None
+        return self._sql_table(
+            _selectable(self._values(queryset, vector_path), vector_path),
+            columns,
+            vector_search=self._vector_search if vector else None,
+        )
 
-    def _values(self, queryset: QuerySet[Model]) -> QuerySet[Model]:
-        """``queryset``'s rows as the declared columns' values and the key, under their aliases."""
+    def _values(self, queryset: QuerySet[Model], vector: str | None) -> QuerySet[Model]:
+        """``queryset``'s rows as the declared columns' values and the key, and the ``vector`` path if any, under
+        their aliases."""
         _check_queryset(self._model, queryset)
         expressions: dict[str, object] = {self._aliases[column.name]: F(column.source) for column in self._columns}
         expressions[_KEY] = F('pk')
-        if self._vector is not None:
-            expressions[_VECTOR] = F(self._vector)
+        if vector is not None:
+            expressions[_VECTOR] = F(vector)
         rows = _rows(queryset, grouped=self._grouped)
         return cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
 
@@ -333,8 +344,7 @@ def _field(model: type[Model], reader: str, path: str, part: str) -> Field[objec
         found = meta.pk if part == 'pk' else meta.get_field(part)
     except FieldDoesNotExist:
         raise _unknown(reader, path, model) from None
-    if found is None:
-        raise _unknown(reader, path, model)
+    # `pk` is None only on an abstract model, which has no rows to show
     return cast('Field[object, object] | ForeignObjectRel', found)
 
 
@@ -450,24 +460,29 @@ class _Compiler(Protocol):
 # -- the source ---
 
 
-def _selectable(values: QuerySet[Model]) -> FromClause:
+def _selectable(values: QuerySet[Model], vector: str | None = None) -> FromClause:
     """``values``'s SQL as a subquery of typed columns (``_DjangoSQL``): Django's ``%s`` placeholders become named binds
     sent as they are (``NullType``), so each parameter reaches the driver as Django would send it, ``%%`` becomes ``%``,
     and every other character stays as Django wrote it. A QuerySet Django knows selects nothing (``none()``) is
     compiled too, as a condition that never holds, where Django would raise ``EmptyResultSet``. The key column is the
-    primary key, the tie-breaker of ``SQLTable``; the vector column, which only the draw reads, is untyped, as the
-    distance operator types what it computes."""
+    primary key, the tie-breaker of ``SQLTable``. The vector column, which only the draw reads, is untyped, as the
+    distance operator types what it computes, and keyed by its declared path, ``vector``, so that ``vector_search``
+    names it and so do the draw's messages."""
     query = cast('_Query', cast('object', values.query))
     sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
     binds = [bindparam(f'dtb_p{index}', value, type_=NullType()) for index, value in enumerate(params)]
-    typed = [
-        SQLColumn(alias, _sql_type(query.annotations[alias]), primary_key=alias == _KEY)
-        if alias == _KEY
-        else sql_column(alias, NullType() if alias == _VECTOR else _sql_type(query.annotations[alias]))
-        for alias in query.annotations
-        if alias.startswith('dtb_')
-    ]
+    typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
     return _DjangoSQL(sql, binds).columns(*typed).subquery('dtb_rows')
+
+
+def _typed(alias: str, expression: object, vector: str | None) -> ColumnClause[object]:
+    """The column ``_selectable`` reads under ``alias``: the key, the vector keyed by its path ``vector``, or a
+    declared column's, typed by ``expression``'s output field."""
+    if alias == _KEY:
+        return SQLColumn(alias, _sql_type(expression), primary_key=True)
+    if alias == _VECTOR:
+        return SQLColumn(alias, NullType(), key=vector)
+    return sql_column(alias, _sql_type(expression))
 
 
 @final
