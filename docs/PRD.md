@@ -680,22 +680,25 @@ under `'halfvec'` both the column and the query vector are cast to `halfvec(dime
 A declaration that breaks one of these rules, or names an empty `field` or `extension_schema`, raises `TypeError` or
 `ValueError` when it is built. A `fetch` with a query vector on another dialect raises `SchemaError` before any query,
 naming PostgreSQL with pgvector, after the app's mistakes of PRD-F49, so that an app's own tests on SQLite find those. A
-column that is no pgvector `vector` of `dimensions` (or, under `'halfvec'`, no `halfvec` or `vector` of `dimensions`),
-or an extension the search_path does not find while `extension_schema` is unset, fails in the database at the first
-request, as any schema mistake the source does not show does; the read-only declaration check reports each. The library
-needs no pgvector Python package, creates no extension and no index, and sets no pgvector setting.
+column of other dimensions or of a type `vector_type` does not take (a `halfvec` column under `'vector'` answers, as
+pgvector casts the query vector to `halfvec`), or an extension the search_path does not find while `extension_schema` is
+unset, fails in the database at the first request, as any schema mistake the source does not show does; the read-only
+declaration check reports each. The library needs no pgvector Python package, creates no extension and no index, and
+sets no pgvector setting.
 
 The declaration check is `SQLTable.check_vector_search(source)` (`check_vector_search_sync` for a sync source). It is
 optional, reads only the catalogue and the settings, and nothing else depends on it. It raises one `SchemaError` that
 lists every finding by which a request would raise: another dialect than PostgreSQL, no pgvector extension or one before
 0.8.0, the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
-find), a vector column that does not exist or is of another type or length than `vector_type` takes (a `halfvec` column
-under `'vector'` is named with the fix `vector_type='halfvec'`), and neither `hnsw.iterative_scan` nor
-`ivfflat.iterative_scan` on, whatever `top_k`, the index and the table's size, with the fix PRD-C21's `SchemaError`
-gives. It logs one WARNING for each finding that costs speed or leaves something unchecked: no valid index on the column
-(right for a table that stays at or below `max_exact_rows`), an index on it under another operator class (naming the
-class found and the class needed), an index whose own iterative scan is off while the other's is on (its short answers
-are kept), a column declared without dimensions (under `'vector'` no index can serve it; its dimensions are not
+find), a vector column that does not exist, is of other dimensions or of a type neither `vector_type` computes over (a
+`halfvec` one of other dimensions under `'vector'` is named with the fix `vector_type='halfvec'`), and neither
+`hnsw.iterative_scan` nor `ivfflat.iterative_scan` on, whatever `top_k`, the index and the table's size, with the fix
+PRD-C21's `SchemaError` gives. It logs one WARNING for each finding that costs speed or leaves something unchecked: no
+valid index on the column (right for a table that stays at or below `max_exact_rows`), an index on it under another
+operator class (naming the class found and the class needed), an index whose own iterative scan is off while the other's
+is on (its short answers are kept), a `halfvec` column under `'vector'` (requests answer, as pgvector casts the query
+vector to `halfvec`, but an element above 65,504 fails in the database; the fix `vector_type='halfvec'`, and its index
+is not checked), a column declared without dimensions (under `'vector'` no index can serve it; its dimensions are not
 checked), a table whose source is no `Table` (a join, a select or an alias: its vector column's type and index are not
 checked), and one over a view (its index is not checked). The table is looked up as requests read it, in the schema the
 connection's `schema_translate_map` gives it. An index serves when its first column is the vector column or an

@@ -64,6 +64,7 @@ from sqlalchemy import any_
 from sqlalchemy import bindparam
 from sqlalchemy import case
 from sqlalchemy import cast as sql_cast
+from sqlalchemy import exists
 from sqlalchemy import false
 from sqlalchemy import func
 from sqlalchemy import literal
@@ -185,6 +186,7 @@ if TYPE_CHECKING:
 
     from .columns import ColumnType
     from .columns import Distance
+    from .columns import VectorType
 
 __all__ = ['AsyncSource', 'SQLTable', 'SyncSource']
 
@@ -265,15 +267,16 @@ class _PGVector(UserDefinedType[object]):
 
 
 def _pgvector_names(declaration: VectorSearch, dialect: Dialect) -> tuple[str, str]:
-    """pgvector's type and the declared distance's operator as a statement names them (PRD-D25): with an
-    ``extension_schema``, qualified by it, quoted by the dialect's identifier rules, as ``"Ext".vector`` and
-    ``OPERATOR("Ext".<=>)``, the only forms that find them outside the search_path. SQLAlchemy's
-    ``schema_translate_map`` rewrites neither, as the operator is text inside ``OPERATOR(...)``."""
+    """pgvector's type the distance is computed in (``vector_type``, without dimensions) and the declared distance's
+    operator as a statement names them (PRD-D25): with an ``extension_schema``, qualified by it, quoted by the
+    dialect's identifier rules, as ``"Ext".vector`` and ``OPERATOR("Ext".<=>)``, the only forms that find them outside
+    the search_path. SQLAlchemy's ``schema_translate_map`` rewrites neither, as the operator is text inside
+    ``OPERATOR(...)``."""
     operator = _DISTANCE_OPERATORS[declaration.distance]
     if declaration.extension_schema is None:
-        return 'vector', operator
+        return declaration.vector_type, operator
     schema = dialect.identifier_preparer.quote_schema(declaration.extension_schema)
-    return f'{schema}.vector', f'OPERATOR({schema}.{operator})'
+    return f'{schema}.{declaration.vector_type}', f'OPERATOR({schema}.{operator})'
 
 
 def _scan_settings(vector_type: str) -> Select[str | None, str | None, str, str, bool]:
@@ -754,7 +757,8 @@ class SQLTable:
         dialect: Dialect,
         findings: tuple[list[str], list[str]],
     ) -> None:
-        """The vector column's findings (PRD-D25): that it exists and is a ``vector`` of ``dimensions``, and the
+        """The vector column's findings (PRD-D25): that it exists and is of a type ``vector_type`` takes, of
+        ``dimensions``, and the
         indexes on it, read from the catalogue where the table's source is a table; any other source is one WARNING."""
         errors, warnings = findings
         declaration = cast('VectorSearch', self._vector_search)
@@ -768,7 +772,7 @@ class SQLTable:
         name = _relation_name((source.schema, source.name), await waits.running(self._source), dialect)
         column = cast('ColumnClause[object]', self._source.c[declaration.field]).name
         found = (await waits.execute(_VECTOR_COLUMN.params(relation=name, column=column), beside=True)).one_or_none()
-        error, warning = _column_findings(name, column, found, declaration.dimensions)
+        error, warning = _column_findings(name, column, found, declaration)
         if error is not None:
             errors.append(error)
             return
@@ -779,7 +783,7 @@ class SQLTable:
             warnings.append(f'{name} is no table but a view or another relation, so the index is not checked.')
             return
         indexes = (await waits.execute(_VECTOR_INDEXES.params(relation=name, column=column), beside=True)).all()
-        warnings.extend(_index_findings(column, declaration.distance, indexes, settings))
+        warnings.extend(_index_findings(column, declaration, indexes, settings))
 
     def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> _Query | None:
         """The app's query vector as floats, with the table's declaration (PRD-F49): the app's mistakes first, the
@@ -981,7 +985,8 @@ class SQLTable:
         PRD-R8), and the page's statement over them, None for a page of no row (PRD-F49, PRD-C21, PRD-O10, decision
         029).
 
-        Both draws compute the distance to the vector, bound as text and cast to pgvector's type, and keep the rows
+        Both draws compute the distance to the vector, bound as text and cast to pgvector's type (under
+        ``vector_type='halfvec'`` the column too, both to ``halfvec(dimensions)``: decision 029), and keep the rows
         whose distance is a number: neither NULL nor NaN (a zero vector under cosine), which sorts above every number.
         The exact draw computes it for every row the filters leave in a ``MATERIALIZED`` CTE, which no index can
         order, and sorts them; the other orders by the distance alone, the index's own operator ascending, takes
@@ -993,8 +998,13 @@ class SQLTable:
         vectors = self._source.columns[declaration.field]
         text = '[' + ','.join(map(repr, floats)) + ']'
         vector_type, operator = _pgvector_names(declaration, dialect)
-        distance = vectors.op(operator, return_type=Float())(
-            sql_cast(bindparam(_QUERY_VECTOR, text, type_=String()), _PGVector(vector_type))
+        column: _Expr = vectors
+        compared = _PGVector(vector_type)
+        if declaration.vector_type == 'halfvec':
+            compared = _PGVector(f'{vector_type}({declaration.dimensions})')
+            column = sql_cast(vectors, compared)
+        distance = column.op(operator, return_type=Float())(
+            sql_cast(bindparam(_QUERY_VECTOR, text, type_=String()), compared)
         )
         nan = sql_cast(literal_column("'NaN'"), DOUBLE_PRECISION)
         drawn = rows.with_only_columns(key.column.label('k'), distance.label('d')).where(vectors.is_not(None))
@@ -1523,12 +1533,11 @@ def _scans_off(
     )
 
 
-#: The operator class an index needs for each distance (PRD-D25), which alone orders by the declared operator
-_OPERATOR_CLASSES: dict[Distance, str] = {
-    'cosine': 'vector_cosine_ops',
-    'l2': 'vector_l2_ops',
-    'inner_product': 'vector_ip_ops',
-}
+#: The tail of the operator class an index needs for each distance (PRD-D25), after the type's name: the class alone
+#: orders by the declared operator
+_OPERATOR_CLASS_TAILS: dict[Distance, str] = {'cosine': 'cosine_ops', 'l2': 'l2_ops', 'inner_product': 'ip_ops'}
+#: The types of a vector column each ``vector_type`` computes its distance over (PRD-D25)
+_COLUMN_TYPES: dict[VectorType, tuple[str, ...]] = {'vector': ('vector',), 'halfvec': ('halfvec', 'vector')}
 _PG_EXTENSION = table(
     'pg_extension',
     sql_column('extname', String()),
@@ -1566,6 +1575,16 @@ _PG_INDEX = table(
     sql_column('indisvalid', Boolean()),
     schema='pg_catalog',
 )
+_PG_DEPEND = table(
+    'pg_depend',
+    sql_column('classid', Integer()),
+    sql_column('objid', Integer()),
+    sql_column('refclassid', Integer()),
+    sql_column('refobjid', Integer()),
+    sql_column('refobjsubid', Integer()),
+    schema='pg_catalog',
+)
+_PG_CLASS_ID = literal_column("'pg_catalog.pg_class'::regclass", Integer())
 _PG_AM = table('pg_am', sql_column('oid', Integer()), sql_column('amname', String()), schema='pg_catalog')
 _PG_OPCLASS = table('pg_opclass', sql_column('oid', Integer()), sql_column('opcname', String()), schema='pg_catalog')
 #: pgvector's version and schema in this database, no row without it (``check_vector_search``)
@@ -1595,19 +1614,42 @@ _VECTOR_COLUMN = (
         _PG_ATTRIBUTE.c.attrelid == _RELATION, _PG_ATTRIBUTE.c.attname == _COLUMN, not_(_PG_ATTRIBUTE.c.attisdropped)
     )
 )
-#: The access method and operator class of each valid index whose first column is the vector column: pgvector's HNSW
-#: and IVFFlat indexes take one column, and the planner uses no index a failed `CREATE INDEX CONCURRENTLY` left
+_INDEXED = _PG_ATTRIBUTE.alias('indexed')
+_FIRST = _PG_ATTRIBUTE.alias('first')
+#: The access method, the operator class, and the first column's type as PostgreSQL spells it and its dimensions (its
+#: typmod), of each valid index whose first column is the vector column or an expression over it (column number 0,
+#: and `pg_depend` ties the index to the column; its text is no fixed form: decision 029): pgvector's HNSW and IVFFlat
+#: indexes take one column, and the planner uses no index a failed `CREATE INDEX CONCURRENTLY` left
 _VECTOR_INDEXES = (
-    select(_PG_AM.c.amname, _PG_OPCLASS.c.opcname)
+    select(
+        _PG_AM.c.amname,
+        _PG_OPCLASS.c.opcname,
+        func.format_type(_FIRST.c.atttypid, _FIRST.c.atttypmod, type_=String()),
+        _FIRST.c.atttypmod,
+    )
     .select_from(_PG_INDEX)
     .join(_PG_CLASS, _PG_CLASS.c.oid == _PG_INDEX.c.indexrelid)
     .join(_PG_AM, _PG_AM.c.oid == _PG_CLASS.c.relam)
     .join(_PG_OPCLASS, _PG_OPCLASS.c.oid == _PG_INDEX.c.indclass[0])
-    .join(
-        _PG_ATTRIBUTE,
-        and_(_PG_ATTRIBUTE.c.attrelid == _PG_INDEX.c.indrelid, _PG_ATTRIBUTE.c.attnum == _PG_INDEX.c.indkey[0]),
+    .join(_FIRST, and_(_FIRST.c.attrelid == _PG_INDEX.c.indexrelid, _FIRST.c.attnum == 1))
+    .join(_INDEXED, and_(_INDEXED.c.attrelid == _PG_INDEX.c.indrelid, _INDEXED.c.attname == _COLUMN))
+    .where(
+        _PG_INDEX.c.indrelid == _RELATION,
+        _PG_INDEX.c.indisvalid,
+        or_(
+            _PG_INDEX.c.indkey[0] == _INDEXED.c.attnum,
+            and_(
+                _PG_INDEX.c.indkey[0] == 0,
+                exists().where(
+                    _PG_DEPEND.c.classid == _PG_CLASS_ID,
+                    _PG_DEPEND.c.objid == _PG_INDEX.c.indexrelid,
+                    _PG_DEPEND.c.refclassid == _PG_CLASS_ID,
+                    _PG_DEPEND.c.refobjid == _PG_INDEX.c.indrelid,
+                    _PG_DEPEND.c.refobjsubid == _INDEXED.c.attnum,
+                ),
+            ),
+        ),
     )
-    .where(_PG_INDEX.c.indrelid == _RELATION, _PG_ATTRIBUTE.c.attname == _COLUMN, _PG_INDEX.c.indisvalid)
 )
 
 
@@ -1625,7 +1667,7 @@ def _relation_name(
 
 
 def _column_findings(
-    name: str, column: str, found: Row[str, str, int, str] | None, dimensions: int
+    name: str, column: str, found: Row[str, str, int, str] | None, declaration: VectorSearch
 ) -> tuple[str | None, str | None]:
     """The vector column's error or WARNING, or neither (PRD-D25): ``found`` is its type as PostgreSQL spells it, its
     type's name, its dimensions (-1 for none) and the relation's kind, None where the table has no such column."""
@@ -1635,49 +1677,103 @@ def _column_findings(
             f'{name} (its schema, the schema_translate_map and the search_path decide).'
         ), None
     spelled, type_name, held, _ = found
-    if type_name != 'vector' or held not in (-1, dimensions):
+    if type_name not in _COLUMN_TYPES['halfvec'] or held not in (-1, declaration.dimensions):
+        return _column_type_error(column, spelled, type_name, declaration), None
+    return None, _column_warning(column, (spelled, type_name, held), declaration)
+
+
+def _column_type_error(column: str, spelled: str, type_name: str, declaration: VectorSearch) -> str:
+    """The error of a vector column of a type no ``vector_type`` computes over, or of other dimensions (PRD-D25): a
+    halfvec column under ``'vector'`` is named with its fix."""
+    taken = ' or '.join(f'{name}({declaration.dimensions})' for name in _COLUMN_TYPES[declaration.vector_type])
+    fix = 'declare the dimensions the column has'
+    if type_name == 'halfvec' and declaration.vector_type == 'vector':
+        fix = "declare vector_type='halfvec' for a halfvec column, with the dimensions it has"
+    return f'the column {column} is {spelled}, and vector_search takes {taken}: {fix}.'
+
+
+def _column_warning(column: str, found: tuple[str, str, int], declaration: VectorSearch) -> str | None:
+    """The WARNING of a vector column whose requests work (PRD-D25): a halfvec column under ``'vector'`` (pgvector
+    casts the query vector to halfvec, and an element halfvec cannot hold fails in the database), or one without
+    dimensions; None for neither. Its index is then not checked."""
+    spelled, type_name, held = found
+    if type_name not in _COLUMN_TYPES[declaration.vector_type]:
         return (
-            f'the column {column} is {spelled}, and vector_search declares vector({dimensions}): declare the '
-            'dimensions the column has (a halfvec column is not supported yet).'
-        ), None
-    if held == -1:
-        return None, (
-            f'the column {column} is a vector without dimensions, so no index can serve it and its dimensions are not '
-            f'checked: every row must hold {dimensions} elements.'
+            f"the column {column} is {spelled}, and vector_type is 'vector': requests work, as pgvector casts the "
+            'query vector to halfvec, but an element above 65504 fails in the database, and the index is not checked; '
+            "declare vector_type='halfvec'."
         )
-    return None, None
+    return _without_dimensions(column, spelled, declaration) if held == -1 else None
+
+
+def _without_dimensions(column: str, spelled: str, declaration: VectorSearch) -> str:
+    """The WARNING of a vector column without dimensions (PRD-D25): under ``'vector'`` no index can serve it; under
+    ``'halfvec'`` a halfvec expression index can, which is not looked for."""
+    serves = 'no index can serve it'
+    if declaration.vector_type == 'halfvec':
+        cast_to = f'halfvec({declaration.dimensions})'
+        serves = f'its index is not checked, a row of other dimensions fails the cast to {cast_to},'
+    return (
+        f'the column {column} is a {spelled} without dimensions, so {serves} and its dimensions are not checked: '
+        f'every row must hold {declaration.dimensions} elements.'
+    )
+
+
+def _operator_class(vector_type: VectorType, distance: Distance) -> str:
+    """pgvector's operator class of ``distance`` over ``vector_type``, as ``halfvec_cosine_ops``."""
+    return f'{vector_type}_{_OPERATOR_CLASS_TAILS[distance]}'
 
 
 def _index_findings(
-    column: str, distance: Distance, indexes: Sequence[Row[str, str]], settings: tuple[str | None, str | None]
+    column: str,
+    declaration: VectorSearch,
+    indexes: Sequence[Row[str, str, str, int]],
+    settings: tuple[str | None, str | None],
 ) -> list[str]:
     """The WARNINGs of the indexes on the vector column (PRD-D25): none at all; none under the declared distance's
-    operator class; or each one that has it with its own iterative scan off while the other's is on, whose short
-    answers are kept."""
-    needed = _OPERATOR_CLASSES[distance]
+    operator class of ``vector_type`` over its dimensions; or each one that is with its own iterative scan off while
+    the other's is on, whose short answers are kept."""
     if not indexes:
         return [
             f'the column {column} has no index, so above max_exact_rows the nearest rows sort every row the filters '
             'leave; that is right for a table that stays at or below max_exact_rows.'
         ]
-    serving = [method for method, operator_class in indexes if operator_class == needed]
+    needed = (_operator_class(declaration.vector_type, declaration.distance), declaration.dimensions)
+    serving = [method for method, operator_class, _, held in indexes if (operator_class, held) == needed]
     if not serving:
-        classes = ', '.join(sorted({operator_class for _, operator_class in indexes}))
-        return [
-            f'the column {column} has an index under {classes}, and the declared distance {distance} needs '
-            f'{needed}: above max_exact_rows no index serves the nearest rows, which sort every row the filters leave.'
-        ]
-    on: dict[str, bool] = {
-        method: setting not in (None, 'off') for method, setting in zip(('hnsw', 'ivfflat'), settings, strict=True)
-    }
-    if not any(on.get(method, False) for method in serving) and any(on.values()):
-        methods = sorted(set(serving))
-        settings_to_enable = ' or '.join(f'{method}.iterative_scan' for method in methods)
-        return [
-            f'the index on the column {column} is {", ".join(methods)}, whose own iterative scan is off while the '
-            f'other is on: answers above max_exact_rows can come back short, and are kept. Enable {settings_to_enable}.'
-        ]
-    return []
+        return [_unserved(column, declaration, indexes)]
+    return _scan_findings(column, serving, settings)
+
+
+def _unserved(column: str, declaration: VectorSearch, indexes: Sequence[Row[str, str, str, int]]) -> str:
+    """The WARNING of a vector column whose indexes serve no draw (PRD-D25): each one's class and type, the class and
+    type needed, and, where an index has the other ``vector_type``'s class, that declaration as the other fix."""
+    vector_type, dimensions = declaration.vector_type, declaration.dimensions
+    found = ', '.join(sorted({f'{operator_class} over {spelled}' for _, operator_class, spelled, _ in indexes}))
+    needed = f'{_operator_class(vector_type, declaration.distance)} over {vector_type}({dimensions})'
+    other: VectorType = 'halfvec' if vector_type == 'vector' else 'vector'
+    fix = f'build an index under {needed}'
+    if _operator_class(other, declaration.distance) in {operator_class for _, operator_class, _, _ in indexes}:
+        fix += f", or declare vector_type='{other}', which the index there serves"
+    return (
+        f'the column {column} has an index under {found}, and the declared distance {declaration.distance} needs '
+        f'{needed}: above max_exact_rows no index serves the nearest rows, which sort every row the filters leave; '
+        f'{fix}.'
+    )
+
+
+def _scan_findings(column: str, serving: list[str], settings: tuple[str | None, str | None]) -> list[str]:
+    """The WARNING of serving indexes (their access methods) whose own iterative scan is off while the other's is
+    on, whose short answers are kept (PRD-D25)."""
+    on = {method for method, setting in zip(('hnsw', 'ivfflat'), settings, strict=True) if setting not in (None, 'off')}
+    if not on or on & set(serving):
+        return []
+    methods = sorted(set(serving))
+    settings_to_enable = ' or '.join(map('{}.iterative_scan'.format, methods))
+    return [
+        f'the index on the column {column} is {", ".join(methods)}, whose own iterative scan is off while the '
+        f'other is on: answers above max_exact_rows can come back short, and are kept. Enable {settings_to_enable}.'
+    ]
 
 
 def _scans_fix(settings: tuple[str | None, str | None], connected: tuple[str, str], vector_type: str) -> str:

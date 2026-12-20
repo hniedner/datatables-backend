@@ -13,7 +13,8 @@ exact side below `max_exact_rows` where a forced index would miss rows, NULL and
 the side, the key column's own order for a tie on either side, every key column type through the draw's keys, each
 accepted form of a vector, the user's mistakes beside a vector answered before any statement (PRD-A6, PRD-C11), the
 count of rows kept deciding a request for all rows, the total cache, the side `None` chooses, the short answer above
-the bound (PRD-C21), a declared extension schema, DjangoTable's query vector, SearchPanes within the nearest rows (PRD-R8),
+the bound (PRD-C21), a declared extension schema, both draws under `vector_type='halfvec'` (#576), DjangoTable's query
+vector, SearchPanes within the nearest rows (PRD-R8),
 two engine facts the evaluator and the short answer lean on, and the declaration check, `check_vector_search` and
 `check_vector_search_sync` (PRD-D25), SQLTable's and DjangoTable's, against what the catalogue and the settings
 hold, and docs/usage.md's route of a search by meaning as written. Each setup that a test leans
@@ -204,6 +205,11 @@ DECLARATION_MISTAKES = [
     ),
     pytest.param(('v', 3), {'extension_schema': 5}, TypeError, 'extension_schema', id='a schema that is no str'),
     pytest.param(('v', 3), {'extension_schema': ''}, ValueError, 'extension_schema', id='an empty schema'),
+    pytest.param(
+        ('v', 3), {'vector_type': 'sparsevec'}, ValueError, 'vector_type', id="a pgvector type the library doesn't take"
+    ),
+    # Its fix, the values it takes: Python's own TypeError for an unknown keyword names `vector_type` too
+    pytest.param(('v', 3), {'vector_type': 16}, TypeError, "'halfvec'", id='a vector type that is no str'),
 ]
 
 
@@ -212,12 +218,13 @@ def test_a_vector_declaration_that_breaks_a_rule_raises_when_it_is_built(
     args: tuple[Any, ...], options: dict[str, Any], error: type[Exception], named: str
 ):
     """PRD-D25: `VectorSearch` refuses each broken rule when it is built, a wrong type with `TypeError` and a wrong
-    value with `ValueError`, naming the argument (and `top_k` where `max_exact_rows` is below it): a field that is no
+    value with `ValueError`, naming the argument (and `top_k` where `max_exact_rows` is below it; for a `vector_type`
+    that is no str, the values it takes): a field that is no
     name or empty, dimensions that are no whole number from 1 to 16,000, a distance outside the library's three
     names, a `top_k` outside 1 to 1,000, a `max_exact_rows` that is no whole number or below `top_k`, a schema that is
-    no name or empty. Catches
-    a rule left to the first request (or to the database), a bool taken as a number, and a bound off by one; the test
-    below holds each bound's other side."""
+    no name or empty, a `vector_type` other than `'vector'` or `'halfvec'` (`TypeError` for one that is no str).
+    Catches a rule left to the first request (or to the database), a bool taken as a number, and a bound off by one;
+    the test below holds each bound's other side."""
     with pytest.raises(error) as raised:
         VectorSearch(*args, **options)
     assert named in str(raised.value), str(raised.value)
@@ -236,6 +243,8 @@ def test_a_vector_declaration_that_breaks_a_rule_raises_when_it_is_built(
         {'extension_schema': 'extensions'},
         {'dimensions': 1},
         {'dimensions': 16_000},
+        {'vector_type': 'vector'},
+        {'vector_type': 'halfvec'},
     ],
     ids=[
         'defaults',
@@ -248,12 +257,15 @@ def test_a_vector_declaration_that_breaks_a_rule_raises_when_it_is_built(
         'a schema',
         'one dimension',
         'dimensions 16,000',
+        'vector_type vector',
+        'vector_type halfvec',
     ],
 )
 def test_a_vector_declaration_at_each_bound_is_built_and_taken_by_a_table(options: dict[str, Any]):
     """PRD-D25: the other side of each bound the test above refuses is built, and `SQLTable` takes it: `top_k` 1 and
-    1,000, `max_exact_rows` equal to `top_k`, each distance, a schema, 1 and 16,000 dimensions. Catches a bound off by
-    one the other way, and a distance or a schema the declaration refuses that the requirement names."""
+    1,000, `max_exact_rows` equal to `top_k`, each distance, a schema, 1 and 16,000 dimensions, each `vector_type`.
+    Catches a bound off by one the other way, and a distance, a schema or a vector type the declaration refuses that
+    the requirement names."""
     assert isinstance(searching(**options), SQLTable)
 
 
@@ -373,31 +385,56 @@ class Floats:
 LARGEST = 3.4028235e38
 ABOVE = math.nextafter(LARGEST, math.inf)
 
-#: Vectors the rules accept (PRD-F49), each with its distance: whole numbers, a tuple, a sized iterable of numbers
-#: `float()` reads that are `numbers.Real`, `Fraction`s, the largest magnitude, and a zero vector where the distance is
-#: a number
+#: halfvec's largest magnitude once pgvector has rounded an element to float4 and then to half (PRD-F49): 65519.99
+#: rounds to 65504, 65519.9999 (float4 65520) is refused (decision 029, #576)
+HALFVEC_KEPT = 65519.99
+HALFVEC_REFUSED = 65519.9999
+#: The ties of half's smallest step, 2^-25 (float4 rounds 2.9802322387695312e-08 to it), round to 0; 2.99e-8 does not
+HALFVEC_TIE = 2.9802322387695312e-08
+HALFVEC_SMALLEST_KEPT = 2.99e-8
+
+#: Vectors the rules accept (PRD-F49), each with the declaration's options: whole numbers, a tuple, a sized iterable of
+#: numbers `float()` reads that are `numbers.Real`, `Fraction`s, the largest magnitude, a zero vector where the
+#: distance is a number, and under `vector_type='halfvec'` the largest element and the smallest one that halfvec holds
+#: (and under `'vector'` elements beyond both)
 ACCEPTED = [
-    pytest.param(lambda: [1, 2, 3], 'cosine', id='whole numbers'),
-    pytest.param(lambda: (0.5, -1.5, 2.0), 'cosine', id='a tuple'),
-    pytest.param(lambda: Floats(0.25, 0.5, 0.75), 'cosine', id='a sized iterable of numbers float() reads'),
-    pytest.param(lambda: [Fraction(1, 10), 2, 3.5], 'cosine', id='Fractions'),
-    pytest.param(lambda: [LARGEST, -LARGEST, 0.0], 'l2', id='the largest magnitude pgvector stores'),
-    pytest.param(lambda: [0, 0, 0], 'l2', id='a zero vector under l2'),
-    pytest.param(lambda: [0.0, -0.0, 0.0], 'inner_product', id='a zero vector under inner_product'),
+    pytest.param(lambda: [1, 2, 3], {}, id='whole numbers'),
+    pytest.param(lambda: (0.5, -1.5, 2.0), {}, id='a tuple'),
+    pytest.param(lambda: Floats(0.25, 0.5, 0.75), {}, id='a sized iterable of numbers float() reads'),
+    pytest.param(lambda: [Fraction(1, 10), 2, 3.5], {}, id='Fractions'),
+    pytest.param(lambda: [LARGEST, -LARGEST, 0.0], {'distance': 'l2'}, id='the largest magnitude pgvector stores'),
+    pytest.param(lambda: [0, 0, 0], {'distance': 'l2'}, id='a zero vector under l2'),
+    pytest.param(lambda: [0.0, -0.0, 0.0], {'distance': 'inner_product'}, id='a zero vector under inner_product'),
+    pytest.param(
+        lambda: [HALFVEC_KEPT, -HALFVEC_KEPT, 1.0],
+        {'vector_type': 'halfvec'},
+        id='under halfvec, the largest element it holds once rounded',
+    ),
+    pytest.param(
+        lambda: [HALFVEC_SMALLEST_KEPT] * 3,
+        {'vector_type': 'halfvec'},
+        id='under halfvec and cosine, elements that round to its smallest step, no zero vector',
+    ),
+    pytest.param(
+        lambda: [70_000.0, 1e-8, 1e-8], {}, id="under vector, elements beyond halfvec's largest and below its smallest"
+    ),
 ]
 
 
-@pytest.mark.parametrize(('vector', 'distance'), ACCEPTED)
+@pytest.mark.parametrize(('vector', 'options'), ACCEPTED)
 async def test_a_query_vector_on_another_dialect_raises_before_any_query_naming_postgresql_with_pgvector(
-    memory: Sessions, vector: Callable[[], object], distance: Distance
+    memory: Sessions, vector: Callable[[], object], options: dict[str, Any]
 ):
     """PRD-D25: on SQLite a query vector raises `SchemaError` before any statement, through `fetch_sync` and `fetch`,
     with a message that names PostgreSQL with pgvector; and every vector the rules of PRD-F49 accept reaches that
     refusal, with the same message as a plain list of floats, so it passed every rule first. Catches a query sent to a database without vectors (it fails
     there as the missing table, or worse, as a query that runs), a message that leaves out what to use, and an
-    accepted vector refused: a tuple, an array of a numerical library, `Fraction`s, the largest magnitude, or a zero
-    vector under a distance whose value is a number."""
-    table = searching(distance=distance)
+    accepted vector refused: a tuple, an array of a numerical library, `Fraction`s, the largest magnitude, a zero
+    vector under a distance whose value is a number, under `vector_type='halfvec'` an element pgvector rounds into
+    halfvec's range or to a step above 0 (a bound of 65,504 applied before the rounding, or a zero test that compares
+    with half's smallest step, 5.96e-8, instead of rounding), and under `'vector'` halfvec's bounds applied to a
+    column that holds float4."""
+    table = searching(**options)
     plain = await refusals(table, memory, SchemaError, lambda: nearest([1.0, 2.0, 3.0]))
     for raised in plain:
         assert 'PostgreSQL' in str(raised.value), str(raised.value)
@@ -493,6 +530,11 @@ def secret(*rest: float) -> Callable[[], list[float]]:
     return lambda: [0.123456789, *rest]
 
 
+def halved() -> SQLTable:
+    """`items` declaring its vector column under `vector_type='halfvec'` (PRD-D25), the distance cosine."""
+    return searching(vector_type='halfvec')
+
+
 VECTOR_MISTAKES = [
     pytest.param(VectorMistake(lambda: 'abc', TypeError, ('str',)), id='text of 3 characters'),
     pytest.param(VectorMistake(lambda: b'abc', TypeError, ('bytes',)), id='bytes'),
@@ -538,6 +580,32 @@ VECTOR_MISTAKES = [
     ),
     pytest.param(VectorMistake(lambda: [0.0, -0.0, 0], ValueError, ('cosine',)), id='a zero vector under cosine'),
     pytest.param(
+        VectorMistake(lambda: [1e-50] * 3, ValueError, ('cosine',), unsaid=('1e-50',)),
+        id='under vector and cosine, elements float4 rounds to 0',
+    ),
+    pytest.param(
+        VectorMistake(
+            secret(HALFVEC_REFUSED, 1.0), ValueError, ('halfvec',), on=halved, unsaid=(repr(HALFVEC_REFUSED),)
+        ),
+        id='under halfvec, the smallest element above its largest once rounded',
+    ),
+    pytest.param(
+        VectorMistake(secret(-65_520.0, 1.0), ValueError, ('halfvec',), on=halved, unsaid=(repr(-65_520.0),)),
+        id='under halfvec, an element below its largest negative one',
+    ),
+    pytest.param(
+        VectorMistake(secret(70_000.0, 1.0), ValueError, ('halfvec',), on=halved, unsaid=(repr(70_000.0),)),
+        id='under halfvec, an element float4 holds and halfvec does not',
+    ),
+    pytest.param(
+        VectorMistake(lambda: [1e-8] * 3, ValueError, ('cosine',), on=halved, unsaid=('1e-08',)),
+        id='under halfvec and cosine, elements halfvec rounds to 0',
+    ),
+    pytest.param(
+        VectorMistake(lambda: [HALFVEC_TIE] * 3, ValueError, ('cosine',), on=halved, unsaid=(repr(HALFVEC_TIE),)),
+        id='under halfvec and cosine, elements at the tie of its smallest step, which round to 0',
+    ),
+    pytest.param(
         VectorMistake(lambda: [1.0, 2.0, 3.0], TypeError, ('ranked',), beside=ranking([1, 2])), id='ranked beside it'
     ),
     pytest.param(
@@ -570,11 +638,14 @@ async def test_an_apps_mistake_in_a_query_vector_raises_before_any_statement_and
     is no sized, ordered iterable of real numbers (text, bytes, a mapping, a set, an iterator, an element that is no
     `numbers.Real`: text `float()` reads, a `Decimal`, a nested sequence, None, each naming `.tolist()`, the fix for
     an array whose elements are no real numbers; or a bool), a
-    wrong length, a NaN, an infinity, a magnitude pgvector cannot store, a zero vector under cosine, `ranked` beside
-    it, a unique key of two columns or of a kind `ranked` refuses. On SQLite, so each mistake is found before the
-    dialect's refusal (the module docstring's order). Catches a mistake left to the database (whose error carries the
-    bound filter values), a bool or text read as numbers, a refusal after a statement ran or on one path only, a
-    message the app cannot act on, and one that quotes the vector."""
+    wrong length, a NaN, an infinity, a magnitude pgvector cannot store (under `vector_type='halfvec'`, one halfvec
+    cannot hold once pgvector has rounded it to float4 and then to half), a zero vector under cosine (once rounded to
+    the stored type: float4, or half under `'halfvec'`), `ranked` beside it, a unique key of two columns or of a kind
+    `ranked` refuses. On SQLite, so each mistake is found before the dialect's refusal (the module docstring's order).
+    Catches a mistake left to the database (whose error carries the bound filter values, and for halfvec's range the
+    element itself), a bool or text read as numbers, a refusal after a statement ran or on one path only, a message the
+    app cannot act on, one that quotes the vector, a vector whose cosine distance is NaN in the database once rounded
+    (every row then takes no part, and the answer is empty without a word), and halfvec's bounds left unchecked."""
     table = mistake.on() if mistake.on else searching(distance=mistake.distance)
     raised = await refusals(table, memory, mistake.error, lambda: {**nearest(mistake.vector()), **mistake.beside})
     for each in raised:
@@ -693,6 +764,17 @@ SCAN_CUT = {**FORCED, 'hnsw.iterative_scan': 'relaxed_order', 'hnsw.max_scan_tup
 COSINE_INDEX = text('CREATE INDEX dtb_test_vec_items_v ON dtb_test_vec_items USING hnsw (v vector_cosine_ops)')
 #: The draw an index serves under a filter, in raw SQL: what the forced settings make of it
 PLAIN_DRAW = text('SELECT id FROM dtb_test_vec_items WHERE team = :team ORDER BY v <=> CAST(:q AS vector) LIMIT :k')
+#: The declaration's options of a distance computed in halfvec (PRD-D25, #576)
+HALVED: dict[str, Any] = {'vector_type': 'halfvec'}
+#: A `halfvec(3)` expression index under cosine over the vector column `embedding` of `declared`, as a CREATE INDEX's
+#: tail: what serves a `vector(3)` column under `vector_type='halfvec'`
+HALFVEC_EXPRESSION = 'USING hnsw ((CAST(embedding AS halfvec(3))) halfvec_cosine_ops)'
+#: `PLAIN_DRAW` over `declared`, computed in halfvec as pgvector's index on a halfvec column or a halfvec expression
+#: serves it (decision 029, #576)
+HALFVEC_DRAW = text(
+    'SELECT id FROM dtb_test_vec_items WHERE team = :team '
+    'ORDER BY CAST(embedding AS halfvec(3)) <=> CAST(:q AS halfvec(3)) LIMIT :k'
+)
 
 
 def precondition(holds: bool, why: str) -> None:
@@ -1298,16 +1380,19 @@ SMALL_ROWS = [item(key, 'blue', [key % 3 - 1, key % 5 - 2, 1]) for key in range(
 
 
 @ON_PGVECTOR
-@pytest.mark.parametrize(('vector', 'distance'), ACCEPTED)
+@pytest.mark.parametrize(('vector', 'options'), ACCEPTED)
 async def test_each_accepted_form_of_a_vector_finds_the_rows_its_floats_find(
-    session: Session, async_session: AsyncSession, vector: Callable[[], object], distance: Distance
+    session: Session, async_session: AsyncSession, vector: Callable[[], object], options: dict[str, Any]
 ):
     """PRD-F49: on PostgreSQL each form of a vector the rules accept (whole numbers, a tuple, a sized iterable of
     numbers `float()` reads, `Fraction`s, the largest magnitudes pgvector stores, a zero vector under l2 and
-    inner_product) answers, through `fetch_sync` and `fetch`, the rows and counts the list of its elements read through
-    `float()` answers. Catches a form accepted by the checks and then bound otherwise (a tuple's or a `Fraction`'s text,
-    an iterable read twice, a magnitude bound past what float4 holds), which the SQLite tests cannot see."""
-    table = searching(distance=distance, top_k=5)
+    inner_product, and under `vector_type='halfvec'` the largest and smallest elements halfvec holds once rounded)
+    answers, through `fetch_sync` and `fetch`, the rows and counts the list of its elements read through `float()`
+    answers. Catches a form accepted by the checks and then bound otherwise (a tuple's or a `Fraction`'s text, an
+    iterable read twice, a magnitude bound past what float4 holds), and a halfvec element the checks accept that the
+    database refuses ('out of range for type halfvec', with the value in its text), which the SQLite tests cannot
+    see."""
+    table = searching(**options, top_k=5)
     loaded(session, SMALL_ROWS)
     params = request(*ITEM_NAMES)
     floats = [float(cast('SupportsFloat', each)) for each in cast('Iterable[object]', vector())]
@@ -1755,17 +1840,19 @@ def unqualified_fails(session: Session) -> bool:
 
 
 @ON_PGVECTOR
+@pytest.mark.parametrize('options', [pytest.param({}, id='vector'), pytest.param(HALVED, id='halfvec')])
 async def test_a_declared_extension_schema_qualifies_the_operator_and_the_cast(
-    beside_extension: tuple[Session, AsyncSession],
+    beside_extension: tuple[Session, AsyncSession], options: dict[str, Any]
 ):
     """PRD-D25: with `extension_schema` declared, the distance operator and the vector type are qualified in every
     statement, quoted by the identifier rules, so a query vector is answered, through `fetch_sync` and `fetch`, in a
     database whose pgvector lives in a schema off the search_path whose name needs quoting (`Ext-Vec`; unqualified,
-    the cast fails: asserted). Catches the operator or the cast left unqualified, which only a search_path that reaches
-    the extension answers (Supabase installs it in `extensions`), and a schema put in by string formatting, which a
-    hyphen or a capital letter breaks."""
+    the cast fails: asserted); under `vector_type='halfvec'` both casts of the `vector(3)` column and of the query
+    vector name `"Ext-Vec".halfvec(3)`. Catches the operator or a cast left unqualified, which only a search_path that
+    reaches the extension answers (Supabase installs it in `extensions`), and a schema put in by string formatting,
+    which a hyphen or a capital letter breaks."""
     session, async_session = beside_extension
-    table = searching(top_k=3, extension_schema=EXTENSION_SCHEMA)
+    table = searching(top_k=3, extension_schema=EXTENSION_SCHEMA, **options)
     loaded_off_the_search_path(session, [*FAR_ROWS, *NEAR_ROWS])
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
     synced = table.fetch_sync(params, session, **nearest(QUERY))
@@ -1861,6 +1948,116 @@ def test_djangotables_short_answer_names_the_declared_vector_field(session: Sess
     assert isinstance(error, SchemaError), repr(error)
     assert 'vector column v ' in str(error), error
     assert 'dtb_vector' not in str(error), error
+
+
+def filled(session: Session, column: str, index: str, rows: list[dict[str, Any]]) -> None:
+    """`declared` created with its vector column `embedding` of the type ``column`` under the index ``index``, a
+    CREATE INDEX's tail (`created`), and loaded with ``rows`` (`item`'s, each `v` as `embedding`, bound as a `vector(3)`
+    that pgvector casts to the column's type on insert), committed."""
+    created(session, column, index)
+    session.execute(
+        declared.insert(),
+        [{'id': row['id'], 'label': row['label'], 'team': row['team'], 'embedding': row['v']} for row in rows],
+    )
+    session.commit()
+
+
+#: The two shapes `vector_type='halfvec'` serves (PRD-D25): the vector column's type and its index's tail
+HALFVEC_SHAPES = [
+    pytest.param('halfvec(3)', 'USING hnsw (embedding halfvec_cosine_ops)', id='a halfvec column'),
+    pytest.param('vector(3)', HALFVEC_EXPRESSION, id='a vector column under a halfvec expression index'),
+]
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(('column', 'index'), HALFVEC_SHAPES)
+async def test_under_halfvec_both_draws_answer_the_nearest_rows_and_above_the_bound_the_index_serves(
+    session: Session, async_session: AsyncSession, column: str, index: str
+):
+    """PRD-D25, PRD-C21 (#576): under `vector_type='halfvec'`, over a `halfvec(3)` column under its own HNSW index and
+    over a `vector(3)` column under a `halfvec(3)` expression index: at or below `max_exact_rows` the 3 nearest of 40
+    `crimson` rows are the reference evaluator's, through `fetch_sync` and `fetch`; above it (40 over a bound of 37),
+    with the HNSW scan cut after one tuple, under which the raw draw in halfvec comes back short on the same build
+    (asserted), the library's answer is short too, so the index served its draw. Catches, over the vector column, the
+    distance computed in `vector` (no halfvec index serves that draw, which sorts every row and answers all 37), a
+    cast without the dimensions (`halfvec`, under which the plan is a sequential scan and a sort: decision 029), and
+    the query vector alone cast to halfvec (pgvector then casts it back to vector without a word); over the halfvec
+    column, which pgvector's own casts serve under its index even in `vector`, a cast that keeps its index from it."""
+    filled(session, column, index, [*MANY_FAR, *NEAR_ROWS])
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}}, length=37)
+    exact_side = checking(top_k=3, **HALVED)
+    answered = [
+        exact_side.fetch_sync(params, session, **nearest(QUERY)),
+        await exact_side.fetch(params, async_session, **nearest(QUERY)),
+    ]
+    for response in answered:
+        assert (ids(response), response.recordsFiltered) == (exact(MANY_FAR, QUERY, 3), 3)
+    await async_session.rollback()  # its lock on the index would hold up the REINDEX below
+    index_side = checking(top_k=37, max_exact_rows=37, **HALVED)
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_embedding',
+        lambda: session.execute(HALFVEC_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 37}).scalars().all(),
+        lambda cut: len(cut) < 37,
+    )
+    synced = index_side.fetch_sync(params, session, **nearest(QUERY))
+    await set_locally_async(async_session, SCAN_CUT)
+    fetched = await index_side.fetch(params, async_session, **nearest(QUERY))
+    for response in (synced, fetched):
+        assert response.recordsFiltered < 37, (response.recordsFiltered, ids(response))
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(('column', 'index'), HALFVEC_SHAPES)
+async def test_djangotable_answers_and_checks_each_halfvec_shape_under_vector_type_halfvec(
+    session: Session, caplog: pytest.LogCaptureFixture, django_configured: None, column: str, index: str
+):
+    """PRD-D25 (#576): DjangoTable over `VecColumnItem`, whose field `meaning` reads the column `embedding`, a
+    `halfvec(3)` under its own HNSW index or a `vector(3)` under a `halfvec(3)` expression index, declaring
+    `vector_search` on `meaning` under `vector_type='halfvec'`, on Django's alias `reference`: above `max_exact_rows`
+    (40 `crimson` rows over a bound of 37), with the HNSW scan cut after one tuple on Django's connection, `fetch_sync`
+    and `fetch` answer as SQLTable does on the same build under the same settings, which comes back short (asserted),
+    so the index served their draw; and `check_vector_search_sync` and `check_vector_search` return True and log
+    nothing. Catches DjangoTable rebuilding the declaration without `vector_type` for its own select (over the vector
+    column no index serves the draw in vector, which sorts every row and answers all 37; over the halfvec column
+    pgvector answers that draw under the column's index, so only the check tells) or for the check (its `SchemaError`
+    for a halfvec column under `'vector'`, and its WARNING of an index under another class)."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecColumnItem
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    filled(session, column, index, [*MANY_FAR, *NEAR_ROWS])
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}}, length=37)
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_embedding',
+        lambda: session.execute(HALFVEC_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 37}).scalars().all(),
+        lambda cut: len(cut) < 37,
+    )
+    expected = checking(top_k=37, max_exact_rows=37, **HALVED).fetch_sync(params, session, **nearest(QUERY))
+    assert expected.recordsFiltered < 37, ids(expected)
+    session.rollback()
+    declaration = VectorSearch('meaning', 3, top_k=37, max_exact_rows=37, **HALVED)
+
+    def built() -> tuple[Any, Any]:
+        table = DjangoTable(VecColumnItem, ITEM_COLUMNS, vector_search=declaration)
+        return table, VecColumnItem.objects.using('reference').all()
+
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        table, rows = await sync_to_async(built)()
+        await sync_to_async(django_scans_set)(SCAN_CUT)
+        synced = await sync_to_async(lambda: table.fetch_sync(params, rows, **nearest(QUERY)))()
+        fetched = await table.fetch(params, rows, **nearest(QUERY))
+    finally:
+        await sync_to_async(connections.close_all)()
+    for answered in (synced, fetched):
+        assert answered.model_dump_json() == expected.model_dump_json()
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    for outcome in await django_checked(built, caplog, HNSW_ON):
+        assert (outcome.returned, outcome.error, outcome.warnings) == (True, None, ()), outcome
 
 
 #: Seven rows at distances 1 to 7 from the zero query under l2, in three teams, active, not or unknown (PRD-F47's empty
@@ -2149,41 +2346,54 @@ async def checked_async(table: SQLTable, async_session: AsyncSession, caplog: py
     return Checked(returned, None, warnings_logged(caplog))
 
 
-#: pgvector's operator class of each distance, written out here, never read from the library
-OPERATOR_CLASSES: dict[Distance, str] = {
-    'cosine': 'vector_cosine_ops',
-    'l2': 'vector_l2_ops',
-    'inner_product': 'vector_ip_ops',
-}
+#: The declarations that fit (PRD-D25): the vector column's type, its index's tail and the declaration's options
+FITTING = [
+    pytest.param(('vector(3)', COSINE_HNSW, {}), False, id='cosine'),
+    pytest.param(('vector(3)', 'USING hnsw (embedding vector_l2_ops)', {'distance': 'l2'}), False, id='l2'),
+    pytest.param(
+        ('vector(3)', 'USING hnsw (embedding vector_ip_ops)', {'distance': 'inner_product'}), False, id='inner_product'
+    ),
+    pytest.param(('vector(3)', COSINE_HNSW, {}), True, id='a partitioned table'),
+    pytest.param(
+        ('halfvec(3)', 'USING hnsw (embedding halfvec_cosine_ops)', HALVED), False, id='a halfvec column, cosine'
+    ),
+    pytest.param(
+        ('halfvec(3)', 'USING hnsw (embedding halfvec_l2_ops)', {**HALVED, 'distance': 'l2'}),
+        False,
+        id='a halfvec column, l2',
+    ),
+    pytest.param(
+        ('halfvec(3)', 'USING hnsw (embedding halfvec_ip_ops)', {**HALVED, 'distance': 'inner_product'}),
+        False,
+        id='a halfvec column, inner_product',
+    ),
+    pytest.param(('vector(3)', HALFVEC_EXPRESSION, HALVED), False, id='a vector column under a halfvec expression'),
+]
 
 
 @ON_PGVECTOR
-@pytest.mark.parametrize(
-    ('distance', 'partitioned'),
-    [
-        pytest.param('cosine', False, id='cosine'),
-        pytest.param('l2', False, id='l2'),
-        pytest.param('inner_product', False, id='inner_product'),
-        pytest.param('cosine', True, id='a partitioned table'),
-    ],
-)
+@pytest.mark.parametrize(('declaration', 'partitioned'), FITTING)
 async def test_a_fitting_declaration_returns_true_logs_nothing_and_changes_no_setting(
     session: Session,
     async_session: AsyncSession,
     caplog: pytest.LogCaptureFixture,
-    distance: Distance,
+    declaration: tuple[str, str, dict[str, Any]],
     partitioned: bool,
 ):
     """PRD-D25: a `vector(3)` column with an HNSW index under the operator class of the declared distance, and
     `hnsw.iterative_scan` on (`ivfflat.iterative_scan` off: no IVFFlat index needs it), is no finding, on a table and
-    on a partitioned one (whose index is partitioned too): `check_vector_search_sync` and `check_vector_search` return
-    True and log no WARNING, in a read-only transaction, and leave every setting of the session as it was. Catches a
-    distance matched with another's operator class, a WARNING for the scan of an index type the table does not have,
-    a partitioned table taken for a view or another relation whose index is not checked, and a check that writes
-    (creates the extension or a table) or sets a setting (a search_path to find pgvector, a scan to probe the index):
-    it reads only the catalogue and the settings."""
-    created(session, index=f'USING hnsw (embedding {OPERATOR_CLASSES[distance]})', partitioned=partitioned)
-    table = checking(distance=distance)
+    on a partitioned one (whose index is partitioned too); under `vector_type='halfvec'`, so is a `halfvec(3)` column
+    under each distance's `halfvec_..._ops`, and a `vector(3)` column under a `halfvec(3)` expression index (its first
+    column an expression over the vector column): `check_vector_search_sync` and `check_vector_search` return True and
+    log no WARNING, in a read-only transaction, and leave every setting of the session as it was. Catches a distance
+    matched with another's operator class (or under halfvec with vector's), a WARNING for the scan of an index type the
+    table does not have, a partitioned table taken for a view or another relation whose index is not checked, a
+    halfvec column refused or an expression index missed (an index looked up by its column number alone, which is 0
+    for an expression), and a check that writes (creates the extension or a table) or sets a setting (a search_path to
+    find pgvector, a scan to probe the index): it reads only the catalogue and the settings."""
+    column, index, options = declaration
+    created(session, column, index, partitioned=partitioned)
+    table = checking(**options)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     set_locally(session, {**HNSW_ON, 'transaction_read_only': 'on'})
     session.execute(VECTOR_USED)
@@ -2217,7 +2427,20 @@ class Refusal:
 REFUSALS = [
     pytest.param(Refusal(('has no column embedding',), vector_type=None), id='a vector column the table lacks'),
     pytest.param(Refusal(('vector(5)',), vector_type='vector(5)'), id='a vector of other dimensions'),
-    pytest.param(Refusal(('halfvec',), vector_type='halfvec(3)'), id='a halfvec'),
+    pytest.param(
+        Refusal(('halfvec(5)', "vector_type='halfvec'"), vector_type='halfvec(5)'),
+        id="a halfvec of other length under vector, naming vector_type='halfvec'",
+    ),
+    pytest.param(
+        Refusal(('halfvec(5)',), vector_type='halfvec(5)', options=HALVED),
+        id='under halfvec, a halfvec of other length',
+    ),
+    pytest.param(
+        Refusal(('vector(5)',), vector_type='vector(5)', options=HALVED), id='under halfvec, a vector of other length'
+    ),
+    pytest.param(
+        Refusal(('sparsevec(3)',), vector_type='sparsevec(3)', options=HALVED), id='under halfvec, another type'
+    ),
     pytest.param(
         Refusal(('extension_schema', EXTENSION_SCHEMA, '{schema}'), options={'extension_schema': EXTENSION_SCHEMA}),
         id='pgvector in another schema than extension_schema',
@@ -2247,16 +2470,19 @@ async def test_each_finding_by_which_a_request_would_raise_is_a_schema_error_nam
     session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture, refusal: Refusal
 ):
     """PRD-D25: each finding by which a request would raise makes `check_vector_search_sync` and `check_vector_search`
-    raise `SchemaError` naming it: a vector column the table lacks, one of other dimensions or a `halfvec`, named as
-    the database types it, an `extension_schema` where pgvector is not (naming the schema it is in), and both
-    iterative scans off, whatever the index and the table's size (none and empty, and an HNSW index of the declared
+    raise `SchemaError` naming it: a vector column the table lacks, one of other dimensions (a `halfvec` one under
+    `'vector'` with the fix `vector_type='halfvec'`), under `vector_type='halfvec'` a `halfvec` or `vector` of other
+    dimensions or another type, each named as the database types it, an `extension_schema` where pgvector is not
+    (naming the schema it is in), and both iterative scans off, whatever the index and the table's size (none and empty, and an HNSW index of the declared
     distance: at pgvector 0.8.x's defaults every request above `max_exact_rows` raises), with PRD-C21's fix: the cast
     that loads pgvector, then the setting for the role the app logged in as (the check runs after a `SET ROLE`); beside
     the scans, other dimensions are named too. Beside the index the check logs no WARNING: with both scans off its own
     scan is no slower finding, the error is the whole answer. Catches a finding the check misses (the first request
     fails in the database instead), the scans reported only beside an index or a large table, a check that raises at
     the scans and leaves the column unchecked, a fix without its first step or for the current role, a check that
-    casts to a schema pgvector is not in, and a WARNING of the index's own scan beside the error that says it."""
+    casts to a schema pgvector is not in, a WARNING of the index's own scan beside the error that says it, a halfvec
+    column under `'vector'` refused without the fix that fits it, and under `'halfvec'` any type whose name ends in
+    `vec`, or any length, taken."""
     created(session, refusal.vector_type, refusal.index)
     table = checking(**refusal.options)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
@@ -2309,17 +2535,29 @@ async def test_every_finding_is_listed_in_one_schema_error_after_the_warnings(
 
 
 @ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('index', 'options'),
+    [
+        pytest.param(COSINE_HNSW, {}, id='vector'),
+        pytest.param(HALFVEC_EXPRESSION, HALVED, id='halfvec, under a halfvec expression index'),
+    ],
+)
 async def test_a_declared_extension_schema_off_the_search_path_is_checked_through_it(
-    beside_extension: tuple[Session, AsyncSession], caplog: pytest.LogCaptureFixture
+    beside_extension: tuple[Session, AsyncSession],
+    caplog: pytest.LogCaptureFixture,
+    index: str,
+    options: dict[str, Any],
 ):
     """PRD-D25: in `EXTENSION_DATABASE`, a declaration with `extension_schema` `Ext-Vec` over a `vector(3)` column
-    with an HNSW index under cosine, `hnsw.iterative_scan` on, is no finding: both checks return True and log nothing.
-    Catches a check that reads with an unqualified cast ('type vector does not exist'), that takes the column's type
-    as the database writes it off the search_path (`"Ext-Vec".vector(3)`) for another type, and that does not find
-    the operator class of another schema."""
+    with an HNSW index under cosine, `hnsw.iterative_scan` on, is no finding: both checks return True and log nothing;
+    so is one under `vector_type='halfvec'` over a `halfvec(3)` expression index on it. Catches a check that reads with
+    an unqualified cast ('type vector does not exist'), that takes the column's type as the database writes it off the
+    search_path (`"Ext-Vec".vector(3)`) for another type, that does not find the operator class of another schema, and
+    that reads an expression index's type from its definition's text, which names `"Ext-Vec".halfvec(3)` only off the
+    search_path (decision 029)."""
     session, async_session = beside_extension
-    created_off_the_search_path(session, 'vector(3)', COSINE_HNSW)
-    table = checking(extension_schema=EXTENSION_SCHEMA)
+    created_off_the_search_path(session, 'vector(3)', index)
+    table = checking(extension_schema=EXTENSION_SCHEMA, **options)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     set_locally(session, HNSW_ON)
     synced = checked_sync(table, session, caplog)
@@ -2350,13 +2588,14 @@ def test_the_check_on_a_database_without_pgvector_raises_naming_create_extension
 @dataclass(frozen=True)
 class SlowerFinding:
     """A declaration a request answers, slower or with something unchecked (PRD-D25): what the one WARNING names, the
-    vector column's type, the CREATE INDEX's tail (None: no index), the iterative scans, the table (`checking()` when
-    None), and statements each session runs in its own transaction before the check."""
+    vector column's type, the CREATE INDEX's tail (None: no index), the iterative scans, the table (`checking()` with
+    ``options`` when None), and statements each session runs in its own transaction before the check."""
 
     named: tuple[str, ...]
     vector_type: str = 'vector(3)'
     index: str | None = COSINE_HNSW
     settings: dict[str, str] = field(default_factory=lambda: dict(BOTH_ON))
+    options: dict[str, Any] = field(default_factory=dict)
     on: Callable[[], SQLTable] | None = None
     local: tuple[str, ...] = ()
     #: The tail of a `CREATE INDEX CONCURRENTLY` whose build fails, which leaves an invalid index behind
@@ -2404,6 +2643,32 @@ SLOWER_FINDINGS = [
         SlowerFinding(('dimensions',), vector_type='vector', index=None), id='a vector column without dimensions'
     ),
     pytest.param(
+        SlowerFinding(('halfvec_cosine_ops', 'vector_cosine_ops'), index=HALFVEC_EXPRESSION),
+        id='under vector, a halfvec expression index',
+    ),
+    pytest.param(
+        # pgvector casts the query vector to halfvec itself, so requests answer; an element above 65504 fails there
+        SlowerFinding(
+            ('halfvec(3)', "vector_type='halfvec'"),
+            vector_type='halfvec(3)',
+            index='USING hnsw (embedding halfvec_cosine_ops)',
+        ),
+        id="a halfvec under vector, naming vector_type='halfvec'",
+    ),
+    pytest.param(
+        SlowerFinding(('vector_cosine_ops', 'halfvec_cosine_ops'), options=HALVED),
+        id="under halfvec, an index of the vector column's own type",
+    ),
+    pytest.param(SlowerFinding(('no index',), index=None, options=HALVED), id='under halfvec, no index'),
+    pytest.param(
+        SlowerFinding((), index='USING hnsw ((CAST(embedding AS halfvec(512))) halfvec_cosine_ops)', options=HALVED),
+        id='under halfvec, a halfvec expression of other dimensions',
+    ),
+    pytest.param(
+        SlowerFinding(('dimensions',), vector_type='vector', index=HALFVEC_EXPRESSION, options=HALVED),
+        id='under halfvec, a vector column without dimensions under a halfvec expression index',
+    ),
+    pytest.param(
         SlowerFinding(
             ('not checked',),
             on=lambda: SQLTable(
@@ -2438,14 +2703,20 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
     distance's operator class, naming the class found and the class needed; an IVFFlat index with its own scan off
     while HNSW's is on, and an HNSW index with its own off while IVFFlat's is on, each naming the setting to turn on; a
     column declared `vector` without dimensions; and a vector column over a select or a view, whose index is not
-    checked. Catches a finding raised (start-up fails for a table that answers), missed (True, and the adopter does not
-    learn of a sequential scan or of short answers kept), the index type mixed up with the other's setting, an index
-    reported missing on a view or a select (advice no adopter can follow), an invalid index taken for one that serves,
-    and a WARNING repeated."""
+    checked. The same for `vector_type` (#576): under `'vector'` a `halfvec(3)` expression index on the `vector(3)`
+    column is an index under another class, naming `halfvec_cosine_ops` found and `vector_cosine_ops` needed, and a
+    `halfvec(3)` column, which requests answer (pgvector casts the query vector to halfvec), names
+    `vector_type='halfvec'`; under `'halfvec'` the column's own `vector_cosine_ops` index is one too, the other way round; no index; a `halfvec(512)`
+    expression over a `vector(3)` column, which serves no draw; and a column without dimensions, though a `halfvec(3)`
+    expression index serves it. Catches a finding raised (start-up fails for a table that answers), missed (True, and
+    the adopter does not learn of a sequential scan or of short answers kept), the index type mixed up with the other's
+    setting, an index reported missing on a view or a select (advice no adopter can follow), an invalid index taken for
+    one that serves, a WARNING repeated, an expression index reported as no index (the adopter builds a second one),
+    an operator class matched by its distance alone, and an expression's own type or dimensions left unread."""
     created(session, finding.vector_type, finding.index)
     if finding.invalid is not None:
         left_invalid(session, finding.invalid)
-    table = finding.on() if finding.on else checking()
+    table = finding.on() if finding.on else checking(**finding.options)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     set_locally(session, finding.settings)
     for statement in finding.local:
