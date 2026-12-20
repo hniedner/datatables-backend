@@ -1045,7 +1045,7 @@ def fused[K](nearest: Sequence[K], matched: Sequence[K], top_k: int) -> list[K]:
     is the database's."""
     near = _first_places(nearest)
     text = _first_places(matched)
-    missing = len(near) + len(text) + 1
+    missing = len(nearest) + len(matched) + 1  # past every place, a repeated key's included
 
     def rank(key: K) -> tuple[Fraction, int, int]:
         score = sum((Fraction(1, FUSION_K + places[key]) for places in (near, text) if key in places), Fraction(0))
