@@ -54,6 +54,8 @@ APPROVED = {
         'AsyncSearchClient',
         'MappingClient',
         'AsyncMappingClient',
+        'VectorMappingClient',  # #577 (PRD-D25): the clients of check_vector_search
+        'AsyncVectorMappingClient',
     },
     'datatables_backend.elasticsearch': {
         'SearchTable',
@@ -65,6 +67,8 @@ APPROVED = {
         'AsyncSearchClient',
         'MappingClient',
         'AsyncMappingClient',
+        'VectorMappingClient',  # #577 (PRD-D25): the clients of check_vector_search
+        'AsyncVectorMappingClient',
     },
     'datatables_backend.fastapi': {
         'DataTablesParams',

@@ -727,7 +727,9 @@ mapping in every index the table's `index` names, through `indices.get_field_map
 request would raise, and every one the mapping contradicts the declaration by, each with the declaration that fits, as
 `check_mapping` does (PRD-D8): an `index` that matches no index, a field that is not mapped or not a `knn_vector`, other
 dimensions, a `data_type` other than `float`, the `nmslib` engine (which refuses a filter inside the nearest-rows query),
-another space than `distance` names (with the `distance=` that fits), and a field mapped two ways across the indices.
+another space than `distance` names (with the `distance=` that fits, or for a space the library has no name for, the
+three it takes), and a field mapped two ways across the indices (naming how each index maps it); an Elasticsearch
+client raises `SchemaError` before any call (#578).
 A refusal of the call (403) logs one WARNING that names the index, as `check_mapping` does, and a mapping that reports
 no space (an older index that sets it as `index.knn.space_type`) logs one WARNING that `distance` is not checked. It
 returns False exactly when it logged a WARNING and True when it found nothing; a table without `vector_search` raises

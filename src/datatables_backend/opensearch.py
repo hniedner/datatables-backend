@@ -948,8 +948,10 @@ class SearchTable:
             problem for index, mapping in mappings.items() for problem in _vector_mismatch(declaration, index, mapping)
         ]
         if len({_vector_shape(mapping) for mapping in mappings.values()}) > 1:
+            each = '; '.join(f'"{index}" {_shape_text(mapping)}' for index, mapping in mappings.items())
             errors.append(
-                f'"{declaration.field}" is mapped two ways across the indices of "{self._index}": map it alike in each.'
+                f'"{declaration.field}" is mapped two ways across the indices of "{self._index}" ({each}): map it '
+                'alike in each.'
             )
         return errors
 
@@ -1520,6 +1522,17 @@ def _vector_shape(mapping: Mapping[str, object] | None) -> tuple[object, ...]:
         mapping.get('data_type'),
         method.get('engine'),
         _space(mapping),
+    )
+
+
+def _shape_text(mapping: Mapping[str, object] | None) -> str:
+    """How an index maps the vector field, as the finding of a field mapped two ways names it."""
+    if mapping is None:
+        return 'does not map it'
+    kind, dimension, data_type, engine, space = _vector_shape(mapping)
+    return (
+        f'maps a {kind} of {dimension} dimensions, data_type {data_type or "float"}, engine {engine or "default"}, '
+        f'space {space or "not reported"}'
     )
 
 
