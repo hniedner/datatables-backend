@@ -2634,8 +2634,8 @@ def test_the_library_answers_a_query_vector_under_a_forced_index_as_the_referenc
     index's answer, which on these tables is every usable matching row, ranked by distance and key, and which raises
     `SchemaError` when it holds fewer than `top_k` rows (a zero vector under cosine, counted but never indexed). Which
     side the library took is not seen, but the exact rows answered above the bound miss the `SchemaError`, so this
-    cannot pass before #571 (the example `short above the bound` of `FORCED_PINNED` makes sure one is drawn). Catches a short answer kept or answered with an error code, the side's count taken without
-    zero vectors, an answer above the bound that keeps a NULL or a zero vector, or one ranked by the scan."""
+    cannot pass before #571 (the example `short above the bound` of `FORCED_PINNED` makes sure one is drawn).
+    Catches a short answer kept or answered with an error code, the side's count taken without zero vectors, an answer above the bound that keeps a NULL or a zero vector, or one ranked by the scan."""
     check_nearest(vector_leg, *case_and_probe)
 
 
