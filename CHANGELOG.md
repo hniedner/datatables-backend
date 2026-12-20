@@ -5,12 +5,112 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-20
+
+This release lets a table run a search by meaning itself. On PostgreSQL with pgvector, `SQLTable` and `DjangoTable`
+take a declared vector column, `vector_search=VectorSearch('embedding', 1536)`, and `fetch` and `fetch_sync` take
+`query_vector=`, the vector of the user's words from the app's own model: the rows are at most `top_k` of those the
+base filter, the scope and every filter of the request leave, the nearest to the vector, nearest first when the request
+applies no order of its own (set `order: []` on the page). The filters apply inside the search, so a narrow filter
+still shows up to `top_k` rows, where a `ranked` list found beforehand (1.6.0) keeps only the listed rows that pass
+it. Up to `max_exact_rows` matching rows (10,000 by default) the nearest rows are exact; above it they are the answer
+of the adopter's vector index. On pgvector 0.8.x, which managed services ship, that answer needs one setting: at 0.8.x's
+defaults every request above `max_exact_rows` raises `SchemaError`, an unfiltered one too (40 candidates for a `top_k`
+of 100), until `hnsw.iterative_scan` is on. The usage guide gives it as a setup step, and the error names the
+statements. An optional check at start-up, `check_vector_search` on either table, reads the catalogue and the settings
+and reports what would break a request. The usage guide shows the declaration, the route and each step it needs;
+decision 029 records the spike and its measurements.
+
+New are one parameter (`query_vector`), one declaration (`VectorSearch`, with `field`, `dimensions`, `distance`,
+`top_k`, `max_exact_rows` and `extension_schema`), one table option (`vector_search`), two methods on `SQLTable` and
+`DjangoTable` (`check_vector_search`, `check_vector_search_sync`), three log events (the WARNINGs
+`datatables_nearest_rows_short`, `datatables_nearest_rows_lost` and `datatables_vector_search_check`), four requirements
+(PRD-D25, PRD-F49, PRD-O10, PRD-C21), the exception in goal 2, and changed rules PRD-C11, PRD-A6 and PRD-R8. No error
+code is added, and no pgvector Python package is needed. Not in this release: a `halfvec` column (#576), OpenSearch and
+Elasticsearch (#577, #578), several vectors per row (#579), and fusion with a text search (#580).
+
+**Upgrade impact:** nothing changes for a table without `vector_search`. A class of your own that a type checker
+matches against the `SyncTable` or `AsyncTable` Protocol keeps matching: `query_vector` is not in the Protocols.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Added
+
+- `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None, extension_schema=None)`,
+  passed as `vector_search=` to `SQLTable` (PRD-D25, #570, #573): the source's vector column, its length (1 to
+  16,000), the distance its index is built for (`'cosine'`, `'l2'`, `'inner_product'`: pgvector's `<=>`, `<->`,
+  `<#>`), the most rows one request keeps (1 to 1,000), the most matching rows for an exact answer (`None` means
+  10,000; at least `top_k`), and the schema pgvector is installed in when the search_path does not reach it. A
+  declaration that breaks a rule raises when it is built. First sentence of PRD-D25: "A table may declare one vector
+  column, with its dimensions and its distance, that a query vector is compared with."
+- `query_vector=` on `fetch` and `fetch_sync` of a table with `vector_search` (PRD-F49, #570). It is a filter of the
+  request: `recordsTotal` and the cache keys are unchanged, and `recordsFiltered` is the number of rows kept, at most
+  `top_k`. A row whose vector is NULL, or a zero vector under cosine, takes no part. The search text keeps its meaning,
+  so the route clears it once the vector answers it. The app's mistakes raise `TypeError` or `ValueError` before
+  anything is queried, with a message that never quotes the vector: another length than `dimensions`, an element that
+  is no real number, NaN, infinite or beyond what pgvector stores, a zero vector under cosine, `ranked` beside it, or
+  a unique key of several columns. A NumPy array passes without the library importing NumPy. On another database
+  than PostgreSQL the request raises `SchemaError` before any query, after those mistakes, so an app's tests on SQLite
+  find them. First sentence of PRD-F49: "A query vector passed to `fetch` for one request limits the rows of that
+  request to at most `top_k` rows, those the database finds nearest to it by the table's declared distance (PRD-C21),
+  among those the base filter, the scope and every filter of the request leave."
+- Nearest first (PRD-O10, #570): with no applied order the rows come nearest first, a tie broken by the unique key in
+  the key column's own order; with a column order the query vector only filters. First sentence: "With a query vector
+  and no applied order in the request, the rows come nearest first, a tie in distance broken by the unique key."
+- Exact up to `max_exact_rows` (PRD-C21, #571): a count of the matching rows with a vector, cut at the bound + 1,
+  decides. At or below it every matching row is measured and sorted; above it the query is the one the index serves,
+  and its answer is ranked again by distance and key. An index answer of fewer than `top_k` rows reads the
+  iterative-scan settings on the same connection: with neither `hnsw.iterative_scan` nor `ivfflat.iterative_scan` on
+  (or pgvector before 0.8.0) it raises `SchemaError`, whose message names both settings with their values, the
+  statements that turn one on and the floor 0.8.0; otherwise the rows found are kept and the WARNING
+  `datatables_nearest_rows_short` names the vector field and the bound. A short answer is never run again exactly.
+  First sentence: "On SQL, when at most `max_exact_rows` rows with a vector match a request's filters, the nearest rows
+  are exact; above it they are the database's answer under the adopter's index and settings."
+- The WARNING `datatables_nearest_rows_lost` (PRD-F49, #570): the page found fewer of the nearest rows by their key
+  than the search kept, which a row changed between the two statements does now and then, and a key column declared
+  with another type than the database stores does steadily. It gives the number lost and the key column.
+- SearchPanes within the nearest rows (PRD-R8, #572): with `cascade` or `viewTotal` and a query vector, a `count` is
+  taken within the request's nearest rows, and the `searchPanesLast` pane's within the nearest rows of the request
+  without its selection.
+- `DjangoTable` takes `vector_search=` and `query_vector=` (#573): the vector field is named as a column's `field`
+  names its own (a field, a forward path or an annotation); pgvector's `VectorField` works as it is.
+- `check_vector_search(source)` and `check_vector_search_sync(source)` on `SQLTable` (PRD-D25, #574), and on
+  `DjangoTable`, which takes a QuerySet and checks its database (#587): optional, at start-up, reading only the
+  catalogue and the settings. One `SchemaError` lists every finding by which a request can raise (another database, no
+  pgvector or one before 0.8.0, the extension in another schema than declared or off the search_path, a missing vector
+  column or one that is no `vector` of `dimensions`, both iterative scans off). The WARNING
+  `datatables_vector_search_check` names each finding that costs speed or that it could not check (no index, an index
+  for another distance, an index whose own scan is off while the other's is on, a `vector` column without dimensions,
+  a source that is no table, a view; on `DjangoTable`, a forward path or an annotation). It returns `False` exactly
+  when it logged a WARNING, and `True` when it found nothing.
+
+### Changed
+
+- PRD-C11: with a query vector, the nearest-rows query, the count that decides PRD-C21 and, for a short answer, the
+  reading of the setting may run before a refusal, beside the counts; the filtered count is the number of rows kept,
+  so `page_out_of_range` is decided by it. First sentence: "To decide PRD-C10, the filtered count, plus the total count
+  when PRD-C8 does not reuse it, may run before the page query; with a query vector, so may the nearest-rows query,
+  the count of matching rows that decides PRD-C21 and, for a short answer, the reading of the database's setting;
+  these are the only queries that may run before a refusal."
+- PRD-A6: "The page query is built entirely before anything runs; the queries of PRD-C11 run before it is sent, and
+  their results only fill its values or choose among statements already built." Before, only the count of PRD-C11
+  ran first.
+- PRD-R8: "In a request that filters nothing else, selecting an entry finds exactly its `total` rows, unless ..."
+  (before: "Selecting an entry finds exactly its `total` rows"), since a query vector is a filter too.
+- Goal 2: "Search by meaning (PRD-F49) exists only on the tables PRD-D25 names; it is not in the `SyncTable` /
+  `AsyncTable` Protocols." `MongoTable` has none; OpenSearch and Elasticsearch follow (#577, #578).
+
+Settled in review (decision 029): `search[value]` keeps its meaning beside a query vector, and the recipe clears it;
+the rows carry no score, the rank being their order (a score would be a wire contract that differs by distance and by
+engine); `top_k` is at most 1,000, 100 by default, and `max_exact_rows` 10,000 by default.
+
 ### Documentation
 
 - docs/usage.md shows a table that runs the search by meaning itself: the declaration, the route that passes
   `query_vector`, each step it needs, `top_k` and `max_exact_rows`, the index, the setting pgvector 0.8.x needs and
   the check at start-up. docs/databases.md adds pgvector's versions and bounds, and the WARNING
   `datatables_nearest_rows_lost`; docs/differences.md gives each difference of a search by meaning its reason (#575).
+- docs/django.md: DjangoTable's check, and where to run it (#587).
 
 ## [2.0.0] - 2026-12-20
 
