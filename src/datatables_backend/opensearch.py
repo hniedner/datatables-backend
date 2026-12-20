@@ -1570,10 +1570,11 @@ def _dense_space(mapping: Mapping[str, object]) -> object:
 
 
 def _dense_stored(index: str, field: str, mapping: Mapping[str, object]) -> str | None:
-    """An ``element_type`` other than ``float``, which a query vector of floats is not compared with, or a field
-    mapped ``index: false``, which no ``knn`` search reaches."""
+    """An ``element_type`` that holds no floats (``byte``, ``bit``), which a query vector of floats is not compared
+    with, or a field mapped ``index: false``, which no ``knn`` search reaches. ``bfloat16`` (Elasticsearch 9.3) holds
+    floats of less precision, as ``float`` does in full."""
     element_type = mapping.get('element_type', 'float')
-    if element_type != 'float':
+    if element_type not in ('float', 'bfloat16'):
         return f'In "{index}", "{field}" stores {element_type} vectors, and a query vector is floats: map it as float.'
     if mapping.get('index') is False:
         return f'In "{index}", "{field}" is mapped index: false, which no knn search reaches: map it index: true.'
@@ -1603,8 +1604,8 @@ _ELASTICSEARCH = _Engine(
     _dense_space,
     _dense_stored,
     _dense_shape,
-    # READ: Elasticsearch's get field mapping API page, "Required authorization"
-    'view_index_metadata or manage',
+    # READ 2026-12-20: the get field mapping API reference, "Required authorization"
+    'view_index_metadata',
 )
 
 
