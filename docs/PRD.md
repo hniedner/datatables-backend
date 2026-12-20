@@ -54,8 +54,8 @@ What exists (READ, researched 2026-11-19):
    SQLAlchemy 2 (async and sync), OpenSearch (async and sync clients), and Elasticsearch behind the same
    contract.
 2. A search, filter and order mean the same on every backend, and the same as DataTables' client-side search, except
-   where the database decides (section 5). Search by meaning (PRD-F49, PRD-F50) exists only on the tables PRD-D25 names; it is
-   not in the `SyncTable` / `AsyncTable` Protocols.
+   where the database decides (section 5). Search by meaning (PRD-F49, PRD-F50) exists only on the tables PRD-D25 names;
+   it is not in the `SyncTable` / `AsyncTable` Protocols.
 3. Every user mistake is found before the page is queried and answered with a stable code and a fixed text that never
    quotes the input.
 
@@ -1489,20 +1489,21 @@ callable from the text to its full-text query: a pair of a match condition and a
 On `SQLTable` both are SQL expressions over the source's columns, and `query` is called once, when the table is built,
 with a bind parameter in place of the text, so the text is always bound and the statement is cached as a query vector's
 is; a callable that raises, or returns no such pair, raises `TypeError` there, with a message that never shows what it
-returned. On `DjangoTable` both are Django expressions over the QuerySet's fields, built with the text on each request,
-which Django binds, and once when the table is built, so that a query that returns no pair raises `TypeError` and one
-that reads across a many-valued relation, which would repeat rows, `SchemaError` there; they are selected in a
-subquery of their own, so no cache key holds the text. The text half is the rows that match the condition under every filter, best score first, a tie
-broken by the unique key, at most `top_k`; the vector half is the nearest rows of PRD-F49 and PRD-C21. Each row of
-either half scores `1/(60 + place)` for each half it is in, its place counted from 1, the sum taken exactly; the rows
-kept are the `top_k` best. A row found by one half alone is kept, so a row without a usable vector can enter through
-the text half. It is a filter as a query vector is: `recordsTotal` and every cache key are unchanged, the shortcut of
-PRD-C8 is not taken, `recordsFiltered` is the number of rows kept, and a bounded filtered count (PRD-C20) cuts it. The
-text is the user's: it is read as the search text is, so a control character (PRD-F15) is answered `invalid_character`
-and more than 255 code points `value_too_long` (PRD-F14), before anything is sent; any other text that is empty once
-trimmed is no text. The app's text mistakes are found before the query vector's dialect is (PRD-D25). The search text keeps its meaning (PRD-F1). The app's mistakes raise `TypeError` before anything is queried:
-a query text on a table without `full_text_search`, one without a query vector, one beside `ranked`, or one that is no
-`str`.
+returned. On `DjangoTable` both are Django expressions over the QuerySet's fields and the table's `annotations`, built
+with the text on each request, which Django binds, and once when the table is built, so that a query that returns no
+pair raises `TypeError` and one that reads across a many-valued relation, which would repeat rows, `SchemaError` there;
+they are selected in a subquery of their own, so no cache key holds the text. The text half is the rows that match the
+condition under every filter, best score first, a tie broken by the unique key, at most `top_k`; the vector half is the
+nearest rows of PRD-F49 and PRD-C21. Each row of either half scores `1/(60 + place)` for each half it is in, its place
+counted from 1, the sum taken exactly; the rows kept are the `top_k` best. A row found by one half alone is kept, so a
+row without a usable vector can enter through the text half. It is a filter as a query vector is: `recordsTotal` and
+every cache key are unchanged, the shortcut of PRD-C8 is not taken, `recordsFiltered` is the number of rows kept, and a
+bounded filtered count (PRD-C20) cuts it. The text is the user's: it is read as the search text is, so a control
+character (PRD-F15) is answered `invalid_character` and more than 255 code points `value_too_long` (PRD-F14), before
+anything is sent; any other text that is empty once trimmed is no text. The app's text mistakes are found before the
+query vector's dialect is (PRD-D25). The search text keeps its meaning (PRD-F1). The app's mistakes raise `TypeError`
+before anything is queried: a query text on a table without `full_text_search`, one without a query vector, one beside
+`ranked`, or one that is no `str`.
 
 - **Reason:** A ranking by words finds the rows that name what the user typed, and the nearest rows find those that mean
   it; fusing the two by rank needs no common scale for their scores, and the key-free tie-break keeps the order the

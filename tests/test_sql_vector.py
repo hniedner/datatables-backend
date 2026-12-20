@@ -3440,6 +3440,54 @@ def test_a_djangotables_apps_mistake_with_a_query_text_raises_type_error_before_
     assert UNSHOWN not in str(error), error
 
 
+@pytest.mark.parametrize(('words', 'code'), [(' \x1f ', 'invalid_character'), (' ' * 256, 'value_too_long')])
+def test_a_djangotable_answers_a_blank_query_text_the_search_text_refuses_without_a_query_vector(
+    django_configured: None, words: str, code: str
+):
+    """PRD-F50, PRD-F14, PRD-F15: `DjangoTable` answers a blank text the search text's reading refuses with its code,
+    without a query vector, as `SQLTable` does, before any statement on `memory_one` (which holds no table) and without
+    calling the app's query with it. Catches the text dropped with the vector (answered as no text), a `TypeError` for
+    the user's text, and the app's query given a text the request refuses (which may raise in the app's code)."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    recorded = Recorded(django_at_position)
+    table = DjangoTable(
+        VecItem, ITEM_COLUMNS, vector_search=VectorSearch('v', 3), full_text_search=FullTextSearch(recorded)
+    )
+    rows = VecItem.objects.using('memory_one').all()
+    response = table.fetch_sync(request(*ITEM_NAMES), rows, **fused_text(words))
+    assert (response.errorCode, response.data) == (code, [])
+    assert words not in recorded.given
+
+
+def test_a_djangotable_full_text_query_reads_the_tables_annotations(django_configured: None):
+    """PRD-F50: the full-text query sees the rows as the table selects them, its `annotations` among them, the usual
+    Django form (annotate a search vector, then match it). Catches the text half built over the bare QuerySet, where
+    the annotation's name is unknown (`FieldError` when the table is built)."""
+    from django.db.models import Q
+    from django.db.models import Value
+    from django.db.models.functions import StrIndex
+    from django.db.models.functions import Upper
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import Book
+
+    def by_shout(text: str) -> tuple[Any, Any]:
+        return Q(shout__contains=text), StrIndex('shout', Value(text))
+
+    error = raised(
+        lambda: DjangoTable(
+            Book,
+            [Column('title'), Column('shout')],
+            annotations={'shout': Upper('title')},
+            vector_search=VectorSearch('title', 3),
+            full_text_search=FullTextSearch(by_shout),
+        )
+    )
+    assert error is None, repr(error)
+
+
 def fusion_row(key: int, label: str, team: str, vector: list[int] | None, active: bool | None) -> dict[str, Any]:
     return {'id': key, 'label': label, 'team': team, 'active': active, 'v': vector}
 

@@ -991,7 +991,7 @@ def read_query_text(text: object, *, declared: bool, vector: bool, ranked: bool)
         return None
     _query_text_taken(text, declared=declared)
     if not cast('str', text).strip():  # an empty box: none, unless the search text's reading refuses it (answered)
-        return cast('str', text) if _text_refused(cast('str', text)) else None
+        return cast('str', text) if refused_query_text(cast('str', text)) else None
     if ranked:
         raise TypeError(
             'query_text and ranked were both passed, and query_text is fused with a query_vector: pass query_vector '
@@ -1016,7 +1016,7 @@ def _query_text_taken(text: object, *, declared: bool) -> None:
         raise TypeError(f'query_text must be a str, not {type(text).__name__}: pass the text the user typed.')
 
 
-def _text_refused(text: str) -> bool:
+def refused_query_text(text: str) -> bool:
     """Whether the user's text is refused as the search text is: a control character, or more than
     ``MAX_VALUE_LENGTH`` code points (``check_query_text``), which wins over its being empty once trimmed."""
     return _control_character([text]) or len(text) > MAX_VALUE_LENGTH

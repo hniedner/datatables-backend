@@ -724,9 +724,9 @@ row not yet embedded can still be found by its words. `recordsFiltered` is the n
   `top_k`: 136 ms where a word matched 257,000 of 1,000,000 rows in decision 029. A GIN index on the `tsvector` serves
   the match.
 
-On `DjangoTable` the callable returns Django expressions over the QuerySet's fields and is called with the text on each
-request, which Django binds, and once when the table is built, to check it (one across a many-valued relation, which
-would repeat rows, raises `SchemaError`):
+On `DjangoTable` the callable returns Django expressions over the QuerySet's fields and the table's `annotations` and is
+called with the text on each request, which Django binds, and once when the table is built, to check it (one across a
+many-valued relation, which would repeat rows, raises `SchemaError`):
 
 ```python
 from django.contrib.postgres.search import SearchQuery, SearchRank

@@ -66,6 +66,8 @@ from sqlalchemy import Uuid
 from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import create_engine
+from sqlalchemy import false
+from sqlalchemy import literal
 from sqlalchemy import true
 from sqlalchemy.dialects import registry
 from sqlalchemy.dialects.mysql.mariadb import MariaDBDialect
@@ -80,6 +82,7 @@ from sqlalchemy.types import NullType
 
 from ._plan import MAX_OPTIONS
 from ._plan import read_query_text
+from ._plan import refused_query_text
 from .cache import check_cache_namespace
 from .columns import Column
 from .columns import FullTextSearch
@@ -148,12 +151,12 @@ class DjangoTable:
             ``VectorField``) is accepted. Under an annotation that aggregates, or for a ``distinct()`` QuerySet, the
             draw cannot use the index and sorts every row the filters leave (exact, and slower).
         full_text_search: As for ``SQLTable``, a ``FullTextSearch`` beside ``vector_search``, whose ``query`` takes the
-            text and returns a pair of Django expressions over the QuerySet's fields: the match condition (a ``Q`` or a
-            boolean expression) and the score, a higher score ranking better, such as ``SearchRank`` (PRD-F50). It is
-            called on each request with a query text, which Django binds, and once here with a text of its own, to
-            check what it returns. Raises ``TypeError`` unless a ``FullTextSearch`` or None, beside no
-            ``vector_search``, or when it returns no pair, and ``SchemaError`` when it reads across a many-valued
-            relation, which would repeat rows.
+            text and returns a pair of Django expressions over the QuerySet's fields and ``annotations``: the match
+            condition (a ``Q`` or a boolean expression) and the score, a higher score ranking better, such as
+            ``SearchRank`` (PRD-F50). It is called on each request with a query text, which Django binds, and once here
+            with a text of its own, to check what it returns. Raises ``TypeError`` unless a ``FullTextSearch`` or None,
+            beside no ``vector_search``, or when it returns no pair, and ``SchemaError`` when it reads across a
+            many-valued relation, which would repeat rows.
         row_hooks, max_options, options_cache, searchbuilder_options, max_filtered_count: As for ``SQLTable``.
     """
 
@@ -323,13 +326,24 @@ class DjangoTable:
         columns = [replace(column, field=self._aliases[column.name]) for column in self._columns]
         vector_path = self._vector if vector else None
         source = _selectable(self._values(queryset, vector_path), vector_path)
-        texts = None if not text or self._full_text is None else self._text_source(queryset, text)
         return self._sql_table(
             source,
             columns,
             vector_search=self._vector_search if vector else None,
-            full_text_search=None if texts is None else _selected_text(source, texts),
+            full_text_search=self._full_text_of(queryset, source, text),
         )
+
+    def _full_text_of(
+        self, queryset: QuerySet[Model], source: FromClause, text: str | None
+    ) -> FullTextSearch[tuple[ColumnElement[bool], ColumnElement[object]]] | None:
+        """SQLTable's full-text search for a request's ``text`` over ``source``: the text's match and score
+        (``_text_source``); for a text the request refuses (``refused_query_text``), one SQLTable answers before
+        reading it, so the app's query never sees it; none without a text."""
+        if not text or self._full_text is None:
+            return None
+        if refused_query_text(text):
+            return _REFUSED_TEXT
+        return _selected_text(source, self._text_source(queryset, text))
 
     def _text_source(self, queryset: QuerySet[Model], text: str) -> FromClause:
         """A query text's match condition and score by row key, as the app's ``query`` builds them, in a subquery of
@@ -342,7 +356,8 @@ class DjangoTable:
         full_text = cast('FullTextSearch[tuple[object, object]]', self._full_text)
         match, score = _django_pair(full_text.query(text))
         wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
-        values = queryset.values(**{_KEY: F('pk'), _TEXT_MATCH: wrapped, _TEXT_SCORE: score})
+        rows = _rows(queryset, grouped=self._grouped).annotate(**self._annotations)  # the rows as `_values` reads them
+        values = rows.values(**{_KEY: F('pk'), _TEXT_MATCH: wrapped, _TEXT_SCORE: score})
         query = cast('_Query', cast('object', values.query))
         if any(_reads_across(query, query.annotations[alias]) for alias in (_TEXT_MATCH, _TEXT_SCORE)):
             raise SchemaError(
@@ -400,6 +415,15 @@ def _django_pair(built: object) -> tuple[object, object]:
             "(match condition, score), such as (Q(search_vector=query), SearchRank('search_vector', query))."
         )
     return pair[0], pair[1]
+
+
+def _never_read(_: object) -> tuple[ColumnElement[bool], ColumnElement[object]]:
+    return false(), literal(0)
+
+
+#: The full-text search of a request whose text the search text's reading refuses (``refused_query_text``): SQLTable
+#: answers the mistake before any statement runs, so this pair is never read
+_REFUSED_TEXT = FullTextSearch(_never_read)
 
 
 def _selected_text(
