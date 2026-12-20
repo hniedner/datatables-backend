@@ -450,7 +450,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18@sha256:e754b839f447639b7004895f4d8a4bfcb4e9dbe3a1bc035f27f646562a16fd61
+        # postgres:18 plus pgvector 1.0.0 (decision 029): search by meaning's tests need the extension
+        image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
         env:
           POSTGRES_PASSWORD: dtb-test-only
           POSTGRES_DB: dtb
@@ -475,9 +476,13 @@ jobs:
         with:
           python-version: '3.14'
       - run: uv sync --locked --group containers
+      # pgvector in the test database (PRD-D25): the library creates no extension; tests/test_sql_vector.py and the
+      # reference property's vector leg need it
+      - run: PGPASSWORD=dtb-test-only psql -h localhost -U postgres -d dtb -c 'CREATE EXTENSION IF NOT EXISTS vector'
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_django.py
+          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_sql_vector.py
+          tests/test_reference_properties.py tests/test_django.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-postgresql
@@ -492,7 +497,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18@sha256:e754b839f447639b7004895f4d8a4bfcb4e9dbe3a1bc035f27f646562a16fd61
+        # postgres:18 plus pgvector 1.0.0 (decision 029): search by meaning's tests need the extension
+        image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
         env:
           POSTGRES_PASSWORD: dtb-test-only
           POSTGRES_DB: dtb
@@ -517,6 +523,9 @@ jobs:
         with:
           python-version: '3.14'
       - run: uv sync --locked --group containers
+      # pgvector in the test database (PRD-D25): the library creates no extension; tests/test_sql_vector.py and the
+      # reference property's vector leg need it
+      - run: PGPASSWORD=dtb-test-only psql -h localhost -U postgres -d dtb -c 'CREATE EXTENSION IF NOT EXISTS vector'
       # Django 5.2, the oldest the django extra supports, where the psycopg leg runs the locked 6.x: DjangoTable and
       # the reference property through it on PostgreSQL (#498). Django connects through psycopg 3, which the
       # containers group installs beside psycopg2; `--no-sync` keeps this Django.
@@ -524,7 +533,8 @@ jobs:
       - run: uv run --no-sync python -c "import django; assert django.__version__ == '5.2', django.__version__"
       - run: >-
           uv run --no-sync pytest --cov=datatables_backend --cov-branch --cov-report=
-          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py tests/test_django.py
+          tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_sql_vector.py
+          tests/test_reference_properties.py tests/test_django.py
       # DjangoTable on the oldest SQLAlchemy too, whose psycopg2 dialect its psycopg2 route subclasses (#501); the
       # minimum-versions job has no PostgreSQL
       - run: uv pip install sqlalchemy==2.0.31

@@ -54,7 +54,8 @@ What exists (READ, researched 2026-11-19):
    SQLAlchemy 2 (async and sync), OpenSearch (async and sync clients), and Elasticsearch behind the same
    contract.
 2. A search, filter and order mean the same on every backend, and the same as DataTables' client-side search, except
-   where the database decides (section 5).
+   where the database decides (section 5). Search by meaning (PRD-F49) exists only on the tables PRD-D25 names; it is
+   not in the `SyncTable` / `AsyncTable` Protocols.
 3. Every user mistake is found before the page is queried and answered with a stable code and a fixed text that never
    quotes the input.
 
@@ -656,6 +657,36 @@ not supported.
   orders an array by its least or greatest element and `[]` before a missing value, which breaks PRD-O2, so the column
   is not sorted by. A list entry counts rows, as a SearchPanes count is the rows a selection finds. One row shape per
   column lets a client join it in its `render`.
+- **Priority:** should
+
+#### PRD-D25
+
+A table may declare one vector column, with its dimensions and its distance, that a query vector is compared with.
+
+The declaration is `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None,
+extension_schema=None)`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with pgvector 0.8.0 or later
+(measured on 0.8.7, tested on 1.0.0; #571 adds a 0.8.7 leg), and `DjangoTable` over it; `MongoTable` and
+`SearchTable` have no `vector_search` (the search engines follow, #577, #578). `field` is the source's name for the
+vector column, as `Column.field` names a column's (it is never shown), and a source without it raises `SchemaError`
+when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000 (pgvector's largest),
+declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
+library's names for pgvector's `<=>`, `<->` and `<#>`. `top_k` is the most rows one request ranks, a whole number from
+1 to 1,000. `max_exact_rows` is the most rows a request may match for its nearest rows to be exact (PRD-C21); `None`,
+the default, means 10,000; any other value is a whole number of at least `top_k`. `extension_schema` is the schema
+pgvector is installed in; `None`, the default, lets the search_path find it, and a schema set qualifies the distance
+operator and the vector type in every statement. A declaration that breaks one of these rules, or names an empty
+`field` or `extension_schema`, raises `TypeError` or `ValueError` when it is built. A `fetch` with a query vector on
+another dialect raises `SchemaError` before any query, naming PostgreSQL with pgvector, after the app's mistakes of
+PRD-F49, so that an app's own tests on SQLite find those. A column that is no pgvector `vector` of `dimensions`, or an
+extension the search_path does not find while `extension_schema` is unset, fails in the database at the first request,
+as any schema mistake the source does not show does; the read-only declaration check (#574) reports each. The library
+needs no pgvector Python package, creates no extension and no index, and sets no pgvector setting. A `halfvec` column
+is not supported yet (#576).
+
+- **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters
+  inside the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows
+  match further down. pgvector is the most used of these engines. A declared length and schema cost no query per
+  request; the defaults and the bounds are measured in [decision 029](decisions/029-search-by-meaning.md).
 - **Priority:** should
 
 ### 4.3 Filtering and search (F)
@@ -1335,14 +1366,43 @@ normalizer changes. The search reads the matching rows from the first, at most `
 page is cut from those. The global search text is matched as always (PRD-F1): a list does not replace it.
 
 - **Reason:** A semantic search (a vector store, a pgvector query, a reranker) answers with the keys of the rows it
-  found, best first, the one form every store, model and text-chunk layout can produce; the library cannot run that
-  search, which needs a model and a layout only the app knows. As `scope`, the same keys would shrink `recordsTotal`,
+  found, best first, the one form every store, model and text-chunk layout can produce; the library runs such a
+  search only where the vectors live in the table's own database (PRD-F49). As `scope`, the same keys would shrink `recordsTotal`,
   write a cache entry for every list and lose the order. The backend stays the authority: a stale, deleted or other
   tenant's key shows no row, because the base filter and the scope still apply. The cap is the bound of one list
   (PRD-F38), and the budget counts the keys, so the largest request the bounds allow is still answered on every engine
   (decision 005). The search text stays because nothing is switched off silently; an app that answered the text itself
   clears it before `fetch`. The owner's decisions of 2026-12-19 (#547); each backend's design and its measurements
   are [decision 028](decisions/028-ranked-keys.md).
+- **Priority:** should
+
+#### PRD-F49
+
+A query vector passed to `fetch` for one request limits the rows of that request to at most `top_k` rows, those the
+database finds nearest to it by the table's declared distance (PRD-C21), among those the base filter, the scope and
+every filter of the request leave.
+
+The vector is the keyword argument `query_vector` of `fetch` and `fetch_sync` on a table that declares a vector column
+(PRD-D25). It is a filter of the request, not a limit: `recordsTotal` is unchanged, the shortcut of PRD-C8 is not
+taken, and no cache key changes (PRD-C15, PRD-C19); `recordsFiltered` is the number of rows kept, at most `top_k`,
+never the number of rows the filters leave; a bounded filtered count (PRD-C20) cuts it at `max_filtered_count`. `None`, the default, adds nothing. A row without a usable vector (NULL, or
+a zero vector under cosine, whose distance is not a number) takes no part. The search text keeps its meaning (PRD-F1):
+a query vector does not replace it, as a key list does not. The table's unique key is one column of the kinds
+PRD-F48 takes, checked as it checks them, and the rows are found again by it. The app's mistakes raise `TypeError` or
+`ValueError` before anything is queried, with a message that never quotes the vector: a query vector for a table
+without a vector column, or together with `ranked`; a vector that is not a sized, ordered iterable of real numbers (a
+`str`, `bytes`, a mapping, a set, an element that is no `numbers.Real` or is a `bool`, such as text or a nested
+sequence, is refused, with a message that names `.tolist()`; each element is read through `float()`, so a NumPy array
+passes without the library importing NumPy); a length other than `dimensions`; an element
+that is NaN, infinite, or larger in magnitude than 3.4028235e38, the largest value pgvector stores; a zero vector
+under cosine; a unique key of several columns or of a kind PRD-F48 refuses.
+
+- **Reason:** With a key list from outside (PRD-F48) the request's filters narrow only the keys the app found, so a
+  narrow filter can leave a short or empty page while more relevant rows exist; inside the database the filters apply
+  before the nearest rows are picked. The app passes the vector, so the library calls no model, and every page, sort
+  and pane click reuses it. The number is the rows kept, because the matching rows are not what the user sees, and a
+  pager would offer pages the search cannot fill. pgvector's own error on an oversized element would carry the bound
+  filter values into the exception. Decision 029 (#553) holds the measurements.
 - **Priority:** should
 
 ### 4.4 Ordering (O)
@@ -1460,6 +1520,22 @@ count (PRD-C20) the pages are the first N matches in the list's order.
   not as it was indexed (#551).
 - **Priority:** should
 
+#### PRD-O10
+
+With a query vector and no applied order in the request, the rows come nearest first, a tie in distance broken by the
+unique key.
+
+No applied order is PRD-O9's case. The database orders the rows kept by their distance, then by the key, so a tie
+follows the key column's own order (PRD-O6). With an applied order the query vector only filters, and the rows kept
+are ordered as PRD-O3 and PRD-O8 say. With a bounded filtered count (PRD-C20) the pages are the first
+`max_filtered_count` rows of those kept in the request's order: nearest first, or the applied order.
+
+- **Reason:** The distance is the search's answer, and a column order the user chose wins, as with a key list
+  (PRD-O9); a page that wants the nearest first sets `order: []`, or the route clears `params.order`. The database
+  breaks ties because the exact rows and the index's rows must come in one order whichever a request takes (PRD-C21),
+  and an index returns rows slightly out of distance order (decision 029).
+- **Priority:** should
+
 ### 4.5 Counts and paging (C)
 
 #### PRD-C1
@@ -1559,7 +1635,10 @@ in the reverse of the order they come in.
 #### PRD-C11
 
 To decide PRD-C10, the filtered count, plus the total count when PRD-C8 does not reuse it, may run before the page
-query; these are the only queries that may run before a refusal. On every backend they also run first for a request
+query; with a query vector, so may the nearest-rows query, the count of matching rows that decides PRD-C21 and, for
+a short answer, the reading of the database's setting; these are the only queries that may run before a refusal.
+With a query vector the filtered count is the number of rows kept (PRD-F49), so `page_out_of_range` is decided by
+it. On every backend they also run first for a request
 for all rows (`length` `-1`, PRD-P13), which the filtered count decides and, on OpenSearch, sizes. The filtered count
 is a `_count` of the search's own query, so it is exact whatever a search's total says (PRD-C9).
 
@@ -1742,12 +1821,41 @@ counts (PRD-R8) stay exact, so a pane can show a count above N.
   (PRD-C10) counts from the true end, so `SearchTable` takes no bound.
 - **Priority:** should
 
+#### PRD-C21
+
+On SQL, when at most `max_exact_rows` rows with a vector match a request's filters, the nearest rows are exact; above
+it they are the database's answer under the adopter's index and settings.
+
+A count of the rows the filters leave whose vector is not NULL, cut at `max_exact_rows` + 1, decides. At or below the
+bound the nearest rows are computed for every matching row and sorted, so no index orders them; they are the `top_k`
+smallest distances, ties broken by the key (PRD-O10). Above it the nearest-rows query is the one an index serves, and
+the database's answer is ranked as PRD-O10 says. An answer of fewer than `top_k` rows above the bound reads the
+index's iterative-scan settings (`hnsw.iterative_scan`, `ivfflat.iterative_scan`) in a second statement on the same
+connection: when neither is on, or neither is known (pgvector before 0.8.0), the request raises `SchemaError`, whose
+message names both settings with the values the server gave (`off`, or not set), how to set them for the role or the
+database, and the floor 0.8.0; otherwise the rows
+found are kept, `recordsFiltered` is their number, and the WARNING `datatables_nearest_rows_short` names the table's
+vector field and the `max_exact_rows` in effect. With one setting on and the other off, a short answer is kept, as
+the library cannot tell which index answered. A short answer is never run again exactly, and gets no error code. The
+rule holds for every nearest-rows query of a request, the `searchPanesLast` pane's of PRD-R8 included. Above the
+bound, any full answer can miss some of the true nearest rows, most under a filter that selects a region of the
+vectors (section 5).
+
+- **Reason:** The exact rows are always right and, with an index serving the filter, cost under ~40 ms up to ~10,000
+  matching rows; an approximate index under a filter can silently lose rows or come back short. pgvector 0.8.x, which
+  managed services ship, leaves its iterative scan off, so a filtered answer holds at most `hnsw.ef_search` rows: an
+  error naming the setting is the fix, where a short page would hide it. An exact rerun above the bound has no
+  bounded cost, and a client could trigger it; the user cannot fix a short answer, so it is no user error (PRD-E2).
+  The library sets no pgvector setting: a setting changes the app's own vector queries too. The measurements are
+  [decision 029](decisions/029-search-by-meaning.md).
+- **Priority:** should
+
 ### 4.6 Errors (E)
 
 #### PRD-E1
 
 A request the user can fix is answered, not raised: the response carries an `error` text and an `errorCode`. Its
-`recordsTotal` and `recordsFiltered` are 0 and its `data` is empty, even when the counts of PRD-C11 ran before the
+`recordsTotal` and `recordsFiltered` are 0 and its `data` is empty, even when the queries of PRD-C11 ran before the
 refusal; only `page_out_of_range` carries the real counts (PRD-C12).
 
 - **Reason:** The user changes the filter; the app needs no error handling for it.
@@ -1998,7 +2106,10 @@ not a member's name); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`
 that hold the value under the base filter and the scope. `count` equals `total` unless `searchPanes_options` sets
 `cascade` or `viewTotal` (PRD-F47); then it is the rows that hold the value under the whole request, every filter
 included, except that in the list of the pane `searchPanesLast` names that pane's own selection is left out. When the
-request filters nothing, `count` equals `total` and no count is read. Counts are read on each request that filters
+request filters nothing, `count` equals `total` and no count is read. With `cascade` or `viewTotal` and a query
+vector (PRD-F49), the request's filters include it: a `count` is taken within the request's nearest rows, and in the list of the pane
+`searchPanesLast` names within the nearest rows of the request without that pane's selection, one more nearest-rows
+query; so a `count` of 3 can be followed by more rows when the entry is selected (section 5). Counts are read on each request that filters
 and never cached, and an entry no row under the request holds has `count` 0. On SQL the list is read with its counts,
 the two groupings joined on the value so that the database compares them, whatever spelling a collation names a group
 by. On OpenSearch the counts are attached to the list's entries: a value the list does not hold (a list from an
@@ -2006,7 +2117,7 @@ options cache, PRD-C19) is not counted, and a column whose counts hold more valu
 when its list does. The rows PRD-F47's empty option
 finds are one entry `{label: '', value: null}`, listed when there are any. Entries are in ascending order of the value
 (numbers as numbers, `-Infinity` first and `NaN` last, as PostgreSQL orders them; text by code point), the empty entry
-last. Selecting an entry finds exactly its `total` rows, unless PRD-F14 or PRD-F15 refuses its value, PRD-F25 refuses
+last. In a request that filters nothing else, selecting an entry finds exactly its `total` rows, unless PRD-F14 or PRD-F15 refuses its value, PRD-F25 refuses
 it as a NaN or an infinity (`invalid_number`), or the list comes from an options cache (PRD-C19). A column with more
 entries than the table's `max_options` (default 1000) gets no list, and the library logs the WARNING
 `datatables_too_many_options` naming the column and `max_options` when it reads the column; a list is never cut. A
@@ -2089,9 +2200,12 @@ Constructors do no I/O.
 
 #### PRD-A6
 
-The page query is built entirely before anything runs, apart from the count of PRD-C11.
+The page query is built entirely before anything runs; the queries of PRD-C11 run before it is sent, and their results
+only fill its values or choose among statements already built.
 
-- **Reason:** With PRD-E7, a filter error is never a half-run query.
+- **Reason:** With PRD-E7, a filter error is never a half-run query. The counts size OpenSearch's page and choose its
+  reversed sort (PRD-C10), and the nearest rows' keys enter SQL's page as one bound value (PRD-F49), so every mistake
+  that needs no query is still found before the first one runs.
 - **Priority:** must
 
 #### PRD-A7
@@ -2795,6 +2909,30 @@ decides. Each difference is stated here; every other answer is the same.
   the table is built.
   - **Between:** `DjangoTable` and `SQLTable`
   - **Requirement:** PRD-J1, PRD-C18
+- A search by meaning (PRD-F49) exists only on a table that declares a vector column, and only `SQLTable` on
+  PostgreSQL with pgvector and `DjangoTable` over it take one; it is not in the `SyncTable` and `AsyncTable`
+  Protocols. A vector search engine's neighbour query has no portable form, and the search engines follow (#577,
+  #578).
+  - **Between:** PostgreSQL with pgvector, and the other backends
+  - **Requirement:** PRD-D25, PRD-F49
+- A row without a vector (not yet embedded, NULL) or with a zero vector under cosine is left out of a search by meaning
+  even when it matches every filter, and `recordsFiltered` is never more than `top_k`: the search keeps the nearest
+  rows, not the matching ones.
+  - **Between:** A search by meaning and the other filters
+  - **Requirement:** PRD-F49
+- Above `max_exact_rows`, the nearest rows are the index's answer: any full answer can miss some of the true nearest
+  rows, most under a filter that selects a region of the vectors (a mean of 65 to 86% kept in decision 029's region
+  cells, and a single query kept as few as none), the rows can change when a filter takes the count across the bound
+  or when `top_k` changes, and an answer the index cut short keeps fewer rows. On pgvector 0.8.x with its iterative
+  scan off, which managed services ship, a filtered answer above the bound comes back short at the defaults, so such
+  a request raises while one below the bound works.
+  - **Between:** A request at or below `max_exact_rows`, and one above it
+  - **Requirement:** PRD-C21
+- With `cascade` or `viewTotal`, a SearchPanes `count` under a query vector is counted within the nearest rows; selecting the entry takes the nearest
+  rows again under the new filter, so a `count` of 3 can be followed by up to `top_k` rows. A search value never does
+  that.
+  - **Between:** A search by meaning and the other filters
+  - **Requirement:** PRD-R8
 
 ## 6. Risks
 
