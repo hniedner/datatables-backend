@@ -1327,7 +1327,8 @@ column, matched on its keyword field, takes a `str`, and a number column declare
 `short`, `integer`, `long`, `unsigned_long`) an `int` (not a `bool`) within that kind's range. A list for any other
 key column (a float kind, a `scaled_float`, a number column that declares no kind, a date, a boolean) and a key of
 another kind, a `uuid.UUID` included, raise `TypeError`; a whole number outside the kind's range, text that does not
-encode as UTF-8 and a list longer than the table's `max_result_window` raise `ValueError`, before anything is queried.
+encode as UTF-8 and more different keys than the table's `max_result_window` raise `ValueError`, before anything is
+queried.
 Each key is a clause of its own that names the key's place, and a row ranks at the first place the cluster reports
 it matched, whatever its source holds: a number in a keyword field, text in a number field, a value the field's
 normalizer changes. The search reads the matching rows from the first, at most `max_result_window` of them, and the
@@ -2744,8 +2745,9 @@ decides. Each difference is stated here; every other answer is the same.
   - **Requirement:** PRD-F48
 - On OpenSearch and Elasticsearch a row of a ranked list ranks at the place of the key the cluster matched, also
   where its key field's normalizer matched another spelling, which SQL and MongoDB rank after every listed key; a
-  UUID key is passed as text, as a keyword field holds it, where SQL takes a `uuid.UUID` (docs/databases.md).
-  - **Between:** OpenSearch and SQL
+  UUID key is passed as text, as a keyword field holds it, where SQL and MongoDB take a `uuid.UUID`
+  (docs/databases.md).
+  - **Between:** OpenSearch and the other backends
   - **Requirement:** PRD-F48, PRD-O9
 - On MongoDB a field that holds an array is not supported unless its column is declared `many=True` (PRD-D24): a
   filter matches its elements one by one, a list leaves the document out, and an empty array sorts before a missing

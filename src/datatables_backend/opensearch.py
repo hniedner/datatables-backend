@@ -1133,6 +1133,7 @@ def _text_key(place: int, key: object) -> str:
             f'ranked[{place}] is of type {type(key).__name__}, and a key of a string key column is a str: pass each '
             'key as the text its field holds (str(key) for a number or a UUID).'
         )
+    key = str.__str__(key)  # a subclass's own methods do not decide what is sent
     try:
         _ = key.encode()
     except UnicodeEncodeError:
@@ -1140,7 +1141,7 @@ def _text_key(place: int, key: object) -> str:
             f'ranked[{place}] is text that does not encode as UTF-8 (it holds a lone surrogate), which no field '
             'holds: pass each key as the text its field holds.'
         ) from None
-    return str.__str__(key)
+    return key
 
 
 def _whole_key(kind: str, bounds: tuple[int, int]) -> Callable[[int, object], object]:
@@ -1154,12 +1155,13 @@ def _whole_key(kind: str, bounds: tuple[int, int]) -> Callable[[int, object], ob
                 f'ranked[{place}] is of type {type(key).__name__}, and a key of a number key column of kind {kind} '
                 'is an int: pass int(key) for a whole number held in another type.'
             )
+        key = int.__int__(key)  # a subclass's own comparisons do not decide what is sent
         if not low <= key <= high:
             raise ValueError(
                 f'ranked[{place}] is a whole number outside the range of {kind}, {low} to {high}, which no document '
                 'of the key field holds: leave it out.'
             )
-        return int.__int__(key)
+        return key
 
     return whole
 

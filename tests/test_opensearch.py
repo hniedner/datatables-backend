@@ -6074,6 +6074,25 @@ def kind_of_key(kind: NumberKind | None, *named: str) -> RankedMistake:
     return RankedMistake([1], TypeError, named, keyed_by(column), ('n', 'label'))
 
 
+class Unencoded(str):
+    """Text whose own ``encode`` claims any text encodes, as a subclass of the app's might."""
+
+    __slots__ = ()
+
+    def encode(self, encoding: str = 'utf-8', errors: str = 'strict') -> bytes:
+        return b''
+
+
+class Agreeable(int):
+    """A whole number whose own comparisons say it is within any range."""
+
+    def __le__(self, other: object) -> bool:
+        return True
+
+    def __ge__(self, other: object) -> bool:
+        return True
+
+
 def out_of_range(kind: NumberKind, key: int) -> RankedMistake:
     """A list whose second key ``key`` is outside ``kind``'s range: a `ValueError` naming its place, the kind and the
     range."""
@@ -6153,6 +6172,16 @@ RANKED_SEARCH_MISTAKES = [
     pytest.param(
         RankedMistake(['a', 'kept-secret\ud800'], ValueError, ('ranked[1]', 'UTF-8'), unsaid=('kept-secret',)),
         id='text with a lone surrogate',
+    ),
+    pytest.param(
+        RankedMistake(['a', Unencoded('x\ud800')], ValueError, ('ranked[1]', 'UTF-8')),
+        id='text whose own encode hides a lone surrogate',
+    ),
+    pytest.param(
+        RankedMistake(
+            [1, Agreeable(2**70)], ValueError, ('ranked[1]', 'integer'), keyed_by_number('integer'), ('n', 'label')
+        ),
+        id='a whole number whose own comparisons hide that it is out of range',
     ),
     pytest.param(RankedMistake([f'k{number}' for number in range(257)], ValueError, ('256',)), id='257 keys'),
     pytest.param(

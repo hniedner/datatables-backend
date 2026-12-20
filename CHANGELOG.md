@@ -24,11 +24,11 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   is refused for a database whose codec options hold a `TypeDecoder` or a `document_class` other than PyMongo's own,
   and for a key column declared `many=True`.
 - `SearchTable` takes `ranked=` too (#551), for OpenSearch and Elasticsearch. The key column's declared type decides a
-  key's kind: a `str` for a string column, matched on its keyword field, and an `int` within the range of a
-  whole-number kind (`byte` to `unsigned_long`); any other key column refuses a list, and so does a table whose
-  `max_result_window` is shorter than the list. Each key is a named `term` clause, and a row ranks at the place of the
-  key the cluster reports it matched, so a row ranks at its key's place whatever its `_source` holds, a value its
-  key field's normalizer matched included. The `SyncTable` and `AsyncTable` Protocols take `ranked=` now.
+  key's kind: a `str` for a string column, matched on its keyword field, and an `int` within the range of a whole-number
+  kind (`byte` to `unsigned_long`); any other key column refuses a list, and so does a list of more different keys than
+  the table's `max_result_window`. Each key is a named `term` clause, and a row ranks at the place of the key the
+  cluster reports it matched, so a row ranks at its key's place whatever its `_source` holds, a value its key field's
+  normalizer matched included. The `SyncTable` and `AsyncTable` Protocols take `ranked=` now.
 
 ### Documentation
 
