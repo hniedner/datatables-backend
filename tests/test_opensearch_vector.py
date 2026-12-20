@@ -666,6 +666,16 @@ def test_a_document_outside_the_scope_never_comes_back_for_a_hit_that_shares_its
     assert response.recordsFiltered == 4
 
 
+def test_a_document_inside_the_scope_that_shares_a_hits_id_takes_its_place_a_stated_limit():
+    """PRD-F49, section 5 (today's result, pinned): a twin of the hit `a0`'s `_id` in another index, inside the scope
+    and with no vector, passes the page's `ids` query and its filters, so it takes a nearest row's place unnoticed:
+    `k5` drops out and no row is logged lost. A page that tells the indices apart turns this red: then pin the fix."""
+    twin = replace(stored('doc-2', 'a0', 'blue', 'b', None), index='docs-2')
+    response = vector_table().fetch_sync(request(*NAMES), Cluster([twin, *DOCUMENTS]), scope=SCOPE, **nearest(QUERY))
+    assert 'a0' in row_keys(response)
+    assert response.recordsFiltered == 4
+
+
 def asked(max_length: int, *, start: int = 0, length: int = -1) -> DTParams:
     """A request of `NAMES` read under ``max_length``, for all rows unless ``length`` says otherwise."""
     columns = [{'data': name, 'searchable': True, 'orderable': True} for name in NAMES]
@@ -788,6 +798,21 @@ async def test_searchpanes_counts_are_read_within_the_nearest_rows_and_the_last_
         (name, value) for name, entries in pane_counts(plain).items() for value, (total, count) in entries.items()
         if total != count
     ] == []  # fmt: skip
+
+
+@THROUGH
+async def test_a_query_vector_alone_is_a_filter_whose_nearest_rows_the_counts_are_read_within(through: str):
+    """PRD-R8, PRD-F49: in the cascade mode a query vector with no other filter still filters, so the counts are read
+    within its 3 nearest documents (k1, k2, k3) and each `total` stays every document's. Catches the counts skipped
+    as for an unfiltered request (each count its total), the most common request of a search by meaning."""
+    client = cluster(through, PANE_DOCUMENTS)
+    response = await fetched(vector_table(vector={'top_k': 3}), request(*NAMES, **CASCADE), client, **nearest(QUERY))
+    assert row_keys(response) == ['k1', 'k2', 'k3']
+    assert pane_counts(response) == {
+        'team': {'blue': (2, 1), 'green': (1, 0), 'red': (3, 2)},
+        'active': {'false': (2, 2), 'true': (4, 1)},
+    }
+    assert len(draws(client)) == 1
 
 
 # -- the declaration check, `check_vector_search` and `check_vector_search_sync` (PRD-D25) ---------------------------
@@ -1001,6 +1026,20 @@ def test_a_mapping_that_reports_no_space_returns_false_and_warns_that_distance_i
     [record] = caplog.records
     assert (record.levelname, record.getMessage().split(':')[0]) == ('WARNING', 'datatables_vector_search_check')
     assert 'distance' in record.getMessage(), record.getMessage()
+
+
+def test_a_mapping_of_a_trained_model_returns_false_and_warns_that_dimensions_is_not_checked(
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-D25: a `knn_vector` mapped by a trained model (`model_id`) holds no `dimension` of its own: the check
+    returns False and logs one WARNING `datatables_vector_search_check` that `dimensions` is not checked. Catches the
+    missing dimension raised as other dimensions, whose fix would read `dimensions=None`."""
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    model = {key: value for key, value in knn_mapping().items() if key != 'dimension'} | {'model_id': 'trained'}
+    assert check(mappings({'docs-1': model})) is False
+    [record] = caplog.records
+    assert (record.levelname, record.getMessage().split(':')[0]) == ('WARNING', 'datatables_vector_search_check')
+    assert 'dimensions' in record.getMessage(), record.getMessage()
 
 
 async def test_the_check_of_a_table_without_vector_search_raises_type_error_before_any_call():

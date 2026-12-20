@@ -21,6 +21,10 @@ past 9999).
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
   ([decision 029](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)), a cut answer looks the same as
   fewer matches.
+- On OpenSearch the nearest documents are found again by `_id`, which is unique per index only: over several indices
+  whose `_id`s repeat, a document that shares a nearest one's `_id` and passes the request's filters can take its
+  place on the page and in the counts, unnoticed (one outside the scope never does). Telling them apart needs the index
+  in every query of the page, which this release does not send.
 - On OpenSearch the mapping's space ranks the documents, and no request names `distance`: a `distance` the mapping
   contradicts goes unnoticed until `check_vector_search` runs, which raises for it.
 - The search keeps the nearest rows, not the matching ones: a row without a vector (not yet embedded) or with a zero

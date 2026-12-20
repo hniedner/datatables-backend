@@ -933,11 +933,11 @@ class SearchTable:
                 'a pattern that matches one.'
             )
         errors = self._vector_errors(declaration, mappings)
-        unspaced = _not_spaced(declaration.field, mappings)
+        unchecked = _unchecked(declaration.field, mappings)
         if errors:
             listed = '\n'.join(f'- {problem}' for problem in errors)
             raise SchemaError(f'The mapping of "{self._index}" does not fit vector_search:\n{listed}')
-        return not unspaced
+        return not unchecked
 
     def _vector_errors(
         self, declaration: VectorSearch, mappings: Mapping[str, Mapping[str, object] | None]
@@ -1068,10 +1068,11 @@ class SearchTable:
         count: _CountBody = {'query': _all(limits)}
         flipped = _sort(request, self._unique_key, flip=True) if counted else []
         cached = exact_json(limits) if self._total_cache is not None else None  # None: the request is not cached
-        asked = counts_asked(params, filtered=request.filtered)
+        # A query vector filters: its count is the draw's, the total is counted, and so are the panes (PRD-F49, PRD-R8)
+        filters = request.filtered or vector is not None
+        asked = counts_asked(params, filtered=filters)
         last_pane = _last_pane(request, [*limits, *listed], clauses)
-        # A query vector filters: its count is the draw's, and the total is counted (PRD-F49)
-        filtered = count if request.filtered or vector is not None else None
+        filtered = count if filters else None
         nearest = None if vector is None else self._nearest(vector, must, last_pane, (request, lists))
         return _Request(
             search=search,
@@ -1486,19 +1487,26 @@ def _vector_mappings(answer: object, field: str) -> dict[str, Mapping[str, objec
     return found
 
 
-def _not_spaced(field: str, mappings: Mapping[str, Mapping[str, object] | None]) -> list[str]:
-    """The indices whose mapping of the vector field reports no space, so ``distance`` is not checked, each logged as
-    a WARNING."""
-    unspaced = [index for index, mapping in mappings.items() if mapping is not None and _space(mapping) is None]
-    for index in unspaced:
+def _unchecked(field: str, mappings: Mapping[str, Mapping[str, object] | None]) -> list[tuple[str, str, str]]:
+    """What a ``knn_vector`` mapping of the vector field leaves unreported, by index, so the declaration is not
+    checked for it (``_UNREPORTED``), each logged as a WARNING."""
+    found = [
+        (index, what, declared)
+        for index, mapping in mappings.items()
+        if mapping is not None and mapping.get('type') == 'knn_vector'
+        for what, declared, reported in _UNREPORTED
+        if reported(mapping) is None
+    ]
+    for index, what, declared in found:
         log.warning(
-            'datatables_vector_search_check: the mapping of "%s" in "%s" reports no space, so distance is not '
-            'checked: the rows are ranked by the space the index sets.',
+            'datatables_vector_search_check: the mapping of "%s" in "%s" reports no %s, so %s is not checked.',
             field,
             index,
+            what,
+            declared,
             extra={'vector_field': field, 'index': index},
         )
-    return unspaced
+    return found
 
 
 def _method(mapping: Mapping[str, object]) -> Mapping[str, object]:
@@ -1551,9 +1559,19 @@ def _vector_mismatch(declaration: VectorSearch, index: str, mapping: Mapping[str
     return [problem for problem in found if problem is not None]
 
 
+def _dimension(mapping: Mapping[str, object]) -> object:
+    """A ``knn_vector`` mapping's dimension; None for one a trained model holds (``model_id``)."""
+    return mapping.get('dimension')
+
+
+#: What a ``knn_vector`` mapping may leave unreported, with the declaration then not checked and how it is read: a
+#: space the index sets (``index.knn.space_type``), and a dimension a trained model holds
+_UNREPORTED = (('space', 'distance', _space), ('dimension', 'dimensions', _dimension))
+
+
 def _dimension_mismatch(declaration: VectorSearch, index: str, mapping: Mapping[str, object]) -> str | None:
-    dimension = mapping.get('dimension')
-    if dimension == declaration.dimensions:
+    dimension = _dimension(mapping)
+    if dimension is None or dimension == declaration.dimensions:
         return None
     return (
         f'In "{index}", "{declaration.field}" has {dimension} dimensions, and vector_search declares '

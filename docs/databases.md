@@ -841,6 +841,26 @@ values, and it sees nothing else.
   `nested` field matches nothing is INFERRED from the documentation of the `nested` type, not run.
 - **Requirement:** PRD-F48, PRD-O9.
 
+### A search by meaning counts its hits, and its filters go inside the `knn` clause
+
+- **What you see:** with a query vector (PRD-F49), `SearchTable` sends one search whose query is a query-level `knn`
+  clause of `k` = `top_k`, every filter of the request inside it, sorted by `_score` and then the key, and counts its
+  hits: `recordsFiltered` is their number. The answer's `hits.total` is not read, as it counts about `k` per shard, nor
+  is an aggregation on that search or a `_count` of it, which count the same. A draw of fewer than `top_k` hits is
+  kept as found: without a count of the matching documents, a cut answer looks the same as fewer matches. The
+  `nmslib` engine refuses a filter inside the `knn` clause, so `check_vector_search` reports it. A field mapped
+  without a space ranks by the index's default (`l2`), and an older index may set it as `index.knn.space_type`, which
+  the field mapping does not show: the check then logs that `distance` is not checked.
+- **What to do:** index the vector field with `lucene` (recall 0.98 to 1.0 under every filter measured) or `faiss`,
+  and declare `distance` as the mapping's space; run `check_vector_search` at start-up.
+- **How it is known:** MEASURED in decision 029's spike on 100,000 documents
+  ([the section](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)): the recall by engine, the
+  aggregation and `_count` of a `knn` search counting `k` times the shards, and the sort by `_score` and the key
+  ordering every run of equal scores (219 of 219). CI's OpenSearch legs (3.10.0, 2.19.7) run the draw, a filter
+  inside it, a client order and the check on `dtb-test-docs-vector` (`tests/test_opensearch_live.py`). That `nmslib`
+  refuses the filter, and which mappings report no space, are INFERRED from OpenSearch's documentation, not run.
+- **Requirement:** PRD-D25, PRD-F49, PRD-C21.
+
 ### Sorting on the document `_id` is deprecated
 
 - **What you see:** a sort on `_id` is accepted on a default cluster (`indices.id_field_data.enabled` is `true`),

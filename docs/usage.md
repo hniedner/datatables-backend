@@ -641,8 +641,9 @@ No request names the distance: the mapping's space ranks the documents, so a `di
 unnoticed without the check below, and the documents come ranked by the mapping's space. One search draws the `top_k`
 nearest documents with every filter of the request, the `base_filter` and the `scope` inside its `knn` clause, sorted
 by the score and then the key; the page and the SearchPanes counts find them again by `_id` under the same filters,
-so a document of another index that shares an `_id` never comes back. Any `unique_key` serves, one of several columns
-too.
+so a document outside the scope never comes back for one that shares its `_id` in another index. Over several indices
+whose `_id`s repeat, a document inside the scope can take a nearest one's place, unnoticed: keep `_id`s unique across
+the indices `index` names. Any `unique_key` serves, one of several columns too.
 
 The answer is the engine's at every size, so `max_exact_rows` raises when the table is built, as do
 `extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window`. Lucene's recall was 0.98 to 1.0
@@ -660,8 +661,8 @@ if not await documents.check_vector_search(client):  # check_vector_search_sync 
 One `indices.get_field_mapping` call reads the field in every index `index` names. One `SchemaError` lists every
 finding, each with the declaration that fits: no index matches, or the field is not mapped, no `knn_vector`, of other
 dimensions, of a `data_type` other than `float`, under `nmslib`, of another space than `distance` names, or mapped two
-ways across the indices. The WARNING `datatables_vector_search_check` names an index whose mapping reports no space,
-where `distance` is not checked, and a refusal (403) of the call, which needs the privilege
+ways across the indices. The WARNING `datatables_vector_search_check` names an index whose mapping reports no space
+or no dimension (a trained model's), where `distance` or `dimensions` is not checked, and a refusal (403) of the call, which needs the privilege
 `indices:admin/mappings/fields/get`. It returns `False` exactly when it logged a WARNING (PRD-D25). An Elasticsearch
 client raises `SchemaError` for now, and so does a request with a query vector.
 

@@ -731,7 +731,8 @@ another space than `distance` names (with the `distance=` that fits, or for a sp
 three it takes), and a field mapped two ways across the indices (naming how each index maps it); an Elasticsearch
 client raises `SchemaError` before any call (#578).
 A refusal of the call (403) logs one WARNING that names the index, as `check_mapping` does, and a mapping that reports
-no space (an older index that sets it as `index.knn.space_type`) logs one WARNING that `distance` is not checked. It
+no space (an older index that sets it as `index.knn.space_type`) or no dimension (a trained model's, `model_id`) logs
+one WARNING that `distance` or `dimensions` is not checked. It
 returns False exactly when it logged a WARNING and True when it found nothing; a table without `vector_search` raises
 `TypeError`.
 
@@ -1450,7 +1451,8 @@ default, adds nothing. A row without a usable vector (NULL, or a zero vector und
 number) takes no part. The search text keeps its meaning (PRD-F1): a query vector does not replace it, as a key list
 does not. On SQL the table's unique key is one column of the kinds PRD-F48 takes, checked as it checks them, and the
 rows are found again by it; on `SearchTable` they are found again by the hit's `_id` under the request's filters, so
-a document outside the scope never comes back for one that shares its `_id` in another index. The app's mistakes raise `TypeError` or `ValueError` before anything is queried, with a message that
+a document outside the scope never comes back for one that shares its `_id` in another index (one inside it can,
+section 5). The app's mistakes raise `TypeError` or `ValueError` before anything is queried, with a message that
 never quotes the vector: a query vector for a table without a vector column, or together with `ranked`; a vector that is
 not a sized, ordered iterable of real numbers (a `str`, `bytes`, a mapping, a set, an element that is no `numbers.Real`
 or is a `bool`, such as text or a nested sequence, is refused, with a message that names `.tolist()`; each element is
@@ -3010,6 +3012,12 @@ decides. Each difference is stated here; every other answer is the same.
   (decision 029).
   - **Between:** A search by meaning and a vector store's own answer
   - **Requirement:** PRD-O10
+- On `SearchTable` the nearest documents are found again by `_id`, which is unique per index only: over several
+  indices whose `_id`s repeat, a document that shares a nearest one's `_id` and passes the request's filters can take
+  its place on the page and in the counts, unnoticed (one outside the scope never does). Telling them apart needs the
+  index in every query of the page, which this release does not send.
+  - **Between:** A table over one index, and one over several whose `_id`s repeat
+  - **Requirement:** PRD-F49
 
 ## 6. Risks
 
