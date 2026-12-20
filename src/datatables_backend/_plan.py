@@ -1021,9 +1021,10 @@ def _vector_element(place: int, value: object, vector_type: VectorType) -> float
 
 
 def _stored(number: float, vector_type: VectorType) -> float | None:
-    """``number``, at most ``LARGEST_VECTOR_ELEMENT`` in magnitude, as pgvector stores it: rounded to float4 and, under
-    ``'halfvec'``, then to half precision, as pgvector reads the text (decision 029); None where halfvec cannot hold
-    it."""
+    """``number``, at most ``LARGEST_VECTOR_ELEMENT`` in magnitude, rounded to float4 and, under ``'halfvec'``, then to
+    half precision, as pgvector reads the text (decision 029); None where halfvec cannot hold it. Whether pgvector
+    refuses the element or stores 0 is decided alike; the value itself can differ at a float4 midpoint, as pgvector
+    rounds the decimal text and this the float, which only that decision reads."""
     single: float = struct.unpack('f', struct.pack('f', number))[0]
     if vector_type == 'vector':
         return single

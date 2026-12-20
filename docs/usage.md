@@ -627,7 +627,8 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
 - The rows carry no score: the rank is their order while the request applies none.
 - `ranked` and `query_vector` are not passed together (`TypeError`).
 - The check takes an expression index over the vector column of the right type and operator class as serving, also one
-  whose expression is more than the plain cast (`l2_normalize(...)`), which no request uses.
+  whose expression is more than the plain cast (`l2_normalize(...)`), which no request uses. It reports an index with a
+  WHERE clause as serving no request, since it serves only one whose filters imply that clause.
 - The unique key is one column of the kinds `ranked` takes (whole numbers, text, UUIDs): the rows are found again by
   it, and another key raises at `fetch` (PRD-F49).
 - With SearchPanes' `cascade` or `viewTotal`, a count is taken within the nearest rows, and a click on the entry

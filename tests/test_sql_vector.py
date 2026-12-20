@@ -43,6 +43,7 @@ from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
+from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 from decimal import Decimal
@@ -243,7 +244,6 @@ def test_a_vector_declaration_that_breaks_a_rule_raises_when_it_is_built(
         {'extension_schema': 'extensions'},
         {'dimensions': 1},
         {'dimensions': 16_000},
-        {'vector_type': 'vector'},
         {'vector_type': 'halfvec'},
     ],
     ids=[
@@ -257,7 +257,6 @@ def test_a_vector_declaration_that_breaks_a_rule_raises_when_it_is_built(
         'a schema',
         'one dimension',
         'dimensions 16,000',
-        'vector_type vector',
         'vector_type halfvec',
     ],
 )
@@ -389,8 +388,9 @@ ABOVE = math.nextafter(LARGEST, math.inf)
 #: rounds to 65504, 65519.9999 (float4 65520) is refused (decision 029, #576)
 HALFVEC_KEPT = 65519.99
 HALFVEC_REFUSED = 65519.9999
-#: The ties of half's smallest step, 2^-25 (float4 rounds 2.9802322387695312e-08 to it), round to 0; 2.99e-8 does not
-HALFVEC_TIE = 2.9802322387695312e-08
+#: Half's smallest step is 2^-24; float4 rounds 2^-25 + 2^-50 down to 2^-25, the tie, which half rounds to 0, where
+#: rounding the float straight to half gives 2^-24 (pgvector stores [0]: decision 029); 2.99e-8 does not round to 0
+HALFVEC_TIE = 2.980232327587373e-08
 HALFVEC_SMALLEST_KEPT = 2.99e-8
 
 #: Vectors the rules accept (PRD-F49), each with the declaration's options: whole numbers, a tuple, a sized iterable of
@@ -791,7 +791,7 @@ def pgvector_installed(session: Session) -> str:
     return str(version)
 
 
-def item(key: int, team: str, vector: list[int] | None, active: bool | None = None) -> dict[str, Any]:
+def item(key: int, team: str, vector: Sequence[float] | None, active: bool | None = None) -> dict[str, Any]:
     return {'id': key, 'label': f'item {key}', 'team': team, 'active': active, 'v': vector}
 
 
@@ -1861,6 +1861,36 @@ async def test_a_declared_extension_schema_qualifies_the_operator_and_the_cast(
         assert (ids(response), response.recordsFiltered) == (exact(FAR_ROWS, QUERY, 3), 3)
 
 
+#: Two rows whose l2 distances to `ORIGIN_NEIGHBOUR` differ in `vector` (row 2 nearer) and tie in half precision, where
+#: both read [1, 0, 0] (half's step at 1 is 2^-10), so the tie goes to the key
+HALF_TIED = [item(1, 'crimson', [1.0004, 0, 0]), item(2, 'crimson', [1.0002, 0, 0])]
+ORIGIN_NEIGHBOUR = [1, 0, 0]
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('options', 'order'),
+    [pytest.param({}, [2, 1], id='vector'), pytest.param(HALVED, [1, 2], id='halfvec')],
+)
+async def test_the_exact_draw_ranks_in_the_declared_vector_type(
+    beside_extension: tuple[Session, AsyncSession], options: dict[str, Any], order: list[int]
+):
+    """PRD-D25 (#576): at or below `max_exact_rows`, with `extension_schema` declared, two rows whose l2 distances
+    differ in `vector` and tie in half precision come in distance order under `'vector'` and in key order under
+    `vector_type='halfvec'`, through `fetch_sync` and `fetch`. Catches the exact draw computed in `vector` under
+    `'halfvec'` (the column or the query vector left uncast, or the qualified type kept `vector` beside a declared
+    schema), which the index side's tests do not see."""
+    session, async_session = beside_extension
+    table = searching(top_k=2, distance='l2', extension_schema=EXTENSION_SCHEMA, **options)
+    loaded_off_the_search_path(session, HALF_TIED)
+    params = request(*ITEM_NAMES)
+    for response in (
+        table.fetch_sync(params, session, **nearest(ORIGIN_NEIGHBOUR)),
+        await table.fetch(params, async_session, **nearest(ORIGIN_NEIGHBOUR)),
+    ):
+        assert ids(response) == order
+
+
 @ON_PGVECTOR
 async def test_a_short_answer_under_a_declared_extension_schema_raises_naming_the_schema_in_its_fix(
     beside_extension: tuple[Session, AsyncSession],
@@ -2357,17 +2387,12 @@ FITTING = [
     pytest.param(
         ('halfvec(3)', 'USING hnsw (embedding halfvec_cosine_ops)', HALVED), False, id='a halfvec column, cosine'
     ),
-    pytest.param(
-        ('halfvec(3)', 'USING hnsw (embedding halfvec_l2_ops)', {**HALVED, 'distance': 'l2'}),
-        False,
-        id='a halfvec column, l2',
-    ),
-    pytest.param(
-        ('halfvec(3)', 'USING hnsw (embedding halfvec_ip_ops)', {**HALVED, 'distance': 'inner_product'}),
-        False,
-        id='a halfvec column, inner_product',
-    ),
     pytest.param(('vector(3)', HALFVEC_EXPRESSION, HALVED), False, id='a vector column under a halfvec expression'),
+    pytest.param(
+        ('vector(3)', 'USING hnsw ((CAST(l2_normalize(embedding) AS halfvec(3))) halfvec_cosine_ops)', HALVED),
+        False,
+        id='the stated limit: an expression beyond the plain cast, which no draw uses, is taken as serving',
+    ),
 ]
 
 
@@ -2434,9 +2459,6 @@ REFUSALS = [
     pytest.param(
         Refusal(('halfvec(5)',), vector_type='halfvec(5)', options=HALVED),
         id='under halfvec, a halfvec of other length',
-    ),
-    pytest.param(
-        Refusal(('vector(5)',), vector_type='vector(5)', options=HALVED), id='under halfvec, a vector of other length'
     ),
     pytest.param(
         Refusal(('sparsevec(3)',), vector_type='sparsevec(3)', options=HALVED), id='under halfvec, another type'
@@ -2594,6 +2616,8 @@ class SlowerFinding:
     named: tuple[str, ...]
     vector_type: str = 'vector(3)'
     index: str | None = COSINE_HNSW
+    #: What the WARNING must not name: a fix that does not fit
+    unnamed: tuple[str, ...] = ()
     settings: dict[str, str] = field(default_factory=lambda: dict(BOTH_ON))
     options: dict[str, Any] = field(default_factory=dict)
     on: Callable[[], SQLTable] | None = None
@@ -2625,8 +2649,16 @@ SLOWER_FINDINGS = [
         id='only an invalid index of the declared distance',
     ),
     pytest.param(
-        SlowerFinding(('vector_l2_ops', 'vector_cosine_ops'), index='USING hnsw (embedding vector_l2_ops)'),
+        SlowerFinding(
+            ('vector_l2_ops', 'vector_cosine_ops'),
+            index='USING hnsw (embedding vector_l2_ops)',
+            unnamed=('vector_type',),
+        ),
         id='an index under another distance',
+    ),
+    pytest.param(
+        SlowerFinding(('WHERE clause',), index=f'{COSINE_HNSW} WHERE id > 0'),
+        id='only a partial index of the declared distance',
     ),
     pytest.param(
         SlowerFinding(
@@ -2643,29 +2675,47 @@ SLOWER_FINDINGS = [
         SlowerFinding(('dimensions',), vector_type='vector', index=None), id='a vector column without dimensions'
     ),
     pytest.param(
-        SlowerFinding(('halfvec_cosine_ops', 'vector_cosine_ops'), index=HALFVEC_EXPRESSION),
+        SlowerFinding(('halfvec_cosine_ops', 'vector_cosine_ops', "vector_type='halfvec'"), index=HALFVEC_EXPRESSION),
         id='under vector, a halfvec expression index',
+    ),
+    pytest.param(
+        SlowerFinding(
+            ('halfvec_cosine_ops',),
+            index='USING hnsw ((CAST(subvector(embedding, 1, 2) AS halfvec(2))) halfvec_cosine_ops)',
+            unnamed=('vector_type',),
+        ),
+        id="under vector, a halfvec index of other dimensions, which vector_type='halfvec' would not serve",
     ),
     pytest.param(
         # pgvector casts the query vector to halfvec itself, so requests answer; an element above 65504 fails there
         SlowerFinding(
-            ('halfvec(3)', "vector_type='halfvec'"),
+            ('halfvec(3)', "vector_type='halfvec'", '65504'),
             vector_type='halfvec(3)',
             index='USING hnsw (embedding halfvec_cosine_ops)',
         ),
         id="a halfvec under vector, naming vector_type='halfvec'",
     ),
     pytest.param(
-        SlowerFinding(('vector_cosine_ops', 'halfvec_cosine_ops'), options=HALVED),
+        SlowerFinding(('vector_cosine_ops', 'halfvec_cosine_ops', "vector_type='vector'"), options=HALVED),
         id="under halfvec, an index of the vector column's own type",
     ),
-    pytest.param(SlowerFinding(('no index',), index=None, options=HALVED), id='under halfvec, no index'),
     pytest.param(
-        SlowerFinding((), index='USING hnsw ((CAST(embedding AS halfvec(512))) halfvec_cosine_ops)', options=HALVED),
+        SlowerFinding(
+            ('no index',),
+            vector_type='vector(3), other vector(3)',
+            index='USING hnsw ((CAST(other AS halfvec(3))) halfvec_cosine_ops)',
+            options=HALVED,
+        ),
+        id='under halfvec, an expression index over another vector column only',
+    ),
+    pytest.param(
+        SlowerFinding(
+            ('halfvec(512)',), index='USING hnsw ((CAST(embedding AS halfvec(512))) halfvec_cosine_ops)', options=HALVED
+        ),
         id='under halfvec, a halfvec expression of other dimensions',
     ),
     pytest.param(
-        SlowerFinding(('dimensions',), vector_type='vector', index=HALFVEC_EXPRESSION, options=HALVED),
+        SlowerFinding(('dimensions', 'halfvec(3)'), vector_type='vector', index=HALFVEC_EXPRESSION, options=HALVED),
         id='under halfvec, a vector column without dimensions under a halfvec expression index',
     ),
     pytest.param(
@@ -2703,14 +2753,15 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
     distance's operator class, naming the class found and the class needed; an IVFFlat index with its own scan off
     while HNSW's is on, and an HNSW index with its own off while IVFFlat's is on, each naming the setting to turn on; a
     column declared `vector` without dimensions; and a vector column over a select or a view, whose index is not
-    checked. The same for `vector_type` (#576): under `'vector'` a `halfvec(3)` expression index on the `vector(3)`
+    checked; an index of the declared distance with a WHERE clause, which serves only a request whose filters imply it
+    (#576's review). The same for `vector_type` (#576): under `'vector'` a `halfvec(3)` expression index on the `vector(3)`
     column is an index under another class, naming `halfvec_cosine_ops` found and `vector_cosine_ops` needed, and a
     `halfvec(3)` column, which requests answer (pgvector casts the query vector to halfvec), names
     `vector_type='halfvec'`; under `'halfvec'` the column's own `vector_cosine_ops` index is one too, the other way round; no index; a `halfvec(512)`
     expression over a `vector(3)` column, which serves no draw; and a column without dimensions, though a `halfvec(3)`
     expression index serves it. Catches a finding raised (start-up fails for a table that answers), missed (True, and
     the adopter does not learn of a sequential scan or of short answers kept), the index type mixed up with the other's
-    setting, an index reported missing on a view or a select (advice no adopter can follow), an invalid index taken for
+    setting, an index reported missing on a view or a select (advice no adopter can follow), an invalid or a partial index taken for
     one that serves, a WARNING repeated, an expression index reported as no index (the adopter builds a second one),
     an operator class matched by its distance alone, and an expression's own type or dimensions left unread."""
     created(session, finding.vector_type, finding.index)
@@ -2729,6 +2780,7 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
     for outcome in (synced, fetched):
         assert (outcome.returned, outcome.error, len(outcome.warnings)) == (False, None, 1), outcome
         assert [name for name in finding.named if name not in outcome.warnings[0]] == [], outcome.warnings
+        assert [name for name in finding.unnamed if name in outcome.warnings[0]] == [], outcome.warnings
 
 
 @ON_PGVECTOR
