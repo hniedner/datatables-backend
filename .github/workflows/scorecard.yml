@@ -22,6 +22,7 @@ concurrency:
 jobs:
   analysis:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Scorecard supports only the default branch.
     if: github.event.repository.default_branch == github.ref_name
     permissions:

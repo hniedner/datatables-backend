@@ -28,9 +28,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
+# Every job of every workflow stops after 15 minutes, about three times the slowest (Oracle, about 5); GitHub's own limit
+# is six hours, which a lost runner would hold. scripts/test_ci_gate.py checks that no job lacks one.
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,6 +46,7 @@ jobs:
 
   types:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,6 +57,7 @@ jobs:
 
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -99,6 +104,7 @@ jobs:
   # job scans the history.
   pre-commit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,6 +119,7 @@ jobs:
   # the head's first parent lacks, as the `coverage` job falls back to HEAD~1.
   commits:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -141,6 +148,7 @@ jobs:
   # job.
   release-version:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -159,6 +167,7 @@ jobs:
   # Nothing is uploaded or deployed here; release.yml builds the site again from the tag and deploys it.
   docs-site:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,6 +181,7 @@ jobs:
   # GITLEAKS_VERSION, GITLEAKS_SHA256 and the gitleaks rev in .pre-commit-config.yaml move together.
   secrets:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       GITLEAKS_VERSION: '8.30.1'
       GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -198,6 +208,7 @@ jobs:
   # opensearch-py its AsyncOpenSearch and elasticsearch-py its AsyncElasticsearch's transport.
   install-isolation:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -295,6 +306,7 @@ jobs:
   # ran in.
   dist:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -322,6 +334,7 @@ jobs:
   dist-check:
     needs: dist
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -369,6 +382,7 @@ jobs:
   # with `uv pip check`, and asserts its versions.
   minimum-versions:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -448,6 +462,7 @@ jobs:
   # SQLite. Images are pinned by digest; the passwords are for these throwaway containers only.
   postgresql:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         # postgres:18 plus pgvector 1.0.0 (decision 029): search by meaning's tests need the extension
@@ -495,6 +510,7 @@ jobs:
   # and the oldest Django the django extra supports.
   postgresql-psycopg2-asyncpg:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         # postgres:18 plus pgvector 1.0.0 (decision 029): search by meaning's tests need the extension
@@ -555,6 +571,7 @@ jobs:
   # alone, on psycopg 3.
   postgresql-pgvector-0-8:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
@@ -596,6 +613,7 @@ jobs:
 
   mysql:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       mysql:
         image: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
@@ -636,6 +654,7 @@ jobs:
   # mysqlclient has no async form, so the async half stays aiomysql. It builds from source, so it is a group of its own.
   mysql-mysqlclient:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       mysql:
         image: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
@@ -690,6 +709,7 @@ jobs:
   # these two already run, and on Linux it builds from source against MariaDB Connector/C (no Linux wheel on PyPI).
   mariadb:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       mariadb:
         image: mariadb:12.3@sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3
@@ -730,6 +750,7 @@ jobs:
   # and DjangoTable, as Django's MySQL backend serves MariaDB through mysqlclient alone (#502).
   mariadb-mysqlclient:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       mariadb:
         image: mariadb:12.3@sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3
@@ -782,6 +803,7 @@ jobs:
   # has no async driver, so DTB_SQL_ASYNC_URL is not set and the async tests skip, saying so (tests/conftest.py).
   duckdb:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       DTB_SQL_URL: duckdb:///dtb_test.duckdb
       DTB_SQL_DIALECT: duckdb
@@ -812,6 +834,7 @@ jobs:
   # the multi-architecture index of 23.26.4-slim-faststart.
   oracle:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       oracle:
         image: gvenzl/oracle-free:23.26.4-slim-faststart@sha256:cebd977833411a42170777d8e9ccf616a028a2bb137ae96498354ab6c7510268
@@ -851,6 +874,7 @@ jobs:
   # One leg per SQL Server release the library is tested on: 2025, the current one, and 2022.
   sqlserver:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -935,6 +959,7 @@ jobs:
   opensearch:
     name: opensearch (${{ matrix.version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -991,6 +1016,7 @@ jobs:
   elasticsearch:
     name: elasticsearch (${{ matrix.version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -1055,6 +1081,7 @@ jobs:
   mongodb:
     name: mongodb (${{ matrix.version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -1107,6 +1134,7 @@ jobs:
       [tests, postgresql, postgresql-psycopg2-asyncpg, postgresql-pgvector-0-8, mysql, mysql-mysqlclient, mariadb,
        mariadb-mysqlclient, duckdb, oracle, sqlserver, opensearch, elasticsearch, mongodb]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1148,6 +1176,7 @@ jobs:
        minimum-versions, postgresql, postgresql-psycopg2-asyncpg, postgresql-pgvector-0-8, mysql, mysql-mysqlclient,
        mariadb, mariadb-mysqlclient, duckdb, oracle, sqlserver, opensearch, elasticsearch, mongodb, coverage]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       passed: ${{ steps.passed.outputs.passed }}
     steps:
