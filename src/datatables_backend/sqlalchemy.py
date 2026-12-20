@@ -800,9 +800,10 @@ class SQLTable:
     def _nearest(
         self, vector: _Query, rows: _Rows, request: Plan, dialect: Dialect, window: tuple[int, int]
     ) -> tuple[_Nearest, _Rows | None]:
-        """A query vector's draw (``_Nearest``) over ``rows``, the request's rows under the base filter, the scope and
-        its conditions, and the page's statement over them, None for a page of no row (PRD-F49, PRD-C21, PRD-O10,
-        decision 029).
+        """A query vector's draw (``_Nearest``) over ``rows``, the rows under the base filter, the scope and the
+        conditions it is drawn under (the request's, or the pane ``searchPanesLast`` names without its selection:
+        PRD-R8), and the page's statement over them, None for a page of no row (PRD-F49, PRD-C21, PRD-O10, decision
+        029).
 
         Both draws compute the distance to the vector, bound as text and cast to pgvector's type, and keep the rows
         whose distance is a number: neither NULL nor NaN (a zero vector under cosine), which sorts above every number.

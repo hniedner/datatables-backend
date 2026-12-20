@@ -1711,8 +1711,9 @@ async def test_the_last_panes_own_draw_takes_the_index_above_the_bound_and_raise
     selection, has 60 rows, so the index serves it, and with both iterative scans off and a candidate list of one row
     it comes back short (asserted on the same draw in raw SQL): `fetch_sync` and `fetch` raise `SchemaError`, as a
     short draw of the request does. Catches the last pane counted within the request's draw, its own draw taken on
-    the request's side (exact, which finds 3 rows), and an index draw of the pane without the check of a short draw
-    (a page whose counts hide the setting that cut them)."""
+    the request's side (exact, which finds 3 rows), an index draw of the pane without the check of a short draw (a
+    page whose counts hide the setting that cut them), and the pane's draw taken in SearchPanes' default mode, where
+    no count is read (the default-mode request of `short_pane_draw` then raises)."""
     table = team_panes()
     short_pane_draw(session, table, SCAN_OFF)
     await set_locally_async(async_session, SCAN_OFF)
@@ -1750,3 +1751,48 @@ async def test_the_last_panes_short_draw_with_a_scan_on_is_kept_counted_as_found
         assert {entry['value']: entry['total'] for entry in team} == {'blue': 54, 'crimson': 6}
         assert sum(entry['count'] for entry in team) == len(found), team
     assert len(short_answers(caplog)) == 2
+
+
+#: `DISTINCT_FAR` and `DISTINCT_NEAR` with 6 rows active, 4 `crimson` and 2 `blue`: under `active` true, at the bound
+#: of 6, a draw is exact
+ACTIVE_FEW = [
+    {**row, 'active': row['id'] in (1, 2, 3, 4, 7, 8)} for row in [*DISTINCT_FAR, *DISTINCT_NEAR]
+]  # fmt: skip
+#: The draw an index serves under `active` true, in raw SQL
+ACTIVE_DRAW = text('SELECT id FROM dtb_test_vec_items WHERE active ORDER BY v <=> CAST(:q AS vector) LIMIT :k')
+
+
+@ON_PGVECTOR
+async def test_the_last_panes_own_draw_keeps_the_other_filters_and_their_side(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-R8, PRD-C21: the last pane's own draw leaves out only that pane's selection. With team `crimson` selected
+    last and `active` true beside it in the cascade mode, `top_k` 3 over a bound of 6, the team pane's own draw runs
+    over the 6 active rows (4 `crimson`, 2 `blue`), so it is exact and answers through `fetch_sync` and `fetch`: team's
+    counts within its 3 nearest active rows (blue 2, crimson 1), totals every row's. The index is forced with both
+    iterative scans off, under which a draw the index serves comes back short both over every row and under `active`
+    alone (asserted in raw SQL), and so raises. Catches the pane's own draw taken without the other filters (over 60
+    rows, the index's side) and one taken on the index's side whatever the count of its rows."""
+    table = SQLTable(
+        items,
+        [Column('id'), Column('team', options=True), Column('active', options=True)],
+        vector_search=VectorSearch('v', 3, top_k=3, max_exact_rows=6),
+    )
+    loaded(session, ACTIVE_FEW, index=True)
+    set_locally(session, SCAN_OFF)
+    for draw in (UNFILTERED_DRAW, ACTIVE_DRAW):
+        cut = session.execute(draw, {'q': vector_literal(QUERY), 'k': 3}).scalars().all()
+        precondition(len(cut) < 3, f'the forced index found 3 rows: the test would not see the index side ({cut})')
+    await set_locally_async(async_session, SCAN_OFF)
+    params = request(
+        'id', 'team', 'active', searchPanes={'team': ['crimson'], 'active': ['true']}, searchPanesLast='team', **CASCADE
+    )
+    responses = [
+        table.fetch_sync(params, session, **nearest(QUERY)),
+        await table.fetch(params, async_session, **nearest(QUERY)),
+    ]
+    crimson_active = [row for row in ACTIVE_FEW if row['team'] == 'crimson' and row['active']]
+    for response in responses:
+        assert ids(response) == exact(crimson_active, QUERY, 3)
+        team = {entry['value']: (entry['total'], entry['count']) for entry in listed(response)['team']}
+        assert team == {'blue': (54, 2), 'crimson': (6, 1)}
