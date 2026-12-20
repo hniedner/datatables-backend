@@ -301,19 +301,18 @@ type MappingClient = _SyncParamsCaps | _SyncFieldsCaps
 type AsyncMappingClient = _AsyncParamsCaps | _AsyncFieldsCaps
 
 
-#: What the vector check asks of a client's ``indices``: ``get_field_mapping`` with the defaults, which opensearch-py
-#: takes through ``params`` (its decorator reads them) and elasticsearch-py as the keyword ``include_defaults``
-#: (``_ask_field_mapping``)
-class _ParamsMappings(Protocol):
-    def get_field_mapping(self, *, fields: str, index: str, params: Mapping[str, str]) -> object: ...
+#: What the vector check asks of a client's ``indices``: ``get_field_mapping``, on Elasticsearch with the keyword
+#: ``include_defaults`` (``_ask_field_mapping``)
+class _PlainMappings(Protocol):
+    def get_field_mapping(self, *, fields: str, index: str) -> object: ...
 
 
 class _DefaultsMappings(Protocol):
     def get_field_mapping(self, *, fields: str, index: str, include_defaults: bool) -> object: ...
 
 
-class _AsyncParamsMappings(Protocol):
-    def get_field_mapping(self, *, fields: str, index: str, params: Mapping[str, str]) -> Awaitable[object]: ...
+class _AsyncPlainMappings(Protocol):
+    def get_field_mapping(self, *, fields: str, index: str) -> Awaitable[object]: ...
 
 
 class _AsyncDefaultsMappings(Protocol):
@@ -325,7 +324,7 @@ class VectorMappingClient(Protocol):
     ``get_field_mapping``."""
 
     @property
-    def indices(self) -> _ParamsMappings | _DefaultsMappings: ...
+    def indices(self) -> _PlainMappings | _DefaultsMappings: ...
 
 
 class AsyncVectorMappingClient(Protocol):
@@ -333,7 +332,7 @@ class AsyncVectorMappingClient(Protocol):
     has ``get_field_mapping``."""
 
     @property
-    def indices(self) -> _AsyncParamsMappings | _AsyncDefaultsMappings: ...
+    def indices(self) -> _AsyncPlainMappings | _AsyncDefaultsMappings: ...
 
 
 def _ask_field_caps(client: MappingClient | AsyncMappingClient, index: str, fields: list[str]) -> object:
@@ -1522,22 +1521,27 @@ class _Engine:
     privilege: str
 
 
-def _method(mapping: Mapping[str, object]) -> Mapping[str, object]:
-    return cast('Mapping[str, object]', mapping.get('method', {}))
+def _knn_param(mapping: Mapping[str, object], key: str) -> object:
+    """A ``knn_vector`` parameter, ``space_type`` or ``engine``: the field's own, else its method's; None where neither
+    is set. A mapping read with its defaults names an unset one ``undefined`` and an unset method ``null`` (MEASURED
+    on OpenSearch 3.10.0, decision 029's entry in docs/databases.md), so neither counts as set."""
+    method = cast('Mapping[str, object]', mapping.get('method') or {})
+    found = [value for value in (mapping.get(key), method.get(key)) if value not in (None, 'undefined')]
+    return found[0] if found else None
 
 
 def _knn_space(mapping: Mapping[str, object]) -> object:
-    """The space a ``knn_vector`` mapping ranks by: its own ``space_type``, else its method's."""
-    return mapping.get('space_type', _method(mapping).get('space_type'))
+    """The space a ``knn_vector`` mapping ranks by (``_knn_param``)."""
+    return _knn_param(mapping, 'space_type')
 
 
 def _knn_stored(index: str, field: str, mapping: Mapping[str, object]) -> str | None:
     """A ``data_type`` other than ``float``, which a query vector of floats is not compared with, or the ``nmslib``
     engine, which refuses a filter inside the ``knn`` clause."""
-    data_type = mapping.get('data_type', 'float')
-    if data_type != 'float':
+    data_type = str(mapping.get('data_type', 'float'))
+    if data_type.lower() != 'float':  # a mapping read with its defaults spells it FLOAT
         return f'In "{index}", "{field}" stores {data_type} vectors, and a query vector is floats: map it as float.'
-    if _method(mapping).get('engine') == 'nmslib':
+    if _knn_param(mapping, 'engine') == 'nmslib':
         return (
             f'In "{index}", "{field}" is indexed by nmslib, which refuses a filter inside the knn query: map it with '
             'the lucene or the faiss engine.'
@@ -1549,8 +1553,8 @@ def _knn_shape(mapping: Mapping[str, object]) -> tuple[tuple[str, object], ...]:
     return (
         ('type', mapping.get('type')),
         ('dimension', mapping.get('dimension')),
-        ('data_type', mapping.get('data_type', 'float')),
-        ('engine', _method(mapping).get('engine', 'default')),
+        ('data_type', str(mapping.get('data_type', 'float')).lower()),
+        ('engine', _knn_param(mapping, 'engine') or 'default'),
         ('space', _knn_space(mapping)),
     )
 
@@ -1615,14 +1619,13 @@ def _engine(client: object) -> _Engine:
 
 
 def _ask_field_mapping(client: VectorMappingClient | AsyncVectorMappingClient, index: str, field: str) -> object:
-    """Call ``client.indices.get_field_mapping`` for ``field`` with its defaults, so that a space or similarity the
-    mapping leaves to the engine is reported: as a keyword where its signature declares ``include_defaults``
-    (elasticsearch-py), else through ``params`` (opensearch-py, whose decorator reads it)."""
-    indices = client.indices
-    if 'include_defaults' in inspect.signature(indices.get_field_mapping).parameters:
-        return cast('_DefaultsMappings', indices).get_field_mapping(index=index, fields=field, include_defaults=True)
-    params = {'include_defaults': 'true'}
-    return cast('_ParamsMappings', indices).get_field_mapping(index=index, fields=field, params=params)
+    """Call ``client.indices.get_field_mapping`` for ``field``: on Elasticsearch with its defaults, which report the
+    similarity a field leaves to the engine (``cosine``); on OpenSearch without, as its defaults report no space for
+    such a field (``undefined``) and nothing else the check reads (MEASURED on 3.10.0, docs/databases.md)."""
+    if _elastic(client):
+        indices = cast('_DefaultsMappings', client.indices)
+        return indices.get_field_mapping(index=index, fields=field, include_defaults=True)
+    return cast('_PlainMappings', client.indices).get_field_mapping(index=index, fields=field)
 
 
 def _vector_mappings(answer: object, field: str) -> dict[str, Mapping[str, object] | None]:

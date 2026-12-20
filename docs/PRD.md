@@ -723,7 +723,7 @@ forward path, an annotation or a model whose `db_table` is quoted already (Djang
 that is no `Table`, whose type and index are not checked (one WARNING).
 
 `SearchTable.check_vector_search(client)` (`check_vector_search_sync` with a sync client) reads the vector field's
-mapping, with its defaults, in every index the table's `index` names, through `indices.get_field_mapping` (the clients
+mapping (on Elasticsearch with its defaults) in every index the table's `index` names, through `indices.get_field_mapping` (the clients
 `AsyncVectorMappingClient` and `VectorMappingClient`). It raises one `SchemaError` that lists every finding by which a
 request would raise, and every one the mapping contradicts the declaration by, each with the declaration that fits, as
 `check_mapping` does (PRD-D8): an `index` that matches no index, a field that is not mapped or not a `knn_vector`, other
@@ -734,7 +734,8 @@ findings are a field that is not mapped or not a `dense_vector`, other `dims`, a
 field mapped `index: false` (no nearest-rows query reaches it), another similarity than `distance` names (with the
 `distance=` that fits; `'inner_product'` fits both `max_inner_product` and `dot_product`), and a field mapped two ways.
 A refusal of the call (403) logs one WARNING that names the index, as `check_mapping` does, and a mapping that reports
-no space or similarity (an older OpenSearch index that sets it as `index.knn.space_type`) or no dimension (a trained
+no space or similarity (an OpenSearch field mapped without a space, whose default its mapping does not report, or an
+older index that sets it as `index.knn.space_type`) or no dimension (a trained
 model's, `model_id`, or an Elasticsearch field whose `dims` the first document sets) logs
 a WARNING for each index and each, that `distance` or `dimensions` is not checked. It
 returns False exactly when it logged a WARNING and True when it found nothing; a table without `vector_search` raises

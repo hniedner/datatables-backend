@@ -20,7 +20,6 @@ import os
 import re
 import time
 from typing import Any
-from typing import cast
 
 import pytest
 
@@ -2580,28 +2579,25 @@ async def test_the_vector_check_reads_the_live_mapping(vector_client: SearchClie
         vector_table(distance='l2').check_vector_search_sync(vector_client)
 
 
-def test_a_vector_field_mapped_with_the_engines_defaults_reports_its_space_to_the_check(
+def test_a_vector_field_mapped_with_the_engines_defaults_is_checked_on_elasticsearch_and_warned_on_opensearch(
     vector_client: SearchClient, caplog: pytest.LogCaptureFixture
 ):
-    """PRD-D25, a fact this test settles on each server: a vector field mapped with its length alone (OpenSearch's
-    `knn_vector` with no method and no `space_type`, Elasticsearch's `dense_vector` with no similarity), read with its
-    defaults, reports the space the engine documents as its default (`l2` on OpenSearch, `cosine` on Elasticsearch),
-    so the check of that distance returns True and logs nothing. Should a server not report it, the check returns
-    False with a WARNING that `distance` is not checked (or raises a finding), and this test fails, its captured log
-    holding the mapping as the server reported it: then the PRD's sentence on a mapping that reports no space is
-    extended to that server, and this test pins what it does. Catches a server whose defaults leave the adopter's most
-    likely mapping unchecked."""
+    """PRD-D25, a fact this test keeps on each server: a vector field mapped with its length alone (OpenSearch's
+    `knn_vector` with no method and no `space_type`, Elasticsearch's `dense_vector` with no similarity). Elasticsearch
+    reports its default similarity (`cosine`) with the mapping's defaults, so the check of `distance='cosine'` returns
+    True and logs nothing. OpenSearch reports no space, with its defaults or without (`undefined`, MEASURED on 3.10.0
+    by this PR's first run), so the check of `distance='l2'`, its documented default, returns False with one WARNING
+    that `distance` is not checked. Catches a server that starts or stops reporting its default."""
     caplog.set_level(logging.INFO)
-    # Read for the CI log alone, with either client (opensearch-py reads the keyword through its decorator)
-    reported = cast('Any', vector_client).indices.get_field_mapping(
-        index=VECTOR_INDEX, fields='embedding_default', include_defaults=True
-    )
-    logging.getLogger(__name__).info('%s.embedding_default with its defaults, as reported: %s', VECTOR_INDEX, reported)
     searched = SearchTable(
         VECTOR_INDEX,
         [IndexColumn('id', text='keyword'), IndexColumn('team', text='keyword')],
         unique_key='id',
         vector_search=VectorSearch('embedding_default', 3, distance=DEFAULT_DISTANCE, top_k=4),
     )
-    assert searched.check_vector_search_sync(vector_client) is True, caplog.text
-    assert [record for record in caplog.records if record.name.startswith('datatables_backend')] == [], caplog.text
+    assert searched.check_vector_search_sync(vector_client) is ELASTIC, caplog.text
+    told = [record for record in caplog.records if record.name.startswith('datatables_backend')]
+    if ELASTIC:
+        assert told == [], caplog.text
+    else:
+        assert [('distance' in record.getMessage(), record.levelname) for record in told] == [(True, 'WARNING')]

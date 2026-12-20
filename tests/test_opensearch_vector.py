@@ -896,21 +896,20 @@ FITTING = mappings({'docs-1': knn_mapping()})
 async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
     distance: str, answer: dict[str, Any], caplog: pytest.LogCaptureFixture
 ):
-    """PRD-D25: one `get_field_mapping` call on the table's index for the vector field reads its mapping with its
-    defaults (`include_defaults`, through `params` where the method declares no such keyword, as opensearch-py's
-    does not); a `knn_vector` of the declared dimensions, of floats, on Lucene or Faiss, in the space the declared
+    """PRD-D25: one `get_field_mapping` call on the table's index for the vector field reads its mapping, on
+    OpenSearch without its defaults (they report no space for a field mapped without one, measured); a `knn_vector` of the declared dimensions, of floats, on Lucene or Faiss, in the space the declared
     distance names (`cosinesimil`, `l2`, `innerproduct`; in the method or at the field's top level), in every index,
     returns True through both checks and logs nothing. Catches a fitting mapping refused (the space read from one
     place only, a distance's name compared with the engine's, Faiss taken for nmslib, an explicit `float` taken for
-    another type), a check that asks for more than the vector field, and one that asks without the defaults (a space
-    the engine sets by default is then not reported, and the check warns where it could have checked)."""
+    another type), a check that asks for more than the vector field, and one that asks OpenSearch for its defaults,
+    whose `undefined` values a recorded answer below shows."""
     searched = vector_table(vector={'distance': distance})
     client, async_client = Mapped(answer), AsyncMapped(answer)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     assert searched.check_vector_search_sync(cast('Any', client)) is True
     assert await searched.check_vector_search(cast('Any', async_client)) is True
     assert client.indices.asked == async_client.indices.inner.asked == [('docs', [FIELD])]
-    assert client.indices.defaults == async_client.indices.inner.defaults == [{'include_defaults': 'true'}]
+    assert client.indices.defaults == async_client.indices.inner.defaults == [None]
     assert caplog.records == []
 
 
@@ -995,6 +994,40 @@ async def test_a_refused_call_returns_false_and_logs_one_warning_naming_the_inde
     for record in caplog.records:
         assert 'vector-docs-alias' in record.getMessage(), record.getMessage()
         assert 'secret-user' not in repr(vars(record))
+
+
+#: A `knn_vector` as OpenSearch 3.10.0 answers `get_field_mapping` with `include_defaults` (CI, PR #597's first run):
+#: the keys and values of its answer for a field mapped by its length alone, which add `undefined` for the unset
+#: top-level space and engine and spell the data type `FLOAT`, here with a declared method in place of its `null`
+DEFAULTS_3_10 = {
+    'type': 'knn_vector',
+    'store': False,
+    'doc_values': False,
+    'dimension': 3,
+    'data_type': 'FLOAT',
+    'meta': {},
+    'method': {'name': 'hnsw', 'engine': 'lucene', 'space_type': 'cosinesimil', 'parameters': {}},
+    'model_id': None,
+    'mode': None,
+    'compression_level': '',
+    'space_type': 'undefined',
+    'engine': 'undefined',
+    'ignore_malformed': False,
+}
+
+
+def test_a_mapping_read_with_its_defaults_is_read_past_their_undefined_values(caplog: pytest.LogCaptureFixture):
+    """PRD-D25: a `knn_vector` mapping as OpenSearch 3.10.0 answers it with its defaults fits by its method's space,
+    and one mapped by its length alone (`method` null, space `undefined`) reports no space: False and one WARNING, no
+    crash. Catches `undefined` read as a space (a finding naming it), `FLOAT` read as another data type, and a null
+    method read as a mapping."""
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    assert check(mappings({'docs-1': DEFAULTS_3_10})) is True
+    assert caplog.records == []
+    bare = DEFAULTS_3_10 | {'method': None}
+    assert check(mappings({'docs-1': bare})) is False
+    [record] = caplog.records
+    assert 'distance' in record.getMessage(), record.getMessage()
 
 
 def test_a_mapping_that_reports_no_space_returns_false_and_warns_that_distance_is_not_checked(

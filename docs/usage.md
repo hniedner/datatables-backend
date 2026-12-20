@@ -662,7 +662,8 @@ if not await documents.check_vector_search(client):  # check_vector_search_sync 
     ...  # it logged a WARNING: something was not checked; requests still work
 ```
 
-One `indices.get_field_mapping` call reads the field, with its defaults, in every index `index` names. One
+One `indices.get_field_mapping` call reads the field (on Elasticsearch with its defaults) in every index `index`
+names. One
 `SchemaError` lists every finding, each with the declaration that fits: no index matches, or the field is not mapped,
 no `knn_vector` (`dense_vector`), of other dimensions, of a `data_type` (`element_type`) that holds no floats, under
 `nmslib`, mapped `index: false` on Elasticsearch, of another space or similarity than `distance` names, or mapped two

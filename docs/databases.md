@@ -849,17 +849,24 @@ values, and it sees nothing else.
   is an aggregation on that search or a `_count` of it, which count the same. A draw of fewer than `top_k` hits is
   kept as found: without a count of the matching documents, a cut answer looks the same as fewer matches. The
   `nmslib` engine refuses a filter inside the `knn` clause, so `check_vector_search` reports it. A field mapped
-  without a space ranks by the index's default (`l2`), and an older index may set it as `index.knn.space_type`, which
-  the field mapping does not show: the check then logs that `distance` is not checked. A field a trained model maps
-(`model_id`) shows no dimension either, and the check logs that `dimensions` is not checked.
+  without a space ranks by the engine's default (`l2`, as documented), which its mapping does not report, even read
+  with its defaults: those name it `undefined`, name an unset method `null` and spell the data type `FLOAT`. The check
+  reads the mapping without them, and logs that `distance` is not checked. An older index may set the space as
+  `index.knn.space_type`, which the field mapping does not show either. A field a trained model maps (`model_id`)
+  shows no dimension, and the check logs that `dimensions` is not checked.
 - **What to do:** index the vector field with `lucene` (recall 0.98 to 1.0 under every filter measured) or `faiss`
-  (0.84 at `k` 1,000 unfiltered and at `k` 100 under a 10% filter, the lowest cells), and declare `distance` as the mapping's space; run `check_vector_search` at start-up.
+  (0.84 at `k` 1,000 unfiltered and at `k` 100 under a 10% filter, the lowest cells), map its space, and declare
+  `distance` as that space; run `check_vector_search` at start-up.
 - **How it is known:** MEASURED in decision 029's spike on 100,000 documents
   ([the section](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)): the recall by engine, the
   aggregation and `_count` of a `knn` search counting `k` times the shards, and the sort by `_score` and the key
   ordering every run of equal scores (219 of 219). CI's OpenSearch legs (3.10.0, 2.19.7) run the draw, a filter
-  inside it, a client order and the check on `dtb-test-docs-vector` (`tests/test_opensearch_live.py`). That `nmslib`
-  refuses the filter, and which mappings report no space or no dimension, are INFERRED from OpenSearch's documentation, not run.
+  inside it, a client order and the check on `dtb-test-docs-vector` (`tests/test_opensearch_live.py`). MEASURED by
+  CI on 3.10.0 (PR #597's first run): `get_field_mapping` with `include_defaults` answers a `knn_vector` mapped by its
+  length alone with `space_type` and `engine` `undefined`, `method` `null` and `data_type` `FLOAT`, and a field that
+  declares its method also with the top-level `undefined`s; the live test of a field mapped by its length alone keeps
+  the "not checked" answer on both OpenSearch legs. That `nmslib` refuses the filter, the default `l2`, and a trained
+  model's mapping are INFERRED from OpenSearch's documentation, not run.
 - **Requirement:** PRD-D25, PRD-F49, PRD-C21.
 
 ### Sorting on the document `_id` is deprecated
