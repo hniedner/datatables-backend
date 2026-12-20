@@ -11,13 +11,16 @@ This release adds `ranked=` to `fetch` and `fetch_sync` on every table, for a se
 app computes: the app passes the row keys it found, best first, and the table answers with those rows, under the base
 filter, the scope and every filter of the request, in the list's order when the request applies no order of its own
 (set `order: []` on the page). The list is a filter: `recordsTotal` and the cache keys stay as they were, and the
-filtered count and SearchPanes' counts are taken under it. The usage guide shows the route from a pgvector query, or
-from a vector database of its own, to `ranked`; decision 028 records each backend's design and its measurements. The
-one new public name is the `ranked` parameter; no error code, log event or setting is added.
+filtered count and SearchPanes' counts are taken under it; a list holds at most 256 different keys, each one condition
+of the request's budget. The usage guide shows the route from a pgvector query, or from a separate vector database, to
+`ranked`; decision 028 records each backend's design and its measurements. New are one parameter (`ranked`), two
+requirements (PRD-F48, PRD-O9), one changed rule (PRD-D23) and one name sent to OpenSearch and Elasticsearch: each key's
+clause is named `datatables_backend.ranked.` and the key's place. No error code, log event or setting is added.
 
-**Upgrade impact:** no change to your code is needed. On `SearchTable`, a unique key of one column declared
-`searchable=False` may now declare a whole-number kind, which raised `SchemaError` before. A class of your own that a
-type checker matches against the `SyncTable` or `AsyncTable` Protocol needs the `ranked` keyword too.
+**Upgrade impact:** nothing changes for a request that passes no `ranked`. Two things you may notice: on `SearchTable`,
+a unique key of one column declared `searchable=False` may now declare a whole-number kind, which raised `SchemaError`
+before (PRD-D23); and a class of your own that a type checker matches against the `SyncTable` or `AsyncTable` Protocol
+must take the `ranked` keyword to keep matching.
 
 **Security:** none; this release fixes no known vulnerability.
 
