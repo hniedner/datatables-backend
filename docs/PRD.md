@@ -1275,6 +1275,50 @@ rows found, a name that matches no pane holding a value leaves nothing out, and 
   owner's decisions of 2026-11-30 (#320, #339).
 - **Priority:** should
 
+#### PRD-F48
+
+An optional list of row keys passed to `fetch` for one request, best first, limits the rows of that request to those
+whose unique key (PRD-D11) is in the list, together with the base filter, the scope and every filter of the request.
+
+The list is the keyword argument `ranked` of `fetch` and `fetch_sync`. It is a filter of the request, not a limit:
+`recordsTotal` is unchanged, the shortcut of PRD-C8 is not taken, `recordsFiltered`, a bounded filtered count
+(PRD-C20) and the counts of PRD-R8 are computed under it, and no cache key changes (PRD-C15, PRD-C19). `None`, the
+default, adds nothing; an empty list matches no row, so `recordsFiltered` is 0. The key is one column: a table whose
+unique key has several columns refuses a list, with a message that names `unique_key=`. At most 256 keys remain after
+duplicates are removed; each counts one condition in the budget (PRD-C17), and none counts among the request's lists
+(PRD-F38), which bound what the client sends. A key is compared as the database compares the key column's own values;
+no case folding is added (PRD-D21). A key is the value the app would compare the key column with in a query; for a
+plain column that is the value its rows carry. The key column stores whole numbers, text or UUIDs, in a type of
+SQLAlchemy or of the database's dialect, or in a custom type over one: its type on the database the request runs on,
+its variant there included, or for a column of a custom type the type the custom type stores there. A list is refused
+for a key column that stores anything else (a decimal type with a fraction, a float, an integer type wider than 64
+bits), a type of the app's own, or a custom type over another custom type or that defines more than its stored type
+and its conversion in Python (a bind processor of its own, SQL around the value or the column, its own comparison),
+which a list bound in the stored form would bypass. Each key passes a custom type's own conversion, as when it binds,
+and is compared and ranked in the stored form: a whole number as an `int` (not a `bool`) or a `Decimal` without a
+fraction, within signed 64 bits, text exactly, a UUID as a `uuid.UUID` or as text in any spelling `uuid.UUID` reads;
+the key the page reads to rank is read as the driver reads it, in that form too. Duplicates are removed in that form.
+A key either ranks the row the database matched for it at the key's place, or is refused before anything is queried;
+a row the database matched under another spelling of a key comes after every ranked row (PRD-O9). The app's mistakes
+raise `TypeError` or `ValueError` before anything is queried, with a message that names the key's place and says how
+to fix them: a key column of another kind or type; a list that is not a sequence, or is a `str`, `bytes`, `bytearray`
+or `memoryview`; an element that is `None`, is not of the key column's kind, or that the custom type's conversion
+refuses; text that is no UUID for a UUID key column, text that does not encode as UTF-8 or holds a NUL character,
+which not every database binds, and a whole number outside the range the key column's declared type holds (an
+integer type's range, a `Numeric(p, 0)`'s `p` digits) or outside signed 64 bits (`ValueError`); more than 256
+different keys; a key of several columns. The global search text is
+matched as always (PRD-F1): a list does not replace it.
+
+- **Reason:** A semantic search (a vector store, a pgvector query, a reranker) answers with the keys of the rows it
+  found, best first, the one form every store, model and text-chunk layout can produce; the library cannot run that
+  search, which needs a model and a layout only the app knows. As `scope`, the same keys would shrink `recordsTotal`,
+  write a cache entry for every list and lose the order. The backend stays the authority: a stale, deleted or other
+  tenant's key shows no row, because the base filter and the scope still apply. The cap is the bound of one list
+  (PRD-F38), and the budget counts the keys, so the largest request the bounds allow is still answered on every engine
+  (decision 005). The search text stays because nothing is switched off silently; an app that answered the text itself
+  clears it before `fetch`. The owner's decisions of 2026-12-19 (#547).
+- **Priority:** should
+
 ### 4.4 Ordering (O)
 
 #### PRD-O1
@@ -1367,6 +1411,26 @@ too, whatever its direction: it can change nothing.
   been specified more than once in the order by list").
 - **Priority:** must
 
+#### PRD-O9
+
+With a key list and no applied order in the request, the rows come in the list's order.
+
+The list's order is the order in which the keys were passed (PRD-F48); the library does not score or reorder them. No applied
+order is PRD-O4's case: a request without `order`, one whose `order` is empty, and one whose every entry is skipped
+(PRD-O1, PRD-P21), in a form body and in a JSON body alike. A key listed twice ranks at its first place, and a key that
+matches no row is ignored. A row the database matched under another spelling of a listed key (a case-insensitive
+collation, an OpenSearch normalizer) comes after every ranked row, in the tie-breaker's ascending order (PRD-O4). With
+an applied order the list only filters, and the rows are ordered as PRD-O3 and PRD-O8 say. With a bounded filtered
+count (PRD-C20) the pages are the first N matches in the list's order.
+
+- **Reason:** The list's order is the search's answer, and a column order the user chose wins as it always does.
+  DataTables sends its default order `[[0, 'asc']]` on every request, so a DataTables page that wants the list's order
+  sets `order: []`, or the route clears `params.order`; SvelteDT sends no order until the user sorts
+  (hniedner/sveltedt#1730). Every backend ranks the same way: it reads every matching row, never more than the cap,
+  sorts them by each key's first place in the list and slices the page, since ranking in the engine would double SQL's
+  bound parameters, need a script on OpenSearch and a second read on MongoDB (#547).
+- **Priority:** should
+
 ### 4.5 Counts and paging (C)
 
 #### PRD-C1
@@ -1417,7 +1481,10 @@ SQL pages with OFFSET/LIMIT.
 
 SQL selects only the declared columns.
 
-- **Reason:** Undeclared columns never leave the database.
+With the list's order (PRD-O9), the key is also selected, under a private label, and never reaches the row.
+
+- **Reason:** Undeclared columns never leave the database; the key is read to rank the rows (PRD-O9) and goes no
+  further.
 - **Priority:** must
 
 #### PRD-C7
@@ -1553,7 +1620,8 @@ refused with `request_too_large` before anything is queried (PRD-E3); no backend
 the global, fixed and grouped searches over all their columns only until the budget is passed. The global search counts a word once for each
 column it covers, so alone it allows 16 words over 60 columns, 8 over 120, 4 over 240, 2 over 480 and 1 over 960;
 every column search word, fixed or grouped search word (PRD-F46), list value, range and criterion takes one from
-that. A `base_filter`, a scope and an
+that, and so does each key of a ranked list (PRD-F48): a list of n keys leaves 960 - n for the request, and a request
+over the rest is refused with `request_too_large` as any other. A `base_filter`, a scope and an
 expression column add conditions of their own, which the budget does not count.
 
 On SQL the library's statements run with a cache of compiled statements of its own, one for the process, which holds
@@ -1565,7 +1633,9 @@ in place of the engine's cache and of any `compiled_cache` the app sets, so `que
 
 - **Reason:** A request a client can send must never fail on a database's limit: SQL Server's parameters or SQLite's
   expression depth. The number is measured, not computed (`docs/decisions/005-the-largest-request-the-bounds-allow.md`),
-  and the table above is what it allows of a wide table's global search, which costs words times columns.
+  and the table above is what it allows of a wide table's global search, which costs words times columns. A ranked
+  list counts, unlike a base filter, because its size changes with every request and each key is a bound parameter;
+  going over is the client's part of the request, so it is answered, never raised.
 - **Priority:** must
 
 #### PRD-C18

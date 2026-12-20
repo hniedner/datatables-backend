@@ -277,7 +277,12 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   MEASURED 2026-11-28 (UTC) by the example 'decimal one at the fraction limit' of `tests/test_reference_properties.py`
   (sent as `1.0e-16383`), which CI's `tests` jobs run; on MySQL's and MariaDB's it is INFERRED from their comparison of
   a fraction of more than 30 digits as a float (`= 1e-400` was MEASURED there, decision 010).
-- **Requirement:** PRD-F25.
+- **A ranked list:** on a `Numeric(p, 0)` key column a row SQLAlchemy wrote past 2^53 holds a neighbouring number,
+  as SQLAlchemy sends it a float, so no key finds it (PRD-F48); a row SQLite wrote itself keeps its integer and ranks
+  at its key's place. An integer key column, `BigInteger` for 64 bits, keeps every key exact. MEASURED 2026-12-20 by
+  `test_whole_numbers_of_64_bits_rank_their_rows_on_a_wide_decimal_key` and
+  `test_a_decimal_key_past_53_bits_ranks_its_row_as_the_database_holds_it`.
+- **Requirement:** PRD-F25, PRD-F48.
 
 ### An expression deeper than 1,000 is refused
 
@@ -405,6 +410,18 @@ unless an entry says otherwise.
 - **How it is known:** READ in SQLAlchemy's Oracle reflection (`NUMBER` with no precision and scale 0 is `INTEGER`)
   and in `_integer_range`; not run on a server.
 - **Requirement:** PRD-F25.
+
+### A key column of a bare `NUMBER` takes no ranked list
+
+- **What you see:** a `NUMBER` declared with no precision and no scale holds fractions, and its reflection gives
+  SQLAlchemy's `NUMBER` with no scale, so a ranked list for a table keyed by it raises `TypeError` before any query:
+  a key column stores whole numbers, text or UUIDs (PRD-F48). An `INTEGER` key takes 32-bit keys only, as the entry
+  above says.
+- **What to do:** declare the key column `Integer`, `BigInteger` or `Numeric(p, 0)` in the table the app gives the
+  library; the database's column stays as it is.
+- **How it is known:** READ in SQLAlchemy's Oracle reflection (`NUMBER` with no precision and no scale is `NUMBER`);
+  the refusal is pinned by the walk of `tests/test_sql_ranked.py`, which refuses a bare `Numeric` on every database.
+- **Requirement:** PRD-F48.
 
 ### A `BLOB` column takes no exact match and no search
 
@@ -543,6 +560,23 @@ number to give it.
   CI's psycopg 3 leg shows it (`tests/test_sql.py`,
   `test_a_fraction_on_a_converting_integer_type_is_compared_as_a_float`).
 - **Requirement:** PRD-F25.
+
+### A ranked key that matches under another spelling comes after the ranked rows
+
+- **What you see:** a database may match a key of a ranked list with a row whose key it spells otherwise (PRD-F48):
+  a `CHAR(n)` key is stored padded with blanks to `n` on PostgreSQL, SQL Server and Oracle, and the key without them
+  matches it; a case-insensitive collation (MySQL's and MariaDB's defaults, SQL Server's usual one, SQLite's `NOCASE`)
+  and PostgreSQL's `citext` match a key in another case; a PAD SPACE collation (MySQL's older ones, MariaDB's
+  default, SQL Server's) matches a key with trailing blanks. The row reads back in its own spelling, so it comes
+  after every ranked row, in the key's order (PRD-O9), not at the key's place.
+- **What to do:** pass each key as the row carries it: as the app read it from the table, a `CHAR(n)` key with its
+  blanks where the database pads it. MySQL and MariaDB read a `CHAR(n)` back without its blanks, and SQLite and
+  DuckDB pad nothing, so the key as written is the one the row carries there.
+- **How it is known:** MEASURED 2026-12-20 in CI on PostgreSQL, SQL Server, Oracle, MySQL, MariaDB, SQLite and
+  DuckDB by `test_a_fixed_length_text_key_ranks_in_the_form_its_row_carries` (`tests/test_sql_ranked.py`), and on
+  SQLite's `NOCASE` by `test_a_row_matched_under_another_spelling_of_a_listed_key_comes_after_every_ranked_row`; for
+  the other collations and `citext`, INFERRED from the same comparison.
+- **Requirement:** PRD-F48, PRD-O9.
 
 ### A shared `TotalCache` cannot tell two scopes apart that the session sets
 

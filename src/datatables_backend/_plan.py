@@ -484,11 +484,18 @@ class Plan:
     #: The pane ``searchPanesLast`` names, by its key, and its selection, which is also one of ``filters``: its own
     #: list's counts leave it out (PRD-R8). None when it names no pane holding a value
     last_pane: tuple[str, Filter | Group] | None
+    #: The app's ranked list (PRD-F48), each key once at its first place; None without one
+    ranked: tuple[object, ...] | None = None
 
     @property
     def filtered(self) -> bool:
-        """Whether the request narrows the rows beyond the table's base filter."""
-        return bool(self.filters)
+        """Whether the request narrows the rows beyond the table's base filter and the scope."""
+        return bool(self.filters) or self.ranked is not None
+
+    @property
+    def by_rank(self) -> bool:
+        """Whether the rows come in the ranked list's order: there is a list, and no order applies (PRD-O9)."""
+        return self.ranked is not None and not self.order
 
 
 def check_type(column: Column) -> None:
@@ -667,10 +674,12 @@ def plan(
     columns: Sequence[Column],
     describe: Callable[[Column], Capabilities],
     mistakes: Mistakes,
+    ranked: tuple[object, ...] | None = None,
 ) -> Plan:
     """Check ``params`` against ``columns`` and return what it asks for. ``describe`` says what the backend can do
     with a column, so that a skip or a refusal is decided here, for every backend alike. One refusal is left to a
     backend, which alone knows what it needs: SQL's of a whole number its column cannot hold or be compared with.
+    ``ranked`` is the app's list as ``ranked_keys`` returns it; each of its keys takes one condition of the budget.
 
     It raises nothing for the user's mistakes: a name that is not declared, a sort or search the declaration does not
     allow, a regex, a control character, a SearchBuilder condition the column's type does not take or a value it
@@ -692,9 +701,10 @@ def plan(
             _within_the_bounds(params.searchBuilder)  # before `_node` recurses into it
             search_builder = _node(params.searchBuilder, by_origin, describe, mistakes)
     filters = (*global_searches, *column_searches, *([search_builder] if search_builder is not None else []))
-    if _too_many_conditions(filters, mistakes):  # of step 1, before any mistake a build finds: build none (PRD-C17)
-        return Plan(filters=(), order=tuple(order), last_pane=None)
-    return Plan(filters=filters, order=tuple(order), last_pane=last_pane)
+    # Of step 1, before any mistake a build finds: build none (PRD-C17)
+    if _too_many_conditions(filters, mistakes, keys=len(ranked or ())):
+        return Plan(filters=(), order=tuple(order), last_pane=None, ranked=ranked)
+    return Plan(filters=filters, order=tuple(order), last_pane=last_pane, ranked=ranked)
 
 
 def _resolved(requested: DTColumn, declared: Mapping[str, Column]) -> str:
@@ -839,20 +849,68 @@ def _node(
     return built[0] if len(built) == 1 else Group(item.logic, tuple(built))
 
 
-def _too_many_conditions(parts: Sequence[Filter | Group], mistakes: Mistakes) -> bool:
-    """Whether the request is over ``MAX_CONDITIONS`` conditions, a mistake then kept in ``mistakes``. It runs last,
-    so that within step 1 every other mistake is found first (PRD-E3). A part left out for a mistake is not counted:
-    such a request is answered with that mistake, and with this one once it is fixed."""
-    if sum(_conditions(part) for part in parts) <= MAX_CONDITIONS:
+def _too_many_conditions(parts: Sequence[Filter | Group], mistakes: Mistakes, keys: int) -> bool:
+    """Whether the request, with the ``keys`` of a ranked list, is over ``MAX_CONDITIONS`` conditions, a mistake then
+    kept in ``mistakes``. It runs last, so that within step 1 every other mistake is found first (PRD-E3). A part left
+    out for a mistake is not counted: such a request is answered with that mistake, and with this one once it is
+    fixed."""
+    if keys + sum(_conditions(part) for part in parts) <= MAX_CONDITIONS:
         return False
     with mistakes.part():
         raise mistake('datatables_request_too_large', REQUEST_TOO_LARGE)
     return True
 
 
-def conditions_of(request: Plan) -> int:
-    """The conditions ``request``'s filters hold, as PRD-C17's budget counts them."""
-    return sum(_conditions(part) for part in request.filters)
+def ranked_keys(ranked: object, key_of: Callable[[int, object], object]) -> tuple[object, ...]:
+    """The app's ranked list (PRD-F48) as each key once, at its first place, in the form the backend ranks the rows
+    by. ``key_of`` is the backend's word on one key and its place in the list: that form, which is hashable, or
+    ``TypeError`` or ``ValueError`` for a key the key column cannot hold. Duplicates are removed in that form, so two
+    spellings of one key are one key, and no key is hashed as the app passed it (PRD-O9).
+
+    Raises:
+        TypeError: the list is no sequence or is text or bytes, or a key is None or is refused.
+        ValueError: a key is refused, or more than ``MAX_LIST_VALUES`` keys are left once duplicates are removed.
+    """
+    keys = _ranked_sequence(ranked)
+    unique = tuple(dict.fromkeys(_ranked_key(place, key, key_of) for place, key in enumerate(keys)))
+    if len(unique) > MAX_LIST_VALUES:
+        raise ValueError(
+            f'ranked holds {len(unique)} different keys, and a list holds at most {MAX_LIST_VALUES}: pass the best '
+            f'{MAX_LIST_VALUES}.'
+        )
+    return unique
+
+
+def _ranked_sequence(ranked: object) -> Sequence[object]:
+    """``ranked`` as a sequence of keys; ``TypeError`` for text, bytes and anything that is no sequence: a set, whose
+    order is no rank, a generator, or an array, which is none of the sequences ``collections.abc`` names."""
+    name = type(ranked).__name__
+    if isinstance(ranked, str | bytes | bytearray | memoryview):
+        raise TypeError(f'ranked takes a list of row keys, best first, not one {name}: pass [key] for one key.')
+    if not isinstance(ranked, Sequence):
+        raise TypeError(
+            f'ranked takes a list or a tuple of row keys, best first, and got a {name}, which is neither: pass '
+            'list(...) of the keys in the order of their rank.'
+        )
+    return ranked
+
+
+def _ranked_key(place: int, key: object, key_of: Callable[[int, object], object]) -> object:
+    """A key of a ranked list in the backend's form; ``TypeError`` for None, which is no row key."""
+    if key is None:
+        raise TypeError(
+            f'ranked[{place}] is None, which is no row key: leave a key out of the list when it has no row.'
+        )
+    return key_of(place, key)
+
+
+def ranked_rows[R](rows: Sequence[R], ranked: Sequence[object], key_of: Callable[[R], object]) -> list[R]:
+    """``rows``, read in the tie-breaker's ascending order, in the order of the ranked list (PRD-O9): each row at the
+    first place of its key, and a row whose key the database matched under another spelling after every ranked row,
+    in the order it was read."""
+    place = {key: index for index, key in enumerate(ranked)}
+    last = len(place)
+    return sorted(rows, key=lambda row: place.get(key_of(row), last))
 
 
 def _conditions(node: Filter | Group) -> int:

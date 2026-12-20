@@ -347,8 +347,8 @@ if SQL_URLS[0] and make_url(SQL_URLS[0]).get_backend_name() == 'duckdb':
 
 
 metadata = MetaData()
-#: `dtb_test_tags` and `dtb_test_stamps` are created by tests in test_sql.py, `dtb_test_tags` also by the reference
-#: property and `dtb_test_panes` by the option-list property (tests/test_reference_properties.py)
+#: `dtb_test_tags` and `dtb_test_stamps` are created by tests in test_sql.py, `dtb_test_tags` also by test_sql_ranked.py
+#: and the reference property, and `dtb_test_panes` by the option-list property (tests/test_reference_properties.py)
 TEST_TABLES = frozenset({'dtb_test_people', 'dtb_test_tags', 'dtb_test_stamps', 'dtb_test_panes'})
 
 people = Table(
@@ -473,6 +473,9 @@ class Awaitable:
 
     async def rollback(self) -> None:
         self.wrapped.rollback()
+
+    async def commit(self) -> None:
+        self.wrapped.commit()
 
     @property
     def sync_session(self) -> Session | Connection:
@@ -643,6 +646,15 @@ def many(name: str, **options: Any) -> Column:
     that, without it, each test fails at this one call with Python's own ``unexpected keyword argument``."""
     declared: dict[str, Any] = {'many': True, **options}
     return Column(name, **declared)
+
+
+def ranking(keys: object) -> dict[str, Any]:
+    """The keyword of `fetch` and `fetch_sync` that passes the app's ranked list of keys (PRD-F48, #547), as
+    ``**ranking(keys)``. `SQLTable` and `DjangoTable` take it; it goes in through a mapping so that a call on a table
+    that does not take it yet (`MongoTable`, #550; `SearchTable`, #551) fails at the call with Python's own
+    ``unexpected keyword argument``, which their strict xfails expect, as `many` does; ``keys`` is any object, since
+    the tests also pass the app's mistakes."""
+    return {'ranked': keys}
 
 
 def columncontrol(column: str, logic: str, value: str = '', **extra: Any) -> dict[str, dict[str, Any]]:

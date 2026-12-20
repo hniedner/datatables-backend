@@ -9066,11 +9066,11 @@ def test_an_exact_match_with_any_text_on_a_column_of_any_type_answers_and_never_
     assert (raised, codes <= {None, *ERROR_CODES}) == ([], True), (raised, codes)
 
 
-#: A column of `_storable` the server fills in itself (a rowversion), so the row is inserted without it
+#: A column of `storable` the server fills in itself (a rowversion), so the row is inserted without it
 GENERATED = object()
 
 
-def _storable(dialect: str, driver: str) -> list[tuple[TypeEngine[Any], object]]:
+def storable(dialect: str, driver: str) -> list[tuple[TypeEngine[Any], object]]:
     """Every column type that ``dialect``'s SQLAlchemy module exports and a table can hold, each with one real value to
     store: the generic types and the dialect's own. Left out, as they cannot be created or hold a value without more
     than the table, or not on every server of the leg: PostgreSQL's HSTORE and CITEXT (an extension), its ENUM and
@@ -9226,7 +9226,7 @@ def _storable(dialect: str, driver: str) -> list[tuple[TypeEngine[Any], object]]
 def _stamped(session: Session) -> tuple[Table, list[str], list[TypeEngine[Any]]]:
     """`dtb_test_stamps` with one column of each storable type and one row holding the values, committed."""
     dialect = session.get_bind().dialect
-    cases = _storable(dialect.name, dialect.driver)
+    cases = storable(dialect.name, dialect.driver)
     stamped = Table(
         'dtb_test_stamps',
         MetaData(),
@@ -9244,7 +9244,7 @@ def _stamped(session: Session) -> tuple[Table, list[str], list[TypeEngine[Any]]]
 
 def test_every_column_type_of_a_dialect_answers_a_page_that_serialises_or_fails_with_the_fix(session: Session):
     """SPEC-R1.3: a table with a column of every type the dialect's SQLAlchemy module exports and a table can hold
-    (`_storable`), each holding a real value, answers a page that `model_dump_json()` and `to_dict()` write, or the
+    (`storable`), each holding a real value, answers a page that `model_dump_json()` and `to_dict()` write, or the
     fetch fails with an error that names the declared column and `RowHooks(shape=...)` (or the cast in SQL): never
     Pydantic's bare serialisation error. Which of the two each type gets is not pinned here: the driver decides what
     Python value it reads. Each type is fetched alone, so one failure does not hide another; the run collects them
