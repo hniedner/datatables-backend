@@ -63,6 +63,7 @@ from sqlalchemy import Table
 from sqlalchemy import TextClause
 from sqlalchemy import Time
 from sqlalchemy import Uuid
+from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import create_engine
 from sqlalchemy import true
@@ -149,8 +150,10 @@ class DjangoTable:
         full_text_search: As for ``SQLTable``, a ``FullTextSearch`` beside ``vector_search``, whose ``query`` takes the
             text and returns a pair of Django expressions over the QuerySet's fields: the match condition (a ``Q`` or a
             boolean expression) and the score, a higher score ranking better, such as ``SearchRank`` (PRD-F50). It is
-            called on each request with a query text, and Django binds the text. Raises ``TypeError`` unless a
-            ``FullTextSearch`` or None, or beside no ``vector_search``.
+            called on each request with a query text, which Django binds, and once here with a text of its own, to
+            check what it returns. Raises ``TypeError`` unless a ``FullTextSearch`` or None, beside no
+            ``vector_search``, or when it returns no pair, and ``SchemaError`` when it reads across a many-valued
+            relation, which would repeat rows.
         row_hooks, max_options, options_cache, searchbuilder_options, max_filtered_count: As for ``SQLTable``.
     """
 
@@ -200,9 +203,8 @@ class DjangoTable:
             searchbuilder_options=searchbuilder_options,
             max_filtered_count=max_filtered_count,
         )
-        _ = self._table(
-            model._default_manager.all(), vector=True
-        )  # the declaration is checked once, as SQLTable checks it
+        # the declarations are checked once, as SQLTable checks them: the full-text query with a text of its own
+        _ = self._table(model._default_manager.all(), vector=True, text='' if self._full_text is None else 'text')
 
     def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -239,7 +241,8 @@ class DjangoTable:
         declared = self._full_text is not None
         vector = query_vector is not None
         text = read_query_text(query_text, declared=declared, vector=vector, ranked=ranked is not None)
-        table = self._table(queryset, vector=vector, text=text)
+        # a text without a vector is one the search text's reading refuses, which SQLTable answers
+        table = self._table(queryset, vector=vector or text is not None, text=text)
         with _engine(queryset.db).connect() as connection:
             return table.fetch_sync(
                 params, connection, cache_namespace=namespace, ranked=ranked, query_vector=query_vector, query_text=text
@@ -319,34 +322,41 @@ class DjangoTable:
         query ``text``, it selects the text's match condition and score, and takes them as its ``full_text_search``."""
         columns = [replace(column, field=self._aliases[column.name]) for column in self._columns]
         vector_path = self._vector if vector else None
-        texts = self._text_expressions(text)
-        source = _selectable(self._values(queryset, vector_path, texts), vector_path)
+        source = _selectable(self._values(queryset, vector_path), vector_path)
+        texts = None if not text or self._full_text is None else self._text_source(queryset, text)
         return self._sql_table(
             source,
             columns,
             vector_search=self._vector_search if vector else None,
-            full_text_search=None if texts is None else _selected_text(source),
+            full_text_search=None if texts is None else _selected_text(source, texts),
         )
 
-    def _text_expressions(self, text: str | None) -> dict[str, object] | None:
-        """A query text's match condition and score as the app's ``query`` builds them, under their aliases (PRD-F50);
-        None without a text."""
-        if text is None or self._full_text is None:
-            return None
-        built = self._full_text.query(text)
-        match, score = _django_pair(built)
-        wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
-        return {_TEXT_MATCH: wrapped, _TEXT_SCORE: score}
+    def _text_source(self, queryset: QuerySet[Model], text: str) -> FromClause:
+        """A query text's match condition and score by row key, as the app's ``query`` builds them, in a subquery of
+        their own (PRD-F50): the rows' source holds no bound text, so the total's and the lists' cache keys do not
+        change with it.
 
-    def _values(
-        self, queryset: QuerySet[Model], vector: str | None, texts: Mapping[str, object] | None = None
-    ) -> QuerySet[Model]:
-        """``queryset``'s rows as the declared columns' values and the key, and the ``vector`` path and the query
-        text's ``texts`` if any, under their aliases."""
+        Raises:
+            SchemaError: they read across a many-valued relation, which would repeat a row.
+        """
+        full_text = cast('FullTextSearch[tuple[object, object]]', self._full_text)
+        match, score = _django_pair(full_text.query(text))
+        wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
+        values = queryset.values(**{_KEY: F('pk'), _TEXT_MATCH: wrapped, _TEXT_SCORE: score})
+        query = cast('_Query', cast('object', values.query))
+        if any(_reads_across(query, query.annotations[alias]) for alias in (_TEXT_MATCH, _TEXT_SCORE)):
+            raise SchemaError(
+                "full_text_search's query reads across a many-valued relation, so it repeats rows: rank by the model's "
+                'own fields, or aggregate the related values.'
+            )
+        return _selectable(cast('QuerySet[Model]', values), name='dtb_text', binds='dtb_t')
+
+    def _values(self, queryset: QuerySet[Model], vector: str | None) -> QuerySet[Model]:
+        """``queryset``'s rows as the declared columns' values and the key, and the ``vector`` path if any, under their
+        aliases."""
         _check_queryset(self._model, queryset)
         expressions: dict[str, object] = {self._aliases[column.name]: F(column.source) for column in self._columns}
         expressions[_KEY] = F('pk')
-        expressions |= texts or {}
         if vector is not None:
             expressions[_VECTOR] = F(vector)
         rows = _rows(queryset, grouped=self._grouped)
@@ -392,11 +402,14 @@ def _django_pair(built: object) -> tuple[object, object]:
     return pair[0], pair[1]
 
 
-def _selected_text(source: FromClause) -> FullTextSearch[tuple[ColumnElement[bool], ColumnElement[object]]]:
-    """The query text's match condition and score as ``source`` selects them, for ``SQLTable``'s full-text search: the
-    text is bound in Django's SQL already, so the bind parameter ``SQLTable`` passes is not read."""
-    match = cast('ColumnElement[bool]', source.c[_TEXT_MATCH].is_(true()))
-    score = cast('ColumnElement[object]', source.c[_TEXT_SCORE])
+def _selected_text(
+    source: FromClause, texts: FromClause
+) -> FullTextSearch[tuple[ColumnElement[bool], ColumnElement[object]]]:
+    """The query text's match condition and score as ``texts`` selects them by the key of ``source``'s rows, for
+    ``SQLTable``'s full-text search: the text is bound in Django's SQL already, so the bind parameter ``SQLTable``
+    passes is not read."""
+    match = and_(texts.c[_KEY] == source.c[_KEY], texts.c[_TEXT_MATCH].is_(true()))
+    score = cast('ColumnElement[object]', texts.c[_TEXT_SCORE])
 
     def selected(_: object) -> tuple[ColumnElement[bool], ColumnElement[object]]:
         return match, score
@@ -613,19 +626,22 @@ class _Compiler(Protocol):
 # -- the source ---
 
 
-def _selectable(values: QuerySet[Model], vector: str | None = None) -> FromClause:
+def _selectable(
+    values: QuerySet[Model], vector: str | None = None, *, name: str = 'dtb_rows', binds: str = 'dtb_p'
+) -> FromClause:
     """``values``'s SQL as a subquery of typed columns (``_DjangoSQL``): Django's ``%s`` placeholders become named binds
     sent as they are (``NullType``), so each parameter reaches the driver as Django would send it, ``%%`` becomes ``%``,
     and every other character stays as Django wrote it. A QuerySet Django knows selects nothing (``none()``) is
     compiled too, as a condition that never holds, where Django would raise ``EmptyResultSet``. The key column is the
     primary key, the tie-breaker of ``SQLTable``. The vector column, which only the draw reads, is untyped, as the
     distance operator types what it computes, and keyed by its declared path, ``vector``, so that ``vector_search``
-    names it and so do the draw's messages."""
+    names it and so do the draw's messages. The subquery is ``name``d and its binds named from ``binds``, so that two
+    of them, the rows and a query text's (``DjangoTable._text_source``), can meet in one statement."""
     query = cast('_Query', cast('object', values.query))
     sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
-    binds = [bindparam(f'dtb_p{index}', value, type_=NullType()) for index, value in enumerate(params)]
+    bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
-    return _DjangoSQL(sql, binds).columns(*typed).subquery('dtb_rows')
+    return _DjangoSQL(sql, bound).columns(*typed).subquery(name)
 
 
 def _typed(alias: str, expression: object, vector: str | None) -> ColumnClause[object]:

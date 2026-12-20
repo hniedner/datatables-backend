@@ -990,8 +990,8 @@ def read_query_text(text: object, *, declared: bool, vector: bool, ranked: bool)
     if text is None:
         return None
     _query_text_taken(text, declared=declared)
-    if not cast('str', text).strip() and not _text_refused(cast('str', text)):
-        return None
+    if not cast('str', text).strip():  # an empty box: none, unless the search text's reading refuses it (answered)
+        return cast('str', text) if _text_refused(cast('str', text)) else None
     if ranked:
         raise TypeError(
             'query_text and ranked were both passed, and query_text is fused with a query_vector: pass query_vector '

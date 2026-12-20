@@ -3342,6 +3342,28 @@ async def test_a_query_text_empty_once_trimmed_is_no_text_so_it_needs_no_query_v
 
 
 @pytest.mark.parametrize(
+    ('words', 'code'),
+    [(' \t ', 'invalid_character'), (' \x1f ', 'invalid_character'), (' ' * 256, 'value_too_long')],
+)
+def test_a_blank_query_text_the_search_text_refuses_is_answered_without_a_query_vector(
+    tmp_path: Any, words: str, code: str
+):
+    """PRD-F50, PRD-F14, PRD-F15: a blank text that the search text's reading refuses (a control character, more than
+    255 code points) is the user's mistake, answered with its code on SQLite too, without a query vector: an app passes
+    the user's box as it is, and no vector for a box empty once trimmed. Catches it read as a text without a vector,
+    which raises `TypeError`, an app mistake, for what the user typed (a 500 where an answer belongs)."""
+    engine = create_engine(f'sqlite:///{tmp_path / "items.db"}')
+    try:
+        with engine.begin() as connection:
+            items.create(connection)
+        with Session(engine) as session:
+            response = fusing().fetch_sync(request(*ITEM_NAMES), session, **fused_text(words))
+    finally:
+        engine.dispose()
+    assert (response.errorCode, response.data) == (code, [])
+
+
+@pytest.mark.parametrize(
     ('options', 'named'),
     [
         pytest.param(
@@ -3368,6 +3390,34 @@ def test_a_djangotable_full_text_declaration_that_breaks_a_rule_raises_type_erro
     error = raised(lambda: DjangoTable(VecItem, ITEM_COLUMNS, **options()))
     assert isinstance(error, TypeError), repr(error)
     assert [name for name in named if name not in str(error)] == [], error
+
+
+def test_a_djangotable_full_text_query_across_a_many_valued_relation_raises_schema_error_when_built(
+    django_configured: None,
+):
+    """PRD-F50, PRD-D25: a full-text query over a many-valued relation (a book's tags) would repeat a row in the text
+    half and in the page, so `DjangoTable` refuses it with `SchemaError` naming `full_text_search` when it is built, as
+    it refuses such a column. Catches the text half's rows repeated, a book counted and shown once per tag."""
+    from django.db.models import Q
+    from django.db.models import Value
+    from django.db.models.functions import StrIndex
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import Book
+
+    def by_tags(text: str) -> tuple[Any, Any]:
+        return Q(tags__name__contains=text), StrIndex('tags__name', Value(text))
+
+    error = raised(
+        lambda: DjangoTable(
+            Book,
+            [Column('title')],
+            vector_search=VectorSearch('title', 3),
+            full_text_search=FullTextSearch(by_tags),
+        )
+    )
+    assert isinstance(error, SchemaError), repr(error)
+    assert 'full_text_search' in str(error), error
 
 
 @pytest.mark.parametrize(('declared', 'keywords', 'named'), TEXT_MISTAKES)
@@ -3671,4 +3721,48 @@ async def test_djangotable_fuses_a_query_text_as_sqltable_does(
         await sync_to_async(connections.close_all)()
     for answered in (synced, fetched):
         assert answered.model_dump_json() == expected.model_dump_json()
-    assert set(recorded.given) == {'kiwi'}, recorded.given
+    # once when the table is built, to check what it returns (PRD-F50), then with the text on each request
+    assert set(recorded.given[1:]) == {'kiwi'}, recorded.given
+
+
+@ON_PGVECTOR
+async def test_djangotable_shares_one_cached_total_across_query_texts(session: Session, django_configured: None):
+    """PRD-F50, PRD-C15: on DjangoTable too no cache key holds the query text: a request with the vector alone and
+    two with different texts put one total under one key, and each counts its own fused rows. Catches the text bound
+    into the rows' source, which every statement reads, so each text keys a total (and the lists) of its own."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    loaded(session, FUSION_ROWS)
+    store = Store()
+    rows = VecItem.objects.using('reference').all()
+    texts = ({}, fused_text('kiwi'), fused_text('fig'))
+    try:
+        django = await sync_to_async(
+            lambda: DjangoTable(
+                VecItem,
+                ITEM_COLUMNS,
+                vector_search=VectorSearch('v', 3, distance='l2', top_k=3),
+                full_text_search=FullTextSearch(django_at_position),
+                total_cache=store,
+            )
+        )()
+        answers = [
+            await sync_to_async(
+                lambda extra=extra: django.fetch_sync(request(*ITEM_NAMES), rows, **nearest(ORIGIN), **extra)
+            )()
+            for extra in texts
+        ]
+    finally:
+        await sync_to_async(connections.close_all)()
+    assert [(answer.recordsTotal, answer.recordsFiltered, ids(answer)) for answer in answers] == [
+        (6, 3, [4, 2, 3]),
+        (6, 3, [2, 4, 1]),
+        (6, 3, [4, 3, 2]),
+    ]
+    assert store.puts == 1
+    assert len(set(store.keys)) == 1

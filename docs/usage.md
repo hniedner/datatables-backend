@@ -725,7 +725,8 @@ row not yet embedded can still be found by its words. `recordsFiltered` is the n
   the match.
 
 On `DjangoTable` the callable returns Django expressions over the QuerySet's fields and is called with the text on each
-request, which Django binds:
+request, which Django binds, and once when the table is built, to check it (one across a many-valued relation, which
+would repeat rows, raises `SchemaError`):
 
 ```python
 from django.contrib.postgres.search import SearchQuery, SearchRank
