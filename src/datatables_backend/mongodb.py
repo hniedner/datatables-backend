@@ -43,7 +43,6 @@ from bson import Regex
 from bson import Timestamp
 from bson import json_util
 from bson.codec_options import CodecOptions
-from bson.codec_options import TypeDecoder
 from bson.datetime_ms import DatetimeMS
 from bson.errors import InvalidDocument
 
@@ -675,7 +674,8 @@ def _decoding_codec(database: object) -> CodecOptions[Mapping[str, object]]:
             'ranked needs a PyMongo Database or AsyncDatabase, whose codec_options say how a key is sent and read, '
             'and this database has none: pass the database of a MongoClient or an AsyncMongoClient.'
         )
-    if any(isinstance(codec, TypeDecoder) for codec in codec_options.type_registry.codecs):
+    # bson's own map of the decoders it applies, on every supported PyMongo: the public `codecs` came after 4.13
+    if vars(codec_options.type_registry)['_decoder_map']:
         raise ValueError(
             "ranked needs a database whose codec options decode BSON into PyMongo's own types, and this one's "
             'type_registry holds a TypeDecoder, which changes the type of the key a document holds: pass '
