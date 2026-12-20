@@ -1957,8 +1957,13 @@ The option lists are under `searchPanes`, `columnControl` and `searchBuilder` (P
 (`to_dict()`, `model_dump()`, `model_dump_json()`, and so a FastAPI route annotated `-> DTResponse`) leaves out each
 that has none, as it leaves out an unset `error` and `errorCode`.
 
+`to_dict()` returns, as Python values, the JSON object `model_dump_json()` writes, so any JSON encoder sends the client
+the values a FastAPI route annotated `-> DTResponse` sends, and a value of a row that no JSON can hold fails `to_dict()`
+with PRD-R1's message; the answer's `data` keeps the values as the rows hold them (PRD-R7).
+
 - **Reason:** DataTables' response, extended by the error code and by the lists its extensions read; an unused field
-  invites drift.
+  invites drift. A dump of Python values is written by each framework's encoder in its own way (dates, durations,
+  sets, NaN), so the same answer would reach the client in different forms.
 - **Priority:** must
 
 #### PRD-R6

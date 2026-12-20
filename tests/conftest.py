@@ -8,8 +8,14 @@ from dataclasses import dataclass
 from datetime import UTC
 from datetime import date
 from datetime import datetime
+from datetime import time
+from datetime import timedelta
+from datetime import timezone
+from decimal import Decimal
+from enum import Enum
 import gc
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -18,6 +24,7 @@ import tracemalloc
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
+from uuid import UUID
 
 from elastic_transport import ApiResponseMeta
 from elastic_transport import HttpHeaders
@@ -541,6 +548,56 @@ class WrappedModel(BaseModel):
     """A Pydantic model a row hook may return a cell of, holding bytes that are not UTF-8."""
 
     blob: bytes
+
+
+class Colour(Enum):
+    """An app's enum, whose members a row hook may put in a row."""
+
+    RED = 'red'
+
+
+#: A row of the Python values a driver or a row hook gives that JSON holds in another form, and that form, as
+#: `model_dump_json()` writes it (PRD-R5): ISO 8601 text for a date, a time and a duration, a Decimal as its text (its
+#: trailing zero kept), a UUID as its text, an enum member as its value, a set as a list, NaN and infinity as null, an
+#: integer past 2**64 whole, a mapping's keys as text, binary values as text or hex (PRD-R1)
+PYTHON_ROW: dict[str, Any] = {
+    'day': date(2024, 2, 29),
+    'naive': datetime(2024, 2, 29, 13, 4, 5, 123456),
+    'aware': datetime(2024, 2, 29, 13, 4, 5, 123456, tzinfo=timezone(timedelta(hours=-10))),
+    'clock': time(13, 4, 5, 123456),
+    'span': timedelta(days=1, hours=2, seconds=3, microseconds=500000),
+    'amount': Decimal('1.10'),
+    'token': UUID(int=1),
+    'colour': Colour.RED,
+    'flags': {3},
+    'nan': math.nan,
+    'inf': math.inf,
+    'ninf': -math.inf,
+    'big': 2**70,
+    'negzero': -0.0,
+    'nested': {1: 'one', 'two': [2.5, None], 1.5: {Colour.RED: True}},
+    'blob': b'\x00\xff',
+    'text': memoryview(b'ok'),
+}
+JSON_ROW: dict[str, Any] = {
+    'day': '2024-02-29',
+    'naive': '2024-02-29T13:04:05.123456',
+    'aware': '2024-02-29T13:04:05.123456-10:00',
+    'clock': '13:04:05.123456',
+    'span': 'P1DT2H3.5S',
+    'amount': '1.10',
+    'token': '00000000-0000-0000-0000-000000000001',
+    'colour': 'red',
+    'flags': [3],
+    'nan': None,
+    'inf': None,
+    'ninf': None,
+    'big': 1180591620717411303424,
+    'negzero': -0.0,
+    'nested': {'1': 'one', 'two': [2.5, None], '1.5': {'red': True}},
+    'blob': '00ff',
+    'text': 'ok',
+}
 
 
 def _written(response: Any) -> None:

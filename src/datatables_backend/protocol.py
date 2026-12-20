@@ -714,10 +714,18 @@ class DTResponse(_Model):
         return cls(draw=draw, error=message, errorCode='query_failed')
 
     def to_dict(self) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny]  # its rows are `data`'s, read as `Any`
-        """The JSON object DataTables reads; unset ``recordsFilteredBounded``, ``error``, ``errorCode`` and option lists
-        are left out. A value ``None`` inside them stays: the empty entry of an option list has the ``value``
-        ``null``."""
-        return self.model_dump()
+        """The JSON object DataTables reads, as the Python values ``model_dump_json()`` writes (PRD-R5): a date as its
+        ISO text, a ``Decimal`` as text, NaN as ``None``, so any JSON encoder sends what a FastAPI route annotated
+        ``-> DTResponse`` sends. ``data`` keeps the rows' own values; ``model_dump()`` gives them too, but for binary
+        values, which every dump writes as text (PRD-R1). Unset ``recordsFilteredBounded``, ``error``, ``errorCode``
+        and option lists are left out. A value ``None`` inside them stays: the empty entry of an option list has the
+        ``value`` ``null``.
+
+        Raises:
+            pydantic_core.PydanticSerializationError: a value of a row that no JSON can hold, naming its column, its
+                type and the fix (PRD-R1).
+        """
+        return self.model_dump(mode='json')
 
     #: No return type: Pydantic would document it in place of the model's fields, in the OpenAPI answer too
     @model_serializer(mode='wrap')

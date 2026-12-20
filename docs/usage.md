@@ -165,9 +165,7 @@ users = SQLTable(
 - A value no JSON can hold (an object of the app's own type, say) fails the JSON dump with a message that names the
   column, the value's type and the fix: `The column "stamp" holds a Stamp, which no JSON can hold. Cast the column in
   SQL (or the field in the index or collection) to a type the database writes as text or a number, or shape the value
-  with RowHooks(shape=...).` Pydantic raises it inside its own `PydanticSerializationError`. `to_dict()` keeps such a
-  value, so a FastAPI route that returns `to_dict()` raises Pydantic's bare error when FastAPI writes it; one that
-  returns the `DTResponse` raises this message.
+  with RowHooks(shape=...).` Pydantic raises it inside its own `PydanticSerializationError`, from `to_dict()` too.
 
 Source: the docstrings of `RowHooks` and of `DTResponse`'s `data` serializer.
 
@@ -676,22 +674,19 @@ still needs it.
 ## What a FastAPI route returns
 
 Return `fetch(...).to_dict()`, as the README does, or the `DTResponse` itself from a route annotated `-> DTResponse`:
-both answer the same JSON. For a value of a row that no JSON can hold, the client gets a 500 either way, but only the
-`-> DTResponse` route raises the error that names the column and the fix ([Row hooks](#row-hooks)): `to_dict()` keeps
-such a value, and Pydantic's bare "Unable to serialize unknown type" follows when FastAPI writes it (#559). Every dump
-of the answer (`to_dict()`, `model_dump()`, `model_dump_json()`) leaves out
+both answer the same JSON, and for a value of a row that no JSON can hold, both raise the error that names the column
+and the fix ([Row hooks](#row-hooks)). Every dump of the answer (`to_dict()`, `model_dump()`, `model_dump_json()`) leaves out
 `error`, `errorCode`, `searchPanes`, `columnControl` and `searchBuilder` when they are unset, so a successful answer
 carries only `draw`, `recordsTotal`, `recordsFiltered` and `data`; the route's OpenAPI document still lists the five
 as optional. Code that read `model_dump()['error']` reads `answer.error` instead. A `null` inside them stays: the
 empty entry of an option list has the `value` `null`. `response_model_exclude_none=True` on the route would drop that
 `value` too, so leave it off.
 
-Outside FastAPI, send `model_dump_json()`, or `model_dump(mode='json')` where the framework wants a dict. `to_dict()`
-keeps Python values for the framework's own encoder, which writes them its own way: Flask a date as an HTTP date,
-Django a time to the millisecond. Flask and Python's `json` refuse a time, a timedelta or a set, Django a set, and
-Python's `json` a date too. Each writes a float NaN or infinity as `NaN` or `Infinity`, which is not JSON: the
-browser's `JSON.parse` refuses it. `model_dump_json()` writes ISO 8601 dates and `null` for these floats, as a FastAPI
-route does.
+Outside FastAPI, send `model_dump_json()`, or `to_dict()` where the framework wants a dict: `to_dict()` holds the
+values `model_dump_json()` writes (ISO 8601 dates and durations, a `Decimal` as text, a set as a list, `null` for a
+float NaN or infinity), so Flask's `jsonify`, Django's `JsonResponse` and Python's `json` send what a FastAPI route
+sends. `response.data` keeps the rows' own Python values; `model_dump()` does too, but for binary values, which every
+dump writes as text.
 
 ## The route's OpenAPI document
 

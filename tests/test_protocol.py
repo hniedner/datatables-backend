@@ -7,6 +7,7 @@ from typing import Any
 from typing import NamedTuple
 
 from pydantic import BaseModel
+from pydantic import Field
 from pydantic import ValidationError
 from pydantic import computed_field
 from pydantic import field_serializer
@@ -27,6 +28,8 @@ from datatables_backend import parse_request
 from datatables_backend.protocol import InvalidFilterError
 
 from .conftest import BRACKETED
+from .conftest import JSON_ROW
+from .conftest import PYTHON_ROW
 from .conftest import Wrapped
 from .conftest import WrappedModel
 from .conftest import cost
@@ -1406,13 +1409,30 @@ WITH_EMPTY_ENTRY = DTResponse(
     [DTResponse(draw=5, recordsTotal=9, recordsFiltered=2), DTResponse.query_failed(5), WITH_EMPTY_ENTRY],
     ids=['success', 'error', 'empty pane entry'],
 )
-def test_every_dump_of_an_answer_is_what_to_dict_gives_and_validates_back(answer: DTResponse):
+def test_every_dump_of_an_answer_leaves_out_what_to_dict_leaves_out_and_validates_back(answer: DTResponse):
     """SPEC-R5.4: `to_dict()`'s keys are pinned by SPEC-R5.2. It catches a dump that sends `error: null` and the other
     unset keys (what FastAPI sends for a route annotated `-> DTResponse`), one that drops a set `error`, and one that
-    drops every None, which takes the empty entry's `value: null` (PRD-R8) and so fails to validate back."""
-    assert answer.model_dump() == answer.to_dict()
+    drops every None, which takes the empty entry's `value: null` (PRD-R8) and so fails to validate back.
+    `model_dump()` keeps the rows' Python values, where `to_dict()` holds their JSON (PRD-R5), so it is compared by its
+    keys."""
+    assert answer.model_dump().keys() == answer.to_dict().keys()
     assert json.loads(answer.model_dump_json()) == answer.to_dict()
     assert DTResponse.model_validate(answer.model_dump()) == answer
+
+
+def test_to_dict_holds_the_json_model_dump_json_writes_and_data_keeps_the_rows_values():
+    """PRD-R5, PRD-R1: a row of Python values JSON holds in another form (`PYTHON_ROW`: dates, a time, a duration, a
+    Decimal, a UUID, an enum member, a set, NaN and infinity, an integer past 2**64, -0.0, a mapping with keys that are
+    not text, binary values) is, in `to_dict()`, what `model_dump_json()` writes, so the standard library's strict
+    encoder writes it too, as any framework's does, with no encoder of its own. It catches a `to_dict()` that hands
+    Python values on, which Flask, Django and `json.dumps` write each in their own form or refuse (a date, a set, NaN
+    as `NaN`, which is not JSON), and one that changes the rows' own values: `data` still holds what the rows hold."""
+    answer = DTResponse(draw=1, recordsTotal=1, recordsFiltered=1, data=[PYTHON_ROW])
+    written = answer.to_dict()
+    assert written == json.loads(answer.model_dump_json())
+    _ = json.dumps(written, allow_nan=False)
+    assert written['data'] == [JSON_ROW]
+    assert answer.data == [PYTHON_ROW]
 
 
 def test_an_empty_list_for_a_single_value_key_is_refused():
@@ -1926,9 +1946,10 @@ def test_a_dumps_include_and_exclude_reach_inside_the_rows():
 
 
 def test_a_cell_no_json_can_hold_is_refused_naming_its_column_its_type_and_the_fix():
-    """SPEC-R1.3: a value Pydantic cannot write made the dump fail with "Unable to serialize unknown type", which names
-    neither the column nor what to do; the message names the column, the innermost value's type (inside a mapping, a
-    list and a tuple) and the fix, wherever on the page the value is."""
+    """SPEC-R1.3, PRD-R5: a value Pydantic cannot write made the dump fail with "Unable to serialize unknown type", which
+    names neither the column nor what to do; the message names the column, the innermost value's type (inside a
+    mapping, a list and a tuple) and the fix, wherever on the page the value is. `to_dict()` fails with it too: handing
+    the value on left the app's encoder to fail with its own bare error (FastAPI's is Pydantic's)."""
 
     class Stamp:
         """A value of an app's own type that Pydantic does not know."""
@@ -1937,13 +1958,15 @@ def test_a_cell_no_json_can_hold_is_refused_naming_its_column_its_type_and_the_f
         draw=1,
         data=[{'id': 1, 'stamp': None, 'note': 'a'}, {'id': 2, 'stamp': {'at': [(Stamp(),)]}, 'note': 'b'}],
     )
-    with pytest.raises(PydanticSerializationError) as refused:
-        answer.model_dump_json()
-    assert (
-        'The column "stamp" holds a test_a_cell_no_json_can_hold_is_refused_naming_its_column_its_type_and_the_fix.'
-        '<locals>.Stamp, which no JSON can hold. Cast the column in SQL (or the field in the index or collection) to '
-        'a type the database writes as text or a number, or shape the value with RowHooks(shape=...).'
-    ) in str(refused.value)
+    for dump in (answer.model_dump_json, answer.to_dict):
+        with pytest.raises(PydanticSerializationError) as refused:
+            dump()
+        assert (
+            'The column "stamp" holds a test_a_cell_no_json_can_hold_is_refused_naming_its_column_its_type_and_the_'
+            'fix.<locals>.Stamp, which no JSON can hold. Cast the column in SQL (or the field in the index or '
+            'collection) to a type the database writes as text or a number, or shape the value with '
+            'RowHooks(shape=...).'
+        ) in str(refused.value)
 
 
 @pytest.mark.parametrize('blob', [b'\x00\xff', b'abc\xe2\x82'], ids=['not-utf-8', 'cut-utf-8'])
@@ -2002,12 +2025,11 @@ def test_a_mapping_whose_keys_would_read_alike_as_text_is_refused_not_merged():
 
 def test_an_apps_own_decode_error_in_to_dict_is_its_own_not_a_value_with_no_json_form():
     """SPEC-R1.3: a computed field of the app's that decodes stored bytes that are not UTF-8 fails `to_dict()` with the
-    app's own UnicodeDecodeError, which Pydantic hands the serializer as it is in a python-mode dump; it is the app's
-    bug, not a value with no JSON form (`to_dict()` writes any bytes), so it is not answered with advice to cast the
-    column."""
+    app's own UnicodeDecodeError, which Pydantic hands the serializer as it is; it is the app's bug, not a value with
+    no JSON form (the stored bytes are not written), so it is not answered with advice to cast the column."""
 
     class Labelled(BaseModel):
-        raw: bytes
+        raw: bytes = Field(exclude=True)
 
         @computed_field
         @property

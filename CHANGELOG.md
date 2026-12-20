@@ -5,6 +5,38 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-20
+
+This major release makes `DTResponse.to_dict()` return the answer's JSON values: the values `model_dump_json()`
+writes, as Python's `json` module reads them back. A date becomes its ISO 8601 text, a `Decimal` text, a set a list,
+and a float NaN or infinity `None`, so Flask's `jsonify`, Django's `JsonResponse` and `json.dumps` send the client
+what a FastAPI route sends. Before, `to_dict()` kept Python values, which each framework's encoder wrote its own way
+or refused. A value of a row that no JSON can hold now fails `to_dict()` itself with the message that names the column
+and the fix. This is the only change from 1.6.0; it breaks code that reads Python values from `to_dict()`.
+
+**Upgrade impact:** a FastAPI route that returns `to_dict()` sends the same bytes as before, and needs no change.
+Code that reads row values from `to_dict()` gets JSON values now: `row['born'].strftime(...)`, arithmetic on a
+`Decimal` and a comparison with an `Enum` member break. Read `response.data`, which keeps the rows' values untouched.
+A Flask or Django view that returns `to_dict()` sends ISO 8601 dates now, where Flask sent an HTTP date and Django cut
+a time to milliseconds; a client that parses the old form needs the new one. An app whose own encoder writes a value
+Pydantic cannot (orjson with `OPT_SERIALIZE_NUMPY` and a numpy array in a row, a Flask JSON provider with a `default`)
+gets a `PydanticSerializationError` from `to_dict()`: hand `model_dump()` to that encoder instead. `model_dump()`
+writes binary values as text or hex, like every dump; only `response.data` holds them as bytes.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Changed
+
+- **Breaking:** `DTResponse.to_dict()` returns `model_dump(mode='json')`, the JSON values `model_dump_json()` writes,
+  where it returned `model_dump()`'s Python values (PRD-R5, #559). A value of a row that no JSON can hold fails
+  `to_dict()` with the message that names the column, the value's type and the fix, inside Pydantic's
+  `PydanticSerializationError`; before, the framework's encoder failed later with its own bare error.
+
+### Documentation
+
+- docs/usage.md: outside FastAPI, `to_dict()` is the dict to hand a framework; the paragraph on each framework's own
+  encoding of Python values, and docs/flask.md's note on Flask's date format, are gone.
+
 ## [1.6.0] - 2026-12-20
 
 This release adds `ranked=` to `fetch` and `fetch_sync` on every table, for a semantic search or any other ranking the
