@@ -2687,6 +2687,12 @@ SLOWER_FINDINGS = [
         id="under vector, a halfvec index of other dimensions, which vector_type='halfvec' would not serve",
     ),
     pytest.param(
+        SlowerFinding(
+            ('halfvec_cosine_ops', 'WHERE clause'), index=f'{HALFVEC_EXPRESSION} WHERE id > 0', unnamed=('vector_type',)
+        ),
+        id="under vector, a partial halfvec index, which vector_type='halfvec' would not serve either",
+    ),
+    pytest.param(
         # pgvector casts the query vector to halfvec itself, so requests answer; an element above 65504 fails there
         SlowerFinding(
             ('halfvec(3)', "vector_type='halfvec'", '65504'),
@@ -2749,21 +2755,23 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
 ):
     """PRD-D25: each finding a request survives makes `check_vector_search_sync` and `check_vector_search` log one
     WARNING that names it and return False, without raising: no index on the column, or only an invalid one (a failed
-    `CREATE INDEX CONCURRENTLY`, which no plan uses); an HNSW index under another
-    distance's operator class, naming the class found and the class needed; an IVFFlat index with its own scan off
-    while HNSW's is on, and an HNSW index with its own off while IVFFlat's is on, each naming the setting to turn on; a
-    column declared `vector` without dimensions; and a vector column over a select or a view, whose index is not
-    checked; an index of the declared distance with a WHERE clause, which serves only a request whose filters imply it
-    (#576's review). The same for `vector_type` (#576): under `'vector'` a `halfvec(3)` expression index on the `vector(3)`
-    column is an index under another class, naming `halfvec_cosine_ops` found and `vector_cosine_ops` needed, and a
-    `halfvec(3)` column, which requests answer (pgvector casts the query vector to halfvec), names
-    `vector_type='halfvec'`; under `'halfvec'` the column's own `vector_cosine_ops` index is one too, the other way round; no index; a `halfvec(512)`
-    expression over a `vector(3)` column, which serves no draw; and a column without dimensions, though a `halfvec(3)`
-    expression index serves it. Catches a finding raised (start-up fails for a table that answers), missed (True, and
-    the adopter does not learn of a sequential scan or of short answers kept), the index type mixed up with the other's
-    setting, an index reported missing on a view or a select (advice no adopter can follow), an invalid or a partial index taken for
-    one that serves, a WARNING repeated, an expression index reported as no index (the adopter builds a second one),
-    an operator class matched by its distance alone, and an expression's own type or dimensions left unread."""
+    `CREATE INDEX CONCURRENTLY`, which no plan uses); an HNSW index under another distance's operator class, naming the
+    class found and the class needed; an IVFFlat index with its own scan off while HNSW's is on, and an HNSW index with
+    its own off while IVFFlat's is on, each naming the setting to turn on; a column declared `vector` without
+    dimensions; and a vector column over a select or a view, whose index is not checked; an index of the declared
+    distance with a WHERE clause, which serves only a request whose filters imply it (#576's review). The same for
+    `vector_type` (#576): under `'vector'` a `halfvec(3)` expression index on the `vector(3)` column is an index under
+    another class, naming `halfvec_cosine_ops` found and `vector_cosine_ops` needed, and a `halfvec(3)` column, which
+    requests answer (pgvector casts the query vector to halfvec), names `vector_type='halfvec'`, which neither a halfvec
+    index of other dimensions nor one with a WHERE clause gets; under `'halfvec'` the column's own `vector_cosine_ops`
+    index is one too, the other way round; an expression index over another vector column alone (no index); a
+    `halfvec(512)` expression over a `vector(3)` column, which serves no draw; and a column without dimensions, though a
+    `halfvec(3)` expression index serves it. Catches a finding raised (start-up fails for a table that answers), missed
+    (True, and the adopter does not learn of a sequential scan or of short answers kept), the index type mixed up with
+    the other's setting, an index reported missing on a view or a select (advice no adopter can follow), an invalid or a
+    partial index taken for one that serves, a WARNING repeated, an expression index reported as no index (the adopter
+    builds a second one), an operator class matched by its distance alone, and an expression's own type or dimensions
+    left unread."""
     created(session, finding.vector_type, finding.index)
     if finding.invalid is not None:
         left_invalid(session, finding.invalid)
