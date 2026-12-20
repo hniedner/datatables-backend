@@ -4399,6 +4399,20 @@ def test_a_number_kind_on_an_unsearchable_column_is_a_schema_error_that_says_no_
     assert 'Drop number=, or declare the column searchable' in str(raised.value)
 
 
+def test_a_number_kind_on_an_unsearchable_key_builds_and_bounds_its_ranked_keys():
+    """SPEC-D23.18, PRD-F48: a ranked list reads the key column's kind, so the key, which no filter needs searchable,
+    may declare it: the table builds, a key within the kind's range is sent and one beyond it is refused before any
+    call. Catches the refusal of every number kind on an unsearchable column kept for the key, which would leave such a
+    table no way to take a list, as the message of a kindless key column asks for the kind."""
+    key = IndexColumn('id', type='number', number='byte', searchable=False)
+    keyed = SearchTable('docs', [key, IndexColumn('label')], unique_key='id')
+    client = Client()
+    assert keyed.fetch_sync(request('id', 'label'), client, **ranking([127])).error is None
+    assert len(client.searches) == 1
+    with pytest.raises(ValueError, match=r'ranked\[0\].*byte'):
+        keyed.fetch_sync(request('id', 'label'), Client(), **ranking([128]))
+
+
 @pytest.mark.parametrize(
     'column',
     [

@@ -190,7 +190,7 @@ def table_of(decl: tuple[Declared, ...]) -> SearchTable:
                 IndexColumn(
                     name,
                     type='number',
-                    number='long' if searchable else None,
+                    number='long' if searchable or name == 'id' else None,  # the key's kind takes a ranked list
                     searchable=searchable,
                     orderable=orderable,
                 )

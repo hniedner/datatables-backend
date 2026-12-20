@@ -198,8 +198,9 @@ class IndexColumn(Column):
     A column whose field is the document id, ``_id``, reads the hit's id. It is never searchable, whatever its
     ``searchable`` says (an id has no text to match), and never orderable: the server deprecates sorting on ``_id``, so
     ``orderable=True`` on it raises ``SchemaError``, and so do a ``search_value``, a ``text`` and a ``number``: nothing
-    would read them. The same holds for a ``search_value`` or a ``number`` on any column declared ``searchable=False``,
-    and for a ``text`` on one that is also ``orderable=False`` and is not the key (see ``docs/rules.md``).
+    would read them. The same holds for a ``search_value`` on any column declared ``searchable=False``, for a
+    ``number`` on one that is not the key (a ranked list reads the key's kind), and for a ``text`` on one that is also
+    ``orderable=False`` and is not the key (see ``docs/rules.md``).
 
     A number column (``type='number'``) says the mapping type of its field with ``number``. A number that the server
     refuses for that type is then answered with ``invalid_number`` before the query (PRD-D23), where OpenSearch would
@@ -1116,9 +1117,9 @@ def _ranked_key(column: Column) -> Callable[[int, object], object]:
         return _text_key
     if kind == 'number' and number in _WHOLE_KINDS:
         return _whole_key(number, _WHOLE_KINDS[number])
-    held = f'number="{number}"' if number else 'no number= kind' if kind == 'number' else f'type="{kind}"'
+    held = f'number="{number}"' if number else 'no number kind' if kind == 'number' else f'type="{kind}"'
     raise TypeError(
-        f'ranked needs a key column of text or of whole numbers, and this table\'s, "{column.name}", is declared '
+        f'ranked needs a key column of text or of whole numbers, and this table\'s, "{column.name}", declares '
         f'{held}: key the table by a string column, or by a number column declared IndexColumn(..., type="number", '
         f'number=...) with a whole-number kind, one of {", ".join(_WHOLE_KINDS)}.'
     )
@@ -1317,10 +1318,10 @@ def _unused_on_document_id(column: IndexColumn) -> str | None:
 
 def _unused_on_unsearchable(column: IndexColumn, key: Sequence[Column]) -> str | None:
     """The message for a ``number`` on a column declared unsearchable (a number column: another type was refused
-    earlier, by ``_check_number_fits``), or a ``text`` on one that is also declared ``orderable=False`` and is not in
-    the ``key``; None otherwise. The fix for a ``text`` is to let the column be searched, not ordered: ``text='text'``
-    has no whole string to sort by."""
-    if column.number is not None:
+    earlier, by ``_check_number_fits``) that is not in the ``key``, whose kind a ranked list reads, or a ``text`` on one
+    that is also declared ``orderable=False`` and is not in the ``key``; None otherwise. The fix for a ``text`` is to
+    let the column be searched, not ordered: ``text='text'`` has no whole string to sort by."""
+    if column.number is not None and column not in key:  # the key's kind decides a ranked list's keys (PRD-F48)
         return (
             f'The column "{column.name}" declares number={column.number!r} but is declared '
             f'searchable={column.searchable!r}, so no filter reaches it and no number range applies. Drop number=, or '

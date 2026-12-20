@@ -208,7 +208,8 @@ sorted: `searchable` is ignored on it, and `orderable=True` raises `SchemaError`
 `_id`), and so do a `search_value` hook, a `text=` and a `number=`, because nothing would read them.
 
 **Declarations that nothing reads.** No search reaches a column declared `searchable=False`, so a `search_value` hook on
-it raises `SchemaError` (on SQL too), and so does a `number=` on it. A `text=` also picks the field a column is sorted
+it raises `SchemaError` (on SQL too), and so does a `number=` on it, unless it is the `unique_key`, whose kind a
+ranked list's keys are checked against (PRD-F48). A `text=` also picks the field a column is sorted
 by, so it raises only on a column that is not searched, is declared `orderable=False` and is not in `unique_key`; on the
 key, and on an unsearchable column with the default `orderable`, it stays. A limit: `searchable=False` with the default
 `orderable` and `text='text'` builds, though `text='text'` then only turns the column's ordering off; to say so, drop
