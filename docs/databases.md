@@ -1436,6 +1436,27 @@ with Elasticsearch's answers.
   pinned by `tests/test_opensearch_mapping.py` (SPEC-L1.8).
 - **Requirement:** PRD-D8.
 
+### A search by meaning considers twice `top_k` candidates, and `dot_product` takes unit-length vectors only
+
+- **What you see:** with a query vector (PRD-F49) the draw is a top-level `knn` of `k` = `top_k` with
+  `num_candidates` = `min(max(2 × top_k, 100), 10,000)`, the candidates each shard considers. Elasticsearch refuses
+  `num_candidates` below `k`, and its API reference states no default; the library sets it, so that the figure that was
+  measured is the one sent. `hits.total` reports `k`, so the count is the hits' number, as on OpenSearch. A
+  `dense_vector` under `dot_product` takes unit-length vectors only, indexed and queried: Elasticsearch refuses a query
+  vector of another length with its own error, which the library does not check before, since a request reads no
+  mapping; `max_inner_product` has no such rule and ranks by the same product. `cosine` is the default similarity of a
+  float field, and `index: true` its default. `bfloat16` (9.3) stores floats of less precision and is taken as
+  `float`; `byte` and `bit` are findings of `check_vector_search`. Its 403 names `view_index_metadata`.
+- **What to do:** declare `distance='inner_product'` for `max_inner_product` or `dot_product`, and under `dot_product`
+  pass a normalised vector; run `check_vector_search` at start-up.
+- **How it is known:** MEASURED in decision 029's spike on Elasticsearch 9.5.7 with the default `bbq_hnsw` at 768
+  dimensions, with that `num_candidates`: recall 0.96 to 1.0, `num_candidates` below `k` refused, `hits.total` of `k`
+  ([the section](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)). CI's Elasticsearch legs (9.5.7,
+  8.19.26) run the draw, a filter inside it, a client order and the check on `dtb-test-docs-vector`. The `dot_product`
+  rule, the defaults, `bfloat16` and the privilege are READ 2026-12-20 from Elasticsearch's `dense_vector` page and
+  the get field mapping API reference; that `bfloat16` takes a query vector of floats is INFERRED, not run.
+- **Requirement:** PRD-D25, PRD-F49, PRD-C21.
+
 ### Not tested: security, Serverless, Elastic Cloud and cross-cluster search
 
 - **What you see:** nothing is known to differ, and nothing is run in CI, beyond the one-off run of the start-up

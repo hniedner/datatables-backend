@@ -7,15 +7,16 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Added
 
-- Search by meaning on OpenSearch (PRD-D25, PRD-F49, PRD-C21, #577): `SearchTable` takes `vector_search=`, and
-  `fetch` and `fetch_sync` take `query_vector=`, as `SQLTable` does. One search draws the `top_k` nearest documents
-  with every filter of the request inside its `knn` clause, sorted by the score and then the key; the page and the
-  SearchPanes counts find them again by `_id` under the same filters. The answer is the engine's at every size, so
-  `max_exact_rows`, `extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window` raise
+- Search by meaning on OpenSearch and Elasticsearch (PRD-D25, PRD-F49, PRD-C21, #577, #578): `SearchTable` takes
+  `vector_search=`, and `fetch` and `fetch_sync` take `query_vector=`, as `SQLTable` does. One search draws the `top_k`
+  nearest documents with every filter of the request inside its `knn` clause, sorted by the score and then the key; the
+  page and the SearchPanes counts find them again by `_id` under the same filters. The answer is the engine's at every
+  size, so `max_exact_rows`, `extension_schema`, `vector_type='halfvec'` and a `top_k` above `max_result_window` raise
   `ValueError` when the table is built. `check_vector_search(client)` and `check_vector_search_sync(client)` read the
-  field's mapping and raise one `SchemaError` for what does not fit, a space other than `distance` names among it;
-  their clients are the new protocols `VectorMappingClient` and `AsyncVectorMappingClient`. An Elasticsearch client
-  raises `SchemaError` with a query vector.
+  field's mapping and raise one `SchemaError` for what does not fit, a space other than `distance` names among it; their
+  clients are the new protocols `VectorMappingClient` and `AsyncVectorMappingClient`. On Elasticsearch the draw is a
+  top-level `knn` with `num_candidates` twice `top_k` (at least 100), and the check reads a `dense_vector`'s `dims`,
+  `element_type`, `index` and `similarity`; `dot_product`'s unit-length rule is Elasticsearch's to enforce.
 - `VectorSearch(..., vector_type='halfvec')` (PRD-D25, PRD-F49, #576): the distance is computed in pgvector's half
   precision, for a `halfvec` column or a `vector` column under a `halfvec(dimensions)` expression index, whose HNSW
   index holds up to 4,000 dimensions where one on `vector` holds 2,000. Both the column and the query vector are cast

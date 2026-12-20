@@ -730,7 +730,7 @@ request would raise, and every one the mapping contradicts the declaration by, e
 dimensions, a `data_type` other than `float`, the `nmslib` engine (which refuses a filter inside the nearest-rows query),
 another space than `distance` names (with the `distance=` that fits, or for a space the library has no name for, the
 three it takes), and a field mapped two ways across the indices (naming how each index maps it). On Elasticsearch the
-findings are a field that is not mapped or not a `dense_vector`, other `dims`, an `element_type` other than `float`, a
+findings are a field that is not mapped or not a `dense_vector`, other `dims`, an `element_type` that holds no floats (`byte`, `bit`), a
 field mapped `index: false` (no nearest-rows query reaches it), another similarity than `distance` names (with the
 `distance=` that fits; `'inner_product'` fits both `max_inner_product` and `dot_product`), and a field mapped two ways.
 A refusal of the call (403) logs one WARNING that names the index, as `check_mapping` does, and a mapping that reports
