@@ -154,6 +154,17 @@ returned rows by (distance, key).
 - MEASURED: with a cosine index, `<->`, ORDER BY distance DESC, `<#>` and any score ordered descending plan a seq scan
   and sort; only the index's own operator ascending uses it. `<#>` is the negative inner product. A `halfvec(n)`
   expression index over a `vector` column is used only when the cast names n.
+- MEASURED (#576; 0.8.7 and 1.0.0, 20,000 rows, HNSW; same plans on both): `CAST(col AS halfvec(n)) <=> CAST(:q AS
+  halfvec(n))` takes the index of a `halfvec(n)` column (PostgreSQL drops the cast, and the plan reads `e <=> ...`)
+  and the `halfvec(n)` expression index of a `vector(n)` column, also with pgvector in a schema off the search_path and
+  a quoted column name; `CAST(col AS halfvec)` without n plans a seq scan and sort. In the catalogue, an index's own
+  first column has the type and typmod of what it indexes (`halfvec(n)`, typmod n, for both shapes), its `indkey[0]`
+  is 0 for an expression, and `pg_depend` ties it to the column; `pg_get_indexdef`'s text is no fixed form: the type
+  is qualified or not as the search_path finds it. halfvec's range: pgvector reads the text as float4 and then rounds
+  to half precision, so 65519.99 is stored as 65504 and 65519.9999 (float4 65520) is refused ("out of range for type
+  halfvec"), as is a `vector` element of 70000 cast to halfvec; 1e-8 and the tie 2^-25 store as 0, 2.99e-8 as
+  5.96e-8, and a vector of such elements has a NaN cosine distance. Python's `struct` with the `f` then the `e` format
+  gave the same value or refusal for each.
 - MEASURED (SQLAlchemy 2.1.10; psycopg 3.3.10 sync and async, psycopg2-binary 2.9.13, asyncpg 0.32.0; 10,000 rows): the
   query vector bound as text with a cast (`CAST(:q AS vector)`, or `CAST(:q AS extensions.vector)` with
   `OPERATOR(extensions.<=>)` and pgvector's Python package absent from the process), or as floats through
