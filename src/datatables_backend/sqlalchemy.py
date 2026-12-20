@@ -457,10 +457,10 @@ class SQLTable:
         ``ranked`` is a list of row keys, best first, such as a semantic search answers: the rows are those whose unique
         key it holds, together with every other filter, and with no applied order they come in the list's order
         (PRD-F48, PRD-O9). It is a filter, so ``recordsTotal`` and both caches' keys do not change. The table's unique
-        key is one column that stores whole numbers of at most 64 bits, text or UUIDs. Each key passes the column's
-        custom type's conversion, where it has one, and is then an ``int`` (or a whole ``Decimal``), a ``str``, or a
-        ``uuid.UUID`` or its text, as the column stores; at most 256 different keys, each taking one condition of the
-        request's budget.
+        key is one column that stores whole numbers, text or UUIDs, in a type of SQLAlchemy or of the dialect, or in
+        a ``TypeDecorator`` over one. Each key passes the column's custom type's conversion, where it has one, and is
+        then an ``int`` within signed 64 bits (or a whole ``Decimal``), a ``str``, or a ``uuid.UUID`` or its text, as
+        the column stores; at most 256 different keys, each taking one condition of the request's budget.
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
         any statement of the page runs; a refused answer then reads only ColumnControl's lists (PRD-R8). Any other
@@ -469,8 +469,9 @@ class SQLTable:
         which alone run before it (PRD-C11).
 
         Raises:
-            TypeError: ``cache_namespace`` is not a ``str``; or ``ranked`` is given for a key column of another kind or
-                of a custom type over another or that defines more than its stored type and its conversion, or is no
+            TypeError: ``cache_namespace`` is not a ``str``; or ``ranked`` is given for a key column of another kind,
+                of a type of the app's own, or of a custom type over another or that defines more than its stored
+                type and its conversion, or is no
                 sequence, is text or bytes, or holds a key that is no row key of the table (None, not of the key
                 column's kind, or refused by its custom type's conversion).
             ValueError: ``cache_namespace`` is empty, ``ranked`` holds a whole number outside the range the key
@@ -958,8 +959,9 @@ _DECORATOR_TAKES = frozenset(
         'sort_key_function',
     }
 )
-#: The most bits a whole number of a ranked list may have where the key column declares no digits
-_MOST_KEY_BITS = 1024
+#: The whole numbers a ranked list takes, whatever the key column declares: signed 64 bits, which every driver binds
+#: alike as an integer
+_KEY_RANGE = (-(2**63), 2**63 - 1)
 
 
 @dataclass(frozen=True)
@@ -1020,23 +1022,17 @@ class _RankedKey:
                 f'ranked[{place}] is a Decimal that is no whole number, and the key column stores whole numbers: '
                 'pass each key as an int.'
             )
-        number = int(value)
-        _check_whole_number(place, number, self.stored)
-        return number
+        number = value if isinstance(value, Decimal) else int(value)
+        _check_whole_number(place, number, self.stored)  # before int(), which takes long for a Decimal of 1E+5000000
+        return int(number)
 
     def bound(self, key: object) -> object:
         """A key in the form ``key`` returns, as the list binds it in the stored type. A whole number is bound as the
-        search binds one (``_typed_number``, and ``_exact`` or ``_duckdb_exact`` for a ``Numeric(p, 0)``), each on its
-        own, since SQLAlchemy types an IN list of ``int`` by its first entry."""
+        search binds one in a list (``_typed_number``), each on its own, since SQLAlchemy types an IN list of ``int``
+        by its first entry."""
         if isinstance(key, uuid.UUID):
             return key if getattr(self.stored, 'as_uuid', True) else str(key)
-        if not isinstance(key, int):
-            return key
-        if _is_integer(self.stored):
-            return _typed_number(self.column, key)
-        if self.dialect.name == 'duckdb':
-            return _duckdb_exact(Decimal(key))
-        return _typed_number(self.column, _exact(key, decorated=False))
+        return _typed_number(self.column, key) if isinstance(key, int) else key
 
     def read(self, value: object) -> object:
         """A key the page read back as the driver reads it, in the form ``key`` returns: a whole number as an ``int``
@@ -1063,23 +1059,29 @@ def _uuid_key(place: int, value: object, wrong: str) -> uuid.UUID:
         ) from None
 
 
-def _check_whole_number(place: int, number: int, stored: TypeEngine[object]) -> None:
-    """``ValueError`` for a whole number outside the range the key column's declared type holds: an integer type's
-    (``_integer_range``), or a ``Numeric(p, 0)``'s ``p`` digits, compared as numbers, never as text; where it declares
-    no digits, more than ``_MOST_KEY_BITS`` bits."""
+def _check_whole_number(place: int, number: int | Decimal, stored: TypeEngine[object]) -> None:
+    """``ValueError`` for a whole number outside the range the key column's declared type holds (an integer type's,
+    ``_integer_range``, or a ``Numeric(p, 0)``'s ``p`` digits), or outside the signed 64 bits a ranked list takes
+    (``_KEY_RANGE``), compared as numbers."""
+    precision = cast('int | None', getattr(stored, 'precision', None))
     if _is_integer(stored):
         lowest, highest = _integer_range(stored)
         held, wider = f'{lowest} to {highest}', 'a BigInteger'
-    elif (precision := cast('int | None', getattr(stored, 'precision', None))) is not None:
+    elif precision is not None:
         highest = cast('int', 10**precision) - 1  # a precision is never negative
         lowest, held, wider = -highest, f'at most {precision} digits', 'with more digits'
-    else:
-        highest = 2**_MOST_KEY_BITS
-        lowest, held, wider = -highest, f'at most {_MOST_KEY_BITS} bits', 'with the digits it holds'
-    if not lowest <= number <= highest:
+    else:  # a Numeric(scale=0) declares no digits
+        lowest = highest = None
+        held = wider = ''
+    if lowest is not None and highest is not None and not lowest <= number <= highest:
         raise ValueError(
             f'ranked[{place}] is a whole number outside the range the key column declares, {held}: leave it out, or '
             f'declare the column {wider} where it holds wider numbers.'
+        )
+    if not _KEY_RANGE[0] <= number <= _KEY_RANGE[1]:
+        raise ValueError(
+            f'ranked[{place}] is a whole number outside the signed 64 bits ranked takes, {_KEY_RANGE[0]} to '
+            f'{_KEY_RANGE[1]}: leave it out.'
         )
 
 
@@ -1106,15 +1108,17 @@ def _ranked_key(column: _Expr, dialect: Dialect) -> _RankedKey:
     """How a ranked list meets ``column``, the table's key, on ``dialect`` (``_RankedKey``).
 
     Raises:
-        TypeError: the column stores no whole number, text or UUID (``_key_kind``), or its type is a decorator a list
-            bound in the stored type would bypass (``_stored_key_type``).
+        TypeError: the column stores no whole number, text or UUID (``_key_kind``), or a type of the app's own
+            (``_check_library_type``), or its type is a decorator a list bound in the stored type would bypass
+            (``_stored_key_type``).
     """
     stored, decorator = _stored_key_type(column, dialect)
+    _check_library_type(stored, dialect)
     kind = _key_kind(stored)
     if kind is None:
         numeric = ' Declare a whole-number one as Integer, BigInteger or Numeric(p, 0).'
         raise TypeError(
-            "ranked needs a key column that stores whole numbers of at most 64 bits, text or UUIDs, and this table's "
+            "ranked needs a key column that stores whole numbers, text or UUIDs, and this table's "
             f'key stores {type(stored).__name__}: key the table by a column of one of those kinds.'
             f'{numeric if isinstance(stored, Numeric) and not isinstance(stored, Float) else ""}'
         )
@@ -1158,21 +1162,45 @@ def _stored_key_type(column: _Expr, dialect: Dialect) -> tuple[TypeEngine[object
     return stored, declared
 
 
+def _check_library_type(stored: TypeEngine[object], dialect: Dialect) -> None:
+    """``TypeError`` for a stored type whose class SQLAlchemy or the dialect's own package does not define: a type of
+    the app's own may convert a value as it binds or reads it, which a list bound and read in the stored type would
+    bypass. A ``TypeDecorator`` over a type of SQLAlchemy's is no such type (``_stored_key_type``)."""
+    module = type(stored).__module__
+    if module.startswith('sqlalchemy.') or module.split('.')[0] == type(dialect).__module__.split('.')[0]:
+        return
+    raise TypeError(
+        f"ranked needs a key column that stores a type of SQLAlchemy or of its dialect, and this table's key stores "
+        f'{type(stored).__name__} of {module}: declare the key column with the SQLAlchemy type it is stored as, or '
+        'with a TypeDecorator over that type.'
+    )
+
+
 def _key_kind(stored: TypeEngine[object]) -> _KeyKind | None:
     """The kind of key a column of the type ``stored`` holds (PRD-F48), None for none: a ``Numeric`` holds whole
-    numbers only with a scale of 0, and is decided first, as Oracle's ``NUMBER`` is an ``Integer`` too; an integer
-    type holds keys where its range fits in 64 bits, signed or not (``_integer_range``: DuckDB's wider ones are bound
-    by no driver alike); an ``Enum`` is a ``String`` of a few values, and no key."""
-    if isinstance(stored, Numeric):
-        return 'whole number' if not isinstance(stored, Float) and stored.scale == 0 else None
-    if isinstance(stored, Integer):
-        lowest, highest = _integer_range(stored)
-        return 'whole number' if lowest >= -(2**63) and highest <= 2**64 - 1 else None
+    numbers only with a scale of 0, or with none and a precision (SQL's ``NUMERIC(p)`` is ``NUMERIC(p, 0)``), and is
+    decided first, as Oracle's ``NUMBER`` is an ``Integer`` too; a ``Float`` (a ``Numeric`` with a precision and no
+    scale) holds fractions; an integer type holds keys where its range fits in 64 bits, signed or not
+    (``_integer_range``: DuckDB's wider ones are bound by no driver alike); an ``Enum`` is a ``String`` of a few
+    values, and no key."""
+    if issubclass(type(stored), Integer | Numeric):  # a Float is a Numeric
+        return 'whole number' if _holds_whole_keys(stored) else None
     if isinstance(stored, Uuid):
         return 'UUID'
     if isinstance(stored, String) and not isinstance(stored, Enum):
         return 'text'
     return None
+
+
+def _holds_whole_keys(stored: TypeEngine[object]) -> bool:
+    """Whether an integer or decimal type holds whole-number keys, as ``_key_kind`` says."""
+    if isinstance(stored, Float):
+        return False
+    if issubclass(type(stored), Numeric):
+        scale = cast('int | None', getattr(stored, 'scale', None))
+        return scale == 0 or (scale is None and getattr(stored, 'precision', None) is not None)
+    lowest, highest = _integer_range(stored)
+    return lowest >= -(2**63) and highest <= 2**64 - 1
 
 
 def _overrides(decorator: TypeDecorator[object], name: str) -> bool:
@@ -1733,16 +1761,9 @@ def _decimal(
             'shorten the number.',
             declared,
         )
-    return _exact(value, decorated=isinstance(column.type, TypeDecorator))
-
-
-def _exact(value: int | Decimal, *, decorated: bool) -> int | Decimal | _Expr:
-    """``value``, its bounds checked, for a column that compares exactly on any database but DuckDB (``_decimal``):
-    an ``int`` within 64 bits as that ``int``, the driver's own integer; for a ``TypeDecorator``, which converts what
-    it is given, any other as a ``Decimal``; else as a scale-free ``NUMERIC``."""
     if isinstance(value, int) and -(2**63) <= value < 2**63:
         return value
-    if decorated:
+    if isinstance(column.type, TypeDecorator):  # it converts what it is given, so the column's own type must see it
         return Decimal(value)
     # Bound as a scale-free NUMERIC: asyncpg would cast a Decimal compared with the column to the column's own
     # NUMERIC(p, s), and a number with more digits than that overflowed it
@@ -1762,7 +1783,9 @@ def _duckdb_decimal(column: _Expr, value: int | Decimal, needed: str, declared: 
     column_scale = (scale_of_column or 0) if precision else 3
     column_whole = (precision or 18) - column_scale
     exact = without_trailing_zeros(Decimal(value))
-    whole, scale = _whole_and_scale(exact)
+    _, digits, exponent = exact.as_tuple()
+    scale = max(-int(exponent), 0)
+    whole = max(len(digits) + int(exponent), 0) if any(digits) else 0
     if max(whole, column_whole) + max(scale, column_scale) > _DUCKDB_DECIMAL_DIGITS:
         raise mistake(
             'datatables_number_out_of_range',
@@ -1770,21 +1793,7 @@ def _duckdb_decimal(column: _Expr, value: int | Decimal, needed: str, declared: 
             f'before the decimal point and {column_scale} after it; shorten the number.',
             declared,
         )
-    return _duckdb_exact(exact)
-
-
-def _duckdb_exact(exact: Decimal) -> _Expr:
-    """``exact``, its bounds checked and with no trailing zeros, for a DuckDB ``DECIMAL`` column (``_duckdb_decimal``):
-    a cast of its text to the decimal type that holds it."""
-    whole, scale = _whole_and_scale(exact)
     return sql_cast(literal(f'{exact:f}', String()), Numeric(max(whole + scale, 1), scale))
-
-
-def _whole_and_scale(exact: Decimal) -> tuple[int, int]:
-    """The digits of a finite ``exact`` before its decimal point and after it."""
-    _, digits, exponent = exact.as_tuple()
-    scale = max(-int(exponent), 0)
-    return (max(len(digits) + int(exponent), 0) if any(digits) else 0), scale
 
 
 def _digits(value: int | Decimal) -> int:

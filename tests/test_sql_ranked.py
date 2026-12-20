@@ -137,6 +137,17 @@ def wrong_kind(sql_type: TypeEngine[Any], key: object, *named: str) -> RankedMis
     return RankedMistake([key], labels_table(sql_type), ('label',), TypeError, (*KINDS, *named))
 
 
+class Uppercased(String):
+    """A text type of the app's own, no `TypeDecorator`: it stores text in upper case and reads it back in lower
+    case, by processors of its own."""
+
+    def bind_processor(self, dialect: Dialect) -> Any:
+        return lambda value: value.upper() if isinstance(value, str) else value
+
+    def result_processor(self, dialect: Dialect, coltype: object) -> Any:
+        return lambda value: value.lower() if isinstance(value, str) else value
+
+
 class Stringed(TypeDecorator[int]):
     """A whole number bound as its text: a conversion whose result is no whole number."""
 
@@ -187,6 +198,26 @@ RANKED_MISTAKES = [
             [1], labels_table(CountedBigTwice()), ('label',), TypeError, ('CountedBigTwice', 'TypeDecorator')
         ),
         id='a key column of a decorator over a decorator',
+    ),
+    pytest.param(
+        RankedMistake(['a'], labels_table(Uppercased(20)), ('label',), TypeError, ('Uppercased', 'SQLAlchemy type')),
+        id="a key column of a type of the app's own",
+    ),
+    pytest.param(
+        RankedMistake(
+            [1, 2**63], labels_table(Numeric(38, 0)), ('label',), ValueError, ('ranked[1]', 'signed 64 bits')
+        ),
+        id='a key past 64 bits for a Numeric(38, 0) key column',
+    ),
+    pytest.param(
+        RankedMistake(
+            [10**40], labels_table(Numeric(scale=0)), ('label',), ValueError, ('ranked[0]', 'signed 64 bits')
+        ),
+        id='a key past 64 bits for a whole-number Numeric of no precision',
+    ),
+    pytest.param(
+        RankedMistake([Decimal('1E+5000000')], table, ALL, ValueError, ('ranked[0]', '-2147483648')),
+        id='a Decimal of five million digits, refused at once',
     ),
     pytest.param(
         RankedMistake([5], labels_table(Stringed()), ('label',), TypeError, ('Stringed', 'str', 'whole number')),
@@ -509,15 +540,25 @@ class CoercedToText(TypeDecorator[str]):
         return String()
 
 
+class OverUppercased(TypeDecorator[str]):
+    """A decorator that only converts in Python, over a type of the app's own (`Uppercased`)."""
+
+    impl = Uppercased(20)
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> Any:
+        return value
+
+
 #: Decorators a list bound in the stored type would bypass: no key column. Their parts: SQL around the bound value or
 #: the column, a comparator, a bind processor of their own, and one no list of SQLAlchemy's names
 BYPASSED = (LowerBound, LowerRead, Caseless, LowerProcessed, CoercedToText)
 
-#: A list's answer the rule leaves open: refused with `ValueError` before any statement, or answered with no row
-EITHER = 'refused with ValueError or answered with no row'
+#: Key column types whose stored type is the app's own, not SQLAlchemy's: no key column, whatever it converts
+APPS_OWN = (Uppercased, OverUppercased)
 
-#: The answer to a list of keys: the labels of its rows in order, the exception it is refused with, or `EITHER`
-Expected = list[str] | type[Exception] | str
+#: The answer to a list of keys: the labels of its rows in order, or the exception it is refused with
+Expected = list[str] | type[Exception]
 
 
 @dataclass(frozen=True)
@@ -532,11 +573,19 @@ class KeyCase:
     lists: list[tuple[list[object], Expected]]
 
 
+def variant(sql_type: TypeEngine[Any], dialect: Dialect) -> TypeEngine[Any]:
+    """``sql_type``'s variant for ``dialect``, or ``sql_type``. SQLAlchemy keeps the variants in `_variant_mapping`,
+    which no public name reads for one dialect."""
+    variants: dict[str, TypeEngine[Any]] = getattr(sql_type, '_variant_mapping', None) or {}
+    return variants.get(dialect.name, sql_type)
+
+
 def stored_type(sql_type: TypeEngine[Any], dialect: Dialect) -> TypeEngine[Any]:
-    """What a column of ``sql_type`` stores on ``dialect`` (PRD-F48): its type there, its variant included, and for a
-    `TypeDecorator` the type it loads there."""
-    stored = sql_type.dialect_impl(dialect)
-    return stored.load_dialect_impl(dialect) if isinstance(stored, TypeDecorator) else stored
+    """What a column of ``sql_type`` stores on ``dialect`` (PRD-F48): the declared type, its variant there included,
+    and for a `TypeDecorator` the type it loads there, its variant included. The declared type, not the dialect's
+    adaptation of it, gives an integer its range: Oracle adapts a `BigInteger` and a `SmallInteger` to its `INTEGER`."""
+    stored = variant(sql_type, dialect)
+    return variant(stored.load_dialect_impl(dialect), dialect) if isinstance(stored, TypeDecorator) else stored
 
 
 #: The key kinds of PRD-F48 by the type stored, the first that matches deciding: a decorator over a decorator, and an
@@ -552,13 +601,17 @@ STORED_KINDS: tuple[tuple[type, str | None], ...] = (
 
 def stored_kind(sql_type: TypeEngine[Any], dialect: Dialect) -> str | None:
     """The key kind ``sql_type`` stores on ``dialect``: whole numbers (an integer type whose range fits in 64 bits,
-    signed or not, or a `Numeric` with a scale of 0, checked first since Oracle's `NUMBER` is both), text, UUIDs, or
-    None."""
-    if isinstance(sql_type, BYPASSED):
+    signed or not, or a `Numeric` with a scale of 0 or with a precision and no scale, checked first since Oracle's
+    `NUMBER` is both, but no `Float`, which is a `Numeric` with a precision and no scale), text, UUIDs, or None. A
+    type of the app's own (`APPS_OWN`) or a decorator a list would bypass (`BYPASSED`) stores none."""
+    if isinstance(sql_type, BYPASSED + APPS_OWN):
         return None
     stored = stored_type(sql_type, dialect)
+    if isinstance(stored, Float):
+        return None
     if isinstance(stored, Numeric):
-        return 'int' if getattr(stored, 'scale', None) == 0 else None
+        scale, precision = getattr(stored, 'scale', None), getattr(stored, 'precision', None)
+        return 'int' if scale == 0 or (scale is None and precision is not None) else None
     if isinstance(stored, Integer):
         lowest, highest = integer_range(stored, dialect.name)
         return 'int' if lowest >= -(2**63) and highest <= 2**64 - 1 else None
@@ -616,19 +669,20 @@ NO_WHOLE_NUMBER: list[tuple[list[object], Expected]] = [
 
 
 def whole_number_case(sql_type: TypeEngine[Any], stored: TypeEngine[Any], dialect: str) -> KeyCase:
-    """A whole-number key column, loaded at both ends of its range: an integer type's declared range, whose next
-    numbers are refused, or a `Numeric(p, 0)`'s digits, where a wider number, 2**63 and 10**38 are `EITHER`. Its keys
-    are `int` or a whole `Decimal`, as a `Numeric(p, 0)` row carries, and a key given both ways is one key."""
+    """A whole-number key column, loaded at both ends of the range a list takes for it: an integer type's declared
+    range or a `Numeric(p, 0)`'s digits, within signed 64 bits (an unsigned BIGINT's keys stop at 2**63 - 1); the next
+    numbers are refused. Its keys are `int` or a whole `Decimal`, as a `Numeric(p, 0)` row carries, and a key given both
+    ways is one key."""
     if isinstance(stored, Numeric):
         precision = stored.precision
         assert precision is not None, 'each Numeric(p, 0) of the walk declares its digits'
-        lowest, highest = -(10**precision - 1), 10**precision - 1
-        outside: list[tuple[list[object], Expected]] = [
-            ([key], EITHER) for key in (10**precision, -(10**precision), 2**63, 10**38, -(10**38))
-        ]
+        declared = (-(10**precision - 1), 10**precision - 1)
     else:
-        lowest, highest = integer_range(stored, dialect)
-        outside = [([key], ValueError) for key in (highest + 1, lowest - 1, Decimal(highest + 1))]
+        declared = integer_range(stored, dialect)
+    lowest, highest = max(declared[0], -(2**63)), min(declared[1], 2**63 - 1)
+    outside: list[tuple[list[object], Expected]] = [
+        ([key], ValueError) for key in (highest + 1, lowest - 1, Decimal(highest + 1))
+    ]
     lists: list[tuple[list[object], Expected]] = [
         ([2, highest, 3, lowest, 1], ['two', 'max', 'min', 'one']),
         ([Decimal(highest), Decimal('2.00'), Decimal(lowest)], ['max', 'two', 'min']),
@@ -684,18 +738,23 @@ def key_case(sql_type: TypeEngine[Any], sample: object, dialect: Dialect) -> Key
 
 def key_types(dialect: Dialect) -> list[tuple[TypeEngine[Any], object]]:
     """Every type the dialect's module exports (`storable`, each with a value it holds), and the key types it does not
-    list: a `Numeric` of scale 0 and of none, a `Uuid` of text, a variant for the leg's database that stores a key kind
+    list: a `Numeric` of scale 0, of none with a precision and of neither, a `Float` with a precision, a `Uuid` of
+    text, a variant for the leg's database that stores a key kind
     and one that stores none, and decorators over a type of each kind, of a decorator, over Oracle's `NUMBER`, and
-    each a list would bypass (`BYPASSED`)."""
+    each a list would bypass (`BYPASSED`), and a type of the app's own, alone and under a decorator (`APPS_OWN`)."""
     name = dialect.name
     extra: list[tuple[TypeEngine[Any], object]] = [
         (Numeric(10, 0), 1),
+        (Numeric(12), 1),
         (Numeric(), Decimal(1)),
+        (Float(53), 1.5),
         (Uuid(as_uuid=False), str(UUIDS[0])),
         (Date().with_variant(Integer(), name), 1),
         (Integer().with_variant(Date(), name), date(2024, 3, 5)),
         (Lowered(), 'alpha'),
         *((decorator(), 'alpha') for decorator in BYPASSED),
+        (Uppercased(20), 'alpha'),
+        (OverUppercased(), 'alpha'),
         (Counted(), 1),
         (CountedBig(), 1),
         (CountedBigTwice(), 1),
@@ -786,8 +845,8 @@ async def fetched(listing: SQLTable, keys: list[object], async_session: AsyncSes
 
 
 def answers(got: object, expected: Expected) -> bool:
-    """Whether ``got`` is the answer ``expected`` says; `EITHER` takes a `ValueError` or an answer of no row."""
-    return got in (ValueError, []) if expected is EITHER else got == expected
+    """Whether ``got`` is the answer ``expected`` says."""
+    return got == expected
 
 
 async def misanswered(
@@ -849,25 +908,25 @@ async def test_every_key_column_type_ranks_each_key_or_refuses_the_list_before_a
     assert exercised == {None, 'int', 'text', 'uuid'}, unkeyed_text
 
 
-#: Whole numbers of a `Numeric(38, 0)` key: one past 53 bits (a float's), one past 64 and one of 38 digits
-WIDE = {1: 'one', 2**55 + 1: 'k55', 2**64 + 1: 'k64', 10**37 + 3: 'k37'}
+#: Whole numbers of a `Numeric(38, 0)` key, each within the signed 64 bits a list takes: one past 53 bits (a
+#: float's), and the largest
+WIDE = {1: 'one', 2**55 + 1: 'k55', 2**63 - 1: 'max'}
 
-#: The labels of `WIDE`'s rows for the list [2**64 + 1, 2**55 + 1, 1, 10**37 + 3], by database where they are not in the
-#: list's order. On SQLite, SQLAlchemy writes a `Numeric` through a float, so the row inserted as 2**55 + 1 holds 2**55
-#: and no key finds it, and SQLite stores a number past 64 bits as a REAL, so the rows of the two widest keys match as
-#: floats, read back as other numbers and come after the ranked rows (PRD-O9), in the key's ascending order
-WIDE_ANSWERS = {'sqlite': ['one', 'k64', 'k37']}
+#: The labels of `WIDE`'s rows for the list [2**63 - 1, 2**55 + 1, 1], by database where they are not in the list's
+#: order. On SQLite, SQLAlchemy writes a `Numeric` through a float, so the rows inserted as 2**55 + 1 and 2**63 - 1
+#: hold other numbers, which no key finds (`docs/databases.md`, SQLite)
+WIDE_ANSWERS = {'sqlite': ['one']}
 
 
-def test_whole_numbers_past_64_bits_rank_their_rows_on_a_decimal_key(session: Session):
-    """PRD-F48, PRD-O9: on a `Numeric(38, 0)` key column, the keys 2**64 + 1, 2**55 + 1, 1 and 10**37 + 3 rank their
-    rows in the list's order, on every database but SQLite (`WIDE_ANSWERS`). Catches a list typed by its first number
-    (PostgreSQL's INTEGER, or a 64-bit integer for the 38 digits), a key bound through a float, a digit limit that
-    refuses the 38 digits the column declares, and a number past 64 bits bound as an `int`. The read-back through a
-    float shows on SQLite alone, where the next test holds it."""
+def test_whole_numbers_of_64_bits_rank_their_rows_on_a_wide_decimal_key(session: Session):
+    """PRD-F48, PRD-O9: on a `Numeric(38, 0)` key column, the keys 2**63 - 1, 2**55 + 1 and 1 rank their rows in the
+    list's order, on every database but SQLite (`WIDE_ANSWERS`); 2**63 is refused (the mistakes above). Catches a list
+    typed by its first number (PostgreSQL's INTEGER for 2**63 - 1), a key bound through a float, and a decimal key
+    column refused for a precision wider than 64 bits. The read-back through a float shows on SQLite alone, where the
+    next test holds it."""
     wide = loaded(Numeric(38, 0), {Decimal(key): label for key, label in WIDE.items()}, session)
-    answer = ranked_labels(wide, [2**64 + 1, 2**55 + 1, 1, 10**37 + 3], session)
-    assert answer == WIDE_ANSWERS.get(session.get_bind().dialect.name, ['k64', 'k55', 'one', 'k37'])
+    answer = ranked_labels(wide, [2**63 - 1, 2**55 + 1, 1], session)
+    assert answer == WIDE_ANSWERS.get(session.get_bind().dialect.name, ['max', 'k55', 'one'])
 
 
 #: A key of SQLite's own `NUMERIC(18, 0)`, which SQLite holds as an integer (no table of the leg: an in-memory database)
@@ -897,21 +956,18 @@ def test_a_decimal_key_past_53_bits_ranks_its_row_as_the_database_holds_it():
     assert labels == ['k55', 'seven']
 
 
-#: What a CHAR(8) key held as `abc` answers for the keys `abc` and `abcdefgh` in that order, by database. The
-#: databases that pad a CHAR(n) store `abc` as `abc` and five blanks and match the key without them, but its row reads
-#: back padded, so it comes after the ranked rows (PRD-O9); MEASURED on the first run of each leg
-UNPADDED_ANSWERS: dict[str, list[str]] = {
-    'postgresql': ['full', 'short'],
-    'mssql': ['full', 'short'],
-    'oracle': ['full'],
-}
+#: The databases that pad a CHAR(n): they store `abc` in a CHAR(8) as `abc` and five blanks and match the key `abc`
+#: without them, but its row reads back padded, so it comes after the ranked rows (PRD-O9). MEASURED 2026-12-20 in CI
+#: on PostgreSQL, SQL Server and Oracle; MySQL and MariaDB read a CHAR back without its blanks, and SQLite and DuckDB
+#: store no padding
+PADDING = frozenset({'postgresql', 'mssql', 'oracle'})
 
 
 def test_a_fixed_length_text_key_ranks_in_the_form_its_row_carries(session: Session):
     """PRD-F48, PRD-O9: on a CHAR(8) key column holding `abc` and `abcdefgh`, the keys exactly as the rows carry them
     (padded with blanks where the database pads) rank their rows in the list's order, both ways round; the keys as
-    written, `abc` without its blanks first, answer as `UNPADDED_ANSWERS` pins for the database (in the list's order
-    where it does not pad). Catches a fixed-length key the database does not match in the form its own rows carry, and
+    written, `abc` without its blanks first, come in the list's order where the database does not pad, and with `abc`
+    last where it does (`PADDING`). Catches a fixed-length key the database does not match in the form its own rows carry, and
     a change in how a database or a driver compares a padded value, which turns the pin red."""
     source = keyed_source(CHAR(8))
     source.create(session.connection())
@@ -921,7 +977,7 @@ def test_a_fixed_length_text_key_ranks_in_the_form_its_row_carries(session: Sess
     assert ranked_labels(listing, [carried['short'], carried['full']], session) == ['short', 'full']
     assert ranked_labels(listing, [carried['full'], carried['short']], session) == ['full', 'short']
     unpadded = ranked_labels(listing, ['abc', 'abcdefgh'], session)
-    assert unpadded == UNPADDED_ANSWERS.get(session.get_bind().dialect.name, ['short', 'full'])
+    assert unpadded == (['full', 'short'] if session.get_bind().dialect.name in PADDING else ['short', 'full'])
 
 
 class Hashed(TypeDecorator[str]):

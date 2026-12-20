@@ -11,11 +11,11 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   semantic search answers (#547, #549). The rows are those whose unique key the list holds, together with the base
   filter, the scope and every filter of the request; with no applied order they come in the list's order. It is a
   filter: `recordsTotal` and both caches' keys are unchanged, and the filtered count and SearchPanes' counts are taken
-  under the list. The key column stores whole numbers of at most 64 bits, text or UUIDs, and each key is of the kind
-  it stores; a list holds at most 256 different keys, each taking one condition of the request's budget. A key either
-  ranks the row the database matched for it at the key's place (a row matched under another spelling of a key, as a
-  collation that ignores case matches one, comes after the ranked rows) or is refused: the app's mistakes raise
-  `TypeError` or `ValueError` before anything is queried.
+  under the list. The key column stores whole numbers, text or UUIDs in a SQLAlchemy type or a `TypeDecorator` over one,
+  and each key is of the kind it stores (a whole number within signed 64 bits); a list holds at most 256 different keys,
+  each taking one condition of the request's budget. A key either ranks the row the database matched for it at the key's
+  place (a row matched under another spelling of a key, as a collation that ignores case matches one, comes after the
+  ranked rows) or is refused: the app's mistakes raise `TypeError` or `ValueError` before anything is queried.
   `MongoTable` and `SearchTable` follow (#550, #551).
 
 ### Documentation
