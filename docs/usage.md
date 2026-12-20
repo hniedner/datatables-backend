@@ -737,8 +737,9 @@ def by_words(text):
     return Q(search_vector=words), SearchRank('search_vector', words)
 
 
-documents = DjangoTable(Document, columns, vector_search=VectorSearch('embedding', 1536),
-                        full_text_search=FullTextSearch(by_words))
+documents = DjangoTable(
+    Document, columns, vector_search=VectorSearch('embedding', 1536), full_text_search=FullTextSearch(by_words)
+)
 ```
 
 The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
