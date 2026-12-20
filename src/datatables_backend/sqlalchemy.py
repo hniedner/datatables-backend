@@ -305,16 +305,20 @@ class _Statements:
     #: For each key of a SearchPanes list the request asks for (PRD-R8): its column and ``_list``'s two statements of
     #: its list, each with a second count, the rows under the whole request (the pane ``searchPanesLast`` names
     #: leaving out its own selection in its own list): the totals and the counts of PRD-R8 in one statement, so an
-    #: entry's count is its own group's whatever spelling a collation groups by. Read only when the request asks for
-    #: counts
+    #: entry's count is its own group's whatever spelling a collation groups by. With a query vector the second count
+    #: is within a draw's keys, bound as ``_NEAREST_KEYS``. Read only when the request asks for counts
     counts: dict[str, _Counts]
     #: The statements of the own list of each column whose list the answer carries (PRD-R8), by the column's name
     plain: dict[str, _Listed]
     #: In the ranked list's order (PRD-O9): the list, and the page's start and length, which the page statement, reading
     #: every match, does not cut. None in any other order
     ranking: _Ranking | None = None
-    #: With a query vector, its draw, whose keys the page statement takes as the bound value ``_NEAREST_KEYS``
+    #: With a query vector, its draw, whose keys the page statement and ``counts`` take as the bound value
+    #: ``_NEAREST_KEYS``
     nearest: _Nearest | None = None
+    #: With a query vector and a selection in the pane ``searchPanesLast`` names: that pane's key and its own draw,
+    #: taken without its selection, whose keys its counts take (PRD-R8). Drawn only when its counts are read
+    last_nearest: tuple[str, _Nearest] | None = None
 
 
 #: The most weight the library's cache of compiled statements holds: 81 to 114 bytes a unit, at most about 23 MB (a
@@ -657,7 +661,7 @@ class SQLTable:
         )
         response = self._response(params, total, filtered, rows)
         response.recordsFilteredBounded = bounded
-        response.searchPanes, kept = await self._option_lists(params, waits, statements, lists.panes)
+        response.searchPanes, kept = await self._option_lists(params, waits, statements, lists.panes, drawn)
         return await self._with_lists(response, waits, lists, statements.plain, kept)
 
     async def _page(
@@ -738,16 +742,14 @@ class SQLTable:
         limits = self._limits(scope)
         total = total.where(*limits)
 
-        filtered_rows = select(*(self._sql(column).label(column.name) for column in self._columns)).select_from(
-            self._source
-        )
-        filtered_rows = filtered_rows.where(*limits)
+        limited = select(*(self._sql(column).label(column.name) for column in self._columns)).select_from(self._source)
+        limited = limited.where(*limits)
         # The ranked list is a filter as any other, under every count (PRD-F48), bound in the stored type
         key = None if request.ranked is None else _ranked_key(self._tie_breakers[0], dialect)
         listed = [] if key is None else [key.column.in_([key.bound(each) for each in request.ranked or ()])]
         built = self._conditions(request, dialect, mistakes)
         conditions = [*(condition for _, condition in built), *listed]
-        filtered_rows = filtered_rows.where(*conditions)
+        filtered_rows = limited.where(*conditions)
         mistakes.raise_first()
         # A bounded count reads at most one match past the bound (PRD-C20)
         counted = filtered_rows if self._bound is None or not conditions else filtered_rows.limit(self._bound + 1)
@@ -766,8 +768,19 @@ class SQLTable:
             ranking = None
         last_key, last = request.last_pane or (None, None)
         without_last = [*(condition for node, condition in built if node is not last), *listed]
+        # With a query vector the counts are taken within a draw's keys (PRD-R8): the request's, and in the list of
+        # the pane `searchPanesLast` names, the pane's own draw without its selection
+        within = [] if vector is None else [self._in_draw(dialect)]
+        last_nearest = None
+        if vector is not None and last_key is not None and last_key in lists.panes:
+            last_nearest = last_key, self._nearest(vector, limited.where(*without_last), request, dialect, (0, 0))[0]
         counts = {
-            key: (column, *self._counted_list(column, limits, without_last if key == last_key else conditions, dialect))
+            key: (
+                column,
+                *self._counted_list(
+                    column, limits, [*(without_last if key == last_key else conditions), *within], dialect
+                ),
+            )
             for key, column in lists.panes.items()
         }
         plain = self._plain(lists.columns(refused=False), scope, dialect)
@@ -781,6 +794,7 @@ class SQLTable:
             plain=plain,
             ranking=ranking,
             nearest=nearest,
+            last_nearest=last_nearest,
         )
 
     def _nearest(
@@ -795,9 +809,8 @@ class SQLTable:
         The exact draw computes it for every row the filters leave in a ``MATERIALIZED`` CTE, which no index can
         order, and sorts them; the other orders by the distance alone, the index's own operator ascending, takes
         ``top_k`` and ranks them, since an index returns rows slightly out of distance order. The page finds the
-        draw's keys through one array in the type the key column stores (a ``text[]`` against a ``CHAR(n)`` column
-        compares as text and loses a padded key). Rows without a vector are left out of both, so the exact draw
-        computes no distance for them."""
+        draw's keys through ``_in_draw``. Rows without a vector are left out of both, so the exact draw computes no
+        distance for them."""
         declaration, floats = vector
         key = _ranked_key(self._tie_breakers[0], dialect, 'query_vector')
         vectors = self._source.columns[declaration.field]
@@ -826,11 +839,18 @@ class SQLTable:
         start, length = window
         if not length:
             return nearest, None
-        array = ARRAY(_without_collation(key.stored))
-        keyed = rows.where(key.column == any_(sql_cast(bindparam(_NEAREST_KEYS, type_=array), array)))
+        keyed = rows.where(self._in_draw(dialect))
         if request.order:
             return nearest, self._ordered(keyed, request, dialect).offset(start).limit(length)
         return nearest, keyed.add_columns(key.column.label(_RANKED_KEY))
+
+    def _in_draw(self, dialect: Dialect) -> ColumnElement[bool]:
+        """The rows whose key is among a draw's keys, bound as ``_NEAREST_KEYS`` when the statement runs: one array in
+        the type the key column stores (a ``text[]`` against a ``CHAR(n)`` column compares as text and loses a padded
+        key)."""
+        key = _ranked_key(self._tie_breakers[0], dialect, 'query_vector')
+        array = ARRAY(_without_collation(key.stored))
+        return key.column == any_(sql_cast(bindparam(_NEAREST_KEYS, type_=array), array))
 
     def _paged(
         self, rows: _Rows, request: Plan, dialect: Dialect, window: tuple[int, int], key: _RankedKey | None
@@ -1043,11 +1063,17 @@ class SQLTable:
         return kept_list(column, Counted(values, (await waits.execute(empty)).scalar_one()), self._max_options)
 
     async def _option_lists(
-        self, params: DTParams, waits: _Waits, statements: _Statements, panes: Mapping[str, Column]
+        self,
+        params: DTParams,
+        waits: _Waits,
+        statements: _Statements,
+        panes: Mapping[str, Column],
+        drawn: Sequence[object],
     ) -> tuple[PaneLists | None, dict[str, KeptList]]:
         """The answer's SearchPanes lists (PRD-R8), and each column's list they read, by its name: each from the
         options cache or read, or, when the request asks for counts, read with them in one statement, unless the cache
-        holds it as over the cap."""
+        holds it as over the cap. With a query vector the counts take ``drawn``, the request's draw, and the pane
+        ``searchPanesLast`` names its own draw (``_Statements.last_nearest``), taken here by the request's rule."""
         asked = counts_asked(params, filtered=not statements.unfiltered)
         kept: dict[str, KeptList] = {}
         counted: dict[str, KeptList] = {}
@@ -1055,7 +1081,10 @@ class SQLTable:
             listed = statements.plain[column.name]
             held = await self._held(waits, listed)
             if asked and not _over(held):
-                found, counted[key] = await self._read_counted(waits, statements.counts[key])
+                keys = None if statements.nearest is None else drawn
+                if statements.last_nearest is not None and statements.last_nearest[0] == key:
+                    keys = await self._draw(waits, statements.last_nearest[1])
+                found, counted[key] = await self._read_counted(waits, statements.counts[key], keys)
                 kept[column.name] = self._keep(held[0], found)
             else:
                 kept[column.name] = await self._kept(waits, listed, held)
@@ -1088,10 +1117,14 @@ class SQLTable:
         key = await self._total_key(waits, listed[1], listed[2], facts=facts)
         return ('', None) if key is None else (key, lists_of(cache).get(key))
 
-    async def _read_counted(self, waits: _Waits, counts: _Counts) -> tuple[KeptList, KeptList]:
+    async def _read_counted(
+        self, waits: _Waits, counts: _Counts, keys: Sequence[object] | None
+    ) -> tuple[KeptList, KeptList]:
         """A column's list and its counts under the request, read in one statement (PRD-R8); the caller keeps the list
-        in the options cache in place of the one it holds."""
+        in the options cache in place of the one it holds. With a query vector the counts take ``keys``, a draw's."""
         column, empty, grouped = counts
+        if keys is not None:
+            empty, grouped = empty.params({_NEAREST_KEYS: list(keys)}), grouped.params({_NEAREST_KEYS: list(keys)})
         rows = [tuple(row) for row in await waits.execute(grouped)]
         over = self._over(column, rows)
         if over is not None:
