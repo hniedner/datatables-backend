@@ -66,3 +66,90 @@ class Column:
     def source(self) -> str:
         """The source's name for the column."""
         return self.field or self.name
+
+
+type Distance = Literal['cosine', 'l2', 'inner_product']
+
+#: The distances a vector column is compared by (PRD-D25), the library's names for pgvector's ``<=>``, ``<->``, ``<#>``
+DISTANCES: tuple[Distance, ...] = ('cosine', 'l2', 'inner_product')
+#: The longest vector pgvector stores
+MAX_DIMENSIONS = 16_000
+#: The most rows one request ranks (decision 029)
+MAX_TOP_K = 1_000
+#: What ``max_exact_rows=None`` means (PRD-D25, PRD-C21)
+DEFAULT_MAX_EXACT_ROWS = 10_000
+
+
+@dataclass(frozen=True)
+class VectorSearch:
+    """The table's vector column, which a query vector passed to ``fetch`` is compared with (PRD-D25, PRD-F49).
+
+    Args:
+        field: The source's name for the vector column, as ``Column.field`` names a column's. It is never shown.
+        dimensions: The vector's length, a whole number from 1 to 16,000 (pgvector's largest), declared so that
+            nothing is read from the database per request.
+        distance: ``'cosine'``, ``'l2'`` or ``'inner_product'``: pgvector's ``<=>``, ``<->`` and ``<#>``.
+        top_k: The most rows one request ranks, a whole number from 1 to 1,000: the rows kept are at most these
+            nearest ones, and ``recordsFiltered`` is their number.
+        max_exact_rows: The most rows a request may match for its nearest rows to be exact (PRD-C21); above it they
+            are the database's answer under the index. ``None`` means 10,000; any other value is a whole number of at
+            least ``top_k``.
+        extension_schema: The schema pgvector is installed in, which then qualifies the distance operator and the
+            vector type in every statement; ``None`` lets the search_path find it.
+
+    Raises:
+        TypeError: an argument of the wrong type (a bool is no whole number).
+        ValueError: an argument outside its range, an empty ``field`` or ``extension_schema``, or a
+            ``max_exact_rows`` below ``top_k``.
+    """
+
+    field: str
+    dimensions: int
+    _: KW_ONLY
+    distance: Distance = 'cosine'
+    top_k: int = 100
+    max_exact_rows: int | None = None
+    extension_schema: str | None = None
+
+    def __post_init__(self) -> None:
+        _check_name('field', self.field, 'the name of the vector column in the source')
+        _check_whole('dimensions', self.dimensions, MAX_DIMENSIONS, 'the length of the vectors the column holds')
+        if self.distance not in DISTANCES:
+            raise ValueError(
+                f"distance must be 'cosine', 'l2' or 'inner_product', not {self.distance!r}: pass the library's name "
+                "for the distance the column's index is built for (pgvector's <=>, <-> or <#>)."
+            )
+        _check_whole('top_k', self.top_k, MAX_TOP_K, 'the most rows one request ranks')
+        if self.max_exact_rows is not None:
+            _check_whole('max_exact_rows', self.max_exact_rows, None, 'None for 10,000, or a whole number')
+            if self.max_exact_rows < self.top_k:
+                raise ValueError(
+                    f'max_exact_rows is {self.max_exact_rows}, below top_k, {self.top_k}: pass a max_exact_rows of at '
+                    'least top_k, or None for 10,000.'
+                )
+        if self.extension_schema is not None:
+            _check_name('extension_schema', self.extension_schema, 'the schema pgvector is installed in, or None')
+
+    @property
+    def exact_up_to(self) -> int:
+        """``max_exact_rows`` in effect: None means 10,000."""
+        return DEFAULT_MAX_EXACT_ROWS if self.max_exact_rows is None else self.max_exact_rows
+
+
+def _check_name(name: str, value: object, meaning: str) -> None:
+    """``TypeError`` unless ``value`` is a ``str``, ``ValueError`` if it is empty."""
+    if not isinstance(value, str):
+        raise TypeError(f'{name} must be a str, not {type(value).__name__}: pass {meaning}.')
+    if not value:
+        raise ValueError(f'{name} is empty: pass {meaning}.')
+
+
+def _check_whole(name: str, value: object, highest: int | None, meaning: str) -> None:
+    """``TypeError`` unless ``value`` is a whole number (a bool is none), ``ValueError`` unless it is from 1 to
+    ``highest`` (no upper bound for None)."""
+    within = 'of at least 1' if highest is None else f'from 1 to {highest:,}'
+    fix = f'{name} must be a whole number {within}, not {value!r}: pass {meaning}.'
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(fix)
+    if value < 1 or (highest is not None and value > highest):
+        raise ValueError(fix)

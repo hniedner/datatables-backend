@@ -116,6 +116,7 @@ docs = [
 recipes = [
     "django>=6.1.4",
     "flask>=3.1.3",
+    "numpy>=2.3",
 ]
 duckdb = [
     "duckdb>=1.1",

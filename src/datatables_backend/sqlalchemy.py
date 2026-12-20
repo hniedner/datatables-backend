@@ -30,12 +30,14 @@ import re
 import threading
 from typing import TYPE_CHECKING
 from typing import Literal
+from typing import SupportsFloat
 from typing import assert_never
 from typing import cast
 from typing import final
 from typing import override
 import uuid
 
+from sqlalchemy import ARRAY
 from sqlalchemy import DOUBLE_PRECISION
 from sqlalchemy import TIMESTAMP
 from sqlalchemy import Alias
@@ -58,11 +60,14 @@ from sqlalchemy import Time
 from sqlalchemy import Uuid
 from sqlalchemy import Values
 from sqlalchemy import and_
+from sqlalchemy import any_
+from sqlalchemy import bindparam
 from sqlalchemy import case
 from sqlalchemy import cast as sql_cast
 from sqlalchemy import false
 from sqlalchemy import func
 from sqlalchemy import literal
+from sqlalchemy import literal_column
 from sqlalchemy import not_
 from sqlalchemy import or_
 from sqlalchemy import select
@@ -88,6 +93,7 @@ from sqlalchemy.sql.util import find_tables
 from sqlalchemy.types import NullType
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.types import TypeEngine
+from sqlalchemy.types import UserDefinedType
 
 from ._backends import supported
 from ._plan import MAX_OPTIONS
@@ -129,6 +135,7 @@ from ._plan import listing
 from ._plan import mistake
 from ._plan import option_lists
 from ._plan import plan
+from ._plan import query_vector
 from ._plan import ranked_key_column
 from ._plan import ranked_keys
 from ._plan import ranked_rows
@@ -151,6 +158,7 @@ from .cache import exact_json
 from .cache import lists_of
 from .cache import require_sync_store
 from .columns import Column  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
+from .columns import VectorSearch  # run time, as Column
 from .opensearch import IndexColumn  # loads no OpenSearch client library
 from .protocol import ALL_ROWS
 from .protocol import DTParams
@@ -171,6 +179,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.selectable import TypedReturnsRows
 
     from .columns import ColumnType
+    from .columns import Distance
 
 __all__ = ['AsyncSource', 'SQLTable', 'SyncSource']
 
@@ -225,6 +234,43 @@ type _Ranking = tuple[_RankedKey, tuple[object, ...], int, int]
 _RANKED_KEY = 'dtb_ranked_key'
 
 
+#: A query vector as floats, with the table's declaration of its vector column (PRD-F49)
+type _Query = tuple[VectorSearch, tuple[float, ...]]
+#: The bound parameters of a query vector's nearest rows (PRD-F49): the vector as pgvector reads it in text, and the
+#: keys of the draw the page reads
+_QUERY_VECTOR = 'dtb_query_vector'
+_NEAREST_KEYS = 'dtb_nearest_keys'
+#: pgvector's operator of each distance (PRD-D25)
+_DISTANCE_OPERATORS: dict[Distance, str] = {'cosine': '<=>', 'l2': '<->', 'inner_product': '<#>'}
+
+
+class _PGVector(UserDefinedType[object]):
+    """pgvector's ``vector``, which the query vector, bound as text, is cast to: every PostgreSQL driver binds text,
+    so the library needs no pgvector package (decision 029)."""
+
+    cache_ok: bool | None = True
+
+    @override
+    def get_col_spec(self, **_: object) -> str:
+        return 'vector'
+
+
+@dataclass(frozen=True)
+class _Nearest:
+    """A query vector's draw (PRD-F49, PRD-C21), built before any statement runs. ``counted`` counts the rows with a
+    vector the filters leave, at most ``exact_up_to`` + 1: at most ``exact_up_to`` take the ``exact`` draw, more the
+    one an ``index`` serves. Each reads the keys of at most ``top_k`` rows with a usable vector, nearest first, a tie by
+    the key (PRD-O10). ``window`` is the page's start and length. ``by_rank``: the page comes in the draw's order and
+    reads only its own keys; under an applied order it reads every key of the draw and cuts its own window."""
+
+    counted: Select[int]
+    exact_up_to: int
+    exact: Select[object]
+    index: Select[object]
+    window: tuple[int, int]
+    by_rank: bool
+
+
 @dataclass(frozen=True)
 class _Statements:
     total: Select[int]
@@ -248,6 +294,8 @@ class _Statements:
     #: In the ranked list's order (PRD-O9): the list, and the page's start and length, which the page statement, reading
     #: every match, does not cut. None in any other order
     ranking: _Ranking | None = None
+    #: With a query vector, its draw, whose keys the page statement takes as the bound value ``_NEAREST_KEYS``
+    nearest: _Nearest | None = None
 
 
 #: The most weight the library's cache of compiled statements holds: 81 to 114 bytes a unit, at most about 23 MB (a
@@ -391,6 +439,9 @@ class SQLTable:
             many matches, so a search that many rows match counts this many and one more instead of all of them.
             ``None``, the default, counts every match and leaves the key out. Raises ``TypeError`` or ``ValueError``
             unless None or a whole number of at least 1.
+        vector_search: The table's vector column, a ``VectorSearch``, which a ``query_vector`` passed to ``fetch`` is
+            compared with, on PostgreSQL with pgvector 0.8.0 or later (PRD-D25). Raises ``TypeError`` unless a
+            ``VectorSearch`` or None, and ``SchemaError`` when the source has no column of its ``field``.
     """
 
     _source: FromClause
@@ -413,6 +464,7 @@ class SQLTable:
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
         max_filtered_count: int | None = None,
+        vector_search: VectorSearch | None = None,
     ) -> None:
         self._options_cache: OptionsCache | None = check_options_cache(options_cache)
         self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
@@ -432,8 +484,9 @@ class SQLTable:
         _check_declared_types(self._columns, source)
         check_options(self._columns, self._describe, self._unlistable)
         self._tie_breakers = _tie_breakers_of(self._columns, source, unique_key)
+        self._vector_search: VectorSearch | None = _check_vector_search(vector_search, source)
 
-    async def fetch(
+    async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
         params: DTParams,
         source: AsyncSource,
@@ -442,6 +495,7 @@ class SQLTable:
         scope: SQLColumnExpression[bool] | TextClause | None = None,
         cache_namespace: str | None = None,
         ranked: Sequence[object] | None = None,
+        query_vector: Collection[SupportsFloat] | None = None,
     ) -> DTResponse:
         """Answer one request on an ``AsyncSession`` or ``AsyncConnection``.
 
@@ -463,6 +517,16 @@ class SQLTable:
         then an ``int`` within signed 64 bits (or a whole ``Decimal``), a ``str``, or a ``uuid.UUID`` or its text, as
         the column stores; at most 256 different keys, each taking one condition of the request's budget.
 
+        ``query_vector`` is a vector, such as a model makes of the user's words, on a table built with
+        ``vector_search`` on PostgreSQL with pgvector: the rows are at most ``top_k`` of those every other filter
+        leaves, the nearest to it by the declared distance, and with no applied order they come nearest first, a tie
+        broken by the key (PRD-F49, PRD-O10). It is a filter, so ``recordsTotal`` and the caches' keys do not change,
+        and ``recordsFiltered`` is the number of rows kept. When at most ``max_exact_rows`` rows with a vector match,
+        the rows are exact; above it they are the database's answer under the index (PRD-C21). A row whose vector is
+        NULL, or a zero vector under cosine, is never kept. The vector is a sized, ordered iterable of
+        ``dimensions`` real numbers (a NumPy array passes), and the table's unique key is one column of the kinds
+        ``ranked`` takes.
+
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
         any statement of the page runs; a refused answer then reads only ColumnControl's lists (PRD-R8). Any other
         failure raises. A request for all rows (``length`` -1) is answered with every row from ``start`` when they are
@@ -474,16 +538,24 @@ class SQLTable:
                 of a type of the app's own, or of a custom type over another or that defines more than its stored
                 type and its conversion, or is no
                 sequence, is text or bytes, or holds a key that is no row key of the table (None, not of the key
-                column's kind, or refused by its custom type's conversion).
+                column's kind, or refused by its custom type's conversion); or ``query_vector`` is given for a table
+                without ``vector_search``, or beside ``ranked``, or is no sized, ordered iterable of real numbers
+                (text, bytes, a mapping, a set, an iterator, or an element that is a bool or no ``numbers.Real``), or
+                the table's key column is of a kind ``ranked`` refuses.
             ValueError: ``cache_namespace`` is empty, ``ranked`` holds a whole number outside the range the key
                 column declares, a ``Decimal`` that is no whole number, text that is no UUID for a UUID key column,
-                text that does not encode as UTF-8 or holds a NUL character, or more than 256 different keys, or the
-                table's unique key has several columns.
+                text that does not encode as UTF-8 or holds a NUL character, or more than 256 different keys; or
+                ``query_vector`` holds another number of elements than ``dimensions``, an element that is NaN,
+                infinite or larger in magnitude than 3.4028235e38, or is the zero vector under cosine; or either is
+                given and the table's unique key has several columns.
+            SchemaError: ``query_vector`` is given on a database other than PostgreSQL, after every mistake above.
         """
+        waits = _AsyncSQL(source, check_cache_namespace(cache_namespace))
+        vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
-        return await self._fetch(params, _AsyncSQL(source, check_cache_namespace(cache_namespace)), scope, keys)
+        return await self._fetch(params, waits, scope, keys, vector)
 
-    def fetch_sync(
+    def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
         params: DTParams,
         source: SyncSource,
@@ -492,18 +564,40 @@ class SQLTable:
         scope: SQLColumnExpression[bool] | TextClause | None = None,
         cache_namespace: str | None = None,
         ranked: Sequence[object] | None = None,
+        query_vector: Collection[SupportsFloat] | None = None,
     ) -> DTResponse:
-        """``fetch`` for a ``Session`` or ``Connection``, with the same ``scope``, ``cache_namespace`` and ``ranked``.
+        """``fetch`` for a ``Session`` or ``Connection``, with the same ``scope``, ``cache_namespace``, ``ranked`` and
+        ``query_vector``.
 
         Raises:
             TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await, or as
                 ``fetch`` raises it.
             ValueError: as ``fetch`` raises it.
+            SchemaError: as ``fetch`` raises it.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
+        waits = _SyncSQL(source, check_cache_namespace(cache_namespace))
+        vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
-        return drive(self._fetch(params, _SyncSQL(source, check_cache_namespace(cache_namespace)), scope, keys))
+        return drive(self._fetch(params, waits, scope, keys, vector))
+
+    def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> _Query | None:
+        """The app's query vector as floats, with the table's declaration (PRD-F49): the app's mistakes first, the
+        vector's and then the key column's, so that its own tests on SQLite find them, and then the database
+        (PRD-D25)."""
+        if vector is None:
+            return None
+        checked = query_vector(vector, self._vector_search, ranked=ranked is not None)
+        dialect = _dialect(source, self._source)
+        _ = _ranked_key(ranked_key_column(self._tie_breakers, 'query_vector'), dialect, 'query_vector')
+        if dialect.name != 'postgresql':
+            raise SchemaError(
+                f'query_vector needs PostgreSQL with pgvector, and this table reads a {dialect.name} database: a '
+                'search by meaning runs where the vectors are stored. Elsewhere, find the nearest rows in the store '
+                'that holds the vectors and pass their keys as ranked.'
+            )
+        return checked
 
     def _ranked(self, ranked: object, source: AsyncSource | SyncSource) -> tuple[object, ...] | None:
         """The app's ranked list, each key once in the form the rows are ranked by on the source's database
@@ -514,18 +608,23 @@ class SQLTable:
         return ranked_keys(ranked, _ranked_key(column, _dialect(source, self._source)).key)
 
     async def _fetch(
-        self, params: DTParams, waits: _Waits, scope: _Limit | None, ranked: tuple[object, ...] | None
+        self,
+        params: DTParams,
+        waits: _Waits,
+        scope: _Limit | None,
+        ranked: tuple[object, ...] | None,
+        vector: _Query | None,
     ) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``."""
         dialect = _dialect(waits.source, self._source)
         _note_untested(dialect)
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
         try:
-            statements = self._statements(params, dialect, scope, lists, ranked)
+            statements = self._statements(params, dialect, scope, lists, (ranked, vector))
         except InvalidFilterError as found:
             plain = self._plain(lists.columns(refused=True), scope, dialect)
             return await self._with_lists(refused(params, found), waits, lists, plain, {})
-        total, counted = await self._counts(waits, statements)
+        total, counted, drawn = await self._counts(waits, statements)
         filtered, bounded = bounded_count(counted, self._bound, filters=not statements.unfiltered)
         if (refusal := too_many_rows(params, total, filtered, params.max_length, bounded)) is not None:
             return await self._with_lists(refusal, waits, lists, statements.plain, {})
@@ -533,20 +632,25 @@ class SQLTable:
         # row to skip them all. A stored total may be from before rows were added, so its page still runs.
         counted_here = not statements.unfiltered or self._total_cache is None or statements.all_rows
         past_the_end = counted_here and not bounded and params.start >= filtered
+        page = statements.page
         rows: Sequence[Mapping[str, object]] = (
-            ()
-            if statements.page is None or past_the_end
-            else await self._page(waits, statements.page, statements.ranking)
+            () if page is None or past_the_end else await self._page(waits, page, statements, drawn)
         )
         response = self._response(params, total, filtered, rows)
         response.recordsFilteredBounded = bounded
         response.searchPanes, kept = await self._option_lists(params, waits, statements, lists.panes)
         return await self._with_lists(response, waits, lists, statements.plain, kept)
 
-    async def _page(self, waits: _Waits, page: _Rows, ranking: _Ranking | None) -> Sequence[Mapping[str, object]]:
-        """The rows of the page. In the ranked list's order (PRD-O9) the statement reads every match, at most one for
-        each key the database finds equal, with the key last; they are ranked here and the window cut from them, and
-        the key goes no further (PRD-C6)."""
+    async def _page(
+        self, waits: _Waits, page: _Rows, statements: _Statements, drawn: Sequence[object]
+    ) -> Sequence[Mapping[str, object]]:
+        """The rows of the page, read by ``page``. In the ranked list's order (PRD-O9) the statement reads every match,
+        at most one for each key the database finds equal, with the key last; they are ranked here and the window cut
+        from them, and the key goes no further (PRD-C6). With a query vector it takes the draw's keys
+        (``_nearest_page``)."""
+        ranking, nearest = statements.ranking, statements.nearest
+        if nearest is not None:
+            return await self._nearest_page(waits, page, nearest, drawn)
         result = await waits.execute(page)
         if ranking is None:
             # A row's keys are the labels of the declared columns, each a `str`; SQLAlchemy types them wider
@@ -556,6 +660,41 @@ class SQLTable:
         rows = ranked_rows(result.all(), ranked, lambda row: key.read(row[-1]))
         return [dict(zip(names, row[:-1], strict=True)) for row in rows[start : start + length]]
 
+    async def _nearest_page(
+        self, waits: _Waits, page: _Rows, nearest: _Nearest, drawn: Sequence[object]
+    ) -> Sequence[Mapping[str, object]]:
+        """The page of a query vector's rows (PRD-F49): in the draw's order the statement takes the window's keys, with
+        the key read last, and the rows come in the draw's order; under an applied order it takes every key of the
+        draw and cuts its own window. The keys are read and bound in the type the key column stores, so each comes
+        back as it was drawn; a page that finds fewer rows than the window's keys logs ``_lost_rows``."""
+        start, length = nearest.window
+        window = drawn[start : start + length]
+        result = await waits.execute(page.params({_NEAREST_KEYS: list(window if nearest.by_rank else drawn)}))
+        if not nearest.by_rank:
+            rows = cast('Sequence[Mapping[str, object]]', result.mappings().all())
+        else:
+            place = {key: index for index, key in enumerate(window)}
+            names = [column.name for column in self._columns]
+            read = sorted(result.all(), key=lambda row: place.get(row[-1], len(place)))
+            rows = [dict(zip(names, row[:-1], strict=True)) for row in read]
+        if len(rows) < len(window):
+            self._lost_rows(len(window) - len(rows))
+        return rows
+
+    def _lost_rows(self, lost: int) -> None:
+        """The WARNING ``datatables_nearest_rows_lost``: the page found fewer rows than the draw kept for it (PRD-F49).
+        A row deleted or changed between the two statements does that, and so does a key column declared with
+        another type than the database stores (a shorter text, a text over a ``CHAR(n)`` column), whose array of keys
+        cannot find them all; ``recordsFiltered`` still counts them. It names the key column the server declared."""
+        log.warning(
+            'datatables_nearest_rows_lost: %d of the nearest rows were not found again by the key column %s: a row '
+            'changed between the draw and the page, or the key column is declared with another type than the '
+            'database stores (declare its type as stored).',
+            lost,
+            self._tie_breakers[0].key,
+            extra={'lost': lost, 'key_column': self._tie_breakers[0].key},
+        )
+
     # -- building ---------------------------------------------------------------------------------------------------
 
     def _statements(
@@ -564,14 +703,16 @@ class SQLTable:
         dialect: Dialect,
         scope: _Limit | None,
         lists: Listing,
-        ranked: tuple[object, ...] | None,
+        beside: tuple[tuple[object, ...] | None, _Query | None],
     ) -> _Statements:
-        """Every statement of the request, built before any runs: a bad filter never leaves a half-run query.
+        """Every statement of the request, built before any runs: a bad filter never leaves a half-run query. Beside
+        the request come the app's ranked list and its query vector, either or neither.
 
         Raises:
             InvalidFilterError: the one of the user's mistakes that decides the answer, from the plan or from the
                 conditions built here. It is raised in one place, once every condition is built.
         """
+        ranked, vector = beside
         mistakes = Mistakes()
         request = plan(params, self._columns, self._describe, mistakes, ranked)
         total = select(func.count()).select_from(self._source)
@@ -595,8 +736,15 @@ class SQLTable:
         # All rows are asked for at most the maximum: the filtered count, run first, refuses any more (PRD-P13)
         all_rows = params.length == ALL_ROWS
         length = params.max_length if all_rows else params.length
-        length = bounded_length(length, params.start, self._bound, filters=bool(conditions))
-        page, ranking = self._paged(filtered_rows, request, dialect, (params.start, length), key)
+        filters = bool(conditions) or vector is not None
+        length = bounded_length(length, params.start, self._bound, filters=filters)
+        window = (params.start, length)
+        if vector is None:
+            nearest = None
+            page, ranking = self._paged(filtered_rows, request, dialect, window, key)
+        else:
+            nearest, page = self._nearest(vector, filtered_rows, request, dialect, window)
+            ranking = None
         last_key, last = request.last_pane or (None, None)
         without_last = [*(condition for node, condition in built if node is not last), *listed]
         counts = {
@@ -608,12 +756,60 @@ class SQLTable:
             total,
             filtered,
             page,
-            unfiltered=not conditions,
+            unfiltered=not filters,
             all_rows=all_rows,
             counts=counts,
             plain=plain,
             ranking=ranking,
+            nearest=nearest,
         )
+
+    def _nearest(
+        self, vector: _Query, rows: _Rows, request: Plan, dialect: Dialect, window: tuple[int, int]
+    ) -> tuple[_Nearest, _Rows | None]:
+        """A query vector's draw (``_Nearest``) over ``rows``, the request's rows under the base filter, the scope and
+        its conditions, and the page's statement over them, None for a page of no row (PRD-F49, PRD-C21, PRD-O10,
+        decision 029).
+
+        Both draws compute the distance to the vector, bound as text and cast to pgvector's type, and keep the rows
+        whose distance is a number: neither NULL nor NaN (a zero vector under cosine), which sorts above every number.
+        The exact draw computes it for every row the filters leave in a ``MATERIALIZED`` CTE, which no index can
+        order, and sorts them; the other orders by the distance alone, the index's own operator ascending, takes
+        ``top_k`` and ranks them, since an index returns rows slightly out of distance order. The page finds the
+        draw's keys through one array in the type the key column stores (a ``text[]`` against a ``CHAR(n)`` column
+        compares as text and loses a padded key). Rows without a vector are left out of both, so the exact draw
+        computes no distance for them."""
+        declaration, floats = vector
+        key = _ranked_key(self._tie_breakers[0], dialect, 'query_vector')
+        vectors = self._source.columns[declaration.field]
+        text = '[' + ','.join(map(repr, floats)) + ']'
+        distance = vectors.op(_DISTANCE_OPERATORS[declaration.distance], return_type=Float())(
+            sql_cast(bindparam(_QUERY_VECTOR, text, type_=String()), _PGVector())
+        )
+        nan = sql_cast(literal_column("'NaN'"), DOUBLE_PRECISION)
+        drawn = rows.with_only_columns(key.column.label('k'), distance.label('d')).where(vectors.is_not(None))
+        within = drawn.cte('dtb_nearest').prefix_with('MATERIALIZED')
+        exact = select(within.c.k).where(within.c.d < nan).order_by(within.c.d, within.c.k).limit(declaration.top_k)
+        served = drawn.order_by(distance).limit(declaration.top_k).subquery('dtb_nearest')
+        with_vector = rows.with_only_columns(literal(1)).where(vectors.is_not(None))
+        nearest = _Nearest(
+            select(func.count()).select_from(with_vector.limit(declaration.exact_up_to + 1).subquery()),
+            declaration.exact_up_to,
+            exact,
+            # `+ 0`: the subquery is sorted by `d` as the index returned it, so `ORDER BY d, k` would only sort ties
+            # (an incremental sort, measured on pgvector 1.0.0) and keep the index's rows out of distance order
+            select(served.c.k).where(served.c.d < nan).order_by(served.c.d + 0, served.c.k),
+            window,
+            not request.order,
+        )
+        start, length = window
+        if not length:
+            return nearest, None
+        array = ARRAY(_without_collation(key.stored))
+        keyed = rows.where(key.column == any_(sql_cast(bindparam(_NEAREST_KEYS, type_=array), array)))
+        if request.order:
+            return nearest, self._ordered(keyed, request, dialect).offset(start).limit(length)
+        return nearest, keyed.add_columns(key.column.label(_RANKED_KEY))
 
     def _paged(
         self, rows: _Rows, request: Plan, dialect: Dialect, window: tuple[int, int], key: _RankedKey | None
@@ -900,9 +1096,10 @@ class SQLTable:
             lists_of(self._options_cache).put(key, kept)
         return kept
 
-    async def _counts(self, waits: _Waits, statements: _Statements) -> tuple[int, int]:
-        """``recordsTotal`` and ``recordsFiltered``: the total from the store, else counted (and then stored); the
-        filtered count is the total when nothing filters (PRD-C8). All rows of an unfiltered request are counted
+    async def _counts(self, waits: _Waits, statements: _Statements) -> tuple[int, int, Sequence[object]]:
+        """``recordsTotal`` and ``recordsFiltered``, and a query vector's draw (no key without one): the total from
+        the store, else counted (and then stored); the filtered count is the total when nothing filters (PRD-C8), and
+        with a query vector the number of rows the draw keeps (PRD-F49). All rows of an unfiltered request are counted
         afresh, as their count decides the answer."""
         key = await self._total_key(waits, statements.total) if self._total_cache is not None else None
         store = self._total_cache if key is not None else None
@@ -913,9 +1110,19 @@ class SQLTable:
             total = (await waits.execute(statements.total)).scalar_one()
             if store is not None:
                 await waits.write_total(store, key, total)
+        if statements.nearest is not None:
+            drawn = await self._draw(waits, statements.nearest)
+            return total, len(drawn), drawn
         if statements.unfiltered:
-            return total, total
-        return total, (await waits.execute(statements.filtered)).scalar_one()
+            return total, total, ()
+        return total, (await waits.execute(statements.filtered)).scalar_one(), ()
+
+    async def _draw(self, waits: _Waits, nearest: _Nearest) -> Sequence[object]:
+        """The keys of a query vector's nearest rows, nearest first (PRD-F49): the exact draw when at most
+        ``exact_up_to`` rows with a vector match, else the one an index serves (PRD-C21)."""
+        matching = (await waits.execute(nearest.counted)).scalar_one()
+        draw = nearest.exact if matching <= nearest.exact_up_to else nearest.index
+        return (await waits.execute(draw)).scalars().all()
 
     def _response(
         self, params: DTParams, total: int, filtered: int, rows: Sequence[Mapping[str, object]]
@@ -1044,6 +1251,38 @@ class _RankedKey:
         return value
 
 
+def _without_collation(stored: TypeEngine[object]) -> TypeEngine[object]:
+    """The key column's stored type as an array of keys holds it: without a collation, which no array type takes. The
+    column's collation still decides the comparison, as a value's default collation gives way to a column's."""
+    if not isinstance(stored, String) or stored.collation is None:
+        return stored
+    element = stored.copy()
+    element.collation = None
+    return element
+
+
+def _check_vector_search(vector_search: object, source: FromClause) -> VectorSearch | None:
+    """``vector_search``, a ``VectorSearch`` whose field the source has, or None (PRD-D25).
+
+    Raises:
+        TypeError: it is neither.
+        SchemaError: the source has no column of its field.
+    """
+    if vector_search is None:
+        return None
+    if not isinstance(vector_search, VectorSearch):
+        raise TypeError(
+            f'vector_search must be a VectorSearch, not {type(vector_search).__name__}: pass '
+            'VectorSearch(field, dimensions) for the vector column.'
+        )
+    if vector_search.field not in source.columns:
+        raise SchemaError(
+            f'{source} has no column {vector_search.field}, which vector_search names: name the vector column as the '
+            'source names it.'
+        )
+    return vector_search
+
+
 def _uuid_key(place: int, value: object, wrong: str) -> uuid.UUID:
     """``value`` as the ``uuid.UUID`` it is or spells (any spelling ``uuid.UUID`` reads)."""
     if isinstance(value, uuid.UUID):
@@ -1104,21 +1343,22 @@ def _text_key(place: int, value: object, wrong: str) -> str:
     return value
 
 
-def _ranked_key(column: _Expr, dialect: Dialect) -> _RankedKey:
-    """How a ranked list meets ``column``, the table's key, on ``dialect`` (``_RankedKey``).
+def _ranked_key(column: _Expr, dialect: Dialect, name: str = 'ranked') -> _RankedKey:
+    """How a ranked list, or the nearest rows of a query vector (``name``, which the messages name), meets ``column``,
+    the table's key, on ``dialect`` (``_RankedKey``).
 
     Raises:
         TypeError: the column stores no whole number, text or UUID (``_key_kind``), or a type of the app's own
             (``_check_library_type``), or its type is a decorator a list bound in the stored type would bypass
             (``_stored_key_type``).
     """
-    stored, decorator = _stored_key_type(column, dialect)
-    _check_library_type(stored, dialect)
+    stored, decorator = _stored_key_type(column, dialect, name)
+    _check_library_type(stored, dialect, name)
     kind = _key_kind(stored)
     if kind is None:
         numeric = ' Declare a whole-number one as Integer, BigInteger or Numeric(p, 0).'
         raise TypeError(
-            "ranked needs a key column that stores whole numbers, text or UUIDs, and this table's "
+            f"{name} needs a key column that stores whole numbers, text or UUIDs, and this table's "
             f'key stores {type(stored).__name__}: key the table by a column of one of those kinds.'
             f'{numeric if isinstance(stored, Numeric) and not isinstance(stored, Float) else ""}'
         )
@@ -1127,7 +1367,9 @@ def _ranked_key(column: _Expr, dialect: Dialect) -> _RankedKey:
     return _RankedKey(coerced, cast('_Expr', type_coerce(column, NullType())), stored, kind, converter, dialect)
 
 
-def _stored_key_type(column: _Expr, dialect: Dialect) -> tuple[TypeEngine[object], TypeDecorator[object] | None]:
+def _stored_key_type(
+    column: _Expr, dialect: Dialect, name: str
+) -> tuple[TypeEngine[object], TypeDecorator[object] | None]:
     """The type ``column`` stores on ``dialect``: its type there, a variant included, and for a ``TypeDecorator`` the
     type it loads there, its variant there included; and the decorator.
 
@@ -1138,12 +1380,12 @@ def _stored_key_type(column: _Expr, dialect: Dialect) -> tuple[TypeEngine[object
     declared = _as_variant(column, dialect).type
     if not isinstance(declared, TypeDecorator):
         return declared, None
-    name = type(declared).__name__
+    type_name = type(declared).__name__
     loaded = cast('TypeEngine[object]', declared.load_dialect_impl(dialect))
     stored = _as_variant(cast('_Expr', type_coerce(column, loaded)), dialect).type
     if isinstance(stored, TypeDecorator):
         raise TypeError(
-            f'ranked needs a key column that stores whole numbers, text or UUIDs, and its type {name} is a '
+            f'{name} needs a key column that stores whole numbers, text or UUIDs, and its type {type_name} is a '
             f'TypeDecorator over another, {type(stored).__name__}: key the table by a column of a plain type or of '
             'one TypeDecorator over it.'
         )
@@ -1154,15 +1396,15 @@ def _stored_key_type(column: _Expr, dialect: Dialect) -> tuple[TypeEngine[object
     )
     if own:
         raise TypeError(
-            f'ranked needs a key column whose keys bind and compare as its rows do, and its type {name} defines '
-            f'{", ".join(own)}, which a list of keys bound in the type it stores would bypass: key the table by a '
-            'column of a plain type, or of a TypeDecorator that converts in process_bind_param and '
-            'process_result_value alone.'
+            f'{name} needs a key column that stores whole numbers, text or UUIDs in a type whose keys bind and compare '
+            f'as its rows do, and its type {type_name} defines {", ".join(own)}, which a list of keys bound in the '
+            'type it stores would bypass: key the table by a column of a plain type, or of a TypeDecorator that '
+            'converts in process_bind_param and process_result_value alone.'
         )
     return stored, declared
 
 
-def _check_library_type(stored: TypeEngine[object], dialect: Dialect) -> None:
+def _check_library_type(stored: TypeEngine[object], dialect: Dialect, name: str) -> None:
     """``TypeError`` for a stored type whose class SQLAlchemy or the dialect's own package does not define: a type of
     the app's own may convert a value as it binds or reads it, which a list bound and read in the stored type would
     bypass. A ``TypeDecorator`` over a type of SQLAlchemy's is no such type (``_stored_key_type``)."""
@@ -1170,7 +1412,8 @@ def _check_library_type(stored: TypeEngine[object], dialect: Dialect) -> None:
     if module.startswith('sqlalchemy.') or module.split('.')[0] == type(dialect).__module__.split('.')[0]:
         return
     raise TypeError(
-        f"ranked needs a key column that stores a type of SQLAlchemy or of its dialect, and this table's key stores "
+        f'{name} needs a key column that stores whole numbers, text or UUIDs in a type of SQLAlchemy or of its '
+        f"dialect, and this table's key stores "
         f'{type(stored).__name__} of {module}: declare the key column with the SQLAlchemy type it is stored as, or '
         'with a TypeDecorator over that type.'
     )
