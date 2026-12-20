@@ -42,6 +42,7 @@ from .conftest import SearchClient
 from .conftest import async_search_client
 from .conftest import criterion
 from .conftest import opensearch_live
+from .conftest import ranking
 from .conftest import request
 from .conftest import search_client
 
@@ -2285,3 +2286,158 @@ def test_only_the_pane_searchpanes_last_names_leaves_out_its_own_selection_on_th
     response = panes_table().fetch_sync(params, panes_client)
     assert colour_and_active_counts(response) == LAST_PANE_COUNTS[expected]
     assert found(response) == ['1']
+
+
+# -- a ranked list of keys (PRD-F48, PRD-O9, PRD-C17) on the cluster ---
+
+RANKED_INDEX = 'dtb-test-docs-ranked'  # owned by this module too: deleted and recreated on every run
+#: The index's own `max_result_window`, which each ranked table declares: a search past it fails on the cluster
+RANKED_WINDOW = 8
+RANKED_MAPPING = {
+    'properties': {
+        'id': {'type': 'keyword'},
+        'k': {'type': 'keyword'},
+        'kn': {'type': 'keyword', 'normalizer': 'low'},
+        'kt': KEYWORD_TEXT,
+        **{f'n_{kind}': {'type': kind} for kind in ('byte', 'short', 'integer', 'long', 'unsigned_long')},
+    }
+}
+RANKED_SETTINGS = {
+    'number_of_replicas': 0,
+    'max_result_window': RANKED_WINDOW,
+    'analysis': {'normalizer': {'low': {'type': 'custom', 'filter': ['lowercase']}}},
+}
+#: The documents of the ranked index by `id`, each with the one key field it holds as its source holds it. Each source
+#: that differs from what its field indexes ranks at its key's place: a number in a keyword field (`k3`), a one-element
+#: array (`k4`), a NUL in text (`k5`), a spelling a lowercase normalizer folds (`n1`, `n3`), and text and a whole double
+#: in a long field (`l3`, `l4`)
+RANKED_DOCUMENTS: dict[str, dict[str, Any]] = {
+    document: {'id': document, field: value}
+    for field, values in {
+        'k': {'k1': 'b', 'k2': 'a', 'k3': 123, 'k4': ['c4'], 'k5': 'a\x00b', 'k6': 'z'},
+        'kn': {'n1': 'MiXeD', 'n2': 'other', 'n3': 'Alpha'},
+        'kt': {'t1': 'Apple pie', 't2': 'Banana'},
+        'n_byte': {'b1': -128, 'b2': 127, 'b3': 7},
+        'n_short': {'s1': -32768, 's2': 32767},
+        'n_integer': {'i1': -(2**31), 'i2': 2**31 - 1},
+        'n_long': {'l1': -(2**63), 'l2': 2**63 - 1, 'l3': '5', 'l4': 6.0},
+        'n_unsigned_long': {'u1': 0, 'u2': 2**64 - 1, 'u3': 2**63},
+    }.items()
+    for document, value in values.items()
+}
+#: A walk over the key's mappings: (the key column, the keys, the `id`s answered); a text+keyword column is matched on
+#: its keyword sub-field, so `apple` finds no `Apple pie`, and `Banana` finds what its analysed field holds as `banana`
+RANKED_WALK = [
+    pytest.param(
+        IndexColumn('k', text='keyword'),
+        ['c4', 'a\x00b', 'b', '123', 'nothing', 'a', 'b'],
+        ['k4', 'k5', 'k1', 'k3', 'k2'],
+        id='keyword',
+    ),
+    pytest.param(IndexColumn('k', text='keyword'), [], [], id='an-empty-list'),
+    pytest.param(
+        IndexColumn('kn', text='keyword'),
+        ['other', 'MIXED', 'alpha', 'mixed'],
+        ['n2', 'n1', 'n3'],
+        id='keyword-with-a-lowercase-normalizer',
+    ),
+    pytest.param(IndexColumn('kt'), ['apple', 'Banana', 'Apple pie'], ['t2', 't1'], id='text+keyword'),
+    pytest.param(IndexColumn('n_byte', type='number', number='byte'), [127, 7, -128], ['b2', 'b3', 'b1'], id='byte'),
+    pytest.param(IndexColumn('n_short', type='number', number='short'), [32767, -32768], ['s2', 's1'], id='short'),
+    pytest.param(
+        IndexColumn('n_integer', type='number', number='integer'), [2**31 - 1, -(2**31)], ['i2', 'i1'], id='integer'
+    ),
+    pytest.param(
+        IndexColumn('n_long', type='number', number='long'),
+        [6, 2**63 - 1, 5, -(2**63)],
+        ['l4', 'l2', 'l3', 'l1'],
+        id='long',
+    ),
+    pytest.param(
+        IndexColumn('n_unsigned_long', type='number', number='unsigned_long'),
+        [2**64 - 1, 0, 2**63],
+        ['u2', 'u1', 'u3'],
+        id='unsigned_long',
+    ),
+]
+
+
+def ranked_table(column: Column) -> SearchTable:
+    """The table of the ranked index keyed by ``column``, beside its `id`, with the index's window."""
+    return SearchTable(
+        RANKED_INDEX,
+        [IndexColumn('id', text='keyword'), column],
+        unique_key=column.name,
+        max_result_window=RANKED_WINDOW,
+    )
+
+
+@pytest.fixture(scope='module')
+def ranked_client() -> Iterator[SearchClient]:
+    client = search_client()
+    if client.indices.exists(index=RANKED_INDEX):  # left by an interrupted run
+        client.indices.delete(index=RANKED_INDEX)
+    client.indices.create(index=RANKED_INDEX, body={'mappings': RANKED_MAPPING, 'settings': RANKED_SETTINGS})
+    for document, source in RANKED_DOCUMENTS.items():
+        client.index(index=RANKED_INDEX, id=document, body=source)
+    client.indices.refresh(index=RANKED_INDEX)
+    yield client
+    client.indices.delete(index=RANKED_INDEX)
+    client.close()
+
+
+@pytest.mark.parametrize(('column', 'keys', 'expected'), RANKED_WALK)
+async def test_each_key_mapping_ranks_every_document_at_its_keys_place_on_the_cluster(
+    ranked_client: SearchClient, async_client: AsyncSearchClient, column: Column, keys: list[Any], expected: list[str]
+):
+    """PRD-F48, PRD-O9 on the cluster, through `fetch_sync` and `fetch`: with no order each document a key matches
+    ranks at that key's place, whatever its source holds, `recordsFiltered` counts them and `recordsTotal` every
+    document of the index; a key listed twice ranks at its first place, one matching nothing is ignored, and an empty
+    list matches no document. Catches a term the cluster reads otherwise than the recording tests assume (on the
+    analysed field of a text+keyword column; a number sent as text or a double; the edges of a kind refused), a
+    `matched_queries` the cluster names otherwise, a ranking by the row's source (the array, the text `'5'`, the
+    double, `MiXeD` ranked last), and an empty list that matches every document (a `bool` without clauses)."""
+    searched = ranked_table(column)
+    params = request('id', column.name)
+    for response in (
+        searched.fetch_sync(params, ranked_client, **ranking(keys)),
+        await searched.fetch(params, async_client, **ranking(keys)),
+    ):
+        assert ids(response) == expected
+        assert (response.recordsTotal, response.recordsFiltered) == (len(RANKED_DOCUMENTS), len(expected))
+
+
+@pytest.mark.parametrize(
+    ('start', 'length', 'expected'),
+    [(9, 5, []), (2, 10, ['k3', 'k4']), (1, -1, ['k2', 'k3', 'k4'])],
+    ids=['past-the-window', 'ending-past-the-window', 'all-rows'],
+)
+def test_a_ranked_page_on_an_index_of_a_small_result_window_is_cut_from_one_search_on_the_cluster(
+    ranked_client: SearchClient, start: int, length: int, expected: list[str]
+):
+    """PRD-F48, PRD-C12 on an index whose `max_result_window` is 8, which the table declares: a page from `start` 9,
+    one that ends past the window, and all rows are answered from the one search the window holds, of the four rows
+    the keys `b`, `a`, `123` and `c4` rank. Catches a ranked search sent with the page's `from` and `size`, which the
+    cluster refuses past its window, and a ranked page refused as one beyond the window."""
+    params = request('id', 'k', start=start, length=length)
+    response = ranked_table(IndexColumn('k', text='keyword')).fetch_sync(
+        params, ranked_client, **ranking(['b', 'a', '123', 'c4'])
+    )
+    assert ids(response) == expected
+    assert response.recordsFiltered == 4
+
+
+def test_a_ranked_list_of_256_keys_beside_a_request_of_704_conditions_is_answered_on_the_cluster(
+    client: SearchClient,
+):
+    """PRD-C17, PRD-F48 on the cluster: one word of the global search over 704 text+keyword columns on one field, as
+    `test_a_request_of_the_budget_is_answered` builds 960, beside 256 keys of the first column, is answered, in the
+    list's order. Catches a budget whose keys take more than one condition each on the cluster (a `bool` past the
+    clauses the server allows), on each server CI runs."""
+    columns = [IndexColumn(f't{number}', field='title') for number in range(BUDGET - 256)]
+    keys = ['apple crumble', *(f'none{number}' for number in range(254)), 'Apple pie']
+    searched = SearchTable(INDEX, columns, unique_key='t0')
+    params = request(*(column.name for column in columns), search={'value': 'apple'})
+    response = searched.fetch_sync(params, client, **ranking(keys))
+    assert response.error is None, response.error
+    assert [row['t0'] for row in response.data] == ['apple crumble', 'Apple pie']

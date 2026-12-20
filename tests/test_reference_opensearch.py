@@ -190,7 +190,7 @@ def table_of(decl: tuple[Declared, ...]) -> SearchTable:
                 IndexColumn(
                     name,
                     type='number',
-                    number='long' if searchable else None,
+                    number='long' if searchable or name == 'id' else None,  # the key's kind takes a ranked list
                     searchable=searchable,
                     orderable=orderable,
                 )
@@ -228,11 +228,6 @@ def test_the_opensearch_backend_answers_as_the_reference_evaluator(
     assert fetched == expected, '`fetch` and the reference evaluator answer differently'
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=TypeError,
-    reason='#551: SearchTable.fetch and fetch_sync take no ranked list yet (PRD-F48, PRD-O9)',
-)
 @server_examples(SERVER_EXAMPLES)
 @given(cases(), listings(bounded=False))
 def test_the_opensearch_backend_answers_a_ranked_list_as_the_reference_evaluator(

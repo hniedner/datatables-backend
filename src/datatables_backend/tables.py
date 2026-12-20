@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING
 from typing import Protocol
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from .protocol import DTParams
     from .protocol import DTResponse
 
@@ -27,9 +29,16 @@ class SyncTable[Handle, Scope](Protocol):
     ``Scope`` limiting the rows for this request only (PRD-F31)."""
 
     def fetch_sync(
-        self, params: DTParams, handle: Handle, /, *, scope: Scope | None = None, cache_namespace: str | None = None
+        self,
+        params: DTParams,
+        handle: Handle,
+        /,
+        *,
+        scope: Scope | None = None,
+        cache_namespace: str | None = None,
+        ranked: Sequence[object] | None = None,
     ) -> DTResponse:
-        """Answer one request on ``handle``."""
+        """Answer one request on ``handle``; ``ranked`` is the app's list of row keys, best first (PRD-F48)."""
         ...
 
 
@@ -38,7 +47,14 @@ class AsyncTable[Handle, Scope](Protocol):
     ``AsyncConnection`` or an async client."""
 
     async def fetch(
-        self, params: DTParams, handle: Handle, /, *, scope: Scope | None = None, cache_namespace: str | None = None
+        self,
+        params: DTParams,
+        handle: Handle,
+        /,
+        *,
+        scope: Scope | None = None,
+        cache_namespace: str | None = None,
+        ranked: Sequence[object] | None = None,
     ) -> DTResponse:
         """Answer one request on ``handle``."""
         ...

@@ -7,9 +7,13 @@ intended is tested against a real cluster in tests/test_opensearch_live.py.
 import asyncio
 from collections.abc import Callable
 from collections.abc import Mapping
+from collections.abc import Sequence
 import copy
+from dataclasses import dataclass
 from dataclasses import replace
 from decimal import Decimal
+from enum import IntEnum
+import inspect
 import json
 import logging
 import math
@@ -19,6 +23,7 @@ from types import SimpleNamespace
 from typing import Any
 from typing import cast
 from typing import get_args
+import uuid
 
 from elastic_transport import ObjectApiResponse
 from opensearchpy.exceptions import ConnectionError as NoConnection
@@ -56,6 +61,7 @@ from .conftest import labelled
 from .conftest import logged_text
 from .conftest import nested
 from .conftest import number_edge
+from .conftest import ranking
 from .conftest import request
 
 SHARDS = {'total': 2, 'successful': 2, 'failed': 0}
@@ -4394,6 +4400,41 @@ def test_a_number_kind_on_an_unsearchable_column_is_a_schema_error_that_says_no_
 
 
 @pytest.mark.parametrize(
+    ('columns', 'unique_key'),
+    [
+        pytest.param(
+            [IndexColumn('a', type='number', number='long', searchable=False), IndexColumn('b', text='keyword')],
+            ('a', 'b'),
+            id='a column of a key of two',
+        ),
+        pytest.param([IndexColumn('a', type='number', number='double', searchable=False)], 'a', id='a double key'),
+    ],
+)
+def test_a_number_kind_no_ranked_list_reads_on_an_unsearchable_key_is_still_a_schema_error(
+    columns: list[IndexColumn], unique_key: str | tuple[str, ...]
+):
+    """SPEC-D23.18, PRD-F48: a ranked list reads only the whole-number kind of a key of one column, so a kind on an
+    unsearchable column of a key of several, or a float kind on the key, is read by nothing and still refused. Catches
+    the exemption of the key widened to every column of any key."""
+    with pytest.raises(SchemaError, match=r'"a".*no filter reaches it'):
+        SearchTable('docs', [*columns, IndexColumn('label')], unique_key=unique_key)
+
+
+def test_a_number_kind_on_an_unsearchable_key_builds_and_bounds_its_ranked_keys():
+    """SPEC-D23.18, PRD-F48: a ranked list reads the key column's kind, so the key, which no filter needs searchable,
+    may declare it: the table builds, a key within the kind's range is sent and one beyond it is refused before any
+    call. Catches the refusal of every number kind on an unsearchable column kept for the key, which would leave such a
+    table no way to take a list, as the message of a kindless key column asks for the kind."""
+    key = IndexColumn('id', type='number', number='byte', searchable=False)
+    keyed = SearchTable('docs', [key, IndexColumn('label')], unique_key='id')
+    client = Client()
+    assert keyed.fetch_sync(request('id', 'label'), client, **ranking([127])).error is None
+    assert len(client.searches) == 1
+    with pytest.raises(ValueError, match=r'ranked\[0\].*byte'):
+        keyed.fetch_sync(request('id', 'label'), Client(), **ranking([128]))
+
+
+@pytest.mark.parametrize(
     'column',
     [
         pytest.param(IndexColumn('s', text='keyword', searchable=False), id='text-on-an-unsearchable-ordered-column'),
@@ -5706,3 +5747,609 @@ async def test_the_async_fetch_on_opensearch_answers_column_control_and_searchbu
     beyond = await table.fetch(request(*PANE_NAMES, start=4, length=3), AsyncPanesClient())
     refused(beyond, 'page_out_of_range')
     assert (column_control(beyond), beyond.searchBuilder) == (CC_LISTS, None)
+
+
+# -- a ranked list of keys (PRD-F48, PRD-O9, PRD-C17, #551) ---
+# The reference property (tests/test_reference_opensearch.py) holds a list against the other filters, the list's order,
+# a key listed twice or held by no row, an empty list, an applied order and each spelling of no order on a live
+# cluster; tests/test_opensearch_live.py holds what the cluster matches for each mapping of the key. These tests pin
+# what is sent, how the hits the stand-in answers are ranked, and the app's mistakes. The names the library gives its
+# clauses are its own: the stand-in reads them from the body it is sent, and no test pins their form.
+
+
+def is_named_term(clause: Mapping[str, Any]) -> bool:
+    """Whether ``clause`` is a `term` on one field that carries only a `value` and a `_name`."""
+    if set(clause) != {'term'} or len(clause['term']) != 1:
+        return False
+    [spec] = clause['term'].values()
+    return isinstance(spec, Mapping) and set(cast('Mapping[str, Any]', spec)) == {'value', '_name'}
+
+
+def is_ranked(clause: Mapping[str, Any]) -> bool:
+    """Whether ``clause`` is a ranked list: a `bool` of named `term` clauses only, of which one must match."""
+    inner = clause.get('bool')
+    if not isinstance(inner, Mapping) or set(cast('Mapping[str, Any]', inner)) != {'should', 'minimum_should_match'}:
+        return False
+    should = inner['should']
+    return inner['minimum_should_match'] == 1 and bool(should) and all(is_named_term(each) for each in should)
+
+
+def ranked_terms(query: Mapping[str, Any]) -> list[tuple[str, Any, str]] | None:
+    """The `term` clauses of the one ranked list among ``query``'s `must` clauses, each as (field, value, name), in
+    the order sent; None when it holds none. Two lists fail the test."""
+    must = query.get('bool', {}).get('must', [])
+    found = [clause for clause in must if is_ranked(clause)]
+    assert len(found) <= 1, must
+    if not found:
+        return None
+    terms: list[tuple[str, Any, str]] = []
+    for clause in found[0]['bool']['should']:
+        [(field, spec)] = clause['term'].items()
+        terms.append((field, spec['value'], spec['_name']))
+    return terms
+
+
+def unranked(query: Mapping[str, Any]) -> list[Any]:
+    """``query``'s `must` clauses but its ranked list."""
+    return [clause for clause in query['bool']['must'] if not is_ranked(clause)]
+
+
+class Ranked(Client):
+    """A cluster of ``documents`` (each a `_source`, in the order its sort gives them) that answers a search as
+    OpenSearch does: the documents a `term` of the ranked list matches (all of them when the query holds no list),
+    from `from` for `size`, each hit with the `matched_queries` the cluster reports: the names of the terms whose value
+    equals the document's ``key`` once ``fold`` has made both sides (a normalizer's stand-in), the highest place first
+    (the cluster's order of the names is not the list's), then ``named``, the names of the app's own queries. Every
+    other clause is not evaluated. A search's total, and a count, is the number of those documents."""
+
+    def __init__(
+        self,
+        documents: Sequence[Mapping[str, Any]],
+        *,
+        key: str = 'id',
+        fold: Callable[[Any], Any] = lambda value: value,
+        named: Sequence[str] = (),
+    ):
+        super().__init__()
+        self.documents = list(documents)
+        self.key = key
+        self.fold = fold
+        self.named = list(named)
+
+    def matching(self, query: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], list[str]]]:
+        terms = ranked_terms(query)
+        if terms is None:
+            return [(document, []) for document in self.documents]
+        kept: list[tuple[Mapping[str, Any], list[str]]] = []
+        for document in self.documents:
+            held = self.fold(document.get(self.key))
+            names = [name for _, value, name in terms if self.fold(value) == held]
+            if names:
+                kept.append((document, names[::-1]))
+        return kept
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        assert index == 'docs'
+        self.searches.append(body)
+        kept = self.matching(body['query'])
+        start, size = body['from'], body['size']
+        hits = [
+            {'_index': 'docs', '_id': str(number), '_source': document, 'matched_queries': [*names, *self.named]}
+            for number, (document, names) in enumerate(kept[start : start + size])
+        ]
+        total = {'value': len(kept), 'relation': 'eq'}
+        return {'timed_out': False, '_shards': SHARDS, 'hits': {'total': total, 'max_score': None, 'hits': hits}}
+
+    def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        assert index == 'docs'
+        self.counts.append(body)
+        return {'count': len(self.matching(body['query'])), '_shards': SHARDS}
+
+
+class AsyncRanked(Ranked):
+    async def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return Ranked.search(self, index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return Ranked.count(self, index=index, body=body)
+
+
+#: Each ranked test runs through `fetch_sync` and through `fetch`, which share the flow but not its entry
+THROUGH = pytest.mark.parametrize('through', ['sync', 'async'])
+
+
+def ranked_client(through: str, documents: Sequence[Mapping[str, Any]] = (), **options: Any) -> Ranked:
+    return (AsyncRanked if through == 'async' else Ranked)(documents, **options)
+
+
+def plain_client(through: str) -> Client:
+    return AsyncClient() if through == 'async' else Client()
+
+
+async def fetch_ranked(
+    searched: SearchTable, params: DTParams, client: Client, keys: object, **keywords: Any
+) -> DTResponse:
+    """The answer of `fetch` to ``params`` with the ranked list ``keys`` for a client whose `search` is a coroutine,
+    else of `fetch_sync`."""
+    if inspect.iscoroutinefunction(client.search):
+        return await searched.fetch(params, cast('Any', client), **keywords, **ranking(keys))
+    return searched.fetch_sync(params, client, **keywords, **ranking(keys))
+
+
+def page_searches(client: Client) -> list[Mapping[str, Any]]:
+    """The searches that ask for rows: every one but the list searches."""
+    return [body for body in client.searches if not body.get('aggs', body.get('aggregations'))]
+
+
+RANKED_NAMES = ('id', 'title')
+#: The documents of `ranked_table`, in the order of its key; `recordsTotal` 5
+LETTERS: list[dict[str, Any]] = [{'id': key, 'title': f'T{key}'} for key in 'abcde']
+
+
+def ranked_table(**options: Any) -> SearchTable:
+    """A table keyed by the keyword column `id`, beside a `title` of text+keyword, under PUBLISHED by default."""
+    options.setdefault('base_filter', PUBLISHED)
+    return SearchTable('docs', [IndexColumn('id', text='keyword'), IndexColumn('title')], unique_key='id', **options)
+
+
+def row_keys(response: DTResponse) -> list[Any]:
+    assert response.error is None, response.error
+    return [row['id'] for row in response.data]
+
+
+@THROUGH
+async def test_a_ranked_list_is_one_bool_of_named_terms_beside_the_limits_and_its_page_is_cut_from_one_search(
+    through: str,
+):
+    """PRD-F48, PRD-O9: the list is one `bool` among the `must` clauses beside the base filter and the scope, of one
+    named `term` per key on the key's field, one of which must match. Though it is the request's only filter, the total
+    is counted apart under the limits alone (PRD-C8's shortcut is not taken). The search reads from `from` 0 as many
+    rows as the table's `max_result_window` (50 here), sorted as without a list, and the page (`start` 1, `length` 2)
+    is cut from the ranked rows; all rows (`length` -1) are that one search too, with no filtered count before it.
+    Catches a list sent as a `terms` (no name, no place), outside the `must` (a `post_filter`, which the counts do not
+    see) or replacing a limit, the window sent as `from` and `size` (the page of the key's order, then ranked), the
+    total taken from the search, and all rows taking the counted path of PRD-C11."""
+    scope = {'term': {'tenant': 'a'}}
+    windowed = ranked_table(max_result_window=50)
+    keys = ['c', 'a', 'd', 'b']
+    params = request(*RANKED_NAMES, start=1, length=2)
+    plain = Client()
+    windowed.fetch_sync(params, plain, scope=scope)
+    client = ranked_client(through, LETTERS)
+    response = await fetch_ranked(windowed, params, client, keys, scope=scope)
+    assert row_keys(response) == ['a', 'd']
+    assert (response.recordsTotal, response.recordsFiltered) == (5, 4)
+    [page] = client.searches
+    assert (page['from'], page['size'], page['sort']) == (0, 50, plain.searches[0]['sort'])
+    assert unranked(page['query']) == [PUBLISHED, scope]
+    terms = ranked_terms(page['query'])
+    assert terms is not None
+    assert sorted((field, value) for field, value, _ in terms) == [('id', key) for key in 'abcd']
+    assert len({name for _, _, name in terms}) == 4
+    assert client.counts == [{'query': {'bool': {'must': [PUBLISHED, scope]}}}]
+    every = ranked_client(through, LETTERS)
+    response = await fetch_ranked(windowed, request(*RANKED_NAMES, start=1, length=-1), every, keys, scope=scope)
+    assert row_keys(response) == ['a', 'd', 'b']
+    assert [(body['from'], body['size']) for body in every.searches] == [(0, 50)]
+    assert every.counts == [{'query': {'bool': {'must': [PUBLISHED, scope]}}}]
+
+
+@THROUGH
+@pytest.mark.parametrize(
+    'selected',
+    [{}, {'searchPanes': {'active': ['true']}, 'searchPanesLast': 'active'}],
+    ids=['the-list-alone', 'beside-the-last-pane'],
+)
+async def test_a_ranked_list_is_in_the_filtered_count_and_the_searchpanes_counts_and_not_in_the_totals(
+    through: str, selected: dict[str, Any]
+):
+    """PRD-F48, PRD-R8, PRD-C11: in the cascade mode the counts search holds the page's list, also where the pane
+    `searchPanesLast` names is left out of it, and so does the filtered count a search answered with a lower bound
+    asks for; the list search (each `total`) and the total's count do not. Catches counts read without the list,
+    counts not asked for because the list alone is taken for no filter, the last pane's counts rebuilt without the
+    list, and totals cut by it."""
+    client = AsyncPanesClient() if through == 'async' else PanesClient()
+    client.answer['hits']['total']['relation'] = 'gte'
+    params = request(*PANE_NAMES, **selected, **PANE_CASCADE)
+    response = await fetch_ranked(panes_table, params, client, ['1', '2'])
+    assert response.error is None, response.error
+    [page] = page_searches(client)
+    listed = ranked_terms(page['query'])
+    assert listed is not None
+    lists, counts = list_searches(client)
+    assert ranked_terms(lists['query']) is None
+    assert ranked_terms(counts['query']) == listed
+    assert sorted(map(json.dumps, client.counts)) == sorted(
+        map(json.dumps, [{'query': page['query']}, {'query': lists['query']}])
+    )
+
+
+#: `ranked_table`'s documents as the cluster sorts them by the key: `MiXeD` sorts before the small letters
+SPELLED: list[dict[str, Any]] = [{'id': key, 'title': key} for key in ('MiXeD', 'a', 'b', 'mixed', 'z')]
+#: The base filter and the scope of the ranking tests, each a query of the app's own that the cluster names too
+NAMED_PUBLISHED = {'term': {'published': {'value': True, '_name': 'published'}}}
+NAMED_SCOPE = {'term': {'tenant': {'value': 'a', '_name': '0'}}}
+
+
+@THROUGH
+@pytest.mark.parametrize(
+    'spelling',
+    [{}, {'order': []}, {'order': [{'column': 2, 'dir': 'desc'}]}],
+    ids=['no-order', 'an-empty-order', 'every-entry-skipped'],
+)
+async def test_with_no_applied_order_a_row_ranks_at_the_lowest_place_the_cluster_matched_it(
+    through: str, spelling: dict[str, Any]
+):
+    """PRD-O9, PRD-F48: with no applied order (none, an empty one, or one whose entry is on a nameless column, PRD-P21)
+    each row ranks at the lowest place among the list's terms the cluster reports it matched, wherever that place is
+    in `matched_queries`: under a normalizer that folds case, `MiXeD` and `mixed` match `MIXED` (place 0) and `mixed`
+    (place 4) and rank at 0, in the server's order; `b`, listed twice, ranks at its first place; a key matching
+    nothing is ignored; the names of the app's own queries (`published`, `0`) rank nothing. Catches the first name the
+    cluster lists taken for the place, a row ranked by its key's own value (SQL's rule: `MiXeD` last), an app's name
+    read as a place, and the list's order applied to an order that was skipped (or not to one)."""
+    client = ranked_client(through, SPELLED, fold=str.lower, named=('published', '0'))
+    keys = ['MIXED', 'b', 'nothing', 'b', 'mixed', 'a']
+    params = request(*RANKED_NAMES, '', flags={'': {'data': None}}, **spelling)
+    response = await fetch_ranked(ranked_table(base_filter=NAMED_PUBLISHED), params, client, keys, scope=NAMED_SCOPE)
+    assert row_keys(response) == ['MiXeD', 'mixed', 'b', 'a']
+    assert (response.recordsTotal, response.recordsFiltered) == (5, 4)
+
+
+@THROUGH
+async def test_with_an_applied_order_a_ranked_list_only_filters_beside_the_global_search(through: str):
+    """PRD-O9, PRD-F48, PRD-F1: with an order the rows come as the cluster sorted them, `c` before `a` by `title`
+    descending, though the list puts `a` first; the global search is sent as without a list, and the list beside it;
+    the search still reads the window from 0. Catches the rows ranked against the user's order, and a list that
+    replaces the global search."""
+    client = ranked_client(through, LETTERS[3::-1])  # d, c, b, a: the order of `title` descending
+    params = request(*RANKED_NAMES, search={'value': 'x'}, order=[{'column': 1, 'dir': 'desc'}])
+    plain = Client()
+    ranked_table().fetch_sync(params, plain)
+    response = await fetch_ranked(ranked_table(), params, client, ['a', 'c'])
+    assert row_keys(response) == ['c', 'a']
+    [page] = client.searches
+    assert unranked(page['query']) == plain.searches[0]['query']['bool']['must']
+    assert (page['from'], page['size'], page['sort']) == (0, 10_000, plain.searches[0]['sort'])
+
+
+class Tag(str):
+    """A `str` of the app's own type."""
+
+
+class Seven(IntEnum):
+    SEVEN = 7
+
+
+#: The range of each whole-number kind a key column may declare (PRD-F48)
+WHOLE_KINDS: dict[NumberKind, tuple[int, int]] = {
+    'byte': (-128, 127),
+    'short': (-32768, 32767),
+    'integer': (-(2**31), 2**31 - 1),
+    'long': (-(2**63), 2**63 - 1),
+    'unsigned_long': (0, 2**64 - 1),
+}
+
+
+def keyed_by(column: Column, **options: Any) -> SearchTable:
+    """A table keyed by ``column``, beside a keyword `label`."""
+    return SearchTable('docs', [column, IndexColumn('label', text='keyword')], unique_key=column.name, **options)
+
+
+def keyed_by_number(kind: NumberKind) -> SearchTable:
+    return keyed_by(IndexColumn('n', type='number', number=kind))
+
+
+@THROUGH
+@pytest.mark.parametrize(
+    ('column', 'keys', 'field', 'sent'),
+    [
+        pytest.param(
+            IndexColumn('code', text='keyword'), ['a\x00b', Tag('t'), 'x'], 'code', ['a\x00b', 't', 'x'], id='keyword'
+        ),
+        pytest.param(Column('code'), ['a', Tag('b')], 'code.keyword', ['a', 'b'], id='text+keyword'),
+        *(
+            pytest.param(
+                IndexColumn('n', type='number', number=kind), [low, high, Seven.SEVEN], 'n', [low, high, 7], id=kind
+            )
+            for kind, (low, high) in WHOLE_KINDS.items()
+        ),
+    ],
+)
+async def test_each_key_is_sent_as_plain_json_on_the_key_columns_whole_field(
+    through: str, column: Column, keys: list[Any], field: str, sent: list[Any]
+):
+    """PRD-F48: a string key column is matched on its keyword field (a text+keyword column's sub-field), a number key
+    column on its own field; each key goes as the plain `str` or `int` it is, a subclass's (an `IntEnum`, a `str` of
+    the app's) included, the edges of each whole-number kind and a NUL character in text are answered, and each term
+    has a name of its own. Catches a term on the analysed field (no whole value to equal), a kind's edge refused, a NUL
+    refused as SQL refuses it (a keyword field holds it), and a subclass sent as itself, which a client's serializer
+    may write otherwise."""
+    client = plain_client(through)
+    response = await fetch_ranked(keyed_by(column), request(column.name, 'label'), client, keys)
+    assert response.error is None, response.error
+    [page] = client.searches
+    terms = ranked_terms(page['query'])
+    assert terms is not None
+    assert sorted(repr(value) for _, value, _ in terms) == sorted(map(repr, sent))
+    assert {(sent_to, type(value)) for sent_to, value, _ in terms} == {(field, type(sent[0]))}
+    assert len({name for _, _, name in terms}) == len(sent)
+
+
+@dataclass(frozen=True)
+class RankedMistake:
+    """One of PRD-F48's mistakes of the app on OpenSearch: the list, the table it is passed to, the request's
+    columns, the exception, and what its message names beside `ranked` (the key's place, the kind, the fix) and must
+    not say (the key's value)."""
+
+    keys: object
+    error: type[Exception]
+    named: tuple[str, ...]
+    on: SearchTable = table
+    names: tuple[str, ...] = NAMES
+    unsaid: tuple[str, ...] = ()
+
+
+def kind_of_key(kind: NumberKind | None, *named: str) -> RankedMistake:
+    """A list for a key column of no key kind (a number column of ``kind``): a `TypeError` naming ``named``."""
+    column = IndexColumn('n', type='number', number=kind) if kind else Column('n', type='number', searchable=False)
+    return RankedMistake([1], TypeError, named, keyed_by(column), ('n', 'label'))
+
+
+class Unencoded(str):
+    """Text whose own ``encode`` claims any text encodes, as a subclass of the app's might."""
+
+    __slots__ = ()
+
+    def encode(self, encoding: str = 'utf-8', errors: str = 'strict') -> bytes:
+        return b''
+
+
+class Agreeable(int):
+    """A whole number whose own comparisons say it is within any range."""
+
+    def __le__(self, other: object) -> bool:
+        return True
+
+    def __ge__(self, other: object) -> bool:
+        return True
+
+
+def out_of_range(kind: NumberKind, key: int) -> RankedMistake:
+    """A list whose second key ``key`` is outside ``kind``'s range: a `ValueError` naming its place, the kind and the
+    range."""
+    low, high = WHOLE_KINDS[kind]
+    return RankedMistake(
+        [low, key], ValueError, ('ranked[1]', kind, str(low), str(high)), keyed_by_number(kind), ('n', 'label')
+    )
+
+
+def key_of_kind(on: SearchTable, names: tuple[str, ...], first: object, key: object, *named: str) -> RankedMistake:
+    """A list whose second key ``key`` is not of the key column's kind: a `TypeError` naming its place, ``key``'s type
+    and ``named``."""
+    return RankedMistake([first, key], TypeError, ('ranked[1]', *named), on, names)
+
+
+#: What a message about a key column of no key kind names: the kinds a key column is (PRD-F48)
+KEY_COLUMN_KINDS = ('string', 'byte', 'unsigned_long')
+LONG_KEYED = keyed_by_number('long')
+#: A table whose key has two columns
+PAIRED = SearchTable(
+    'docs', [IndexColumn('a', text='keyword'), IndexColumn('b', text='keyword')], unique_key=('a', 'b')
+)
+
+#: PRD-F48's mistakes of the app on OpenSearch: the list's own (shared with SQL), a key column of no key kind, a key of
+#: another kind than its column's, a whole number outside its kind's range, text that does not encode as UTF-8, more
+#: keys than 256 or than the table's `max_result_window`, and a key of several columns
+RANKED_SEARCH_MISTAKES = [
+    pytest.param(RankedMistake({'b', 'a'}, TypeError, ('set',)), id='a set, which is no sequence'),
+    pytest.param(RankedMistake('ab', TypeError, ('str',)), id='a str'),
+    pytest.param(RankedMistake(b'ab', TypeError, ('bytes',)), id='bytes'),
+    pytest.param(RankedMistake(bytearray(b'ab'), TypeError, ('bytearray',)), id='a bytearray'),
+    pytest.param(RankedMistake(memoryview(b'ab'), TypeError, ('memoryview',)), id='a memoryview'),
+    pytest.param(RankedMistake(['a', None], TypeError, ('ranked[1]', 'None')), id='a None key'),
+    pytest.param(key_of_kind(table, NAMES, 'a', 7, 'int', 'str'), id='an int key of a string key column'),
+    pytest.param(key_of_kind(table, NAMES, 'a', True, 'bool', 'str'), id='a bool key of a string key column'),
+    pytest.param(
+        key_of_kind(table, NAMES, 'a', uuid.UUID(int=7), 'UUID', 'str'), id='a UUID key of a string key column'
+    ),
+    pytest.param(
+        key_of_kind(LONG_KEYED, ('n', 'label'), 1, 7.0, 'float', 'int'), id='a float key of a whole-number key column'
+    ),
+    pytest.param(
+        key_of_kind(LONG_KEYED, ('n', 'label'), 1, Decimal(7), 'Decimal', 'int'),
+        id='a Decimal key of a whole-number key column',
+    ),
+    pytest.param(
+        key_of_kind(LONG_KEYED, ('n', 'label'), 1, '7', 'str', 'int'), id='a str key of a whole-number key column'
+    ),
+    pytest.param(
+        key_of_kind(LONG_KEYED, ('n', 'label'), 1, True, 'bool', 'int'), id='a bool key of a whole-number key column'
+    ),
+    pytest.param(
+        key_of_kind(LONG_KEYED, ('n', 'label'), 1, None, 'None'), id='a None key of a whole-number key column'
+    ),
+    *(
+        pytest.param(kind_of_key(kind, kind, *KEY_COLUMN_KINDS), id=f'a {kind} key column')
+        for kind in ('double', 'float', 'half_float', 'scaled_float')
+    ),
+    pytest.param(kind_of_key(None, 'number='), id='a number key column that declares no kind'),
+    pytest.param(
+        RankedMistake([1], TypeError, ('date', *KEY_COLUMN_KINDS), keyed_by(Column('d', type='date')), ('d', 'label')),
+        id='a date key column',
+    ),
+    pytest.param(
+        RankedMistake(
+            [True], TypeError, ('boolean', *KEY_COLUMN_KINDS), keyed_by(Column('b', type='boolean')), ('b', 'label')
+        ),
+        id='a boolean key column',
+    ),
+    pytest.param(out_of_range('byte', 128), id='a byte key above 127'),
+    pytest.param(out_of_range('byte', -129), id='a byte key below -128'),
+    pytest.param(out_of_range('short', 32768), id='a short key above its range'),
+    pytest.param(out_of_range('integer', 2**31), id='an integer key above its range'),
+    pytest.param(out_of_range('long', 2**63), id='a long key past signed 64 bits'),
+    pytest.param(out_of_range('unsigned_long', -1), id='an unsigned_long key below 0'),
+    pytest.param(out_of_range('unsigned_long', 2**64), id='an unsigned_long key past 64 bits'),
+    pytest.param(
+        RankedMistake(['a', 'kept-secret\ud800'], ValueError, ('ranked[1]', 'UTF-8'), unsaid=('kept-secret',)),
+        id='text with a lone surrogate',
+    ),
+    pytest.param(
+        RankedMistake(['a', Unencoded('x\ud800')], ValueError, ('ranked[1]', 'UTF-8')),
+        id='text whose own encode hides a lone surrogate',
+    ),
+    pytest.param(
+        RankedMistake(
+            [1, Agreeable(2**70)], ValueError, ('ranked[1]', 'integer'), keyed_by_number('integer'), ('n', 'label')
+        ),
+        id='a whole number whose own comparisons hide that it is out of range',
+    ),
+    pytest.param(RankedMistake([f'k{number}' for number in range(257)], ValueError, ('256',)), id='257 keys'),
+    pytest.param(
+        RankedMistake(
+            list('abcdefgh'),
+            ValueError,
+            ('8', '7', 'max_result_window'),
+            ranked_table(max_result_window=7),
+            RANKED_NAMES,
+        ),
+        id='more keys than the result window',
+    ),
+    pytest.param(RankedMistake(['a'], ValueError, ('unique_key=',), PAIRED, ('a', 'b')), id='a key of two columns'),
+]
+
+
+@pytest.mark.parametrize('mistake', RANKED_SEARCH_MISTAKES)
+async def test_an_apps_mistake_in_a_ranked_list_raises_before_any_call_and_says_what_to_change(
+    mistake: RankedMistake,
+):
+    """PRD-F48: each mistake of the app in a list raises `TypeError` or `ValueError` from `fetch_sync` and from `fetch`
+    before any call to the cluster, with a message that names `ranked`, the key's place where a key is at fault, and
+    the fix, never the key's value. Catches a key of another kind sent (an int a keyword field reads as its text, a
+    float a long field rounds, a UUID that no `term` takes), a key column the cluster would compare otherwise (a float
+    kind, a date, a boolean, a number of unknown kind), a key past its kind's range answered as no row or refused by
+    the cluster with a 400, a list the window cannot hold read in part, a refusal on one path only or after a call
+    went out, and a message the app cannot act on."""
+    synced, fetched = Client(), AsyncClient()
+    params = request(*mistake.names)
+    with pytest.raises(mistake.error) as from_sync:
+        mistake.on.fetch_sync(params, synced, **ranking(mistake.keys))
+    with pytest.raises(mistake.error) as from_async:
+        await mistake.on.fetch(params, fetched, **ranking(mistake.keys))
+    assert (synced.searches, synced.counts, fetched.searches, fetched.counts) == ([], [], [], [])
+    for raised in (from_sync, from_async):
+        message = str(raised.value)
+        assert 'ranked' in message, message
+        assert [name for name in mistake.named if name not in message] == [], message
+        assert [word for word in mistake.unsaid if word in message] == [], message
+
+
+def wide_table(columns: int) -> tuple[SearchTable, DTParams]:
+    """A table of ``columns`` text+keyword columns on one field, keyed by the first, and a request of one word of the
+    global search over all of them: ``columns`` conditions (PRD-C17)."""
+    declared = [IndexColumn(f't{number}', field='title') for number in range(columns)]
+    return SearchTable('docs', declared, unique_key='t0'), request(*(c.name for c in declared), search={'value': 'ann'})
+
+
+@THROUGH
+async def test_each_ranked_key_takes_one_condition_of_the_budget_and_a_duplicate_none(through: str):
+    """PRD-C17, PRD-F48: beside 256 keys and two of them repeated, a request of 704 conditions is answered, and one of
+    705 is answered `request_too_large` with no call to the cluster; without a list the 705 are answered. Catches keys
+    left out of the budget (a request past the clauses a cluster allows), keys counted with their duplicates (the 704
+    refused), and the budget counted after a call went out."""
+    keys = [f'k{number}' for number in range(256)] + ['k0', 'k1']
+    within_table, within = wide_table(BUDGET - 256)
+    assert (await fetch_ranked(within_table, within, plain_client(through), keys)).errorCode is None
+    over_table, over = wide_table(BUDGET - 255)
+    assert (await fetch_ranked(over_table, over, plain_client(through), None)).errorCode is None
+    client = plain_client(through)
+    response = await fetch_ranked(over_table, over, client, keys)
+    assert (response.errorCode, response.data, client.searches, client.counts) == ('request_too_large', [], [], [])
+
+
+def ranked_rows(max_length: int, start: int) -> DTParams:
+    """A request of `ranked_table`'s columns for all rows from ``start``, read under ``max_length``."""
+    columns = [{'data': name} for name in RANKED_NAMES]
+    return parse_request({'draw': 1, 'start': start, 'length': -1, 'columns': columns}, max_length=max_length)
+
+
+@THROUGH
+@pytest.mark.parametrize(
+    ('params', 'expected'),
+    [
+        pytest.param(request(*RANKED_NAMES, start=4, length=3), [], id='past-the-window-and-the-end'),
+        pytest.param(request(*RANKED_NAMES, start=1, length=5), ['a', 'b'], id='ending-past-the-window'),
+        pytest.param(ranked_rows(2, 1), ['a', 'b'], id='all-rows-within-the-maximum'),
+        pytest.param(ranked_rows(1, 1), 'page_out_of_range', id='all-rows-over-the-maximum'),
+    ],
+)
+async def test_a_ranked_page_is_cut_from_one_search_of_the_window_and_only_all_rows_over_the_maximum_are_refused(
+    through: str, params: DTParams, expected: list[str] | str
+):
+    """PRD-F48, PRD-C12, PRD-P13: on a table whose `max_result_window` is 3, the list `c`, `a`, `b` is read by one
+    search from 0 of 3 rows, and every page is cut from it: one past the window and the last row is empty, one that
+    ends past the window holds the rows it reaches, and all rows from `start` 1 are answered within a maximum of 2 and
+    refused with `page_out_of_range` and the real counts over a maximum of 1. Catches a ranked page sent down the
+    counted or the reversed path of PRD-C10 (refused, or read from the end in the key's order), and the maximum of all
+    rows forgotten for a list."""
+    client = ranked_client(through, LETTERS)
+    response = await fetch_ranked(ranked_table(max_result_window=3), params, client, ['c', 'a', 'b'])
+    if isinstance(expected, str):
+        refused(response, expected)
+        assert response.data == []
+    else:
+        assert row_keys(response) == expected
+    assert (response.recordsTotal, response.recordsFiltered) == (5, 3)
+    assert [(body['from'], body['size']) for body in client.searches] == [(0, 3)]
+
+
+@THROUGH
+@pytest.mark.parametrize(
+    'body', [{}, {'search': {'value': 'x'}, 'start': 2, 'length': 3}], ids=['unfiltered', 'filtered']
+)
+async def test_a_ranked_list_of_none_sends_what_no_list_sends(through: str, body: dict[str, Any]):
+    """PRD-F48: `None`, the default, adds nothing: the same calls and the same answer as a request without the keyword,
+    unfiltered (one search, which answers both counts) and filtered. Catches `None` read as an empty list (no row) or
+    as a list (one search of the window, a total counted apart)."""
+    params = request(*RANKED_NAMES, **body)
+    without, with_none = ranked_client(through, LETTERS), ranked_client(through, LETTERS)
+    if through == 'async':
+        expected = await ranked_table().fetch(params, cast('Any', without))
+    else:
+        expected = ranked_table().fetch_sync(params, without)
+    assert await fetch_ranked(ranked_table(), params, with_none, None) == expected
+    assert (with_none.searches, with_none.counts) == (without.searches, without.counts)
+
+
+def test_two_ranked_lists_share_one_cached_total_and_each_is_counted():
+    """PRD-F48, PRD-C8, PRD-C15: a list is a filter, so under a cached total its `recordsFiltered` is its own, and no
+    cache key holds it: a request without a list and two with different lists put one total, under one key. Catches
+    the total of a list's request taken from its search (2 where 5 are), and a total cached per list."""
+    store = Store()
+    cached = ranked_table(total_cache=store)
+    client = Ranked(LETTERS)
+    answers = [
+        cached.fetch_sync(request(*RANKED_NAMES), client, **extra)
+        for extra in ({}, ranking(['b', 'a']), ranking(['e', 'd', 'c']))
+    ]
+    assert [(answer.recordsTotal, answer.recordsFiltered, row_keys(answer)) for answer in answers] == [
+        (5, 5, ['a', 'b', 'c', 'd', 'e']),
+        (5, 2, ['b', 'a']),
+        (5, 3, ['e', 'd', 'c']),
+    ]
+    assert store.puts == 1
+    assert len(set(store.keys)) == 1
+
+
+def test_two_ranked_lists_share_the_cached_option_lists():
+    """PRD-F48, PRD-C19: in SearchPanes' default mode a second, different list is answered from the option lists the
+    first cached, with no list search of its own, and the same lists. Catches a list in the options cache's key, which
+    reads and caches the lists again for every list a vector store answers."""
+    listing = cached_panes_table(OptionsCache(ttl=60))
+    client = PanesClient()
+    first = listing.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), client, **ranking(['1', '2']))
+    read = len(list_searches(client))
+    other = listing.fetch_sync(request(*PANE_NAMES, **PANE_OPTIONS), client, **ranking(['5', '4', '3']))
+    assert (read, len(list_searches(client))) == (1, 1)
+    assert other.searchPanes == first.searchPanes
+    assert pane_lists(first)

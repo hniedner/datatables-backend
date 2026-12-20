@@ -632,6 +632,7 @@ values, and it sees nothing else.
 - **What you see:** the `.keyword` subfield that dynamic mapping adds to a string has `ignore_above: 256`, so a
   document whose value is longer than 256 characters has no value in it. As a `unique_key` that document sorts as if
   it had none, with every other document that lacks one, and the tie-breaker no longer tells them apart.
+  A key of a ranked list (PRD-F48) longer than the limit matches nothing either, as any exact match of the value does.
 - **What to do:** declare the key `IndexColumn(..., text='keyword')` (a `keyword` field has no such limit by default),
   or use a number.
 - **How it is known:** documented, not run. OpenSearch's page on `ignore_above` says a string longer than the limit is
@@ -640,6 +641,31 @@ values, and it sees nothing else.
   mapping sets the limit to 256 on the `.keyword` subfield is from the OpenSearch documentation of dynamic mapping,
   whose page was not opened for this entry.
 - **Requirement:** PRD-D11.
+
+### A ranked key ranks the rows the cluster matched for it, whatever their source holds
+
+- **What you see:** each key of a ranked list (PRD-F48) is a `term` clause of its own on the key field, and a row
+  ranks at the first place of a key the cluster reports it matched (`matched_queries`), never by comparing its
+  `_source`, which holds the value as it was sent and not as it was indexed. So a row ranks at its key's place where
+  its source holds `"5"` or `5.0` in a `long` field, the number `123` in a `keyword` field, or a one-element array,
+  and where the key field's normalizer matched a key in another spelling (`MiXeD` for the key `mixed`): unlike a
+  case-insensitive collation on SQL (PRD-O9), such a row is not put after the ranked rows. A key field inside a
+  `nested` object matches no key, as it matches no other query outside a `nested` query. The search reads at most
+  `max_result_window` matching rows, so a list longer than it is refused (`ValueError`), and a key column whose values
+  are not unique can match more rows than that, which are then not read.
+  The clauses are named `datatables_backend.ranked.` and the key's place, as the request body and a slow log show
+  them; that prefix is the library's, so a named query of the app's own in a base filter or scope does not use it.
+- **What to do:** pass each key as the key field holds it: a `str` for a string column, an `int` for a whole-number
+  column, a UUID as its text. Keep the key field outside `nested` objects.
+- **How it is known:** MEASURED 2026-12-20 in CI on OpenSearch 3.10.0 and 2.19.7 and Elasticsearch 9.5.7 and
+  8.19.26 (run 50568851952 of PR #563): 256 named `term` clauses under `must` each named their key in
+  `matched_queries` through both clients, and so did each source above, a key holding a NUL and an `unsigned_long` of
+  2^64 - 1; 256 of them beside a request of 704 conditions, the budget of 960 with the keys (PRD-C17), were
+  answered, and so were 256 beside one of 960, past the budget. The walk of `tests/test_opensearch_live.py`
+  over each key mapping and these sources
+  (`test_each_key_mapping_ranks_every_document_at_its_keys_place_on_the_cluster`) keeps it on every leg. That a
+  `nested` field matches nothing is INFERRED from the documentation of the `nested` type, not run.
+- **Requirement:** PRD-F48, PRD-O9.
 
 ### Sorting on the document `_id` is deprecated
 
