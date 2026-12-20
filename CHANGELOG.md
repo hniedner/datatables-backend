@@ -5,6 +5,22 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-21
+
+This release adds `ranked=` to `fetch` and `fetch_sync` on every table, for a semantic search or any other ranking the
+app computes: the app passes the row keys it found, best first, and the table answers with those rows, under the base
+filter, the scope and every filter of the request, in the list's order when the request applies no order of its own
+(set `order: []` on the page). The list is a filter: `recordsTotal` and the cache keys stay as they were, and the
+filtered count and SearchPanes' counts are taken under it. The usage guide shows the route from a pgvector query, or
+from a vector database of its own, to `ranked`; decision 028 records each backend's design and its measurements. The
+one new public name is the `ranked` parameter; no error code, log event or setting is added.
+
+**Upgrade impact:** no change to your code is needed. On `SearchTable`, a unique key of one column declared
+`searchable=False` may now declare a whole-number kind, which raised `SchemaError` before. A class of your own that a
+type checker matches against the `SyncTable` or `AsyncTable` Protocol needs the `ranked` keyword too.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Added
 
 - `SQLTable` and `DjangoTable` take `ranked=` on `fetch` and `fetch_sync`: a list of row keys, best first, such as a
