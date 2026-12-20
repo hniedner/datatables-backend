@@ -21,7 +21,7 @@ def test_every_job_on_a_runner_has_a_time_limit() -> None:
     cancelled by hand. A job that calls a workflow has no runner of its own; the jobs it calls have limits."""
     unlimited = [
         f'{path.name}: {name}'
-        for path in sorted((ROOT / '.github/workflows').glob('*.yml'))
+        for path in sorted((ROOT / '.github/workflows').glob('*.y*ml'))
         for name, job in yaml.safe_load(path.read_text())['jobs'].items()
         if 'uses' not in job and 'timeout-minutes' not in job
     ]
