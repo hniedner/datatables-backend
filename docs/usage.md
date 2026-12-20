@@ -483,8 +483,8 @@ On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={
 
 A semantic search (an embedding model with pgvector, a vector database, an OpenSearch k-NN query) answers with the
 keys of the rows it found, best first. Pass them to `fetch` or `fetch_sync` as `ranked`: the rows are those whose
-unique key the list holds (on SQL the primary key, or the column `unique_key=` names; on OpenSearch and MongoDB the
-`unique_key` column), under the `base_filter`, the `scope` and every filter of the request, and with no column order in
+unique key the list holds (on SQL the primary key, or the column `unique_key=` names; on OpenSearch the `unique_key`
+column; on MongoDB `_id`, or the column `unique_key=` names), under the `base_filter`, the `scope` and every filter of the request, and with no column order in
 the request they come in the list's order (PRD-F48, PRD-O9). It is a filter, not a scope: `recordsTotal` stays the
 table's, and the filtered count and SearchPanes' counts are taken under the list. An empty list, a search that found
 nothing, shows no row; `None` is no list. Every table takes it, `SQLTable`, `DjangoTable`, `SearchTable` and
@@ -537,8 +537,10 @@ async def documents_route(
   for text, a `uuid.UUID` or its text for a UUID; another type raises `TypeError` before anything is queried. On
   OpenSearch the declared type decides: a `str` for a keyword key, an `int` for a number key, which declares its
   field's kind, `IndexColumn('id', type='number', number='long')` for a `long` field, also when it is
-  `searchable=False`. On MongoDB, whose fields declare no type, a key is sent as it is passed, and one of another type
-  than the stored values matches no row ([the entry](databases.md#a-ranked-key-is-matched-in-the-type-it-is-passed-in)).
+  `searchable=False`. On MongoDB, whose fields declare no type, a key (an `ObjectId`, a `str`, an `int` or a
+  `uuid.UUID`) is sent as it is passed, and one of another type than the stored values matches no row; text of 24 hex
+  digits also matches the `ObjectId` of that text, and a key of none of these four types raises `TypeError`
+  ([the entry](databases.md#a-ranked-key-is-matched-in-the-type-it-is-passed-in)).
 - **Filter by tenant inside the vector search too.** The `scope` keeps other tenants' rows out of the answer, but a
   list filled with their keys leaves fewer of the tenant's rows to show.
 - **Each draw runs the search again**: a page, a sort and a pane click each send a request with the same text. Keep
@@ -561,8 +563,9 @@ async def nearest_keys(session: AsyncSession, text: str, tenant: int, limit: int
 ```
 
 A document of several passages is listed once for each, and ranks at its first place, so a long document can fill
-several of the 256 places. An HNSW index scan answers at most `hnsw.ef_search` rows, 40 by default, and fewer under a
-filter (pgvector's README): raise it for the transaction, `SET LOCAL hnsw.ef_search = 256`, or use its iterative scans.
+several of the 256 places. Before pgvector 1.0, an HNSW index scan answers at most `hnsw.ef_search` rows, 40 by
+default, and fewer under a filter (pgvector's README): raise it for the transaction, `SET LOCAL hnsw.ef_search = 256`,
+or turn on its iterative scans, which pgvector 1.0 turns on by default.
 
 With a vector database of its own, each record carries the row's key, and its own filter keeps the tenant's records
 (a sketch in a generic client's terms; the session is not used). On OpenSearch the k-NN query runs on the table's own
