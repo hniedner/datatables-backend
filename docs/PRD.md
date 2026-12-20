@@ -697,7 +697,11 @@ serve it, and its dimensions are not checked), a table whose source is no `Table
 vector column's type and index are not checked), and one over a view (its index is not checked). The table is looked
 up as requests read it, in the schema the connection's `schema_translate_map` gives it. The WARNINGs are logged
 before the raise. It returns False exactly when it logged a WARNING and True when it found nothing. A table without
-`vector_search` raises `TypeError`.
+`vector_search` raises `TypeError`. `DjangoTable.check_vector_search(queryset)` (`check_vector_search_sync` from sync
+code) checks the same on the QuerySet's database, with the same findings, WARNINGs and result: where `vector_search`
+names a concrete field of the model itself, its column and indexes are looked up in the model's table; a forward path,
+an annotation or a model whose `db_table` is quoted already (Django's way to name a schema) is a source that is no
+`Table`, whose type and index are not checked (one WARNING).
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters
   inside the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows
