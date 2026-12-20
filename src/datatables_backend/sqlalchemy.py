@@ -1308,13 +1308,13 @@ def _scans_off(
         f'The nearest rows of the vector column {nearest.field} came back short: above max_exact_rows '
         f"({nearest.exact_up_to}) the index answered {found} of top_k ({nearest.top_k}) rows, and pgvector's "
         f'iterative scans are both disabled (hnsw.iterative_scan: {hnsw}; ivfflat.iterative_scan: {ivfflat}), so an '
-        'index scan stops at its candidate list (hnsw.ef_search, 40 by default; ivfflat.probes), and returns fewer '
-        'rows still under a filter. Enable the setting of your index type for the role the app logs in as or for the '
-        f'database, then reconnect: ALTER ROLE {role} SET hnsw.iterative_scan = relaxed_order; or ALTER DATABASE '
-        f'{database} SET hnsw.iterative_scan = relaxed_order; (ivfflat.iterative_scan = relaxed_order for an IVFFlat '
-        'index). Rows the index does not hold (a zero vector under cosine) also shorten the answer; with the setting '
-        'on, such a short answer is kept and logged. Neither setting exists before pgvector 0.8.0: an older pgvector '
-        'needs an upgrade to 0.8.0 or later.'
+        'index scan stops at its candidate list (hnsw.ef_search, 40 by default) or its probed lists (ivfflat.probes), '
+        'and returns fewer rows still under a filter. Enable the setting of your index type for the role the app logs '
+        f'in as or for the database, then reconnect: ALTER ROLE {role} SET hnsw.iterative_scan = relaxed_order; or '
+        f'ALTER DATABASE {database} SET hnsw.iterative_scan = relaxed_order; (ivfflat.iterative_scan = relaxed_order '
+        'for an IVFFlat index). Rows the index does not hold (a zero vector under cosine) also shorten the answer; '
+        'with the setting on, such a short answer is kept and logged. Neither setting exists before pgvector 0.8.0: an '
+        'older pgvector needs an upgrade to 0.8.0 or later.'
     )
 
 

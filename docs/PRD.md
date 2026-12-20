@@ -2923,8 +2923,8 @@ decides. Each difference is stated here; every other answer is the same.
   rows, most under a filter that selects a region of the vectors (a mean of 65 to 86% kept in decision 029's region
   cells, and a single query kept as few as none), the rows can change when a filter takes the count across the bound
   or when `top_k` changes, and an answer the index cut short keeps fewer rows. On pgvector 0.8.x with its iterative
-  scan off, which managed services ship, a filtered answer above the bound comes back short at the defaults, so such
-  a request raises while one below the bound works.
+  scan off, which managed services ship, an answer above the bound comes back short at the defaults (40 candidates
+  for a `top_k` of 100, fewer under a filter), so such a request raises while one below the bound works.
   - **Between:** A request at or below `max_exact_rows`, and one above it
   - **Requirement:** PRD-C21
 - With `cascade` or `viewTotal`, a SearchPanes `count` under a query vector is counted within the nearest rows; selecting the entry takes the nearest
