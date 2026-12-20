@@ -568,8 +568,8 @@ How many rows, and how exact:
 - **pgvector before 1.0.0 needs one setting**, a setup step, not a fix for a rare case: at 0.8.x's defaults, which
   managed services ship, the index answers at most 40 rows (`hnsw.ef_search`), fewer under a filter, so with the default
   `top_k` of 100 every request above `max_exact_rows` raises `SchemaError`, unfiltered ones too. Turn the setting on
-  for the database (as its owner; `app` stands for its name) or for the role the app logs in as (`ALTER ROLE
-  app_user SET ...`), in two statements of one session, then reconnect:
+  for the database (as its owner; `app` stands for its name) or for the role the app logs in as
+  (`ALTER ROLE app_user SET ...`), in two statements of one session, then reconnect:
 
   ```sql
   SELECT CAST('[0]' AS vector);  -- extensions.vector with extension_schema='extensions'
