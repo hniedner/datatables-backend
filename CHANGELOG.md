@@ -8,17 +8,24 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 ## [2.0.0] - 2026-12-20
 
 This major release makes `DTResponse.to_dict()` return the answer's JSON values: the values `model_dump_json()`
-writes, as Python's `json` module reads them back. A date becomes its ISO 8601 text, a `Decimal` text, a set a list,
-and a float NaN or infinity `None`, so Flask's `jsonify`, Django's `JsonResponse` and `json.dumps` send the client
-what a FastAPI route sends. Before, `to_dict()` kept Python values, which each framework's encoder wrote its own way
-or refused. A value of a row that no JSON can hold now fails `to_dict()` itself with the message that names the column
-and the fix. This is the only change from 1.6.0; it breaks code that reads Python values from `to_dict()`.
+writes, as Python's `json` module reads them back. A date becomes its ISO 8601 text, a `Decimal` text, a set or a
+tuple a list, a mapping's keys text, and a float NaN or infinity `None`, so Flask's `jsonify`, Django's `JsonResponse`
+and `json.dumps` send the client the values a FastAPI route annotated `-> DTResponse` sends. Before, `to_dict()` kept
+Python values, which each framework's encoder wrote its own way or refused. A value of a row that no JSON can hold now
+fails `to_dict()` itself with the message that names the column and the fix. This is the only change from 1.6.0; it
+breaks code that reads Python values from `to_dict()`, and changes what some routes send.
 
-**Upgrade impact:** a FastAPI route that returns `to_dict()` sends the same bytes as before, and needs no change.
-Code that reads row values from `to_dict()` gets JSON values now: `row['born'].strftime(...)`, arithmetic on a
-`Decimal` and a comparison with an `Enum` member break. Read `response.data`, which keeps the rows' values untouched.
-A Flask or Django view that returns `to_dict()` sends ISO 8601 dates now, where Flask sent an HTTP date and Django cut
-a time to milliseconds; a client that parses the old form needs the new one. An app whose own encoder writes a value
+**Upgrade impact:** a FastAPI route annotated `-> DTResponse` or `-> dict[str, Any]` sends the same bytes as before.
+A FastAPI route without a return annotation that returns `to_dict()` changes on the wire: a `Decimal` arrives as text
+where it was a number (`"1.10"` for `1.1`), a `timedelta` as an ISO 8601 duration where it was a number of seconds,
+and a NaN or an infinity as `null` where the route failed. A client that does arithmetic on such a value parses it
+first; an app that wants the old form casts the column in its query or in a row hook. Code that reads row values from
+`to_dict()` gets JSON values now: `row['born'].strftime(...)`, arithmetic on a `Decimal`, a comparison with an `Enum`
+member and a nested mapping's integer key (`{1: 'one'}` becomes `{'1': 'one'}`) break. Read `response.data`, which
+keeps the rows' values untouched. A Flask or Django view that returns `to_dict()` sends ISO 8601 dates now, where Flask
+sent an HTTP date and Django cut a time to milliseconds; Django's durations change form (`P1DT02H00M03.500000S` becomes
+`P1DT2H3.5S`); and a NaN or an infinity arrives as `null`, where both wrote the bare words `NaN` and `Infinity`, which
+no JSON parser accepts. A client that parses the old forms needs the new ones. An app whose own encoder writes a value
 Pydantic cannot (orjson with `OPT_SERIALIZE_NUMPY` and a numpy array in a row, a Flask JSON provider with a `default`)
 gets a `PydanticSerializationError` from `to_dict()`: hand `model_dump()` to that encoder instead. `model_dump()`
 writes binary values as text or hex, like every dump; only `response.data` holds them as bytes.

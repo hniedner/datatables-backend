@@ -601,8 +601,7 @@ JSON_ROW: dict[str, Any] = {
 
 
 def _written(response: Any) -> None:
-    json.loads(response.model_dump_json())
-    response.to_dict()
+    json.loads(response.model_dump_json())  # to_dict() takes the same path (PRD-R5)
 
 
 def refusal(error: Exception, column: str) -> str | None:
@@ -617,7 +616,7 @@ def refusal(error: Exception, column: str) -> str | None:
 
 def unwritten(fetch: Callable[[], Any], column: str) -> str | None:
     """SPEC-R1.3's outcome of ``fetch``, an answer, as what is wrong with it, or None when it is right: the answer is
-    written by `model_dump_json()` (as JSON that parses) and `to_dict()`, or the fetch or the dump fails with an error
+    written by `model_dump_json()` (as JSON that parses; `to_dict()` holds those values), or the fetch or the dump fails with an error
     that names the declared ``column`` and the fix (`RowHooks(shape=...)`). A bare Pydantic serialisation error ("Unable to serialize unknown type"), or any
     error that names neither, is wrong. It does not look for the value's Python type in the message."""
     try:

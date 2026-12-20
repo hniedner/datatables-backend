@@ -614,13 +614,14 @@ def test_a_route_annotated_dtresponse_still_documents_the_left_out_keys_as_optio
     assert not left_out & set(schema.get('required', []))
 
 
-#: An app answering the same page of `PYTHON_ROW` as the README's route does, `to_dict()` under a plain `dict`
-#: annotation, and as the answer itself under `-> DTResponse`
+#: An app answering the same page of `PYTHON_ROW` from a route with no return annotation that returns `to_dict()`, the
+#: commonest way to write one, which FastAPI writes through its own `jsonable_encoder`, and as the answer itself under
+#: `-> DTResponse`, which Pydantic writes
 rows_app = FastAPI()
 
 
-@rows_app.get('/as-dict')
-def as_dict() -> dict[str, Any]:
+@rows_app.get('/unannotated')
+def unannotated():  # the route under test has no return annotation
     return DTResponse(draw=1, recordsTotal=1, recordsFiltered=1, data=[PYTHON_ROW]).to_dict()
 
 
@@ -629,15 +630,15 @@ def as_answer() -> DTResponse:
     return DTResponse(draw=1, recordsTotal=1, recordsFiltered=1, data=[PYTHON_ROW])
 
 
-def test_a_route_returning_to_dict_sends_the_bytes_a_route_annotated_dtresponse_sends():
-    """PRD-R5: a FastAPI app that returns `to_dict()` sees no change from `to_dict()` holding the JSON values: its page
-    of dates, a duration, a Decimal, a set, NaN and the rest (`PYTHON_ROW`) reaches the client as the same bytes as a
-    route annotated `-> DTResponse` sends. It catches a `to_dict()` whose JSON differs from the model's own (another
-    form of a duration, NaN as text, a key left in)."""
+def test_a_route_without_annotation_returning_to_dict_sends_the_bytes_a_route_annotated_dtresponse_sends():
+    """PRD-R5: a FastAPI route with no return annotation that returns `to_dict()` sends a page of dates, a duration, a
+    Decimal, a set, NaN and the rest (`PYTHON_ROW`) as the same bytes as a route annotated `-> DTResponse`. FastAPI's
+    `jsonable_encoder` wrote Python values its own way: a `Decimal` as a number, a duration as seconds, and NaN failed
+    the route. A route annotated `-> dict[str, Any]` is written by Pydantic and sent these bytes already."""
     client_of_rows = TestClient(rows_app)
-    as_dict_sent, as_answer_sent = client_of_rows.get('/as-dict'), client_of_rows.get('/as-answer')
-    assert (as_dict_sent.status_code, as_answer_sent.status_code) == (200, 200)
-    assert as_dict_sent.content == as_answer_sent.content
+    unannotated_sent, as_answer_sent = client_of_rows.get('/unannotated'), client_of_rows.get('/as-answer')
+    assert (unannotated_sent.status_code, as_answer_sent.status_code) == (200, 200)
+    assert unannotated_sent.content == as_answer_sent.content
 
 
 async def _answer_to_a_client_that_goes_away(messages: list[dict[str, Any]]) -> list[MutableMapping[str, Any]]:

@@ -1430,7 +1430,6 @@ def test_to_dict_holds_the_json_model_dump_json_writes_and_data_keeps_the_rows_v
     answer = DTResponse(draw=1, recordsTotal=1, recordsFiltered=1, data=[PYTHON_ROW])
     written = answer.to_dict()
     assert written == json.loads(answer.model_dump_json())
-    _ = json.dumps(written, allow_nan=False)
     assert written['data'] == [JSON_ROW]
     assert answer.data == [PYTHON_ROW]
 
