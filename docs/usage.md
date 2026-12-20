@@ -661,7 +661,7 @@ if not await documents.check_vector_search(client):  # check_vector_search_sync 
 One `indices.get_field_mapping` call reads the field in every index `index` names. One `SchemaError` lists every
 finding, each with the declaration that fits: no index matches, or the field is not mapped, no `knn_vector`, of other
 dimensions, of a `data_type` other than `float`, under `nmslib`, of another space than `distance` names, or mapped two
-ways across the indices. The WARNING `datatables_vector_search_check` names an index whose mapping reports no space
+ways across the indices. A WARNING `datatables_vector_search_check` names each index whose mapping reports no space
 or no dimension (a trained model's), where `distance` or `dimensions` is not checked, and a refusal (403) of the call, which needs the privilege
 `indices:admin/mappings/fields/get`. It returns `False` exactly when it logged a WARNING (PRD-D25). An Elasticsearch
 client raises `SchemaError` for now, and so does a request with a query vector.

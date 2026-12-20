@@ -850,15 +850,16 @@ values, and it sees nothing else.
   kept as found: without a count of the matching documents, a cut answer looks the same as fewer matches. The
   `nmslib` engine refuses a filter inside the `knn` clause, so `check_vector_search` reports it. A field mapped
   without a space ranks by the index's default (`l2`), and an older index may set it as `index.knn.space_type`, which
-  the field mapping does not show: the check then logs that `distance` is not checked.
-- **What to do:** index the vector field with `lucene` (recall 0.98 to 1.0 under every filter measured) or `faiss`,
-  and declare `distance` as the mapping's space; run `check_vector_search` at start-up.
+  the field mapping does not show: the check then logs that `distance` is not checked. A field a trained model maps
+(`model_id`) shows no dimension either, and the check logs that `dimensions` is not checked.
+- **What to do:** index the vector field with `lucene` (recall 0.98 to 1.0 under every filter measured) or `faiss`
+  (0.84 at `k` 1,000 unfiltered and at `k` 100 under a 10% filter, the lowest cells), and declare `distance` as the mapping's space; run `check_vector_search` at start-up.
 - **How it is known:** MEASURED in decision 029's spike on 100,000 documents
   ([the section](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)): the recall by engine, the
   aggregation and `_count` of a `knn` search counting `k` times the shards, and the sort by `_score` and the key
   ordering every run of equal scores (219 of 219). CI's OpenSearch legs (3.10.0, 2.19.7) run the draw, a filter
   inside it, a client order and the check on `dtb-test-docs-vector` (`tests/test_opensearch_live.py`). That `nmslib`
-  refuses the filter, and which mappings report no space, are INFERRED from OpenSearch's documentation, not run.
+  refuses the filter, and which mappings report no space or no dimension, are INFERRED from OpenSearch's documentation, not run.
 - **Requirement:** PRD-D25, PRD-F49, PRD-C21.
 
 ### Sorting on the document `_id` is deprecated

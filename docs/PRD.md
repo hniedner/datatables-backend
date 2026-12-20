@@ -732,7 +732,7 @@ three it takes), and a field mapped two ways across the indices (naming how each
 client raises `SchemaError` before any call (#578).
 A refusal of the call (403) logs one WARNING that names the index, as `check_mapping` does, and a mapping that reports
 no space (an older index that sets it as `index.knn.space_type`) or no dimension (a trained model's, `model_id`) logs
-one WARNING that `distance` or `dimensions` is not checked. It
+a WARNING for each index and each, that `distance` or `dimensions` is not checked. It
 returns False exactly when it logged a WARNING and True when it found nothing; a table without `vector_search` raises
 `TypeError`.
 
