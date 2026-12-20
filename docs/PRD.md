@@ -735,7 +735,7 @@ field mapped `index: false` (no nearest-rows query reaches it), another similari
 `distance=` that fits; `'inner_product'` fits both `max_inner_product` and `dot_product`), and a field mapped two ways.
 A refusal of the call (403) logs one WARNING that names the index, as `check_mapping` does, and a mapping that reports
 no space or similarity (an older OpenSearch index that sets it as `index.knn.space_type`) or no dimension (a trained
-model's, `model_id`) logs
+model's, `model_id`, or an Elasticsearch field whose `dims` the first document sets) logs
 a WARNING for each index and each, that `distance` or `dimensions` is not checked. It
 returns False exactly when it logged a WARNING and True when it found nothing; a table without `vector_search` raises
 `TypeError`.

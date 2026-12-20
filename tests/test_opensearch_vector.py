@@ -11,7 +11,10 @@ answers no total, and a `_count` or an aggregation of a knn query counts `k` tim
 in the rows and the counts, and the bodies are pinned only where the requirement names them: the draw's size, `k`,
 vector, filter, sort and `_source`; the page's `ids` and its filters; the page's sort, `from` and `size` under an
 applied order. Then the declaration check, `check_vector_search` and `check_vector_search_sync`, against recorded
-answers of `indices.get_field_mapping`. What the cluster makes of the bodies is tested in
+answers of `indices.get_field_mapping`. Last, Elasticsearch (#578): elasticsearch-py's real clients, whose `search`,
+`count` and `indices` a stand-in answers (`ElasticCluster`, `ElasticIndices`), so that the engine is told from the
+client as an adopter's is; only what differs from OpenSearch is tested there (the draw's form, `num_candidates`, the
+pane's own draw, the `dense_vector` findings). What the cluster makes of the bodies is tested in
 tests/test_opensearch_live.py.
 
 Every table that declares `vector_search` is built inside a test, so that each test, and not the module's import,
@@ -34,7 +37,9 @@ import logging
 from typing import Any
 from typing import cast
 
+from elastic_transport import ApiResponseMeta
 from elasticsearch import AsyncElasticsearch
+from elasticsearch import AuthorizationException as ElasticAuthorizationException
 from elasticsearch import Elasticsearch
 from opensearchpy import AsyncOpenSearch
 from opensearchpy import OpenSearch
@@ -52,6 +57,7 @@ from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
 
 from .conftest import Store
+from .conftest import elastic_answer
 from .conftest import logged_text
 from .conftest import nearest
 from .conftest import ranking
@@ -491,41 +497,6 @@ async def test_an_apps_mistake_with_a_query_vector_raises_before_any_request(
     assert (client.searches, client.counts) == ([], [])
 
 
-async def test_a_query_vector_with_an_elasticsearch_client_raises_schema_error_before_any_request():
-    """PRD-D25: Elasticsearch's search by meaning follows (#578), so a query vector with an elasticsearch-py client,
-    sync or async, raises `SchemaError` naming Elasticsearch before anything is sent; the same table with the same
-    client and no query vector answers as before. Catches an OpenSearch knn body sent to Elasticsearch (a 400 at
-    best, another meaning of `knn` at worst), and a table that refuses Elasticsearch whether or not a vector is
-    passed."""
-    searched = vector_table()
-    synced, recorded = Elasticsearch('http://127.0.0.1:9'), Cluster()
-    asynced, async_recorded = AsyncElasticsearch('http://127.0.0.1:9'), AsyncCluster()
-    vars(synced).update(search=recorded.search, count=recorded.count)
-    vars(asynced).update(search=async_recorded.search, count=async_recorded.count)
-    try:
-        with pytest.raises(SchemaError) as raised:
-            searched.fetch_sync(request(*NAMES), synced, scope=SCOPE, **nearest(QUERY))
-        with pytest.raises(SchemaError) as async_raised:
-            await searched.fetch(request(*NAMES), asynced, scope=SCOPE, **nearest(QUERY))
-        assert (recorded.searches, async_recorded.searches, recorded.counts, async_recorded.counts) == ([], [], [], [])
-        for each in (raised, async_raised):
-            assert 'Elasticsearch' in str(each.value), str(each.value)
-        assert row_keys(searched.fetch_sync(request(*NAMES), synced, scope=SCOPE)) == [
-            'k1',
-            'k2',
-            'k3',
-            'k4',
-            'k5',
-            'k6',
-        ]
-        assert row_keys(await searched.fetch(request(*NAMES), asynced, scope=SCOPE)) == [
-            'k1', 'k2', 'k3', 'k4', 'k5', 'k6'
-        ]  # fmt: skip
-    finally:
-        synced.close()
-        await asynced.close()
-
-
 # -- the draw and the counts (PRD-F49, PRD-O10, PRD-C11) --------------------------------------------------------------
 
 
@@ -841,15 +812,21 @@ def mappings(by_index: Mapping[str, Mapping[str, Any] | None]) -> dict[str, Any]
 
 @dataclass
 class Indices:
-    """`client.indices` with a `get_field_mapping` that answers ``answer`` (or raises ``error``) and keeps the index and
-    the fields of each call; any other argument is taken, not pinned."""
+    """`client.indices` with a `get_field_mapping` of opensearch-py's signature (its query parameters, such as
+    `include_defaults`, through ``params``), that answers ``answer`` (or raises ``error``) and keeps the index and the
+    fields of each call, and its ``params`` in ``defaults``."""
 
-    answer: Mapping[str, Any]
+    answer: Any
     error: Exception | None = None
     asked: list[tuple[object, list[str]]] = field(default_factory=list)
+    defaults: list[object] = field(default_factory=list)
 
-    def get_field_mapping(self, *, fields: Any, index: Any = None, **options: Any) -> Any:
+    def get_field_mapping(self, *, fields: Any, index: Any = None, params: Any = None, headers: Any = None) -> Any:
+        return self.answered(index, fields, params)
+
+    def answered(self, index: object, fields: Any, defaults: object) -> Any:
         self.asked.append((index, fields.split(',') if isinstance(fields, str) else list(fields)))
+        self.defaults.append(defaults)
         if self.error is not None:
             raise self.error
         return self.answer
@@ -861,8 +838,10 @@ class AsyncIndices:
 
     inner: Indices
 
-    async def get_field_mapping(self, *, fields: Any, index: Any = None, **options: Any) -> Any:
-        return self.inner.get_field_mapping(fields=fields, index=index, **options)
+    async def get_field_mapping(
+        self, *, fields: Any, index: Any = None, params: Any = None, headers: Any = None
+    ) -> Any:
+        return self.inner.get_field_mapping(fields=fields, index=index, params=params, headers=headers)
 
 
 class Mapped:
@@ -917,18 +896,21 @@ FITTING = mappings({'docs-1': knn_mapping()})
 async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
     distance: str, answer: dict[str, Any], caplog: pytest.LogCaptureFixture
 ):
-    """PRD-D25: one `get_field_mapping` call on the table's index for the vector field reads its mapping; a
-    `knn_vector` of the declared dimensions, of floats, on Lucene or Faiss, in the space the declared distance names
-    (`cosinesimil`, `l2`, `innerproduct`; in the method or at the field's top level), in every index, returns True
-    through both checks and logs nothing. Catches a fitting mapping refused (the space read from one place only, a
-    distance's name compared with the engine's, Faiss taken for nmslib, an explicit `float` taken for another type)
-    and a check that asks for more than the vector field."""
+    """PRD-D25: one `get_field_mapping` call on the table's index for the vector field reads its mapping with its
+    defaults (`include_defaults`, through `params` where the method declares no such keyword, as opensearch-py's
+    does not); a `knn_vector` of the declared dimensions, of floats, on Lucene or Faiss, in the space the declared
+    distance names (`cosinesimil`, `l2`, `innerproduct`; in the method or at the field's top level), in every index,
+    returns True through both checks and logs nothing. Catches a fitting mapping refused (the space read from one
+    place only, a distance's name compared with the engine's, Faiss taken for nmslib, an explicit `float` taken for
+    another type), a check that asks for more than the vector field, and one that asks without the defaults (a space
+    the engine sets by default is then not reported, and the check warns where it could have checked)."""
     searched = vector_table(vector={'distance': distance})
     client, async_client = Mapped(answer), AsyncMapped(answer)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     assert searched.check_vector_search_sync(cast('Any', client)) is True
     assert await searched.check_vector_search(cast('Any', async_client)) is True
     assert client.indices.asked == async_client.indices.inner.asked == [('docs', [FIELD])]
+    assert client.indices.defaults == async_client.indices.inner.defaults == [{'include_defaults': 'true'}]
     assert caplog.records == []
 
 
@@ -936,7 +918,7 @@ async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
     ('distance', 'answer', 'named'),
     [
         pytest.param('cosine', {}, ('no index matches',), id='no-index-matches'),
-        pytest.param('cosine', mappings({'docs-1': knn_mapping(), 'docs-2': None}), ('docs-2',), id='not-mapped'),
+        pytest.param('cosine', mappings({'docs-2': None}), ('docs-2', 'knn_vector'), id='not-mapped'),
         pytest.param('cosine', mappings({'docs-1': {'type': 'float'}}), ('float', 'knn_vector'), id='no-knn-vector'),
         pytest.param('cosine', mappings({'docs-1': knn_mapping(4)}), ('4', 'dimension'), id='other-dimensions'),
         pytest.param('cosine', mappings({'docs-1': knn_mapping(data_type='byte')}), ('byte', 'float'), id='byte'),
@@ -1058,3 +1040,377 @@ def test_any_other_failure_of_the_check_raises_as_it_comes():
     reported as a declaration that fits or one that is not checked."""
     with pytest.raises(NotFoundError):
         check(FITTING, error=NotFoundError(404, 'index_not_found_exception', {'status': 404}))
+
+
+# -- Elasticsearch (PRD-D25, PRD-F49, PRD-C21, #578) ------------------------------------------------------------------
+
+#: An address no client reaches: every call of the Elasticsearch clients below is answered by a stand-in
+UNREACHABLE = 'http://127.0.0.1:9'
+#: The most candidates Elasticsearch takes in a knn search (decision 029); it refuses fewer than `k` too
+MAX_CANDIDATES = 10_000
+
+
+def elastic_knn(body: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A top-level `knn` search's one clause, on the declared field, with the `num_candidates` Elasticsearch takes."""
+    spec = body['knn']
+    assert isinstance(spec, Mapping), f'one knn clause, not a list of them: {spec}'
+    spec = cast('Mapping[str, Any]', spec)
+    assert spec['field'] == FIELD, spec
+    assert spec['k'] <= spec['num_candidates'] <= MAX_CANDIDATES, f'Elasticsearch refuses this knn search: {spec}'
+    return spec
+
+
+class ElasticCluster(Cluster):
+    """`Cluster` as Elasticsearch answers (decision 029): a draw is a search with a top-level `knn` {field,
+    query_vector, k, num_candidates, filter}, answered with the `k` nearest documents its filter (one query or a list)
+    leaves, sorted as the body asks, at most `size` of them, and `hits.total` `k` when a total is tracked. What
+    Elasticsearch refuses or answers otherwise fails the test that sends it: OpenSearch's query-level `knn` (no such
+    query there), a `query` beside the top-level `knn` (whose matches Elasticsearch adds to the hits), a
+    `num_candidates` below `k` or above 10,000, and a `_count` of a knn search."""
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        if 'knn' not in body:
+            assert 'knn' not in body['query'], f'Elasticsearch has no OpenSearch knn query: {body["query"]}'
+            return Cluster.search(self, index=index, body=body)
+        assert index == 'docs'
+        json.dumps(body)
+        self.searches.append(body)
+        assert 'query' not in body, f'a query beside the knn search adds its own matches on Elasticsearch: {body}'
+        spec = elastic_knn(body)
+        filters = listed(spec.get('filter', []))
+        pool = [
+            document
+            for document in self.documents
+            if document.score is not None and all(matches(clause, document) for clause in filters)
+        ]
+        kept = sorted_by(pool, body.get('sort', ['_score']))[: spec['k']]
+        aggregations = aggregations_of(body)
+        if aggregations:
+            return answer([], None, aggregations=aggregated(aggregations, kept))
+        hits = [hit(document, source=body.get('_source') is not False) for document in kept[: body.get('size', 10)]]
+        return answer(hits, None if body.get('track_total_hits') is False else spec['k'])
+
+    def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        assert 'knn' not in body and 'knn' not in body['query'], f'a _count of a knn search counts k: {body}'
+        return Cluster.count(self, index=index, body=body)
+
+
+class AsyncElasticCluster(ElasticCluster):
+    async def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return ElasticCluster.search(self, index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return ElasticCluster.count(self, index=index, body=body)
+
+
+async def elastic_fetched(
+    searched: SearchTable, params: DTParams, through: str, documents: Sequence[Stored] = DOCUMENTS, **keywords: Any
+) -> tuple[DTResponse, ElasticCluster]:
+    """The answer of `fetch_sync` (``through`` 'sync') or `fetch` with elasticsearch-py's client of that kind, whose
+    `search` and `count` an `ElasticCluster` of ``documents`` answers, and that stand-in."""
+    if through == 'sync':
+        recorded = ElasticCluster(documents)
+        client = Elasticsearch(UNREACHABLE)
+        vars(client).update(search=recorded.search, count=recorded.count)
+        try:
+            return searched.fetch_sync(params, client, **keywords), recorded
+        finally:
+            client.close()
+    async_recorded = AsyncElasticCluster(documents)
+    async_client = AsyncElasticsearch(UNREACHABLE)
+    vars(async_client).update(search=async_recorded.search, count=async_recorded.count)
+    try:
+        return await searched.fetch(params, async_client, **keywords), async_recorded
+    finally:
+        await async_client.close()
+
+
+def elastic_draws(client: Cluster) -> list[Mapping[str, Any]]:
+    """The top-level knn searches, in the order sent."""
+    return [body for body in client.searches if 'knn' in body]
+
+
+def knn_filters(spec: Mapping[str, Any]) -> list[str]:
+    """The clauses of a top-level knn clause's `filter`, one query or a list, as `conjuncts` reads them."""
+    return conjuncts({'bool': {'filter': listed(spec.get('filter', []))}})
+
+
+@THROUGH
+async def test_on_elasticsearch_the_draw_is_one_top_level_knn_search_and_records_filtered_its_hits(through: str):
+    """PRD-D25, PRD-F49, PRD-C21, decision 029: with elasticsearch-py's client the draw takes Elasticsearch's form:
+    one search whose top-level `knn` names the field, the app's numbers as floats in `query_vector`, `k` = `top_k`,
+    `num_candidates` 100 and as `filter` exactly the clauses the request's query holds without a vector (the base
+    filter, the scope, the search for `red`), beside `size` `top_k`, the score then the key as the sort, no `_source`
+    and no total; the page finds the 3 hits again by `_id` under the same filters, and `recordsFiltered` is those 3
+    hits, not the `k` (4) Elasticsearch reports as `hits.total`. Catches OpenSearch's query-level knn sent to
+    Elasticsearch (refused there), the filters sent as a `query` beside the knn (whose matches Elasticsearch adds to the
+    hits) or dropped, no `num_candidates` (Elasticsearch's own default, 1.5 times k, below the measured recall), and
+    `hits.total` read as the filtered count."""
+    params = request(*NAMES, search={'value': 'red'})
+    response, client = await elastic_fetched(vector_table(), params, through, scope=SCOPE, **nearest(QUERY))
+    assert row_keys(response) == ['k3', 'k4', 'k1']
+    assert (response.recordsTotal, response.recordsFiltered) == (6, 3)
+    [draw] = elastic_draws(client)
+    spec = elastic_knn(draw)
+    assert sorted(spec) == ['field', 'filter', 'k', 'num_candidates', 'query_vector']
+    assert (list(spec['query_vector']), spec['k'], spec['num_candidates']) == (QUERY_FLOATS, 4, 100)
+    assert knn_filters(spec) == conjuncts(plain_page(params, scope=SCOPE)['query'])
+    assert (draw['size'], draw['_source'], draw['track_total_hits']) == (4, False, False)
+    assert sort_fields(draw['sort']) == [('_score', 'desc'), ('id', 'asc')]
+    [page] = [body for body in client.searches if 'knn' not in body and not aggregations_of(body)]
+    found, filters = split_ids(page['query'])
+    assert found == ['doc-1', 'doc-3', 'doc-4']
+    assert filters == knn_filters(spec)
+
+
+@pytest.mark.parametrize(
+    ('top_k', 'candidates'),
+    [
+        pytest.param(10, 100, id='at-least-100'),
+        pytest.param(51, 102, id='twice-top_k-just-past-the-floor'),
+        pytest.param(300, 600, id='twice-top_k'),
+        pytest.param(1000, 2000, id='the-largest-top_k'),
+    ],
+)
+def test_on_elasticsearch_num_candidates_is_twice_top_k_and_at_least_100(top_k: int, candidates: int):
+    """PRD-C21: Elasticsearch considers `min(max(2 * top_k, 100), 10,000)` candidates: 100 for a `top_k` up to 50,
+    twice `top_k` above it, up to 2,000 at the largest `top_k` (1,000), so the cap of 10,000 is never reached by a
+    `top_k` the declaration takes and is not tested. Under no filter at all the knn clause is exactly the field, the
+    vector, `k` and `num_candidates`, with no `filter`. Catches the floor or the factor off (1.5 times k, Elasticsearch's
+    default, or the floor taken for a ceiling), `num_candidates` below `k` (refused), and an empty filter sent."""
+    response, client = asyncio.run(
+        elastic_fetched(
+            vector_table(vector={'top_k': top_k}, base_filter=None), request(*NAMES), 'sync', **nearest(QUERY)
+        )
+    )
+    assert response.error is None, response.error
+    [draw] = elastic_draws(client)
+    assert dict(draw['knn']) == {'field': FIELD, 'query_vector': QUERY_FLOATS, 'k': top_k, 'num_candidates': candidates}
+    assert draw['size'] == top_k
+
+
+@THROUGH
+async def test_on_elasticsearch_the_last_panes_own_draw_is_a_top_level_knn_search_too(through: str):
+    """PRD-R8, PRD-D25: the pane `searchPanesLast` names takes its own draw, without its own selection, and on
+    Elasticsearch that draw has Elasticsearch's form too: two top-level knn searches, the rows the 3 nearest red
+    documents and the counts those of OpenSearch's test of the same request. Catches the pane's draw left in
+    OpenSearch's form (refused by Elasticsearch: the request fails at the pane), and its filter keeping the selection
+    (blue 0)."""
+    params = request(*NAMES, searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE)
+    response, client = await elastic_fetched(
+        vector_table(vector={'top_k': 3}), params, through, PANE_DOCUMENTS, **nearest(QUERY)
+    )
+    assert row_keys(response) == ['k1', 'k3', 'k4']
+    assert pane_counts(response) == {
+        'team': {'blue': (2, 1), 'green': (1, 0), 'red': (3, 2)},
+        'active': {'false': (2, 1), 'true': (4, 2)},
+    }
+    without, own = sorted((knn_filters(elastic_knn(draw)) for draw in elastic_draws(client)), key=len)
+    assert [clause for clause in without if clause not in own] == []
+    assert len([clause for clause in own if clause not in without]) == 1  # the selection of team `red`
+
+
+def dense_mapping(dims: int = 3, *, similarity: str | None = 'cosine', **extra: Any) -> dict[str, Any]:
+    """A `dense_vector` field's mapping as Elasticsearch's `get_field_mapping` answers it with its defaults: indexed,
+    of floats, quantized by `bbq_hnsw`, under ``similarity`` (None: none reported)."""
+    mapping: dict[str, Any] = {
+        'type': 'dense_vector',
+        'dims': dims,
+        'index': True,
+        'element_type': 'float',
+        'index_options': {'type': 'bbq_hnsw', 'm': 16, 'ef_construction': 100, 'rescore_vector': {'oversample': 3.0}},
+    }
+    if similarity is not None:
+        mapping['similarity'] = similarity
+    return mapping | extra
+
+
+@dataclass
+class ElasticIndices(Indices):
+    """`Indices` with elasticsearch-py's signature of `get_field_mapping`, which declares `include_defaults`; it keeps
+    that keyword in ``defaults``."""
+
+    def get_field_mapping(  # type: ignore[override]
+        self, *, fields: Any, index: Any = None, include_defaults: Any = None
+    ) -> Any:
+        return self.answered(index, fields, include_defaults)
+
+
+@dataclass
+class AsyncElasticIndices:
+    """`ElasticIndices` behind an async `get_field_mapping`."""
+
+    inner: ElasticIndices
+
+    async def get_field_mapping(self, *, fields: Any, index: Any = None, include_defaults: Any = None) -> Any:
+        return self.inner.get_field_mapping(fields=fields, index=index, include_defaults=include_defaults)
+
+
+def elastic_check_sync(
+    searched: SearchTable, answer: Mapping[str, Any], error: Exception | None = None
+) -> tuple[bool, ElasticIndices]:
+    """`check_vector_search_sync` with elasticsearch-py's client, whose `indices` answers ``answer`` as Elasticsearch
+    does (an `ObjectApiResponse`) or raises ``error``, and that `indices`."""
+    indices = ElasticIndices(elastic_answer(answer), error)
+    client = Elasticsearch(UNREACHABLE)
+    vars(client)['indices'] = indices
+    try:
+        return searched.check_vector_search_sync(client), indices
+    finally:
+        client.close()
+
+
+async def elastic_check(
+    searched: SearchTable, answer: Mapping[str, Any], error: Exception | None = None
+) -> tuple[bool, ElasticIndices]:
+    """`elastic_check_sync` through `check_vector_search` with the async client."""
+    indices = ElasticIndices(elastic_answer(answer), error)
+    client = AsyncElasticsearch(UNREACHABLE)
+    vars(client)['indices'] = AsyncElasticIndices(indices)
+    try:
+        return await searched.check_vector_search(client), indices
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize(
+    ('distance', 'answer'),
+    [
+        pytest.param('cosine', mappings({'docs-1': dense_mapping()}), id='cosine'),
+        pytest.param('l2', mappings({'docs-1': dense_mapping(similarity='l2_norm')}), id='l2_norm'),
+        pytest.param(
+            'inner_product',
+            mappings({'docs-1': dense_mapping(similarity='max_inner_product')}),
+            id='max_inner_product',
+        ),
+        pytest.param('inner_product', mappings({'docs-1': dense_mapping(similarity='dot_product')}), id='dot_product'),
+        pytest.param('cosine', mappings({'docs-1': dense_mapping(element_type='bfloat16')}), id='bfloat16'),
+        pytest.param('cosine', mappings({'docs-1': dense_mapping(), 'docs-2': dense_mapping()}), id='two-indices'),
+    ],
+)
+async def test_on_elasticsearch_a_fitting_dense_vector_returns_true_asked_with_its_defaults(
+    distance: str, answer: dict[str, Any], caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25, PRD-F49: with elasticsearch-py's client the check reads the field with one `get_field_mapping` call,
+    passing `include_defaults=True` (the keyword its signature declares); an indexed `dense_vector` of the declared
+    `dims`, of floats (`float`, or `bfloat16`, floats of less precision), under the similarity the distance names
+    (`cosine`, `l2_norm`, and `max_inner_product` or `dot_product` for `'inner_product'`), whatever its
+    quantization, in every index, returns True through both checks and logs nothing: `dot_product`'s unit length is
+    Elasticsearch's to refuse, so it is no warning. Catches a `dense_vector` judged as a `knn_vector` (no knn_vector,
+    or `dims` read as no dimension), one of the two inner-product similarities refused, `bfloat16` taken for bytes,
+    a warning for `dot_product`, and the defaults not asked for (a similarity Elasticsearch sets by default is then
+    not reported)."""
+    searched = vector_table(vector={'distance': distance})
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    synced, indices = elastic_check_sync(searched, answer)
+    asynced, async_indices = await elastic_check(searched, answer)
+    assert (synced, asynced) == (True, True)
+    assert indices.asked == async_indices.asked == [('docs', [FIELD])]
+    assert indices.defaults == async_indices.defaults == [True]
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    ('distance', 'answer', 'named'),
+    [
+        # One index alone, so that no finding of a field mapped two ways names `dense_vector` for it
+        pytest.param('cosine', mappings({'docs-1': None}), ('docs-1', 'dense_vector'), id='not-mapped'),
+        pytest.param(
+            'cosine', mappings({'docs-1': {'type': 'float'}}), ('float', 'dense_vector'), id='no-dense-vector'
+        ),
+        pytest.param('cosine', mappings({'docs-1': dense_mapping(4)}), ('dimensions=4',), id='other-dims'),
+        pytest.param('cosine', mappings({'docs-1': dense_mapping(element_type='byte')}), ('byte', 'float'), id='byte'),
+        pytest.param('cosine', mappings({'docs-1': dense_mapping(element_type='bit')}), ('bit', 'float'), id='bit'),
+        pytest.param('cosine', mappings({'docs-1': dense_mapping(index=False)}), ('index', 'true'), id='index-false'),
+        pytest.param(
+            'cosine', mappings({'docs-1': dense_mapping(similarity='l2_norm')}), ("distance='l2'",), id='l2_norm'
+        ),
+        pytest.param(
+            'cosine',
+            mappings({'docs-1': dense_mapping(similarity='max_inner_product')}),
+            ("distance='inner_product'",),
+            id='max_inner_product',
+        ),
+        pytest.param(
+            'cosine',
+            mappings({'docs-1': dense_mapping(similarity='dot_product')}),
+            ("distance='inner_product'",),
+            id='dot_product',
+        ),
+        pytest.param('inner_product', mappings({'docs-1': dense_mapping()}), ("distance='cosine'",), id='cosine'),
+        pytest.param(
+            'inner_product',
+            mappings(
+                {
+                    'docs-1': dense_mapping(similarity='max_inner_product'),
+                    'docs-2': dense_mapping(similarity='dot_product'),
+                }
+            ),
+            ('docs-1', 'docs-2'),
+            id='mapped-two-ways',
+        ),
+    ],
+)
+async def test_on_elasticsearch_each_dense_vector_finding_is_a_schema_error_naming_the_declaration_that_fits(
+    distance: str, answer: dict[str, Any], named: tuple[str, ...]
+):
+    """PRD-D25: with elasticsearch-py's client, through both checks, each finding raises `SchemaError` naming it and
+    what fits: a field an index does not map or that is no `dense_vector`, other `dims` (`dimensions=4`), an
+    `element_type` of `byte` or `bit`, a field mapped `index: false` (no knn search reaches it), another similarity
+    than `distance` names (with the `distance=` that fits), and a field mapped two ways: the two inner-product
+    similarities each fit `'inner_product'`, but scored apart across two indices their hits do not merge, so that
+    case holds no other finding. Catches a finding passed as a fit, an OpenSearch fix named to an Elasticsearch user
+    (map it as a knn_vector), and a message without the fix."""
+    searched = vector_table(vector={'distance': distance})
+    with pytest.raises(SchemaError) as raised:
+        elastic_check_sync(searched, answer)
+    with pytest.raises(SchemaError) as async_raised:
+        await elastic_check(searched, answer)
+    for each in (raised, async_raised):
+        message = str(each.value)
+        assert [name for name in named if name.lower() not in message.lower()] == [], message
+
+
+def test_on_elasticsearch_a_mapping_that_reports_no_similarity_returns_false_and_warns_that_distance_is_not_checked(
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-D25: a `dense_vector` whose mapping reports no similarity leaves `distance` unchecked: the check returns
+    False and logs one WARNING `datatables_vector_search_check` that `distance` is not checked. Catches the missing
+    similarity taken for a fit, or for a mismatch."""
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    result, _ = elastic_check_sync(vector_table(), mappings({'docs-1': dense_mapping(similarity=None)}))
+    assert result is False
+    [record] = caplog.records
+    assert (record.levelname, record.getMessage().split(':')[0]) == ('WARNING', 'datatables_vector_search_check')
+    assert 'distance' in record.getMessage(), record.getMessage()
+
+
+async def test_on_elasticsearch_a_refused_call_returns_false_and_warns_naming_view_index_metadata(
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-D25: elasticsearch-py's 403 (its own `AuthorizationException`, which carries no `x-elastic-product` header)
+    returns False through both checks and logs one WARNING `datatables_vector_search_check` each, naming the index
+    and the privilege Elasticsearch asks for, `view_index_metadata`, not OpenSearch's action name, which no
+    Elasticsearch role holds, and never the server's reason, which holds the user's name. Catches the refusal raised,
+    and a warning that sends the adopter after a privilege Elasticsearch does not have."""
+    meta = elastic_answer({}, product=None).meta
+    reason = {'type': 'security_exception', 'reason': 'action [indices:admin/mappings/fields/get] is unauthorized for '
+              'user [secret-user]'}  # fmt: skip
+    refusal = ElasticAuthorizationException(
+        'security_exception',
+        ApiResponseMeta(403, '1.1', meta.headers, 0.0, meta.node),
+        {'error': reason, 'status': 403},
+    )
+    searched = vector_table(index='vector-docs-alias')
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    synced, _ = elastic_check_sync(searched, {}, refusal)
+    asynced, _ = await elastic_check(searched, {}, refusal)
+    assert (synced, asynced) == (False, False)
+    assert [(record.levelname, record.getMessage().split(':')[0]) for record in caplog.records] == [
+        ('WARNING', 'datatables_vector_search_check')
+    ] * 2
+    for record in caplog.records:
+        message = record.getMessage()
+        assert ['vector-docs-alias' in message, 'view_index_metadata' in message] == [True, True], message
+        assert 'indices:admin/mappings/fields/get' not in message, message
+        assert 'secret-user' not in repr(vars(record))

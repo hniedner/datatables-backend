@@ -14,11 +14,13 @@ from collections.abc import AsyncIterator
 from collections.abc import Callable
 from collections.abc import Iterator
 from contextlib import contextmanager
+import logging
 import math
 import os
 import re
 import time
 from typing import Any
+from typing import cast
 
 import pytest
 
@@ -2445,21 +2447,33 @@ def test_a_ranked_list_of_256_keys_beside_a_request_of_704_conditions_is_answere
     assert [row['t0'] for row in response.data] == ['apple crumble', 'Apple pie']
 
 
-# -- search by meaning (PRD-D25, PRD-F49, PRD-O10, #577) ---
+# -- search by meaning (PRD-D25, PRD-F49, PRD-O10, #577, #578) ---
 
 VECTOR_INDEX = 'dtb-test-docs-vector'  # owned by this module too: deleted and recreated on every run
-#: A `knn_vector` of 3 dimensions under Lucene's HNSW and cosine (decision 029's measured engine)
+#: The field `embedding`, of 3 dimensions under cosine: on OpenSearch a `knn_vector` under Lucene's HNSW (decision
+#: 029's measured engine), on Elasticsearch an indexed `dense_vector`. And `embedding_default`, of 3 dimensions with
+#: nothing else set, which no document holds, read only by the check
 VECTOR_MAPPING = {
     'properties': {
         'id': {'type': 'keyword'},
         'team': {'type': 'keyword'},
-        'embedding': {
-            'type': 'knn_vector',
-            'dimension': 3,
-            'method': {'name': 'hnsw', 'engine': 'lucene', 'space_type': 'cosinesimil'},
-        },
+        'embedding': (
+            {'type': 'dense_vector', 'dims': 3, 'index': True, 'similarity': 'cosine'}
+            if ELASTIC
+            else {
+                'type': 'knn_vector',
+                'dimension': 3,
+                'method': {'name': 'hnsw', 'engine': 'lucene', 'space_type': 'cosinesimil'},
+            }
+        ),
+        'embedding_default': (
+            {'type': 'dense_vector', 'dims': 3} if ELASTIC else {'type': 'knn_vector', 'dimension': 3}
+        ),
     }
 }
+#: The distance each engine documents as the default of a vector field mapped with no space or similarity:
+#: Elasticsearch's `cosine`, OpenSearch's `l2`
+DEFAULT_DISTANCE = 'cosine' if ELASTIC else 'l2'
 #: The documents by `_id`, indexed in this order: `c` before `b`, which hold one vector, so that their scores tie and
 #: only the key puts `b` first; `g` holds none. By cosine to `VECTOR_QUERY`: a, then b and c, then d, e and f
 VECTOR_DOCUMENTS: dict[str, dict[str, Any]] = {
@@ -2486,18 +2500,12 @@ def vector_table(**declared: Any) -> SearchTable:
 
 @pytest.fixture(scope='module')
 def vector_client() -> Iterator[SearchClient]:
-    """The vector index, on OpenSearch; on Elasticsearch, whose search by meaning follows (#578), no index, since a
-    query vector and the check raise there before any request."""
+    """The vector index: OpenSearch's needs `index.knn`, a setting Elasticsearch does not have."""
     client = search_client()
-    if ELASTIC:
-        yield client
-        client.close()
-        return
     if client.indices.exists(index=VECTOR_INDEX):  # left by an interrupted run
         client.indices.delete(index=VECTOR_INDEX)
-    client.indices.create(
-        index=VECTOR_INDEX, body={'mappings': VECTOR_MAPPING, 'settings': {'number_of_replicas': 0, 'knn': True}}
-    )
+    settings: dict[str, Any] = {'number_of_replicas': 0} | ({} if ELASTIC else {'knn': True})
+    client.indices.create(index=VECTOR_INDEX, body={'mappings': VECTOR_MAPPING, 'settings': settings})
     for document, source in VECTOR_DOCUMENTS.items():
         client.index(index=VECTOR_INDEX, id=document, body=source)
     client.indices.refresh(index=VECTOR_INDEX)
@@ -2509,14 +2517,7 @@ def vector_client() -> Iterator[SearchClient]:
 async def vector_answers(
     searched: SearchTable, params: DTParams, client: SearchClient, async_client: AsyncSearchClient
 ) -> list[DTResponse]:
-    """The answers of `fetch_sync` and `fetch` to ``params`` with `VECTOR_QUERY`. On Elasticsearch (#578) each raises
-    `SchemaError` naming Elasticsearch before any request, asserted here, and there is no answer to check."""
-    if ELASTIC:
-        with pytest.raises(SchemaError, match='Elasticsearch'):
-            searched.fetch_sync(params, client, **nearest(VECTOR_QUERY))
-        with pytest.raises(SchemaError, match='Elasticsearch'):
-            await searched.fetch(params, async_client, **nearest(VECTOR_QUERY))
-        return []
+    """The answers of `fetch_sync` and `fetch` to ``params`` with `VECTOR_QUERY`."""
     return [
         searched.fetch_sync(params, client, **nearest(VECTOR_QUERY)),
         await searched.fetch(params, async_client, **nearest(VECTOR_QUERY)),
@@ -2528,10 +2529,12 @@ async def test_a_query_vector_answers_the_nearest_documents_first_and_a_tie_by_t
 ):
     """PRD-F49, PRD-O10 on the cluster, through `fetch_sync` and `fetch`: with no applied order the 4 nearest
     documents come nearest first, `b` and `c`, whose scores tie, in the key's order though `c` was indexed first;
-    `recordsFiltered` is the 4 kept and `recordsTotal` every document, the one without a vector included. On
-    Elasticsearch both raise `SchemaError` (#578). Catches a sort the cluster refuses beside a knn query, ties left
-    in the index's order (`c` first), the rows found again otherwise than by `_id`, and counts the cluster reports
-    otherwise than the recording tests assume (the knn total, k times the shards)."""
+    `recordsFiltered` is the 4 kept and `recordsTotal` every document, the one without a vector included; on
+    Elasticsearch through its own top-level knn search (#578). Catches a sort the cluster refuses beside a knn query,
+    ties left in the index's order (`c` first), the rows found again otherwise than by `_id`, a knn search the
+    cluster refuses (OpenSearch's form on Elasticsearch, a `num_candidates` below `k`), and counts the cluster reports
+    otherwise than the recording tests assume (the knn total: k times the shards on OpenSearch, k on
+    Elasticsearch)."""
     for response in await vector_answers(vector_table(), request('id', 'team', order=[]), vector_client, async_client):
         assert ids(response) == ['a', 'b', 'c', 'd']
         assert (response.recordsTotal, response.recordsFiltered) == (len(VECTOR_DOCUMENTS), 4)
@@ -2542,8 +2545,10 @@ async def test_a_filter_applies_inside_the_draw_on_the_cluster(
 ):
     """PRD-F49 on the cluster: a column search for team `blue` applies inside the knn query, so the draw of 4 finds
     the 3 blue documents with a vector, `f` the farthest of all included. Catches a filter the cluster applies after
-    the nearest documents are picked (b and c only, of the 4 nearest of the whole index), and a knn `filter` the
-    cluster refuses on Lucene."""
+    the nearest documents are picked (b and c only, of the 4 nearest of the whole index), a knn `filter` the cluster
+    refuses (on Lucene, or in Elasticsearch's top-level knn), and on Elasticsearch a filter sent as a `query` beside
+    the knn search, whose matches the cluster joins to the 4 nearest of the whole index (red `a` and `d` among
+    them)."""
     params = request('id', 'team', order=[], column_search={'team': {'value': 'blue'}})
     for response in await vector_answers(vector_table(), params, vector_client, async_client):
         assert ids(response) == ['b', 'c', 'f']
@@ -2563,18 +2568,40 @@ async def test_an_applied_order_sorts_the_nearest_documents_and_pages_them_on_th
 
 
 async def test_the_vector_check_reads_the_live_mapping(vector_client: SearchClient, async_client: AsyncSearchClient):
-    """PRD-D25 on the cluster, through `check_vector_search_sync` and `check_vector_search`: the index's `knn_vector`
-    under `cosinesimil` fits the default declaration (True), and a declaration of `distance='l2'` raises `SchemaError`
-    naming `distance='cosine'`, the one that fits. On Elasticsearch each raises `SchemaError` naming Elasticsearch
-    (#578). Catches a `get_field_mapping` answer the cluster shapes otherwise than the recording tests assume (the
-    space inside the method, the field under its leaf name), and a call the client refuses."""
-    if ELASTIC:
-        with pytest.raises(SchemaError, match='Elasticsearch'):
-            vector_table().check_vector_search_sync(vector_client)
-        with pytest.raises(SchemaError, match='Elasticsearch'):
-            await vector_table().check_vector_search(async_client)
-        return
+    """PRD-D25 on the cluster, through `check_vector_search_sync` and `check_vector_search`: the index's vector field
+    under cosine (`cosinesimil` on OpenSearch, `cosine` on Elasticsearch) fits the default declaration (True), and a
+    declaration of `distance='l2'` raises `SchemaError` naming `distance='cosine'`, the one that fits. Catches a
+    `get_field_mapping` answer the cluster shapes otherwise than the recording tests assume (the space inside the
+    method, the field under its leaf name, Elasticsearch's `similarity` with its defaults), and a call the client
+    refuses (`include_defaults` in a form the client does not take)."""
     assert vector_table().check_vector_search_sync(vector_client) is True
     assert await vector_table().check_vector_search(async_client) is True
     with pytest.raises(SchemaError, match="distance='cosine'"):
         vector_table(distance='l2').check_vector_search_sync(vector_client)
+
+
+def test_a_vector_field_mapped_with_the_engines_defaults_reports_its_space_to_the_check(
+    vector_client: SearchClient, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25, a fact this test settles on each server: a vector field mapped with its length alone (OpenSearch's
+    `knn_vector` with no method and no `space_type`, Elasticsearch's `dense_vector` with no similarity), read with its
+    defaults, reports the space the engine documents as its default (`l2` on OpenSearch, `cosine` on Elasticsearch),
+    so the check of that distance returns True and logs nothing. Should a server not report it, the check returns
+    False with a WARNING that `distance` is not checked (or raises a finding), and this test fails, its captured log
+    holding the mapping as the server reported it: then the PRD's sentence on a mapping that reports no space is
+    extended to that server, and this test pins what it does. Catches a server whose defaults leave the adopter's most
+    likely mapping unchecked."""
+    caplog.set_level(logging.INFO)
+    # Read for the CI log alone, with either client (opensearch-py reads the keyword through its decorator)
+    reported = cast('Any', vector_client).indices.get_field_mapping(
+        index=VECTOR_INDEX, fields='embedding_default', include_defaults=True
+    )
+    logging.getLogger(__name__).info('%s.embedding_default with its defaults, as reported: %s', VECTOR_INDEX, reported)
+    searched = SearchTable(
+        VECTOR_INDEX,
+        [IndexColumn('id', text='keyword'), IndexColumn('team', text='keyword')],
+        unique_key='id',
+        vector_search=VectorSearch('embedding_default', 3, distance=DEFAULT_DISTANCE, top_k=4),
+    )
+    assert searched.check_vector_search_sync(vector_client) is True, caplog.text
+    assert [record for record in caplog.records if record.name.startswith('datatables_backend')] == [], caplog.text
