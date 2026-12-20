@@ -71,6 +71,7 @@ from sqlalchemy import literal_column
 from sqlalchemy import not_
 from sqlalchemy import or_
 from sqlalchemy import select
+from sqlalchemy import table
 from sqlalchemy import true
 from sqlalchemy import type_coerce
 from sqlalchemy.dialects.mssql import DATETIMEOFFSET
@@ -84,6 +85,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import FromClause
 from sqlalchemy.sql import Select
+from sqlalchemy.sql import column as sql_column
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import ColumnElement
@@ -174,9 +176,11 @@ from .rows import check_row_hooks
 if TYPE_CHECKING:
     from sqlalchemy.engine import Compiled
     from sqlalchemy.engine import Result
+    from sqlalchemy.engine import Row
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.compiler import SQLCompiler
+    from sqlalchemy.sql.expression import ColumnClause
     from sqlalchemy.sql.selectable import TypedReturnsRows
 
     from .columns import ColumnType
@@ -408,10 +412,13 @@ _OWN_CACHE: Mapping[str, object] = {'compiled_cache': _CompiledStatements(_COMPI
 
 
 class _SyncSQL(SyncWaits):
-    """``fetch_sync``'s handle in the one flow: each statement runs at once."""
+    """``fetch_sync``'s handle in the one flow: each statement runs at once, on a session through the bind of
+    ``table``, the table's source, so that a statement naming no table of the app's (the catalogue, the settings)
+    runs where the table's rows are (a session may bind each table to its own engine)."""
 
-    def __init__(self, source: SyncSource, namespace: str | None = None) -> None:
+    def __init__(self, source: SyncSource, table: FromClause, namespace: str | None = None) -> None:
         self.source: SyncSource = source
+        self.table: FromClause = table
         #: The app's name for the data source, which a cache key holds in place of the engine's pool (PRD-C15)
         self.namespace: str | None = namespace
 
@@ -424,14 +431,19 @@ class _SyncSQL(SyncWaits):
         return _running(self.source)
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
+        if callable(getattr(self.source, 'get_bind', None)):
+            session = cast('Session', self.source)
+            return session.execute(statement, execution_options=_OWN_CACHE, bind_arguments={'clause': self.table})
         return self.source.execute(statement, execution_options=_OWN_CACHE)
 
 
 class _AsyncSQL(AsyncWaits):
     """``fetch``'s handle in the one flow: each statement is awaited."""
 
-    def __init__(self, source: AsyncSource, namespace: str | None = None) -> None:
+    def __init__(self, source: AsyncSource, table: FromClause, namespace: str | None = None) -> None:
         self.source: AsyncSource = source
+        #: As ``_SyncSQL.table``
+        self.table: FromClause = table
         #: As ``_SyncSQL.namespace``
         self.namespace: str | None = namespace
 
@@ -442,6 +454,9 @@ class _AsyncSQL(AsyncWaits):
         return _running(self.source)
 
     async def execute[*Ts](self, statement: TypedReturnsRows[*Ts]) -> Result[*Ts]:
+        if callable(getattr(self.source, 'get_bind', None)):
+            session = cast('AsyncSession', self.source)
+            return await session.execute(statement, execution_options=_OWN_CACHE, bind_arguments={'clause': self.table})
         return await self.source.execute(statement, execution_options=_OWN_CACHE)
 
 
@@ -593,7 +608,7 @@ class SQLTable:
                 given and the table's unique key has several columns.
             SchemaError: ``query_vector`` is given on a database other than PostgreSQL, after every mistake above.
         """
-        waits = _AsyncSQL(source, check_cache_namespace(cache_namespace))
+        waits = _AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
         return await self._fetch(params, waits, scope, keys, vector)
@@ -620,10 +635,140 @@ class SQLTable:
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        waits = _SyncSQL(source, check_cache_namespace(cache_namespace))
+        waits = _SyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
         return drive(self._fetch(params, waits, scope, keys, vector))
+
+    async def check_vector_search(self, source: AsyncSource) -> bool:
+        """Check, reading only the catalogue and the settings on an ``AsyncSession`` or ``AsyncConnection``, that the
+        database can answer the table's ``vector_search`` (PRD-D25): optional, at start-up, and nothing else depends on
+        it. A WARNING is logged for each finding that costs speed or leaves something unchecked, before any raise.
+
+        Returns:
+            False when it logged a WARNING, True when it found nothing.
+
+        Raises:
+            TypeError: the table has no ``vector_search``.
+            SchemaError: one, listing every finding by which a request would raise: another database than PostgreSQL,
+                no pgvector or one before 0.8.0, the extension in another schema than ``extension_schema`` (or where
+                the search_path does not find it), a vector column that does not exist or is no ``vector`` of
+                ``dimensions``, or neither iterative scan on.
+        """
+        return await self._check_vector(_AsyncSQL(source, self._source))
+
+    def check_vector_search_sync(self, source: SyncSource) -> bool:
+        """``check_vector_search`` for a ``Session`` or ``Connection``.
+
+        Returns:
+            As ``check_vector_search`` returns.
+
+        Raises:
+            TypeError: as ``check_vector_search`` raises it.
+            SchemaError: as ``check_vector_search`` raises it.
+        """
+        return drive(self._check_vector(_SyncSQL(source, self._source)))
+
+    async def _check_vector(self, waits: _Waits) -> bool:
+        """``check_vector_search`` and its sync form, written once (PRD-D25): every finding is gathered, the WARNINGs
+        logged, then the errors raised as one."""
+        declaration = self._vector_search
+        if declaration is None:
+            raise TypeError(
+                'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
+                'dimensions) to SQLTable, or do not call it.'
+            )
+        dialect = _dialect(waits.source, self._source)
+        if dialect.name != 'postgresql':
+            raise SchemaError(
+                f'vector_search needs PostgreSQL with pgvector, and this table reads a {dialect.name} database: '
+                'search by meaning runs on PostgreSQL only.'
+            )
+        errors, warnings = await self._vector_findings(waits, dialect)
+        for warning in warnings:
+            log.warning('datatables_vector_search_check: %s', warning, extra={'vector_field': declaration.field})
+        if errors:
+            raise SchemaError(
+                f'vector_search on the column {declaration.field} cannot be answered: ' + ' '.join(errors)
+            )
+        return not warnings
+
+    async def _vector_findings(self, waits: _Waits, dialect: Dialect) -> tuple[list[str], list[str]]:
+        """The errors and the WARNINGs of ``check_vector_search``: the extension, then, with it installed, the settings,
+        read beside a cast to its type in its own schema, and the column."""
+        errors: list[str] = []
+        warnings: list[str] = []
+        installed = (await waits.execute(_PGVECTOR_EXTENSION)).one_or_none()
+        if installed is None:
+            return ['pgvector is not installed in this database: run CREATE EXTENSION vector; (0.8.0 or later).'], []
+        version, schema = cast('tuple[str, str]', tuple(installed))
+        older = await self._check_extension(waits, (version, schema), errors)
+        installed_type = f'{dialect.identifier_preparer.quote_schema(schema)}.vector'
+        hnsw, ivfflat, role, database, _ = (await waits.execute(_scan_settings(installed_type))).one()
+        if not older and all(setting in (None, 'off') for setting in (hnsw, ivfflat)):
+            vector_type = _pgvector_names(cast('VectorSearch', self._vector_search), dialect)[0]
+            errors.append(_scans_fix((hnsw, ivfflat), (role, database), vector_type))
+        await self._check_column(waits, (hnsw, ivfflat), dialect, (errors, warnings))
+        return errors, warnings
+
+    async def _check_extension(self, waits: _Waits, installed: tuple[str, str], errors: list[str]) -> bool:
+        """The extension's findings (PRD-D25): its version, and its schema against ``extension_schema``, or, with none
+        declared, whether the search_path finds its type. True for a version before 0.8.0, which has neither iterative
+        scan, so that only the upgrade is asked for."""
+        version, schema = installed
+        declared = cast('VectorSearch', self._vector_search).extension_schema
+        older = tuple(int(part) for part in version.split('.')[:2]) < (0, 8)
+        if older:
+            errors.append(
+                f'pgvector {version} is installed, and vector_search needs 0.8.0 or later, whose iterative scans keep '
+                'an answer above max_exact_rows whole: install a newer pgvector, run ALTER EXTENSION vector UPDATE; '
+                'and enable hnsw.iterative_scan.'
+            )
+        if declared is not None and declared != schema:
+            errors.append(
+                f'pgvector is installed in the schema {schema}, and extension_schema declares {declared}: declare '
+                f'extension_schema={schema!r}.'
+            )
+        if declared is None and cast('str | None', (await waits.execute(_VECTOR_ON_PATH)).scalar_one()) is None:
+            errors.append(
+                f'pgvector is installed in the schema {schema}, which the search_path does not reach: declare '
+                f'extension_schema={schema!r}, or add the schema to the search_path.'
+            )
+        return older
+
+    async def _check_column(
+        self,
+        waits: _Waits,
+        settings: tuple[str | None, str | None],
+        dialect: Dialect,
+        findings: tuple[list[str], list[str]],
+    ) -> None:
+        """The vector column's findings (PRD-D25): that it exists and is a ``vector`` of ``dimensions``, and the
+        indexes on it, read from the catalogue where the table's source is a table; any other source is one WARNING."""
+        errors, warnings = findings
+        declaration = cast('VectorSearch', self._vector_search)
+        source = self._source
+        if not isinstance(source, Table):
+            warnings.append(
+                "the table's source is no Table but a join, a select or an alias, so the vector column's type and "
+                'its index are not checked.'
+            )
+            return
+        name = _relation_name((source.schema, source.name), await waits.running(self._source), dialect)
+        column = cast('ColumnClause[object]', self._source.c[declaration.field]).name
+        found = (await waits.execute(_VECTOR_COLUMN.params(relation=name, column=column))).one_or_none()
+        error, warning = _column_findings(name, column, found, declaration.dimensions)
+        if error is not None:
+            errors.append(error)
+            return
+        if warning is not None:
+            warnings.append(warning)
+            return
+        if cast('Row[str, str, int, str]', found)[3] not in ('r', 'p'):
+            warnings.append(f'{name} is no table but a view or another relation, so the index is not checked.')
+            return
+        indexes = (await waits.execute(_VECTOR_INDEXES.params(relation=name, column=column))).all()
+        warnings.extend(_index_findings(column, declaration.distance, indexes, settings))
 
     def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> _Query | None:
         """The app's query vector as floats, with the table's declaration (PRD-F49): the app's mistakes first, the
@@ -1356,25 +1501,191 @@ def _scans_off(
     nearest: _Nearest, found: int, settings: tuple[str | None, str | None], connected: tuple[str, str]
 ) -> str:
     """``SchemaError``'s message for an index's short draw with neither iterative scan on (PRD-C21): both settings as
-    the server gave them, how to set one for the role the app logs in as or the database, the other cause (rows the
-    index does not hold), and the floor 0.8.0. It holds no value of the request."""
+    the server gave them, how to set one (``_scans_fix``), the other cause (rows the index does not hold), and the
+    floor 0.8.0. It holds no value of the request."""
+    return (
+        f'The nearest rows of the vector column {nearest.field} came back short: above max_exact_rows '
+        f'({nearest.exact_up_to}) the index answered {found} of top_k ({nearest.top_k}) rows, and '
+        f'{_scans_fix(settings, connected, nearest.vector_type)} Rows the index does not hold (a zero vector under '
+        'cosine) also shorten the answer; with the setting on, such a short answer is kept and logged. Neither setting '
+        'exists before pgvector 0.8.0: an older pgvector needs an upgrade to 0.8.0 or later.'
+    )
+
+
+#: The operator class an index needs for each distance (PRD-D25), which alone orders by the declared operator
+_OPERATOR_CLASSES: dict[Distance, str] = {
+    'cosine': 'vector_cosine_ops',
+    'l2': 'vector_l2_ops',
+    'inner_product': 'vector_ip_ops',
+}
+_PG_EXTENSION = table(
+    'pg_extension',
+    sql_column('extname', String()),
+    sql_column('extversion', String()),
+    sql_column('extnamespace', Integer()),
+    schema='pg_catalog',
+)
+_PG_NAMESPACE = table(
+    'pg_namespace', sql_column('oid', Integer()), sql_column('nspname', String()), schema='pg_catalog'
+)
+_PG_ATTRIBUTE = table(
+    'pg_attribute',
+    sql_column('attrelid', Integer()),
+    sql_column('attname', String()),
+    sql_column('atttypid', Integer()),
+    sql_column('atttypmod', Integer()),
+    sql_column('attnum', Integer()),
+    sql_column('attisdropped', Boolean()),
+    schema='pg_catalog',
+)
+_PG_TYPE = table('pg_type', sql_column('oid', Integer()), sql_column('typname', String()), schema='pg_catalog')
+_PG_CLASS = table(
+    'pg_class',
+    sql_column('oid', Integer()),
+    sql_column('relkind', String()),
+    sql_column('relam', Integer()),
+    schema='pg_catalog',
+)
+_PG_INDEX = table(
+    'pg_index',
+    sql_column('indexrelid', Integer()),
+    sql_column('indrelid', Integer()),
+    sql_column('indkey', ARRAY(Integer())),
+    sql_column('indclass', ARRAY(Integer())),
+    sql_column('indisvalid', Boolean()),
+    schema='pg_catalog',
+)
+_PG_AM = table('pg_am', sql_column('oid', Integer()), sql_column('amname', String()), schema='pg_catalog')
+_PG_OPCLASS = table('pg_opclass', sql_column('oid', Integer()), sql_column('opcname', String()), schema='pg_catalog')
+#: pgvector's version and schema in this database, no row without it (``check_vector_search``)
+_PGVECTOR_EXTENSION = (
+    select(_PG_EXTENSION.c.extversion, _PG_NAMESPACE.c.nspname)
+    .join_from(_PG_EXTENSION, _PG_NAMESPACE, _PG_NAMESPACE.c.oid == _PG_EXTENSION.c.extnamespace)
+    .where(_PG_EXTENSION.c.extname == literal_column("'vector'"))
+)
+#: pgvector's type as the search_path finds it, NULL where it does not
+_VECTOR_ON_PATH = select(sql_cast(func.to_regtype(literal_column("'vector'")), String()))
+#: The table, by its name as the dialect quotes it, and the vector column, by its name, of the two statements below
+_RELATION = func.to_regclass(bindparam('relation', type_=String()))
+_COLUMN = bindparam('column', type_=String())
+_RELATION_CLASS = _PG_CLASS.alias('rel')
+#: The vector column: its type as PostgreSQL spells it, its type's name, its dimensions (-1 for none) and the
+#: relation's kind (`r` a table, `p` a partitioned one)
+_VECTOR_COLUMN = (
+    select(
+        func.format_type(_PG_ATTRIBUTE.c.atttypid, _PG_ATTRIBUTE.c.atttypmod, type_=String()),
+        _PG_TYPE.c.typname,
+        _PG_ATTRIBUTE.c.atttypmod,
+        sql_cast(_RELATION_CLASS.c.relkind, String()),  # a "char", not read as a str on the psycopg2 + asyncpg leg
+    )
+    .join_from(_PG_ATTRIBUTE, _PG_TYPE, _PG_TYPE.c.oid == _PG_ATTRIBUTE.c.atttypid)
+    .join(_RELATION_CLASS, _RELATION_CLASS.c.oid == _PG_ATTRIBUTE.c.attrelid)
+    .where(
+        _PG_ATTRIBUTE.c.attrelid == _RELATION, _PG_ATTRIBUTE.c.attname == _COLUMN, not_(_PG_ATTRIBUTE.c.attisdropped)
+    )
+)
+#: The access method and operator class of each valid index whose first column is the vector column: pgvector's HNSW
+#: and IVFFlat indexes take one column, and the planner uses no index a failed `CREATE INDEX CONCURRENTLY` left
+_VECTOR_INDEXES = (
+    select(_PG_AM.c.amname, _PG_OPCLASS.c.opcname)
+    .select_from(_PG_INDEX)
+    .join(_PG_CLASS, _PG_CLASS.c.oid == _PG_INDEX.c.indexrelid)
+    .join(_PG_AM, _PG_AM.c.oid == _PG_CLASS.c.relam)
+    .join(_PG_OPCLASS, _PG_OPCLASS.c.oid == _PG_INDEX.c.indclass[0])
+    .join(
+        _PG_ATTRIBUTE,
+        and_(_PG_ATTRIBUTE.c.attrelid == _PG_INDEX.c.indrelid, _PG_ATTRIBUTE.c.attnum == _PG_INDEX.c.indkey[0]),
+    )
+    .where(_PG_INDEX.c.indrelid == _RELATION, _PG_ATTRIBUTE.c.attname == _COLUMN, _PG_INDEX.c.indisvalid)
+)
+
+
+def _relation_name(
+    table: tuple[str | None, str], running: Engine | Connection | AsyncConnection | None, dialect: Dialect
+) -> str:
+    """A table's name, its schema and name, as the dialect quotes it, in the schema the connection's
+    ``schema_translate_map`` gives it, as the requests read it."""
+    schema, name = table
+    if running is not None:
+        translate = _synced(running).get_execution_options().get('schema_translate_map')
+        schema = cast('str | None', cast('Mapping[object, object]', translate or {}).get(schema, schema))
+    preparer = dialect.identifier_preparer
+    return preparer.quote(name) if schema is None else f'{preparer.quote_schema(schema)}.{preparer.quote(name)}'
+
+
+def _column_findings(
+    name: str, column: str, found: Row[str, str, int, str] | None, dimensions: int
+) -> tuple[str | None, str | None]:
+    """The vector column's error or WARNING, or neither (PRD-D25): ``found`` is its type as PostgreSQL spells it, its
+    type's name, its dimensions (-1 for none) and the relation's kind, None where the table has no such column."""
+    if found is None:
+        return (
+            f'the table {name} has no column {column}, which vector_search names, or the connection finds no table '
+            f'{name} (its schema, the schema_translate_map and the search_path decide).'
+        ), None
+    spelled, type_name, held, _ = found
+    if type_name != 'vector' or held not in (-1, dimensions):
+        return (
+            f'the column {column} is {spelled}, and vector_search declares vector({dimensions}): declare the '
+            'dimensions the column has (a halfvec column is not supported yet).'
+        ), None
+    if held == -1:
+        return None, (
+            f'the column {column} is a vector without dimensions, so no index can serve it and its dimensions are not '
+            f'checked: every row must hold {dimensions} elements.'
+        )
+    return None, None
+
+
+def _index_findings(
+    column: str, distance: Distance, indexes: Sequence[Row[str, str]], settings: tuple[str | None, str | None]
+) -> list[str]:
+    """The WARNINGs of the indexes on the vector column (PRD-D25): none at all; none under the declared distance's
+    operator class; or each one that has it with its own iterative scan off while the other's is on, whose short
+    answers are kept."""
+    needed = _OPERATOR_CLASSES[distance]
+    if not indexes:
+        return [
+            f'the column {column} has no index, so above max_exact_rows the nearest rows sort every row the filters '
+            'leave; that is right for a table that stays at or below max_exact_rows.'
+        ]
+    serving = [method for method, operator_class in indexes if operator_class == needed]
+    if not serving:
+        classes = ', '.join(sorted({operator_class for _, operator_class in indexes}))
+        return [
+            f'the column {column} has an index under {classes}, and the declared distance {distance} needs '
+            f'{needed}: above max_exact_rows no index serves the nearest rows, which sort every row the filters leave.'
+        ]
+    on: dict[str, bool] = {
+        method: setting not in (None, 'off') for method, setting in zip(('hnsw', 'ivfflat'), settings, strict=True)
+    }
+    if not any(on.get(method, False) for method in serving) and any(on.values()):
+        methods = sorted(set(serving))
+        settings_to_enable = ' or '.join(f'{method}.iterative_scan' for method in methods)
+        return [
+            f'the index on the column {column} is {", ".join(methods)}, whose own iterative scan is off while the '
+            f'other is on: answers above max_exact_rows can come back short, and are kept. Enable {settings_to_enable}.'
+        ]
+    return []
+
+
+def _scans_fix(settings: tuple[str | None, str | None], connected: tuple[str, str], vector_type: str) -> str:
+    """Both iterative-scan settings as the server gave them, what that does to an index scan, and how to turn one on
+    for the role the app logs in as (``connected``: it and the database) in a session that has used ``vector_type``:
+    the fix that a short draw's ``SchemaError`` and ``check_vector_search`` give, from this one place (PRD-C21,
+    PRD-D25)."""
     hnsw, ivfflat = (setting or 'not set' for setting in settings)
     role, database = (_pg_quoted(name) for name in connected)
     return (
-        f'The nearest rows of the vector column {nearest.field} came back short: above max_exact_rows '
-        f"({nearest.exact_up_to}) the index answered {found} of top_k ({nearest.top_k}) rows, and pgvector's "
-        f'iterative scans are both disabled (hnsw.iterative_scan: {hnsw}; ivfflat.iterative_scan: {ivfflat}), so an '
-        'index scan stops at its candidate list (hnsw.ef_search, 40 by default) or its probed lists (ivfflat.probes), '
-        'and returns fewer rows still under a filter. Enable the setting of your index type for the role the app logs '
-        f"in as or for the database, in a session that has first run SELECT CAST('[0]' AS {nearest.vector_type}); "
-        '(until a session '
-        'has used the vector type, a role without superuser is refused the setting), then reconnect: ALTER ROLE '
-        f'{role} SET hnsw.iterative_scan = strict_order; or ALTER DATABASE {database} SET hnsw.iterative_scan = '
-        'strict_order; (ivfflat.iterative_scan = relaxed_order for an IVFFlat index; relaxed_order for HNSW too after '
-        "reading the library's docs/databases.md, as it changes the order of the app's own vector queries). Rows the "
-        'index does not hold (a zero vector under cosine) also shorten the answer; '
-        'with the setting on, such a short answer is kept and logged. Neither setting exists before pgvector 0.8.0: an '
-        'older pgvector needs an upgrade to 0.8.0 or later.'
+        f"pgvector's iterative scans are both disabled (hnsw.iterative_scan: {hnsw}; ivfflat.iterative_scan: "
+        f'{ivfflat}), so an index scan stops at its candidate list (hnsw.ef_search, 40 by default) or its probed lists '
+        '(ivfflat.probes), and returns fewer rows still under a filter. Enable the setting of your index type for the '
+        'role the app logs in as or for the database, in a session that has first run SELECT '
+        f"CAST('[0]' AS {vector_type}); (until a session has used the vector type, a role without superuser is "
+        f'refused the setting), then reconnect: ALTER ROLE {role} SET hnsw.iterative_scan = strict_order; or ALTER '
+        f'DATABASE {database} SET hnsw.iterative_scan = strict_order; (ivfflat.iterative_scan = relaxed_order for an '
+        "IVFFlat index; relaxed_order for HNSW too after reading the library's docs/databases.md, as it changes the "
+        "order of the app's own vector queries)."
     )
 
 

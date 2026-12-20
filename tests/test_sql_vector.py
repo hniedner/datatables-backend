@@ -5,7 +5,8 @@ when it is built (PRD-D25), and the refusals of `fetch` and `fetch_sync` that co
 PRD-D25's other dialect). PRD-D25 orders them: the app's mistakes of PRD-F49 (`ranked` beside a query vector, a table
 without a vector column, the vector itself, the table's unique key) come before the `SchemaError` of another dialect,
 so that an app's own tests find them on SQLite too; a vector the rules accept reaches that refusal, and that is how
-the tests below tell an accepted vector from a refused one.
+the tests below tell an accepted vector from a refused one. The declaration check's refusals before any statement
+(PRD-D25: a table without `vector_search`, another dialect) run there too.
 
 The second runs on PostgreSQL with pgvector only (`ON_PGVECTOR`; on any other leg each test skips, saying why): the
 exact side below `max_exact_rows` where a forced index would miss rows, NULL and zero vectors in the count that decides
@@ -13,17 +14,23 @@ the side, the key column's own order for a tie on either side, every key column 
 accepted form of a vector, the user's mistakes beside a vector answered before any statement (PRD-A6, PRD-C11), the
 count of rows kept deciding a request for all rows, the total cache, the side `None` chooses, the short answer above
 the bound (PRD-C21), a declared extension schema, DjangoTable's query vector, SearchPanes within the nearest rows (PRD-R8),
-and two engine facts the evaluator and the short answer lean on. Each setup that a test leans on is asserted first
-with `precondition`, whose `Failed` no xfail names. The reference property's vector leg
+two engine facts the evaluator and the short answer lean on, and the declaration check, `check_vector_search` and
+`check_vector_search_sync` (PRD-D25), against what the catalogue and the settings hold. Each setup that a test leans
+on is asserted first with `precondition`, whose `Failed` no xfail names. The reference property's vector leg
 (tests/test_reference_properties.py) holds the answer against the filters, the order, NULL and zero vectors and the
 bound in combinations these tests do not list.
 
 The tables: `dtb_test_vec_items` and `dtb_test_vec_keys` (tests/conftest.py, PGVECTOR_TABLES), created only by the tests of
 the second part; the first part's are never created, so a refusal that came after a statement fails as the database's
 missing table too. The extension schema's tests own the database `dtb_test_vec_ext` on the leg's server
-(`EXTENSION_DATABASE`, created when it is missing), its schema `Ext-Vec` with pgvector, and its `dtb_test_vec_items`.
+(`EXTENSION_DATABASE`, created when it is missing), its schema `Ext-Vec` with pgvector, and its `dtb_test_vec_items`,
+in `public` and in `Ext-Vec`. The declaration check's tests create `dtb_test_vec_items` in raw SQL as each case needs
+it (one as a partitioned table with the partition `dtb_test_vec_items_part`), and a temporary view
+`dtb_test_vec_view` in a session's own transaction, which ends with it; one drops pgvector in its own transaction and
+rolls it back.
 
-The tests of a refusal on the server, and of DjangoTable's, assert on what `raised` returns, never with
+The tests of a refusal on the server, of DjangoTable's and of the declaration check assert on what `raised` (or
+`checked_sync`) returns, never with
 `pytest.raises`, so an answer where the library should raise fails by an `AssertionError` that shows what came
 instead.
 """
@@ -59,10 +66,14 @@ from sqlalchemy import TextClause
 from sqlalchemy import bindparam
 from sqlalchemy import create_engine
 from sqlalchemy import event
+from sqlalchemy import select
 from sqlalchemy import text
+from sqlalchemy.engine import Connection
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import StatementError
+from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
@@ -579,6 +590,53 @@ async def test_a_query_vector_for_a_table_without_a_vector_column_raises_naming_
         assert 'vector_search' in str(raised.value), str(raised.value)
 
 
+def declared_as(name: str) -> Table:
+    """A table of the declaration check's tests (PRD-D25), named ``name``: `items`' key, label and team, and the vector
+    column `embedding` of 3 dimensions, a name no message holds by chance. Each test creates what the database holds in
+    raw SQL (`created`), as the case needs it, so the declaration and the catalogue can differ."""
+    return Table(
+        name,
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('label', String(20)),
+        SQLColumn('team', String(10)),
+        SQLColumn('embedding', Vector(3)),
+    )
+
+
+#: `dtb_test_vec_items` as the declaration check's tests declare it
+declared = declared_as('dtb_test_vec_items')
+
+
+def checking(**options: Any) -> SQLTable:
+    """`declared` declaring its vector column `embedding` of 3 dimensions, with ``options`` (PRD-D25)."""
+    return SQLTable(declared, ITEM_COLUMNS, vector_search=VectorSearch('embedding', 3, **options))
+
+
+@pytest.mark.parametrize(
+    ('table', 'error', 'named'),
+    [
+        pytest.param(lambda: SQLTable(declared, ITEM_COLUMNS), TypeError, ('vector_search',), id='no vector_search'),
+        pytest.param(checking, SchemaError, ('PostgreSQL', 'pgvector'), id='another dialect'),
+    ],
+)
+async def test_a_declaration_check_that_cannot_start_raises_before_any_statement(
+    memory: Sessions, table: Callable[[], SQLTable], error: type[Exception], named: tuple[str, ...]
+):
+    """PRD-D25: `check_vector_search_sync` and `check_vector_search` on SQLite raise before any statement: a table
+    without `vector_search` raises `TypeError` naming it (before the dialect, so an app's own tests on SQLite find it),
+    and a declaration on another dialect than PostgreSQL raises `SchemaError` naming PostgreSQL with pgvector, read
+    from the dialect alone. Catches a check that returns True for a table with nothing to check (the adopter reads it
+    as verified), the dialect left to a catalogue query that fails as the database's own error, and a probe sent to
+    find the dialect."""
+    synced = raised(lambda: table().check_vector_search_sync(memory.session))
+    fetched = await raised_async(lambda: table().check_vector_search(memory.async_session))
+    for each in (synced, fetched):
+        assert isinstance(each, error), repr(each)
+        assert [name for name in named if name not in str(each)] == [], str(each)
+    assert memory.sent == []
+
+
 # -- the second part: PostgreSQL with pgvector ---------------------------------------------------------------------
 
 #: One `SELECT set_config(...)` for this transaction only: the setting ends with the test's transaction
@@ -625,12 +683,12 @@ def loaded(session: Session, rows: list[dict[str, Any]], *, index: bool = False)
     session.commit()
 
 
-def set_locally(session: Session, settings: dict[str, str]) -> None:
+def set_locally(session: Session | Connection, settings: dict[str, str]) -> None:
     for name, value in settings.items():
         session.execute(SET_LOCALLY, {'name': name, 'value': value})
 
 
-async def set_locally_async(async_session: AsyncSession, settings: dict[str, str]) -> None:
+async def set_locally_async(async_session: AsyncSession | AsyncConnection, settings: dict[str, str]) -> None:
     for name, value in settings.items():
         await async_session.execute(SET_LOCALLY, {'name': name, 'value': value})
 
@@ -1596,8 +1654,8 @@ def in_extension_database(url: str) -> str:
 async def beside_extension() -> AsyncIterator[tuple[Session, AsyncSession]]:
     """A sync and an async session on `EXTENSION_DATABASE`, on the leg's server: the database created when it is
     missing, from `template0` (a `template1` that holds pgvector would give it the extension in `public`), pgvector
-    installed in `EXTENSION_SCHEMA` (asserted, as an earlier run may have left it elsewhere), and `items` dropped
-    there. The leg's user creates both, as CI's superuser can. Neither engine connects before the `try`, which
+    installed in `EXTENSION_SCHEMA` (asserted, as an earlier run may have left it elsewhere), and `items`' table dropped
+    there, in `public` and in `EXTENSION_SCHEMA`. The leg's user creates both, as CI's superuser can. Neither engine connects before the `try`, which
     disposes both however the setup ends."""
     admin = create_engine(SQL_URLS[0], isolation_level='AUTOCOMMIT')
     try:
@@ -1622,6 +1680,7 @@ async def beside_extension() -> AsyncIterator[tuple[Session, AsyncSession]]:
                 )
             ).scalar()
             items.drop(connection, checkfirst=True)
+            Table(items.name, MetaData(), schema=EXTENSION_SCHEMA).drop(connection, checkfirst=True)
         precondition(schema == EXTENSION_SCHEMA, f'pgvector is in the schema {schema} of {EXTENSION_DATABASE}')
         with Session(engine) as session:
             async with AsyncSession(engine_async) as async_session:
@@ -1948,3 +2007,492 @@ async def test_the_last_panes_own_draw_keeps_the_other_filters_and_their_side(
         assert ids(response) == exact(crimson_active, QUERY, 3)
         team = {entry['value']: (entry['total'], entry['count']) for entry in listed(response)['team']}
         assert team == {'blue': (54, 2), 'crimson': (6, 1)}
+
+
+# -- the declaration check, `check_vector_search` and `check_vector_search_sync` (PRD-D25) ----------------------------
+
+#: The iterative scans each case sets on its own transaction, whatever the server's defaults (pgvector 0.8.x leaves
+#: both off, 1.0.0 sets `hnsw.iterative_scan` to `strict_order`)
+BOTH_ON = {'hnsw.iterative_scan': 'strict_order', 'ivfflat.iterative_scan': 'relaxed_order'}
+HNSW_ON = {'hnsw.iterative_scan': 'strict_order', 'ivfflat.iterative_scan': 'off'}
+IVFFLAT_ON = {'hnsw.iterative_scan': 'off', 'ivfflat.iterative_scan': 'relaxed_order'}
+BOTH_OFF = {'hnsw.iterative_scan': 'off', 'ivfflat.iterative_scan': 'off'}
+#: An HNSW index under cosine, the declaration's default distance, as a CREATE INDEX's tail
+COSINE_HNSW = 'USING hnsw (embedding vector_cosine_ops)'
+#: Every setting of the session as the server gives it
+SETTINGS = text('SELECT name, setting FROM pg_settings')
+#: A statement that loads pgvector's library in the session, which adds its settings to `SETTINGS`
+VECTOR_USED = text("SELECT CAST('[0]' AS vector)")
+#: A view of `declared`, temporary: it lives in the session's transaction only, so two sessions never share it
+TEMPORARY_VIEW = 'CREATE TEMPORARY VIEW dtb_test_vec_view AS SELECT * FROM dtb_test_vec_items'
+
+
+def held(settings: Iterable[Any]) -> dict[str, str]:
+    """`SETTINGS`' rows as a mapping of each setting's name to its value."""
+    return dict(settings)
+
+
+def created(
+    session: Session, vector_type: str | None = 'vector(3)', index: str | None = None, *, partitioned: bool = False
+) -> None:
+    """`declared` created as the database holds it, committed: its vector column `embedding` of ``vector_type`` (None:
+    no such column), and ``index``, a CREATE INDEX's tail, where given; ``partitioned``, a partitioned table with one
+    partition, `dtb_test_vec_items_part`, which a drop of the table drops too."""
+    pgvector_installed(session)
+    vector = '' if vector_type is None else f', embedding {vector_type}'
+    partitions = ' PARTITION BY RANGE (id)' if partitioned else ''
+    session.execute(
+        text(
+            'CREATE TABLE dtb_test_vec_items (id integer PRIMARY KEY, label varchar(20), team varchar(10)'
+            f'{vector}){partitions}'
+        )
+    )
+    if partitioned:
+        session.execute(
+            text(
+                'CREATE TABLE dtb_test_vec_items_part PARTITION OF dtb_test_vec_items '
+                'FOR VALUES FROM (MINVALUE) TO (MAXVALUE)'
+            )
+        )
+    if index is not None:
+        session.execute(text(f'CREATE INDEX dtb_test_vec_items_embedding ON dtb_test_vec_items {index}'))
+    session.commit()
+
+
+def created_off_the_search_path(session: Session, vector_type: str, index: str | None = None) -> None:
+    """`created` in `EXTENSION_DATABASE`, through a search_path that reaches pgvector for that transaction alone; after
+    it, unqualified, pgvector is out of the session's reach (asserted)."""
+    set_locally(session, {'search_path': f'public, "{EXTENSION_SCHEMA}"'})
+    created(session, vector_type, index)
+    precondition(unqualified_fails(session), 'the search_path reaches pgvector: the test would not bite')
+
+
+@dataclass(frozen=True)
+class Checked:
+    """One call of the declaration check: what it returned, what it raised, and each WARNING of the library's logger
+    it logged, as text (the message and its `extra`)."""
+
+    returned: object
+    error: Exception | None
+    warnings: tuple[str, ...]
+
+
+def warnings_logged(caplog: pytest.LogCaptureFixture) -> tuple[str, ...]:
+    told = [
+        record for record in caplog.records if (record.name, record.levelno) == ('datatables_backend', logging.WARNING)
+    ]
+    return tuple(
+        record.getMessage() + repr({key: value for key, value in vars(record).items() if key not in RECORD_ATTRIBUTES})
+        for record in told
+    )
+
+
+def checked_sync(table: SQLTable, session: Session, caplog: pytest.LogCaptureFixture) -> Checked:
+    """`check_vector_search_sync` on ``session``'s transaction, with the WARNINGs it logged alone."""
+    caplog.clear()
+    try:
+        returned = table.check_vector_search_sync(session)
+    except Exception as error:  # the outcome, asserted by the caller
+        return Checked(None, error, warnings_logged(caplog))
+    return Checked(returned, None, warnings_logged(caplog))
+
+
+async def checked_async(table: SQLTable, async_session: AsyncSession, caplog: pytest.LogCaptureFixture) -> Checked:
+    """`checked_sync` for `check_vector_search`."""
+    caplog.clear()
+    try:
+        returned = await table.check_vector_search(async_session)
+    except Exception as error:  # the outcome, asserted by the caller
+        return Checked(None, error, warnings_logged(caplog))
+    return Checked(returned, None, warnings_logged(caplog))
+
+
+#: pgvector's operator class of each distance, written out here, never read from the library
+OPERATOR_CLASSES: dict[Distance, str] = {
+    'cosine': 'vector_cosine_ops',
+    'l2': 'vector_l2_ops',
+    'inner_product': 'vector_ip_ops',
+}
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('distance', 'partitioned'),
+    [
+        pytest.param('cosine', False, id='cosine'),
+        pytest.param('l2', False, id='l2'),
+        pytest.param('inner_product', False, id='inner_product'),
+        pytest.param('cosine', True, id='a partitioned table'),
+    ],
+)
+async def test_a_fitting_declaration_returns_true_logs_nothing_and_changes_no_setting(
+    session: Session,
+    async_session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    distance: Distance,
+    partitioned: bool,
+):
+    """PRD-D25: a `vector(3)` column with an HNSW index under the operator class of the declared distance, and
+    `hnsw.iterative_scan` on (`ivfflat.iterative_scan` off: no IVFFlat index needs it), is no finding, on a table and
+    on a partitioned one (whose index is partitioned too): `check_vector_search_sync` and `check_vector_search` return
+    True and log no WARNING, in a read-only transaction, and leave every setting of the session as it was. Catches a
+    distance matched with another's operator class, a WARNING for the scan of an index type the table does not have,
+    a partitioned table taken for a view or another relation whose index is not checked, and a check that writes
+    (creates the extension or a table) or sets a setting (a search_path to find pgvector, a scan to probe the index):
+    it reads only the catalogue and the settings."""
+    created(session, index=f'USING hnsw (embedding {OPERATOR_CLASSES[distance]})', partitioned=partitioned)
+    table = checking(distance=distance)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    set_locally(session, {**HNSW_ON, 'transaction_read_only': 'on'})
+    session.execute(VECTOR_USED)
+    before = held(session.execute(SETTINGS).all())
+    precondition(before['transaction_read_only'] == 'on', 'the transaction is not read-only: a write would pass')
+    synced = checked_sync(table, session, caplog)
+    assert (synced.returned, synced.error, synced.warnings) == (True, None, ()), synced
+    assert held(session.execute(SETTINGS).all()) == before
+    await set_locally_async(async_session, {**HNSW_ON, 'transaction_read_only': 'on'})
+    await async_session.execute(VECTOR_USED)
+    before = held((await async_session.execute(SETTINGS)).all())
+    fetched = await checked_async(table, async_session, caplog)
+    assert (fetched.returned, fetched.error, fetched.warnings) == (True, None, ()), fetched
+    assert held((await async_session.execute(SETTINGS)).all()) == before
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """A declaration by which a request would raise (PRD-D25): the vector column's type (None: no such column), the
+    iterative scans, the declaration's options, what the `SchemaError` names (`{login}`: the role the app logged in
+    as; `{schema}`: pgvector's schema), and an index, a CREATE INDEX's tail: one of the declared distance, beside which
+    the check logs no WARNING."""
+
+    named: tuple[str, ...]
+    vector_type: str | None = 'vector(3)'
+    settings: dict[str, str] = field(default_factory=lambda: dict(BOTH_ON))
+    options: dict[str, Any] = field(default_factory=dict)
+    index: str | None = None
+
+
+REFUSALS = [
+    pytest.param(Refusal(('has no column embedding',), vector_type=None), id='a vector column the table lacks'),
+    pytest.param(Refusal(('vector(5)',), vector_type='vector(5)'), id='a vector of other dimensions'),
+    pytest.param(Refusal(('halfvec',), vector_type='halfvec(3)'), id='a halfvec'),
+    pytest.param(
+        Refusal(('extension_schema', EXTENSION_SCHEMA, '{schema}'), options={'extension_schema': EXTENSION_SCHEMA}),
+        id='pgvector in another schema than extension_schema',
+    ),
+    pytest.param(
+        Refusal(
+            (
+                "SELECT CAST('[0]' AS vector);",
+                'ALTER ROLE "{login}" SET hnsw.iterative_scan = strict_order',
+                'vector(5)',
+            ),
+            vector_type='vector(5)',
+            settings={**BOTH_OFF, 'role': 'pg_read_all_data'},
+        ),
+        id='both iterative scans off on an empty table without an index, and other dimensions',
+    ),
+    pytest.param(
+        Refusal(('hnsw.iterative_scan: off',), settings=dict(BOTH_OFF), index=COSINE_HNSW),
+        id='both iterative scans off beside an HNSW index of the declared distance',
+    ),
+]
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize('refusal', REFUSALS)
+async def test_each_finding_by_which_a_request_would_raise_is_a_schema_error_naming_it(
+    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture, refusal: Refusal
+):
+    """PRD-D25: each finding by which a request would raise makes `check_vector_search_sync` and `check_vector_search`
+    raise `SchemaError` naming it: a vector column the table lacks, one of other dimensions or a `halfvec`, named as
+    the database types it, an `extension_schema` where pgvector is not (naming the schema it is in), and both
+    iterative scans off, whatever the index and the table's size (none and empty, and an HNSW index of the declared
+    distance: at pgvector 0.8.x's defaults every request above `max_exact_rows` raises), with PRD-C21's fix: the cast
+    that loads pgvector, then the setting for the role the app logged in as (the check runs after a `SET ROLE`); beside
+    the scans, other dimensions are named too. Beside the index the check logs no WARNING: with both scans off its own
+    scan is no slower finding, the error is the whole answer. Catches a finding the check misses (the first request
+    fails in the database instead), the scans reported only beside an index or a large table, a check that raises at
+    the scans and leaves the column unchecked, a fix without its first step or for the current role, a check that
+    casts to a schema pgvector is not in, and a WARNING of the index's own scan beside the error that says it."""
+    created(session, refusal.vector_type, refusal.index)
+    table = checking(**refusal.options)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    set_locally(session, refusal.settings)
+    login, current, schema = session.execute(
+        text(
+            'SELECT session_user, current_user, (SELECT nspname FROM pg_extension JOIN pg_namespace ON '
+            "pg_namespace.oid = extnamespace WHERE extname = 'vector')"
+        )
+    ).one()
+    precondition(
+        'role' not in refusal.settings or login != current, 'SET ROLE did not change the role: no telling them apart'
+    )
+    precondition(schema != EXTENSION_SCHEMA, f'pgvector is in {schema} on the leg: no other schema to declare')
+    synced = checked_sync(table, session, caplog)
+    await set_locally_async(async_session, refusal.settings)
+    fetched = await checked_async(table, async_session, caplog)
+    named = [each.format(login=login, schema=schema) for each in refusal.named]
+    for outcome in (synced, fetched):
+        assert isinstance(outcome.error, SchemaError), outcome
+        assert [each for each in named if each not in str(outcome.error)] == [], str(outcome.error)
+        if refusal.index is not None:
+            assert outcome.warnings == (), outcome.warnings
+
+
+@ON_PGVECTOR
+async def test_every_finding_is_listed_in_one_schema_error_after_the_warnings(
+    beside_extension: tuple[Session, AsyncSession], caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25: in `EXTENSION_DATABASE`, where pgvector is off the search_path, a declaration without
+    `extension_schema` over a `vector(3)` column with no index and both iterative scans off raises one `SchemaError`
+    from `check_vector_search_sync` and `check_vector_search` that names both findings (the extension, its schema and
+    `extension_schema`; the scans), after the WARNING of the missing index. Catches a check that stops at the first
+    finding (the adopter fixes one per start-up), the search_path's finding missed (each request fails on 'type vector
+    does not exist'), and the WARNINGs dropped when it raises."""
+    session, async_session = beside_extension
+    created_off_the_search_path(session, 'vector(3)')
+    table = checking()
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    set_locally(session, BOTH_OFF)
+    synced = checked_sync(table, session, caplog)
+    await set_locally_async(async_session, BOTH_OFF)
+    fetched = await checked_async(table, async_session, caplog)
+    for outcome in (synced, fetched):
+        assert isinstance(outcome.error, SchemaError), outcome
+        message = str(outcome.error)
+        needed = ('extension_schema', EXTENSION_SCHEMA, 'hnsw.iterative_scan')
+        assert [each for each in needed if each not in message] == [], message
+        assert [each for each in outcome.warnings if 'no index' in each] != [], outcome.warnings
+
+
+@ON_PGVECTOR
+async def test_a_declared_extension_schema_off_the_search_path_is_checked_through_it(
+    beside_extension: tuple[Session, AsyncSession], caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25: in `EXTENSION_DATABASE`, a declaration with `extension_schema` `Ext-Vec` over a `vector(3)` column
+    with an HNSW index under cosine, `hnsw.iterative_scan` on, is no finding: both checks return True and log nothing.
+    Catches a check that reads with an unqualified cast ('type vector does not exist'), that takes the column's type
+    as the database writes it off the search_path (`"Ext-Vec".vector(3)`) for another type, and that does not find
+    the operator class of another schema."""
+    session, async_session = beside_extension
+    created_off_the_search_path(session, 'vector(3)', COSINE_HNSW)
+    table = checking(extension_schema=EXTENSION_SCHEMA)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    set_locally(session, HNSW_ON)
+    synced = checked_sync(table, session, caplog)
+    await set_locally_async(async_session, HNSW_ON)
+    fetched = await checked_async(table, async_session, caplog)
+    for outcome in (synced, fetched):
+        assert (outcome.returned, outcome.error, outcome.warnings) == (True, None, ()), outcome
+
+
+@ON_PGVECTOR
+def test_the_check_on_a_database_without_pgvector_raises_naming_create_extension(session: Session):
+    """PRD-D25: on a database without pgvector (dropped in the test's own transaction and rolled back after, so no
+    other session sees it; asserted back), `check_vector_search_sync` raises `SchemaError` naming pgvector and the fix,
+    `CREATE EXTENSION`. Sync only: the async check takes the same path, and a second session would wait on the drop's
+    lock. Catches a check that casts to the vector type before it reads the extension, whose error ('type vector does
+    not exist') aborts the transaction and reaches the app as the database's own error."""
+    pgvector_installed(session)
+    session.execute(text('DROP EXTENSION vector CASCADE'))
+    try:
+        error = raised(lambda: checking().check_vector_search_sync(session))
+    finally:
+        session.rollback()
+    pgvector_installed(session)
+    assert isinstance(error, SchemaError), repr(error)
+    assert [each for each in ('pgvector', 'CREATE EXTENSION') if each not in str(error)] == [], error
+
+
+@dataclass(frozen=True)
+class SlowerFinding:
+    """A declaration a request answers, slower or with something unchecked (PRD-D25): what the one WARNING names, the
+    vector column's type, the CREATE INDEX's tail (None: no index), the iterative scans, the table (`checking()` when
+    None), and statements each session runs in its own transaction before the check."""
+
+    named: tuple[str, ...]
+    vector_type: str = 'vector(3)'
+    index: str | None = COSINE_HNSW
+    settings: dict[str, str] = field(default_factory=lambda: dict(BOTH_ON))
+    on: Callable[[], SQLTable] | None = None
+    local: tuple[str, ...] = ()
+    #: The tail of a `CREATE INDEX CONCURRENTLY` whose build fails, which leaves an invalid index behind
+    invalid: str | None = None
+
+
+def left_invalid(session: Session, tail: str) -> None:
+    """An index ``tail`` describes, left invalid: `CREATE INDEX CONCURRENTLY` commits the index before it builds it,
+    so a build that fails leaves it in the catalogue, `indisvalid` false, and no plan uses it (asserted)."""
+    with session.get_bind().engine.connect().execution_options(isolation_level='AUTOCOMMIT') as connection:
+        failed = raised(
+            lambda: connection.execute(
+                text(f'CREATE INDEX CONCURRENTLY dtb_test_vec_items_invalid ON dtb_test_vec_items {tail}')
+            )
+        )
+        valid = connection.execute(
+            text("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('dtb_test_vec_items_invalid')")
+        ).scalar()
+    precondition(failed is not None and valid is False, f'no invalid index was left: {failed!r}, valid {valid}')
+
+
+SLOWER_FINDINGS = [
+    pytest.param(SlowerFinding(('no index',), index=None), id='no index'),
+    pytest.param(
+        # pgvector checks ef_construction against m only when it builds the index
+        SlowerFinding(('no index',), index=None, invalid=f'{COSINE_HNSW} WITH (m = 16, ef_construction = 10)'),
+        id='only an invalid index of the declared distance',
+    ),
+    pytest.param(
+        SlowerFinding(('vector_l2_ops', 'vector_cosine_ops'), index='USING hnsw (embedding vector_l2_ops)'),
+        id='an index under another distance',
+    ),
+    pytest.param(
+        SlowerFinding(
+            ('ivfflat.iterative_scan',),
+            index='USING ivfflat (embedding vector_cosine_ops) WITH (lists = 1)',
+            settings=dict(HNSW_ON),
+        ),
+        id='an IVFFlat index whose own scan is off',
+    ),
+    pytest.param(
+        SlowerFinding(('hnsw.iterative_scan',), settings=dict(IVFFLAT_ON)), id='an HNSW index whose own scan is off'
+    ),
+    pytest.param(
+        SlowerFinding(('dimensions',), vector_type='vector', index=None), id='a vector column without dimensions'
+    ),
+    pytest.param(
+        SlowerFinding(
+            ('not checked',),
+            on=lambda: SQLTable(
+                select(declared).subquery('dtb_test_vec_select'),
+                ITEM_COLUMNS,
+                vector_search=VectorSearch('embedding', 3),
+            ),
+        ),
+        id='a select',
+    ),
+    pytest.param(
+        SlowerFinding(
+            ('not checked',),
+            on=lambda: SQLTable(
+                declared_as('dtb_test_vec_view'), ITEM_COLUMNS, vector_search=VectorSearch('embedding', 3)
+            ),
+            local=(TEMPORARY_VIEW,),
+        ),
+        id='a view',
+    ),
+]
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize('finding', SLOWER_FINDINGS)
+async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_one_warning_and_returns_false(
+    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture, finding: SlowerFinding
+):
+    """PRD-D25: each finding a request survives makes `check_vector_search_sync` and `check_vector_search` log one
+    WARNING that names it and return False, without raising: no index on the column, or only an invalid one (a failed
+    `CREATE INDEX CONCURRENTLY`, which no plan uses); an HNSW index under another
+    distance's operator class, naming the class found and the class needed; an IVFFlat index with its own scan off
+    while HNSW's is on, and an HNSW index with its own off while IVFFlat's is on, each naming the setting to turn on; a
+    column declared `vector` without dimensions; and a vector column over a select or a view, whose index is not
+    checked. Catches a finding raised (start-up fails for a table that answers), missed (True, and the adopter does not
+    learn of a sequential scan or of short answers kept), the index type mixed up with the other's setting, an index
+    reported missing on a view or a select (advice no adopter can follow), an invalid index taken for one that serves,
+    and a WARNING repeated."""
+    created(session, finding.vector_type, finding.index)
+    if finding.invalid is not None:
+        left_invalid(session, finding.invalid)
+    table = finding.on() if finding.on else checking()
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    set_locally(session, finding.settings)
+    for statement in finding.local:
+        session.execute(text(statement))
+    synced = checked_sync(table, session, caplog)
+    await set_locally_async(async_session, finding.settings)
+    for statement in finding.local:
+        await async_session.execute(text(statement))
+    fetched = await checked_async(table, async_session, caplog)
+    for outcome in (synced, fetched):
+        assert (outcome.returned, outcome.error, len(outcome.warnings)) == (False, None, 1), outcome
+        assert [name for name in finding.named if name not in outcome.warnings[0]] == [], outcome.warnings
+
+
+@ON_PGVECTOR
+async def test_a_session_that_binds_each_table_checks_and_reads_the_scans_on_the_tables_engine(
+    session: Session, database: tuple[str, str]
+):
+    """PRD-D25, PRD-C21: a session with no default bind, which finds its engine by the table (`Session(binds=...)`,
+    as an app with several databases has it), runs the statements that name no table of the app's (the catalogue,
+    the settings) on the table's engine. With both iterative scans off and the forced index finding fewer than
+    `top_k` rows (asserted), `check_vector_search_sync` and the settings read after `fetch_sync`'s short draw each
+    raise the scans' `SchemaError`, and so do `check_vector_search` and `fetch` on an `AsyncSession` bound alike.
+    Catches such a statement run without the table, which SQLAlchemy refuses with `UnboundExecutionError` before it
+    reaches the database."""
+    table = searching(top_k=2, max_exact_rows=2)
+    loaded(session, [*MANY_FAR, *NEAR_ROWS], index=True)
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    settings = {**SCAN_OFF, 'ivfflat.iterative_scan': 'off'}
+    draw = {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}
+    engine = create_engine(database[0])
+    engine_async = async_engine(database[1])
+    try:
+        with Session(binds={items: engine}) as bound:
+            connection = bound.connection(bind_arguments={'clause': items})
+            set_locally(connection, settings)
+            missed = connection.execute(PLAIN_DRAW, draw).scalars().all()
+            precondition(len(missed) < 2, 'the forced index found every row: the test would not see a short answer')
+            errors = [
+                raised(lambda: table.check_vector_search_sync(bound)),
+                raised(lambda: table.fetch_sync(params, bound, **nearest(QUERY))),
+            ]
+        async with AsyncSession(binds={items: engine_async}) as bound_async:
+            await set_locally_async(await bound_async.connection(bind_arguments={'clause': items}), settings)
+            errors += [
+                await raised_async(lambda: table.check_vector_search(bound_async)),
+                await raised_async(lambda: table.fetch(params, bound_async, **nearest(QUERY))),
+            ]
+    finally:
+        engine.dispose()
+        await engine_async.dispose()
+    for error in errors:
+        assert isinstance(error, SchemaError), repr(error)
+        assert 'hnsw.iterative_scan: off' in str(error), error
+
+
+@ON_PGVECTOR
+async def test_a_table_the_schema_translate_map_puts_off_the_search_path_is_checked_where_it_is(
+    beside_extension: tuple[Session, AsyncSession], caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25: `declared`, declared without a schema, on engines whose `schema_translate_map` puts it in `Ext-Vec`
+    (off the search_path, a name that needs quoting), where alone the table is, with a `vector(3)` column and an HNSW
+    index under cosine, `hnsw.iterative_scan` on: `check_vector_search_sync` and `check_vector_search` look the table
+    up where the requests read it, and find nothing (True, no WARNING). Catches the table looked up by its declared
+    name alone or with its schema unquoted, which reports a fitting table as one without its vector column."""
+    session, async_session = beside_extension
+    session.execute(
+        text(
+            'CREATE TABLE "Ext-Vec".dtb_test_vec_items (id integer PRIMARY KEY, label varchar(20), team varchar(10), '
+            'embedding "Ext-Vec".vector(3))'
+        )
+    )
+    session.execute(
+        text(
+            'CREATE INDEX dtb_test_vec_items_embedding ON "Ext-Vec".dtb_test_vec_items '
+            'USING hnsw (embedding "Ext-Vec".vector_cosine_ops)'
+        )
+    )
+    session.commit()
+    elsewhere = session.execute(text("SELECT to_regclass('dtb_test_vec_items')")).scalar()
+    precondition(elsewhere is None, 'the search_path finds a dtb_test_vec_items: the test would not bite')
+    translated = {'schema_translate_map': {None: EXTENSION_SCHEMA}}
+    table = checking(extension_schema=EXTENSION_SCHEMA)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    with Session(session.get_bind().execution_options(**translated)) as moved:
+        set_locally(moved, HNSW_ON)
+        synced = checked_sync(table, moved, caplog)
+    async with AsyncSession(cast('AsyncEngine', async_session.bind).execution_options(**translated)) as moved_async:
+        await set_locally_async(moved_async, HNSW_ON)
+        fetched = await checked_async(table, moved_async, caplog)
+    for outcome in (synced, fetched):
+        assert (outcome.returned, outcome.error, outcome.warnings) == (True, None, ()), outcome
