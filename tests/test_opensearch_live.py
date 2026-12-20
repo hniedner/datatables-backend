@@ -2572,7 +2572,8 @@ async def test_the_vector_check_reads_the_live_mapping(vector_client: SearchClie
     declaration of `distance='l2'` raises `SchemaError` naming `distance='cosine'`, the one that fits. Catches a
     `get_field_mapping` answer the cluster shapes otherwise than the recording tests assume (the space inside the
     method, the field under its leaf name, Elasticsearch's `similarity` with its defaults), and a call the client
-    refuses (`include_defaults` in a form the client does not take)."""
+    refuses (on Elasticsearch, `include_defaults` in a form the client does not take; on OpenSearch, defaults asked
+    for at all, which 3.10.0 answers with `undefined` spaces)."""
     assert vector_table().check_vector_search_sync(vector_client) is True
     assert await vector_table().check_vector_search(async_client) is True
     with pytest.raises(SchemaError, match="distance='cosine'"):
