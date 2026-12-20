@@ -15,7 +15,8 @@ accepted form of a vector, the user's mistakes beside a vector answered before a
 count of rows kept deciding a request for all rows, the total cache, the side `None` chooses, the short answer above
 the bound (PRD-C21), a declared extension schema, DjangoTable's query vector, SearchPanes within the nearest rows (PRD-R8),
 two engine facts the evaluator and the short answer lean on, and the declaration check, `check_vector_search` and
-`check_vector_search_sync` (PRD-D25), against what the catalogue and the settings hold. Each setup that a test leans
+`check_vector_search_sync` (PRD-D25), against what the catalogue and the settings hold, and docs/usage.md's route of
+a search by meaning as written. Each setup that a test leans
 on is asserted first with `precondition`, whose `Failed` no xfail names. The reference property's vector leg
 (tests/test_reference_properties.py) holds the answer against the filters, the order, NULL and zero vectors and the
 bound in combinations these tests do not list.
@@ -48,6 +49,7 @@ from itertools import pairwise
 import logging
 import math
 import numbers
+from pathlib import Path
 import re
 from typing import Any
 from typing import SupportsFloat
@@ -2496,3 +2498,100 @@ async def test_a_table_the_schema_translate_map_puts_off_the_search_path_is_chec
         fetched = await checked_async(table, moved_async, caplog)
     for outcome in (synced, fetched):
         assert (outcome.returned, outcome.error, outcome.warnings) == (True, None, ()), outcome
+
+
+# -- docs/usage.md's route of a search by meaning, as written --------------------------------------------------------
+
+USAGE = (Path(__file__).parents[1] / 'docs' / 'usage.md').read_text()
+VECTOR_SECTION = USAGE.split('## Rows found by meaning: the table runs the search\n', 1)[1].split('\n## ', 1)[0]
+#: The section's second block, the route; its first is the declaration, which the fixture writes for 3 dimensions
+VECTOR_ROUTE = re.findall(r'```python\n(.*?)```', VECTOR_SECTION, re.DOTALL)[1]
+
+
+@pytest.fixture
+def vector_route(session: Session) -> Iterator[Callable[..., tuple[dict[str, Any], list[str]]]]:
+    """docs/usage.md's route of a search by meaning as written, behind FastAPI on the leg's async driver, for tenant 1,
+    over `dtb_test_vec_items` holding five documents: tenant 1's `1`, `3` and `2` from nearest to farthest from the
+    stand-in model's vector `[1, 0, 0]`, its `5` without a vector, and tenant 2's `4` on that vector itself. The model
+    answers that vector whatever the text, and keeps each text it is called with."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    pgvector_installed(session)
+    documents_table = Table(
+        'dtb_test_vec_items',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('tenant_id', Integer),
+        SQLColumn('title', String(20)),
+        SQLColumn('embedding', Vector(3)),
+    )
+    documents_table.create(session.connection())
+    vectors = {1: [1, 0, 0], 2: [0, 1, 0], 3: [9, 1, 0], 4: [1, 0, 0], 5: None}
+    session.execute(
+        documents_table.insert(),
+        [
+            {'id': key, 'tenant_id': 2 if key == 4 else 1, 'title': f'document {key}', 'embedding': vector}
+            for key, vector in vectors.items()
+        ],
+    )
+    session.commit()
+    engine = create_async_engine(SQL_URLS[1], poolclass=NullPool) if SQL_URLS[1] else pytest.skip('no async driver')
+    calls: list[str] = []
+
+    async def embed(text: str) -> list[float]:
+        calls.append(text)
+        return [1.0, 0.0, 0.0]
+
+    async def get_session() -> AsyncIterator[AsyncSession]:
+        async with AsyncSession(engine) as async_session:
+            yield async_session
+
+    scope: dict[str, Any] = {
+        '__name__': 'routes',
+        'app': FastAPI(),
+        'get_session': get_session,
+        'current_tenant': lambda: 1,
+        'documents_table': documents_table,
+        'documents': SQLTable(
+            documents_table, [Column('id'), Column('title')], vector_search=VectorSearch('embedding', 3)
+        ),
+        'embed': embed,
+    }
+    exec(compile(VECTOR_ROUTE, 'docs/usage.md', 'exec'), scope)  # noqa: S102
+    columns = [{'data': name, 'searchable': True, 'orderable': True} for name in ('id', 'title')]
+    with TestClient(scope['app']) as client:
+        yield lambda **body: (
+            client.post(
+                '/documents/table', json={'draw': 1, 'start': 0, 'length': 10, 'columns': columns, **body}
+            ).json(),
+            calls,
+        )
+
+
+@ON_PGVECTOR
+def test_the_usage_route_answers_the_tenants_nearest_rows_nearest_first_and_the_text_is_not_matched(
+    vector_route: Callable[..., tuple[dict[str, Any], list[str]]],
+):
+    """PRD-F49, PRD-O10: docs/usage.md's route as written. With no order the rows are tenant 1's rows with a vector,
+    nearest first, though no title holds the text; the other tenant's row on the query vector itself and the row
+    without a vector are left out; the total is the tenant's. Catches a recipe that leaves the text to be matched too
+    (no row), drops the scope (`4` first), or passes no query vector (`5` too, in key order)."""
+    answer, calls = vector_route(search={'value': 'quarterly figures'}, order=[])
+    assert [row['id'] for row in answer['data']] == [1, 3, 2], answer
+    assert (answer['recordsTotal'], answer['recordsFiltered']) == (4, 3)
+    assert calls == ['quarterly figures']
+
+
+@ON_PGVECTOR
+def test_the_usage_route_embeds_no_text_without_a_word_or_past_the_bound(
+    vector_route: Callable[..., tuple[dict[str, Any], list[str]]],
+):
+    """The recipe's bound: a search without a word is the tenant's table as it is, and a text past 255 characters is
+    refused with `value_too_long` by `fetch`, each with no call of the model. Catches a recipe that embeds any text a
+    client sends."""
+    answer, calls = vector_route(search={'value': '  '})
+    assert [row['id'] for row in answer['data']] == [1, 2, 3, 5], answer
+    answer, calls = vector_route(search={'value': 'x' * 256})
+    assert answer['errorCode'] == 'value_too_long', answer
+    assert calls == []

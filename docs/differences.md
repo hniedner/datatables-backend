@@ -17,17 +17,25 @@ past 9999).
   which is not in the `SyncTable` and `AsyncTable` Protocols. The search engines follow (#577, #578), and MongoDB
   has none: a neighbour query has no portable form.
 - The search keeps the nearest rows, not the matching ones: a row without a vector (not yet embedded) or with a zero
-  vector under cosine is left out even when it matches every filter, and `recordsFiltered` is never more than
-  `top_k`.
-- Above `max_exact_rows` matching rows the nearest rows are the index's answer. Any full answer can miss some of the
-  true nearest rows, most under a filter that selects a region of the vectors. An answer the index cut short keeps
-  fewer rows. The rows can change when a filter takes the count across the bound, or when `top_k` changes. On
-  pgvector 0.8.x with its iterative scan off, which managed services ship, an answer above the bound comes back short
-  at the defaults (40 candidates for a `top_k` of 100, fewer under a filter), so such a request raises while one below
-  the bound works.
-- With SearchPanes' `cascade` or `viewTotal`, a count under a query vector is counted within the nearest rows.
-  Selecting the entry takes the nearest rows again under the new filter, so a count of 3 can be followed by up to
-  `top_k` rows.
+  vector under cosine is left out even when it matches every filter, as it has no distance to rank it by, and
+  `recordsFiltered` is never more than `top_k`, the most rows one request ranks.
+- Above `max_exact_rows` matching rows the nearest rows are the index's answer, because an exact answer measures every
+  matching row and its cost grows with their number ([decision 029](decisions/029-search-by-meaning.md)). Any full
+  answer can miss some of the true nearest rows, most under a filter that selects a region of the vectors. An answer
+  the index cut short keeps fewer rows. The rows can change when a filter takes the count across the bound, or when
+  `top_k` changes. On pgvector 0.8.x with its iterative scan off, which managed services ship, an answer above the
+  bound comes back short at the defaults (40 candidates for a `top_k` of 100, fewer under a filter), so such a request
+  raises while one below the bound works: the library sets no pgvector setting, which would change the app's own
+  vector queries too, and the error names the setting where a short page would hide it
+  ([the entry][databases-iterative-scan]).
+- With SearchPanes' `cascade` or `viewTotal`, a count under a query vector is counted within the nearest rows, as
+  every count is taken under the request's filters. Selecting the entry takes the nearest rows again under the new
+  filter, so a count of 3 can be followed by up to `top_k` rows.
+- The rows carry no score: the rank is their order while the request applies none. A score is part of the answer's
+  wire format and differs by distance and by engine; adding one later is a minor release
+  ([decision 029](decisions/029-search-by-meaning.md#settled-in-review-with-reasons-listed-in-the-release-text-when-built)).
+
+[databases-iterative-scan]: databases.md#with-pgvector-08x-a-search-by-meaning-above-max_exact_rows-can-raise-until-an-iterative-scan-is-on
 
 ## SQL
 

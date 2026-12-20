@@ -665,10 +665,10 @@ A table may declare one vector column, with its dimensions and its distance, tha
 
 The declaration is `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None,
 extension_schema=None)`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with pgvector 0.8.0 or later
-(measured on 0.8.7, tested on 1.0.0; #571 adds a 0.8.7 leg), and `DjangoTable` over it; `MongoTable` and
+(`docs/databases.md` gives the versions tested and pgvector's bounds), and `DjangoTable` over it; `MongoTable` and
 `SearchTable` have no `vector_search` (the search engines follow, #577, #578). `field` is the source's name for the
 vector column, as `Column.field` names a column's (it is never shown), and a source without it raises `SchemaError`
-when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000 (pgvector's largest),
+when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000,
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
 library's names for pgvector's `<=>`, `<->` and `<#>`. `top_k` is the most rows one request ranks, a whole number from
 1 to 1,000. `max_exact_rows` is the most rows a request may match for its nearest rows to be exact (PRD-C21); `None`,
@@ -1412,9 +1412,9 @@ PRD-F48 takes, checked as it checks them, and the rows are found again by it. Th
 without a vector column, or together with `ranked`; a vector that is not a sized, ordered iterable of real numbers (a
 `str`, `bytes`, a mapping, a set, an element that is no `numbers.Real` or is a `bool`, such as text or a nested
 sequence, is refused, with a message that names `.tolist()`; each element is read through `float()`, so a NumPy array
-passes without the library importing NumPy); a length other than `dimensions`; an element
-that is NaN, infinite, or larger in magnitude than 3.4028235e38, the largest value pgvector stores; a zero vector
-under cosine; a unique key of several columns or of a kind PRD-F48 refuses.
+passes without the library importing NumPy); a length other than `dimensions`; an element that is NaN, infinite, or
+larger in magnitude than 3.4028235e38, the largest value pgvector stores (`docs/databases.md`); a zero vector under
+cosine; a unique key of several columns or of a kind PRD-F48 refuses.
 
 - **Reason:** With a key list from outside (PRD-F48) the request's filters narrow only the keys the app found, so a
   narrow filter can leave a short or empty page while more relevant rows exist; inside the database the filters apply
@@ -1862,11 +1862,11 @@ vectors (section 5).
 
 - **Reason:** The exact rows are always right and, with an index serving the filter, cost under ~40 ms up to ~10,000
   matching rows; an approximate index under a filter can silently lose rows or come back short. pgvector 0.8.x, which
-  managed services ship, leaves its iterative scan off, so an answer holds at most `hnsw.ef_search` rows, fewer under a
-  filter: an error naming the setting is the fix, where a short page would hide it. An exact rerun above the bound has
-  no bounded cost, and a client could trigger it; the user cannot fix a short answer, so it is no user error (PRD-E2).
-  The library sets no pgvector setting: a setting changes the app's own vector queries too. The measurements are
-  [decision 029](decisions/029-search-by-meaning.md).
+  managed services ship, leaves its iterative scan off (`docs/databases.md`), so an answer holds at most
+  `hnsw.ef_search` rows, fewer under a filter: an error naming the setting is the fix, where a short page would hide it.
+  An exact rerun above the bound has no bounded cost, and a client could trigger it; the user cannot fix a short answer,
+  so it is no user error (PRD-E2). The library sets no pgvector setting: a setting changes the app's own vector queries
+  too. The measurements are [decision 029](decisions/029-search-by-meaning.md).
 - **Priority:** should
 
 ### 4.6 Errors (E)
@@ -2935,23 +2935,31 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** PostgreSQL with pgvector, and the other backends
   - **Requirement:** PRD-D25, PRD-F49
 - A row without a vector (not yet embedded, NULL) or with a zero vector under cosine is left out of a search by meaning
-  even when it matches every filter, and `recordsFiltered` is never more than `top_k`: the search keeps the nearest
-  rows, not the matching ones.
+  even when it matches every filter, as it has no distance to rank it by, and `recordsFiltered` is never more than
+  `top_k`: the search keeps the nearest rows, not the matching ones.
   - **Between:** A search by meaning and the other filters
   - **Requirement:** PRD-F49
-- Above `max_exact_rows`, the nearest rows are the index's answer: any full answer can miss some of the true nearest
+- Above `max_exact_rows`, the nearest rows are the index's answer, as an exact answer's cost grows with the matching
+  rows: any full answer can miss some of the true nearest
   rows, most under a filter that selects a region of the vectors (a mean of 65 to 86% kept in decision 029's region
   cells, and a single query kept as few as none), the rows can change when a filter takes the count across the bound
   or when `top_k` changes, and an answer the index cut short keeps fewer rows. On pgvector 0.8.x with its iterative
   scan off, which managed services ship, an answer above the bound comes back short at the defaults (40 candidates
-  for a `top_k` of 100, fewer under a filter), so such a request raises while one below the bound works.
+  for a `top_k` of 100, fewer under a filter), so such a request raises while one below the bound works: the library
+  sets no pgvector setting, which would change the app's own vector queries too, and an error names the setting where a
+  short page would hide it.
   - **Between:** A request at or below `max_exact_rows`, and one above it
   - **Requirement:** PRD-C21
 - With `cascade` or `viewTotal`, a SearchPanes `count` under a query vector is counted within the nearest rows; selecting the entry takes the nearest
   rows again under the new filter, so a `count` of 3 can be followed by up to `top_k` rows. A search value never does
-  that.
+  that. Every count is taken under the request's filters, and the query vector is one of them.
   - **Between:** A search by meaning and the other filters
   - **Requirement:** PRD-R8
+- The rows of a search by meaning carry no score: the rank is their order while the request applies none. A score is
+  part of the answer's wire format and differs by distance and by engine; adding one later is a minor release
+  (decision 029).
+  - **Between:** A search by meaning and a vector store's own answer
+  - **Requirement:** PRD-O10
 
 ## 6. Risks
 

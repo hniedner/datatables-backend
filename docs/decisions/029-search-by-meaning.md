@@ -290,16 +290,15 @@ clause in the build's PRD edit; it is no finding against `ranked`.
 - N at most 1,000, default 100; T default 10,000 (point 1 and 2); the names with the build issues. Both, and the
   first sentences of the PRD-C11 and PRD-A6 amendments (point 4), go to a fresh adversarial read first.
 
-## Open, for the owner
+## Settled after the spike
 
-- Goal 2's exception. Proposed wording: the vector parameter exists only on the tables that run the search and is not
-  in the SyncTable and AsyncTable Protocols; SQLTable on another dialect raises before any query, naming PostgreSQL
-  with pgvector; MongoTable has none; the search engines' draw follows in its own issues.
-
-Open for the build: the vector parameter's type; where the dimension comes from (declared, or a pre-query); a NaN or
-an infinity in the vector, refused before anything is sent (SQLAlchemy's exception text would carry the bound vector
-and the filter values); how the draw meets PRD-C20; reading `hnsw.iterative_scan` under an app's `SET LOCAL` and under
-a role setting made before the library loaded.
+- Goal 2's exception: the owner approved it on 2026-12-20, as PRD goal 2 words it: search by meaning exists only on
+  the tables PRD-D25 names, and is not in the SyncTable and AsyncTable Protocols. PRD-D25 holds the rest of the
+  proposal: SQLTable on another dialect raises before any query, MongoTable has none, the search engines follow.
+- What the build left open is settled in the requirements: the vector parameter's type and the refusal of a NaN, an
+  infinity or a magnitude pgvector cannot store before anything is sent (PRD-F49); the dimension declared, never read
+  per request (PRD-D25); the draw under PRD-C20 (PRD-F49, PRD-O10); the reading of the iterative-scan settings
+  (PRD-C21, and docs/databases.md on why it carries a vector cast).
 
 Not covered: a table over several indices whose `_id`s repeat (`_id` is unique per index only, so the `ids`
 query could find a foreign document); tables above 1,000,000 rows (at 20,000,000 a 0.1% filter matches 20,000 rows, above T, and the draw leans

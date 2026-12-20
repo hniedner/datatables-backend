@@ -5,6 +5,13 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Documentation
+
+- docs/usage.md shows a table that runs the search by meaning itself: the declaration, the route that passes
+  `query_vector`, each step it needs, `top_k` and `max_exact_rows`, the index, the setting pgvector 0.8.x needs and
+  the check at start-up. docs/databases.md adds pgvector's versions and bounds, and the WARNING
+  `datatables_nearest_rows_lost`; docs/differences.md gives each difference of a search by meaning its reason (#575).
+
 ## [2.0.0] - 2026-12-20
 
 This major release makes `DTResponse.to_dict()` return the answer's JSON values: the values `model_dump_json()`
