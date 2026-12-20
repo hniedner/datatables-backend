@@ -477,16 +477,166 @@ On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={
 - A table per request still works, and is needed only when the columns differ per user: building a table opens no
   connection and makes no request.
 
+## Rows found by meaning: the table runs the search
+
+On PostgreSQL with pgvector, a table whose rows hold their own vectors runs the search itself. Declare the vector
+column once, and pass the vector of the user's words to `fetch` or `fetch_sync` as `query_vector`: the rows are the
+`top_k` nearest to it among those the `base_filter`, the `scope` and every filter of the request leave, and with no
+column order in the request they come nearest first (PRD-F49, PRD-O10). The filters apply inside the search, so a
+narrow filter still shows up to `top_k` rows, where a list of keys found beforehand (the next section) keeps only the
+listed rows that pass it. The library runs no model and needs no pgvector Python package:
+
+```python
+from datatables_backend import Column
+from datatables_backend import VectorSearch
+from datatables_backend.sqlalchemy import SQLTable
+
+documents = SQLTable(
+    documents_table,  # a Table whose column `embedding` is a vector(1536) in the database
+    [Column('id'), Column('title')],
+    vector_search=VectorSearch('embedding', 1536),  # cosine, top_k=100, max_exact_rows=None (10,000)
+)
+```
+
+`VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None, extension_schema=None)` names
+the vector column as a column's `field` names its own (it is never shown), its length, and the distance its index is
+built for: `'cosine'`, `'l2'` or `'inner_product'`, pgvector's `<=>`, `<->` and `<#>`. A declaration that breaks a
+rule raises when it is built (PRD-D25). The column's SQLAlchemy type does not matter (pgvector's `Vector`, a
+reflected column, a type of your own): the library binds the query vector as text cast to pgvector's type.
+`DjangoTable` takes the same `vector_search=` ([on Django](django.md)). The route, which expects the page to send
+`order: []` (the steps below):
+
+```python
+from typing import Annotated, Any
+
+from fastapi import Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from datatables_backend.fastapi import DataTablesParams
+
+MAX_SEARCH = 255  # the most characters the library takes in a search text (PRD-F14)
+
+
+@app.post('/documents/table')
+async def documents_route(
+    params: DataTablesParams,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    tenant: Annotated[int, Depends(current_tenant)],  # from the authenticated user, never from the request
+) -> dict[str, Any]:
+    scope = documents_table.c.tenant_id == tenant
+    text = params.search.value.strip()
+    if not text or len(text) > MAX_SEARCH:
+        # No word: the table as it is. Too long: nothing is embedded, and fetch answers value_too_long
+        return (await documents.fetch(params, session, scope=scope)).to_dict()
+    vector = await embed(text)  # the app's model: 1,536 floats, a list or a NumPy array
+    params.search.value = ''  # the vector answers the text: do not also match it against the columns
+    return (await documents.fetch(params, session, scope=scope, query_vector=vector)).to_dict()
+```
+
+`fetch_sync` takes `query_vector` alike. As with a list of keys (the next section), each step is easy to miss:
+
+- **Bound the text before it is embedded**, and pass no vector when it has no word: `fetch` cannot protect the call
+  of the model, which runs before it. A text past the bound goes to `fetch` unchanged, which answers
+  `value_too_long`.
+- **Clear `params.search.value`**: the library matches the search text as always (PRD-F1), so a text left in place
+  would also have to match the columns, and rows found by meaning alone would drop out.
+- **Nearest first needs a request without an order.** DataTables sends `[[0, 'asc']]` on every request, which orders
+  the nearest rows by the first column: set `order: []` on the page, or `params.order = []` in the route to keep the
+  nearest first whatever the page sends. A click on a header then orders the nearest rows by that column (the
+  next section's steps say how DataTables and SvelteDT clear an order again).
+- **The vector has the declared length**, and its elements are finite real numbers. The app's mistakes raise
+  `TypeError` or `ValueError` before anything is queried, and the message never quotes the vector: another length
+  than `dimensions` (a model changed, the declaration not), text, a nested list, or a zero vector under cosine. Every
+  rule is in PRD-F49.
+
+How many rows, and how exact:
+
+- **`top_k`** (1 to 1,000) is the most rows one request keeps: `recordsFiltered` is their number, never more, and the
+  pages run through them. A user sees other rows by narrowing the filters, which the nearest rows are then drawn
+  under; an app whose users page further declares a larger `top_k`.
+- **`max_exact_rows`** (10,000 by default, at least `top_k`) decides how the nearest rows are found. When at most that
+  many rows with a vector match the request's filters, every one of them is measured and sorted: the answer is exact,
+  and needs no vector index (PRD-C21). Above it, the database answers with its vector index, which is fast and may
+  miss some of the true nearest rows, most under a filter that selects a region of the vectors. Raise the bound when
+  exact answers matter more than the cost of sorting that many distances, and lower it when that sort is too slow
+  (with an index serving the filters, under about 40 ms up to 10,000 matching rows,
+  [decision 029](decisions/029-search-by-meaning.md)).
+- **The index.** Above `max_exact_rows`, create the index for the declared distance, or each request reads and sorts
+  every matching row: `CREATE INDEX ON documents USING hnsw (embedding vector_cosine_ops);` (`vector_l2_ops` for `'l2'`,
+  `vector_ip_ops` for `'inner_product'`). An index holds at most 2,000 dimensions
+  ([the entry](databases.md#pgvector-the-versions-the-library-takes-and-the-bounds-it-checks)).
+- **pgvector before 1.0.0 needs one setting**, a setup step, not a fix for a rare case: at 0.8.x's defaults, which
+  managed services ship, the index answers at most 40 rows (`hnsw.ef_search`), fewer under a filter, so with the default
+  `top_k` of 100 every request above `max_exact_rows` raises `SchemaError`, unfiltered ones too. Turn the setting on
+  for the database (as its owner; `app` stands for its name) or for the role the app logs in as
+  (`ALTER ROLE app_user SET ...`), in two statements of one session, then reconnect:
+
+  ```sql
+  SELECT CAST('[0]' AS vector);  -- extensions.vector with extension_schema='extensions'
+  ALTER DATABASE app SET hnsw.iterative_scan = strict_order;
+  ```
+
+  Until a session has used the vector type, PostgreSQL refuses the setting to a role without superuser. The check
+  below, and the error itself, give both statements with your role's and database's names.
+
+  The setting also applies to the app's own vector queries ([the entry][databases-iterative-scan] says why
+  `strict_order`, and when a request still comes back short). pgvector 1.0.0 has it on already. The library sets no
+  pgvector setting itself.
+
+Check the declaration once, at start-up, as the next lines do; nothing else depends on it:
+
+```python
+async with engine.connect() as connection:  # check_vector_search_sync on a sync Connection or Session
+    if not await documents.check_vector_search(connection):
+        ...  # it logged a WARNING: a missing or unchecked index costs speed; requests still work
+```
+
+It reads only the catalogue and the settings. One `SchemaError` lists everything by which a request can raise: a
+database other than PostgreSQL, no pgvector or one before 0.8.0, the extension in another schema than `extension_schema`
+(or, with none declared, in one the search_path does not reach), a vector column that is missing or is no `vector` of
+`dimensions`, and both iterative scans off, with the statements above. The last is reported whatever the table's size
+and index, so on 0.8.x it fails while a small table's requests still work: they raise only once more than
+`max_exact_rows` rows match a request. One WARNING on the `datatables_backend` logger, `datatables_vector_search_check`,
+names each finding that costs speed or that it could not check: no index on the column, an index for another distance,
+an index whose own iterative scan is off while the other's is on, a column declared `vector` without dimensions, a
+source that is no table (a join, a select, an alias) or a view. It returns `False` exactly when it logged a WARNING, and
+`True` when it found nothing (PRD-D25).
+
+While the app runs, two WARNINGs on the `datatables_backend` logger tell of a page with fewer rows than expected:
+`datatables_nearest_rows_short`, an index answer above the bound with fewer than `top_k` rows (PRD-C21), and
+`datatables_nearest_rows_lost`, nearest rows the page could not find again by the key
+([the entry](databases.md#a-nearest-row-the-page-cannot-find-again-is-logged-as-lost)).
+
+The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
+
+- Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, and `DjangoTable` over it. On another database a
+  request with a query vector raises `SchemaError` before any query, after the app's own mistakes above, so the
+  app's tests on SQLite find those. The search engines follow in a later release; `query_vector` is not in the
+  `SyncTable` and `AsyncTable` Protocols.
+- A row without a vector (not yet embedded, NULL), or with a zero vector under cosine, is never found by meaning,
+  however well it matches the filters.
+- The rows carry no score: the rank is their order while the request applies none.
+- A `halfvec` column is not taken yet, and `ranked` and `query_vector` are not passed together (`TypeError`).
+- The unique key is one column of the kinds `ranked` takes (whole numbers, text, UUIDs): the rows are found again by
+  it, and another key raises at `fetch` (PRD-F49).
+- With SearchPanes' `cascade` or `viewTotal`, a count is taken within the nearest rows, and a click on the entry
+  takes the nearest rows again under the new filter: a count of 3 can be followed by up to `top_k` rows.
+- If pgvector is installed in a schema the search_path does not reach, declare it:
+  `VectorSearch('embedding', 1536, extension_schema='extensions')`.
+
+[databases-iterative-scan]: databases.md#with-pgvector-08x-a-search-by-meaning-above-max_exact_rows-can-raise-until-an-iterative-scan-is-on
+
 ## Rows found by meaning: pass their keys to `fetch`
 
-A semantic search (an embedding model with pgvector, a vector database, an OpenSearch k-NN query) answers with the
-keys of the rows it found, best first. Pass them to `fetch` or `fetch_sync` as `ranked`: the rows are those whose
-unique key the list holds (on SQL the primary key, or the column `unique_key=` names; on OpenSearch the `unique_key`
-column; on MongoDB `_id`, or the column `unique_key=` names), under the `base_filter`, the `scope` and every filter of the request, and with no column order in
-the request they come in the list's order (PRD-F48, PRD-O9). It is a filter, not a scope: `recordsTotal` stays the
-table's, and the filtered count and SearchPanes' counts are taken under the list. An empty list, a search that found
-nothing, shows no row; `None` is no list. Every table takes it, `SQLTable`, `DjangoTable`, `SearchTable` and
-`MongoTable`. The library runs no model, so the route runs the search and hands over the keys:
+A semantic search that runs elsewhere (a vector database, an OpenSearch k-NN query, pgvector over passages in a table of
+their own) answers with the keys of the rows it found, best first. Pass them to `fetch` or `fetch_sync` as `ranked`: the
+rows are those whose unique key the list holds (on SQL the primary key, or the column `unique_key=` names; on OpenSearch
+the `unique_key` column; on MongoDB `_id`, or the column `unique_key=` names), under the `base_filter`, the `scope` and
+every filter of the request, and with no column order in the request they come in the list's order (PRD-F48, PRD-O9). It
+is a filter, not a scope: `recordsTotal` stays the table's, and the filtered count and SearchPanes' counts are taken
+under the list. An empty list, a search that found nothing, shows no row; `None` is no list. Every table takes it,
+`SQLTable`, `DjangoTable`, `SearchTable` and `MongoTable`. The library runs no model, so the route runs the search and
+hands over the keys:
 
 ```python
 from typing import Annotated, Any
@@ -546,8 +696,8 @@ async def documents_route(
   different list on the next page.
 
 With pgvector the search runs on the same session, in the same transaction as the table's queries. A sketch, with
-`embed` the app's model and `chunks` a table of passages, their document and tenant, and their vectors (not run here;
-CI has no pgvector):
+`embed` the app's model and `chunks` a table of passages, their document and tenant, and their vectors (not run
+here):
 
 ```python
 async def nearest_keys(session: AsyncSession, text: str, tenant: int, limit: int) -> list[int]:
