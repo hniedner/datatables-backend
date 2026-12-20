@@ -2285,3 +2285,164 @@ def test_only_the_pane_searchpanes_last_names_leaves_out_its_own_selection_on_th
     response = panes_table().fetch_sync(params, panes_client)
     assert colour_and_active_counts(response) == LAST_PANE_COUNTS[expected]
     assert found(response) == ['1']
+
+
+# -- TEMPORARY: the measurement of #551 point 7 (M1 to M3), removed before the pull request is ready ---
+
+MEASURE_INDEX = 'dtb-test-measure-551'  # owned by these temporary tests: deleted first and after
+MEASURE_KEYS = [f'k{number:03}' for number in range(256)]
+MEASURE_FILLER = 50_000
+#: Documents whose source differs from what the cluster indexes: each (field, key sent, document id)
+COERCED = [
+    ('n', 5005, 'c1'),  # source "5005" in a long field
+    ('n', 5006, 'c2'),  # source 5006.0 in a long field
+    ('id', '123', 'c3'),  # source the number 123 in a keyword field
+    ('id', 'c4', 'c4'),  # source a one-element array
+    ('kn', 'mixed', 'c5'),  # source "MiXeD" under a lowercase normalizer
+    ('kn', 'mixed', 'c8'),  # source "mixed": two documents match the one key
+    ('id', 'a\x00b', 'c6'),  # a NUL in a keyword key
+    ('u', 2**64 - 1, 'c7'),  # the largest unsigned_long
+]
+
+
+def filler(start: int, stop: int) -> list[dict[str, Any]]:
+    """The bulk lines of the filler documents ``start`` to ``stop - 1``."""
+    lines: list[dict[str, Any]] = []
+    for number in range(start, stop):
+        lines += [{'index': {'_index': MEASURE_INDEX, '_id': f'f{number}'}}, {'id': f'f{number}', 'n': -number}]
+    return lines
+
+
+@pytest.fixture(scope='module')
+def measure_client() -> Iterator[SearchClient]:
+    client = search_client()
+    if client.indices.exists(index=MEASURE_INDEX):
+        client.indices.delete(index=MEASURE_INDEX)
+    settings = {**SETTINGS, 'analysis': {'normalizer': {'low': {'type': 'custom', 'filter': ['lowercase']}}}}
+    mapping = {
+        'properties': {
+            'id': {'type': 'keyword'},
+            'kn': {'type': 'keyword', 'normalizer': 'low'},
+            'n': {'type': 'long'},
+            'u': {'type': 'unsigned_long'},
+            'title': KEYWORD_TEXT,
+        }
+    }
+    client.indices.create(index=MEASURE_INDEX, body={'mappings': mapping, 'settings': settings})
+    for number, key in enumerate(MEASURE_KEYS):
+        client.index(index=MEASURE_INDEX, id=key, body={'id': key, 'n': number, 'u': number, 'title': 'x'})
+    sources: dict[str, dict[str, Any]] = {
+        'c1': {'id': 'c1', 'n': '5005'},
+        'c2': {'id': 'c2', 'n': 5006.0},
+        'c3': {'id': 123},
+        'c4': {'id': ['c4']},
+        'c5': {'id': 'c5', 'kn': 'MiXeD'},
+        'c8': {'id': 'c8', 'kn': 'mixed'},
+        'c6': {'id': 'a\x00b'},
+        'c7': {'id': 'c7', 'u': 2**64 - 1},
+    }
+    for document, source in sources.items():
+        client.index(index=MEASURE_INDEX, id=document, body=source)
+    for chunk in range(0, MEASURE_FILLER, 5000):  # documents no key matches, so the timing sees a larger index
+        lines = filler(chunk, min(chunk + 5000, MEASURE_FILLER))
+        bulk: Any = client.bulk  # elasticsearch-py names the body `operations`
+        assert not (bulk(operations=lines) if ELASTIC else bulk(body=lines))['errors']
+    client.indices.refresh(index=MEASURE_INDEX)
+    yield client
+    client.indices.delete(index=MEASURE_INDEX)
+    client.close()
+
+
+def named_terms(field: str, keys: list[Any]) -> dict[str, Any]:
+    should = [{'term': {field: {'value': key, '_name': f'dtb_ranked_{place}'}}} for place, key in enumerate(keys)]
+    return {'bool': {'should': should, 'minimum_should_match': 1}}
+
+
+def search_body(clause: dict[str, Any], size: int = 400) -> dict[str, Any]:
+    return {'query': {'bool': {'must': [clause]}}, 'size': size, 'sort': [{'id': 'asc'}], 'track_total_hits': True}
+
+
+def named(answer: Any) -> dict[str, list[str]]:
+    """Each hit's document id and the names it matched."""
+    return {hit['_id']: sorted(hit.get('matched_queries') or []) for hit in answer['hits']['hits']}
+
+
+async def test_measure_551_m1_matched_queries(measure_client: SearchClient):
+    """M1: every hit of 256 named `term` clauses names its key, through both clients, and the sources that differ
+    from what is indexed name theirs too."""
+    async_client = async_search_client()
+    try:
+        body = search_body(named_terms('id', MEASURE_KEYS))
+        expected = {key: [f'dtb_ranked_{place}'] for place, key in enumerate(MEASURE_KEYS)}
+        assert named(measure_client.search(index=MEASURE_INDEX, body=body)) == expected
+        assert named(await async_client.search(index=MEASURE_INDEX, body=body)) == expected
+        found: dict[str, Any] = {}
+        for field, key, document in COERCED:
+            body = search_body(named_terms(field, [key]))
+            sync = named(measure_client.search(index=MEASURE_INDEX, body=body))
+            fetched = named(await async_client.search(index=MEASURE_INDEX, body=body))
+            found[document] = (sync.get(document), fetched.get(document), sorted(sync))
+        assert all(sync == fetched == ['dtb_ranked_0'] for sync, fetched, _ in found.values()), found
+    finally:
+        await async_client.close()
+
+
+class Recorder:
+    """A sync client that sends each call to ``client`` and keeps each search body."""
+
+    def __init__(self, client: SearchClient) -> None:
+        self.client = client
+        self.sent: list[dict[str, Any]] = []
+
+    def search(self, *, index: str, body: dict[str, Any]) -> Any:
+        self.sent.append(body)
+        return self.client.search(index=index, body=body)
+
+    def count(self, *, index: str, body: dict[str, Any]) -> Any:
+        return self.client.count(index=index, body=body)
+
+
+def with_others(client: SearchClient, others: int) -> str:
+    """The library's search of one word over ``others`` columns, with 256 named `term` clauses beside it."""
+    columns = [IndexColumn(f't{number}', field='title') for number in range(others)]
+    recorder = Recorder(client)
+    table = SearchTable(MEASURE_INDEX, columns, unique_key='t0')
+    assert table.fetch_sync(request(*[c.name for c in columns], search={'value': 'x'}), recorder).error is None
+    first = recorder.sent[0]
+    body = {**first, 'query': {'bool': {'must': [first['query'], named_terms('id', MEASURE_KEYS)]}}}
+    try:
+        answer = client.search(index=MEASURE_INDEX, body=body)
+    except Exception as error:  # the margin is reported, not asserted, beyond the budget
+        return f'{others}+256 refused: {type(error).__name__} {str(error)[:160]}'
+    return f'{others}+256 answered ({answer["hits"]["total"]["value"]} hits)'
+
+
+def timing(client: SearchClient, name: str, clause: dict[str, Any], size: int) -> str:
+    """The median and 90th percentile of `took` and of the wall time of 40 searches of ``clause`` reading ``size``."""
+    took: list[float] = []
+    wall: list[float] = []
+    for _ in range(40):
+        started = time.perf_counter()
+        answer = client.search(index=MEASURE_INDEX, body=search_body(clause, size))
+        wall.append((time.perf_counter() - started) * 1000)
+        took.append(answer['took'])
+    took.sort()
+    wall.sort()
+    return (
+        f'{name} size {size}: took median {took[20]} ms p90 {took[36]}; wall median {wall[20]:.1f} ms p90 '
+        f'{wall[36]:.1f}'
+    )
+
+
+def test_measure_551_m2_and_m3(measure_client: SearchClient):
+    """M2: the budget's request of 704 conditions with 256 named `term` clauses is answered (and, for the margin, 960
+    with 256). M3: the median `took` and wall time of 256 named `term` clauses against one `terms` of 256 keys, each
+    reading 256 hits and the window of 10,000, over 50,000 more documents no key matches."""
+    report = [with_others(measure_client, others) for others in (704, 960)]
+    assert report[0].startswith('704+256 answered'), report
+    named_clause = named_terms('id', MEASURE_KEYS)
+    report.append(timing(measure_client, 'named', named_clause, 256))
+    report.append(timing(measure_client, 'named', named_clause, 10_000))
+    report.append(timing(measure_client, 'terms', {'terms': {'id': MEASURE_KEYS}}, 256))
+    report.append(timing(measure_client, 'terms', {'terms': {'id': MEASURE_KEYS}}, 10_000))
+    pytest.skip('MEASURED #551 ' + ' | '.join(report))
