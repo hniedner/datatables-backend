@@ -13,20 +13,23 @@ past 9999).
 
 ## Search by meaning
 
-- Only `SQLTable` on PostgreSQL with pgvector, `DjangoTable` over it, and `SearchTable` on OpenSearch run a search by
-  meaning (`query_vector`), which is not in the `SyncTable` and `AsyncTable` Protocols. Elasticsearch follows (#578),
-  and MongoDB has none: a neighbour query has no portable form.
-- On OpenSearch the nearest documents are the engine's answer at every size: the library has no exact side there, so
+- Only `SQLTable` on PostgreSQL with pgvector, `DjangoTable` over it, and `SearchTable` on OpenSearch and
+  Elasticsearch run a search by meaning (`query_vector`), which is not in the `SyncTable` and `AsyncTable` Protocols.
+  MongoDB has none: its neighbour query has no portable form.
+- On the search engines the nearest documents are the engine's answer at every size: the library has no exact side there, so
   `max_exact_rows` raises when the table is built. An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
   ([decision 029](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)), a cut answer looks the same as
   fewer matches.
-- On OpenSearch the nearest documents are found again by `_id`, which is unique per index only: over several indices
+- On the search engines the nearest documents are found again by `_id`, which is unique per index only: over several indices
   whose `_id`s repeat, a document that shares a nearest one's `_id` and passes the request's filters can take its
   place on the page and in the counts, unnoticed (one outside the scope never does). Telling them apart needs the index
   in every query of the page, which this release does not send.
-- On OpenSearch the mapping's space ranks the documents, and no request names `distance`: a `distance` the mapping
-  contradicts goes unnoticed until `check_vector_search` runs, which raises for it.
+- On the search engines the mapping's space or similarity ranks the documents, and no request names `distance`: a
+  `distance` the mapping contradicts goes unnoticed until `check_vector_search` runs, which raises for it.
+- On Elasticsearch a `dot_product` field takes unit-length vectors only, and Elasticsearch refuses a query vector of
+  another length with its own error, the one mistake the library leaves to the engine: a request reads no mapping, so
+  the library cannot know the field's similarity per request.
 - The search keeps the nearest rows, not the matching ones: a row without a vector (not yet embedded) or with a zero
   vector under cosine is left out even when it matches every filter, as it has no distance to rank it by, and
   `recordsFiltered` is never more than `top_k`, the most rows one request ranks.

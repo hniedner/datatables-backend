@@ -849,17 +849,26 @@ values, and it sees nothing else.
   is an aggregation on that search or a `_count` of it, which count the same. A draw of fewer than `top_k` hits is
   kept as found: without a count of the matching documents, a cut answer looks the same as fewer matches. The
   `nmslib` engine refuses a filter inside the `knn` clause, so `check_vector_search` reports it. A field mapped
-  without a space ranks by the index's default (`l2`), and an older index may set it as `index.knn.space_type`, which
-  the field mapping does not show: the check then logs that `distance` is not checked. A field a trained model maps
-(`model_id`) shows no dimension either, and the check logs that `dimensions` is not checked.
+  without a space ranks by the engine's default (`l2`, as documented), which its mapping does not report, even read
+  with its defaults: on 3.10.0 those name it `undefined`, name an unset method `null` and spell the data type `FLOAT`,
+  and 2.19.7 answers a 404 for such a field when the defaults are asked for. The check reads the mapping without
+  them, and logs that `distance` is not checked. An older index may set the space as
+  `index.knn.space_type`, which the field mapping does not show either. A field a trained model maps (`model_id`)
+  shows no dimension, and the check logs that `dimensions` is not checked.
 - **What to do:** index the vector field with `lucene` (recall 0.98 to 1.0 under every filter measured) or `faiss`
-  (0.84 at `k` 1,000 unfiltered and at `k` 100 under a 10% filter, the lowest cells), and declare `distance` as the mapping's space; run `check_vector_search` at start-up.
+  (0.84 at `k` 1,000 unfiltered and at `k` 100 under a 10% filter, the lowest cells), map its space, and declare
+  `distance` as that space; run `check_vector_search` at start-up.
 - **How it is known:** MEASURED in decision 029's spike on 100,000 documents
   ([the section](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)): the recall by engine, the
   aggregation and `_count` of a `knn` search counting `k` times the shards, and the sort by `_score` and the key
   ordering every run of equal scores (219 of 219). CI's OpenSearch legs (3.10.0, 2.19.7) run the draw, a filter
-  inside it, a client order and the check on `dtb-test-docs-vector` (`tests/test_opensearch_live.py`). That `nmslib`
-  refuses the filter, and which mappings report no space or no dimension, are INFERRED from OpenSearch's documentation, not run.
+  inside it, a client order and the check on `dtb-test-docs-vector` (`tests/test_opensearch_live.py`). MEASURED by
+  CI on 3.10.0 (PR #597's first run): `get_field_mapping` with `include_defaults` answers a `knn_vector` mapped by its
+  length alone with `space_type` and `engine` `undefined`, `method` `null` and `data_type` `FLOAT`, and a field that
+  declares its method also with the top-level `undefined`s; on 2.19.7 the same call answered 404 `{}` for the field
+  mapped by its length alone, whose cause was not looked into; the live test of a field mapped by its length alone keeps
+  the "not checked" answer on both OpenSearch legs. That `nmslib` refuses the filter, the default `l2`, and a trained
+  model's mapping are INFERRED from OpenSearch's documentation, not run.
 - **Requirement:** PRD-D25, PRD-F49, PRD-C21.
 
 ### Sorting on the document `_id` is deprecated
@@ -1435,6 +1444,27 @@ with Elasticsearch's answers.
   https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-field-caps). The 403 path and its message:
   pinned by `tests/test_opensearch_mapping.py` (SPEC-L1.8).
 - **Requirement:** PRD-D8.
+
+### A search by meaning considers twice `top_k` candidates, and `dot_product` takes unit-length vectors only
+
+- **What you see:** with a query vector (PRD-F49) the draw is a top-level `knn` of `k` = `top_k` with
+  `num_candidates` = `min(max(2 × top_k, 100), 10,000)`, the candidates each shard considers. Elasticsearch refuses
+  `num_candidates` below `k`, and its API reference states no default; the library sets it, so that the figure that was
+  measured is the one sent. `hits.total` reports `k`, so the count is the hits' number, as on OpenSearch. A
+  `dense_vector` under `dot_product` takes unit-length vectors only, indexed and queried: Elasticsearch refuses a query
+  vector of another length with its own error, which the library does not check before, since a request reads no
+  mapping; `max_inner_product` has no such rule and ranks by the same product. `cosine` is the default similarity of a
+  float field, and `index: true` its default. `bfloat16` (9.3) stores floats of less precision and is taken as
+  `float`; `byte` and `bit` are findings of `check_vector_search`. Its 403 names `view_index_metadata`.
+- **What to do:** declare `distance='inner_product'` for `max_inner_product` or `dot_product`, and under `dot_product`
+  pass a normalised vector; run `check_vector_search` at start-up.
+- **How it is known:** MEASURED in decision 029's spike on Elasticsearch 9.5.7 with the default `bbq_hnsw` at 768
+  dimensions, with that `num_candidates`: recall 0.96 to 1.0, `num_candidates` below `k` refused, `hits.total` of `k`
+  ([the section](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)). CI's Elasticsearch legs (9.5.7,
+  8.19.26) run the draw, a filter inside it, a client order and the check on `dtb-test-docs-vector`. The `dot_product`
+  rule, the defaults, `bfloat16` and the privilege are READ 2026-12-20 from Elasticsearch's `dense_vector` page and
+  the get field mapping API reference; that `bfloat16` takes a query vector of floats is INFERRED, not run.
+- **Requirement:** PRD-D25, PRD-F49, PRD-C21.
 
 ### Not tested: security, Serverless, Elastic Cloud and cross-cluster search
 

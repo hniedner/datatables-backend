@@ -666,7 +666,7 @@ A table may declare one vector column, with its dimensions and its distance, tha
 The declaration is `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None,
 extension_schema=None, vector_type='vector')`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with
 pgvector 0.8.0 or later (`docs/databases.md` gives the versions tested and pgvector's bounds), and `DjangoTable` over
-it; `SearchTable` takes it on OpenSearch (Elasticsearch follows, #578), and `MongoTable` has none. `field` is the
+it; `SearchTable` takes it on OpenSearch and Elasticsearch, and `MongoTable` has none. `field` is the
 source's name for the vector column, as `Column.field` names a column's (it is never shown), and a source without it
 raises `SchemaError` when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000,
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
@@ -686,14 +686,15 @@ unset, fails in the database at the first request, as any schema mistake the sou
 declaration check reports each. The library needs no pgvector Python package, creates no extension and no index, and
 sets no pgvector setting.
 
-On `SearchTable`, `field` is the mapping's name of a `knn_vector` field, and `dimensions` and `distance` are the
-mapping's: `'cosine'`, `'l2'` and `'inner_product'` are OpenSearch's spaces `cosinesimil`, `l2` and `innerproduct`. No
-request names the distance, as the mapping's space ranks, so a `distance` the mapping contradicts goes unnoticed
+On `SearchTable`, `field` is the mapping's name of a `knn_vector` field (OpenSearch) or a `dense_vector` field
+(Elasticsearch), and `dimensions` and `distance` are the mapping's: `'cosine'`, `'l2'` and `'inner_product'` are
+OpenSearch's spaces `cosinesimil`, `l2` and `innerproduct`, and Elasticsearch's similarities `cosine`, `l2_norm`, and
+`max_inner_product` or `dot_product`. No request names the distance, as the mapping's space ranks, so a `distance` the mapping contradicts goes unnoticed
 without the check: the rows come ranked by the mapping's space. A set `max_exact_rows` or `extension_schema`,
 `vector_type='halfvec'`, a `top_k` above `max_result_window`, or `field` `_id` raises `ValueError` when the table is
 built: the engines have no exact side in this release (PRD-C21). The rows are found again by the hit's `_id`, so any
-`unique_key` serves, one of several columns included. A `fetch` with a query vector and an Elasticsearch client raises
-`SchemaError` before any request (#578).
+`unique_key` serves, one of several columns included. Which engine a client serves is told by its library
+(elasticsearch-py serves Elasticsearch alone), and the nearest-rows query is written in that engine's form.
 
 The declaration check is `SQLTable.check_vector_search(source)` (`check_vector_search_sync` for a sync source). It is
 optional, reads only the catalogue and the settings, and nothing else depends on it. It raises one `SchemaError` that
@@ -722,16 +723,20 @@ forward path, an annotation or a model whose `db_table` is quoted already (Djang
 that is no `Table`, whose type and index are not checked (one WARNING).
 
 `SearchTable.check_vector_search(client)` (`check_vector_search_sync` with a sync client) reads the vector field's
-mapping in every index the table's `index` names, through `indices.get_field_mapping` (the clients
+mapping (on Elasticsearch with its defaults) in every index the table's `index` names, through `indices.get_field_mapping` (the clients
 `AsyncVectorMappingClient` and `VectorMappingClient`). It raises one `SchemaError` that lists every finding by which a
 request would raise, and every one the mapping contradicts the declaration by, each with the declaration that fits, as
 `check_mapping` does (PRD-D8): an `index` that matches no index, a field that is not mapped or not a `knn_vector`, other
 dimensions, a `data_type` other than `float`, the `nmslib` engine (which refuses a filter inside the nearest-rows query),
 another space than `distance` names (with the `distance=` that fits, or for a space the library has no name for, the
-three it takes), and a field mapped two ways across the indices (naming how each index maps it); an Elasticsearch
-client raises `SchemaError` before any call (#578).
+three it takes), and a field mapped two ways across the indices (naming how each index maps it). On Elasticsearch the
+findings are a field that is not mapped or not a `dense_vector`, other `dims`, an `element_type` that holds no floats (`byte`, `bit`), a
+field mapped `index: false` (no nearest-rows query reaches it), another similarity than `distance` names (with the
+`distance=` that fits; `'inner_product'` fits both `max_inner_product` and `dot_product`), and a field mapped two ways.
 A refusal of the call (403) logs one WARNING that names the index, as `check_mapping` does, and a mapping that reports
-no space (an older index that sets it as `index.knn.space_type`) or no dimension (a trained model's, `model_id`) logs
+no space or similarity (an OpenSearch field mapped without a space, whose default its mapping does not report, or an
+older index that sets it as `index.knn.space_type`) or no dimension (a trained
+model's, `model_id`, or an Elasticsearch field whose `dims` the first document sets) logs
 a WARNING for each index and each, that `distance` or `dimensions` is not checked. It
 returns False exactly when it logged a WARNING and True when it found nothing; a table without `vector_search` raises
 `TypeError`.
@@ -1460,7 +1465,9 @@ read through `float()`, so a NumPy array passes without the library importing Nu
 an element that is NaN, infinite, or larger in magnitude than 3.4028235e38, the largest single-precision number, in
 which pgvector and the search engines store a vector (`docs/databases.md`), or under `vector_type='halfvec'` one that pgvector's `halfvec` cannot hold (beyond 65,504 once
 pgvector has rounded it to float4 and then to half precision, as it does); a vector that is the zero vector under cosine
-once rounded so; on SQL a unique key of several columns or of a kind PRD-F48 refuses.
+once rounded so; on SQL a unique key of several columns or of a kind PRD-F48 refuses. One mistake is the engine's to
+refuse, as a request reads no mapping: Elasticsearch's `dot_product` similarity takes unit-length vectors only, and
+refuses a query vector of another length with its own error (`docs/databases.md`).
 
 - **Reason:** With a key list from outside (PRD-F48) the request's filters narrow only the keys the app found, so a
   narrow filter can leave a short or empty page while more relevant rows exist; inside the database the filters apply
@@ -1907,7 +1914,8 @@ bound, any full answer can miss some of the true nearest rows, most under a filt
 vectors (section 5).
 
 On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query of `top_k`, the
-request's filters inside it, sorted by the score and then the unique key, whose hits are the rows kept. An answer of
+request's filters inside it, sorted by the score and then the unique key, whose hits are the rows kept. On Elasticsearch
+it considers `min(max(2 × top_k, 100), 10,000)` candidates (`num_candidates`, measured in decision 029). An answer of
 fewer than `top_k` hits is not told from fewer matching documents, so it raises nothing and logs nothing. Two copies of
 a shard can answer an approximate query differently (the engine's tool is `preference`), and Faiss's recall is lower
 than Lucene's (decision 029).
@@ -2981,10 +2989,9 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** `DjangoTable` and `SQLTable`
   - **Requirement:** PRD-J1, PRD-C18
 - A search by meaning (PRD-F49) exists only on a table that declares a vector column, and only `SQLTable` on
-  PostgreSQL with pgvector and `DjangoTable` over it take one; it is not in the `SyncTable` and `AsyncTable`
-  Protocols. A vector search engine's neighbour query has no portable form, and the search engines follow (#577,
-  #578).
-  - **Between:** PostgreSQL with pgvector, and the other backends
+  PostgreSQL with pgvector, `DjangoTable` over it, and `SearchTable` on OpenSearch and Elasticsearch take one; it is
+  not in the `SyncTable` and `AsyncTable` Protocols. MongoDB has none: its neighbour query has no portable form.
+  - **Between:** MongoDB, and the other backends
   - **Requirement:** PRD-D25, PRD-F49
 - A row without a vector (not yet embedded, NULL) or with a zero vector under cosine is left out of a search by meaning
   even when it matches every filter, as it has no distance to rank it by, and `recordsFiltered` is never more than
