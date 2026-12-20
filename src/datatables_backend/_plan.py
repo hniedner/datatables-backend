@@ -1015,7 +1015,10 @@ def _real_number(place: int, value: object) -> float:
             if isinstance(value, bool)
             else f'of type {type(value).__name__}, which is no real number'
         )
-        raise TypeError(f'query_vector[{place}] is {kind}: pass a list of floats, such as array.tolist() for an array.')
+        raise TypeError(
+            f'query_vector[{place}] is {kind}: pass a list of floats, such as array.tolist() for an array of numbers '
+            '(an array of bools converted to floats first).'
+        )
     try:
         return float(value)
     except OverflowError:

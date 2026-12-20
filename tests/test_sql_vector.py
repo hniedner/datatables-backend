@@ -23,8 +23,7 @@ the second part; the first part's are never created, so a refusal that came afte
 missing table too.
 
 Until a part of #553 lands, its tests are strict xfails naming it: #571 the short answer above `max_exact_rows`, #572
-SearchPanes, #573 DjangoTable's query vector and `extension_schema`'s statements (the reference property's bounded leg
-holds PRD-C20 with a query vector). The tests of #571 assert on what `raised` returns, never with `pytest.raises`, so an answer where #571
+SearchPanes, #573 DjangoTable's query vector and `extension_schema`'s statements. The tests of #571 assert on what `raised` returns, never with `pytest.raises`, so an answer where #571
 raises fails by the `AssertionError` its xfail names.
 """
 
@@ -364,8 +363,9 @@ def numpy_or_skip() -> Any:
 async def test_a_numpy_array_passes_as_its_floats_do(memory: Sessions, dtype: str):
     """PRD-F49 (#570): a NumPy array of each scalar type NumPy registers as `numbers.Real` passes every rule through
     `fetch_sync` and `fetch`, reaching SQLite's refusal of the dialect with the message a list of floats gets, though
-    the library imports no NumPy. Catches an array refused for being no list or tuple, and its elements refused for
-    being no `float`."""
+    the library imports no NumPy. `Floats` (`ACCEPTED`) holds the same for a stand-in on every leg; this one catches
+    a NumPy release whose scalar types no longer register as `numbers.Real` (float16 and int64 included), which would
+    refuse every NumPy array PRD-F49 accepts."""
     numpy = numpy_or_skip()
     table = searching()
     plain = await refusals(table, memory, SchemaError, lambda: nearest([1.0, 2.0, 3.0]))
@@ -379,6 +379,16 @@ async def test_a_numpy_array_of_bools_is_refused_naming_tolist(memory: Sessions)
     numpy = numpy_or_skip()
     for raised in await refusals(searching(), memory, TypeError, lambda: nearest(numpy.array([True, False, True]))):
         assert '.tolist()' in str(raised.value), str(raised.value)
+
+
+async def test_an_empty_cache_namespace_beside_a_query_vector_is_refused_before_the_dialect(memory: Sessions):
+    """PRD-D25: an empty `cache_namespace` is the app's mistake too, so beside a query vector on SQLite it raises its
+    `ValueError` from `fetch_sync` and `fetch`, not the dialect's `SchemaError`. Catches the dialect checked first,
+    which hides the mistake from the app's tests on SQLite."""
+    for raised in await refusals(
+        searching(), memory, ValueError, lambda: {**nearest([1, 2, 3]), 'cache_namespace': ''}
+    ):
+        assert 'cache_namespace' in str(raised.value), str(raised.value)
 
 
 #: A table keyed by two columns; never created
@@ -435,6 +445,11 @@ VECTOR_MISTAKES = [
     pytest.param(VectorMistake(lambda: {0: 1.0, 1: 2.0, 2: 3.0}, TypeError, ('dict',)), id='a mapping'),
     pytest.param(VectorMistake(lambda: {1.0, 2.0, 3.0}, TypeError, ('set',)), id='a set, which has no order'),
     pytest.param(VectorMistake(lambda: frozenset({1.0, 2.0, 3.0}), TypeError, ('frozenset',)), id='a frozenset'),
+    pytest.param(VectorMistake(lambda: bytearray(b'abc'), TypeError, ('bytearray',)), id='a bytearray'),
+    pytest.param(
+        VectorMistake(lambda: memoryview(b'abc'), TypeError, ('memoryview',)),
+        id='a memoryview, as psycopg2 reads a bytea',
+    ),
     pytest.param(
         VectorMistake(lambda: [1.0, '1.5', 2.0], TypeError, ('str', '.tolist()')), id='an element of text float() reads'
     ),
@@ -462,6 +477,10 @@ VECTOR_MISTAKES = [
     pytest.param(
         VectorMistake(secret(-ABOVE, 1.0), ValueError, ('3.40282',), unsaid=(repr(-ABOVE),)),
         id='the next float below the largest negative one',
+    ),
+    pytest.param(
+        VectorMistake(lambda: [0.123456789, 10**400, 1.0], ValueError, ('3.40282',)),
+        id='a whole number too large for a float',
     ),
     pytest.param(VectorMistake(lambda: [0.0, -0.0, 0], ValueError, ('cosine',)), id='a zero vector under cosine'),
     pytest.param(
@@ -576,21 +595,27 @@ async def set_locally_async(async_session: AsyncSession, settings: dict[str, str
         await async_session.execute(SET_LOCALLY, {'name': name, 'value': value})
 
 
-def rebuilt_until[T](session: Session, index: str, draw: Callable[[], T], holds: Callable[[T], bool], why: str) -> T:
-    """What ``draw`` reads in the session's transaction under `SCAN_CUT`, once it ``holds``: HNSW places rows in its
+def rebuilt_until[T](
+    session: Session,
+    index: str,
+    draw: Callable[[], T],
+    holds: Callable[[T], bool],
+    settings: dict[str, str] = SCAN_CUT,
+) -> T:
+    """What ``draw`` reads in the session's transaction under ``settings``, once it ``holds``: HNSW places rows in its
     graph at random, so a scan cut after one tuple finds another number of rows on each build of the index (MEASURED
     on pgvector 1.0.0, 30 builds over `MANY_FAR` and `NEAR_ROWS`: 32 to 37 of 37, all 37 on 4 builds). The index is
-    rebuilt until the answer holds, at most ten times; then `precondition` fails with ``why``. The transaction that
+    rebuilt until the answer holds, at most ten times; then the test fails, as `precondition` does. The transaction that
     held is left open, its settings in force, for the library's draw on the same build."""
     for _ in range(10):
-        set_locally(session, SCAN_CUT)
+        set_locally(session, settings)
         answer = draw()
         if holds(answer):
             return answer
         session.rollback()
         session.execute(text(f'REINDEX INDEX {index}'))
         session.commit()
-    pytest.fail(why)
+    pytest.fail(f'on ten builds of {index} the setup the test leans on did not hold: the test would not bite')
 
 
 def vector_literal(vector: list[int]) -> str:
@@ -670,8 +695,9 @@ async def test_above_max_exact_rows_a_row_without_a_usable_vector_takes_no_part_
     by sorting the matching rows, a row with a zero vector under cosine (whose distance is NaN, sorted above every
     number) or a NULL one (sorted last) still takes no part: two usable `crimson` rows, three zero vectors and two
     NULLs pass the bound of 3 (five rows with a vector), and the answer is the two usable rows, through `fetch_sync`
-    and `fetch`, with an iterative scan on so that a short answer is kept on every pgvector. Catches the draw above
-    the bound filling `top_k` with what sorts after every distance, as an index never does."""
+    and `fetch`. An iterative scan is set on for #571, whose short answer above the bound then keeps the rows on
+    every pgvector (the table has no index, so it changes nothing today). Catches the draw above the bound filling
+    `top_k` with what sorts after every distance, as an index never does."""
     table = searching(top_k=3, max_exact_rows=3)
     usable = FAR_ROWS[:2]
     zeros = [item(key, 'crimson', [0, 0, 0]) for key in range(61, 64)]
@@ -685,6 +711,118 @@ async def test_above_max_exact_rows_a_row_without_a_usable_vector_takes_no_part_
     fetched = await table.fetch(params, async_session, **nearest(QUERY))
     for response in (synced, fetched):
         assert (ids(response), response.recordsFiltered) == (exact(usable, QUERY, 3), 2)
+
+
+@ON_PGVECTOR
+async def test_zero_vectors_count_toward_max_exact_rows_so_the_index_answers(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-C21: the count that decides the side counts a zero vector under cosine, though such a row takes no part
+    (PRD-F49). 37 usable `crimson` rows and five zero vectors pass the bound of 37, so the index answers, here a scan
+    cut after one tuple with the iterative scan on, which finds fewer than the 37 exact rows (asserted on the same
+    build first), through `fetch_sync` and `fetch`; without the zero vectors the 37 would be at the bound, and exact.
+    Catches zero vectors left out of the count, which keeps the request exact and runs the exact draw over rows the
+    count does not bound."""
+    table = searching(top_k=37, max_exact_rows=37)
+    zeros = [item(key, 'crimson', [0, 0, 0]) for key in range(101, 106)]
+    loaded(session, [*MANY_FAR[:37], *zeros, *NEAR_ROWS], index=True)
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}}, length=37)
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 37}).scalars().all(),
+        lambda cut: len(cut) < 37,
+    )
+    synced = table.fetch_sync(params, session, **nearest(QUERY))
+    await set_locally_async(async_session, SCAN_CUT)
+    fetched = await table.fetch(params, async_session, **nearest(QUERY))
+    for response in (synced, fetched):
+        assert response.recordsFiltered < 37, ids(response)
+
+
+#: 3,000 rows in ten teams, vectors of whole numbers spread over the space: under a filter, an index scan with
+#: `relaxed_order` returns some rows out of distance order (MEASURED on pgvector 1.0.0: an inversion in 2 of 3 queries)
+SPREAD_ROWS = text(
+    "INSERT INTO dtb_test_vec_items (id, label, team, v) SELECT g, 'row', CASE WHEN g % 10 = 3 THEN 'crimson' "
+    "ELSE 'blue' END, CAST('[' || (g % 101) || ',' || (g % 97) || ',' || (g % 89 + 1) || ']' AS vector) "
+    'FROM generate_series(1, 3000) AS g'
+)
+#: The index forced, a short candidate list and `relaxed_order`, which leaves rows out of distance order
+RELAXED = {**FORCED, 'hnsw.ef_search': '10', 'hnsw.iterative_scan': 'relaxed_order'}
+SPREAD_DRAW = text(
+    "SELECT id, v <=> CAST(:q AS vector) FROM dtb_test_vec_items WHERE team = 'crimson' "
+    'ORDER BY v <=> CAST(:q AS vector) LIMIT 100'
+)
+SPREAD_DISTANCES = text('SELECT id, v <=> CAST(:q AS vector) FROM dtb_test_vec_items WHERE id = ANY(:ids)')
+
+
+@ON_PGVECTOR
+async def test_above_max_exact_rows_the_index_answer_is_ranked_again_by_distance(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-O10, PRD-C21: above `max_exact_rows` (300 `crimson` rows over a bound of 100, `top_k` 100), the index's
+    answer under `relaxed_order` comes back out of distance order (asserted on the same build first, rebuilt until
+    it does), and the library's rows come nearest first, a tie by the key, through `fetch_sync` and `fetch`. Catches
+    the index's own order kept: an outer `ORDER BY d, k` over a subquery sorted by `d` is planned as an incremental
+    sort that sorts only ties (decision 029: HNSW returns rows slightly out of order)."""
+    table = searching(top_k=100, max_exact_rows=100)
+    pgvector_installed(session)
+    items.create(session.connection())
+    session.execute(SPREAD_ROWS)
+    session.execute(COSINE_INDEX)
+    session.commit()
+    query = [3, 2, 1]
+
+    rebuilt_until(
+        session,
+        'dtb_test_vec_items_v',
+        lambda: list(session.execute(SPREAD_DRAW, {'q': vector_literal(query)}).all()),
+        lambda rows: any(first[1] > second[1] for first, second in pairwise(rows)),
+        RELAXED,
+    )
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}}, length=100)
+    synced = table.fetch_sync(params, session, **nearest(query))
+    await set_locally_async(async_session, RELAXED)
+    fetched = await table.fetch(params, async_session, **nearest(query))
+    for response in (synced, fetched):
+        answered = ids(response)
+        distance = dict(unforced(session, SPREAD_DISTANCES, {'ids': answered, 'q': vector_literal(query)}))
+        assert answered == sorted(answered, key=lambda key: (distance[key], key))
+
+
+#: `dtb_test_vec_keys` declared with a key of 3 characters, over a column the database holds as VARCHAR(10)
+short_keyed = Table(
+    'dtb_test_vec_keys',
+    MetaData(),
+    SQLColumn('k', String(3), primary_key=True),
+    SQLColumn('label', String(10)),
+    SQLColumn('v', Vector(3)),
+)
+
+
+@ON_PGVECTOR
+def test_a_nearest_row_the_page_cannot_find_again_is_logged_naming_the_key_column(
+    session: Session, caplog: pytest.LogCaptureFixture
+):
+    """PRD-F49 (the invariant of #570, checked as a request runs): a key column declared `String(3)` over one the
+    database holds as `VARCHAR(10)` casts the draw's key `abcdef` to `abc` in the page's array, which finds no row:
+    the page holds the one row found, `recordsFiltered` the two drawn, and the WARNING `datatables_nearest_rows_lost`
+    gives the number lost and the key column `k`, and no key. Catches a lost row dropped without a word."""
+    pgvector_installed(session)
+    session.execute(text('CREATE TABLE dtb_test_vec_keys (k varchar(10) PRIMARY KEY, label varchar(10), v vector(3))'))
+    session.execute(
+        text("INSERT INTO dtb_test_vec_keys VALUES ('abcdef', 'long', '[1,0,0]'), ('xy', 'short', '[2,0,0]')")
+    )
+    session.commit()
+    table = SQLTable(short_keyed, [Column('label')], vector_search=VectorSearch('v', 3, distance='l2'))
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    response = table.fetch_sync(request('label'), session, **nearest([0, 0, 0]))
+    assert ([row['label'] for row in response.data], response.recordsFiltered) == (['short'], 2)
+    told = [record for record in caplog.records if record.msg.startswith('datatables_nearest_rows_lost')]
+    assert [
+        (record.levelname, getattr(record, 'lost', None), getattr(record, 'key_column', None)) for record in told
+    ] == [('WARNING', 1, 'k')]
+    assert 'abcdef' not in logged_text(caplog)
 
 
 def raised(call: Callable[[], object]) -> Exception | None:
@@ -791,10 +929,17 @@ KEYS_DISTANCES = text(
 ).bindparams(bindparam('keys', expanding=True))
 
 
+def unforced(session: Session, statement: TextClause, values: dict[str, Any]) -> list[Any]:
+    """The rows of ``statement`` on a connection of its own, where no setting the test's transaction forces applies:
+    a checking query ordered by the distance could take the cut index scan there (the rows are committed)."""
+    with session.get_bind().engine.connect() as connection:
+        return list(connection.execute(statement, values).all())
+
+
 def tied_against_code_points(session: Session, keys: list[str]) -> list[tuple[str, str]]:
     """The neighbours of the database's ranking of ``keys`` that tie in distance and come against code-point order:
     the pairs only the key column's collation puts in their place."""
-    ranked = session.execute(KEYS_DISTANCES, {'keys': keys, 'q': vector_literal(QUERY)}).all()
+    ranked = unforced(session, KEYS_DISTANCES, {'keys': keys, 'q': vector_literal(QUERY)})
     return [
         (first[0], second[0]) for first, second in pairwise(ranked) if first[1] == second[1] and first[0] > second[0]
     ]
@@ -829,8 +974,6 @@ async def test_a_short_answer_above_max_exact_rows_is_ranked_by_distance_then_th
         'dtb_test_vec_keys_v',
         lambda: list(session.execute(KEYS_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 37}).scalars()),
         lambda cut: 2 <= len(cut) < 37 and bool(tied_against_code_points(session, cut)),
-        'on ten builds the cut index scan found every row, or fewer than two, or no two rows that tie in distance '
-        'against code-point order: the test would not see the index answer ranked by the collation',
     )
     synced = table.fetch_sync(params, session, **nearest(QUERY))
     await set_locally_async(async_session, SCAN_CUT)
@@ -839,8 +982,8 @@ async def test_a_short_answer_above_max_exact_rows_is_ranked_by_distance_then_th
         assert response.error is None, response.error
         answered = [row['k'] for row in response.data]
         assert len(answered) == response.recordsFiltered < 37
-        ranked = session.execute(KEYS_RANKED, {'keys': answered, 'q': vector_literal(QUERY)}).scalars().all()
-        assert answered == ranked
+        ranked = unforced(session, KEYS_RANKED, {'keys': answered, 'q': vector_literal(QUERY)})
+        assert answered == [row[0] for row in ranked]
 
 
 def vector_keyed(sql_type: TypeEngine[Any]) -> Table:
@@ -1201,7 +1344,6 @@ async def test_a_short_answer_above_max_exact_rows_keeps_the_rows_found_and_says
         'dtb_test_vec_items_v',
         lambda: session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 37}).scalars().all(),
         lambda cut: len(cut) < 37,
-        'on ten builds the cut index scan found every row: the test would not see a short answer',
     )
     await set_locally_async(async_session, SCAN_CUT)
     sent.clear()

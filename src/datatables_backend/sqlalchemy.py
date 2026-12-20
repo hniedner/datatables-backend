@@ -260,14 +260,15 @@ class _Nearest:
     """A query vector's draw (PRD-F49, PRD-C21), built before any statement runs. ``counted`` counts the rows with a
     vector the filters leave, at most ``exact_up_to`` + 1: at most ``exact_up_to`` take the ``exact`` draw, more the
     one an ``index`` serves. Each reads the keys of at most ``top_k`` rows with a usable vector, nearest first, a tie by
-    the key (PRD-O10). ``window`` is the start and the length of a page in that order, which reads only its own keys;
-    None under an applied order, where the page reads every key of the draw and cuts its own window."""
+    the key (PRD-O10). ``window`` is the page's start and length. ``by_rank``: the page comes in the draw's order and
+    reads only its own keys; under an applied order it reads every key of the draw and cuts its own window."""
 
     counted: Select[int]
     exact_up_to: int
     exact: Select[object]
     index: Select[object]
-    window: tuple[int, int] | None
+    window: tuple[int, int]
+    by_rank: bool
 
 
 @dataclass(frozen=True)
@@ -549,9 +550,9 @@ class SQLTable:
                 given and the table's unique key has several columns.
             SchemaError: ``query_vector`` is given on a database other than PostgreSQL, after every mistake above.
         """
+        waits = _AsyncSQL(source, check_cache_namespace(cache_namespace))
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
-        waits = _AsyncSQL(source, check_cache_namespace(cache_namespace))
         return await self._fetch(params, waits, scope, keys, vector)
 
     def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
@@ -576,9 +577,10 @@ class SQLTable:
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
+        waits = _SyncSQL(source, check_cache_namespace(cache_namespace))
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
-        return drive(self._fetch(params, _SyncSQL(source, check_cache_namespace(cache_namespace)), scope, keys, vector))
+        return drive(self._fetch(params, waits, scope, keys, vector))
 
     def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> _Query | None:
         """The app's query vector as floats, with the table's declaration (PRD-F49): the app's mistakes first, the
@@ -648,7 +650,7 @@ class SQLTable:
         (``_nearest_page``)."""
         ranking, nearest = statements.ranking, statements.nearest
         if nearest is not None:
-            return await self._nearest_page(waits, page, nearest.window, drawn)
+            return await self._nearest_page(waits, page, nearest, drawn)
         result = await waits.execute(page)
         if ranking is None:
             # A row's keys are the labels of the declared columns, each a `str`; SQLAlchemy types them wider
@@ -659,20 +661,39 @@ class SQLTable:
         return [dict(zip(names, row[:-1], strict=True)) for row in rows[start : start + length]]
 
     async def _nearest_page(
-        self, waits: _Waits, page: _Rows, window: tuple[int, int] | None, drawn: Sequence[object]
+        self, waits: _Waits, page: _Rows, nearest: _Nearest, drawn: Sequence[object]
     ) -> Sequence[Mapping[str, object]]:
-        """The page of a query vector's rows (PRD-F49): under an applied order the statement takes every key of the
-        draw and cuts its own window; in the draw's order it takes the window's keys, with the key read last, and the
-        rows come in the draw's order. The keys are read and bound in the type the key column stores, so each comes
-        back as it was drawn."""
-        keys = list(drawn) if window is None else list(drawn[window[0] : window[0] + window[1]])
-        result = await waits.execute(page.params({_NEAREST_KEYS: keys}))
-        if window is None:
-            return cast('Sequence[Mapping[str, object]]', result.mappings().all())
-        place = {key: index for index, key in enumerate(keys)}
-        names = [column.name for column in self._columns]
-        rows = sorted(result.all(), key=lambda row: place.get(row[-1], len(place)))
-        return [dict(zip(names, row[:-1], strict=True)) for row in rows]
+        """The page of a query vector's rows (PRD-F49): in the draw's order the statement takes the window's keys, with
+        the key read last, and the rows come in the draw's order; under an applied order it takes every key of the
+        draw and cuts its own window. The keys are read and bound in the type the key column stores, so each comes
+        back as it was drawn; a page that finds fewer rows than the window's keys logs ``_lost_rows``."""
+        start, length = nearest.window
+        window = drawn[start : start + length]
+        result = await waits.execute(page.params({_NEAREST_KEYS: list(window if nearest.by_rank else drawn)}))
+        if not nearest.by_rank:
+            rows = cast('Sequence[Mapping[str, object]]', result.mappings().all())
+        else:
+            place = {key: index for index, key in enumerate(window)}
+            names = [column.name for column in self._columns]
+            read = sorted(result.all(), key=lambda row: place.get(row[-1], len(place)))
+            rows = [dict(zip(names, row[:-1], strict=True)) for row in read]
+        if len(rows) < len(window):
+            self._lost_rows(len(window) - len(rows))
+        return rows
+
+    def _lost_rows(self, lost: int) -> None:
+        """The WARNING ``datatables_nearest_rows_lost``: the page found fewer rows than the draw kept for it (PRD-F49).
+        A row deleted or changed between the two statements does that, and so does a key column declared with
+        another type than the database stores (a shorter text, a text over a ``CHAR(n)`` column), whose array of keys
+        cannot find them all; ``recordsFiltered`` still counts them. It names the key column the server declared."""
+        log.warning(
+            'datatables_nearest_rows_lost: %d of the nearest rows were not found again by the key column %s: a row '
+            'changed between the draw and the page, or the key column is declared with another type than the '
+            'database stores (declare its type as stored).',
+            lost,
+            self._tie_breakers[0].key,
+            extra={'lost': lost, 'key_column': self._tie_breakers[0].key},
+        )
 
     # -- building ---------------------------------------------------------------------------------------------------
 
@@ -756,7 +777,8 @@ class SQLTable:
         order, and sorts them; the other orders by the distance alone, the index's own operator ascending, takes
         ``top_k`` and ranks them, since an index returns rows slightly out of distance order. The page finds the
         draw's keys through one array in the type the key column stores (a ``text[]`` against a ``CHAR(n)`` column
-        compares as text and loses a padded key)."""
+        compares as text and loses a padded key). Rows without a vector are left out of both, so the exact draw
+        computes no distance for them."""
         declaration, floats = vector
         key = _ranked_key(self._tie_breakers[0], dialect, 'query_vector')
         vectors = self._source.columns[declaration.field]
@@ -765,7 +787,7 @@ class SQLTable:
             sql_cast(bindparam(_QUERY_VECTOR, text, type_=String()), _PGVector())
         )
         nan = sql_cast(literal_column("'NaN'"), DOUBLE_PRECISION)
-        drawn = rows.with_only_columns(key.column.label('k'), distance.label('d'))
+        drawn = rows.with_only_columns(key.column.label('k'), distance.label('d')).where(vectors.is_not(None))
         within = drawn.cte('dtb_nearest').prefix_with('MATERIALIZED')
         exact = select(within.c.k).where(within.c.d < nan).order_by(within.c.d, within.c.k).limit(declaration.top_k)
         served = drawn.order_by(distance).limit(declaration.top_k).subquery('dtb_nearest')
@@ -774,8 +796,11 @@ class SQLTable:
             select(func.count()).select_from(with_vector.limit(declaration.exact_up_to + 1).subquery()),
             declaration.exact_up_to,
             exact,
-            select(served.c.k).where(served.c.d < nan).order_by(served.c.d, served.c.k),
-            None if request.order else window,
+            # `+ 0`: the subquery is sorted by `d` as the index returned it, so `ORDER BY d, k` would only sort ties
+            # (an incremental sort, measured on pgvector 1.0.0) and keep the index's rows out of distance order
+            select(served.c.k).where(served.c.d < nan).order_by(served.c.d + 0, served.c.k),
+            window,
+            not request.order,
         )
         start, length = window
         if not length:
