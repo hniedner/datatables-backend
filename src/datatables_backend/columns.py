@@ -72,6 +72,10 @@ type Distance = Literal['cosine', 'l2', 'inner_product']
 
 #: The distances a vector column is compared by (PRD-D25), the library's names for pgvector's ``<=>``, ``<->``, ``<#>``
 DISTANCES: tuple[Distance, ...] = ('cosine', 'l2', 'inner_product')
+type VectorType = Literal['vector', 'halfvec']
+
+#: pgvector's types a distance is computed in (PRD-D25)
+VECTOR_TYPES: tuple[VectorType, ...] = ('vector', 'halfvec')
 #: The longest vector pgvector stores
 MAX_DIMENSIONS = 16_000
 #: The most rows one request ranks (decision 029)
@@ -96,6 +100,9 @@ class VectorSearch:
             least ``top_k``.
         extension_schema: The schema pgvector is installed in, which then qualifies the distance operator and the
             vector type in every statement; ``None`` lets the search_path find it.
+        vector_type: pgvector's type the distance is computed in: ``'vector'``, or ``'halfvec'`` for a ``halfvec``
+            column or a ``vector`` column under a ``halfvec(dimensions)`` expression index; under ``'halfvec'`` both
+            the column and the query vector are cast to ``halfvec(dimensions)``.
 
     Raises:
         TypeError: an argument of the wrong type (a bool is no whole number).
@@ -110,6 +117,7 @@ class VectorSearch:
     top_k: int = 100
     max_exact_rows: int | None = None
     extension_schema: str | None = None
+    vector_type: VectorType = 'vector'
 
     def __post_init__(self) -> None:
         _check_name('field', self.field, 'the name of the vector column in the source')
@@ -129,6 +137,7 @@ class VectorSearch:
                 )
         if self.extension_schema is not None:
             _check_name('extension_schema', self.extension_schema, 'the schema pgvector is installed in, or None')
+        _check_vector_type(self.vector_type)
 
     @property
     def exact_up_to(self) -> int:
@@ -142,6 +151,18 @@ def _check_name(name: str, value: object, meaning: str) -> None:
         raise TypeError(f'{name} must be a str, not {type(value).__name__}: pass {meaning}.')
     if not value:
         raise ValueError(f'{name} is empty: pass {meaning}.')
+
+
+def _check_vector_type(value: object) -> None:
+    """``TypeError`` unless ``value`` is a ``str``, ``ValueError`` unless it is one of ``VECTOR_TYPES``."""
+    fix = (
+        f"vector_type must be 'vector' or 'halfvec', not {value!r}: pass 'halfvec' for a halfvec column or a vector "
+        "column under a halfvec expression index, else 'vector'."
+    )
+    if not isinstance(value, str):
+        raise TypeError(fix)
+    if value not in VECTOR_TYPES:
+        raise ValueError(fix)
 
 
 def _check_whole(name: str, value: object, highest: int | None, meaning: str) -> None:

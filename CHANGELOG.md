@@ -5,6 +5,23 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Added
+
+- `VectorSearch(..., vector_type='halfvec')` (PRD-D25, PRD-F49, #576): the distance is computed in pgvector's half
+  precision, for a `halfvec` column or a `vector` column under a `halfvec(dimensions)` expression index, whose HNSW
+  index holds up to 4,000 dimensions where one on `vector` holds 2,000. Both the column and the query vector are cast
+  to `halfvec(dimensions)`, the one form both indexes serve; a query-vector element beyond halfvec's 65,504, as
+  pgvector rounds it, raises `ValueError` before anything is sent. `check_vector_search` checks the column's type and
+  finds an index on an expression over the column; a `halfvec` column under the default `'vector'` is a WARNING
+  naming the fix. `vector_type='vector'`, the default, changes nothing.
+
+### Fixed
+
+- A query vector under cosine whose every element rounds to 0 in the column's precision (`real`, below about 7e-46)
+  raises `ValueError` as the zero vector does (PRD-F49, #576); before, the request found no row without a word.
+- `check_vector_search` reported an expression index over a `vector` column (a `halfvec(n)` cast) as no index; it now
+  names its operator class and the declaration it serves (PRD-D25, #576).
+
 ## [2.1.0] - 2026-12-20
 
 This release lets a table run a search by meaning itself. On PostgreSQL with pgvector, `SQLTable` and `DjangoTable`

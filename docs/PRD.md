@@ -664,52 +664,64 @@ not supported.
 A table may declare one vector column, with its dimensions and its distance, that a query vector is compared with.
 
 The declaration is `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None,
-extension_schema=None)`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with pgvector 0.8.0 or later
-(`docs/databases.md` gives the versions tested and pgvector's bounds), and `DjangoTable` over it; `MongoTable` and
-`SearchTable` have no `vector_search` (the search engines follow, #577, #578). `field` is the source's name for the
-vector column, as `Column.field` names a column's (it is never shown), and a source without it raises `SchemaError`
-when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000,
+extension_schema=None, vector_type='vector')`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with
+pgvector 0.8.0 or later (`docs/databases.md` gives the versions tested and pgvector's bounds), and `DjangoTable` over
+it; `MongoTable` and `SearchTable` have no `vector_search` (the search engines follow, #577, #578). `field` is the
+source's name for the vector column, as `Column.field` names a column's (it is never shown), and a source without it
+raises `SchemaError` when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000,
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
-library's names for pgvector's `<=>`, `<->` and `<#>`. `top_k` is the most rows one request ranks, a whole number from
-1 to 1,000. `max_exact_rows` is the most rows a request may match for its nearest rows to be exact (PRD-C21); `None`,
-the default, means 10,000; any other value is a whole number of at least `top_k`. `extension_schema` is the schema
-pgvector is installed in; `None`, the default, lets the search_path find it, and a schema set qualifies the distance
-operator and the vector type in every statement. A declaration that breaks one of these rules, or names an empty
-`field` or `extension_schema`, raises `TypeError` or `ValueError` when it is built. A `fetch` with a query vector on
-another dialect raises `SchemaError` before any query, naming PostgreSQL with pgvector, after the app's mistakes of
-PRD-F49, so that an app's own tests on SQLite find those. A column that is no pgvector `vector` of `dimensions`, or an
-extension the search_path does not find while `extension_schema` is unset, fails in the database at the first request,
-as any schema mistake the source does not show does; the read-only declaration check reports each. The library
-needs no pgvector Python package, creates no extension and no index, and sets no pgvector setting. A `halfvec` column
-is not supported yet (#576).
+library's names for pgvector's `<=>`, `<->` and `<#>`. `top_k` is the most rows one request ranks, a whole number from 1
+to 1,000. `max_exact_rows` is the most rows a request may match for its nearest rows to be exact (PRD-C21); `None`, the
+default, means 10,000; any other value is a whole number of at least `top_k`. `extension_schema` is the schema pgvector
+is installed in; `None`, the default, lets the search_path find it, and a schema set qualifies the distance operator and
+the vector type in every statement. `vector_type` is pgvector's type the distance is computed in: `'vector'`, the
+default, or `'halfvec'` for a `halfvec` column or for a `vector` column under a `halfvec(dimensions)` expression index;
+under `'halfvec'` both the column and the query vector are cast to `halfvec(dimensions)`, the one form that serves both.
+A declaration that breaks one of these rules, or names an empty `field` or `extension_schema`, raises `TypeError` or
+`ValueError` when it is built. A `fetch` with a query vector on another dialect raises `SchemaError` before any query,
+naming PostgreSQL with pgvector, after the app's mistakes of PRD-F49, so that an app's own tests on SQLite find those. A
+column of other dimensions or of a type `vector_type` does not take (a `halfvec` column under `'vector'` answers, as
+pgvector casts the query vector to `halfvec`), or an extension the search_path does not find while `extension_schema` is
+unset, fails in the database at the first request, as any schema mistake the source does not show does; the read-only
+declaration check reports each. The library needs no pgvector Python package, creates no extension and no index, and
+sets no pgvector setting.
 
 The declaration check is `SQLTable.check_vector_search(source)` (`check_vector_search_sync` for a sync source). It is
 optional, reads only the catalogue and the settings, and nothing else depends on it. It raises one `SchemaError` that
-lists every finding by which a request would raise: another dialect than PostgreSQL, no pgvector extension or one
-before 0.8.0, the extension in another schema than `extension_schema` (or, with none declared, in one the search_path
-does not find), a vector column that does not exist or is no `vector` of `dimensions` (a `halfvec` included), and
-neither `hnsw.iterative_scan` nor `ivfflat.iterative_scan` on, whatever `top_k`, the index and the table's size, with
-the fix PRD-C21's `SchemaError` gives. It logs one WARNING for each finding that costs speed or leaves something
-unchecked: no valid index on the column (right for a table that stays at or below `max_exact_rows`), an index on it
-under another operator class (naming the class found and the class needed), an index whose own iterative scan is
-off while the other's is on (its short answers are kept), a column declared `vector` without dimensions (no index can
-serve it, and its dimensions are not checked), a table whose source is no `Table` (a join, a select or an alias: its
-vector column's type and index are not checked), and one over a view (its index is not checked). The table is looked
-up as requests read it, in the schema the connection's `schema_translate_map` gives it. The WARNINGs are logged
-before the raise. It returns False exactly when it logged a WARNING and True when it found nothing. A table without
-`vector_search` raises `TypeError`. `DjangoTable.check_vector_search(queryset)` (`check_vector_search_sync` from sync
-code) checks the same on the QuerySet's database, with the same findings, WARNINGs and result: where `vector_search`
-names a concrete field of the model itself, its column and indexes are looked up in the model's table; a forward path,
-an annotation or a model whose `db_table` is quoted already (Django's way to name a schema) is a source that is no
-`Table`, whose type and index are not checked (one WARNING).
+lists every finding by which a request would raise: another dialect than PostgreSQL, no pgvector extension or one before
+0.8.0, the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
+find), a vector column that does not exist, is of other dimensions or of a type neither `vector_type` computes over (a
+`halfvec` one of other dimensions under `'vector'` is named with the fix `vector_type='halfvec'`), and neither
+`hnsw.iterative_scan` nor `ivfflat.iterative_scan` on, whatever `top_k`, the index and the table's size, with the fix
+PRD-C21's `SchemaError` gives. It logs one WARNING for each finding that costs speed or leaves something unchecked: no
+valid index on the column (right for a table that stays at or below `max_exact_rows`), an index on it under another
+operator class (naming the class found and the class needed), an index whose own iterative scan is off while the other's
+is on (its short answers are kept), a `halfvec` column under `'vector'` (requests answer, as pgvector casts the query
+vector to `halfvec`, but an element above 65,504 fails in the database; the fix `vector_type='halfvec'`, and its index
+is not checked), a column declared without dimensions (under `'vector'` no index can serve it; its dimensions are not
+checked), a table whose source is no `Table` (a join, a select or an alias: its vector column's type and index are not
+checked), and one over a view (its index is not checked). The table is looked up as requests read it, in the schema the
+connection's `schema_translate_map` gives it. An index serves when its first column is the vector column or an
+expression over it whose type is `vector_type` of `dimensions` under the declared distance's operator class of that
+type, without a WHERE clause (a partial index serves only a request whose filters imply it, and is reported as serving
+none); an expression other than the plain cast (an `l2_normalize(...)` inside it) is taken as serving too. The WARNINGs
+are logged before the raise. It returns False exactly when it logged a WARNING and True when it found nothing. A table
+without `vector_search` raises `TypeError`. `DjangoTable.check_vector_search(queryset)` (`check_vector_search_sync` from
+sync code) checks the same on the QuerySet's database, with the same findings, WARNINGs and result: where
+`vector_search` names a concrete field of the model itself, its column and indexes are looked up in the model's table; a
+forward path, an annotation or a model whose `db_table` is quoted already (Django's way to name a schema) is a source
+that is no `Table`, whose type and index are not checked (one WARNING).
 
-- **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters
-  inside the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows
-  match further down. pgvector is the most used of these engines. A declared length and schema cost no query per
-  request; the defaults and the bounds are measured in [decision 029](decisions/029-search-by-meaning.md). Managed
-  services ship pgvector 0.8.x with both iterative scans off, where a development table at or below `max_exact_rows`
-  works and production above it raises; the check, as `check_mapping` does for an index (PRD-D8), fires that at
-  start-up, and it raises only for what a request would raise for (agreed with the advisor 2026-12-20, #574).
+- **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters inside
+  the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows match further
+  down. pgvector is the most used of these engines. A declared length and schema cost no query per request; the defaults
+  and the bounds are measured in [decision 029](decisions/029-search-by-meaning.md). Managed services ship pgvector
+  0.8.x with both iterative scans off, where a development table at or below `max_exact_rows` works and production above
+  it raises; the check, as `check_mapping` does for an index (PRD-D8), fires that at start-up, and it raises only for
+  what a request would raise for (agreed with the advisor 2026-12-20, #574). An HNSW index on `vector` stops at 2,000
+  dimensions and one on `halfvec` at 4,000, and models of 3,072 are common; the index on a `vector` column is used only
+  when the cast names the dimensions (decision 029), and one cast in both draws ranks the exact and the index's rows in
+  the same precision (agreed with the advisor 2026-12-20, #576).
 - **Priority:** should
 
 ### 4.3 Filtering and search (F)
@@ -1406,19 +1418,21 @@ database finds nearest to it by the table's declared distance (PRD-C21), among t
 every filter of the request leave.
 
 The vector is the keyword argument `query_vector` of `fetch` and `fetch_sync` on a table that declares a vector column
-(PRD-D25). It is a filter of the request, not a limit: `recordsTotal` is unchanged, the shortcut of PRD-C8 is not
-taken, and no cache key changes (PRD-C15, PRD-C19); `recordsFiltered` is the number of rows kept, at most `top_k`,
-never the number of rows the filters leave; a bounded filtered count (PRD-C20) cuts it at `max_filtered_count`. `None`, the default, adds nothing. A row without a usable vector (NULL, or
-a zero vector under cosine, whose distance is not a number) takes no part. The search text keeps its meaning (PRD-F1):
-a query vector does not replace it, as a key list does not. The table's unique key is one column of the kinds
-PRD-F48 takes, checked as it checks them, and the rows are found again by it. The app's mistakes raise `TypeError` or
-`ValueError` before anything is queried, with a message that never quotes the vector: a query vector for a table
-without a vector column, or together with `ranked`; a vector that is not a sized, ordered iterable of real numbers (a
-`str`, `bytes`, a mapping, a set, an element that is no `numbers.Real` or is a `bool`, such as text or a nested
-sequence, is refused, with a message that names `.tolist()`; each element is read through `float()`, so a NumPy array
-passes without the library importing NumPy); a length other than `dimensions`; an element that is NaN, infinite, or
-larger in magnitude than 3.4028235e38, the largest value pgvector stores (`docs/databases.md`); a zero vector under
-cosine; a unique key of several columns or of a kind PRD-F48 refuses.
+(PRD-D25). It is a filter of the request, not a limit: `recordsTotal` is unchanged, the shortcut of PRD-C8 is not taken,
+and no cache key changes (PRD-C15, PRD-C19); `recordsFiltered` is the number of rows kept, at most `top_k`, never the
+number of rows the filters leave; a bounded filtered count (PRD-C20) cuts it at `max_filtered_count`. `None`, the
+default, adds nothing. A row without a usable vector (NULL, or a zero vector under cosine, whose distance is not a
+number) takes no part. The search text keeps its meaning (PRD-F1): a query vector does not replace it, as a key list
+does not. The table's unique key is one column of the kinds PRD-F48 takes, checked as it checks them, and the rows are
+found again by it. The app's mistakes raise `TypeError` or `ValueError` before anything is queried, with a message that
+never quotes the vector: a query vector for a table without a vector column, or together with `ranked`; a vector that is
+not a sized, ordered iterable of real numbers (a `str`, `bytes`, a mapping, a set, an element that is no `numbers.Real`
+or is a `bool`, such as text or a nested sequence, is refused, with a message that names `.tolist()`; each element is
+read through `float()`, so a NumPy array passes without the library importing NumPy); a length other than `dimensions`;
+an element that is NaN, infinite, or larger in magnitude than 3.4028235e38, the largest value pgvector stores
+(`docs/databases.md`), or under `vector_type='halfvec'` one that pgvector's `halfvec` cannot hold (beyond 65,504 once
+pgvector has rounded it to float4 and then to half precision, as it does); a vector that is the zero vector under cosine
+once rounded so; a unique key of several columns or of a kind PRD-F48 refuses.
 
 - **Reason:** With a key list from outside (PRD-F48) the request's filters narrow only the keys the app found, so a
   narrow filter can leave a short or empty page while more relevant rows exist; inside the database the filters apply

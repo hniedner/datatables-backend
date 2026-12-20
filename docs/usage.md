@@ -498,8 +498,8 @@ documents = SQLTable(
 )
 ```
 
-`VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None, extension_schema=None)` names
-the vector column as a column's `field` names its own (it is never shown), its length, and the distance its index is
+`VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None, extension_schema=None,
+vector_type='vector')` names the vector column as a column's `field` names its own (it is never shown), its length, and the distance its index is
 built for: `'cosine'`, `'l2'` or `'inner_product'`, pgvector's `<=>`, `<->` and `<#>`. A declaration that breaks a
 rule raises when it is built (PRD-D25). The column's SQLAlchemy type does not matter (pgvector's `Vector`, a
 reflected column, a type of your own): the library binds the query vector as text cast to pgvector's type.
@@ -565,6 +565,14 @@ How many rows, and how exact:
   every matching row: `CREATE INDEX ON documents USING hnsw (embedding vector_cosine_ops);` (`vector_l2_ops` for `'l2'`,
   `vector_ip_ops` for `'inner_product'`). An index holds at most 2,000 dimensions
   ([the entry](databases.md#pgvector-the-versions-the-library-takes-and-the-bounds-it-checks)).
+- **More dimensions: half precision.** An index in `halfvec` holds up to 4,000 dimensions. Declare
+  `vector_type='halfvec'`, and either store the column as `halfvec(3072)` with an index under `halfvec_cosine_ops`, or
+  keep a `vector(3072)` column and index it as half precision:
+  `CREATE INDEX ON documents USING hnsw ((CAST(embedding AS halfvec(3072))) halfvec_cosine_ops);`. The library then
+  casts the column and the query vector to `halfvec(3072)`, the form that index serves, and refuses a query-vector
+  element above halfvec's 65,504 before anything is sent. A `halfvec` column under the default `'vector'` answers too,
+  as pgvector casts the query vector to `halfvec`, but such an element then fails in the database; the check below
+  names the fix.
 - **pgvector before 1.0.0 needs one setting**, a setup step, not a fix for a rare case: at 0.8.x's defaults, which
   managed services ship, the index answers at most 40 rows (`hnsw.ef_search`), fewer under a filter, so with the default
   `top_k` of 100 every request above `max_exact_rows` raises `SchemaError`, unfiltered ones too. Turn the setting on
@@ -593,15 +601,15 @@ async with engine.connect() as connection:  # check_vector_search_sync on a sync
 
 It reads only the catalogue and the settings. One `SchemaError` lists everything by which a request can raise: a
 database other than PostgreSQL, no pgvector or one before 0.8.0, the extension in another schema than `extension_schema`
-(or, with none declared, in one the search_path does not reach), a vector column that is missing or is no `vector` of
-`dimensions`, and both iterative scans off, with the statements above. The last is reported whatever the table's size
-and index, so on 0.8.x it fails while a small table's requests still work: they raise only once more than
-`max_exact_rows` rows match a request. One WARNING on the `datatables_backend` logger, `datatables_vector_search_check`,
-names each finding that costs speed or that it could not check: no index on the column, an index for another distance,
-an index whose own iterative scan is off while the other's is on, a column declared `vector` without dimensions, a
-source that is no table (a join, a select, an alias) or a view. It returns `False` exactly when it logged a WARNING, and
-`True` when it found nothing (PRD-D25). `DjangoTable` has the same check, which takes a QuerySet
-([on Django](django.md)).
+(or, with none declared, in one the search_path does not reach), a vector column that is missing, of other dimensions or
+of a type neither `vector_type` takes, and both iterative scans off, with the statements above. The last is reported
+whatever the table's size and index, so on 0.8.x it fails while a small table's requests still work: they raise only
+once more than `max_exact_rows` rows match a request. One WARNING on the `datatables_backend` logger,
+`datatables_vector_search_check`, names each finding that costs speed or that it could not check: no index on the
+column, an index for another distance, an index whose own iterative scan is off while the other's is on, a `halfvec`
+column under `'vector'`, a column declared without dimensions, a source that is no table (a join, a select, an alias) or
+a view. It returns `False` exactly when it logged a WARNING, and `True` when it found nothing (PRD-D25). `DjangoTable`
+has the same check, which takes a QuerySet ([on Django](django.md)).
 
 While the app runs, two WARNINGs on the `datatables_backend` logger tell of a page with fewer rows than expected:
 `datatables_nearest_rows_short`, an index answer above the bound with fewer than `top_k` rows (PRD-C21), and
@@ -617,7 +625,10 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
 - A row without a vector (not yet embedded, NULL), or with a zero vector under cosine, is never found by meaning,
   however well it matches the filters.
 - The rows carry no score: the rank is their order while the request applies none.
-- A `halfvec` column is not taken yet, and `ranked` and `query_vector` are not passed together (`TypeError`).
+- `ranked` and `query_vector` are not passed together (`TypeError`).
+- The check takes an expression index over the vector column of the right type and operator class as serving, also one
+  whose expression is more than the plain cast (`l2_normalize(...)`), which no request uses. It reports an index with a
+  WHERE clause as serving no request, since it serves only one whose filters imply that clause.
 - The unique key is one column of the kinds `ranked` takes (whole numbers, text, UUIDs): the rows are found again by
   it, and another key raises at `fetch` (PRD-F49).
 - With SearchPanes' `cascade` or `viewTotal`, a count is taken within the nearest rows, and a click on the entry

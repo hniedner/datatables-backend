@@ -27,6 +27,7 @@ import logging
 import math
 from numbers import Real
 import re
+import struct
 import sys
 from typing import Literal
 from typing import assert_never
@@ -39,6 +40,7 @@ from .cache import check_at_least_one
 from .columns import Column
 from .columns import ColumnType
 from .columns import VectorSearch
+from .columns import VectorType
 from .protocol import ALL_ROWS
 from .protocol import BuilderCriterion
 from .protocol import BuilderGroup
@@ -948,7 +950,8 @@ def query_vector(
             ordered iterable of real numbers: text, bytes, a mapping, a set, an iterator, or an element that is a bool
             or no ``numbers.Real``.
         ValueError: its length is not the declared dimensions; an element is NaN, infinite or larger in magnitude
-            than ``LARGEST_VECTOR_ELEMENT``; or it is the zero vector under cosine.
+            than ``LARGEST_VECTOR_ELEMENT``, or under ``vector_type='halfvec'`` one halfvec cannot hold; or it is the
+            zero vector under cosine once rounded to the type the distance is computed in.
     """
     if declaration is None:
         raise TypeError(
@@ -960,14 +963,21 @@ def query_vector(
             'query_vector and ranked were both passed, and a request takes one of them: pass query_vector for the '
             'nearest rows the database finds, or ranked for the keys the app found.'
         )
+    return declaration, _stored_vector(vector, declaration)
+
+
+def _stored_vector(vector: object, declaration: VectorSearch) -> tuple[float, ...]:
+    """The query vector's elements as floats, each one that pgvector stores in the declared ``vector_type``, and not
+    the zero vector under cosine once pgvector has rounded them so (PRD-F49). The floats are the app's own: pgvector
+    rounds them as ``_stored`` does."""
     values = _vector_values(vector, declaration.dimensions)
-    floats = tuple(_vector_element(place, value) for place, value in enumerate(values))
-    if declaration.distance == 'cosine' and not any(floats):
+    floats = tuple(_vector_element(place, value, declaration.vector_type) for place, value in enumerate(values))
+    if declaration.distance == 'cosine' and not any(_stored(number, declaration.vector_type) for number in floats):
         raise ValueError(
-            'query_vector is the zero vector, whose cosine distance to any vector is no number: pass a vector with a '
-            'number other than 0.'
+            'query_vector is the zero vector once rounded to the precision the column holds, and its cosine distance '
+            'to any vector is no number: pass a vector with a number other than 0.'
         )
-    return declaration, floats
+    return floats
 
 
 def _vector_values(vector: object, dimensions: int) -> list[object]:
@@ -988,8 +998,8 @@ def _vector_values(vector: object, dimensions: int) -> list[object]:
     return values
 
 
-def _vector_element(place: int, value: object) -> float:
-    """An element of a query vector as a float that pgvector stores (PRD-F49)."""
+def _vector_element(place: int, value: object, vector_type: VectorType) -> float:
+    """An element of a query vector as a float that pgvector stores in ``vector_type`` (PRD-F49)."""
     number = _real_number(place, value)
     if math.isnan(number):
         raise ValueError(
@@ -1002,7 +1012,26 @@ def _vector_element(place: int, value: object) -> float:
             f'query_vector[{place}] is larger in magnitude than {LARGEST_VECTOR_ELEMENT}, the largest number pgvector '
             'stores: pass the vector the model made.'
         )
+    if _stored(number, vector_type) is None:
+        raise ValueError(
+            f'query_vector[{place}] is larger in magnitude than halfvec holds (65504, once pgvector has rounded '
+            "it), and vector_type is 'halfvec': pass the vector the model made."
+        )
     return number
+
+
+def _stored(number: float, vector_type: VectorType) -> float | None:
+    """``number``, at most ``LARGEST_VECTOR_ELEMENT`` in magnitude, rounded to float4 and, under ``'halfvec'``, then to
+    half precision, as pgvector reads the text (decision 029); None where halfvec cannot hold it. Whether pgvector
+    refuses the element or stores 0 is decided alike; the value itself can differ at a float4 midpoint, as pgvector
+    rounds the decimal text and this the float, which only that decision reads."""
+    single: float = struct.unpack('f', struct.pack('f', number))[0]
+    if vector_type == 'vector':
+        return single
+    try:
+        return struct.unpack('e', struct.pack('e', single))[0]
+    except OverflowError:
+        return None
 
 
 def _real_number(place: int, value: object) -> float:

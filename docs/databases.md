@@ -71,8 +71,9 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   magnitude, the largest single-precision (`real`) value, which is how pgvector stores each element; the library
   refuses a larger one before anything is sent, with a message that does not quote the vector (PRD-F49). An HNSW or
   IVFFlat index on a `vector` column holds at most 2,000 dimensions, so a wider column (3,072, as some models give)
-  has no index: its requests are exact below `max_exact_rows` and read every matching row above it, and the
-  declaration check warns that the column has no index. The managed services document pgvector 0.8.2 to 0.8.7 (RDS,
+  has no index unless it is indexed in half precision (the next entry): without, its requests are exact below
+  `max_exact_rows` and read every matching row above it, and the declaration check warns that the column has no
+  index. The managed services document pgvector 0.8.2 to 0.8.7 (RDS,
   Aurora, Cloud SQL, AlloyDB, Azure, Neon, Aiven); none offers 1.0.0 yet, so their defaults are 0.8.x's (the next
   entry).
 - **Example:** `VectorSearch('embedding', 16_001)` raises `ValueError` when it is built; a query vector holding
@@ -85,6 +86,29 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   dimensions and the single-precision element are documented, not run
   (https://github.com/pgvector/pgvector/tree/v0.8.7, opened 2026-12-20). The services' versions are READ from each
   service's documentation on 2026-12-20 ([decision 029](decisions/029-search-by-meaning.md#setup)).
+- **Requirement:** PRD-D25, PRD-F49.
+
+### Under `vector_type='halfvec'` the distance is computed in half precision
+
+- **What you see:** an index in pgvector's `halfvec` holds up to 4,000 dimensions. Under `vector_type='halfvec'` the
+  library casts the vector column and the query vector to `halfvec(dimensions)`, which serves a `halfvec` column and
+  a `vector` column under a `halfvec(dimensions)` expression index; a cast without the dimensions plans a sequential
+  scan. halfvec holds a magnitude of at most 65,504: pgvector rounds each element to `real` and then to half
+  precision, so the library refuses an element that rounds beyond it, and, under cosine, a vector all of whose
+  elements round to 0, before anything is sent (PRD-F49). Both draws compute the distance in half precision, so below
+  `max_exact_rows` the nearest rows are exact in half precision: two rows whose distances differ only beyond it may
+  come in another order than a full-precision sort gives. A `vector` column whose stored element exceeds 65,504 fails
+  in the database's cast; an expression index on it would have refused that row already. A `halfvec` column under the
+  default `'vector'` answers as well, as pgvector casts the query vector to `halfvec`, but an element above 65,504
+  then fails in the database, with its value in the message; the declaration check warns and names
+  `vector_type='halfvec'`.
+- **Example:** `VectorSearch('embedding', 3072, vector_type='halfvec')` over `embedding vector(3072)` and `CREATE INDEX
+  ON documents USING hnsw ((CAST(embedding AS halfvec(3072))) halfvec_cosine_ops);`. A query vector holding `65520.0`
+  raises `ValueError` naming halfvec; `65519.99` is sent, and pgvector stores it as 65,504.
+- **How it is known:** the plans, the catalogue and the rounding are MEASURED on pgvector 0.8.7 and 1.0.0 (2026-12-20,
+  [decision 029](decisions/029-search-by-meaning.md#pgvector-versions-schemas-and-drivers)) and pinned by
+  `tests/test_sql_vector.py` on the jobs above. The 4,000 dimensions are documented, not run
+  (https://github.com/pgvector/pgvector/tree/v0.8.7, opened 2026-12-20).
 - **Requirement:** PRD-D25, PRD-F49.
 
 ### With pgvector 0.8.x, a search by meaning above `max_exact_rows` can raise until an iterative scan is on
