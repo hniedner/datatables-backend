@@ -674,7 +674,7 @@ Elasticsearch. It returns `False` exactly when it logged a WARNING (PRD-D25).
 
 ### Fused with a full-text ranking
 
-On `SQLTable` and `DjangoTable`, the words the user typed can also rank the rows by a full-text query of the app's
+On `SQLTable`, `DjangoTable` and `SearchTable`, the words the user typed can also rank the rows by a full-text query of the app's
 own, and the two rankings are fused by rank (Reciprocal Rank Fusion, k 60; PRD-F50). Declare the full-text query once,
 beside `vector_search`, as a callable from the text to a pair: the match condition and the score, a higher score
 ranking better. On PostgreSQL:
@@ -742,6 +742,25 @@ documents = DjangoTable(
     Document, columns, vector_search=VectorSearch('embedding', 1536), full_text_search=FullTextSearch(by_words)
 )
 ```
+
+On `SearchTable` the callable returns a query, which the text half puts in `bool.must` beside the request's filters
+in `bool.filter`, so only it scores; it is called with the text on each request and once when the table is built, to
+check that it returns a mapping. Use a query that never refuses its text: `match`, `multi_match` or
+`simple_query_string`, not `query_string`, whose syntax errors fail the request.
+
+```python
+documents = SearchTable(
+    'documents',
+    [IndexColumn('id', text='keyword'), IndexColumn('title')],
+    unique_key='id',
+    vector_search=VectorSearch('embedding', 768, distance='l2'),
+    full_text_search=FullTextSearch(lambda text: {'match': {'title': text}}),
+)
+```
+
+The text half is the best `top_k` hits by `_score`, then the key, under every filter; their `_id`s are fused with the
+nearest documents' as on SQL. Over several indices whose `_id`s repeat, two documents that share an `_id`, one found by
+each half, are one row of the fusion (section 5 of the PRD).
 
 The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
 

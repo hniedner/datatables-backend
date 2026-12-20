@@ -58,6 +58,7 @@ from ._plan import check_max_options
 from ._plan import check_name
 from ._plan import check_one_of
 from ._plan import check_options
+from ._plan import check_query_text
 from ._plan import check_searchbuilder_options
 from ._plan import check_single_values
 from ._plan import check_type
@@ -66,6 +67,7 @@ from ._plan import day_bounds
 from ._plan import declared_key
 from ._plan import draw_window
 from ._plan import extension_lists
+from ._plan import fused
 from ._plan import kept_list
 from ._plan import listing
 from ._plan import lost_rows
@@ -76,6 +78,7 @@ from ._plan import query_vector
 from ._plan import ranked_key_column
 from ._plan import ranked_keys
 from ._plan import ranked_rows
+from ._plan import read_query_text
 from ._plan import refused
 from ._plan import refused_with_counts
 from ._plan import too_many_rows
@@ -99,6 +102,7 @@ from .cache import require_sync_store
 from .columns import Column
 from .columns import ColumnType
 from .columns import Distance
+from .columns import FullTextSearch
 from .columns import VectorSearch
 from .protocol import ALL_ROWS
 from .protocol import DTParams
@@ -410,7 +414,10 @@ class _AsyncOS(AsyncWaits):
 type _Waits = _SyncOS | _AsyncOS
 
 #: What a request carries beside its parameters: the app's ranked list and its query vector, either or neither
-type _Beside = tuple[tuple[object, ...] | None, _Vector | None]
+type _Beside = tuple[tuple[object, ...] | None, _Vector | None, str | None]
+#: A draw: the search of the nearest documents, and with a query text the search of its matches, whose ids are fused
+#: with the nearest ones (PRD-F50)
+type _Draw = tuple[_Query, _Query | None]
 
 
 #: A query, a clause of one or a sort entry, as the request body carries it; its values are not looked into, so
@@ -474,13 +481,13 @@ class _Nearest:
     ``within``, under which the page and the counts find its hits' ids again, and the draw of the pane
     ``searchPanesLast`` names (PRD-R8)."""
 
-    draw: _Query
+    draw: _Draw
     within: _Query
     #: The rows come in the draw's order (PRD-O10): no order applies
     by_rank: bool
     #: The pane's key, its own draw and the filters it is drawn under (the request's without its selection); None when
     #: the request names no listed pane holding a value
-    last: tuple[str, _Query, _Query] | None
+    last: tuple[str, _Draw, _Query] | None
 
 
 @dataclass(frozen=True)
@@ -554,6 +561,12 @@ class SearchTable:
             mapping's (``check_vector_search`` compares them; the mapping's space ranks). ``TypeError`` unless a
             ``VectorSearch`` or None; ``ValueError`` when it sets ``max_exact_rows`` or ``extension_schema``, sets
             ``vector_type='halfvec'``, names ``_id``, or has a ``top_k`` above ``max_result_window``.
+        full_text_search: The index's full-text ranking, a ``FullTextSearch`` beside ``vector_search``, whose ranking
+            of a ``query_text`` passed to ``fetch`` is fused with the nearest documents (PRD-F50). Its ``query`` takes
+            the text and returns a query, which the text half puts in ``bool.must`` beside the request's filters in
+            ``bool.filter``; it is called here once, with a text of its own, to check that. Raises ``TypeError`` unless
+            a ``FullTextSearch`` or None, beside no ``vector_search``, or when its ``query`` raises or returns no
+            mapping.
     """
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
@@ -570,6 +583,7 @@ class SearchTable:
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
         vector_search: VectorSearch | None = None,
+        full_text_search: FullTextSearch[Mapping[str, object]] | None = None,
     ) -> None:
         self._options_cache: OptionsCache | None = check_options_cache(options_cache)
         self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
@@ -609,6 +623,9 @@ class SearchTable:
         _check_number_kinds(self._columns)
         check_options(self._columns, _describe, _unlistable)
         self._vector_search: VectorSearch | None = _engine_vector(vector_search, self._max_result_window)
+        self._full_text: FullTextSearch[Mapping[str, object]] | None = _engine_full_text(
+            full_text_search, self._vector_search
+        )
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -620,6 +637,7 @@ class SearchTable:
         cache_namespace: str | None = None,
         ranked: Sequence[object] | None = None,
         query_vector: Collection[SupportsFloat] | None = None,
+        query_text: str | None = None,
     ) -> DTResponse:
         """Answer one request with an async client (``AsyncOpenSearch`` or ``AsyncElasticsearch``).
 
@@ -657,6 +675,10 @@ class SearchTable:
         the page and the counts find them again by ``_id`` under the same filters. It is checked as ``SQLTable.fetch``
         checks it, before any request; the draw takes the form of the engine the client serves.
 
+        ``query_text`` is the user's text beside the vector, on a table built with ``full_text_search``: the documents
+        are at most ``top_k``, the best when the text's matches and the nearest documents are fused by reciprocal rank,
+        each half under every filter (PRD-F50, PRD-O11). It is read and refused as ``SQLTable.fetch`` reads it.
+
         Raises:
             TypeError: ``cache_namespace`` is not a ``str``; or ``ranked`` is given for a key column of another type
                 (a float kind, ``scaled_float``, a number column that declares no kind, a date, a boolean), or is no
@@ -665,12 +687,14 @@ class SearchTable:
             ValueError: ``cache_namespace`` is empty; or ``ranked`` holds a whole number outside the key column's
                 kind's range, or text that does not encode as UTF-8, or more than 256 different keys or more than
                 ``max_result_window``; or the table's unique key has several columns; or ``query_vector`` is
-                refused as ``SQLTable.fetch`` refuses it.
+                refused as ``SQLTable.fetch`` refuses it; or ``query_text`` is given for a table without
+                ``full_text_search``, without ``query_vector``, beside ``ranked``, or is no ``str``.
         """
+        text = self._query_text(query_text, query_vector, ranked)
         vector = self._query_vector(query_vector, ranked, client)
         keys = self._ranked(ranked)
         waits = _AsyncOS(client, check_cache_namespace(cache_namespace))
-        return await self._fetch(params, waits, scope, (keys, vector))
+        return await self._fetch(params, waits, scope, (keys, vector, text))
 
     def _ranked(self, ranked: object) -> tuple[object, ...] | None:
         """The app's ranked list, each key once, checked against the key column's declared type (PRD-F48,
@@ -750,10 +774,19 @@ class SearchTable:
             response = DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=len(drawn), data=rows)
         return await self._with_lists(response, request, waits, drawn)
 
-    async def _drawn(self, waits: _Waits, draw: _Query) -> list[str]:
-        """The ids of a draw's hits, nearest first (PRD-F49): never its ``hits.total``, which counts about ``k`` per
-        shard (decision 029)."""
-        hits = self._hits(await waits.search(index=self._index, body=draw), 'nearest documents')
+    async def _drawn(self, waits: _Waits, draw: _Draw) -> list[str]:
+        """The ids a draw keeps: its nearest documents' (``_hit_ids``), fused with its text half's matches when there
+        is a query text (PRD-F50)."""
+        nearest, matched = draw
+        ids = await self._hit_ids(waits, nearest, 'nearest documents')
+        if matched is None:
+            return ids
+        return fused(ids, await self._hit_ids(waits, matched, 'text matches'), cast('int', nearest['size']))
+
+    async def _hit_ids(self, waits: _Waits, body: _Query, what: str) -> list[str]:
+        """The ids of a search's hits, in its order (PRD-F49): never its ``hits.total``, which counts about ``k`` per
+        shard on a ``knn`` search (decision 029)."""
+        hits = self._hits(await waits.search(index=self._index, body=body), what)
         return [_hit_id(hit) for hit in hits]
 
     def _hits(self, answer: Mapping[str, object], what: str) -> list[_Hit]:
@@ -796,6 +829,7 @@ class SearchTable:
         cache_namespace: str | None = None,
         ranked: Sequence[object] | None = None,
         query_vector: Collection[SupportsFloat] | None = None,
+        query_text: str | None = None,
     ) -> DTResponse:
         """``fetch`` with a sync client (``OpenSearch`` or ``Elasticsearch``), with the same ``scope``,
         ``cache_namespace``, ``ranked`` and ``query_vector``.
@@ -807,11 +841,17 @@ class SearchTable:
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
+        text = self._query_text(query_text, query_vector, ranked)
         vector = self._query_vector(query_vector, ranked, client)
         keys = self._ranked(ranked)
-        return drive(
-            self._fetch(params, _SyncOS(client, check_cache_namespace(cache_namespace)), scope, (keys, vector))
-        )
+        waits = _SyncOS(client, check_cache_namespace(cache_namespace))
+        return drive(self._fetch(params, waits, scope, (keys, vector, text)))
+
+    def _query_text(self, text: object, vector: object, ranked: object) -> str | None:
+        """The app's query text, fused with its query vector (PRD-F50): the app's mistakes raise here, the user's are
+        answered (``_request``)."""
+        declared = self._full_text is not None
+        return read_query_text(text, declared=declared, vector=vector is not None, ranked=ranked is not None)
 
     def _query_vector(self, vector: object, ranked: object, client: object) -> _Vector | None:
         """The app's query vector as floats, with the table's declaration and whether the client serves
@@ -1035,7 +1075,7 @@ class SearchTable:
     def _request(
         self,
         params: DTParams,
-        limited: tuple[Mapping[str, object] | None, tuple[object, ...] | None, _Vector | None],
+        limited: tuple[Mapping[str, object] | None, tuple[object, ...] | None, _Vector | None, str | None],
         lists: Listing,
     ) -> _Request:
         """Both request bodies, built before either is sent: ``limited`` is the scope, the app's ranked list and its
@@ -1047,7 +1087,7 @@ class SearchTable:
                 window and too many rows for all rows are no raise: they are the last step of PRD-E3, decided once
                 the counts have run first.
         """
-        scope, ranked, vector = limited
+        scope, ranked, vector, text = limited
         mistakes = Mistakes()
         request = plan(params, self._columns, _describe, mistakes, ranked)
         limits = self._limits(scope)
@@ -1055,6 +1095,8 @@ class SearchTable:
         for node in request.filters:
             with mistakes.part():  # a number the field refuses (step 3) waits for the plan's own, earlier mistakes
                 clauses.append((node, _compile(node)))
+        with mistakes.part():
+            check_query_text(text)
         mistakes.raise_first()
         # The ranked list is a filter as any other, under every count but the total's (PRD-F48)
         key = self._unique_key[0]
@@ -1082,7 +1124,7 @@ class SearchTable:
         asked = counts_asked(params, filtered=filters)
         last_pane = _last_pane(request, [*limits, *listed], clauses)
         filtered = count if filters else None
-        nearest = None if vector is None else self._nearest(vector, must, last_pane, (request, lists))
+        nearest = None if vector is None else self._nearest((vector, text), must, last_pane, (request, lists))
         return _Request(
             search=search,
             count=filtered,
@@ -1100,7 +1142,7 @@ class SearchTable:
 
     def _nearest(
         self,
-        vector: _Vector,
+        asked: tuple[_Vector, str | None],
         must: Sequence[_Query],
         last_pane: tuple[str, _Query, _Query] | None,
         shown: tuple[Plan, Listing],
@@ -1108,15 +1150,18 @@ class SearchTable:
         """A query vector's draw under ``must``, every filter of the request, and, when ``searchPanesLast`` names a
         listed pane, that pane's own draw under ``last_pane``'s query without its selection (PRD-R8). ``shown`` is the
         plan, whose order says whether the rows come in the draw's order, and the lists the answer carries. A draw is
-        sorted by the score and then the key, ascending as without an order (``_sort``)."""
+        sorted by the score and then the key, ascending as without an order (``_sort``); with a query text, ``asked``'s
+        second half, each draw holds its text half too (``_draw_of``)."""
         request, lists = shown
         key = _sort(replace(request, order=()), self._unique_key)
+        vector, text = asked
+        matched = None if text is None or self._full_text is None else _text_query(self._full_text, text)
         within = _all(must)
         last = None
         if last_pane is not None and last_pane[0] in lists.panes:
             pane, _, without = last_pane
-            last = pane, _draw_body(vector, without, key), without
-        return _Nearest(_draw_body(vector, within, key), within, not request.order, last)
+            last = pane, _draw_of(vector, matched, without, key), without
+        return _Nearest(_draw_of(vector, matched, within, key), within, not request.order, last)
 
     def _limits(self, scope: Mapping[str, object] | None) -> list[_Query]:
         """The base filter and the scope, which limit every count; an empty mapping is no clause, which OpenSearch would
@@ -1276,7 +1321,7 @@ class SearchTable:
     ) -> dict[str, KeptList]:
         """The counts within a draw (PRD-R8): every column's within ``drawn``, the request's draw, but that of the pane
         ``searchPanesLast`` names, which takes its own draw without its selection, as on SQL."""
-        pane, draw, without = nearest.last or ('', {}, {})
+        pane, draw, without = nearest.last or ('', ({}, None), {})
         others = [(key, column) for key, column in counted if key != pane]
         counts = await self._counted_within(others, _within(drawn, nearest.within), waits)
         if len(others) < len(counted):
@@ -1480,6 +1525,75 @@ def _knn(vector: _Vector, query: _Query) -> _Query:
         candidates = {'num_candidates': _candidates(declaration.top_k)}
         return {'knn': {'field': declaration.field, 'query_vector': list(vector.floats), **candidates, **knn}}
     return {'query': {'knn': {declaration.field: {'vector': list(vector.floats), **knn}}}}
+
+
+def _engine_full_text(
+    full_text_search: object, vector_search: VectorSearch | None
+) -> FullTextSearch[Mapping[str, object]] | None:
+    """A search engine's ``full_text_search``, checked once with a text of its own, or None (PRD-F50).
+
+    Raises:
+        TypeError: it is no ``FullTextSearch``, it is declared without ``vector_search``, or its ``query`` raises or
+            returns no mapping.
+    """
+    if full_text_search is None:
+        return None
+    if not isinstance(full_text_search, FullTextSearch):
+        raise TypeError(
+            f'full_text_search must be a FullTextSearch, not {type(full_text_search).__name__}: pass '
+            "FullTextSearch(query), query building a query from the text, such as {'match': {'title': text}}."
+        )
+    if vector_search is None:
+        raise TypeError(
+            'full_text_search is fused with the nearest rows of a query vector: build the table with vector_search too.'
+        )
+    declared = cast('FullTextSearch[Mapping[str, object]]', full_text_search)
+    _ = _text_query(declared, 'text')
+    return declared
+
+
+def _text_query(full_text: FullTextSearch[Mapping[str, object]], text: str) -> _Query:
+    """The app's query of ``text`` (PRD-F50); no message shows it or what the callable returned.
+
+    Raises:
+        TypeError: the callable raises or returns no mapping.
+    """
+    try:
+        built = cast('object', full_text.query(text))  # the app's callable may return anything
+    except Exception as error:
+        raise TypeError(
+            f"full_text_search's query raised {type(error).__name__} when it was called with a text: build a query "
+            "from it, such as {'match': {'title': text}}."
+        ) from error
+    if not isinstance(built, Mapping):
+        raise TypeError(
+            f"full_text_search's query returned a {type(built).__name__}, and it returns a query, a mapping such as "
+            "{'match': {'title': text}}."
+        )
+    return dict(cast('Mapping[str, object]', built))
+
+
+def _draw_of(vector: _Vector, matched: _Query | None, query: _Query, key: list[_Query]) -> _Draw:
+    """The draw under ``query``: the nearest documents' search, and with the app's query of a text (``matched``) the
+    search of its matches (``_text_body``), built from one call of the app's callable per request."""
+    nearest = _draw_body(vector, query, key)
+    return nearest, None if matched is None else _text_body(matched, query, key, vector.declaration.top_k)
+
+
+def _text_body(matched: _Query, query: _Query, key: list[_Query], top_k: int) -> _Query:
+    """The search of a query text's matches under ``query``, the request's filters (PRD-F50): the app's query in
+    ``bool.must``, so that only it scores, and the filters in ``bool.filter`` (none when nothing filters), the best
+    ``top_k`` by the score and then the key, with no ``_source`` and no total, as the draw's."""
+    combined: _Query = {'must': [matched]}
+    if query != _all(()):
+        combined['filter'] = [query]
+    return {
+        'size': top_k,
+        'query': {'bool': combined},
+        'sort': [{'_score': {'order': 'desc'}}, *key],
+        '_source': False,
+        'track_total_hits': False,
+    }
 
 
 def _candidates(top_k: int) -> int:

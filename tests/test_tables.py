@@ -59,13 +59,13 @@ OPTIONS_OF_ONE_TABLE = {
     ),
     'vector_search': (
         {SQLTable, SearchTable},
-        'a search by meaning runs where the vectors are stored: PostgreSQL with pgvector and OpenSearch (PRD-D25); '
-        'Elasticsearch follows (#578), and MongoDB has none',
+        'a search by meaning runs where the vectors are stored: PostgreSQL with pgvector, OpenSearch and '
+        'Elasticsearch (PRD-D25); MongoDB has none',
     ),
     'full_text_search': (
-        {SQLTable},
-        "a full-text half fused with search by meaning (PRD-F50) on SQL; DjangoTable's is in its own module, the "
-        "search engines' form follows (#599), and MongoDB has no vector search to fuse it with",
+        {SQLTable, SearchTable},
+        "a full-text half fused with search by meaning (PRD-F50) on SQL and the search engines; DjangoTable's is in "
+        'its own module, and MongoDB has no vector search to fuse it with',
     ),
 }
 # Options both have, with the same name and default, that mean something else on one (the test cannot see meaning; the
@@ -79,7 +79,7 @@ OPTIONS_OF_ANOTHER_MEANING = {
 # leave them out (PRD section 5):
 FETCH_OPTIONS_OF_ONE_TABLE = {
     SQLTable: ['query_vector', 'query_text'],  # with `vector_search` and `full_text_search`, above
-    SearchTable: ['query_vector'],
+    SearchTable: ['query_vector', 'query_text'],
 }
 # Public methods only some backends have:
 METHODS_OF_ONE_TABLE = {
