@@ -219,6 +219,19 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   its default search_path reaches `extensions` is not checked.
 - **Requirement:** PRD-D25.
 
+### A full-text match is served by a GIN index only as a bare condition
+
+- **What you see:** with a query text (PRD-F50), `DjangoTable` selects the text's match and score in a subquery of
+  their own and keeps the rows whose match holds. PostgreSQL pulls that subquery up, so the condition becomes the
+  app's `tsv @@ query`, which a GIN index on the `tsvector` serves (a bitmap index scan). Written `match IS TRUE`, it
+  would be no clause the index serves, and every row would be read.
+- **What to do:** index the `tsvector` the full-text query matches with GIN; nothing else is needed.
+- **How it is known:** MEASURED 2026-12-20 on PostgreSQL 18.7 (pgvector 1.0.0 image), 200,000 rows, a GIN index, a
+  word in 200 of them: the subquery form with the bare condition planned a bitmap index scan on the GIN index (cost
+  619), with `IS TRUE` a parallel sequential scan (cost 4,957). `DjangoTable` writes the bare condition; the fusion
+  tests pass on that server.
+- **Requirement:** PRD-F50.
+
 ### Under an aggregating annotation or `distinct()`, DjangoTable's draw sorts every row
 
 - **What you see:** a `DjangoTable` whose annotations aggregate (a `Count` over a relation), or that is given a

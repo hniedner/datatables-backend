@@ -68,7 +68,6 @@ from sqlalchemy import bindparam
 from sqlalchemy import create_engine
 from sqlalchemy import false
 from sqlalchemy import literal
-from sqlalchemy import true
 from sqlalchemy.dialects import registry
 from sqlalchemy.dialects.mysql.mariadb import MariaDBDialect
 from sqlalchemy.dialects.mysql.mysqldb import MySQLDialect_mysqldb
@@ -432,7 +431,9 @@ def _selected_text(
     """The query text's match condition and score as ``texts`` selects them by the key of ``source``'s rows, for
     ``SQLTable``'s full-text search: the text is bound in Django's SQL already, so the bind parameter ``SQLTable``
     passes is not read."""
-    match = and_(texts.c[_KEY] == source.c[_KEY], texts.c[_TEXT_MATCH].is_(true()))
+    # The column bare, not `IS true`: PostgreSQL pulls the subquery up, and `(tsv @@ q) IS TRUE` is no clause a GIN
+    # index serves, where `tsv @@ q` is (MEASURED on PostgreSQL 18, docs/databases.md)
+    match = and_(texts.c[_KEY] == source.c[_KEY], cast('ColumnElement[bool]', texts.c[_TEXT_MATCH]))
     score = cast('ColumnElement[object]', texts.c[_TEXT_SCORE])
 
     def selected(_: object) -> tuple[ColumnElement[bool], ColumnElement[object]]:
