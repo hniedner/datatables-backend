@@ -1842,9 +1842,9 @@ vectors (section 5).
 
 - **Reason:** The exact rows are always right and, with an index serving the filter, cost under ~40 ms up to ~10,000
   matching rows; an approximate index under a filter can silently lose rows or come back short. pgvector 0.8.x, which
-  managed services ship, leaves its iterative scan off, so a filtered answer holds at most `hnsw.ef_search` rows: an
-  error naming the setting is the fix, where a short page would hide it. An exact rerun above the bound has no
-  bounded cost, and a client could trigger it; the user cannot fix a short answer, so it is no user error (PRD-E2).
+  managed services ship, leaves its iterative scan off, so an answer holds at most `hnsw.ef_search` rows, fewer under a
+  filter: an error naming the setting is the fix, where a short page would hide it. An exact rerun above the bound has
+  no bounded cost, and a client could trigger it; the user cannot fix a short answer, so it is no user error (PRD-E2).
   The library sets no pgvector setting: a setting changes the app's own vector queries too. The measurements are
   [decision 029](decisions/029-search-by-meaning.md).
 - **Priority:** should

@@ -62,15 +62,17 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `docs/decisions/006-number-search-text.md`).
 - **Requirement:** PRD-F23.
 
-### With pgvector 0.8.x, a filtered search by meaning above `max_exact_rows` raises until an iterative scan is on
+### With pgvector 0.8.x, a search by meaning above `max_exact_rows` can raise until an iterative scan is on
 
-- **What you see:** above `max_exact_rows` the nearest rows are the index's answer (PRD-C21). An HNSW or IVFFlat
-  scan applies the filter after it reads its candidates, so with the iterative scans off a filtered draw holds only
-  the matching rows among the first `hnsw.ef_search` (40) candidates, and comes back with fewer than `top_k` rows.
+- **What you see:** above `max_exact_rows` the nearest rows are the index's answer (PRD-C21). With the iterative
+  scans off, an HNSW scan stops at its first `hnsw.ef_search` (40) candidates and applies the filter after it reads
+  them: an unfiltered draw holds at most 40 rows, so `top_k` 100 (the default) comes back short, and a filtered draw
+  holds only the matching rows among those 40.
   pgvector 0.8.x, which managed services ship, leaves both `hnsw.iterative_scan` and `ivfflat.iterative_scan` off;
   pgvector 1.0.0 sets `hnsw.iterative_scan` to `strict_order` and leaves `ivfflat.iterative_scan` off. A short draw
   with neither on raises `SchemaError`, naming both settings with their values and the `ALTER ROLE` or `ALTER
-  DATABASE` statement that turns one on; a short draw with one on is kept, with the WARNING
+  DATABASE` statement that turns one on (for the role the app logs in as: a role's settings apply at login, not after
+  `SET ROLE`); a short draw with one on is kept, with the WARNING
   `datatables_nearest_rows_short`. Even with the scan on, a draw stops at `hnsw.max_scan_tuples` (20,000 by default)
   tuples, so a filter that keeps a small share of the rows gets a short draw once `top_k` divided by that share passes
   20,000 (`top_k` 100 under a filter keeping 0.5% of the rows); raise `hnsw.max_scan_tuples`, or `max_exact_rows` so
@@ -93,15 +95,17 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 
 - **What you see:** nothing; this is why the library reads the settings as it does. `current_setting(name, true)` is
   NULL for a setting no loaded library defines, and a backend loads pgvector's library only once a statement uses
-  its type. Behind a pooler in transaction mode, the statement that reads the settings after a short draw may run on
-  a backend that never ran the draw, and would find neither setting. So it carries a constant `CAST('[0]' AS vector)`
-  beside them, and NULL then means pgvector before 0.8.0, which has neither setting.
+  its type. The draw and the reading run in one transaction, which a transaction-mode pooler keeps on one backend;
+  behind a statement-mode pooler, or under autocommit behind a transaction-mode one, the reading may run on a backend
+  that never ran the draw, and would find neither setting. So it carries a constant `CAST('[0]' AS vector)` beside
+  them, and NULL then means pgvector before 0.8.0, which has neither setting.
 - **Example:** on a new connection, `SELECT current_setting('hnsw.iterative_scan', true)` gives NULL;
   `SELECT current_setting('hnsw.iterative_scan', true), CAST('[0]' AS vector)` gives `strict_order` on 1.0.0.
-- **How it is known:** MEASURED on 1.0.0 and 0.8.7, pinned by `tests/test_sql_vector.py`
+- **How it is known:** the NULL without the cast is MEASURED on 1.0.0 and 0.8.7, pinned by `tests/test_sql_vector.py`
   (`test_a_new_connection_reads_the_iterative_scan_setting_only_beside_a_vector_cast`, and
   `test_the_reading_of_the_settings_holds_on_a_connection_that_never_ran_the_draw`, which replays the library's own
-  statement on a new connection), in the three PostgreSQL jobs above.
+  statement on a new connection), in the three PostgreSQL jobs above. Which poolers move a statement to another backend
+  is INFERRED from their modes, not run.
 - **Requirement:** PRD-C21.
 
 ### An index's draw is ranked again with `ORDER BY distance + 0`

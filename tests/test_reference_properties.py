@@ -2414,11 +2414,12 @@ def vector_cases(
 
 @dataclass(frozen=True)
 class VectorLeg:
-    """The reference leg (`leg`) on PostgreSQL with pgvector, its vector table created, and pgvector's iterative scan
-    setting as a new connection reads it beside a vector cast."""
+    """The reference leg (`leg`) on PostgreSQL with pgvector, its vector table created, and whether pgvector's iterative
+    scans are both off (PRD-C21: neither `hnsw.iterative_scan` nor `ivfflat.iterative_scan` on) as a new connection
+    reads them beside a vector cast."""
 
     leg: Leg
-    iterative_scan: str
+    scans_off: bool
 
 
 @pytest.fixture(scope='module')
@@ -2432,15 +2433,18 @@ def vector_leg(leg: Leg) -> Iterator[VectorLeg]:
         version = connection.execute(sql_text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")).scalar()
         if version is None:
             pytest.fail('the PostgreSQL legs need pgvector in the test database: CREATE EXTENSION vector')
-        scan = connection.execute(
-            sql_text("SELECT current_setting('hnsw.iterative_scan', true), CAST('[0]' AS vector)")
-        ).scalar_one()
+        scans = connection.execute(
+            sql_text(
+                "SELECT current_setting('hnsw.iterative_scan', true), current_setting('ivfflat.iterative_scan', true), "
+                "CAST('[0]' AS vector)"
+            )
+        ).one()
         vector_rows.drop(connection, checkfirst=True)
         vector_rows.create(connection)
         for index in VECTOR_INDEXES:
             connection.execute(index)
     try:
-        yield VectorLeg(leg, str(scan))
+        yield VectorLeg(leg, all(scan in (None, 'off') for scan in scans[:2]))
     finally:
         with leg.sync.begin() as connection:
             vector_rows.drop(connection, checkfirst=True)
@@ -2542,7 +2546,7 @@ def check_nearest(vector_leg: VectorLeg, case: tuple[list[dict[str, Any]], Any, 
             probe.distance,
             probe.top_k,
             probe.max_exact_rows,
-            probe.forced or vector_leg.iterative_scan == 'off',
+            probe.forced or vector_leg.scans_off,
         ),
     )
     expected: Answer | Refusal | str
@@ -2602,12 +2606,12 @@ def test_the_library_answers_a_query_vector_as_the_reference_evaluator(
     check_nearest(vector_leg, *case_and_probe)
 
 
-def forced_example(vectors: list[tuple[int, int, int] | None]) -> Any:
+def forced_example(vectors: list[tuple[int, int, int] | None], *, forced: bool = True) -> Any:
     """A pinned example of the second vector leg: one row per vector (every cell but the key NULL), `DECLARED`, a
-    request of `id` with no order, and a forced probe under cosine with the query (1, 0, 0), `top_k` 3 and
-    `max_exact_rows` 3."""
+    request of `id` with no order, and a probe under cosine with the query (1, 0, 0), `top_k` 3 and `max_exact_rows`
+    3, forced unless ``forced`` is False."""
     rows = [{**dict.fromkeys(NAMES), 'id': key} for key in range(1, len(vectors) + 1)]
-    probe = Probe(vectors, (1, 0, 0), 'cosine', 3, 3, None, 'empty', False, forced=True)
+    probe = Probe(vectors, (1, 0, 0), 'cosine', 3, 3, None, 'empty', False, forced=forced)
     return (rows, DECLARED, request_of({'data': 'id'})), probe
 
 
@@ -2638,8 +2642,15 @@ def test_the_library_answers_a_query_vector_under_a_forced_index_as_the_referenc
     check_nearest(vector_leg, *case_and_probe)
 
 
+#: The pinned example of the third vector leg: `short above the bound` of `FORCED_PINNED` under the planner's own plan
+#: and the server's settings: two usable rows of five with a vector over a bound of 3, so the answer is short whatever
+#: the plan; it raises where both iterative scans are off (pgvector 0.8.x's default) and keeps the two rows elsewhere
+BOUNDED_PINNED = [forced_example([(1, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0), (2, 1, 0)], forced=False)]
+
+
 @server_examples(VECTOR_EXAMPLES)
 @given(vector_cases(exact=False, bounded=True))
+@pinned(BOUNDED_PINNED)
 def test_the_library_answers_a_query_vector_under_a_bounded_count_as_the_reference_evaluator(
     vector_leg: VectorLeg, case_and_probe: tuple[tuple[list[dict[str, Any]], Any, dict[str, Any]], Probe]
 ):
@@ -2647,8 +2658,8 @@ def test_the_library_answers_a_query_vector_under_a_bounded_count_as_the_referen
     the planner's own plan and the server's iterative scan, and a bound of the filtered count now and then: a query
     vector filters, so when more rows are kept than the bound `recordsFiltered` is the bound, the key true, and the
     pages are the first rows kept in their order. On pgvector 0.8.x, whose iterative scan is off by default, a short
-    answer above the bound raises (PRD-C21), and the evaluator reads that from the leg's setting. Catches a bound the
-    vector escapes, a bound applied to the rows the filters leave before the nearest are picked, and the key wrong."""
+    answer above the bound raises (PRD-C21), and the evaluator reads that from the leg's settings (`BOUNDED_PINNED`
+    makes sure such an answer is drawn). Catches a bound the vector escapes, a bound applied to the rows the filters leave before the nearest are picked, and the key wrong."""
     check_nearest(vector_leg, *case_and_probe)
 
 

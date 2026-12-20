@@ -256,15 +256,16 @@ class _PGVector(UserDefinedType[object]):
         return 'vector'
 
 
-#: pgvector's iterative-scan settings (PRD-C21), the role and the database, read where an index's draw comes back
-#: short. `current_setting(name, true)` is NULL for a setting no loaded library defines, and a server backend loads
-#: pgvector's library only once a statement there uses its type: a pooler may give this statement a backend that never
-#: ran the draw, so the constant cast beside the settings loads it first, and NULL then means pgvector before 0.8.0.
-#: Typed `str`, a setting no loaded library defines reads None
+#: pgvector's iterative-scan settings (PRD-C21), the role the app logged in as (whose settings apply at login, also
+#: after a `SET ROLE`) and the database, read where an index's draw comes back short. `current_setting(name, true)` is
+#: NULL for a setting no loaded library defines, and a server backend loads pgvector's library only once a statement
+#: there uses its type: a statement-mode pooler, or autocommit behind a transaction-mode one, may give this statement a
+#: backend that never ran the draw, so the constant cast beside the settings loads it first, and NULL then means
+#: pgvector before 0.8.0. Typed `str`, a setting no loaded library defines reads None
 _SCAN_SETTINGS = select(
     func.current_setting(literal_column("'hnsw.iterative_scan'"), true(), type_=String()),
     func.current_setting(literal_column("'ivfflat.iterative_scan'"), true(), type_=String()),
-    func.current_user(type_=String()),
+    func.session_user(type_=String()),
     func.current_database(type_=String()),
     sql_cast(literal_column("'[0]'"), _PGVector()).is_not(None),
 )
@@ -1299,19 +1300,21 @@ def _scans_off(
     nearest: _Nearest, found: int, settings: tuple[str | None, str | None], connected: tuple[str, str]
 ) -> str:
     """``SchemaError``'s message for an index's short draw with neither iterative scan on (PRD-C21): both settings as
-    the server gave them, how to set one for the role or the database the app connects as, and the floor 0.8.0. It
-    holds no value of the request."""
+    the server gave them, how to set one for the role the app logs in as or the database, the other cause (rows the
+    index does not hold), and the floor 0.8.0. It holds no value of the request."""
     hnsw, ivfflat = (setting or 'not set' for setting in settings)
     role, database = (_pg_quoted(name) for name in connected)
     return (
         f'The nearest rows of the vector column {nearest.field} came back short: above max_exact_rows '
         f"({nearest.exact_up_to}) the index answered {found} of top_k ({nearest.top_k}) rows, and pgvector's "
         f'iterative scans are both disabled (hnsw.iterative_scan: {hnsw}; ivfflat.iterative_scan: {ivfflat}), so an '
-        'index scan under a filter stops at its candidate list. Enable the setting of your index type for the role or '
-        f'the database the app connects as, then reconnect: ALTER ROLE {role} SET hnsw.iterative_scan = '
-        f'relaxed_order; or ALTER DATABASE {database} SET hnsw.iterative_scan = relaxed_order; '
-        '(ivfflat.iterative_scan = relaxed_order for an IVFFlat index). Neither setting exists before pgvector 0.8.0: '
-        'an older pgvector needs an upgrade to 0.8.0 or later.'
+        'index scan stops at its candidate list (hnsw.ef_search, 40 by default; ivfflat.probes), and returns fewer '
+        'rows still under a filter. Enable the setting of your index type for the role the app logs in as or for the '
+        f'database, then reconnect: ALTER ROLE {role} SET hnsw.iterative_scan = relaxed_order; or ALTER DATABASE '
+        f'{database} SET hnsw.iterative_scan = relaxed_order; (ivfflat.iterative_scan = relaxed_order for an IVFFlat '
+        'index). Rows the index does not hold (a zero vector under cosine) also shorten the answer; with the setting '
+        'on, such a short answer is kept and logged. Neither setting exists before pgvector 0.8.0: an older pgvector '
+        'needs an upgrade to 0.8.0 or later.'
     )
 
 

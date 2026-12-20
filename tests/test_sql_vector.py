@@ -1364,25 +1364,65 @@ async def test_a_short_answer_with_the_iterative_scan_off_raises_naming_both_set
 ):
     """PRD-C21: above `max_exact_rows` (40 `crimson` rows over a bound of 2), with both iterative scans off (the test
     sets `hnsw.iterative_scan` off; `ivfflat.iterative_scan` is off by default), pgvector 0.8.x's default, the index's
-    short answer raises `SchemaError` from `fetch_sync` and `fetch`, giving both settings with the value the server
-    gave, `off`, how to set them for the role or the database and the floor 0.8.0 (the branch pgvector before 0.8.0
-    also takes, where neither is known), without the filter's value. Catches a short answer kept (a page that hides the
-    setting), raised without the fix or the values, answered with an error code, or one that quotes the filter."""
+    short answer raises `SchemaError` from `fetch_sync` and `fetch`, giving each setting with the value the server
+    gave, `off`, the statements that set one for the role the app logged in as and for the database, by their names
+    (`fetch_sync` runs after a `SET ROLE` to `pg_read_all_data`, whose settings would not apply at login), and the
+    floor 0.8.0 (the branch pgvector before 0.8.0 also takes, where neither is known), without the filter's value.
+    Catches a short answer kept (a page that hides the setting), raised without the fix, the values or the names, the
+    current role named in place of the login, answered with an error code, or one that quotes the filter."""
     table = searching(top_k=2, max_exact_rows=2)
     loaded(session, [*MANY_FAR, *NEAR_ROWS], index=True)
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
-    set_locally(session, SCAN_OFF)
+    set_locally(session, {**SCAN_OFF, 'role': 'pg_read_all_data'})
+    login, current, database = session.execute(text('SELECT session_user, current_user, current_database()')).one()
+    precondition(login != current, 'SET ROLE did not change the current role: the test would not tell them apart')
     missed = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all()
     precondition(len(missed) < 2, 'the forced index found every row: the test would not see a short answer')
     await set_locally_async(async_session, SCAN_OFF)
     synced = raised(lambda: table.fetch_sync(params, session, **nearest(QUERY)))
     fetched = await raised_async(lambda: table.fetch(params, async_session, **nearest(QUERY)))
+    needed = (
+        'hnsw.iterative_scan: off',
+        'ivfflat.iterative_scan: off',
+        f'ALTER ROLE "{login}" SET hnsw.iterative_scan = relaxed_order',
+        f'ALTER DATABASE "{database}" SET hnsw.iterative_scan = relaxed_order',
+        '0.8.0',
+    )
     for error in (synced, fetched):
         assert isinstance(error, SchemaError), error
         message = str(error)
-        for needed in ('hnsw.iterative_scan', 'ivfflat.iterative_scan', 'off', 'role', 'database', '0.8.0'):
-            assert needed in message, message
+        for each in needed:
+            assert each in message, message
+        assert current not in message, message
         assert 'crimson' not in message, message
+
+
+@ON_PGVECTOR
+async def test_a_short_answer_with_only_the_ivfflat_scan_on_is_kept(
+    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture
+):
+    """PRD-C21: with `hnsw.iterative_scan` off and `ivfflat.iterative_scan` on, the HNSW index's short answer above
+    `max_exact_rows` (40 `crimson` rows over a bound of 2, a candidate list of one row) is kept through `fetch_sync`
+    and `fetch`, as the library cannot tell which index answered: no error, `recordsFiltered` the rows found, and one
+    WARNING `datatables_nearest_rows_short` each. Catches a rule that reads `hnsw.iterative_scan` alone, which raises
+    for an adopter who turned on the setting of an IVFFlat index as the error tells them."""
+    table = searching(top_k=2, max_exact_rows=2)
+    loaded(session, [*MANY_FAR, *NEAR_ROWS], index=True)
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    settings = {**SCAN_OFF, 'ivfflat.iterative_scan': 'relaxed_order'}
+    set_locally(session, settings)
+    missed = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all()
+    precondition(len(missed) < 2, 'the forced index found every row: the test would not see a short answer')
+    await set_locally_async(async_session, settings)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    responses = [
+        table.fetch_sync(params, session, **nearest(QUERY)),
+        await table.fetch(params, async_session, **nearest(QUERY)),
+    ]
+    for response in responses:
+        assert response.error is None, response.error
+        assert len(response.data) == response.recordsFiltered < 2
+    assert len(short_answers(caplog)) == 2
 
 
 @ON_PGVECTOR

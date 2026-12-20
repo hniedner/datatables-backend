@@ -22,8 +22,9 @@ past 9999).
 - Above `max_exact_rows` matching rows the nearest rows are the index's answer. Any full answer can miss some of the
   true nearest rows, most under a filter that selects a region of the vectors. An answer the index cut short keeps
   fewer rows. The rows can change when a filter takes the count across the bound, or when `top_k` changes. On
-  pgvector 0.8.x with its iterative scan off, which managed services ship, a filtered answer above the bound comes
-  back short at the defaults, so such a request raises while one below the bound works.
+  pgvector 0.8.x with its iterative scan off, which managed services ship, an answer above the bound comes back short
+  at the defaults (40 candidates for a `top_k` of 100, fewer under a filter), so such a request raises while one below
+  the bound works.
 - With SearchPanes' `cascade` or `viewTotal`, a count under a query vector is counted within the nearest rows.
   Selecting the entry takes the nearest rows again under the new filter, so a count of 3 can be followed by up to
   `top_k` rows.
