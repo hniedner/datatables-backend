@@ -1320,8 +1320,17 @@ PyMongo's codec options; codec options that hold a type decoder or a document cl
 `SON`, `OrderedDict`, `RawBSONDocument`), either of which may change the key a row holds, a key they do not encode (text that does not encode as UTF-8, a `uuid.UUID` without a UUID representation) and an `int`
 outside signed 64 bits raise `ValueError`, before anything is queried; what is checked is each key's kind, range and
 encoding, so a list whose keys together near the server's document size (16 MiB) fails in PyMongo with its own
-`DocumentTooLarge`. The
-global search text is matched as always (PRD-F1): a list does not replace it.
+`DocumentTooLarge`. On OpenSearch and Elasticsearch the list's own mistakes, a `None` key, more than 256 keys and a
+key of several columns are refused as on SQL, and the key column's declared type decides a key's kind: a string
+column, matched on its keyword field, takes a `str`, and a number column declared with a whole-number kind (`byte`,
+`short`, `integer`, `long`, `unsigned_long`) an `int` (not a `bool`) within that kind's range. A list for any other
+key column (a float kind, a `scaled_float`, a number column that declares no kind, a date, a boolean) and a key of
+another kind, a `uuid.UUID` included, raise `TypeError`; a whole number outside the kind's range, text that does not
+encode as UTF-8 and a list longer than the table's `max_result_window` raise `ValueError`, before anything is queried.
+Each key is a clause of its own that names the key's place, and a row ranks at the first place the cluster reports
+it matched, whatever its source holds: a number in a keyword field, text in a number field, a value the field's
+normalizer changes. The search reads the matching rows from the first, at most `max_result_window` of them, and the
+page is cut from those. The global search text is matched as always (PRD-F1): a list does not replace it.
 
 - **Reason:** A semantic search (a vector store, a pgvector query, a reranker) answers with the keys of the rows it
   found, best first, the one form every store, model and text-chunk layout can produce; the library cannot run that
@@ -1433,16 +1442,19 @@ The list's order is the order in which the keys were passed (PRD-F48); the libra
 order is PRD-O4's case: a request without `order`, one whose `order` is empty, and one whose every entry is skipped
 (PRD-O1, PRD-P21), in a form body and in a JSON body alike. A key listed twice ranks at its first place, and a key that
 matches no row is ignored. A row the database matched under another spelling of a listed key (a case-insensitive
-collation, an OpenSearch normalizer) comes after every ranked row, in the tie-breaker's ascending order (PRD-O4). With
+collation) comes after every ranked row, in the tie-breaker's ascending order (PRD-O4); on OpenSearch the cluster
+reports the key each row matched, so a row its key field's normalizer matched ranks at that key's place. With
 an applied order the list only filters, and the rows are ordered as PRD-O3 and PRD-O8 say. With a bounded filtered
 count (PRD-C20) the pages are the first N matches in the list's order.
 
 - **Reason:** The list's order is the search's answer, and a column order the user chose wins as it always does.
   DataTables sends its default order `[[0, 'asc']]` on every request, so a DataTables page that wants the list's order
   sets `order: []`, or the route clears `params.order`; SvelteDT sends no order until the user sorts
-  (hniedner/sveltedt#1730). Every backend ranks the same way: it reads every matching row, never more than the cap,
-  sorts them by each key's first place in the list and slices the page, since ranking in the engine would double SQL's
-  bound parameters, need a script on OpenSearch and a second read on MongoDB (#547).
+  (hniedner/sveltedt#1730). Every backend ranks the same way: it reads every matching row (OpenSearch at most
+  `max_result_window` of them), sorts them by each key's first place in the list and slices the page, since ranking in
+  the engine would double SQL's bound parameters, need a script on OpenSearch and a second read on MongoDB (#547).
+  OpenSearch ranks by the clause the cluster matched, not by the row's source, which holds the value as it was sent,
+  not as it was indexed (#551).
 - **Priority:** should
 
 ### 4.5 Counts and paging (C)
@@ -2729,6 +2741,11 @@ decides. Each difference is stated here; every other answer is the same.
   also matches the `ObjectId` of that text (docs/databases.md).
   - **Between:** MongoDB and SQL
   - **Requirement:** PRD-F48
+- On OpenSearch and Elasticsearch a row of a ranked list ranks at the place of the key the cluster matched, also
+  where its key field's normalizer matched another spelling, which SQL and MongoDB rank after every listed key; a
+  UUID key is passed as text, as a keyword field holds it, where SQL takes a `uuid.UUID` (docs/databases.md).
+  - **Between:** OpenSearch and SQL
+  - **Requirement:** PRD-F48, PRD-O9
 - On MongoDB a field that holds an array is not supported unless its column is declared `many=True` (PRD-D24): a
   filter matches its elements one by one, a list leaves the document out, and an empty array sorts before a missing
   value (SPEC-M1.18, docs/databases.md).

@@ -120,17 +120,7 @@ def test_both_tables_have_the_same_public_methods(table: type):
 
 
 @pytest.mark.parametrize('method', ['fetch', 'fetch_sync'])
-@pytest.mark.parametrize(
-    'table',
-    [
-        SQLTable,
-        pytest.param(
-            SearchTable,
-            marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason='PRD-F48: ranked on SearchTable, #551'),
-        ),
-        MongoTable,
-    ],
-)
+@pytest.mark.parametrize('table', [SQLTable, SearchTable, MongoTable])
 def test_a_table_takes_the_params_and_the_handle_by_position_and_the_scope_by_keyword(table: type, method: str):
     """SPEC-A12.1, PRD-F48: ``fetch(params, handle, /, *, scope=None, cache_namespace=None, ranked=None)`` on every
     table. The handle is named ``source`` on SQLTable, ``client`` on SearchTable and ``database`` on MongoTable, so only

@@ -650,10 +650,9 @@ def many(name: str, **options: Any) -> Column:
 
 def ranking(keys: object) -> dict[str, Any]:
     """The keyword of `fetch` and `fetch_sync` that passes the app's ranked list of keys (PRD-F48, #547), as
-    ``**ranking(keys)``. `SQLTable`, `DjangoTable` and `MongoTable` take it; it goes in through a mapping so that a
-    call on a table that does not take it yet (`SearchTable`, #551) fails at the call with Python's own
-    ``unexpected keyword argument``, which its strict xfail expects, as `many` does; ``keys`` is any object, since the
-    tests also pass the app's mistakes."""
+    ``**ranking(keys)``. `SQLTable`, `DjangoTable`, `MongoTable` and `SearchTable` take it; it goes in through a
+    mapping because ``keys`` is any object, since the tests also pass the app's mistakes (a set, a str, a key of
+    another kind), which the keyword's declared type would refuse."""
     return {'ranked': keys}
 
 
