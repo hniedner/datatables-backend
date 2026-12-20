@@ -17,7 +17,10 @@ the bound (PRD-C21), a declared extension schema, both draws under `vector_type=
 vector, SearchPanes within the nearest rows (PRD-R8),
 two engine facts the evaluator and the short answer lean on, and the declaration check, `check_vector_search` and
 `check_vector_search_sync` (PRD-D25), SQLTable's and DjangoTable's, against what the catalogue and the settings
-hold, and docs/usage.md's route of a search by meaning as written. Each setup that a test leans
+hold, and docs/usage.md's route of a search by meaning as written, and a query text fused with the nearest rows (PRD-F50,
+PRD-O11: the fused order, filters, counts, paging, panes, the total cache, the reading of the text, DjangoTable's
+answer; `FUSED` holds each case's reckoning; the refusals of its declaration and of the app's mistakes run on every
+leg, on SQLite, as the first part's do). Each setup that a test leans
 on is asserted first with `precondition`, whose `Failed` no xfail names. The reference property's vector leg
 (tests/test_reference_properties.py) holds the answer against the filters, the order, NULL and zero vectors and the
 bound in combinations these tests do not list.
@@ -60,6 +63,7 @@ from typing import cast
 
 import pytest
 from sqlalchemy import CHAR
+from sqlalchemy import BindParameter
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import Date
@@ -71,6 +75,7 @@ from sqlalchemy import TextClause
 from sqlalchemy import bindparam
 from sqlalchemy import create_engine
 from sqlalchemy import event
+from sqlalchemy import func
 from sqlalchemy import select
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -87,6 +92,7 @@ from sqlalchemy.types import TypeEngine
 
 from datatables_backend import Column
 from datatables_backend import DTParams
+from datatables_backend import FullTextSearch
 from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
 from datatables_backend import parse_request
@@ -3123,3 +3129,688 @@ async def test_djangotables_check_of_a_field_no_table_name_holds_warns_that_it_i
     for outcome in await django_checked(built, caplog, HNSW_ON):
         assert (outcome.returned, outcome.error, len(outcome.warnings)) == (False, None, 1), outcome
         assert 'not checked' in outcome.warnings[0], outcome.warnings
+
+
+# -- a full-text half fused with the nearest rows (PRD-F50, PRD-O11, #580) -------------------------------------------
+#
+# The refusals when a table is built and before any statement run on every leg, on SQLite, as the first part's do; the
+# fused answers run on PostgreSQL with pgvector only (`ON_PGVECTOR`), as the second part's do.
+
+#: Text no message may show (PRD-F50: a message never shows the text, nor what the app's query returned)
+UNSHOWN = 'kiwi-unshown-41'
+
+
+class Unshown:
+    """What an app's full-text query may return that no message may show: its repr and its text are `UNSHOWN`."""
+
+    def __repr__(self) -> str:
+        return UNSHOWN
+
+    __str__ = __repr__
+
+
+def at_position(text: Any) -> tuple[Any, Any]:
+    """The tests' full-text query on SQLTable (PRD-F50): a row matches where its label holds the text, and scores the
+    higher the nearer to the label's start the text is (`-strpos`), so that each order below is reckoned by hand. The
+    text is the table's bind parameter in both."""
+    position = func.strpos(items.c.label, text, type_=Integer)
+    return position > 0, -position
+
+
+def django_at_position(text: str) -> tuple[Any, Any]:
+    """`at_position` in Django's expressions, built with the text on each request (PRD-F50)."""
+    from django.db.models import Q
+    from django.db.models import Value
+    from django.db.models.functions import StrIndex
+
+    return Q(label__contains=text), StrIndex('label', Value(text)) * Value(-1)
+
+
+def web_search(text: Any) -> tuple[Any, Any]:
+    """The form PRD-F50's adopter writes on SQLTable: PostgreSQL's full-text match of the label in the `simple`
+    configuration, and its cover density rank."""
+    document = func.to_tsvector('simple', items.c.label)
+    query = func.websearch_to_tsquery('simple', text)
+    return document.op('@@', return_type=Boolean())(query), func.ts_rank_cd(document, query)
+
+
+@dataclass
+class Recorded:
+    """An app's full-text query that records what each call is given."""
+
+    query: Callable[[Any], Any]
+    given: list[Any] = field(default_factory=list)
+
+    def __call__(self, text: Any) -> Any:
+        self.given.append(text)
+        return self.query(text)
+
+
+def fusing(query: Callable[[Any], Any] = at_position, **options: Any) -> SQLTable:
+    """`items` declaring its vector column `v` under l2 with `top_k` 3, and the full-text ranking ``query``."""
+    return SQLTable(
+        items,
+        ITEM_COLUMNS,
+        vector_search=VectorSearch('v', 3, distance='l2', top_k=3),
+        full_text_search=FullTextSearch(query),
+        **options,
+    )
+
+
+def fused_text(text: object) -> dict[str, Any]:
+    """The keyword of `fetch` and `fetch_sync` that passes a query text (PRD-F50), as ``**fused_text(text)``: through a
+    mapping, since the tests also pass the app's mistakes (bytes), which its declared type would refuse."""
+    return {'query_text': text}
+
+
+def declared_with(full_text_search: object, *, vector: bool = True) -> Callable[[], SQLTable]:
+    """`items` built with ``full_text_search``, beside its vector column unless ``vector`` is False."""
+    vector_search = VectorSearch('v', 3) if vector else None
+    return lambda: SQLTable(
+        items, ITEM_COLUMNS, vector_search=vector_search, full_text_search=cast('Any', full_text_search)
+    )
+
+
+def raising(text: Any) -> Any:
+    raise ValueError(UNSHOWN)
+
+
+#: PRD-F50's declaration, each rule broken: the table, and what the `TypeError`'s message names (always something
+#: Python's own "unexpected keyword argument 'full_text_search'" lacks)
+FULL_TEXT_MISTAKES = [
+    pytest.param(declared_with(at_position), ('FullTextSearch(',), id='the query itself, no FullTextSearch'),
+    pytest.param(
+        declared_with(FullTextSearch(at_position), vector=False), ('vector_search',), id='no vector_search beside it'
+    ),
+    pytest.param(
+        declared_with(FullTextSearch(raising)), ('full_text_search', 'bind parameter'), id='a query that raises'
+    ),
+    pytest.param(
+        declared_with(FullTextSearch(lambda text: Unshown())), ('full_text_search', 'pair'), id='no pair returned'
+    ),
+    pytest.param(
+        declared_with(FullTextSearch(lambda text: at_position(text)[0])),
+        ('full_text_search', 'pair'),
+        id='the match condition alone',
+    ),
+    pytest.param(
+        declared_with(FullTextSearch(lambda text: (*at_position(text), Unshown()))),
+        ('full_text_search', 'pair'),
+        id='a triple',
+    ),
+    pytest.param(
+        declared_with(FullTextSearch(lambda text: (at_position(text)[0], Unshown()))),
+        ('full_text_search', 'pair'),
+        id='a score that is no SQL expression',
+    ),
+    pytest.param(declared_with(FullTextSearch(lambda text: None)), ('full_text_search', 'pair'), id='None returned'),
+]
+
+
+@pytest.mark.parametrize(('table', 'named'), FULL_TEXT_MISTAKES)
+def test_a_full_text_declaration_that_breaks_a_rule_raises_type_error_when_the_table_is_built(
+    table: Callable[[], SQLTable], named: tuple[str, ...]
+):
+    """PRD-F50: `SQLTable` refuses with `TypeError` when it is built a `full_text_search` that is no `FullTextSearch`,
+    one without `vector_search` (fusion only), and one whose query raises when called with the bind parameter, or
+    returns no pair of SQL expressions (something else, one expression, three, a score that is no SQL expression,
+    None), with a message that says what to change and never shows what the query returned or raised. Catches a
+    mistake left to the first request with a text (or to the database), a text half without the nearest rows it is
+    fused with, and a message that quotes the app's values."""
+    with pytest.raises(TypeError) as raised:
+        table()
+    message = str(raised.value)
+    assert [name for name in named if name not in message] == [], message
+    assert UNSHOWN not in message, message
+
+
+def test_a_full_text_query_is_called_once_when_the_table_is_built_with_a_bind_parameter_for_the_text():
+    """PRD-F50: `SQLTable` calls the app's query once, when it is built, with a SQLAlchemy bind parameter in place of
+    the text, and the table is built (the test of the fused answers holds that no request calls it again). Catches the
+    query called per request with the text, which puts the text into the statement the app built (an injection where
+    the app formats it) and makes a statement per text, which the statement cache keeps."""
+    recorded = Recorded(at_position)
+    assert isinstance(fusing(recorded), SQLTable)
+    assert len(recorded.given) == 1
+    assert isinstance(recorded.given[0], BindParameter), repr(recorded.given[0])
+
+
+#: PRD-F50's mistakes of the app with a query text: whether the table declares `full_text_search` (all declare
+#: `vector_search`), the keywords of `fetch` (made afresh for each call), and what the `TypeError`'s message names
+TEXT_MISTAKES = [
+    pytest.param(
+        False,
+        lambda: {**nearest([1.0, 2.0, 3.0]), **fused_text(UNSHOWN)},
+        ('query_text', 'full_text_search'),
+        id='a table without full_text_search',
+    ),
+    pytest.param(
+        True,
+        lambda: {**nearest([1.0, 2.0, 3.0]), **fused_text(UNSHOWN.encode())},
+        ('query_text', 'str'),
+        id='bytes',
+    ),
+    pytest.param(
+        True, lambda: {**ranking([1, 2]), **fused_text(UNSHOWN)}, ('query_text', 'ranked'), id='beside ranked'
+    ),
+    pytest.param(True, lambda: fused_text(UNSHOWN), ('query_text', 'query_vector'), id='without a query vector'),
+]
+
+
+@pytest.mark.parametrize(('declared', 'keywords', 'named'), TEXT_MISTAKES)
+async def test_an_apps_mistake_with_a_query_text_raises_type_error_before_any_statement_and_the_dialect(
+    memory: Sessions, declared: bool, keywords: Callable[[], dict[str, Any]], named: tuple[str, ...]
+):
+    """PRD-F50, PRD-D25: each mistake of the app with a query text raises `TypeError` from `fetch_sync` and `fetch`
+    before any statement, on SQLite before the dialect's `SchemaError` (the module docstring's order, so the app's own
+    tests on SQLite find it, beside a query vector too): a text for a table without `full_text_search`, one that is no
+    `str`, one beside `ranked` (naming `ranked`, the conflict, not the missing vector, whose addition would only meet
+    the vector's own refusal of `ranked`), and one without a query vector. The message names `query_text` and what to
+    change, and never shows the text. Catches the text ignored (the vector's rows answered as if no text was given), a
+    mistake hidden behind the dialect's refusal, bytes read as text, and a message that quotes the text."""
+    table = fusing() if declared else searching()
+    for each in await refusals(table, memory, TypeError, keywords):
+        message = str(each.value)
+        assert [name for name in named if name not in message] == [], message
+        assert UNSHOWN not in message, message
+
+
+@pytest.mark.parametrize('words', ['', '   ', ' \r\n '])
+async def test_a_query_text_empty_once_trimmed_is_no_text_so_it_needs_no_query_vector(tmp_path: Any, words: str):
+    """PRD-F50: a query text that is empty once trimmed is no text, so on a table with `full_text_search`, without a
+    query vector, `fetch_sync` and `fetch` answer as without it on SQLite: an app passes the user's box as it is, and
+    no vector for an empty box. Catches an empty box refused as a text without a query vector."""
+    path = tmp_path / 'items.db'
+    engine = create_engine(f'sqlite:///{path}')
+    async_engine = create_async_engine(f'sqlite+aiosqlite:///{path}')
+    try:
+        with engine.begin() as connection:
+            items.create(connection)
+            connection.execute(items.insert(), [{'id': key, 'label': f'item {key}', 'v': None} for key in (2, 1, 3)])
+        table = fusing()
+        params = request(*ITEM_NAMES)
+        with Session(engine) as session:
+            synced = table.fetch_sync(params, session)
+            assert table.fetch_sync(params, session, **fused_text(words)) == synced
+        async with AsyncSession(async_engine) as async_session:
+            fetched = await table.fetch(params, async_session)
+            assert await table.fetch(params, async_session, **fused_text(words)) == fetched
+    finally:
+        engine.dispose()
+        await async_engine.dispose()
+    assert ids(synced) == ids(fetched) == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    ('words', 'code'),
+    [(' \t ', 'invalid_character'), (' \x1f ', 'invalid_character'), (' ' * 256, 'value_too_long')],
+)
+def test_a_blank_query_text_the_search_text_refuses_is_answered_without_a_query_vector(
+    tmp_path: Any, words: str, code: str
+):
+    """PRD-F50, PRD-F14, PRD-F15: a blank text that the search text's reading refuses (a control character, more than
+    255 code points) is the user's mistake, answered with its code on SQLite too, without a query vector: an app passes
+    the user's box as it is, and no vector for a box empty once trimmed. Catches it read as a text without a vector,
+    which raises `TypeError`, an app mistake, for what the user typed (a 500 where an answer belongs)."""
+    engine = create_engine(f'sqlite:///{tmp_path / "items.db"}')
+    try:
+        with engine.begin() as connection:
+            items.create(connection)
+        with Session(engine) as session:
+            response = fusing().fetch_sync(request(*ITEM_NAMES), session, **fused_text(words))
+    finally:
+        engine.dispose()
+    assert (response.errorCode, response.data) == (code, [])
+
+
+@pytest.mark.parametrize(
+    ('options', 'named'),
+    [
+        pytest.param(
+            lambda: {'vector_search': VectorSearch('v', 3), 'full_text_search': django_at_position},
+            ('FullTextSearch(',),
+            id='the query itself, no FullTextSearch',
+        ),
+        pytest.param(
+            lambda: {'full_text_search': FullTextSearch(django_at_position)},
+            ('vector_search',),
+            id='no vector_search beside it',
+        ),
+    ],
+)
+def test_a_djangotable_full_text_declaration_that_breaks_a_rule_raises_type_error_when_built(
+    django_configured: None, options: Callable[[], dict[str, Any]], named: tuple[str, ...]
+):
+    """PRD-F50: `DjangoTable` refuses, as `SQLTable` does, a `full_text_search` that is no `FullTextSearch` and one
+    without `vector_search`, with `TypeError` when it is built (its query takes the text on each request, so nothing
+    else is checked then). Catches either left to the first request with a text."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    error = raised(lambda: DjangoTable(VecItem, ITEM_COLUMNS, **options()))
+    assert isinstance(error, TypeError), repr(error)
+    assert [name for name in named if name not in str(error)] == [], error
+
+
+def test_a_djangotable_full_text_query_across_a_many_valued_relation_raises_schema_error_when_built(
+    django_configured: None,
+):
+    """PRD-F50, PRD-D25: a full-text query over a many-valued relation (a book's tags) would repeat a row in the text
+    half and in the page, so `DjangoTable` refuses it with `SchemaError` naming `full_text_search` when it is built, as
+    it refuses such a column. Catches the text half's rows repeated, a book counted and shown once per tag."""
+    from django.db.models import Q
+    from django.db.models import Value
+    from django.db.models.functions import StrIndex
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import Book
+
+    def by_tags(text: str) -> tuple[Any, Any]:
+        return Q(tags__name__contains=text), StrIndex('tags__name', Value(text))
+
+    error = raised(
+        lambda: DjangoTable(
+            Book,
+            [Column('title')],
+            vector_search=VectorSearch('title', 3),
+            full_text_search=FullTextSearch(by_tags),
+        )
+    )
+    assert isinstance(error, SchemaError), repr(error)
+    assert 'full_text_search' in str(error), error
+
+
+@pytest.mark.parametrize(('declared', 'keywords', 'named'), TEXT_MISTAKES)
+def test_a_djangotables_apps_mistake_with_a_query_text_raises_type_error_before_the_dialect(
+    django_configured: None, declared: bool, keywords: Callable[[], dict[str, Any]], named: tuple[str, ...]
+):
+    """PRD-F50, PRD-D25: `DjangoTable`'s `fetch_sync` raises each mistake of the app with a query text as `SQLTable`'s
+    does, on a QuerySet of Django's alias `memory_one` (SQLite in memory, holding no table, so a refusal after a
+    statement fails as the database's own error), before the dialect's `SchemaError`. Catches DjangoTable passing the
+    text on unchecked, or checking it after the dialect."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    fused: dict[str, Any] = {'full_text_search': FullTextSearch(django_at_position)} if declared else {}
+    table = DjangoTable(VecItem, ITEM_COLUMNS, vector_search=VectorSearch('v', 3), **fused)
+    rows = VecItem.objects.using('memory_one').all()
+    error = raised(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, **keywords()))
+    assert isinstance(error, TypeError), repr(error)
+    assert [name for name in named if name not in str(error)] == [], error
+    assert UNSHOWN not in str(error), error
+
+
+@pytest.mark.parametrize(('words', 'code'), [(' \x1f ', 'invalid_character'), (' ' * 256, 'value_too_long')])
+def test_a_djangotable_answers_a_blank_query_text_the_search_text_refuses_without_a_query_vector(
+    django_configured: None, words: str, code: str
+):
+    """PRD-F50, PRD-F14, PRD-F15: `DjangoTable` answers a blank text the search text's reading refuses with its code,
+    without a query vector, as `SQLTable` does, before any statement on `memory_one` (which holds no table) and without
+    calling the app's query with it. Catches the text dropped with the vector (answered as no text), a `TypeError` for
+    the user's text, and the app's query given a text the request refuses (which may raise in the app's code)."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    recorded = Recorded(django_at_position)
+    table = DjangoTable(
+        VecItem, ITEM_COLUMNS, vector_search=VectorSearch('v', 3), full_text_search=FullTextSearch(recorded)
+    )
+    rows = VecItem.objects.using('memory_one').all()
+    response = table.fetch_sync(request(*ITEM_NAMES), rows, **fused_text(words))
+    assert (response.errorCode, response.data) == (code, [])
+    assert words not in recorded.given
+
+
+def test_a_djangotable_full_text_query_reads_the_tables_annotations(django_configured: None):
+    """PRD-F50: the full-text query sees the rows as the table selects them, its `annotations` among them, the usual
+    Django form (annotate a search vector, then match it). Catches the text half built over the bare QuerySet, where
+    the annotation's name is unknown (`FieldError` when the table is built)."""
+    from django.db.models import Q
+    from django.db.models import Value
+    from django.db.models.functions import StrIndex
+    from django.db.models.functions import Upper
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import Book
+
+    def by_shout(text: str) -> tuple[Any, Any]:
+        return Q(shout__contains=text), StrIndex('shout', Value(text))
+
+    error = raised(
+        lambda: DjangoTable(
+            Book,
+            [Column('title'), Column('shout')],
+            annotations={'shout': Upper('title')},
+            vector_search=VectorSearch('title', 3),
+            full_text_search=FullTextSearch(by_shout),
+        )
+    )
+    assert error is None, repr(error)
+
+
+def fusion_row(key: int, label: str, team: str, vector: list[int] | None, active: bool | None) -> dict[str, Any]:
+    return {'id': key, 'label': label, 'team': team, 'active': active, 'v': vector}
+
+
+#: The fusion tests' rows: a label for the text half (`at_position`), a vector along one axis whose distance from
+#: `ORIGIN` under l2 is its first element, so the nearest rows are 4, 2, 3, 6, 5 (row 1 has no vector), a team and a
+#: flag for the filters and the panes
+FUSION_ROWS = [
+    fusion_row(1, 'kiwi', 'blue', None, True),
+    fusion_row(2, 'xx kiwi', 'red', [2, 0, 0], True),
+    fusion_row(3, 'fig', 'red', [3, 0, 0], None),
+    fusion_row(4, 'a fig', 'blue', [1, 0, 0], False),
+    fusion_row(5, 'a kiwi', 'red', [9, 0, 0], True),
+    fusion_row(6, 'xfig', 'red', [8, 0, 0], False),
+]
+ORIGIN = [0, 0, 0]
+
+#: Each case's text, column search and fused rows, reckoned by hand (`top_k` 3; a row's sum is 1/(60 + place) for each
+#: half it is in). The text half is ordered by the text's position in the label, then by the key
+FUSED = [
+    # text: 1 (at 1), 5 (at 3), 2 (at 4); nearest: 4, 2, 3. Sums: 2 = 1/62 + 1/63; 4 = 1/61 = 1, 4 first by its
+    # nearest place; 5 = 1/62; 3 = 1/63
+    pytest.param('kiwi', {}, [2, 4, 1], id='both halves first, a tie by the nearest place, a row without a vector'),
+    # text: 3 (at 1), 6 (at 2), 4 (at 3); nearest: 4, 2, 3. Sums: 4 = 1/61 + 1/63 = 3, 4 first by its nearest place;
+    # 2 = 1/62 = 6, 2 first as 6 is in no nearest place
+    pytest.param('fig', {}, [4, 3, 2], id='a tie in both halves by the nearest place, not the text place or the key'),
+    # text: positions 1 and 3 at 2, 6 at 3, 4 and 5 at 4, 2 at 5, so 1, 3, 6 (1 before 3 by the key); nearest: 4, 2, 3.
+    # Sums: 3 = 1/62 + 1/63; 4 = 1/61 = 1; 2 = 1/62; 6 = 1/63
+    pytest.param('i', {}, [3, 4, 1], id='text matches of one score by the key, cut at top_k'),
+    # red rows 2, 3, 5, 6: text: 5 (at 3), 2 (at 4); nearest: 2, 3, 6. Sums: 2 = 1/61 + 1/62; 5 = 1/61; 3 = 1/62
+    pytest.param('kiwi', {'team': {'value': 'red'}}, [2, 5, 3], id='a column search on both halves'),
+    # blue rows 1, 4: text: 1; nearest: 4. Sums: 4 = 1/61 = 1, 4 first by its nearest place
+    pytest.param('kiwi', {'team': {'value': 'blue'}}, [4, 1], id='fewer rows than top_k'),
+]
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(('words', 'column_search', 'expected'), FUSED)
+async def test_a_query_text_and_a_query_vector_answer_the_top_k_rows_fused_by_reciprocal_rank(
+    session: Session,
+    async_session: AsyncSession,
+    words: str,
+    column_search: dict[str, dict[str, Any]],
+    expected: list[int],
+):
+    """PRD-F50, PRD-O11: with a query text beside a query vector, `fetch_sync` and `fetch` answer the `top_k` rows of
+    the best sum of 1/(60 + place) over the text half (the rows the text matches under every filter, best score first,
+    a tie by the key, at most `top_k`) and the nearest rows, in fused order: a tie by the place among the nearest rows,
+    a row in none of them last. `recordsTotal` is every row, `recordsFiltered` the rows kept; and the app's query was
+    called once, when the table was built, whatever the requests. `FUSED` holds each case's reckoning. Catches the
+    halves not summed (a row in both not first), a row without a vector dropped from the text half, a tie broken by
+    the key or the text place, the text half ordered otherwise or not cut at `top_k`, a filter applied to one half only,
+    `recordsFiltered` read as `top_k` or as the rows the filters leave, and the query called per request."""
+    recorded = Recorded(at_position)
+    table = fusing(recorded)
+    loaded(session, FUSION_ROWS)
+    params = request(*ITEM_NAMES, column_search=column_search)
+    responses = [
+        table.fetch_sync(params, session, **nearest(ORIGIN), **fused_text(words)),
+        await table.fetch(params, async_session, **nearest(ORIGIN), **fused_text(words)),
+    ]
+    for response in responses:
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 6, len(expected))
+    assert len(recorded.given) == 1
+
+
+@ON_PGVECTOR
+async def test_postgresqls_full_text_match_and_rank_take_the_text_as_the_tables_bind_parameter(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-F50: the form an adopter writes, `to_tsvector`, `websearch_to_tsquery` and `ts_rank_cd` (`web_search`), takes
+    the text as the table's bind parameter on the leg's sync and async drivers. `kiwi` matches rows 1, 2 and 5 once
+    each, so their ranks tie and the key orders them; with the nearest rows 4, 2, 3: 2 = 1/62 + 1/62, 4 = 1/61 = 1, so
+    the rows are 2, 4, 1. Catches a bind parameter of a type PostgreSQL's full-text functions refuse on a driver, and
+    a text that never reaches the statement."""
+    table = fusing(web_search)
+    loaded(session, FUSION_ROWS)
+    params = request(*ITEM_NAMES)
+    responses = [
+        table.fetch_sync(params, session, **nearest(ORIGIN), **fused_text('kiwi')),
+        await table.fetch(params, async_session, **nearest(ORIGIN), **fused_text('kiwi')),
+    ]
+    for response in responses:
+        assert ids(response) == [2, 4, 1]
+
+
+@ON_PGVECTOR
+async def test_the_fused_rows_are_ordered_by_an_applied_order_and_paged_by_start_and_length(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-O11, PRD-F50: the fused rows of `kiwi` (2, 4, 1, `FUSED`'s first case) come in an applied order, the key
+    descending (4, 2, 1), and a page of one row from the second is the second fused row (4), `recordsFiltered` the 3
+    rows kept in both. Catches an applied order ignored, one applied before the cut (the three largest keys, 6, 5, 4),
+    and a page cut before the fusion or out of fused order."""
+    table = fusing()
+    loaded(session, FUSION_ROWS)
+    cases = [
+        (request(*ITEM_NAMES, order=[{'column': 0, 'dir': 'desc'}]), [4, 2, 1]),
+        (request(*ITEM_NAMES, start=1, length=1), [4]),
+    ]
+    for params, expected in cases:
+        responses = [
+            table.fetch_sync(params, session, **nearest(ORIGIN), **fused_text('kiwi')),
+            await table.fetch(params, async_session, **nearest(ORIGIN), **fused_text('kiwi')),
+        ]
+        for response in responses:
+            assert (ids(response), response.recordsFiltered) == (expected, 3)
+
+
+@ON_PGVECTOR
+def test_searchpanes_counts_are_read_within_the_fused_rows_and_the_last_pane_within_its_own(session: Session):
+    """PRD-R8, PRD-F50: in the cascade mode, with team `red` selected last and the text `kiwi`, the rows are the fused
+    red ones (2, 5, 3, `FUSED`'s fourth case); `active`'s counts are read within them (true 2, its empty entry 1, false
+    0), and team's, the pane `searchPanesLast` names, within its own fused draw without its selection (2, 4, 1: red 1,
+    blue 2), while each `total` stays every row's. Catches counts read within the nearest rows alone (false 1), over
+    the rows the filters leave (false 1), and the last pane counted within the request's fused rows (red 3, blue 0) or
+    its own nearest rows alone (red 2, blue 1)."""
+    panes = SQLTable(
+        items,
+        [Column('id'), Column('team', options=True), Column('active', options=True)],
+        vector_search=VectorSearch('v', 3, distance='l2', top_k=3),
+        full_text_search=FullTextSearch(at_position),
+    )
+    loaded(session, FUSION_ROWS)
+    params = request('id', 'team', 'active', searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE)
+    response = panes.fetch_sync(params, session, **nearest(ORIGIN), **fused_text('kiwi'))
+    assert ids(response) == [2, 5, 3]
+    lists = {
+        name: {entry['value']: (entry['total'], entry['count']) for entry in entries}
+        for name, entries in listed(response).items()
+    }
+    assert lists == {
+        'team': {'blue': (2, 2), 'red': (4, 1)},
+        'active': {'true': (3, 2), 'false': (2, 0), None: (1, 1)},
+    }
+
+
+@ON_PGVECTOR
+def test_two_query_texts_share_one_cached_total_and_each_is_counted(session: Session):
+    """PRD-F50, PRD-C8, PRD-C15: a query text is a filter as a query vector is, so under a cached total its
+    `recordsFiltered` is the rows kept, and no cache key holds it: a request without either, one with the vector alone
+    and two with different texts put one total under one key. Catches a total cached per text, and the fused count
+    answered by the cached total."""
+    store = Store()
+    table = fusing(total_cache=store)
+    loaded(session, FUSION_ROWS)
+    answers = [
+        table.fetch_sync(request(*ITEM_NAMES), session, **extra)
+        for extra in (
+            {},
+            nearest(ORIGIN),
+            {**nearest(ORIGIN), **fused_text('kiwi')},
+            {**nearest(ORIGIN), **fused_text('fig')},
+        )
+    ]
+    assert [(answer.recordsTotal, answer.recordsFiltered, ids(answer)) for answer in answers] == [
+        (6, 6, [1, 2, 3, 4, 5, 6]),
+        (6, 3, [4, 2, 3]),
+        (6, 3, [2, 4, 1]),
+        (6, 3, [4, 3, 2]),
+    ]
+    assert store.puts == 1
+    assert len(set(store.keys)) == 1
+
+
+#: PRD-F50's reading of a query text, as the search text is read (PRD-F14, PRD-F15): text the user's mistake makes
+#: refused with its code, and text at each bound answered
+REFUSED_TEXTS = [
+    pytest.param('ki\x07wi', 'invalid_character', id='a control character'),
+    pytest.param(' \t ', 'invalid_character', id='a tab that trimming would leave nothing of'),
+    pytest.param('k' * 256, 'value_too_long', id='256 code points'),
+    pytest.param(' ' * 256, 'value_too_long', id='256 spaces, measured before trimming'),
+]
+ANSWERED_TEXTS = [
+    pytest.param('k' * 255, id='255 code points'),
+    pytest.param('\U0001f95d' * 255, id='255 code points of two UTF-16 units each'),
+    pytest.param('kiwi\r\nfig\n', id='CR and LF'),
+    pytest.param(' '.join(['kiwi'] * 17), id="17 words, past the search's cap"),
+]
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(('words', 'code'), REFUSED_TEXTS)
+async def test_a_users_mistake_in_a_query_text_is_answered_before_any_statement(
+    session: Session, async_session: AsyncSession, words: str, code: str
+):
+    """PRD-F50, PRD-F14, PRD-F15, PRD-A6, PRD-C11: a query text is read as the search text is, so a control character
+    (a tab too, though trimming would leave no text) is answered `invalid_character` and more than 255 code points
+    (spaces too, measured before trimming) `value_too_long`, through `fetch_sync` and `fetch`, with no row and no
+    statement sent (neither the nearest rows nor the text half). Catches the text unchecked (its half run, or the
+    database's error), a text trimmed before it is read, and a statement run before the refusal."""
+    table = fusing()
+    loaded(session, FUSION_ROWS)
+    sent: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    responses = [
+        table.fetch_sync(request(*ITEM_NAMES), session, **nearest(ORIGIN), **fused_text(words)),
+        await table.fetch(request(*ITEM_NAMES), async_session, **nearest(ORIGIN), **fused_text(words)),
+    ]
+    assert [(response.errorCode, response.data) for response in responses] == [(code, [])] * 2
+    assert sent == []
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize('words', ANSWERED_TEXTS)
+async def test_a_query_text_at_each_bound_of_the_search_texts_reading_is_answered(
+    session: Session, async_session: AsyncSession, words: str
+):
+    """PRD-F50, PRD-F14, PRD-F15: the other side of each refusal above is answered through `fetch_sync` and `fetch`:
+    255 code points (of two UTF-16 units each too), CR and LF, and 17 words, since PRD-F50 reads no cap of words. Catches
+    the bound off by one, counted in UTF-16 units, CR or LF taken for a control character, and the search's cap of 16
+    words applied to the text (`too_many_words`)."""
+    table = fusing()
+    loaded(session, FUSION_ROWS)
+    responses = [
+        table.fetch_sync(request(*ITEM_NAMES), session, **nearest(ORIGIN), **fused_text(words)),
+        await table.fetch(request(*ITEM_NAMES), async_session, **nearest(ORIGIN), **fused_text(words)),
+    ]
+    assert [(response.errorCode, response.error) for response in responses] == [(None, None)] * 2
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize('words', ['', '   ', ' \r\n '])
+async def test_a_query_text_empty_once_trimmed_answers_as_the_query_vector_alone(
+    session: Session, async_session: AsyncSession, words: str
+):
+    """PRD-F50: a query text that is empty once trimmed is no text: beside a query vector, `fetch_sync` and `fetch`
+    answer as with the vector alone, the nearest rows 4, 2, 3. Catches an empty text run as a text half (which matches
+    every label under `at_position`, so row 1 enters), and one refused."""
+    table = fusing()
+    loaded(session, FUSION_ROWS)
+    params = request(*ITEM_NAMES)
+    alone = table.fetch_sync(params, session, **nearest(ORIGIN))
+    precondition(alone.error is None and [row['id'] for row in alone.data] == [4, 2, 3], f'{alone}')
+    responses = [
+        table.fetch_sync(params, session, **nearest(ORIGIN), **fused_text(words)),
+        await table.fetch(params, async_session, **nearest(ORIGIN), **fused_text(words)),
+    ]
+    for response in responses:
+        assert response.model_dump_json() == alone.model_dump_json()
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    'column_search', [pytest.param({}, id='no filter'), pytest.param({'team': {'value': 'red'}}, id='a column search')]
+)
+async def test_djangotable_fuses_a_query_text_as_sqltable_does(
+    session: Session, django_configured: None, column_search: dict[str, dict[str, Any]]
+):
+    """PRD-F50: DjangoTable over `VecItem`, on Django's alias `reference` (the leg's database), with `at_position` in
+    Django's expressions, answers `kiwi` beside the query vector through `fetch_sync` and `fetch` as SQLTable does
+    (the whole answer), without a filter (a row without a vector enters by its text) and under a column search; its
+    query is given the text itself. Catches DjangoTable without the keywords, its text half built over the QuerySet
+    without the filters or without the rows that hold no vector, and the query given anything but the text."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    declaration = VectorSearch('v', 3, distance='l2', top_k=3)
+    loaded(session, FUSION_ROWS)
+    params = request(*ITEM_NAMES, column_search=column_search)
+    expected = fusing().fetch_sync(params, session, **nearest(ORIGIN), **fused_text('kiwi'))
+    precondition(expected.error is None, f"SQLTable's answer is an error: {expected.error}")
+    recorded = Recorded(django_at_position)
+    rows = VecItem.objects.using('reference').all()
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        django = await sync_to_async(
+            lambda: DjangoTable(
+                VecItem, ITEM_COLUMNS, vector_search=declaration, full_text_search=FullTextSearch(recorded)
+            )
+        )()
+        synced = await sync_to_async(lambda: django.fetch_sync(params, rows, **nearest(ORIGIN), **fused_text('kiwi')))()
+        fetched = await django.fetch(params, rows, **nearest(ORIGIN), **fused_text('kiwi'))
+    finally:
+        await sync_to_async(connections.close_all)()
+    for answered in (synced, fetched):
+        assert answered.model_dump_json() == expected.model_dump_json()
+    # once when the table is built, to check what it returns (PRD-F50), then with the text on each request
+    assert set(recorded.given[1:]) == {'kiwi'}, recorded.given
+
+
+@ON_PGVECTOR
+async def test_djangotable_shares_one_cached_total_across_query_texts(session: Session, django_configured: None):
+    """PRD-F50, PRD-C15: on DjangoTable too no cache key holds the query text: a request with the vector alone and
+    two with different texts put one total under one key, and each counts its own fused rows. Catches the text bound
+    into the rows' source, which every statement reads, so each text keys a total (and the lists) of its own."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    loaded(session, FUSION_ROWS)
+    store = Store()
+    rows = VecItem.objects.using('reference').all()
+    texts = ({}, fused_text('kiwi'), fused_text('fig'))
+    try:
+        django = await sync_to_async(
+            lambda: DjangoTable(
+                VecItem,
+                ITEM_COLUMNS,
+                vector_search=VectorSearch('v', 3, distance='l2', top_k=3),
+                full_text_search=FullTextSearch(django_at_position),
+                total_cache=store,
+            )
+        )()
+        answers = [
+            await sync_to_async(
+                lambda extra=extra: django.fetch_sync(request(*ITEM_NAMES), rows, **nearest(ORIGIN), **extra)
+            )()
+            for extra in texts
+        ]
+    finally:
+        await sync_to_async(connections.close_all)()
+    assert [(answer.recordsTotal, answer.recordsFiltered, ids(answer)) for answer in answers] == [
+        (6, 3, [4, 2, 3]),
+        (6, 3, [2, 4, 1]),
+        (6, 3, [4, 3, 2]),
+    ]
+    assert store.puts == 1
+    assert len(set(store.keys)) == 1

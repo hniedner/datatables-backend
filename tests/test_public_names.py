@@ -41,6 +41,7 @@ APPROVED = {
         'ListOption',  # owner-approved on #343
         'BuilderLists',
         'VectorSearch',  # #569 (PRD-D25)
+        'FullTextSearch',  # #580 (PRD-F50)
     },
     'datatables_backend.sqlalchemy': {'SQLTable', 'SyncSource', 'AsyncSource'},  # #456: the handle types
     'datatables_backend.mongodb': {'MongoTable'},  # #459

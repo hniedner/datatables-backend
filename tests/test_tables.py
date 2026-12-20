@@ -62,6 +62,11 @@ OPTIONS_OF_ONE_TABLE = {
         'a search by meaning runs where the vectors are stored: PostgreSQL with pgvector and OpenSearch (PRD-D25); '
         'Elasticsearch follows (#578), and MongoDB has none',
     ),
+    'full_text_search': (
+        {SQLTable},
+        "a full-text half fused with search by meaning (PRD-F50) on SQL; DjangoTable's is in its own module, the "
+        "search engines' form follows (#599), and MongoDB has no vector search to fuse it with",
+    ),
 }
 # Options both have, with the same name and default, that mean something else on one (the test cannot see meaning; the
 # list records it so that a reviewer finds it here):
@@ -73,7 +78,7 @@ OPTIONS_OF_ANOTHER_MEANING = {
 # Keyword options of `fetch` and `fetch_sync` only some tables have, after the common ones, with why; the Protocols
 # leave them out (PRD section 5):
 FETCH_OPTIONS_OF_ONE_TABLE = {
-    SQLTable: ['query_vector'],  # with `vector_search`, above
+    SQLTable: ['query_vector', 'query_text'],  # with `vector_search` and `full_text_search`, above
     SearchTable: ['query_vector'],
 }
 # Public methods only some backends have:

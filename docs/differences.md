@@ -45,6 +45,9 @@ past 9999).
 - With SearchPanes' `cascade` or `viewTotal`, a count under a query vector is counted within the nearest rows, as
   every count is taken under the request's filters. Selecting the entry takes the nearest rows again under the new
   filter, so a count of 3 can be followed by up to `top_k` rows.
+- With a query text beside the vector (PRD-F50), a row found by its words alone is kept, so a row without a vector
+  can appear, and the two rankings are fused by rank, not by score: a row's place in each counts, its score in neither,
+  since a distance and a full-text score have no common scale. A text alone ranks nothing in this release (#603).
 - The rows carry no score: the rank is their order while the request applies none. A score is part of the answer's
   wire format and differs by distance and by engine; adding one later is a minor release
   ([decision 029](decisions/029-search-by-meaning.md#settled-in-review-with-reasons-listed-in-the-release-text-when-built)).

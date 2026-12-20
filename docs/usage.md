@@ -672,6 +672,77 @@ or no dimension (a trained model's), where `distance` or `dimensions` is not che
 call, which needs the privilege `indices:admin/mappings/fields/get` on OpenSearch and `view_index_metadata` on
 Elasticsearch. It returns `False` exactly when it logged a WARNING (PRD-D25).
 
+### Fused with a full-text ranking
+
+On `SQLTable` and `DjangoTable`, the words the user typed can also rank the rows by a full-text query of the app's
+own, and the two rankings are fused by rank (Reciprocal Rank Fusion, k 60; PRD-F50). Declare the full-text query once,
+beside `vector_search`, as a callable from the text to a pair: the match condition and the score, a higher score
+ranking better. On PostgreSQL:
+
+```python
+from sqlalchemy import func
+
+from datatables_backend import FullTextSearch
+
+
+def by_words(text):
+    words = func.websearch_to_tsquery('english', text)
+    return documents_table.c.search_vector.op('@@')(words), func.ts_rank_cd(documents_table.c.search_vector, words)
+
+
+documents = SQLTable(
+    documents_table,
+    [Column('id'), Column('title')],
+    vector_search=VectorSearch('embedding', 1536),
+    full_text_search=FullTextSearch(by_words),
+)
+```
+
+`SQLTable` calls the callable once, when the table is built, with a bind parameter in place of the text, so the text is
+always bound; a callable that raises or returns no such pair raises `TypeError` there. In the route, pass the same
+text as `query_text` beside the vector, and still clear the search value:
+
+```python
+    vector = await embed(text)
+    params.search.value = ''  # the text reaches the table as query_text, not as a filter
+    return (await documents.fetch(params, session, scope=scope, query_vector=vector, query_text=text)).to_dict()
+```
+
+The text half is the rows the condition matches under every filter, best score first, at most `top_k`; the vector half
+is the nearest rows. A row scores `1/(60 + place)` in each half it is in; the rows kept are the `top_k` best, a tie
+going by the place among the nearest rows, then among the text matches. A row found by one half alone is kept, so a
+row not yet embedded can still be found by its words. `recordsFiltered` is the number of rows kept, at most `top_k`.
+
+- **Use a parser that never raises.** `websearch_to_tsquery` and `plainto_tsquery` read any text; `to_tsquery` raises on
+  a stray `&` or `:`, which would fail the request in the database.
+- **The text is the user's.** A control character is answered `invalid_character`, and more than 255 characters
+  `value_too_long`, before anything is queried; any other text that is empty once trimmed is none, and the request
+  ranks by the vector alone.
+- **The app's mistakes raise `TypeError`:** `query_text` without `query_vector` (this release fuses; a text alone is
+  #603), beside `ranked`, on a table without `full_text_search`, or as no `str`.
+- **The cost** of the text half grows with the rows a word matches, as the database ranks every match before it keeps
+  `top_k`: 136 ms where a word matched 257,000 of 1,000,000 rows in decision 029. A GIN index on the `tsvector` serves
+  the match.
+
+On `DjangoTable` the callable returns Django expressions over the QuerySet's fields and the table's `annotations` and is
+called with the text on each request, which Django binds, and once when the table is built, to check it (one across a
+many-valued relation, which would repeat rows, raises `SchemaError`):
+
+```python
+from django.contrib.postgres.search import SearchQuery, SearchRank
+from django.db.models import Q
+
+
+def by_words(text):
+    words = SearchQuery(text, search_type='websearch')
+    return Q(search_vector=words), SearchRank('search_vector', words)
+
+
+documents = DjangoTable(
+    Document, columns, vector_search=VectorSearch('embedding', 1536), full_text_search=FullTextSearch(by_words)
+)
+```
+
 The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
 
 - Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, `DjangoTable` over it, and `SearchTable` on OpenSearch

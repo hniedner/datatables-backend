@@ -13,6 +13,7 @@ from .cache import TotalCache
 from .cache import TotalStore
 from .columns import Column
 from .columns import ColumnType
+from .columns import FullTextSearch
 from .columns import VectorSearch
 from .protocol import MAX_PAGE_LENGTH
 from .protocol import USER_ERROR_CODES
@@ -63,6 +64,7 @@ __all__ = [
     'DataTablesError',
     'ErrorCode',
     'FixedSearch',
+    'FullTextSearch',
     'GroupedSearch',
     'ListOption',
     'MalformedRequestError',

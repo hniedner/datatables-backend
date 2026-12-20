@@ -174,3 +174,18 @@ def _check_whole(name: str, value: object, highest: int | None, meaning: str) ->
         raise TypeError(fix)
     if value < 1 or (highest is not None and value > highest):
         raise ValueError(fix)
+
+
+@dataclass(frozen=True)
+class FullTextSearch[Q]:
+    """The table's full-text ranking, which a ``query_text`` passed to ``fetch`` with a query vector is ranked by, the
+    two rankings fused by rank (PRD-F50).
+
+    Args:
+        query: The app's callable from the text to its full-text query: on ``SQLTable`` a pair of a match condition and
+            a score expression, a higher score ranking better, called once when the table is built with a bind
+            parameter in place of the text; on ``DjangoTable`` a pair of Django expressions, built with the text on each
+            request.
+    """
+
+    query: Callable[..., Q]
