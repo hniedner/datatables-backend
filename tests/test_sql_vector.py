@@ -8,26 +8,31 @@ so that an app's own tests find them on SQLite too; a vector the rules accept re
 the tests below tell an accepted vector from a refused one.
 
 The second runs on PostgreSQL with pgvector only (`ON_PGVECTOR`; on any other leg each test skips, saying why): the
-exact side below `max_exact_rows` where a forced index would miss rows, the key column's own order for a tie, every key
-column type through the draw's keys, the count of rows kept deciding a request for all rows, the total cache, the side
-`None` chooses, the short answer above the bound (PRD-C21), SearchPanes within the nearest rows (PRD-R8), and two engine
-facts the evaluator and the short answer lean on. The reference property's vector leg
+exact side below `max_exact_rows` where a forced index would miss rows, NULL and zero vectors in the count that decides
+the side, the key column's own order for a tie on either side, every key column type through the draw's keys, each
+accepted form of a vector, the user's mistakes beside a vector answered before any statement (PRD-A6, PRD-C11), the
+count of rows kept deciding a request for all rows, the total cache, the side `None` chooses, the short answer above
+the bound (PRD-C21), a declared extension schema and DjangoTable (#573), SearchPanes within the nearest rows (PRD-R8),
+and two engine facts the evaluator and the short answer lean on. Each setup that a test leans on is asserted first
+with `precondition`, whose `Failed` no xfail names. The reference property's vector leg
 (tests/test_reference_properties.py) holds the answer against the filters, the order, NULL and zero vectors and the
 bound in combinations these tests do not list.
 
-The tables: `dtb_test_vec_items` and `dtb_test_vec_keys` (tests/conftest.py, TEST_TABLES), created only by the tests of
+The tables: `dtb_test_vec_items` and `dtb_test_vec_keys` (tests/conftest.py, PGVECTOR_TABLES), created only by the tests of
 the second part; the first part's are never created, so a refusal that came after a statement fails as the database's
 missing table too.
 
 Until a part of #553 lands, its tests are strict xfails naming it: #570 builds `VectorSearch`, `query_vector` and the
 exact side, #571 the answer above `max_exact_rows`, #572 SearchPanes. Until #570 every test that declares a vector
 column raises `Unbuilt` (tests/conftest.py) at the declaration, which its xfail names, so none of them passes by
-`fetch`'s unknown keyword. #573 (DjangoTable, `extension_schema`'s statements, PRD-C20 with a query vector) has no
-test here: the property's bounded leg holds PRD-C20, and DjangoTable and the extension's schema wait for #573's
-measurements.
+`fetch`'s unknown keyword. #573 builds DjangoTable's query vector and `extension_schema`'s statements (the property's
+bounded leg holds its PRD-C20). The tests of #571 assert on what `raised` returns, never with `pytest.raises`, so an
+answer where #571 raises fails by the `AssertionError` its xfail names.
 """
 
+from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Iterable
 from collections.abc import Iterator
 from dataclasses import dataclass
 from dataclasses import field
@@ -38,6 +43,8 @@ import math
 import numbers
 import re
 from typing import Any
+from typing import SupportsFloat
+from typing import cast
 
 import pytest
 from sqlalchemy import CHAR
@@ -49,9 +56,11 @@ from sqlalchemy import MetaData
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import TextClause
+from sqlalchemy import bindparam
 from sqlalchemy import create_engine
 from sqlalchemy import event
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -65,20 +74,28 @@ from datatables_backend import SchemaError
 from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
 
+from .conftest import DJANGO_ON_POSTGRESQL
 from .conftest import ON_PGVECTOR
 from .conftest import SQL_URLS
 from .conftest import Store
 from .conftest import Unbuilt
 from .conftest import Vector
+from .conftest import criterion
 from .conftest import declaring
 from .conftest import logged_text
 from .conftest import nearest
 from .conftest import ranking
 from .conftest import request
 from .conftest import vector_search
+from .reference_evaluator import Answer
+from .reference_evaluator import Beside
 from .reference_evaluator import Distance
+from .reference_evaluator import Nearest
+from .reference_evaluator import evaluate
 from .reference_evaluator import pgvector_distance
+from .test_sql import BUDGET
 from .test_sql import CASCADE
+from .test_sql import PANE_OPTIONS
 from .test_sql import ids
 from .test_sql import listed
 from .test_sql_ranked import KeyCase
@@ -90,7 +107,8 @@ BY_570 = pytest.mark.xfail(
 )
 
 #: The xfail of a behaviour a later part builds over #570: until #570, `Unbuilt`; after it, until the part lands, the
-#: test's own assertion (a part that leaves another exception behind changes this mark)
+#: test's own assertion (a part that leaves another exception behind changes this mark). A test's setup that does not
+#: hold calls `precondition`, whose `Failed` no `raises=` names, so a broken setup is a failure, never an xfail
 BY_571 = pytest.mark.xfail(
     strict=True, raises=(Unbuilt, AssertionError), reason='#571 builds the answer above max_exact_rows (after #570)'
 )
@@ -303,8 +321,10 @@ class Floats:
         return iter(self.values)
 
 
-#: The largest magnitude pgvector stores (PRD-F49), as Python writes it
+#: The largest magnitude pgvector stores (PRD-F49), as Python writes it, and the next float above it, the smallest
+#: magnitude refused
 LARGEST = 3.4028235e38
+ABOVE = math.nextafter(LARGEST, math.inf)
 
 #: Vectors the rules accept (PRD-F49), each with its distance: whole numbers, a tuple, a sized iterable of numbers
 #: `float()` reads that are `numbers.Real`, `Fraction`s, the largest magnitude, and a zero vector where the distance is
@@ -360,6 +380,10 @@ dated = Table(
 )
 
 
+#: What a refusal of a key column of no key kind names: the kinds PRD-F48 takes
+KEY_KINDS = ('whole number', 'text', 'UUID')
+
+
 @dataclass(frozen=True)
 class VectorMistake:
     """One of PRD-F49's mistakes of the app: the vector (made afresh for each call, since an iterator is read once),
@@ -373,6 +397,8 @@ class VectorMistake:
     distance: Distance = 'cosine'
     on: Callable[[], SQLTable] | None = None
     beside: dict[str, Any] = field(default_factory=dict)
+    #: The offending value as Python writes it, which the message must not quote either
+    unsaid: tuple[str, ...] = ()
 
 
 #: Numbers no message may quote (PRD-F49: a message never quotes the vector)
@@ -410,8 +436,14 @@ VECTOR_MISTAKES = [
     pytest.param(VectorMistake(secret(math.nan, 1.0), ValueError, ('nan',)), id='a NaN'),
     pytest.param(VectorMistake(secret(math.inf, 1.0), ValueError, ('infinit',)), id='an infinity'),
     pytest.param(VectorMistake(secret(-math.inf, 1.0), ValueError, ('infinit',)), id='a negative infinity'),
-    pytest.param(VectorMistake(secret(3.5e38, 1.0), ValueError, ('3.40282',)), id='a magnitude above float4'),
-    pytest.param(VectorMistake(secret(-3.5e38, 1.0), ValueError, ('3.40282',)), id='a negative one above float4'),
+    pytest.param(
+        VectorMistake(secret(ABOVE, 1.0), ValueError, ('3.40282',), unsaid=(repr(ABOVE),)),
+        id='the next float above the largest magnitude',
+    ),
+    pytest.param(
+        VectorMistake(secret(-ABOVE, 1.0), ValueError, ('3.40282',), unsaid=(repr(-ABOVE),)),
+        id='the next float below the largest negative one',
+    ),
     pytest.param(VectorMistake(lambda: [0.0, -0.0, 0], ValueError, ('cosine',)), id='a zero vector under cosine'),
     pytest.param(
         VectorMistake(lambda: [1.0, 2.0, 3.0], TypeError, ('ranked',), beside=ranking([1, 2])), id='ranked beside it'
@@ -429,7 +461,7 @@ VECTOR_MISTAKES = [
         VectorMistake(
             lambda: [1.0, 2.0, 3.0],
             TypeError,
-            ('whole number', 'text', 'UUID'),
+            KEY_KINDS,
             on=lambda: SQLTable(dated, [Column('label')], **declaring(vector_search('v', 3))),
         ),
         id='a unique key of a kind ranked refuses',
@@ -458,7 +490,7 @@ async def test_an_apps_mistake_in_a_query_vector_raises_before_any_statement_and
         message = str(each.value)
         assert 'query_vector' in message, message
         assert [name for name in mistake.named if name.lower() not in message.lower()] == [], message
-        assert [number for number in SECRETS if number in message] == [], message
+        assert [number for number in (*SECRETS, *mistake.unsaid) if number in message] == [], message
 
 
 @pytest.mark.xfail(
@@ -492,10 +524,17 @@ COSINE_INDEX = text('CREATE INDEX dtb_test_vec_items_v ON dtb_test_vec_items USI
 PLAIN_DRAW = text('SELECT id FROM dtb_test_vec_items WHERE team = :team ORDER BY v <=> CAST(:q AS vector) LIMIT :k')
 
 
+def precondition(holds: bool, why: str) -> None:
+    """`pytest.fail` with ``why`` unless a test's setup holds: its `Failed` is no `AssertionError` and no `Unbuilt`, so
+    no strict xfail takes a broken setup for the behaviour it waits for."""
+    if not holds:
+        pytest.fail(why)
+
+
 def pgvector_installed(session: Session) -> str:
     """pgvector's version in the test database: the PostgreSQL legs need it, and the library creates no extension."""
     version = session.execute(text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")).scalar()
-    assert version is not None, 'the PostgreSQL legs need pgvector in the test database: CREATE EXTENSION vector'
+    precondition(version is not None, 'the PostgreSQL legs need pgvector in the test database: CREATE EXTENSION vector')
     return str(version)
 
 
@@ -529,17 +568,18 @@ def vector_literal(vector: list[int]) -> str:
     return '[' + ','.join(map(str, vector)) + ']'
 
 
-def exact(rows: list[dict[str, Any]], query: list[int], top_k: int, team: str | None = None) -> list[int]:
-    """The keys of the `top_k` nearest rows of ``team`` (every team when None) under cosine, ties by the key: the
-    reference evaluator's distance, which the Fit test below holds to pgvector's."""
-    measured = [
-        (distance, row['id'])
-        for row in rows
-        if (team is None or row['team'] == team)
-        and row['v'] is not None
-        and (distance := pgvector_distance('cosine', row['v'], query)) is not None
-    ]
-    return [key for _, key in sorted(measured)[:top_k]]
+def exact(rows: list[dict[str, Any]], query: list[int], top_k: int, distance: Distance = 'cosine') -> list[int]:
+    """The keys of the `top_k` nearest of ``rows``, ties by the key, as the reference evaluator answers (the Fit test
+    below holds its distance to pgvector's)."""
+    params = parse_request({'draw': 1, 'start': 0, 'length': top_k, 'columns': [{'data': 'id'}], 'order': []})
+    answer = evaluate(
+        (('id', 'number', True, True),),
+        rows,
+        params,
+        beside=Beside(nearest=Nearest('v', tuple(query), distance, top_k)),
+    )
+    assert isinstance(answer, Answer), answer
+    return list(answer.ids)
 
 
 #: Six rows of `crimson` pointing away from the query, beside 54 of `blue` near it: an index scan that starts near the
@@ -566,7 +606,7 @@ async def test_the_exact_side_finds_the_nearest_rows_a_forced_index_would_miss(
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
     set_locally(session, SCAN_OFF)
     missed = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all()
-    assert len(missed) < 3, 'the forced index found every row: the test would not tell the exact side from it'
+    precondition(len(missed) < 3, 'the forced index found every row: the test would not tell the exact side from it')
     synced = table.fetch_sync(params, session, **nearest(QUERY))
     await set_locally_async(async_session, SCAN_OFF)
     fetched = await table.fetch(params, async_session, **nearest(QUERY))
@@ -587,12 +627,54 @@ async def test_rows_without_a_vector_do_not_count_toward_max_exact_rows(session:
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
     set_locally(session, SCAN_OFF)
     missed = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all()
-    assert len(missed) < 3, 'the forced index found every row: the test would not tell the two sides apart'
+    precondition(len(missed) < 3, 'the forced index found every row: the test would not tell the two sides apart')
     synced = table.fetch_sync(params, session, **nearest(QUERY))
     await set_locally_async(async_session, SCAN_OFF)
     fetched = await table.fetch(params, async_session, **nearest(QUERY))
     for response in (synced, fetched):
         assert (ids(response), response.recordsFiltered) == (exact(FAR_ROWS[:3], QUERY, 3), 3)
+
+
+def raised(call: Callable[[], object]) -> Exception | None:
+    """What ``call`` raises, or None: a test of #571's refusal asserts on it, so that a library which answers instead
+    fails by an `AssertionError`, as its xfail names, and not by `pytest.raises`' `Failed`."""
+    try:
+        call()
+    except Exception as error:  # the outcome, asserted by the caller
+        return error
+    return None
+
+
+async def raised_async(call: Callable[[], Awaitable[object]]) -> Exception | None:
+    """`raised` for a coroutine."""
+    try:
+        await call()
+    except Exception as error:  # the outcome, asserted by the caller
+        return error
+    return None
+
+
+@ON_PGVECTOR
+@BY_571
+async def test_rows_with_a_zero_vector_count_toward_max_exact_rows(session: Session, async_session: AsyncSession):
+    """PRD-C21: the count that decides the side counts every row whose vector is not NULL, a zero vector under cosine
+    too, though such a row takes no part (PRD-F49). With `max_exact_rows` 3, three `crimson` rows with a vector and five
+    with the zero vector match: the request is above the bound, where the forced index (iterative scan off) finds none
+    of them (asserted), so it raises `SchemaError` through `fetch_sync` and `fetch`; the same rows with NULL in place of
+    the zero vectors are answered exactly (the test above). Catches zero vectors left out of the count, which keeps the
+    request on the exact side."""
+    table = searching(top_k=3, max_exact_rows=3)
+    zeros = [item(key, 'crimson', [0, 0, 0]) for key in range(61, 66)]
+    loaded(session, [*FAR_ROWS[:3], *zeros, *NEAR_ROWS], index=True)
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    set_locally(session, SCAN_OFF)
+    missed = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all()
+    precondition(len(missed) < 3, 'the forced index found every row: the test would not tell the two sides apart')
+    synced = raised(lambda: table.fetch_sync(params, session, **nearest(QUERY)))
+    await set_locally_async(async_session, SCAN_OFF)
+    fetched = await raised_async(lambda: table.fetch(params, async_session, **nearest(QUERY)))
+    assert isinstance(synced, SchemaError), synced
+    assert isinstance(fetched, SchemaError), fetched
 
 
 #: `dtb_test_vec_keys` keyed by text in a collation that orders lower case first (ICU's root), where code points put
@@ -609,33 +691,86 @@ TIED = {'b': [1, 1, 0], 'B': [1, 1, 0], 'a': [1, 1, 0], 'A': [1, 1, 0], 'far': [
 
 
 @ON_PGVECTOR
-@pytest.mark.parametrize(
-    'max_exact_rows',
-    [pytest.param(None, marks=BY_570), pytest.param(4, marks=BY_571)],
-    ids=['at or below max_exact_rows', 'above max_exact_rows'],
-)
-async def test_rows_tied_in_distance_come_in_the_key_columns_own_order(
-    session: Session, async_session: AsyncSession, max_exact_rows: int | None
-):
+@BY_570
+async def test_rows_tied_in_distance_come_in_the_key_columns_own_order(session: Session, async_session: AsyncSession):
     """PRD-O10: four rows at one distance from the query come in the order the database gives their key column (its
     collation, measured by a plain `ORDER BY`, which is not code-point order here: asserted), through `fetch_sync` and
-    `fetch`, at or below `max_exact_rows` and above it (5 matching rows over a bound of 4, `top_k` 4), so both sides
-    answer in one order. Catches ties broken in Python (by code point), left to the scan's order, or broken otherwise
-    on one side of the bound."""
-    declaration = vector_search('v', 3, top_k=4, max_exact_rows=max_exact_rows)
+    `fetch`, at or below `max_exact_rows`; the test after the next holds the same above it. Catches ties broken in
+    Python (by code point) or left to the scan's order."""
+    declaration = vector_search('v', 3, top_k=4)
     table = SQLTable(collated, [Column('k'), Column('label')], **declaring(declaration))
     pgvector_installed(session)
     collated.create(session.connection())
     session.execute(collated.insert(), [{'k': key, 'label': key, 'v': vector} for key, vector in TIED.items()])
     session.commit()
     measured = session.execute(text("SELECT k FROM dtb_test_vec_keys WHERE k <> 'far' ORDER BY k")).scalars().all()
-    assert measured != sorted(measured), 'the collation orders as code points do: the test would not bite'
+    precondition(measured != sorted(measured), 'the collation orders as code points do: the test would not bite')
     params = request('k', 'label')
     synced = table.fetch_sync(params, session, **nearest([1, 1, 0]))
     fetched = await table.fetch(params, async_session, **nearest([1, 1, 0]))
     for response in (synced, fetched):
         assert response.error is None, response.error
         assert [row['k'] for row in response.data] == measured
+
+
+#: `collated` with a team: 40 `crimson` keys of mixed case pointing away from the query, in three tied groups, and 54
+#: `blue` ones near it
+collated_teams = Table(
+    'dtb_test_vec_keys',
+    MetaData(),
+    SQLColumn('k', String(10, collation='und-x-icu'), primary_key=True),
+    SQLColumn('team', String(10)),
+    SQLColumn('v', Vector(3)),
+)
+TIED_FAR = [
+    {'k': f"{'abcdefghij'[place % 10]}{place // 20}".upper() if place // 10 % 2 else f"{'abcdefghij'[place % 10]}{place // 20}",
+     'team': 'crimson', 'v': [-1, place % 3, 2]}
+    for place in range(40)
+]  # fmt: skip
+TIED_NEAR = [{'k': f'z{place:02d}', 'team': 'blue', 'v': [4, place % 3, place % 2]} for place in range(54)]
+KEYS_INDEX = text('CREATE INDEX dtb_test_vec_keys_v ON dtb_test_vec_keys USING hnsw (v vector_cosine_ops)')
+KEYS_DRAW = text('SELECT k FROM dtb_test_vec_keys WHERE team = :team ORDER BY v <=> CAST(:q AS vector) LIMIT :k')
+#: The database's ranking of given keys: by distance, then by the key column's own order
+KEYS_RANKED = text('SELECT k FROM dtb_test_vec_keys WHERE k IN :keys ORDER BY v <=> CAST(:q AS vector), k').bindparams(
+    bindparam('keys', expanding=True)
+)
+
+
+@ON_PGVECTOR
+@BY_571
+async def test_a_short_answer_above_max_exact_rows_is_ranked_by_distance_then_the_key_columns_order(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-O10, PRD-C21: above `max_exact_rows` (40 `crimson` rows over a bound of 37, `top_k` 37), the index's answer,
+    cut short by an iterative scan stopped after one tuple (asserted), comes ranked as the database ranks those keys:
+    by distance, then by the key column's collation (ICU's root, not code-point order: asserted), through `fetch_sync`
+    and `fetch`; the rows tie in three groups of distance. It cannot pass with the exact rows, which are 37. Catches
+    the index's own order kept, ties broken in Python, and the exact rows answered above the bound."""
+    declaration = vector_search('v', 3, top_k=37, max_exact_rows=37)
+    table = SQLTable(collated_teams, [Column('k'), Column('team')], **declaring(declaration))
+    pgvector_installed(session)
+    collated_teams.create(session.connection())
+    session.execute(collated_teams.insert(), [*TIED_FAR, *TIED_NEAR])
+    session.execute(KEYS_INDEX)
+    session.commit()
+    keys = [row['k'] for row in TIED_FAR]
+    measured = (
+        session.execute(text("SELECT k FROM dtb_test_vec_keys WHERE team = 'crimson' ORDER BY k")).scalars().all()
+    )
+    precondition(measured != sorted(keys), 'the collation orders as code points do: the test would not bite')
+    params = request('k', 'team', column_search={'team': {'value': 'crimson'}}, length=37)
+    set_locally(session, SCAN_CUT)
+    cut = session.execute(KEYS_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 37}).scalars().all()
+    precondition(len(cut) < 37, 'the cut index scan found every row: the test would not see the index answer')
+    synced = table.fetch_sync(params, session, **nearest(QUERY))
+    await set_locally_async(async_session, SCAN_CUT)
+    fetched = await table.fetch(params, async_session, **nearest(QUERY))
+    for response in (synced, fetched):
+        assert response.error is None, response.error
+        answered = [row['k'] for row in response.data]
+        assert len(answered) == response.recordsFiltered < 37
+        ranked = session.execute(KEYS_RANKED, {'keys': answered, 'q': vector_literal(QUERY)}).scalars().all()
+        assert answered == ranked
 
 
 def vector_keyed(sql_type: TypeEngine[Any]) -> Table:
@@ -678,7 +813,8 @@ def walk_requests(labels: list[str]) -> list[tuple[dict[str, Any], list[str]]]:
 
 async def walked(table: SQLTable, params: Any, path: str, sessions: Sessions) -> object:
     """What one path (`fetch_sync` or `fetch`) makes of the zero query: the labels of its rows in order, the error it
-    answered, `refused` for a `TypeError` that names `query_vector` before any statement, or what else it raised."""
+    answered, `refused` for a `TypeError` before any statement that names `query_vector` and the key kinds
+    (`KEY_KINDS`), or what else it raised."""
     sessions.sent.clear()
     try:
         response = (
@@ -689,7 +825,8 @@ async def walked(table: SQLTable, params: Any, path: str, sessions: Sessions) ->
     except Exception as error:  # every case's failure in one run; the rollback keeps the sessions usable
         sessions.session.rollback()
         await sessions.async_session.rollback()
-        if isinstance(error, TypeError) and not sessions.sent and 'query_vector' in str(error):
+        named = all(word in str(error) for word in ('query_vector', *KEY_KINDS))
+        if isinstance(error, TypeError) and not sessions.sent and named:
             return 'refused'
         return f'{type(error).__name__} after {len(sessions.sent)} statements: {str(error)[:100]}'
     return [row['label'] for row in response.data] if response.error is None else f'answered {response.error}'
@@ -801,6 +938,76 @@ def test_the_rows_kept_decide_a_request_for_all_rows(session: Session):
     assert ids(answered) == exact(rows, [1, 0, 0], 5)
 
 
+#: Twelve rows of small vectors, several at one distance from most queries
+SMALL_ROWS = [item(key, 'blue', [key % 3 - 1, key % 5 - 2, 1]) for key in range(1, 13)]
+
+
+@ON_PGVECTOR
+@BY_570
+@pytest.mark.parametrize(('vector', 'distance'), ACCEPTED)
+async def test_each_accepted_form_of_a_vector_finds_the_rows_its_floats_find(
+    session: Session, async_session: AsyncSession, vector: Callable[[], object], distance: Distance
+):
+    """PRD-F49: on PostgreSQL each form of a vector the rules accept (whole numbers, a tuple, a sized iterable of
+    numbers `float()` reads, `Fraction`s, the largest magnitudes pgvector stores, a zero vector under l2 and
+    inner_product) answers, through `fetch_sync` and `fetch`, the rows and counts the list of its elements read through
+    `float()` answers. Catches a form accepted by the checks and then bound otherwise (a tuple's or a `Fraction`'s text,
+    an iterable read twice, a magnitude bound past what float4 holds), which the SQLite tests cannot see."""
+    table = searching(distance=distance, top_k=5)
+    loaded(session, SMALL_ROWS)
+    params = request(*ITEM_NAMES)
+    floats = [float(cast('SupportsFloat', each)) for each in cast('Iterable[object]', vector())]
+    expected = table.fetch_sync(params, session, **nearest(floats))
+    assert expected.error is None, expected.error
+    answered = [
+        table.fetch_sync(params, session, **nearest(vector())),
+        await table.fetch(params, async_session, **nearest(vector())),
+    ]
+    for response in answered:
+        assert (ids(response), response.recordsFiltered) == (ids(expected), expected.recordsFiltered)
+
+
+def wide(columns: int) -> tuple[SQLTable, DTParams]:
+    """`items` with ``columns`` columns that all read `label`, declaring its vector column, and a request whose global
+    search `item` covers every one of them: one condition each (PRD-C17)."""
+    names = [f'e{number}' for number in range(columns)]
+    table = SQLTable(
+        items, [Column(name, field='label') for name in names], **declaring(vector_search('v', 3, top_k=3))
+    )
+    return table, request(*names, search={'value': 'item'})
+
+
+@ON_PGVECTOR
+@BY_570
+async def test_a_users_mistake_beside_a_query_vector_is_answered_before_any_statement(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-A6, PRD-C11, PRD-E3: a mistake the plan finds is answered before anything runs, a query vector beside it or
+    not: a SearchBuilder criterion `id = abc` is answered `invalid_number`, and a request one condition over the budget
+    `request_too_large`, through `fetch_sync` and `fetch`, with no statement sent (neither the count that decides
+    PRD-C21 nor the nearest rows); a request at the budget is answered, since the nearest rows' keys take no condition
+    of it. Catches the draw or its count run before the plan's refusal (a half-run request, PRD-A6), and the draw's
+    keys counted in PRD-C17's budget."""
+    table = searching(top_k=3)
+    loaded(session, SMALL_ROWS)
+    within_table, within = wide(BUDGET)
+    over_table, over = wide(BUDGET + 1)
+    answered = within_table.fetch_sync(within, session, **nearest([1, 0, 0]))
+    assert (answered.errorCode, answered.recordsFiltered) == (None, 3)
+    sent: list[str] = []
+    event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+    mistaken = request(*ITEM_NAMES, **criterion('id', '=', 'abc'))
+    responses = [
+        (table.fetch_sync(mistaken, session, **nearest([1, 0, 0])), 'invalid_number'),
+        (await table.fetch(mistaken, async_session, **nearest([1, 0, 0])), 'invalid_number'),
+        (over_table.fetch_sync(over, session, **nearest([1, 0, 0])), 'request_too_large'),
+        (await over_table.fetch(over, async_session, **nearest([1, 0, 0])), 'request_too_large'),
+    ]
+    assert [(response.errorCode, response.data) for response, _ in responses] == [(code, []) for _, code in responses]
+    assert sent == []
+
+
 @ON_PGVECTOR
 @BY_570
 def test_two_query_vectors_share_one_cached_total_and_each_is_counted(session: Session):
@@ -882,9 +1089,9 @@ def test_max_exact_rows_of_none_means_ten_thousand(session: Session, caplog: pyt
     session.commit()
     set_locally(session, SCAN_CUT)
     cut = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': '[1,2,3]', 'k': 100}).scalars().all()
-    assert len(cut) < 100, 'the cut index scan found 100 rows: the test would not tell the two sides apart'
+    precondition(len(cut) < 100, 'the cut index scan found 100 rows: the test would not tell the two sides apart')
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
-    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}}, length=100)
     response = table.fetch_sync(params, session, **nearest([1, 2, 3]))
     if matching == 10_000:
         assert (ids(response), response.recordsFiltered) == (exact(generated(matching), [1, 2, 3], 100), 100)
@@ -918,10 +1125,10 @@ async def test_a_short_answer_above_max_exact_rows_keeps_the_rows_found_and_says
     sent: list[str] = []
     event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
     event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
-    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}}, length=37)
     set_locally(session, SCAN_CUT)
     cut = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 37}).scalars().all()
-    assert len(cut) < 37, 'the cut index scan found every row: the test would not see a short answer'
+    precondition(len(cut) < 37, 'the cut index scan found every row: the test would not see a short answer')
     await set_locally_async(async_session, SCAN_CUT)
     sent.clear()
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
@@ -956,14 +1163,13 @@ async def test_a_short_answer_with_the_iterative_scan_off_raises_naming_both_set
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
     set_locally(session, SCAN_OFF)
     missed = session.execute(PLAIN_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 2}).scalars().all()
-    assert len(missed) < 2, 'the forced index found every row: the test would not see a short answer'
+    precondition(len(missed) < 2, 'the forced index found every row: the test would not see a short answer')
     await set_locally_async(async_session, SCAN_OFF)
-    with pytest.raises(SchemaError) as synced:
-        table.fetch_sync(params, session, **nearest(QUERY))
-    with pytest.raises(SchemaError) as fetched:
-        await table.fetch(params, async_session, **nearest(QUERY))
-    for raised in (synced, fetched):
-        message = str(raised.value)
+    synced = raised(lambda: table.fetch_sync(params, session, **nearest(QUERY)))
+    fetched = await raised_async(lambda: table.fetch(params, async_session, **nearest(QUERY)))
+    for error in (synced, fetched):
+        assert isinstance(error, SchemaError), error
+        message = str(error)
         for needed in ('hnsw.iterative_scan', 'ivfflat.iterative_scan', 'off', 'role', 'database', '0.8.0'):
             assert needed in message, message
         assert 'crimson' not in message, message
@@ -976,12 +1182,15 @@ def test_a_new_connection_reads_the_iterative_scan_setting_only_beside_a_vector_
     constant `CAST('[0]' AS vector)` in the same statement it is the setting's value. So a reading without the cast,
     on a backend a pooler hands out, would find neither setting known and raise where pgvector 1.0.0 keeps the short
     answer. Asserted first: no role or
-    database sets the setting and no preload names pgvector, either of which makes the reading alone a value. A change
-    in either fact turns this red, and #571's reading must follow it."""
+    database sets the setting and no preload names pgvector, either of which makes the reading alone a value. It pins
+    the engine, not the library: a change in either fact turns this red, and #571's reading must follow it. #571's own
+    test of the reading must read it on a fresh connection that never ran the draw, which this test does not."""
     engine = create_engine(SQL_URLS[0], poolclass=NullPool)
     try:
         with engine.connect() as connection:
-            assert connection.execute(text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")).scalar()
+            installed = connection.execute(
+                text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+            ).scalar()
             preset = connection.execute(
                 text(
                     'SELECT count(*) FROM pg_db_role_setting, unnest(setconfig) AS setting '
@@ -992,8 +1201,9 @@ def test_a_new_connection_reads_the_iterative_scan_setting_only_beside_a_vector_
                 connection.execute(text(f'SHOW {name}')).scalar()
                 for name in ('shared_preload_libraries', 'session_preload_libraries')
             ]
-        assert preset == 0, 'a role or database sets an iterative scan: the reading alone would be a value'
-        assert not any('vector' in str(each) for each in preloaded), preloaded
+        precondition(installed is not None, 'the PostgreSQL legs need pgvector in the test database')
+        precondition(preset == 0, 'a role or database sets an iterative scan: the reading alone would be a value')
+        precondition(not any('vector' in str(each) for each in preloaded), f'pgvector is preloaded: {preloaded}')
         with engine.connect() as connection:
             alone = connection.execute(text("SELECT current_setting('hnsw.iterative_scan', true)")).scalar()
         with engine.connect() as connection:
@@ -1044,6 +1254,84 @@ def test_the_reference_evaluator_computes_each_distance_as_pgvector_does(session
     assert wrong == []
 
 
+#: `items` named by its schema, `public`, where pgvector is installed in the test database
+public_items = Table(
+    'dtb_test_vec_items',
+    MetaData(schema='public'),
+    *(
+        SQLColumn(column.name, column.type, primary_key=column.primary_key, autoincrement=False)
+        for column in items.columns
+    ),
+)
+UNQUALIFIED = text("SELECT CAST('[1,0,0]' AS vector) <=> CAST('[1,0,0]' AS vector)")
+
+
+def unqualified_fails(session: Session) -> bool:
+    """Whether pgvector's type and operator, unqualified, are out of the session's reach (in a savepoint, rolled
+    back)."""
+    savepoint = session.begin_nested()
+    try:
+        session.execute(UNQUALIFIED)
+    except DBAPIError:
+        savepoint.rollback()
+        return True
+    savepoint.rollback()
+    return False
+
+
+@ON_PGVECTOR
+@pytest.mark.xfail(
+    strict=True,
+    raises=(Unbuilt, DBAPIError),
+    reason="#573 qualifies the operator and the cast by extension_schema (after #570: until then the database's error)",
+)
+async def test_a_declared_extension_schema_qualifies_the_operator_and_the_cast(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-D25: with `extension_schema` declared, the distance operator and the vector type are qualified in every
+    statement, so a query vector is answered, through `fetch_sync` and `fetch`, on a connection whose search_path does
+    not reach pgvector (`pg_catalog` alone, set for the transaction; unqualified, the cast fails: asserted). The schema
+    is `public`, where the test database has pgvector: a database holds the extension in one schema, so a schema whose
+    name needs quoting would need a database of its own, which #573's measurements set up. Catches the operator or the
+    cast left unqualified, which only a search_path that reaches the extension answers (Supabase installs it in
+    `extensions`)."""
+    table = SQLTable(public_items, ITEM_COLUMNS, **declaring(vector_search('v', 3, top_k=3, extension_schema='public')))
+    loaded(session, [*FAR_ROWS, *NEAR_ROWS])
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    set_locally(session, {'search_path': 'pg_catalog'})
+    precondition(unqualified_fails(session), 'the search_path still reaches pgvector: the test would not bite')
+    synced = table.fetch_sync(params, session, **nearest(QUERY))
+    await set_locally_async(async_session, {'search_path': 'pg_catalog'})
+    fetched = await table.fetch(params, async_session, **nearest(QUERY))
+    for response in (synced, fetched):
+        assert (ids(response), response.recordsFiltered) == (exact(FAR_ROWS, QUERY, 3), 3)
+
+
+@ON_PGVECTOR
+@pytest.mark.xfail(
+    strict=True,
+    raises=(Unbuilt, TypeError, AssertionError),
+    reason="#573 builds DjangoTable's query_vector (after #570: until then its unknown keyword vector_search)",
+)
+def test_djangotable_answers_a_query_vector_as_sqltable_does(session: Session, django_configured: None):
+    """PRD-D25, PRD-F49: DjangoTable over the model of `items` (`VecItem`, whose vector column is a field it never
+    selects), on Django's alias `reference` (the leg's database), answers a query vector under a filter as SQLTable
+    does: the whole answer, rows, counts and all. Catches DjangoTable's draw dropped, run otherwise, or refused for its
+    vector field."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    declaration = vector_search('v', 3, top_k=3)
+    django = DjangoTable(VecItem, ITEM_COLUMNS, **declaring(declaration))
+    table = SQLTable(items, ITEM_COLUMNS, **declaring(declaration))
+    loaded(session, [*FAR_ROWS, *NEAR_ROWS])
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    expected = table.fetch_sync(params, session, **nearest(QUERY))
+    answered = django.fetch_sync(params, VecItem.objects.using('reference').all(), **nearest(QUERY))
+    assert answered.model_dump_json() == expected.model_dump_json()
+
+
 #: Six rows at distances 1 to 6 from the zero query under l2, in three teams, active or not
 PANE_ROWS = [
     item(1, 'red', [1, 0, 0], active=True),
@@ -1061,8 +1349,10 @@ def test_searchpanes_counts_are_read_within_the_nearest_rows_and_totals_are_not(
     """PRD-R8, PRD-F49: in the cascade mode, with team `red` selected last and `top_k` 3, the rows are the 3 nearest
     red ones (1, 3, 5); `active`'s counts are read within them, and team's, the pane `searchPanesLast` names, within its
     own 3 nearest rows taken without its selection (1, 2, 3: red 2, blue 1, green 0), while each `total` stays every
-    row's. Catches counts read without the vector, the last pane counted within the request's nearest rows (blue 0)
-    or over every row its filters leave (red 3), and totals cut by the vector."""
+    row's. Without `cascade` and `viewTotal` (SearchPanes' default mode) each `count` equals its `total`, the vector
+    beside it or not. Catches counts read without the vector, the last pane counted within the request's nearest rows
+    (blue 0) or over every row its filters leave (red 3), totals cut by the vector, and counts cut by it in the default
+    mode, where PRD-R8 reads none."""
     panes = SQLTable(
         items,
         [Column('id'), Column('team', options=True), Column('active', options=True)],
@@ -1080,3 +1370,12 @@ def test_searchpanes_counts_are_read_within_the_nearest_rows_and_totals_are_not(
         'team': {'blue': (2, 1), 'green': (1, 0), 'red': (3, 2)},
         'active': {'false': (2, 1), 'true': (4, 2)},
     }
+    default = request('id', 'team', 'active', searchPanes={'team': ['red']}, searchPanesLast='team', **PANE_OPTIONS)
+    plain = panes.fetch_sync(default, session, **nearest([0, 0, 0]))
+    assert ids(plain) == [1, 3, 5]
+    assert [
+        (name, entry['value'])
+        for name, entries in listed(plain).items()
+        for entry in entries
+        if entry['count'] != entry['total']
+    ] == []

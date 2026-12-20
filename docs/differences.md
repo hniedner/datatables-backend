@@ -13,17 +13,20 @@ past 9999).
 
 ## Search by meaning
 
-- Only `SQLTable` on PostgreSQL with pgvector, and `DjangoTable` over it, run a search by meaning (`query_vector`).
-  The search engines follow (#577, #578), and MongoDB has none: a neighbour query has no portable form.
+- Only `SQLTable` on PostgreSQL with pgvector, and `DjangoTable` over it, run a search by meaning (`query_vector`),
+  which is not in the `SyncTable` and `AsyncTable` Protocols. The search engines follow (#577, #578), and MongoDB
+  has none: a neighbour query has no portable form.
 - The search keeps the nearest rows, not the matching ones: a row without a vector (not yet embedded) or with a zero
   vector under cosine is left out even when it matches every filter, and `recordsFiltered` is never more than
   `top_k`.
-- Above `max_exact_rows` matching rows the nearest rows are the index's answer. Under a filter that selects a region
-  of the vectors, a full answer can miss some of the true nearest rows. The rows can change when a filter takes the
-  count across the bound, or when `top_k` changes. On pgvector 0.8.x with its iterative scan off, which managed
-  services ship, a request above the bound raises while one below it works.
-- A SearchPanes count under a query vector is counted within the nearest rows. Selecting the entry takes the nearest
-  rows again under the new filter, so a count of 3 can be followed by up to `top_k` rows.
+- Above `max_exact_rows` matching rows the nearest rows are the index's answer. Any full answer can miss some of the
+  true nearest rows, most under a filter that selects a region of the vectors. An answer the index cut short keeps
+  fewer rows. The rows can change when a filter takes the count across the bound, or when `top_k` changes. On
+  pgvector 0.8.x with its iterative scan off, which managed services ship, a filtered answer above the bound comes
+  back short at the defaults, so such a request raises while one below the bound works.
+- With SearchPanes' `cascade` or `viewTotal`, a count under a query vector is counted within the nearest rows.
+  Selecting the entry takes the nearest rows again under the new filter, so a count of 3 can be followed by up to
+  `top_k` rows.
 
 ## SQL
 

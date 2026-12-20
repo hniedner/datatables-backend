@@ -144,6 +144,35 @@ class RefRow(models.Model):
         db_table = 'dtb_test_tags'
 
 
+class VectorField(models.Field):  # pyright: ignore[reportMissingTypeArgument]  # a column type only, never read
+    """A pgvector `vector(n)` column without pgvector's Python package (PRD-D25 needs none): the type its table has.
+    Search by meaning never selects the vector column, so the field reads and writes nothing of its own."""
+
+    def __init__(self, *args: Any, dimensions: int = 3, **kwargs: Any) -> None:
+        self.dimensions = dimensions
+        super().__init__(*args, **kwargs)
+
+    def db_type(self, connection: Any) -> str:
+        return f'vector({self.dimensions})'
+
+
+class VecItem(models.Model):
+    """The table of tests/test_sql_vector.py, `dtb_test_vec_items`, which its tests create through SQLAlchemy:
+    DjangoTable answers a query vector over it as SQLTable does (#573)."""
+
+    id = models.IntegerField(primary_key=True)
+    label = models.CharField(max_length=20, null=True)
+    team = models.CharField(max_length=10, null=True)
+    active = models.BooleanField(null=True)
+    v = VectorField(null=True)
+
+    objects: ClassVar[models.Manager['VecItem']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_vec_items'
+
+
 class Member(models.Model):
     """The model of docs/django.md's view, which tests/test_recipes.py runs."""
 

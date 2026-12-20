@@ -37,15 +37,15 @@ requirements and milestones. Notes about the application this was derived from l
   fails; on Oracle the user is the database the name check reads (CI runs
   `oracle+oracledb://dtb_test:...@127.0.0.1:1521/?service_name=FREEPDB1` and `oracle+oracledb_async://...`); DuckDB
   needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has no async
-  driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; the search-by-meaning tests run on PostgreSQL only,
+  driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; the search-by-meaning tests that need a database run on PostgreSQL only,
   on a server with pgvector (CI uses `pgvector/pgvector:1.0.0-pg18`) and `CREATE EXTENSION vector` run in the
   database; or
   `uv run pytest tests/test_opensearch_live.py tests/test_reference_opensearch.py tests/test_sveltedt_fixtures.py` with
   `DTB_OPENSEARCH_URL` naming an OpenSearch or an Elasticsearch cluster (the tests pick the client from its answer; an
   8.x Elasticsearch needs `uv pip install 'elasticsearch[async]<9'` and `uv run --no-sync`). SQL Server also needs
-  Microsoft's ODBC Driver 18. The SQL tests own the tables `dtb_test_people`, `dtb_test_tags`, `dtb_test_stamps` and
-  `dtb_test_panes` (with its PostgreSQL enum type `dtb_test_pane_level`) and, on PostgreSQL, `dtb_test_vec_items`,
-  `dtb_test_vec_keys` and `dtb_test_vec_tags`, `tests/test_django.py` owns the tables
+  Microsoft's ODBC Driver 18. The SQL tests own the tables `dtb_test_people`, `dtb_test_tags`, `dtb_test_stamps`,
+  `dtb_test_panes` (with its PostgreSQL enum type `dtb_test_pane_level`), `dtb_test_vec_items`, `dtb_test_vec_keys`
+  and `dtb_test_vec_tags`, `tests/test_django.py` owns the tables
   named `dtb_test_dj_...` and Django's `django_content_type` (on PostgreSQL also in the database
   `dtb_test_django_other`, which it creates when it is missing), and the live OpenSearch tests own the indices
   `dtb-test-docs`, `dtb-test-docs-phrases`, `dtb-test-docs-lines`, `dtb-test-docs-panes`, `dtb-test-docs-oracle`,
@@ -84,7 +84,7 @@ Don't use `uv run --with ... pytest`: the project's `pytest` script runs the pro
   Each backend imports only its own extra. `sqlalchemy.ext.asyncio` is imported only under `TYPE_CHECKING`, because it
   needs `greenlet`.
 - Every user mistake is found while parsing, planning (`_plan.plan()`) or building the query, before the page is
-  queried; only the counts of PRD-C11 may run first. It is answered with one of the stable codes PRD-E2 lists, as
+  queried; only the queries of PRD-C11 may run first. It is answered with one of the stable codes PRD-E2 lists, as
   HTTP 200 in the FastAPI adapter (PRD-A11). A structural error raises `MalformedRequestError`, answered 422. Any other failure raises.
 - A message or log line never contains a search value or a name the client sent. A name is logged only when the
   server declared it.

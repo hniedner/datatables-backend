@@ -663,8 +663,9 @@ not supported.
 A table may declare one vector column, with its dimensions and its distance, that a query vector is compared with.
 
 The declaration is `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None,
-extension_schema=None)`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with pgvector 0.8.0 or later,
-and `DjangoTable` over it; `MongoTable` takes none, and `SearchTable` none yet. `field` is the source's name for the
+extension_schema=None)`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with pgvector 0.8.0 or later
+(tested on 0.8.7 and 1.0.0), and `DjangoTable` over it; `MongoTable` and `SearchTable` have no `vector_search` (the
+search engines' follow, #577, #578). `field` is the source's name for the
 vector column, as `Column.field` names a column's (it is never shown), and a source without it raises `SchemaError`
 when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000 (pgvector's largest),
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
@@ -675,8 +676,11 @@ pgvector is installed in; `None`, the default, lets the search_path find it, and
 operator and the vector type in every statement. A declaration that breaks one of these rules, or names an empty
 `field` or `extension_schema`, raises `TypeError` or `ValueError` when it is built. A `fetch` with a query vector on
 another dialect raises `SchemaError` before any query, naming PostgreSQL with pgvector, after the app's mistakes of
-PRD-F49, so that an app's own tests on SQLite find those. The library needs no pgvector Python package, creates no extension and no index, and sets no
-pgvector setting. A `halfvec` column is not supported yet (#576).
+PRD-F49, so that an app's own tests on SQLite find those. A column that is no pgvector `vector` of `dimensions`, or an
+extension the search_path does not find while `extension_schema` is unset, fails in the database at the first request,
+as any schema mistake the source does not show does; the read-only declaration check (#574) reports each. The library
+needs no pgvector Python package, creates no extension and no index, and sets no pgvector setting. A `halfvec` column
+is not supported yet (#576).
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters
   inside the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows
@@ -1380,7 +1384,7 @@ every filter of the request leave.
 The vector is the keyword argument `query_vector` of `fetch` and `fetch_sync` on a table that declares a vector column
 (PRD-D25). It is a filter of the request, not a limit: `recordsTotal` is unchanged, the shortcut of PRD-C8 is not
 taken, and no cache key changes (PRD-C15, PRD-C19); `recordsFiltered` is the number of rows kept, at most `top_k`,
-never the number of rows the filters leave. `None`, the default, adds nothing. A row without a usable vector (NULL, or
+never the number of rows the filters leave; a bounded filtered count (PRD-C20) cuts it at `max_filtered_count`. `None`, the default, adds nothing. A row without a usable vector (NULL, or
 a zero vector under cosine, whose distance is not a number) takes no part. The search text keeps its meaning (PRD-F1):
 a query vector does not replace it, as a key list does not. The table's unique key is one column of the kinds
 PRD-F48 takes, checked as it checks them, and the rows are found again by it. The app's mistakes raise `TypeError` or
@@ -1523,7 +1527,7 @@ unique key.
 No applied order is PRD-O9's case. The database orders the rows kept by their distance, then by the key, so a tie
 follows the key column's own order (PRD-O6). With an applied order the query vector only filters, and the rows kept
 are ordered as PRD-O3 and PRD-O8 say. With a bounded filtered count (PRD-C20) the pages are the first
-`max_filtered_count` rows of those kept, in this order.
+`max_filtered_count` rows of those kept in the request's order: nearest first, or the applied order.
 
 - **Reason:** The distance is the search's answer, and a column order the user chose wins, as with a key list
   (PRD-O9); a page that wants the nearest first sets `order: []`, or the route clears `params.order`. The database
@@ -1830,9 +1834,11 @@ connection: when neither is on, or neither is known (pgvector before 0.8.0), the
 message names both settings with the values the server gave (`off`, or not set), how to set them for the role or the
 database, and the floor 0.8.0; otherwise the rows
 found are kept, `recordsFiltered` is their number, and the WARNING `datatables_nearest_rows_short` names the table's
-vector field and the `max_exact_rows` in effect. A short answer is never run again exactly, and gets no error code. Above the
-bound, a full answer under a filter that selects a region of the vectors can miss some of the true nearest rows
-(section 5).
+vector field and the `max_exact_rows` in effect. With one setting on and the other off, a short answer is kept, as
+the library cannot tell which index answered. A short answer is never run again exactly, and gets no error code. The
+rule holds for every nearest-rows query of a request, the `searchPanesLast` pane's of PRD-R8 included. Above the
+bound, any full answer can miss some of the true nearest rows, most under a filter that selects a region of the
+vectors (section 5).
 
 - **Reason:** The exact rows are always right and, with an index serving the filter, cost under ~40 ms up to ~10,000
   matching rows; an approximate index under a filter can silently lose rows or come back short. pgvector 0.8.x, which
@@ -2099,8 +2105,8 @@ not a member's name); `label` is that text HTML-escaped (`&`, `<`, `>`, `"`, `'`
 that hold the value under the base filter and the scope. `count` equals `total` unless `searchPanes_options` sets
 `cascade` or `viewTotal` (PRD-F47); then it is the rows that hold the value under the whole request, every filter
 included, except that in the list of the pane `searchPanesLast` names that pane's own selection is left out. When the
-request filters nothing, `count` equals `total` and no count is read. With a query vector (PRD-F49) the request's
-filters include it: a `count` is taken within the request's nearest rows, and in the list of the pane
+request filters nothing, `count` equals `total` and no count is read. With `cascade` or `viewTotal` and a query
+vector (PRD-F49), the request's filters include it: a `count` is taken within the request's nearest rows, and in the list of the pane
 `searchPanesLast` names within the nearest rows of the request without that pane's selection, one more nearest-rows
 query; so a `count` of 3 can be followed by more rows when the entry is selected (section 5). Counts are read on each request that filters
 and never cached, and an entry no row under the request holds has `count` 0. On SQL the list is read with its counts,
@@ -2913,14 +2919,15 @@ decides. Each difference is stated here; every other answer is the same.
   rows, not the matching ones.
   - **Between:** A search by meaning and the other filters
   - **Requirement:** PRD-F49
-- Above `max_exact_rows`, the nearest rows are the index's answer: a full answer under a filter that selects a region of
-  the vectors can miss some of the true nearest rows (65 to 86% of them kept, measured in decision 029), the rows can
-  change when a filter takes the count across the bound or when `top_k` changes, and an answer the index cut short
-  keeps fewer rows. On pgvector 0.8.x with its iterative scan off, which managed services ship, a request above the
-  bound raises while one below it works.
+- Above `max_exact_rows`, the nearest rows are the index's answer: any full answer can miss some of the true nearest
+  rows, most under a filter that selects a region of the vectors (a mean of 65 to 86% kept in decision 029's region
+  cells, and a single query kept as few as none), the rows can change when a filter takes the count across the bound
+  or when `top_k` changes, and an answer the index cut short keeps fewer rows. On pgvector 0.8.x with its iterative
+  scan off, which managed services ship, a filtered answer above the bound comes back short at the defaults, so such
+  a request raises while one below the bound works.
   - **Between:** A request at or below `max_exact_rows`, and one above it
   - **Requirement:** PRD-C21
-- A SearchPanes `count` under a query vector is counted within the nearest rows; selecting the entry takes the nearest
+- With `cascade` or `viewTotal`, a SearchPanes `count` under a query vector is counted within the nearest rows; selecting the entry takes the nearest
   rows again under the new filter, so a `count` of 3 can be followed by up to `top_k` rows. A search value never does
   that.
   - **Between:** A search by meaning and the other filters

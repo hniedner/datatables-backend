@@ -1161,10 +1161,20 @@ class Nearest:
     top_k: int = 100
     #: PRD-D25: None means 10,000
     max_exact_rows: int | None = None
+    #: PRD-C21: True where pgvector's iterative scans are off (`hnsw.iterative_scan`, `ivfflat.iterative_scan`), so an
+    #: answer of fewer than `top_k` rows above `max_exact_rows` raises `SchemaError` (`ShortAnswerError`)
+    iterative_scan_off: bool = False
 
 
 #: PRD-D25: what `max_exact_rows` None means
 DEFAULT_MAX_EXACT_ROWS = 10_000
+
+
+class ShortAnswerError(Exception):
+    """PRD-C21: above `max_exact_rows`, with the iterative scans off, an answer of fewer than `top_k` rows raises
+    `SchemaError`: the evaluator's reading of that request is this exception, which a test compares with the library's
+    `SchemaError`. It reads the index's answer as every usable matching row, which holds where the index's candidate
+    list holds every row (`tests/test_reference_properties.py` measures it on its tables)."""
 
 
 class TieAtTheCutError(OutOfScopeError):
@@ -1338,7 +1348,8 @@ def _nearest(rows: Sequence[Row], nearest: Nearest, unique: str, engine: Engine)
     that is a number: not a zero vector under cosine), the `top_k` with the smallest distances, nearest first, a tie
     broken by the unique key in its column's own order (PRD-O6, `Engine.order_key` for text). PRD-C21: when more rows
     with a vector (NULL left out, a zero vector counted) than `max_exact_rows` match, a tie in distance across the
-    cut is the database's to settle (`TieAtTheCutError`)."""
+    cut is the database's to settle (`TieAtTheCutError`), and with the iterative scans off an answer of fewer than
+    `top_k` rows raises (`ShortAnswerError`)."""
     if nearest.distance == 'cosine' and not any(nearest.query):
         raise OutOfScopeError('a zero query vector under cosine, which the library refuses (PRD-F49)')
     measured = [
@@ -1351,6 +1362,8 @@ def _nearest(rows: Sequence[Row], nearest: Nearest, unique: str, engine: Engine)
     bound = DEFAULT_MAX_EXACT_ROWS if nearest.max_exact_rows is None else nearest.max_exact_rows
     above = sum(row[nearest.field] is not None for row in rows) > bound
     cut = nearest.top_k
+    if above and nearest.iterative_scan_off and len(measured) < cut:
+        raise ShortAnswerError('above max_exact_rows, an answer of fewer than top_k rows with the iterative scans off')
     if above and 0 < cut < len(measured) and measured[cut - 1][0] == measured[cut][0]:
         raise TieAtTheCutError('above max_exact_rows, rows tie in distance across the top_k cut')
     return [row for _, row in measured[:cut]]

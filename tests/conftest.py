@@ -360,20 +360,11 @@ if SQL_URLS[0] and make_url(SQL_URLS[0]).get_backend_name() == 'duckdb':
 
 metadata = MetaData()
 #: `dtb_test_tags` and `dtb_test_stamps` are created by tests in test_sql.py, `dtb_test_tags` also by test_sql_ranked.py
-#: and the reference property, and `dtb_test_panes` by the option-list property (tests/test_reference_properties.py);
-#: `dtb_test_vec_items` and `dtb_test_vec_keys` by tests/test_sql_vector.py and `dtb_test_vec_tags` by the reference
-#: property's vector leg, on PostgreSQL with pgvector only
-TEST_TABLES = frozenset(
-    {
-        'dtb_test_people',
-        'dtb_test_tags',
-        'dtb_test_stamps',
-        'dtb_test_panes',
-        'dtb_test_vec_items',
-        'dtb_test_vec_keys',
-        'dtb_test_vec_tags',
-    }
-)
+#: and the reference property, and `dtb_test_panes` by the option-list property (tests/test_reference_properties.py)
+TEST_TABLES = frozenset({'dtb_test_people', 'dtb_test_tags', 'dtb_test_stamps', 'dtb_test_panes'})
+#: The tables of search by meaning, created on PostgreSQL with pgvector only, so dropped there only: `dtb_test_vec_items`
+#: and `dtb_test_vec_keys` by tests/test_sql_vector.py, `dtb_test_vec_tags` by the reference property's vector leg
+PGVECTOR_TABLES = frozenset({'dtb_test_vec_items', 'dtb_test_vec_keys', 'dtb_test_vec_tags'})
 
 people = Table(
     'dtb_test_people',
@@ -444,7 +435,7 @@ def database(tmp_path: Path) -> tuple[str, str]:
     engine = create_engine(urls[0])
     with engine.begin() as connection:
         # What an earlier test left, dropped by name: duckdb-engine cannot reflect a table under SQLAlchemy 2.1
-        for name in sorted(TEST_TABLES):
+        for name in sorted(TEST_TABLES | (PGVECTOR_TABLES if PGVECTOR_LEG else frozenset())):
             Table(name, MetaData()).drop(connection, checkfirst=True)
         metadata.create_all(connection)
         connection.execute(people.insert(), ROWS)
