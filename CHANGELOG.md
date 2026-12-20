@@ -38,6 +38,9 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Documentation
 
+- docs/usage.md shows the route of a semantic search (pgvector on the same session, or a vector database of its own)
+  whose keys go to `fetch` as `ranked`, and each step it needs; decision 028 records each backend's design and its
+  measurements; SvelteDT's answer set holds three answers of a ranked list (#552).
 - Outside FastAPI, the README and the route without FastAPI in docs/usage.md now send `model_dump_json()` or
   `model_dump(mode='json')`, not `to_dict()`. `to_dict()` leaves its Python values to the framework's encoder, which,
   depending on the framework, writes dates its own way, refuses a time, a timedelta or a set, and writes NaN as text

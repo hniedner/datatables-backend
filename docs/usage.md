@@ -479,6 +479,93 @@ On OpenSearch the scope is a query: `await reports.fetch(params, client, scope={
 - A table per request still works, and is needed only when the columns differ per user: building a table opens no
   connection and makes no request.
 
+## Rows found by meaning: pass their keys to `fetch`
+
+A semantic search (an embedding model with pgvector, a vector database, a reranker) answers with the keys of the rows
+it found, best first. Pass them to `fetch` or `fetch_sync` as `ranked`: the rows are those whose unique key the list
+holds, under the `base_filter`, the `scope` and every filter of the request, and with no applied order they come in the
+list's order (PRD-F48, PRD-O9). It is a filter, not a scope: `recordsTotal` stays the table's, and the filtered count
+and SearchPanes' counts are taken under the list. Every table takes it, `SQLTable`, `DjangoTable`, `SearchTable` and
+`MongoTable`. The library cannot run the search itself, which needs a model and a layout only the app knows, so the
+route runs it and hands over the keys:
+
+```python
+from sqlalchemy.orm import Session
+
+from datatables_backend import DTParams, DTResponse
+
+MAX_SEARCH = 255  # the most characters a search text holds (PRD-F14)
+MAX_KEYS = 256  # the most different keys a ranked list holds (PRD-F48)
+
+
+def documents_answer(params: DTParams, session: Session, tenant: int) -> DTResponse:
+    scope = documents_table.c.tenant_id == tenant  # the tenant's rows, from the authenticated user
+    text = params.search.value.strip()
+    if not text or len(text) > MAX_SEARCH:
+        # No word: the table as it is. Too long: nothing is embedded, and fetch answers value_too_long
+        return documents.fetch_sync(params, session, scope=scope)
+    keys = nearest_keys(session, text, tenant, MAX_KEYS)  # the app's semantic search, best first
+    params.search.value = ''  # the text is answered: do not also match it against the columns
+    return documents.fetch_sync(params, session, scope=scope, ranked=[int(key) for key in keys])
+```
+
+Each step is easy to miss:
+
+- **Bound the text before it is embedded**, and pass no list when it has no word: the request is read before `fetch`,
+  so nothing `fetch` checks can protect the embedding call. A text past the bound goes to `fetch` unchanged, which
+  answers `value_too_long` as for any search.
+- **Clear `params.search.value`**: the library matches the search text as always (PRD-F1), so a text left in place
+  would also have to match the columns, and the rows found by meaning alone would drop out.
+- **The list's order needs a request without one.** DataTables sends its default order `[[0, 'asc']]` on every
+  request, so set `order: []` on the page; a click on a column header then orders by that column, as always, and the
+  list only filters. From DataTables 2 on, a third click on the header removes the order (the default
+  `columns.orderSequence` is `['asc', 'desc', '']`), which brings the list's order back; a shift-click on the only
+  ordered column cycles between ascending and descending and never removes it. SvelteDT sends no order until the user
+  sorts, so its page needs nothing. To keep the list's order whatever the page sends, set `params.order = []` in the
+  route, which turns ordering off while a search is answered.
+- **Convert the store's ids to the key's type**: a key is compared as the key column holds it, so a vector database
+  that returns ids as text needs `int(key)` for an integer key. On SQL and OpenSearch a key of another type raises
+  `TypeError` before anything is queried; on MongoDB, whose fields declare no type, it matches no row.
+- **Filter by tenant inside the vector search too.** The `scope` keeps other tenants' rows out of the answer, but a
+  list filled with their keys leaves fewer of the tenant's rows to show.
+
+With pgvector the search runs on the same session, in the same transaction as the table's queries. A sketch, with
+`embed` the app's model and `chunks` a table of passages and their vectors (not run here; CI has no pgvector):
+
+```python
+def nearest_keys(session: Session, text: str, tenant: int, limit: int) -> list[int]:
+    query = (
+        select(chunks.c.document_id)
+        .where(chunks.c.tenant_id == tenant)
+        .order_by(chunks.c.embedding.cosine_distance(embed(text)))
+        .limit(limit)
+    )
+    return list(session.scalars(query))  # a document of several passages is listed again: it ranks at its first place
+```
+
+With a vector database of its own, each record carries the row's key, and its own filter keeps the tenant's
+records (a sketch in a generic client's terms; the session is not used):
+
+```python
+def nearest_keys(session: Session, text: str, tenant: int, limit: int) -> list[str]:
+    hits = vectors.query(vector=embed(text), top_k=limit, filter={'tenant_id': tenant})
+    return [hit.metadata['document_id'] for hit in hits]
+```
+
+The limits, plainly:
+
+- The request's own filters (a column search, SearchPanes, SearchBuilder) narrow only the listed rows: a row the
+  vector search did not return is not shown, however well it matches a filter.
+- At most 256 different keys, each one condition of the request's budget (PRD-C17); more raise `ValueError`. On
+  OpenSearch the list also holds at most the table's `max_result_window` keys.
+- A row the vector store has not indexed yet is not found, and a key whose row is gone or out of scope shows nothing.
+- A table whose unique key has several columns takes no list (`ValueError`, naming `unique_key=`).
+- Each backend's rules on a key's type are in PRD-F48, and where a database matches a key in another spelling (a
+  case-insensitive collation) that row comes after the ranked rows ([docs/databases.md](databases.md)).
+
+The list serves other uses too, where the search text stays as it is: a user's favourites, or "rows like this one"
+from a recommendation, passed as `ranked` beside the user's own search, which then narrows them.
+
 ## The page's request: a form or JSON
 
 The FastAPI dependency reads the request from the body when there is one, and from the query string when there is

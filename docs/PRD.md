@@ -1341,7 +1341,8 @@ page is cut from those. The global search text is matched as always (PRD-F1): a 
   tenant's key shows no row, because the base filter and the scope still apply. The cap is the bound of one list
   (PRD-F38), and the budget counts the keys, so the largest request the bounds allow is still answered on every engine
   (decision 005). The search text stays because nothing is switched off silently; an app that answered the text itself
-  clears it before `fetch`. The owner's decisions of 2026-12-19 (#547).
+  clears it before `fetch`. The owner's decisions of 2026-12-19 (#547); each backend's design and its measurements
+  are [decision 028](decisions/028-ranked-keys.md).
 - **Priority:** should
 
 ### 4.4 Ordering (O)
