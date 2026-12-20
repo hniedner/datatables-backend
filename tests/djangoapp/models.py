@@ -178,6 +178,51 @@ class VecItem(models.Model):
         db_table = 'dtb_test_vec_items'
 
 
+class VecColumnItem(models.Model):
+    """`dtb_test_vec_items` as the declaration check's tests of tests/test_sql_vector.py create it (`created`), its
+    vector column `embedding` read by a field of another name, `meaning` (`db_column`): DjangoTable's check looks the
+    column up by the name the database has (#587)."""
+
+    id = models.IntegerField(primary_key=True)
+    label = models.CharField(max_length=20, null=True)
+    team = models.CharField(max_length=10, null=True)
+    meaning = VectorField(db_column='embedding', null=True)
+
+    objects: ClassVar[models.Manager['VecColumnItem']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_vec_items'
+
+
+class VecLink(models.Model):
+    """A row that reaches a `VecColumnItem` by a forward relation, over `dtb_test_vec_keys` as the test of a forward
+    path in tests/test_sql_vector.py creates it: a vector field across a path is checked by no table (#587)."""
+
+    id = models.IntegerField(primary_key=True)
+    item = models.ForeignKey(VecColumnItem, on_delete=models.DO_NOTHING, null=True)
+
+    objects: ClassVar[models.Manager['VecLink']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_vec_keys'
+
+
+class VecQuotedItem(models.Model):
+    """`VecColumnItem` named by a `db_table` that is quoted already, Django's way to name a schema
+    (`'public"."dtb_test_vec_items'`): DjangoTable's check cannot name such a table and says so (#587)."""
+
+    id = models.IntegerField(primary_key=True)
+    meaning = VectorField(db_column='embedding', null=True)
+
+    objects: ClassVar[models.Manager['VecQuotedItem']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'public"."dtb_test_vec_items'
+
+
 class Member(models.Model):
     """The model of docs/django.md's view, which tests/test_recipes.py runs."""
 
