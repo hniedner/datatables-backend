@@ -600,7 +600,8 @@ and index, so on 0.8.x it fails while a small table's requests still work: they 
 names each finding that costs speed or that it could not check: no index on the column, an index for another distance,
 an index whose own iterative scan is off while the other's is on, a column declared `vector` without dimensions, a
 source that is no table (a join, a select, an alias) or a view. It returns `False` exactly when it logged a WARNING, and
-`True` when it found nothing (PRD-D25).
+`True` when it found nothing (PRD-D25). `DjangoTable` has the same check, which takes a QuerySet
+([on Django](django.md)).
 
 While the app runs, two WARNINGs on the `datatables_backend` logger tell of a page with fewer rows than expected:
 `datatables_nearest_rows_short`, an index answer above the bound with fewer than `top_k` rows (PRD-C21), and

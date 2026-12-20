@@ -73,6 +73,13 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   query_vector=...)` ranks the rows by it, as on `SQLTable`. pgvector's `VectorField` works as it is: the vector is
   read by the draw only, never as a value. Under an aggregating annotation or a `distinct()` QuerySet the draw sorts
   every row ([Databases](databases.md#under-an-aggregating-annotation-or-distinct-djangotables-draw-sorts-every-row)).
+  `check_vector_search_sync(queryset)` (`await check_vector_search(queryset)` from async code) checks the declaration on
+  the QuerySet's database as `SQLTable`'s check does ([the usage
+  guide](usage.md#rows-found-by-meaning-the-table-runs-the-search)); a field of the model itself is looked up in its
+  table, and a forward path or an annotation leaves the column's type and index unchecked (one WARNING). Run it in a
+  deploy step or a management command, not in `AppConfig.ready()`: Django warns against queries while the apps load,
+  since `ready()` runs before every management command: `documents.check_vector_search_sync(Document.objects.all())`
+  raises for what breaks a request and returns False after a WARNING for what costs speed.
 - **The QuerySet.** Pass a QuerySet of the table's model, as the view would list it: filtered, through a manager,
   with `select_related` or `defer` if you like. The table selects the declared columns itself and pages, orders and
   counts the rows, so pass the QuerySet whole: not sliced, not combined (`union`) and not `values()`. A QuerySet that

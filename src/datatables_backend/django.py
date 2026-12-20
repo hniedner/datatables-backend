@@ -53,9 +53,11 @@ from sqlalchemy import DateTime
 from sqlalchemy import Engine
 from sqlalchemy import Float
 from sqlalchemy import Integer
+from sqlalchemy import MetaData
 from sqlalchemy import Numeric
 from sqlalchemy import SmallInteger
 from sqlalchemy import String
+from sqlalchemy import Table
 from sqlalchemy import TextClause
 from sqlalchemy import Time
 from sqlalchemy import Uuid
@@ -74,6 +76,7 @@ from sqlalchemy.types import NullType
 
 from ._plan import MAX_OPTIONS
 from .cache import check_cache_namespace
+from .columns import Column
 from .columns import VectorSearch
 from .protocol import DTParams
 from .protocol import DTResponse
@@ -94,7 +97,6 @@ if TYPE_CHECKING:
 
     from .cache import OptionsCache
     from .cache import TotalStore
-    from .columns import Column
     from .rows import RowHooks
 
 __all__ = ['DjangoTable']
@@ -234,6 +236,51 @@ class DjangoTable:
             params, queryset, cache_namespace=cache_namespace, ranked=ranked, query_vector=query_vector
         )
 
+    def check_vector_search_sync(self, queryset: QuerySet[Model], /) -> bool:
+        """Check, reading only the catalogue and the settings of ``queryset``'s database, that it can answer the
+        table's ``vector_search``, as ``SQLTable.check_vector_search`` checks it (PRD-D25): optional, at start-up, and
+        nothing else depends on it. A field of the model itself is looked up in its table under its column; a forward
+        path or an annotation is not, so its type and index are not checked (one WARNING).
+
+        Returns:
+            False when it logged a WARNING, True when it found nothing.
+
+        Raises:
+            TypeError: the table has no ``vector_search``.
+            SchemaError: the table cannot serve ``queryset``, as ``fetch_sync`` says; or one, listing every finding by
+                which a request would raise, as ``SQLTable.check_vector_search`` lists them.
+        """
+        if self._vector_search is None:
+            raise TypeError(
+                'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
+                'dimensions) to DjangoTable, or do not call it.'
+            )
+        table = self._checked(queryset, self._vector_search)
+        with _engine(queryset.db).connect() as connection:
+            return table.check_vector_search_sync(connection)
+
+    async def check_vector_search(self, queryset: QuerySet[Model], /) -> bool:
+        """``check_vector_search_sync`` in a worker thread, as ``fetch`` runs ``fetch_sync``."""
+        return await sync_to_async(self.check_vector_search_sync)(queryset)
+
+    def _checked(self, queryset: QuerySet[Model], declaration: VectorSearch) -> SQLTable:
+        """The SQLTable the declaration check runs on: over the table of the model that holds the field, under the
+        field's column, where ``declaration`` names a field of the model itself; else the one that answers a query
+        vector, whose source is a select, so the check says the column is not checked."""
+        field = _own_field(self._model, declaration.field, self._annotations)
+        if field is None:
+            return self._table(queryset, vector=True)
+        _check_queryset(self._model, queryset)
+        owner = field.model._meta
+        key = cast('Field[object, object]', owner.pk).column
+        source = Table(
+            owner.db_table,
+            MetaData(),
+            SQLColumn(key, NullType(), primary_key=True),
+            SQLColumn(field.column, NullType()),
+        )
+        return SQLTable(source, [Column(key)], vector_search=replace(declaration, field=field.column))
+
     def _table(self, queryset: QuerySet[Model], *, vector: bool) -> SQLTable:
         """The SQLTable that answers a request from ``queryset``; with ``vector``, a request with a query vector (and
         the declaration's check), it selects the vector column and takes ``vector_search``. Without, neither: a
@@ -353,6 +400,13 @@ def _unknown(reader: str, path: str, model: type[Model]) -> SchemaError:
         f'{reader} reads {path!r}, which is no field path of {model.__name__}: name a field, a path across forward '
         'relations (author__name), or an annotation.'
     )
+
+
+def _own_field(model: type[Model], name: str, annotations: Mapping[str, Expression]) -> Field[object, object] | None:
+    """The field ``name`` of ``model`` itself, or None for a forward path or an annotation, which no table holds."""
+    if name in annotations or '__' in name:
+        return None
+    return cast('Field[object, object]', model._meta.get_field(name))
 
 
 def _check_queryset(model: type[Model], queryset: object) -> None:

@@ -6,7 +6,7 @@ PRD-D25's other dialect). PRD-D25 orders them: the app's mistakes of PRD-F49 (`r
 without a vector column, the vector itself, the table's unique key) come before the `SchemaError` of another dialect,
 so that an app's own tests find them on SQLite too; a vector the rules accept reaches that refusal, and that is how
 the tests below tell an accepted vector from a refused one. The declaration check's refusals before any statement
-(PRD-D25: a table without `vector_search`, another dialect) run there too.
+(PRD-D25: a table without `vector_search`, another dialect) run there too, SQLTable's and DjangoTable's.
 
 The second runs on PostgreSQL with pgvector only (`ON_PGVECTOR`; on any other leg each test skips, saying why): the
 exact side below `max_exact_rows` where a forced index would miss rows, NULL and zero vectors in the count that decides
@@ -15,8 +15,8 @@ accepted form of a vector, the user's mistakes beside a vector answered before a
 count of rows kept deciding a request for all rows, the total cache, the side `None` chooses, the short answer above
 the bound (PRD-C21), a declared extension schema, DjangoTable's query vector, SearchPanes within the nearest rows (PRD-R8),
 two engine facts the evaluator and the short answer lean on, and the declaration check, `check_vector_search` and
-`check_vector_search_sync` (PRD-D25), against what the catalogue and the settings hold, and docs/usage.md's route of
-a search by meaning as written. Each setup that a test leans
+`check_vector_search_sync` (PRD-D25), SQLTable's and DjangoTable's, against what the catalogue and the settings
+hold, and docs/usage.md's route of a search by meaning as written. Each setup that a test leans
 on is asserted first with `precondition`, whose `Failed` no xfail names. The reference property's vector leg
 (tests/test_reference_properties.py) holds the answer against the filters, the order, NULL and zero vectors and the
 bound in combinations these tests do not list.
@@ -28,7 +28,8 @@ missing table too. The extension schema's tests own the database `dtb_test_vec_e
 in `public` and in `Ext-Vec`. The declaration check's tests create `dtb_test_vec_items` in raw SQL as each case needs
 it (one as a partitioned table with the partition `dtb_test_vec_items_part`), and a temporary view
 `dtb_test_vec_view` in a session's own transaction, which ends with it; one drops pgvector in its own transaction and
-rolls it back.
+rolls it back. DjangoTable's check of a forward path creates `dtb_test_vec_keys` in raw SQL, as its model `VecLink`
+reads it.
 
 The tests of a refusal on the server, of DjangoTable's and of the declaration check assert on what `raised` (or
 `checked_sync`) returns, never with
@@ -637,6 +638,42 @@ async def test_a_declaration_check_that_cannot_start_raises_before_any_statement
         assert isinstance(each, error), repr(each)
         assert [name for name in named if name not in str(each)] == [], str(each)
     assert memory.sent == []
+
+
+@pytest.mark.parametrize(
+    ('vector_search', 'error', 'named'),
+    [
+        pytest.param(None, TypeError, ('vector_search',), id='no vector_search'),
+        pytest.param(VectorSearch('v', 3), SchemaError, ('PostgreSQL', 'pgvector'), id='another database'),
+    ],
+)
+async def test_a_djangotable_declaration_check_that_cannot_start_raises_on_the_querysets_database(
+    django_configured: None, vector_search: VectorSearch | None, error: type[Exception], named: tuple[str, ...]
+):
+    """PRD-D25: DjangoTable's `check_vector_search_sync(queryset)` and `check_vector_search(queryset)` on a QuerySet of
+    Django's alias `memory_one`, an in-memory SQLite database on every leg (where `default` is the leg's own, PostgreSQL
+    on its leg), raise as SQLTable's do: a table without `vector_search` raises `TypeError` naming it, and a declaration
+    on that database raises `SchemaError` naming PostgreSQL with pgvector. `memory_one` holds no table, so a refusal
+    that came after a catalogue or table statement fails as the database's own error. Catches DjangoTable without the
+    check (`AttributeError`), a check that returns True for a table with nothing to check, the check run on `default`
+    instead of the QuerySet's database (on the PostgreSQL leg no dialect refusal comes), and a statement sent before
+    the refusal."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    rows = VecItem.objects.using('memory_one').all()
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        table = await sync_to_async(lambda: DjangoTable(VecItem, ITEM_COLUMNS, vector_search=vector_search))()
+        synced = await sync_to_async(lambda: raised(lambda: table.check_vector_search_sync(rows)))()
+        fetched = await raised_async(lambda: table.check_vector_search(rows))
+    finally:
+        await sync_to_async(connections.close_all)()
+    for each in (synced, fetched):
+        assert isinstance(each, error), repr(each)
+        assert [name for name in named if name not in str(each)] == [], str(each)
 
 
 # -- the second part: PostgreSQL with pgvector ---------------------------------------------------------------------
@@ -2595,3 +2632,143 @@ def test_the_usage_route_embeds_no_text_without_a_word_or_past_the_bound(
     answer, calls = vector_route(search={'value': 'x' * 256})
     assert answer['errorCode'] == 'value_too_long', answer
     assert calls == []
+
+
+# -- DjangoTable's declaration check (PRD-D25, #587) ---------------------------------------------------------------
+
+
+def django_scans_set(settings: dict[str, str]) -> None:
+    """``settings`` for the session of Django's connection of alias `reference` in the calling thread: they end with
+    the connection, which `django_checked` closes."""
+    from django.db import connections
+
+    with connections['reference'].cursor() as cursor:
+        for name, value in settings.items():
+            cursor.execute('SELECT set_config(%s, %s, false)', [name, value])
+
+
+async def django_checked(
+    built: Callable[[], tuple[Any, Any]], caplog: pytest.LogCaptureFixture, settings: dict[str, str]
+) -> tuple[Checked, Checked]:
+    """DjangoTable's `check_vector_search_sync` and `check_vector_search` of the table and the QuerySet ``built``
+    returns, each with the WARNINGs it logged alone. Both run in the thread `sync_to_async` runs Django's ORM in, with
+    ``settings`` on its connection of `reference`: the sync check called there, the async one by running the sync one
+    there, as `fetch` does. That thread's connections are closed at the end, and the settings with them."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    def synced(table: Any, queryset: Any) -> Checked:
+        django_scans_set(settings)
+        caplog.clear()
+        try:
+            returned = table.check_vector_search_sync(queryset)
+        except Exception as error:  # the outcome, asserted by the caller
+            return Checked(None, error, warnings_logged(caplog))
+        return Checked(returned, None, warnings_logged(caplog))
+
+    try:
+        table, queryset = await sync_to_async(built)()
+        sync_outcome = await sync_to_async(synced)(table, queryset)
+        caplog.clear()
+        try:
+            returned = await table.check_vector_search(queryset)
+        except Exception as error:  # the outcome, asserted by the caller
+            async_outcome = Checked(None, error, warnings_logged(caplog))
+        else:
+            async_outcome = Checked(returned, None, warnings_logged(caplog))
+    finally:
+        await sync_to_async(connections.close_all)()
+    return sync_outcome, async_outcome
+
+
+def by_db_column() -> tuple[Any, Any]:
+    """DjangoTable over `VecColumnItem`, declaring its field `meaning` (the column `embedding`) of 3 dimensions, and
+    the model's rows on Django's alias `reference`."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecColumnItem
+
+    table = DjangoTable(VecColumnItem, ITEM_COLUMNS, vector_search=VectorSearch('meaning', 3))
+    return table, VecColumnItem.objects.using('reference').all()
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('vector_type', 'expected'),
+    [
+        # what the check returned, the type of what it raised, its WARNINGs, and whether its error names the type
+        pytest.param('vector(3)', (True, type(None), (), False), id='a fitting column'),
+        pytest.param('vector(5)', (None, SchemaError, (), True), id='a vector of other dimensions'),
+    ],
+)
+async def test_djangotables_check_reads_the_models_own_field_under_its_database_column(
+    session: Session,
+    caplog: pytest.LogCaptureFixture,
+    django_configured: None,
+    vector_type: str,
+    expected: tuple[object, type, tuple[str, ...], bool],
+):
+    """PRD-D25: DjangoTable over `VecColumnItem`, whose field `meaning` reads the column `embedding` (`db_column`),
+    declaring `vector_search` on `meaning` of 3 dimensions, over a column with an HNSW index under cosine and
+    `hnsw.iterative_scan` on, checks the column in the model's table on the QuerySet's database (Django's alias
+    `reference`): over `vector(3)`, `check_vector_search_sync` and `check_vector_search` return True and log no
+    WARNING; over `vector(5)`, each raises `SchemaError` naming the type the database has. Catches DjangoTable without
+    the check (`AttributeError`), the check run on DjangoTable's own select (whose source is no Table: a WARNING and
+    False for a table that fits), the field's name looked up for its column (no column `meaning`), and a field of the
+    model taken as fitting without reading its column."""
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    created(session, vector_type, COSINE_HNSW)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    for outcome in await django_checked(by_db_column, caplog, HNSW_ON):
+        named = vector_type in str(outcome.error)
+        assert (outcome.returned, type(outcome.error), outcome.warnings, named) == expected, outcome
+
+
+def by_annotation() -> tuple[Any, Any]:
+    """DjangoTable over `VecColumnItem`, declaring the annotation `emb` (`F('meaning')`) of 3 dimensions."""
+    from django.db.models import F
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecColumnItem
+
+    table = DjangoTable(
+        # `F` is no `Expression` subclass in Django, though `annotate` takes it, as `annotations` does
+        VecColumnItem,
+        ITEM_COLUMNS,
+        annotations={'emb': cast('Any', F('meaning'))},
+        vector_search=VectorSearch('emb', 3),
+    )
+    return table, VecColumnItem.objects.using('reference').all()
+
+
+def by_forward_path() -> tuple[Any, Any]:
+    """DjangoTable over `VecLink`, declaring the forward path `item__meaning` of 3 dimensions."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecLink
+
+    table = DjangoTable(VecLink, [Column('id')], vector_search=VectorSearch('item__meaning', 3))
+    return table, VecLink.objects.using('reference').all()
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    'built',
+    [pytest.param(by_annotation, id='an annotation'), pytest.param(by_forward_path, id='a forward path')],
+)
+async def test_djangotables_check_of_an_annotation_or_a_forward_path_warns_that_it_is_not_checked(
+    session: Session, caplog: pytest.LogCaptureFixture, django_configured: None, built: Callable[[], tuple[Any, Any]]
+):
+    """PRD-D25: DjangoTable declaring `vector_search` on an annotation (`emb`, `F('meaning')`) or a forward path
+    (`VecLink`'s `item__meaning`), over a `vector(3)` column with an HNSW index under cosine and `hnsw.iterative_scan`
+    on, which would fit: `check_vector_search_sync` and `check_vector_search` log one WARNING that the column's type
+    and index are not checked and return False, without raising. Catches DjangoTable without the check
+    (`AttributeError`), the declared name taken for a field of the model (Django's `FieldDoesNotExist`, or no column
+    `emb` or `meaning` in the model's table), and a path's far field checked in its own table or an annotation's field
+    behind it (True, though the check does not cover what the draw reads)."""
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    created(session, 'vector(3)', COSINE_HNSW)
+    session.execute(text('CREATE TABLE dtb_test_vec_keys (id integer PRIMARY KEY, item_id integer)'))
+    session.commit()
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    for outcome in await django_checked(built, caplog, HNSW_ON):
+        assert (outcome.returned, outcome.error, len(outcome.warnings)) == (False, None, 1), outcome
+        assert 'not checked' in outcome.warnings[0], outcome.warnings
