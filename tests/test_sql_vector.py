@@ -22,7 +22,7 @@ The tables: `dtb_test_vec_items` and `dtb_test_vec_keys` (tests/conftest.py, PGV
 the second part; the first part's are never created, so a refusal that came after a statement fails as the database's
 missing table too.
 
-Until a part of #553 lands, its tests are strict xfails naming it: #572 SearchPanes, #573 DjangoTable's query vector
+Until a part of #553 lands, its tests are strict xfails naming it: #573 DjangoTable's query vector
 and `extension_schema`'s statements. The tests of a refusal assert on what `raised` returns, never with `pytest.raises`,
 so an answer where the library should raise fails by an `AssertionError`.
 """
@@ -97,10 +97,9 @@ from .test_sql import listed
 from .test_sql_ranked import KeyCase
 from .test_sql_ranked import key_cases
 
-#: The xfail of a behaviour a later part builds: until it lands, the test's own assertion fails (a part that leaves
-#: another exception behind changes this mark). A test's setup that does not hold calls `precondition`, whose `Failed`
-#: no `raises=` names, so a broken setup is a failure, never an xfail
-BY_572 = pytest.mark.xfail(strict=True, raises=AssertionError, reason='#572 builds SearchPanes within the nearest rows')
+# The xfail of a behaviour a later part builds names the exception its test fails with until it lands (a part that
+# leaves another exception behind changes the mark). A test's setup that does not hold calls `precondition`, whose
+# `Failed` no `raises=` names, so a broken setup is a failure, never an xfail
 
 #: The table of the tests: a key, a label, a team, a flag and a vector of 3 dimensions. The first part never creates it
 items = Table(
@@ -1611,27 +1610,29 @@ def test_djangotable_answers_a_query_vector_as_sqltable_does(session: Session, d
     assert answered.model_dump_json() == expected.model_dump_json()
 
 
-#: Six rows at distances 1 to 6 from the zero query under l2, in three teams, active or not
+#: Seven rows at distances 1 to 7 from the zero query under l2, in three teams, active, not or unknown (PRD-F47's empty
+#: entry): one red row of no known `active` among the 3 nearest red ones, one beyond them
 PANE_ROWS = [
     item(1, 'red', [1, 0, 0], active=True),
     item(2, 'blue', [2, 0, 0], active=True),
-    item(3, 'red', [3, 0, 0], active=False),
+    item(3, 'red', [3, 0, 0], active=None),
     item(4, 'blue', [4, 0, 0], active=False),
     item(5, 'red', [5, 0, 0], active=True),
     item(6, 'green', [6, 0, 0], active=True),
+    item(7, 'red', [7, 0, 0], active=None),
 ]
 
 
 @ON_PGVECTOR
-@BY_572
 def test_searchpanes_counts_are_read_within_the_nearest_rows_and_totals_are_not(session: Session):
     """PRD-R8, PRD-F49: in the cascade mode, with team `red` selected last and `top_k` 3, the rows are the 3 nearest
-    red ones (1, 3, 5); `active`'s counts are read within them, and team's, the pane `searchPanesLast` names, within its
-    own 3 nearest rows taken without its selection (1, 2, 3: red 2, blue 1, green 0), while each `total` stays every
-    row's. Without `cascade` and `viewTotal` (SearchPanes' default mode) each `count` equals its `total`, the vector
-    beside it or not. Catches counts read without the vector, the last pane counted within the request's nearest rows
-    (blue 0) or over every row its filters leave (red 3), totals cut by the vector, and counts cut by it in the default
-    mode, where PRD-R8 reads none."""
+    red ones (1, 3, 5); `active`'s counts are read within them, its empty entry too (row 3 of the two red rows of no
+    known `active`), and team's, the pane `searchPanesLast` names, within its own 3 nearest rows taken without its
+    selection (1, 2, 3: red 2, blue 1, green 0), while each `total` stays every row's. Without `cascade` and
+    `viewTotal` (SearchPanes' default mode) each `count` equals its `total`, the vector beside it or not. Catches
+    counts read without the vector, the empty entry counted over the rows the filters leave (2) or within no row (0),
+    the last pane counted within the request's nearest rows (blue 0) or over every row its filters leave (red 4),
+    totals cut by the vector, and counts cut by it in the default mode, where PRD-R8 reads none."""
     panes = SQLTable(
         items,
         [Column('id'), Column('team', options=True), Column('active', options=True)],
@@ -1646,8 +1647,8 @@ def test_searchpanes_counts_are_read_within_the_nearest_rows_and_totals_are_not(
         for name, entries in listed(response).items()
     }
     assert lists == {
-        'team': {'blue': (2, 1), 'green': (1, 0), 'red': (3, 2)},
-        'active': {'false': (2, 1), 'true': (4, 2)},
+        'team': {'blue': (2, 1), 'green': (1, 0), 'red': (4, 2)},
+        'active': {'false': (1, 0), 'true': (4, 2), None: (2, 1)},
     }
     default = request('id', 'team', 'active', searchPanes={'team': ['red']}, searchPanesLast='team', **PANE_OPTIONS)
     plain = panes.fetch_sync(default, session, **nearest([0, 0, 0]))
@@ -1658,3 +1659,140 @@ def test_searchpanes_counts_are_read_within_the_nearest_rows_and_totals_are_not(
         for entry in entries
         if entry['count'] != entry['total']
     ] == []
+
+
+#: The draw an index serves without a filter, in raw SQL: what the forced settings make of the team pane's own draw
+UNFILTERED_DRAW = text('SELECT id FROM dtb_test_vec_items ORDER BY v <=> CAST(:q AS vector) LIMIT :k')
+#: `FAR_ROWS` and `NEAR_ROWS` with no two vectors equal: HNSW keeps equal vectors in one element, so a candidate list
+#: of one row served 1 to 3 of the near rows, varying with the build; with distinct vectors it serves one row on every
+#: build (MEASURED on pgvector 1.0.0 and 0.8.7, 20 builds each, without a filter)
+DISTINCT_FAR = [item(key, 'crimson', [-1, key, 2]) for key in range(1, 7)]
+DISTINCT_NEAR = [item(key, 'blue', [4, key % 7, key]) for key in range(7, 61)]
+
+
+def team_panes() -> SQLTable:
+    """`items` listing `team`, with `top_k` 3 and a bound of 6: over `DISTINCT_FAR` and `DISTINCT_NEAR`, `crimson`'s 6
+    rows take the exact draw, and all 60 rows the one an index serves."""
+    return SQLTable(
+        items,
+        [Column('id'), Column('team', options=True)],
+        vector_search=VectorSearch('v', 3, top_k=3, max_exact_rows=6),
+    )
+
+
+def crimson_last(modes: dict[str, Any]) -> DTParams:
+    """A request with team `crimson` selected, the pane `searchPanesLast` names, in the SearchPanes mode ``modes``."""
+    return request('id', 'team', searchPanes={'team': ['crimson']}, searchPanesLast='team', **modes)
+
+
+def short_pane_draw(session: Session, table: SQLTable, settings: dict[str, str]) -> list[int]:
+    """The keys the index serves for the team pane's own draw (no filter) under ``settings``, forced on the session's
+    transaction over `DISTINCT_FAR` and `DISTINCT_NEAR` with the index: asserted fewer than 3; and the request's own
+    draw, `crimson`'s exact one, asserted to answer its 3 nearest rows in the default mode, where no count is read."""
+    loaded(session, [*DISTINCT_FAR, *DISTINCT_NEAR], index=True)
+    set_locally(session, settings)
+    found = list(session.execute(UNFILTERED_DRAW, {'q': vector_literal(QUERY), 'k': 3}).scalars())
+    precondition(len(found) < 3, 'the forced index found 3 rows without a filter: the pane draw would not be short')
+    own = table.fetch_sync(crimson_last(PANE_OPTIONS), session, **nearest(QUERY))
+    answered = None if own.error else [row['id'] for row in own.data]
+    precondition(
+        answered == exact(DISTINCT_FAR, QUERY, 3), f"the request's own draw is not crimson's exact one: {own.error}"
+    )
+    return found
+
+
+@ON_PGVECTOR
+async def test_the_last_panes_own_draw_takes_the_index_above_the_bound_and_raises_short_with_both_scans_off(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-R8, PRD-C21: the pane `searchPanesLast` names draws its own nearest rows by the rule of the request's draw.
+    With team `crimson` selected last in the cascade mode, `top_k` 3 over a bound of 6, the request's draw is the
+    exact one (6 `crimson` rows with a vector), which answers (asserted); the team pane's own draw, without its
+    selection, has 60 rows, so the index serves it, and with both iterative scans off and a candidate list of one row
+    it comes back short (asserted on the same draw in raw SQL): `fetch_sync` and `fetch` raise `SchemaError`, as a
+    short draw of the request does. Catches the last pane counted within the request's draw, its own draw taken on
+    the request's side (exact, which finds 3 rows), an index draw of the pane without the check of a short draw (a
+    page whose counts hide the setting that cut them), and the pane's draw taken in SearchPanes' default mode, where
+    no count is read (the default-mode request of `short_pane_draw` then raises)."""
+    table = team_panes()
+    short_pane_draw(session, table, SCAN_OFF)
+    await set_locally_async(async_session, SCAN_OFF)
+    params = crimson_last(CASCADE)
+    synced = raised(lambda: table.fetch_sync(params, session, **nearest(QUERY)))
+    fetched = await raised_async(lambda: table.fetch(params, async_session, **nearest(QUERY)))
+    assert isinstance(synced, SchemaError), synced
+    assert isinstance(fetched, SchemaError), fetched
+
+
+@ON_PGVECTOR
+async def test_the_last_panes_short_draw_with_a_scan_on_is_kept_counted_as_found_and_logged(
+    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture
+):
+    """PRD-R8, PRD-C21: the setup of the test above with `ivfflat.iterative_scan` on (`hnsw.iterative_scan` off: the
+    library cannot tell which index answered): the team pane's short draw is kept through `fetch_sync` and `fetch`.
+    No error, the page the request's 3 exact `crimson` rows, team's totals every row's (crimson 6, blue 54), its
+    counts within the rows the short draw finds (as many as the raw draw finds, fewer than 3), and one WARNING
+    `datatables_nearest_rows_short` each, the request's own draw being exact. Catches a short pane draw raised
+    whatever the settings, rerun exactly or replaced by the request's draw (counts of 3), counts read over every row
+    the filters leave without the selection (60), and a short pane draw kept without a word."""
+    table = team_panes()
+    settings = {**SCAN_OFF, 'ivfflat.iterative_scan': 'relaxed_order'}
+    found = short_pane_draw(session, table, settings)
+    await set_locally_async(async_session, settings)
+    params = crimson_last(CASCADE)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    responses = [
+        table.fetch_sync(params, session, **nearest(QUERY)),
+        await table.fetch(params, async_session, **nearest(QUERY)),
+    ]
+    for response in responses:
+        assert ids(response) == exact(DISTINCT_FAR, QUERY, 3)
+        team = listed(response)['team']
+        assert {entry['value']: entry['total'] for entry in team} == {'blue': 54, 'crimson': 6}
+        assert sum(entry['count'] for entry in team) == len(found), team
+    assert len(short_answers(caplog)) == 2
+
+
+#: `DISTINCT_FAR` and `DISTINCT_NEAR` with 6 rows active, 4 `crimson` and 2 `blue`: under `active` true, at the bound
+#: of 6, a draw is exact
+ACTIVE_FEW = [
+    {**row, 'active': row['id'] in (1, 2, 3, 4, 7, 8)} for row in [*DISTINCT_FAR, *DISTINCT_NEAR]
+]  # fmt: skip
+#: The draw an index serves under `active` true, in raw SQL
+ACTIVE_DRAW = text('SELECT id FROM dtb_test_vec_items WHERE active ORDER BY v <=> CAST(:q AS vector) LIMIT :k')
+
+
+@ON_PGVECTOR
+async def test_the_last_panes_own_draw_keeps_the_other_filters_and_their_side(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-R8, PRD-C21: the last pane's own draw leaves out only that pane's selection. With team `crimson` selected
+    last and `active` true beside it in the cascade mode, `top_k` 3 over a bound of 6, the team pane's own draw runs
+    over the 6 active rows (4 `crimson`, 2 `blue`), so it is exact and answers through `fetch_sync` and `fetch`: team's
+    counts within its 3 nearest active rows (blue 2, crimson 1), totals every row's. The index is forced with both
+    iterative scans off, under which a draw the index serves comes back short both over every row and under `active`
+    alone (asserted in raw SQL), and so raises. Catches the pane's own draw taken without the other filters (over 60
+    rows, the index's side) and one taken on the index's side whatever the count of its rows."""
+    table = SQLTable(
+        items,
+        [Column('id'), Column('team', options=True), Column('active', options=True)],
+        vector_search=VectorSearch('v', 3, top_k=3, max_exact_rows=6),
+    )
+    loaded(session, ACTIVE_FEW, index=True)
+    set_locally(session, SCAN_OFF)
+    for draw in (UNFILTERED_DRAW, ACTIVE_DRAW):
+        cut = session.execute(draw, {'q': vector_literal(QUERY), 'k': 3}).scalars().all()
+        precondition(len(cut) < 3, f'the forced index found 3 rows: the test would not see the index side ({cut})')
+    await set_locally_async(async_session, SCAN_OFF)
+    params = request(
+        'id', 'team', 'active', searchPanes={'team': ['crimson'], 'active': ['true']}, searchPanesLast='team', **CASCADE
+    )
+    responses = [
+        table.fetch_sync(params, session, **nearest(QUERY)),
+        await table.fetch(params, async_session, **nearest(QUERY)),
+    ]
+    crimson_active = [row for row in ACTIVE_FEW if row['team'] == 'crimson' and row['active']]
+    for response in responses:
+        assert ids(response) == exact(crimson_active, QUERY, 3)
+        team = {entry['value']: (entry['total'], entry['count']) for entry in listed(response)['team']}
+        assert team == {'blue': (54, 2), 'crimson': (6, 1)}
