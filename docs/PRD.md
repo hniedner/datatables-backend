@@ -1413,8 +1413,8 @@ without a vector column, or together with `ranked`; a vector that is not a sized
 `str`, `bytes`, a mapping, a set, an element that is no `numbers.Real` or is a `bool`, such as text or a nested
 sequence, is refused, with a message that names `.tolist()`; each element is read through `float()`, so a NumPy array
 passes without the library importing NumPy); a length other than `dimensions`; an element that is NaN, infinite, or
-larger in magnitude than 3.4028235e38, what pgvector stores (`docs/databases.md`); a zero vector under cosine; a unique
-key of several columns or of a kind PRD-F48 refuses.
+larger in magnitude than 3.4028235e38, the largest value pgvector stores (`docs/databases.md`); a zero vector under
+cosine; a unique key of several columns or of a kind PRD-F48 refuses.
 
 - **Reason:** With a key list from outside (PRD-F48) the request's filters narrow only the keys the app found, so a
   narrow filter can leave a short or empty page while more relevant rows exist; inside the database the filters apply

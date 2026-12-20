@@ -161,12 +161,13 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 ### A nearest row the page cannot find again is logged as lost
 
 - **What you see:** a search by meaning runs two statements: the draw finds the nearest rows' keys, and the page reads
-  those rows by their keys. A row the page does not find again is left out, and one WARNING on the
-  `datatables_backend` logger, `datatables_nearest_rows_lost`, gives the number lost and names the key column. Now and
-  then it is normal on a table that changes between the two statements (a row deleted, or its key changed). A steady
-  one points at the key column's declared type: declared another type than the database stores (a shorter text, a
-  text over a `CHAR(n)` column), the keys bound for the page are not the keys stored. Such a page is shorter than
-  asked, while `recordsFiltered` still counts the lost rows. Declare the key column's type as stored.
+  those rows by their keys. A row the page does not find again is left out, and one WARNING on the `datatables_backend`
+  logger, `datatables_nearest_rows_lost`, gives the number lost and names the key column. Now and then it is normal on a
+  table that changes between the two statements (a row deleted, or its key changed). A steady one points at the key
+  column's type as the SQLAlchemy `Table` (or the Django model) declares it: declared another type than the database
+  stores (a shorter text, a text over a `CHAR(n)` column), the keys bound for the page are not the keys stored. Such a
+  page is shorter than asked, while `recordsFiltered` still counts the lost rows. Declare the key column's type as
+  stored.
 - **Example:** a key column declared `String(3)` over a `varchar(10)`: the draw's key `abcdef` is bound as `abc`,
   which finds no row.
 - **How it is known:** MEASURED, pinned by `tests/test_sql_vector.py`
@@ -177,18 +178,21 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 ### pgvector outside the search_path needs `extension_schema`
 
 - **What you see:** with pgvector installed in a schema the search_path does not reach (Supabase installs it in
-  `extensions`), a query vector fails in the database ("type vector does not exist") until `VectorSearch` declares
-  `extension_schema`. A declared schema qualifies the type and the operator in every statement, quoted by PostgreSQL's
-  identifier rules: `CAST(... AS "Ext".vector)` and `OPERATOR("Ext".<=>)`, the reading of the settings after a short
-  draw and the setup step its error message gives included. SQLAlchemy's `schema_translate_map` does not rewrite it:
-  the map names the schemas of tables, and the operator is text inside `OPERATOR(...)`.
-- **Example:** `VectorSearch('embedding', 1536, extension_schema='extensions')` on Supabase.
+  `extensions`, and its own examples qualify the type as `extensions.vector`), a query vector fails in the database
+  ("type vector does not exist") until `VectorSearch` declares `extension_schema`. A declared schema qualifies the type
+  and the operator in every statement, quoted by PostgreSQL's identifier rules: `CAST(... AS "Ext".vector)` and
+  `OPERATOR("Ext".<=>)`, the reading of the settings after a short draw and the setup step its error message gives
+  included. SQLAlchemy's `schema_translate_map` does not rewrite it: the map names the schemas of tables, and the
+  operator is text inside `OPERATOR(...)`.
+- **Example:** `VectorSearch('embedding', 1536, extension_schema='extensions')` for pgvector in `extensions`.
 - **How it is known:** unqualified, the cast fails and the bare operator is not found, and `OPERATOR(schema.<=>)` runs
   and uses the index: MEASURED on 0.8.7 and 1.0.0
   ([decision 029](decisions/029-search-by-meaning.md#pgvector-versions-schemas-and-drivers)), pinned by
   `tests/test_sql_vector.py` with pgvector in a schema off the search_path whose name needs quoting (`Ext-Vec`), for
   the draw and for a short draw's error. That the map leaves the operator alone is INFERRED from SQLAlchemy's
-  documentation of `schema_translate_map`, which rewrites a `Table`'s schema.
+  documentation of `schema_translate_map`, which rewrites a `Table`'s schema. Supabase's schema and its qualified
+  type are documented (https://supabase.com/docs/guides/database/extensions/pgvector, opened 2026-12-20); whether
+  its default search_path reaches `extensions` is not checked.
 - **Requirement:** PRD-D25.
 
 ### Under an aggregating annotation or `distinct()`, DjangoTable's draw sorts every row

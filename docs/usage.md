@@ -492,7 +492,7 @@ from datatables_backend import VectorSearch
 from datatables_backend.sqlalchemy import SQLTable
 
 documents = SQLTable(
-    documents_table,  # a Table with a column `embedding vector(1536)`
+    documents_table,  # a Table whose column `embedding` is a vector(1536) in the database
     [Column('id'), Column('title')],
     vector_search=VectorSearch('embedding', 1536),  # cosine, top_k=100, max_exact_rows=None (10,000)
 )
@@ -501,8 +501,10 @@ documents = SQLTable(
 `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None, extension_schema=None)` names
 the vector column as a column's `field` names its own (it is never shown), its length, and the distance its index is
 built for: `'cosine'`, `'l2'` or `'inner_product'`, pgvector's `<=>`, `<->` and `<#>`. A declaration that breaks a
-rule raises when it is built (PRD-D25). `DjangoTable` takes the same `vector_search=`
-([on Django](django.md)). The route:
+rule raises when it is built (PRD-D25). The column's SQLAlchemy type does not matter (pgvector's `Vector`, a
+reflected column, a type of your own): the library binds the query vector as text cast to pgvector's type.
+`DjangoTable` takes the same `vector_search=` ([on Django](django.md)). The route, which expects the page to send
+`order: []` (the steps below):
 
 ```python
 from typing import Annotated, Any
@@ -531,7 +533,7 @@ async def documents_route(
     return (await documents.fetch(params, session, scope=scope, query_vector=vector)).to_dict()
 ```
 
-`fetch_sync` takes `query_vector` alike. As with a list of keys, each step is easy to miss:
+`fetch_sync` takes `query_vector` alike. As with a list of keys (the next section), each step is easy to miss:
 
 - **Bound the text before it is embedded**, and pass no vector when it has no word: `fetch` cannot protect the call
   of the model, which runs before it. A text past the bound goes to `fetch` unchanged, which answers
@@ -550,8 +552,8 @@ async def documents_route(
 How many rows, and how exact:
 
 - **`top_k`** (1 to 1,000) is the most rows one request keeps: `recordsFiltered` is their number, never more, and the
-  pages run through them. A user who wants more rows than the nearest 100 narrows the filters, or the app declares a
-  larger `top_k`.
+  pages run through them. A user sees other rows by narrowing the filters, which the nearest rows are then drawn
+  under; an app whose users page further declares a larger `top_k`.
 - **`max_exact_rows`** (10,000 by default, at least `top_k`) decides how the nearest rows are found. When at most that
   many rows with a vector match the request's filters, every one of them is measured and sorted: the answer is exact,
   and needs no vector index (PRD-C21). Above it, the database answers with its vector index, which is fast and may
@@ -565,13 +567,17 @@ How many rows, and how exact:
   ([the entry](databases.md#pgvector-the-versions-the-library-takes-and-the-bounds-it-checks)).
 - **pgvector before 1.0.0 needs one setting**, a setup step, not a fix for a rare case: at 0.8.x's defaults, which
   managed services ship, the index answers at most 40 rows (`hnsw.ef_search`), fewer under a filter, so with the default
-  `top_k` of 100 every request above `max_exact_rows` raises `SchemaError`, unfiltered ones too. A role without
-  superuser runs two statements in one session, then reconnects:
+  `top_k` of 100 every request above `max_exact_rows` raises `SchemaError`, unfiltered ones too. Turn the setting on
+  for the database (as its owner; `app` stands for its name) or for the role the app logs in as (`ALTER ROLE
+  app_user SET ...`), in two statements of one session, then reconnect:
 
   ```sql
-  SELECT CAST('[0]' AS vector);
+  SELECT CAST('[0]' AS vector);  -- extensions.vector with extension_schema='extensions'
   ALTER DATABASE app SET hnsw.iterative_scan = strict_order;
   ```
+
+  Until a session has used the vector type, PostgreSQL refuses the setting to a role without superuser. The check
+  below, and the error itself, give both statements with your role's and database's names.
 
   The setting also applies to the app's own vector queries ([the entry][databases-iterative-scan] says why
   `strict_order`, and when a request still comes back short). pgvector 1.0.0 has it on already. The library sets no
@@ -585,13 +591,16 @@ async with engine.connect() as connection:  # check_vector_search_sync on a sync
         ...  # it logged a WARNING: a missing or unchecked index costs speed; requests still work
 ```
 
-It reads only the catalogue and the settings. One `SchemaError` lists everything by which a request would raise: a
-database other than PostgreSQL, no pgvector or one before 0.8.0, the extension in another schema than
-`extension_schema`, a vector column that is missing or is no `vector` of `dimensions`, and both iterative scans off,
-with the statements above. A WARNING on the `datatables_backend` logger names each finding that costs speed or that it
-could not check: no index on the column, an index for another distance, an index whose own iterative scan is off while
-the other's is on, a column declared `vector` without dimensions, a source that is no table (a join, a select) or a
-view. It returns `True` when it found nothing (PRD-D25).
+It reads only the catalogue and the settings. One `SchemaError` lists everything by which a request can raise: a
+database other than PostgreSQL, no pgvector or one before 0.8.0, the extension in another schema than `extension_schema`
+(or, with none declared, in one the search_path does not reach), a vector column that is missing or is no `vector` of
+`dimensions`, and both iterative scans off, with the statements above. The last is reported whatever the table's size
+and index, so on 0.8.x it fails while a small table's requests still work: they raise only once more than
+`max_exact_rows` rows match a request. One WARNING on the `datatables_backend` logger, `datatables_vector_search_check`,
+names each finding that costs speed or that it could not check: no index on the column, an index for another distance,
+an index whose own iterative scan is off while the other's is on, a column declared `vector` without dimensions, a
+source that is no table (a join, a select, an alias) or a view. It returns `False` exactly when it logged a WARNING, and
+`True` when it found nothing (PRD-D25).
 
 While the app runs, two WARNINGs on the `datatables_backend` logger tell of a page with fewer rows than expected:
 `datatables_nearest_rows_short`, an index answer above the bound with fewer than `top_k` rows (PRD-C21), and
@@ -608,9 +617,11 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
   however well it matches the filters.
 - The rows carry no score: the rank is their order while the request applies none.
 - A `halfvec` column is not taken yet, and `ranked` and `query_vector` are not passed together (`TypeError`).
+- The unique key is one column of the kinds `ranked` takes (whole numbers, text, UUIDs): the rows are found again by
+  it, and another key raises at `fetch` (PRD-F49).
 - With SearchPanes' `cascade` or `viewTotal`, a count is taken within the nearest rows, and a click on the entry
   takes the nearest rows again under the new filter: a count of 3 can be followed by up to `top_k` rows.
-- If pgvector is installed in a schema the search_path does not reach, as on Supabase, declare it:
+- If pgvector is installed in a schema the search_path does not reach, declare it:
   `VectorSearch('embedding', 1536, extension_schema='extensions')`.
 
 [databases-iterative-scan]: databases.md#with-pgvector-08x-a-search-by-meaning-above-max_exact_rows-can-raise-until-an-iterative-scan-is-on
@@ -685,8 +696,8 @@ async def documents_route(
   different list on the next page.
 
 With pgvector the search runs on the same session, in the same transaction as the table's queries. A sketch, with
-`embed` the app's model and `chunks` a table of passages, their document and tenant, and their vectors (not run here;
-CI has no pgvector):
+`embed` the app's model and `chunks` a table of passages, their document and tenant, and their vectors (not run
+here):
 
 ```python
 async def nearest_keys(session: AsyncSession, text: str, tenant: int, limit: int) -> list[int]:
