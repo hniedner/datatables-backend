@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Collection
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ import struct
 import sys
 from typing import Literal
 from typing import Protocol
+from typing import SupportsFloat
 from typing import TypedDict
 from typing import assert_never
 from typing import cast
@@ -62,18 +64,22 @@ from ._plan import check_type
 from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
+from ._plan import draw_window
 from ._plan import extension_lists
 from ._plan import kept_list
 from ._plan import listing
+from ._plan import lost_rows
 from ._plan import mistake
 from ._plan import option_lists
 from ._plan import plan
+from ._plan import query_vector
 from ._plan import ranked_key_column
 from ._plan import ranked_keys
 from ._plan import ranked_rows
 from ._plan import refused
 from ._plan import refused_with_counts
 from ._plan import too_many_rows
+from ._plan import vector_declaration
 from .cache import AsyncTotalStore
 from .cache import AsyncWaits
 from .cache import KeptList
@@ -92,6 +98,8 @@ from .cache import lists_of
 from .cache import require_sync_store
 from .columns import Column
 from .columns import ColumnType
+from .columns import Distance
+from .columns import VectorSearch
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
@@ -104,12 +112,14 @@ from .rows import check_row_hooks
 __all__ = [
     'AsyncMappingClient',
     'AsyncSearchClient',
+    'AsyncVectorMappingClient',
     'IndexColumn',
     'MappingClient',
     'NumberKind',
     'SearchClient',
     'SearchTable',
     'TextKind',
+    'VectorMappingClient',
     'partial_answer',
 ]
 
@@ -291,6 +301,30 @@ type MappingClient = _SyncParamsCaps | _SyncFieldsCaps
 type AsyncMappingClient = _AsyncParamsCaps | _AsyncFieldsCaps
 
 
+class _FieldMappings(Protocol):
+    def get_field_mapping(self, *, fields: str, index: str) -> object: ...
+
+
+class _AsyncFieldMappings(Protocol):
+    def get_field_mapping(self, *, fields: str, index: str) -> Awaitable[object]: ...
+
+
+class VectorMappingClient(Protocol):
+    """What ``check_vector_search_sync`` takes: ``OpenSearch``, ``Elasticsearch`` or a wrapper whose ``indices`` has
+    ``get_field_mapping``."""
+
+    @property
+    def indices(self) -> _FieldMappings: ...
+
+
+class AsyncVectorMappingClient(Protocol):
+    """What ``check_vector_search`` takes: ``AsyncOpenSearch``, ``AsyncElasticsearch`` or a wrapper whose ``indices``
+    has ``get_field_mapping``."""
+
+    @property
+    def indices(self) -> _AsyncFieldMappings: ...
+
+
 def _ask_field_caps(client: MappingClient | AsyncMappingClient, index: str, fields: list[str]) -> object:
     """Call ``client.field_caps`` for ``fields`` with ``include_unmapped``, without which OpenSearch leaves out the
     ``unmapped`` entry of a field some indices do not map (MEASURED by CI on 3.10.0 and 2.19.7, #418), which the key is
@@ -365,6 +399,11 @@ class _AsyncOS(AsyncWaits):
 #: The client a flow sends its calls and reads its stores through
 type _Waits = _SyncOS | _AsyncOS
 
+#: A query vector as floats, with the table's declaration (``query_vector``)
+type _Vector = tuple[VectorSearch, tuple[float, ...]]
+#: What a request carries beside its parameters: the app's ranked list and its query vector, either or neither
+type _Beside = tuple[tuple[object, ...] | None, _Vector | None]
+
 
 #: A query, a clause of one or a sort entry, as the request body carries it; its values are not looked into, so
 #: ``object`` is enough
@@ -412,6 +451,21 @@ _LISTED_NUMBERS = frozenset({'long', 'integer', 'short', 'byte'})
 
 
 @dataclass(frozen=True)
+class _Nearest:
+    """A query vector's draw (PRD-F49, decision 029): the search of the nearest documents under the request's filters,
+    ``within``, under which the page and the counts find its hits' ids again, and the draw of the pane
+    ``searchPanesLast`` names (PRD-R8)."""
+
+    draw: _Query
+    within: _Query
+    #: The rows come in the draw's order (PRD-O10): no order applies
+    by_rank: bool
+    #: The pane's key, its own draw and the filters it is drawn under (the request's without its selection); None when
+    #: the request names no listed pane holding a value
+    last: tuple[str, _Query, _Query] | None
+
+
+@dataclass(frozen=True)
 class _Request:
     search: _SearchBody
     count: _CountBody | None  # None: nothing filters, so the filtered count is the total
@@ -437,6 +491,8 @@ class _Request:
     ranked: tuple[object, ...] | None = None
     #: The rows come in the list's order (PRD-O9)
     by_rank: bool = False
+    #: The query vector's draw (PRD-F49); None without one
+    nearest: _Nearest | None = None
 
     @property
     def filtered_count(self) -> _CountBody:
@@ -475,6 +531,11 @@ class SearchTable:
         searchbuilder_options: Whether every answer that is not refused carries SearchBuilder's option lists
             (PRD-R8): set it when the page's SearchBuilder offers only columns declared ``options=True`` and dates.
             Raises ``TypeError`` unless a bool.
+        vector_search: The index's vector field, a ``VectorSearch``, which a ``query_vector`` passed to ``fetch`` is
+            compared with (PRD-D25): ``field`` names a ``knn_vector`` field, and ``dimensions`` and ``distance`` are its
+            mapping's (``check_vector_search`` compares them; the mapping's space ranks). ``TypeError`` unless a
+            ``VectorSearch`` or None; ``ValueError`` when it sets ``max_exact_rows`` or ``extension_schema``, sets
+            ``vector_type='halfvec'``, names ``_id``, or has a ``top_k`` above ``max_result_window``.
     """
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
@@ -490,6 +551,7 @@ class SearchTable:
         max_options: int = MAX_OPTIONS,
         options_cache: OptionsCache | None = None,
         searchbuilder_options: bool = False,
+        vector_search: VectorSearch | None = None,
     ) -> None:
         self._options_cache: OptionsCache | None = check_options_cache(options_cache)
         self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
@@ -528,8 +590,9 @@ class SearchTable:
         _check_unused_kinds(self._columns, self._unique_key)
         _check_number_kinds(self._columns)
         check_options(self._columns, _describe, _unlistable)
+        self._vector_search: VectorSearch | None = _engine_vector(vector_search, self._max_result_window)
 
-    async def fetch(
+    async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
         params: DTParams,
         client: AsyncSearchClient,
@@ -538,6 +601,7 @@ class SearchTable:
         scope: Mapping[str, object] | None = None,
         cache_namespace: str | None = None,
         ranked: Sequence[object] | None = None,
+        query_vector: Collection[SupportsFloat] | None = None,
     ) -> DTResponse:
         """Answer one request with an async client (``AsyncOpenSearch`` or ``AsyncElasticsearch``).
 
@@ -567,6 +631,14 @@ class SearchTable:
         256 different keys, each taking one condition of the request's budget. A key is compared as it is stored,
         never through the column's ``search_value``.
 
+        ``query_vector`` is a vector, such as a model makes of the user's words, on a table built with
+        ``vector_search``: the documents are at most ``top_k`` of those every other filter leaves, the engine's nearest
+        to it by the mapping's space, and with no applied order they come nearest first, a tie broken by the key
+        (PRD-F49, PRD-O10, PRD-C21). It is a filter, so ``recordsTotal`` and the caches' keys do not change, and
+        ``recordsFiltered`` is the number of hits kept. One search draws them, every filter inside its ``knn`` clause;
+        the page and the counts find them again by ``_id`` under the same filters. It is checked as ``SQLTable.fetch``
+        checks it, and raises ``SchemaError`` with an Elasticsearch client, before any request.
+
         Raises:
             TypeError: ``cache_namespace`` is not a ``str``; or ``ranked`` is given for a key column of another type
                 (a float kind, ``scaled_float``, a number column that declares no kind, a date, a boolean), or is no
@@ -574,10 +646,14 @@ class SearchTable:
                 ``bool``, a ``uuid.UUID``, a ``float``, a ``Decimal`` among them).
             ValueError: ``cache_namespace`` is empty; or ``ranked`` holds a whole number outside the key column's
                 kind's range, or text that does not encode as UTF-8, or more than 256 different keys or more than
-                ``max_result_window``; or the table's unique key has several columns.
+                ``max_result_window``; or the table's unique key has several columns; or ``query_vector`` is
+                refused as ``SQLTable.fetch`` refuses it.
+            SchemaError: ``query_vector`` is given with an Elasticsearch client, after every mistake above.
         """
+        vector = self._query_vector(query_vector, ranked, client)
         keys = self._ranked(ranked)
-        return await self._fetch(params, _AsyncOS(client, check_cache_namespace(cache_namespace)), scope, keys)
+        waits = _AsyncOS(client, check_cache_namespace(cache_namespace))
+        return await self._fetch(params, waits, scope, (keys, vector))
 
     def _ranked(self, ranked: object) -> tuple[object, ...] | None:
         """The app's ranked list, each key once, checked against the key column's declared type (PRD-F48,
@@ -598,15 +674,18 @@ class SearchTable:
         return keys
 
     async def _fetch(
-        self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None, ranked: tuple[object, ...] | None
+        self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None, beside: _Beside
     ) -> DTResponse:
-        """``fetch`` and ``fetch_sync``, written once: each call to the cluster goes through ``waits``."""
+        """``fetch`` and ``fetch_sync``, written once: each call to the cluster goes through ``waits``. Beside the
+        request come the app's ranked list and its query vector, either or neither."""
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
         try:
-            request = self._request(params, (scope, ranked), lists)
+            request = self._request(params, (scope, *beside), lists)
         except InvalidFilterError as found:
             kept = await self._read(lists.columns(refused=True), self._limits_query(scope), waits)
             return extension_lists(refused(params, found), lists, kept)
+        if request.nearest is not None:
+            return await self._fetch_nearest(params, request, request.nearest, waits)
         if request.counted:
             return await self._fetch_counted(params, request, waits)
         return await self._fetch_within(params, request, waits)
@@ -641,7 +720,56 @@ class SearchTable:
             )
         return await self._with_lists(response, request, waits)
 
-    def fetch_sync(
+    async def _fetch_nearest(self, params: DTParams, request: _Request, nearest: _Nearest, waits: _Waits) -> DTResponse:
+        """A query vector's page (PRD-F49, PRD-C21): the draw first, whose hits are the rows kept and their count; then
+        the total (``_total``), the page, which finds the draw's ids again under the request's filters, and the lists.
+        All rows are refused over the maximum as any others (``_counted_page``)."""
+        drawn = await self._drawn(waits, nearest.draw)
+        total = await self._total(waits, request, len(drawn))
+        maximum = min(params.max_length, self._max_result_window)
+        response = too_many_rows(params, total, len(drawn), maximum)
+        if response is None:
+            rows = await self._nearest_page(params, request, nearest, drawn, waits)
+            response = DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=len(drawn), data=rows)
+        return await self._with_lists(response, request, waits, drawn)
+
+    async def _drawn(self, waits: _Waits, draw: _Query) -> list[str]:
+        """The ids of a draw's hits, nearest first (PRD-F49): never its ``hits.total``, which counts about ``k`` per
+        shard (decision 029)."""
+        hits = self._hits(await waits.search(index=self._index, body=draw), 'nearest documents')
+        return [_hit_id(hit) for hit in hits]
+
+    def _hits(self, answer: Mapping[str, object], what: str) -> list[_Hit]:
+        """The hits of a search's ``answer`` of ``what``; ``PartialResultError`` unless it covers every shard."""
+        if partial_answer(answer, index=self._index):
+            raise PartialResultError(f'The search of the {what} of {self._index} did not cover every shard.')
+        return cast('_SearchAnswer', answer)['hits']['hits']
+
+    async def _nearest_page(
+        self, params: DTParams, request: _Request, nearest: _Nearest, drawn: Sequence[str], waits: _Waits
+    ) -> list[dict[str, object]]:
+        """The page of a query vector's documents (PRD-F49): in the draw's order the search finds the window's ids and
+        the hits are put in the draw's order; under an applied order it finds every id of the draw, sorted, and cuts
+        its own window. A page that finds fewer documents than the window's ids logs ``lost_rows``."""
+        shown = (params.start, len(drawn) - params.start if params.length == ALL_ROWS else params.length)
+        window = draw_window(drawn, shown, by_rank=True)
+        if not window:
+            return []
+        body: _SearchBody = {
+            **request.search,
+            'query': _within(draw_window(drawn, shown, by_rank=nearest.by_rank), nearest.within),
+            'from': 0 if nearest.by_rank else params.start,
+            'size': len(window),
+            'track_total_hits': False,
+        }
+        hits = self._hits(await waits.search(index=self._index, body=body), 'nearest page')
+        if nearest.by_rank:
+            hits = ranked_rows(hits, window, _hit_id)
+        if len(hits) < len(window):
+            lost_rows(len(window) - len(hits), _DOCUMENT_ID, _LOST_DOCUMENTS)
+        return [self._row_hooks.apply(self._row(hit)) for hit in hits]
+
+    def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
         params: DTParams,
         client: SearchClient,
@@ -650,19 +778,37 @@ class SearchTable:
         scope: Mapping[str, object] | None = None,
         cache_namespace: str | None = None,
         ranked: Sequence[object] | None = None,
+        query_vector: Collection[SupportsFloat] | None = None,
     ) -> DTResponse:
         """``fetch`` with a sync client (``OpenSearch`` or ``Elasticsearch``), with the same ``scope``,
-        ``cache_namespace`` and ``ranked``.
+        ``cache_namespace``, ``ranked`` and ``query_vector``.
 
         Raises:
             TypeError: the table's ``total_cache`` is an ``AsyncTotalStore``, which only ``fetch`` can await, or as
                 ``fetch`` raises it.
             ValueError: as ``fetch`` raises it.
+            SchemaError: as ``fetch`` raises it.
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
+        vector = self._query_vector(query_vector, ranked, client)
         keys = self._ranked(ranked)
-        return drive(self._fetch(params, _SyncOS(client, check_cache_namespace(cache_namespace)), scope, keys))
+        return drive(
+            self._fetch(params, _SyncOS(client, check_cache_namespace(cache_namespace)), scope, (keys, vector))
+        )
+
+    def _query_vector(self, vector: object, ranked: object, client: object) -> _Vector | None:
+        """The app's query vector as floats, with the table's declaration (PRD-F49): the app's mistakes first, then
+        the server (PRD-D25)."""
+        if vector is None:
+            return None
+        checked = query_vector(vector, self._vector_search, ranked=ranked is not None)
+        if _elastic(client):
+            raise SchemaError(
+                'query_vector needs OpenSearch in this release, and this table was given an Elasticsearch client: '
+                'find the nearest documents with a knn search and pass their keys as ranked.'
+            )
+        return checked
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 
@@ -705,6 +851,109 @@ class SearchTable:
                 raise
             return self._not_checked(error)
         return self._fits(answer)
+
+    async def check_vector_search(self, client: AsyncVectorMappingClient, /) -> bool:
+        """Check, reading the mapping with an async client, that the index can answer the table's ``vector_search``
+        and that the mapping agrees with it (PRD-D25): optional, at start-up, and nothing else depends on it. One
+        ``indices.get_field_mapping`` call reads the vector field in every index ``index`` names. A WARNING is logged
+        for each finding that leaves something unchecked, before any raise.
+
+        Returns:
+            False when it logged a WARNING (the server refused the call with a 403, or a mapping reports no space, so
+            ``distance`` is not checked), True when it found nothing.
+
+        Raises:
+            TypeError: the table has no ``vector_search``.
+            SchemaError: one, listing every finding, each with the declaration that fits: no index matches
+                ``index``, or the field is not mapped, is no ``knn_vector``, has other dimensions, a ``data_type``
+                other than ``float``, the ``nmslib`` engine (which refuses a filter inside the ``knn`` clause) or
+                another space than ``distance`` names, or is mapped two ways across the indices; or the client is
+                Elasticsearch's.
+        """
+        declaration = self._vector_declared(client)
+        try:
+            answer = await client.indices.get_field_mapping(index=self._index, fields=declaration.field)
+        except Exception as error:
+            if not _forbidden(error):
+                raise
+            return self._vector_not_checked()
+        return self._vector_fits(declaration, answer)
+
+    def check_vector_search_sync(self, client: VectorMappingClient, /) -> bool:
+        """``check_vector_search`` with a sync client (``OpenSearch``).
+
+        Returns:
+            As ``check_vector_search`` returns.
+
+        Raises:
+            TypeError: as ``check_vector_search`` raises it.
+            SchemaError: as ``check_vector_search`` raises it.
+        """
+        declaration = self._vector_declared(client)
+        try:
+            answer = client.indices.get_field_mapping(index=self._index, fields=declaration.field)
+        except Exception as error:
+            if not _forbidden(error):
+                raise
+            return self._vector_not_checked()
+        return self._vector_fits(declaration, answer)
+
+    def _vector_declared(self, client: object) -> VectorSearch:
+        """The table's ``vector_search``, which the check reads the mapping for, with a client of OpenSearch's."""
+        if self._vector_search is None:
+            raise TypeError(
+                'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
+                'dimensions) to SearchTable, or do not call it.'
+            )
+        if _elastic(client):
+            raise SchemaError(
+                'vector_search needs OpenSearch in this release, and the check was given an Elasticsearch client: '
+                'search by meaning on SearchTable runs on OpenSearch.'
+            )
+        return self._vector_search
+
+    def _vector_not_checked(self) -> bool:
+        """Log that the server refused (403) to read the vector field's mapping, naming the index and the privilege."""
+        log.warning(
+            'datatables_vector_search_check: the server refused (403) to read the mapping of "%s", so vector_search '
+            'is not checked against it. The user may lack %s, or may not reach that index.',
+            self._index,
+            _FIELD_MAPPING_PRIVILEGE,
+            extra={'index': self._index, 'privilege': _FIELD_MAPPING_PRIVILEGE},
+        )
+        return False
+
+    def _vector_fits(self, declaration: VectorSearch, answer: object) -> bool:
+        """Log each WARNING of the mapping's ``answer``, then raise ``SchemaError`` listing every finding against
+        ``declaration``; True when there is neither."""
+        mappings = _vector_mappings(answer, declaration.field)
+        if not mappings:
+            raise SchemaError(
+                f'No index matches "{self._index}", so its vector field cannot be checked. Name an index, an alias or '
+                'a pattern that matches one.'
+            )
+        errors = self._vector_errors(declaration, mappings)
+        unchecked = _unchecked(declaration.field, mappings)
+        if errors:
+            listed = '\n'.join(f'- {problem}' for problem in errors)
+            raise SchemaError(f'The mapping of "{self._index}" does not fit vector_search:\n{listed}')
+        return not unchecked
+
+    def _vector_errors(
+        self, declaration: VectorSearch, mappings: Mapping[str, Mapping[str, object] | None]
+    ) -> list[str]:
+        """Every finding against ``declaration`` in the vector field's ``mappings``, by index, and one for a field
+        mapped two ways across them."""
+        errors = [
+            problem for index, mapping in mappings.items() for problem in _vector_mismatch(declaration, index, mapping)
+        ]
+        if len({_vector_shape(mapping) for mapping in mappings.values()}) > 1:
+            each = '; '.join(f'"{index}" {_shape_text(mapping)}' for index, mapping in mappings.items())
+            errors.append(
+                f'"{declaration.field}" is mapped two ways across the indices of "{self._index}" ({each}): map it '
+                'alike in each.'
+            )
+        return errors
 
     def _checked(self) -> list[Column]:
         """The columns whose field a query reaches: by a filter, an order or the key. One for the document id is
@@ -775,9 +1024,13 @@ class SearchTable:
     # -- building ---------------------------------------------------------------------------------------------------
 
     def _request(
-        self, params: DTParams, limited: tuple[Mapping[str, object] | None, tuple[object, ...] | None], lists: Listing
+        self,
+        params: DTParams,
+        limited: tuple[Mapping[str, object] | None, tuple[object, ...] | None, _Vector | None],
+        lists: Listing,
     ) -> _Request:
-        """Both request bodies, built before either is sent: ``limited`` is the scope and the app's ranked list.
+        """Both request bodies, built before either is sent: ``limited`` is the scope, the app's ranked list and its
+        query vector, whose draw (``_nearest``) is built here too.
 
         Raises:
             InvalidFilterError: the one of the user's mistakes that decides the answer, from the plan or from the
@@ -785,7 +1038,7 @@ class SearchTable:
                 window and too many rows for all rows are no raise: they are the last step of PRD-E3, decided once
                 the counts have run first.
         """
-        scope, ranked = limited
+        scope, ranked, vector = limited
         mistakes = Mistakes()
         request = plan(params, self._columns, _describe, mistakes, ranked)
         limits = self._limits(scope)
@@ -801,7 +1054,7 @@ class SearchTable:
         # The last step of PRD-E3, so any other mistake won. A ranked list reads the window from the first row, and its
         # page is cut from that (`_response`), so none is counted
         within = params.length != ALL_ROWS and params.start + params.length <= self._max_result_window
-        counted = request.ranked is None and not within
+        counted = request.ranked is None and vector is None and not within
         start, size = (0, self._max_result_window) if request.ranked is not None else (params.start, params.length)
         search: _SearchBody = {
             'query': _all(must),
@@ -815,9 +1068,12 @@ class SearchTable:
         count: _CountBody = {'query': _all(limits)}
         flipped = _sort(request, self._unique_key, flip=True) if counted else []
         cached = exact_json(limits) if self._total_cache is not None else None  # None: the request is not cached
-        asked = counts_asked(params, filtered=request.filtered)
+        # A query vector filters: its count is the draw's, the total is counted, and so are the panes (PRD-F49, PRD-R8)
+        filters = request.filtered or vector is not None
+        asked = counts_asked(params, filtered=filters)
         last_pane = _last_pane(request, [*limits, *listed], clauses)
-        filtered = count if request.filtered else None
+        filtered = count if filters else None
+        nearest = None if vector is None else self._nearest(vector, must, last_pane, (request, lists))
         return _Request(
             search=search,
             count=filtered,
@@ -830,7 +1086,28 @@ class SearchTable:
             last_pane=last_pane,
             ranked=request.ranked,
             by_rank=request.by_rank,
+            nearest=nearest,
         )
+
+    def _nearest(
+        self,
+        vector: _Vector,
+        must: Sequence[_Query],
+        last_pane: tuple[str, _Query, _Query] | None,
+        shown: tuple[Plan, Listing],
+    ) -> _Nearest:
+        """A query vector's draw under ``must``, every filter of the request, and, when ``searchPanesLast`` names a
+        listed pane, that pane's own draw under ``last_pane``'s query without its selection (PRD-R8). ``shown`` is the
+        plan, whose order says whether the rows come in the draw's order, and the lists the answer carries. A draw is
+        sorted by the score and then the key, ascending as without an order (``_sort``)."""
+        request, lists = shown
+        key = _sort(replace(request, order=()), self._unique_key)
+        within = _all(must)
+        last = None
+        if last_pane is not None and last_pane[0] in lists.panes:
+            pane, _, without = last_pane
+            last = pane, _draw_body(vector, without, key), without
+        return _Nearest(_draw_body(vector, within, key), within, not request.order, last)
 
     def _limits(self, scope: Mapping[str, object] | None) -> list[_Query]:
         """The base filter and the scope, which limit every count; an empty mapping is no clause, which OpenSearch would
@@ -950,9 +1227,12 @@ class SearchTable:
         )
         return refused_with_counts(params, beyond, total, filtered)
 
-    async def _with_lists(self, response: DTResponse, request: _Request, waits: _Waits) -> DTResponse:
+    async def _with_lists(
+        self, response: DTResponse, request: _Request, waits: _Waits, drawn: Sequence[str] = ()
+    ) -> DTResponse:
         """``response`` with the option lists it carries (PRD-R8), read after the page; a refusal carries only
-        ColumnControl's. A list the options cache holds is not searched for (PRD-C19)."""
+        ColumnControl's. A list the options cache holds is not searched for (PRD-C19). With a query vector the counts
+        are taken within ``drawn``, the request's draw (``_pane_counts``)."""
         lists = request.listing.columns(refused=response.errorCode is not None)
         kept = await self._read(lists, request.list_query, waits)
         panes = request.listing.panes
@@ -960,8 +1240,7 @@ class SearchTable:
             counted = self._to_count(request, kept)
             counts: dict[str, KeptList] = {}
             if counted:
-                answer = await waits.search(index=self._index, body=self._counts_body(counted, request))
-                counts = self._counts(answer, counted)
+                counts = await self._pane_counts(counted, request, waits, drawn)
             response.searchPanes = option_lists(panes, kept, counts)
         return extension_lists(response, request.listing, kept)
 
@@ -972,6 +1251,38 @@ class SearchTable:
             body = self._list_body(missing, query)
             kept |= self._lists(await waits.search(index=self._index, body=body), missing, query, waits)
         return kept
+
+    async def _pane_counts(
+        self, counted: Sequence[tuple[str, Column]], request: _Request, waits: _Waits, drawn: Sequence[str]
+    ) -> dict[str, KeptList]:
+        """The counts of PRD-R8 for the ``counted`` columns, by key: in one search (``_counts_body``); with a query
+        vector each within a draw (``_nearest_counts``)."""
+        if request.nearest is None:
+            answer = await waits.search(index=self._index, body=self._counts_body(counted, request))
+            return self._counts(answer, counted)
+        return await self._nearest_counts(counted, request.nearest, waits, drawn)
+
+    async def _nearest_counts(
+        self, counted: Sequence[tuple[str, Column]], nearest: _Nearest, waits: _Waits, drawn: Sequence[str]
+    ) -> dict[str, KeptList]:
+        """The counts within a draw (PRD-R8): every column's within ``drawn``, the request's draw, but that of the pane
+        ``searchPanesLast`` names, which takes its own draw without its selection, as on SQL."""
+        pane, draw, without = nearest.last or ('', {}, {})
+        others = [(key, column) for key, column in counted if key != pane]
+        counts = await self._counted_within(others, _within(drawn, nearest.within), waits)
+        if len(others) < len(counted):
+            own = [(key, column) for key, column in counted if key == pane]
+            counts |= await self._counted_within(own, _within(await self._drawn(waits, draw), without), waits)
+        return counts
+
+    async def _counted_within(
+        self, counted: Sequence[tuple[str, Column]], query: _Query, waits: _Waits
+    ) -> dict[str, KeptList]:
+        """The counts of the ``counted`` columns under ``query``, in one search; none for no column."""
+        if not counted:
+            return {}
+        answer = await waits.search(index=self._index, body=self._list_body(counted, query))
+        return self._counts(answer, counted)
 
     def _to_count(self, request: _Request, kept: Mapping[str, KeptList]) -> list[tuple[str, Column]]:
         """The SearchPanes lists whose counts are read, by key: those whose column has a list in ``kept``, by its name,
@@ -1085,6 +1396,218 @@ class SearchTable:
             column.name: hit.get(_DOCUMENT_ID) if column.source == _DOCUMENT_ID else _get(source, column.source)
             for column in self._columns
         }
+
+
+# -- a query vector (PRD-F49, PRD-D25, decision 029) ---
+
+
+#: What loses a nearest document between the draw and the page (``lost_rows``)
+_LOST_DOCUMENTS = 'a document changed or was deleted between the draw and the page.'
+
+
+def _engine_vector(vector_search: object, window: int) -> VectorSearch | None:
+    """A search engine's ``vector_search``, a ``VectorSearch`` it takes, or None (PRD-D25).
+
+    Raises:
+        TypeError: it is neither.
+        ValueError: it sets what the engine has not (``_engine_refusals``).
+    """
+    declaration = vector_declaration(vector_search)
+    if declaration is not None and (found := _engine_refusals(declaration, window)):
+        raise ValueError(
+            f'vector_search does not fit a search engine: {"; ".join(found)}. Pass VectorSearch(field, dimensions, '
+            'distance=..., top_k=...) naming the knn_vector field, with a top_k of at most max_result_window.'
+        )
+    return declaration
+
+
+def _engine_refusals(declaration: VectorSearch, window: int) -> list[str]:
+    """What a search engine's table refuses in ``declaration``, each with its reason (PRD-D25): SQL's exact side and
+    pgvector's settings, the document id, and a draw larger than a search reads."""
+    found = (
+        (
+            declaration.max_exact_rows is not None,
+            'max_exact_rows is set, and the engine answers the nearest documents at every size, with no exact side',
+        ),
+        (declaration.extension_schema is not None, "extension_schema is set, and it names pgvector's schema"),
+        (declaration.vector_type != 'vector', f"vector_type is '{declaration.vector_type}', a type of pgvector's"),
+        (declaration.field == _DOCUMENT_ID, 'field is _id, the document id, which holds no vector'),
+        (
+            declaration.top_k > window,
+            f'top_k is {declaration.top_k}, above max_result_window, {window}, the most hits a search reads',
+        ),
+    )
+    return [reason for refused, reason in found if refused]
+
+
+def _elastic(client: object) -> bool:
+    """Whether ``client`` is elasticsearch-py's, which serves Elasticsearch alone (``_not_checked``)."""
+    return type(client).__module__.partition('.')[0] == 'elasticsearch'
+
+
+def _draw_body(vector: _Vector, query: _Query, key: list[_Query]) -> _Query:
+    """The search of a query vector's nearest documents under ``query`` (PRD-F49, decision 029): one query-level
+    ``knn`` clause of ``k`` = ``top_k`` with the filters inside it (none when nothing filters), sorted by the score and
+    then the key, which orders ties (measured in 219 of 219 runs); no ``_source``, as only the ids are read, and no
+    total, which counts about ``k`` per shard."""
+    declaration, floats = vector
+    knn: _Query = {'vector': list(floats), 'k': declaration.top_k}
+    if query != _all(()):
+        knn['filter'] = query
+    return {
+        'size': declaration.top_k,
+        'query': {'knn': {declaration.field: knn}},
+        'sort': [{'_score': {'order': 'desc'}}, *key],
+        '_source': False,
+        'track_total_hits': False,
+    }
+
+
+def _within(ids: Sequence[str], query: _Query) -> _Query:
+    """The documents of a draw whose ids are ``ids``, found again under ``query``, the filters they were drawn under,
+    so that a document of another index that shares an id, one outside the scope among them, never comes back
+    (PRD-F49)."""
+    return {'bool': {'filter': [{'ids': {'values': list(ids)}}, query]}}
+
+
+#: The privilege ``indices.get_field_mapping`` needs on OpenSearch (``check_vector_search``)
+_FIELD_MAPPING_PRIVILEGE = 'indices:admin/mappings/fields/get'
+#: The library's distances by OpenSearch's names of the spaces (PRD-D25)
+_SPACES: dict[str, Distance] = {'cosinesimil': 'cosine', 'l2': 'l2', 'innerproduct': 'inner_product'}
+
+
+def _vector_mappings(answer: object, field: str) -> dict[str, Mapping[str, object] | None]:
+    """The vector field's mapping in each index of ``get_field_mapping``'s ``answer``, None where the index does not
+    map it."""
+    found: dict[str, Mapping[str, object] | None] = {}
+    for index, entry in cast('Mapping[str, Mapping[str, Mapping[str, object]]]', _body(answer)).items():
+        mapped = cast('Mapping[str, Mapping[str, object]]', entry.get('mappings', {})).get(field, {})
+        leaves = cast('Mapping[str, Mapping[str, object]]', mapped.get('mapping', {}))
+        found[index] = next(iter(leaves.values()), None)
+    return found
+
+
+def _unchecked(field: str, mappings: Mapping[str, Mapping[str, object] | None]) -> list[tuple[str, str, str]]:
+    """What a ``knn_vector`` mapping of the vector field leaves unreported, by index, so the declaration is not
+    checked for it (``_UNREPORTED``), each logged as a WARNING."""
+    found = [
+        (index, what, declared)
+        for index, mapping in mappings.items()
+        if mapping is not None and mapping.get('type') == 'knn_vector'
+        for what, declared, reported in _UNREPORTED
+        if reported(mapping) is None
+    ]
+    for index, what, declared in found:
+        log.warning(
+            'datatables_vector_search_check: the mapping of "%s" in "%s" reports no %s, so %s is not checked.',
+            field,
+            index,
+            what,
+            declared,
+            extra={'vector_field': field, 'index': index},
+        )
+    return found
+
+
+def _method(mapping: Mapping[str, object]) -> Mapping[str, object]:
+    return cast('Mapping[str, object]', mapping.get('method', {}))
+
+
+def _space(mapping: Mapping[str, object]) -> object:
+    """The space a ``knn_vector`` mapping ranks by: its own ``space_type``, else its method's; None where it reports
+    none."""
+    return mapping.get('space_type', _method(mapping).get('space_type'))
+
+
+def _vector_shape(mapping: Mapping[str, object] | None) -> tuple[object, ...]:
+    """What the check compares across the indices of a vector field's mappings."""
+    if mapping is None:
+        return ()
+    method = _method(mapping)
+    return (
+        mapping.get('type'),
+        mapping.get('dimension'),
+        mapping.get('data_type'),
+        method.get('engine'),
+        _space(mapping),
+    )
+
+
+def _shape_text(mapping: Mapping[str, object] | None) -> str:
+    """How an index maps the vector field, as the finding of a field mapped two ways names it."""
+    if mapping is None:
+        return 'does not map it'
+    kind, dimension, data_type, engine, space = _vector_shape(mapping)
+    return (
+        f'maps a {kind} of {dimension} dimensions, data_type {data_type or "float"}, engine {engine or "default"}, '
+        f'space {space or "not reported"}'
+    )
+
+
+def _vector_mismatch(declaration: VectorSearch, index: str, mapping: Mapping[str, object] | None) -> list[str]:
+    """What does not fit between ``declaration`` and its field's ``mapping`` in ``index``, each with the fix."""
+    field = declaration.field
+    if mapping is None:
+        return [f'"{index}" does not map "{field}": map it as a knn_vector of {declaration.dimensions} dimensions.']
+    if mapping.get('type') != 'knn_vector':
+        return [f'In "{index}", "{field}" is a {mapping.get("type")}, no knn_vector: name the knn_vector field.']
+    found = (
+        _dimension_mismatch(declaration, index, mapping),
+        _stored_mismatch(index, field, mapping),
+        _space_mismatch(declaration, index, mapping),
+    )
+    return [problem for problem in found if problem is not None]
+
+
+def _dimension(mapping: Mapping[str, object]) -> object:
+    """A ``knn_vector`` mapping's dimension; None for one a trained model holds (``model_id``)."""
+    return mapping.get('dimension')
+
+
+#: What a ``knn_vector`` mapping may leave unreported, with the declaration then not checked and how it is read: a
+#: space the index sets (``index.knn.space_type``), and a dimension a trained model holds
+_UNREPORTED = (('space', 'distance', _space), ('dimension', 'dimensions', _dimension))
+
+
+def _dimension_mismatch(declaration: VectorSearch, index: str, mapping: Mapping[str, object]) -> str | None:
+    dimension = _dimension(mapping)
+    if dimension is None or dimension == declaration.dimensions:
+        return None
+    return (
+        f'In "{index}", "{declaration.field}" has {dimension} dimensions, and vector_search declares '
+        f'{declaration.dimensions}: declare dimensions={dimension}.'
+    )
+
+
+def _stored_mismatch(index: str, field: str, mapping: Mapping[str, object]) -> str | None:
+    """A ``data_type`` other than ``float``, which a query vector of floats is not compared with, or the ``nmslib``
+    engine, which refuses a filter inside the ``knn`` clause."""
+    data_type = mapping.get('data_type', 'float')
+    if data_type != 'float':
+        return f'In "{index}", "{field}" stores {data_type} vectors, and a query vector is floats: map it as float.'
+    if _method(mapping).get('engine') == 'nmslib':
+        return (
+            f'In "{index}", "{field}" is indexed by nmslib, which refuses a filter inside the knn query: map it with '
+            'the lucene or the faiss engine.'
+        )
+    return None
+
+
+def _space_mismatch(declaration: VectorSearch, index: str, mapping: Mapping[str, object]) -> str | None:
+    """A space other than ``distance`` names; one the mapping does not report is a WARNING (``_vector_fits``)."""
+    space = _space(mapping)
+    if space is None or _SPACES.get(cast('str', space)) == declaration.distance:
+        return None
+    fits = _SPACES.get(cast('str', space))
+    fix = f"declare distance='{fits}'" if fits else 'map the field with cosinesimil, l2 or innerproduct'
+    return (
+        f'In "{index}", "{declaration.field}" is ranked by the space {space}, and vector_search declares '
+        f"distance='{declaration.distance}': {fix}."
+    )
+
+
+def _hit_id(hit: _Hit) -> str:
+    return cast('str', hit.get(_DOCUMENT_ID))
 
 
 def _last_pane(

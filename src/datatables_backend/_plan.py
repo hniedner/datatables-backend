@@ -935,7 +935,8 @@ def ranked_rows[R](rows: Sequence[R], ranked: Sequence[object], key_of: Callable
     return sorted(rows, key=lambda row: place.get(key_of(row), last))
 
 
-#: The largest magnitude pgvector stores in a vector, float4's largest as PRD-F49 writes it
+#: The largest magnitude a vector element is stored with, single precision's largest as PRD-F49 writes it: pgvector's
+#: ``vector`` and the search engines' vector fields store single-precision numbers
 LARGEST_VECTOR_ELEMENT = 3.4028235e38
 
 
@@ -964,6 +965,36 @@ def query_vector(
             'nearest rows the database finds, or ranked for the keys the app found.'
         )
     return declaration, _stored_vector(vector, declaration)
+
+
+def vector_declaration(vector_search: object) -> VectorSearch | None:
+    """A table's ``vector_search``, a ``VectorSearch`` or None (PRD-D25); ``TypeError`` for anything else."""
+    if vector_search is None or isinstance(vector_search, VectorSearch):
+        return vector_search
+    raise TypeError(
+        f'vector_search must be a VectorSearch, not {type(vector_search).__name__}: pass '
+        'VectorSearch(field, dimensions) for the vector column.'
+    )
+
+
+def draw_window[K](drawn: Sequence[K], window: tuple[int, int], *, by_rank: bool) -> Sequence[K]:
+    """The keys of a draw a page reads (PRD-F49): in the draw's order the window's alone, which the page puts in the
+    draw's order (``ranked_rows``); under an applied order every key, the page cutting its own window."""
+    start, length = window
+    return drawn[start : start + length] if by_rank else drawn
+
+
+def lost_rows(lost: int, key: str | None, cause: str) -> None:
+    """The WARNING ``datatables_nearest_rows_lost``: a page found ``lost`` rows fewer than the draw kept for it
+    (PRD-F49), whose ``recordsFiltered`` still counts them. ``key`` is what the rows are found again by, a name the
+    server declared, and ``cause`` says what loses a row on this backend."""
+    log.warning(
+        'datatables_nearest_rows_lost: %d of the nearest rows were not found again by %s: %s',
+        lost,
+        key,
+        cause,
+        extra={'lost': lost, 'key_column': key},
+    )
 
 
 def _stored_vector(vector: object, declaration: VectorSearch) -> tuple[float, ...]:
@@ -1009,8 +1040,8 @@ def _vector_element(place: int, value: object, vector_type: VectorType) -> float
         raise ValueError(f'query_vector[{place}] is infinite: pass the vector the model made.')
     if abs(number) > LARGEST_VECTOR_ELEMENT:
         raise ValueError(
-            f'query_vector[{place}] is larger in magnitude than {LARGEST_VECTOR_ELEMENT}, the largest number pgvector '
-            'stores: pass the vector the model made.'
+            f'query_vector[{place}] is larger in magnitude than {LARGEST_VECTOR_ELEMENT}, the largest single-precision '
+            'number, in which vectors are stored: pass the vector the model made.'
         )
     if _stored(number, vector_type) is None:
         raise ValueError(

@@ -28,6 +28,7 @@ from datatables_backend import DTResponse
 from datatables_backend import PartialResultError
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
+from datatables_backend import VectorSearch
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import NumberKind
 from datatables_backend.opensearch import SearchTable
@@ -41,6 +42,7 @@ from .conftest import AsyncSearchClient
 from .conftest import SearchClient
 from .conftest import async_search_client
 from .conftest import criterion
+from .conftest import nearest
 from .conftest import opensearch_live
 from .conftest import ranking
 from .conftest import request
@@ -2441,3 +2443,138 @@ def test_a_ranked_list_of_256_keys_beside_a_request_of_704_conditions_is_answere
     response = searched.fetch_sync(params, client, **ranking(keys))
     assert response.error is None, response.error
     assert [row['t0'] for row in response.data] == ['apple crumble', 'Apple pie']
+
+
+# -- search by meaning (PRD-D25, PRD-F49, PRD-O10, #577) ---
+
+VECTOR_INDEX = 'dtb-test-docs-vector'  # owned by this module too: deleted and recreated on every run
+#: A `knn_vector` of 3 dimensions under Lucene's HNSW and cosine (decision 029's measured engine)
+VECTOR_MAPPING = {
+    'properties': {
+        'id': {'type': 'keyword'},
+        'team': {'type': 'keyword'},
+        'embedding': {
+            'type': 'knn_vector',
+            'dimension': 3,
+            'method': {'name': 'hnsw', 'engine': 'lucene', 'space_type': 'cosinesimil'},
+        },
+    }
+}
+#: The documents by `_id`, indexed in this order: `c` before `b`, which hold one vector, so that their scores tie and
+#: only the key puts `b` first; `g` holds none. By cosine to `VECTOR_QUERY`: a, then b and c, then d, e and f
+VECTOR_DOCUMENTS: dict[str, dict[str, Any]] = {
+    'v1': {'id': 'c', 'team': 'blue', 'embedding': [1, 1, 0]},
+    'v2': {'id': 'b', 'team': 'blue', 'embedding': [1, 1, 0]},
+    'v3': {'id': 'a', 'team': 'red', 'embedding': [1, 0, 0]},
+    'v4': {'id': 'd', 'team': 'red', 'embedding': [1, 2, 0]},
+    'v5': {'id': 'e', 'team': 'red', 'embedding': [0, 1, 0]},
+    'v6': {'id': 'f', 'team': 'blue', 'embedding': [-1, 1, 0]},
+    'v7': {'id': 'g', 'team': 'red'},
+}
+VECTOR_QUERY = [1.0, 0.0, 0.0]
+
+
+def vector_table(**declared: Any) -> SearchTable:
+    """The vector index's table, declaring `embedding` with `top_k` 4 unless ``declared`` says otherwise."""
+    return SearchTable(
+        VECTOR_INDEX,
+        [IndexColumn('id', text='keyword'), IndexColumn('team', text='keyword')],
+        unique_key='id',
+        vector_search=VectorSearch('embedding', 3, **{'top_k': 4, **declared}),
+    )
+
+
+@pytest.fixture(scope='module')
+def vector_client() -> Iterator[SearchClient]:
+    """The vector index, on OpenSearch; on Elasticsearch, whose search by meaning follows (#578), no index, since a
+    query vector and the check raise there before any request."""
+    client = search_client()
+    if ELASTIC:
+        yield client
+        client.close()
+        return
+    if client.indices.exists(index=VECTOR_INDEX):  # left by an interrupted run
+        client.indices.delete(index=VECTOR_INDEX)
+    client.indices.create(
+        index=VECTOR_INDEX, body={'mappings': VECTOR_MAPPING, 'settings': {'number_of_replicas': 0, 'knn': True}}
+    )
+    for document, source in VECTOR_DOCUMENTS.items():
+        client.index(index=VECTOR_INDEX, id=document, body=source)
+    client.indices.refresh(index=VECTOR_INDEX)
+    yield client
+    client.indices.delete(index=VECTOR_INDEX)
+    client.close()
+
+
+async def vector_answers(
+    searched: SearchTable, params: DTParams, client: SearchClient, async_client: AsyncSearchClient
+) -> list[DTResponse]:
+    """The answers of `fetch_sync` and `fetch` to ``params`` with `VECTOR_QUERY`. On Elasticsearch (#578) each raises
+    `SchemaError` naming Elasticsearch before any request, asserted here, and there is no answer to check."""
+    if ELASTIC:
+        with pytest.raises(SchemaError, match='Elasticsearch'):
+            searched.fetch_sync(params, client, **nearest(VECTOR_QUERY))
+        with pytest.raises(SchemaError, match='Elasticsearch'):
+            await searched.fetch(params, async_client, **nearest(VECTOR_QUERY))
+        return []
+    return [
+        searched.fetch_sync(params, client, **nearest(VECTOR_QUERY)),
+        await searched.fetch(params, async_client, **nearest(VECTOR_QUERY)),
+    ]
+
+
+async def test_a_query_vector_answers_the_nearest_documents_first_and_a_tie_by_the_key_on_the_cluster(
+    vector_client: SearchClient, async_client: AsyncSearchClient
+):
+    """PRD-F49, PRD-O10 on the cluster, through `fetch_sync` and `fetch`: with no applied order the 4 nearest
+    documents come nearest first, `b` and `c`, whose scores tie, in the key's order though `c` was indexed first;
+    `recordsFiltered` is the 4 kept and `recordsTotal` every document, the one without a vector included. On
+    Elasticsearch both raise `SchemaError` (#578). Catches a sort the cluster refuses beside a knn query, ties left
+    in the index's order (`c` first), the rows found again otherwise than by `_id`, and counts the cluster reports
+    otherwise than the recording tests assume (the knn total, k times the shards)."""
+    for response in await vector_answers(vector_table(), request('id', 'team', order=[]), vector_client, async_client):
+        assert ids(response) == ['a', 'b', 'c', 'd']
+        assert (response.recordsTotal, response.recordsFiltered) == (len(VECTOR_DOCUMENTS), 4)
+
+
+async def test_a_filter_applies_inside_the_draw_on_the_cluster(
+    vector_client: SearchClient, async_client: AsyncSearchClient
+):
+    """PRD-F49 on the cluster: a column search for team `blue` applies inside the knn query, so the draw of 4 finds
+    the 3 blue documents with a vector, `f` the farthest of all included. Catches a filter the cluster applies after
+    the nearest documents are picked (b and c only, of the 4 nearest of the whole index), and a knn `filter` the
+    cluster refuses on Lucene."""
+    params = request('id', 'team', order=[], column_search={'team': {'value': 'blue'}})
+    for response in await vector_answers(vector_table(), params, vector_client, async_client):
+        assert ids(response) == ['b', 'c', 'f']
+        assert (response.recordsTotal, response.recordsFiltered) == (len(VECTOR_DOCUMENTS), 3)
+
+
+async def test_an_applied_order_sorts_the_nearest_documents_and_pages_them_on_the_cluster(
+    vector_client: SearchClient, async_client: AsyncSearchClient
+):
+    """PRD-O10 on the cluster: with the order `id` descending the 4 nearest documents only filter: they come d, c, b,
+    a, and the page from `start` 1 of 2 is c and b. Catches the nearest-first order kept under the user's order, and
+    an `ids` query the cluster sorts or pages otherwise than the recording tests assume."""
+    params = request('id', 'team', order=[{'column': 0, 'dir': 'desc'}], start=1, length=2)
+    for response in await vector_answers(vector_table(), params, vector_client, async_client):
+        assert ids(response) == ['c', 'b']
+        assert response.recordsFiltered == 4
+
+
+async def test_the_vector_check_reads_the_live_mapping(vector_client: SearchClient, async_client: AsyncSearchClient):
+    """PRD-D25 on the cluster, through `check_vector_search_sync` and `check_vector_search`: the index's `knn_vector`
+    under `cosinesimil` fits the default declaration (True), and a declaration of `distance='l2'` raises `SchemaError`
+    naming `distance='cosine'`, the one that fits. On Elasticsearch each raises `SchemaError` naming Elasticsearch
+    (#578). Catches a `get_field_mapping` answer the cluster shapes otherwise than the recording tests assume (the
+    space inside the method, the field under its leaf name), and a call the client refuses."""
+    if ELASTIC:
+        with pytest.raises(SchemaError, match='Elasticsearch'):
+            vector_table().check_vector_search_sync(vector_client)
+        with pytest.raises(SchemaError, match='Elasticsearch'):
+            await vector_table().check_vector_search(async_client)
+        return
+    assert vector_table().check_vector_search_sync(vector_client) is True
+    assert await vector_table().check_vector_search(async_client) is True
+    with pytest.raises(SchemaError, match="distance='cosine'"):
+        vector_table(distance='l2').check_vector_search_sync(vector_client)

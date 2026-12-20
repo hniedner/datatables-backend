@@ -666,7 +666,7 @@ A table may declare one vector column, with its dimensions and its distance, tha
 The declaration is `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None,
 extension_schema=None, vector_type='vector')`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with
 pgvector 0.8.0 or later (`docs/databases.md` gives the versions tested and pgvector's bounds), and `DjangoTable` over
-it; `MongoTable` and `SearchTable` have no `vector_search` (the search engines follow, #577, #578). `field` is the
+it; `SearchTable` takes it on OpenSearch (Elasticsearch follows, #578), and `MongoTable` has none. `field` is the
 source's name for the vector column, as `Column.field` names a column's (it is never shown), and a source without it
 raises `SchemaError` when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000,
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
@@ -685,6 +685,15 @@ pgvector casts the query vector to `halfvec`), or an extension the search_path d
 unset, fails in the database at the first request, as any schema mistake the source does not show does; the read-only
 declaration check reports each. The library needs no pgvector Python package, creates no extension and no index, and
 sets no pgvector setting.
+
+On `SearchTable`, `field` is the mapping's name of a `knn_vector` field, and `dimensions` and `distance` are the
+mapping's: `'cosine'`, `'l2'` and `'inner_product'` are OpenSearch's spaces `cosinesimil`, `l2` and `innerproduct`. No
+request names the distance, as the mapping's space ranks, so a `distance` the mapping contradicts goes unnoticed
+without the check: the rows come ranked by the mapping's space. A set `max_exact_rows` or `extension_schema`,
+`vector_type='halfvec'`, a `top_k` above `max_result_window`, or `field` `_id` raises `ValueError` when the table is
+built: the engines have no exact side in this release (PRD-C21). The rows are found again by the hit's `_id`, so any
+`unique_key` serves, one of several columns included. A `fetch` with a query vector and an Elasticsearch client raises
+`SchemaError` before any request (#578).
 
 The declaration check is `SQLTable.check_vector_search(source)` (`check_vector_search_sync` for a sync source). It is
 optional, reads only the catalogue and the settings, and nothing else depends on it. It raises one `SchemaError` that
@@ -712,6 +721,21 @@ sync code) checks the same on the QuerySet's database, with the same findings, W
 forward path, an annotation or a model whose `db_table` is quoted already (Django's way to name a schema) is a source
 that is no `Table`, whose type and index are not checked (one WARNING).
 
+`SearchTable.check_vector_search(client)` (`check_vector_search_sync` with a sync client) reads the vector field's
+mapping in every index the table's `index` names, through `indices.get_field_mapping` (the clients
+`AsyncVectorMappingClient` and `VectorMappingClient`). It raises one `SchemaError` that lists every finding by which a
+request would raise, and every one the mapping contradicts the declaration by, each with the declaration that fits, as
+`check_mapping` does (PRD-D8): an `index` that matches no index, a field that is not mapped or not a `knn_vector`, other
+dimensions, a `data_type` other than `float`, the `nmslib` engine (which refuses a filter inside the nearest-rows query),
+another space than `distance` names (with the `distance=` that fits, or for a space the library has no name for, the
+three it takes), and a field mapped two ways across the indices (naming how each index maps it); an Elasticsearch
+client raises `SchemaError` before any call (#578).
+A refusal of the call (403) logs one WARNING that names the index, as `check_mapping` does, and a mapping that reports
+no space (an older index that sets it as `index.knn.space_type`) or no dimension (a trained model's, `model_id`) logs
+a WARNING for each index and each, that `distance` or `dimensions` is not checked. It
+returns False exactly when it logged a WARNING and True when it found nothing; a table without `vector_search` raises
+`TypeError`.
+
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters inside
   the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows match further
   down. pgvector is the most used of these engines. A declared length and schema cost no query per request; the defaults
@@ -721,7 +745,9 @@ that is no `Table`, whose type and index are not checked (one WARNING).
   what a request would raise for (agreed with the advisor 2026-12-20, #574). An HNSW index on `vector` stops at 2,000
   dimensions and one on `halfvec` at 4,000, and models of 3,072 are common; the index on a `vector` column is used only
   when the cast names the dimensions (decision 029), and one cast in both draws ranks the exact and the index's rows in
-  the same precision (agreed with the advisor 2026-12-20, #576).
+  the same precision (agreed with the advisor 2026-12-20, #576). On the search engines the hits are the nearest rows
+  and `_id` their identity, so no key column is checked; the filters inside the nearest-rows query apply before the
+  rows are picked, as on SQL (agreed with the advisor 2026-12-20, #577).
 - **Priority:** should
 
 ### 4.3 Filtering and search (F)
@@ -1423,16 +1449,18 @@ and no cache key changes (PRD-C15, PRD-C19); `recordsFiltered` is the number of 
 number of rows the filters leave; a bounded filtered count (PRD-C20) cuts it at `max_filtered_count`. `None`, the
 default, adds nothing. A row without a usable vector (NULL, or a zero vector under cosine, whose distance is not a
 number) takes no part. The search text keeps its meaning (PRD-F1): a query vector does not replace it, as a key list
-does not. The table's unique key is one column of the kinds PRD-F48 takes, checked as it checks them, and the rows are
-found again by it. The app's mistakes raise `TypeError` or `ValueError` before anything is queried, with a message that
+does not. On SQL the table's unique key is one column of the kinds PRD-F48 takes, checked as it checks them, and the
+rows are found again by it; on `SearchTable` they are found again by the hit's `_id` under the request's filters, so
+a document outside the scope never comes back for one that shares its `_id` in another index (one inside it can,
+section 5). The app's mistakes raise `TypeError` or `ValueError` before anything is queried, with a message that
 never quotes the vector: a query vector for a table without a vector column, or together with `ranked`; a vector that is
 not a sized, ordered iterable of real numbers (a `str`, `bytes`, a mapping, a set, an element that is no `numbers.Real`
 or is a `bool`, such as text or a nested sequence, is refused, with a message that names `.tolist()`; each element is
 read through `float()`, so a NumPy array passes without the library importing NumPy); a length other than `dimensions`;
-an element that is NaN, infinite, or larger in magnitude than 3.4028235e38, the largest value pgvector stores
-(`docs/databases.md`), or under `vector_type='halfvec'` one that pgvector's `halfvec` cannot hold (beyond 65,504 once
+an element that is NaN, infinite, or larger in magnitude than 3.4028235e38, the largest single-precision number, in
+which pgvector and the search engines store a vector (`docs/databases.md`), or under `vector_type='halfvec'` one that pgvector's `halfvec` cannot hold (beyond 65,504 once
 pgvector has rounded it to float4 and then to half precision, as it does); a vector that is the zero vector under cosine
-once rounded so; a unique key of several columns or of a kind PRD-F48 refuses.
+once rounded so; on SQL a unique key of several columns or of a kind PRD-F48 refuses.
 
 - **Reason:** With a key list from outside (PRD-F48) the request's filters narrow only the keys the app found, so a
   narrow filter can leave a short or empty page while more relevant rows exist; inside the database the filters apply
@@ -1877,6 +1905,12 @@ the library cannot tell which index answered. A short answer is never run again 
 rule holds for every nearest-rows query of a request, the `searchPanesLast` pane's of PRD-R8 included. Above the
 bound, any full answer can miss some of the true nearest rows, most under a filter that selects a region of the
 vectors (section 5).
+
+On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query of `top_k`, the
+request's filters inside it, sorted by the score and then the unique key, whose hits are the rows kept. An answer of
+fewer than `top_k` hits is not told from fewer matching documents, so it raises nothing and logs nothing. Two copies of
+a shard can answer an approximate query differently (the engine's tool is `preference`), and Faiss's recall is lower
+than Lucene's (decision 029).
 
 - **Reason:** The exact rows are always right and, with an index serving the filter, cost under ~40 ms up to ~10,000
   matching rows; an approximate index under a filter can silently lose rows or come back short. pgvector 0.8.x, which
@@ -2978,6 +3012,12 @@ decides. Each difference is stated here; every other answer is the same.
   (decision 029).
   - **Between:** A search by meaning and a vector store's own answer
   - **Requirement:** PRD-O10
+- On `SearchTable` the nearest documents are found again by `_id`, which is unique per index only: over several
+  indices whose `_id`s repeat, a document that shares a nearest one's `_id` and passes the request's filters can take
+  its place on the page and in the counts, unnoticed (one outside the scope never does). Telling them apart needs the
+  index in every query of the page, which this release does not send.
+  - **Between:** A table over one index, and one over several whose `_id`s repeat
+  - **Requirement:** PRD-F49
 
 ## 6. Risks
 

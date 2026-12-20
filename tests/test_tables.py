@@ -58,9 +58,9 @@ OPTIONS_OF_ONE_TABLE = {
         'a count reads every match on SQL and MongoDB; on OpenSearch the exact count costs milliseconds (decision 019)',
     ),
     'vector_search': (
-        {SQLTable},
-        'a search by meaning runs where the vectors are stored: PostgreSQL with pgvector (PRD-D25); the search engines '
-        'follow (#577, #578)',
+        {SQLTable, SearchTable},
+        'a search by meaning runs where the vectors are stored: PostgreSQL with pgvector and OpenSearch (PRD-D25); '
+        'Elasticsearch follows (#578), and MongoDB has none',
     ),
 }
 # Options both have, with the same name and default, that mean something else on one (the test cannot see meaning; the
@@ -74,10 +74,16 @@ OPTIONS_OF_ANOTHER_MEANING = {
 # leave them out (PRD section 5):
 FETCH_OPTIONS_OF_ONE_TABLE = {
     SQLTable: ['query_vector'],  # with `vector_search`, above
+    SearchTable: ['query_vector'],
 }
-# Public methods only one backend has:
+# Public methods only some backends have:
 METHODS_OF_ONE_TABLE = {
-    SearchTable: {'check_mapping', 'check_mapping_sync'},  # the start-up check of PRD-D8: SQL has no mapping to read
+    SearchTable: {
+        'check_mapping',  # the start-up check of PRD-D8: SQL has no mapping to read
+        'check_mapping_sync',
+        'check_vector_search',  # PRD-D25's check, outside the Protocols (goal 2), as SQLTable's
+        'check_vector_search_sync',
+    },
     SQLTable: {'check_vector_search', 'check_vector_search_sync'},  # PRD-D25's check, outside the Protocols (goal 2)
 }
 
