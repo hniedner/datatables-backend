@@ -641,30 +641,33 @@ async def test_a_declaration_check_that_cannot_start_raises_before_any_statement
 
 
 @pytest.mark.parametrize(
-    ('vector_search', 'error', 'named'),
+    ('vector_search', 'of', 'error', 'named'),
     [
-        pytest.param(None, TypeError, ('vector_search',), id='no vector_search'),
-        pytest.param(VectorSearch('v', 3), SchemaError, ('PostgreSQL', 'pgvector'), id='another database'),
+        pytest.param(None, 'VecItem', TypeError, ('vector_search',), id='no vector_search'),
+        pytest.param(VectorSearch('v', 3), 'VecItem', SchemaError, ('PostgreSQL', 'pgvector'), id='another database'),
+        pytest.param(VectorSearch('v', 3), 'VecLink', SchemaError, ('VecLink',), id="another model's QuerySet"),
     ],
 )
 async def test_a_djangotable_declaration_check_that_cannot_start_raises_on_the_querysets_database(
-    django_configured: None, vector_search: VectorSearch | None, error: type[Exception], named: tuple[str, ...]
+    django_configured: None, vector_search: VectorSearch | None, of: str, error: type[Exception], named: tuple[str, ...]
 ):
     """PRD-D25: DjangoTable's `check_vector_search_sync(queryset)` and `check_vector_search(queryset)` on a QuerySet of
     Django's alias `memory_one`, an in-memory SQLite database on every leg (where `default` is the leg's own, PostgreSQL
     on its leg), raise as SQLTable's do: a table without `vector_search` raises `TypeError` naming it, and a declaration
-    on that database raises `SchemaError` naming PostgreSQL with pgvector. `memory_one` holds no table, so a refusal
-    that came after a catalogue or table statement fails as the database's own error. Catches DjangoTable without the
-    check (`AttributeError`), a check that returns True for a table with nothing to check, the check run on `default`
-    instead of the QuerySet's database (on the PostgreSQL leg no dialect refusal comes), and a statement sent before
-    the refusal."""
+    on that database raises `SchemaError` naming PostgreSQL with pgvector, and a QuerySet of another model (`VecLink`)
+    raises `SchemaError` naming it, as `fetch_sync` does. `memory_one` holds no table, so a refusal that came after a
+    catalogue or table statement fails as the database's own error. Catches DjangoTable without the check
+    (`AttributeError`), a check that returns True for a table with nothing to check, the check run on `default` instead
+    of the QuerySet's database (on the PostgreSQL leg no dialect refusal comes), and a field of the model checked for
+    a QuerySet the table cannot serve."""
     from asgiref.sync import sync_to_async
     from django.db import connections
 
     from datatables_backend.django import DjangoTable
+    from tests.djangoapp import models
     from tests.djangoapp.models import VecItem
 
-    rows = VecItem.objects.using('memory_one').all()
+    rows = getattr(models, of).objects.using('memory_one').all()
     try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
         table = await sync_to_async(lambda: DjangoTable(VecItem, ITEM_COLUMNS, vector_search=vector_search))()
         synced = await sync_to_async(lambda: raised(lambda: table.check_vector_search_sync(rows)))()
@@ -2713,8 +2716,9 @@ async def test_djangotables_check_reads_the_models_own_field_under_its_database_
     `reference`): over `vector(3)`, `check_vector_search_sync` and `check_vector_search` return True and log no
     WARNING; over `vector(5)`, each raises `SchemaError` naming the type the database has. Catches DjangoTable without
     the check (`AttributeError`), the check run on DjangoTable's own select (whose source is no Table: a WARNING and
-    False for a table that fits), the field's name looked up for its column (no column `meaning`), and a field of the
-    model taken as fitting without reading its column."""
+    False for a table that fits), the field's name looked up for its column (no column `meaning`), a field of the
+    model taken as fitting without reading its column, and, on the pgvector 0.8 leg, whose scans are off by default,
+    the check run on `default`'s connection, which has no setting."""
     precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
     created(session, vector_type, COSINE_HNSW)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
@@ -2749,21 +2753,37 @@ def by_forward_path() -> tuple[Any, Any]:
     return table, VecLink.objects.using('reference').all()
 
 
+def by_quoted_table() -> tuple[Any, Any]:
+    """DjangoTable over `VecQuotedItem`, declaring its field `meaning` of 3 dimensions."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecQuotedItem
+
+    table = DjangoTable(VecQuotedItem, [Column('id')], vector_search=VectorSearch('meaning', 3))
+    return table, VecQuotedItem.objects.using('reference').all()
+
+
 @ON_PGVECTOR
 @pytest.mark.parametrize(
     'built',
-    [pytest.param(by_annotation, id='an annotation'), pytest.param(by_forward_path, id='a forward path')],
+    [
+        pytest.param(by_annotation, id='an annotation'),
+        pytest.param(by_forward_path, id='a forward path'),
+        pytest.param(by_quoted_table, id='a quoted db_table'),
+    ],
 )
-async def test_djangotables_check_of_an_annotation_or_a_forward_path_warns_that_it_is_not_checked(
+async def test_djangotables_check_of_a_field_no_table_name_holds_warns_that_it_is_not_checked(
     session: Session, caplog: pytest.LogCaptureFixture, django_configured: None, built: Callable[[], tuple[Any, Any]]
 ):
-    """PRD-D25: DjangoTable declaring `vector_search` on an annotation (`emb`, `F('meaning')`) or a forward path
-    (`VecLink`'s `item__meaning`), over a `vector(3)` column with an HNSW index under cosine and `hnsw.iterative_scan`
+    """PRD-D25: DjangoTable declaring `vector_search` on an annotation (`emb`, `F('meaning')`), a forward path
+    (`VecLink`'s `item__meaning`) or a field of a model whose `db_table` is quoted already (`VecQuotedItem`, Django's
+    way to name a schema), over a `vector(3)` column with an HNSW index under cosine and `hnsw.iterative_scan`
     on, which would fit: `check_vector_search_sync` and `check_vector_search` log one WARNING that the column's type
     and index are not checked and return False, without raising. Catches DjangoTable without the check
     (`AttributeError`), the declared name taken for a field of the model (Django's `FieldDoesNotExist`, or no column
     `emb` or `meaning` in the model's table), and a path's far field checked in its own table or an annotation's field
-    behind it (True, though the check does not cover what the draw reads)."""
+    behind it (True, though the check does not cover what the draw reads), a quoted `db_table` quoted once more as one
+    name (a `SchemaError` that the table has no such column, though requests are answered), and the async form run
+    outside `sync_to_async`'s thread (Django's `SynchronousOnlyOperation`, or a connection without the settings)."""
     precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
     created(session, 'vector(3)', COSINE_HNSW)
     session.execute(text('CREATE TABLE dtb_test_vec_keys (id integer PRIMARY KEY, item_id integer)'))

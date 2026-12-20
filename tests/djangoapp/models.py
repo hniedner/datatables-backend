@@ -209,6 +209,20 @@ class VecLink(models.Model):
         db_table = 'dtb_test_vec_keys'
 
 
+class VecQuotedItem(models.Model):
+    """`VecColumnItem` named by a `db_table` that is quoted already, Django's way to name a schema
+    (`'public"."dtb_test_vec_items'`): DjangoTable's check cannot name such a table and says so (#587)."""
+
+    id = models.IntegerField(primary_key=True)
+    meaning = VectorField(db_column='embedding', null=True)
+
+    objects: ClassVar[models.Manager['VecQuotedItem']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'public"."dtb_test_vec_items'
+
+
 class Member(models.Model):
     """The model of docs/django.md's view, which tests/test_recipes.py runs."""
 

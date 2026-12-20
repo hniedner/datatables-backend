@@ -240,13 +240,14 @@ class DjangoTable:
         """Check, reading only the catalogue and the settings of ``queryset``'s database, that it can answer the
         table's ``vector_search``, as ``SQLTable.check_vector_search`` checks it (PRD-D25): optional, at start-up, and
         nothing else depends on it. A field of the model itself is looked up in its table under its column; a forward
-        path or an annotation is not, so its type and index are not checked (one WARNING).
+        path, an annotation or a model whose ``db_table`` is quoted already (a schema) is not, so its type and index are
+        not checked (one WARNING).
 
         Returns:
             False when it logged a WARNING, True when it found nothing.
 
         Raises:
-            TypeError: the table has no ``vector_search``.
+            TypeError: the table has no ``vector_search``, or ``queryset`` is no QuerySet.
             SchemaError: the table cannot serve ``queryset``, as ``fetch_sync`` says; or one, listing every finding by
                 which a request would raise, as ``SQLTable.check_vector_search`` lists them.
         """
@@ -403,10 +404,13 @@ def _unknown(reader: str, path: str, model: type[Model]) -> SchemaError:
 
 
 def _own_field(model: type[Model], name: str, annotations: Mapping[str, Expression]) -> Field[object, object] | None:
-    """The field ``name`` of ``model`` itself, or None for a forward path or an annotation, which no table holds."""
+    """The field ``name`` of ``model`` itself, or None for a forward path or an annotation, which no table holds, and
+    for a field whose model's ``db_table`` is quoted already (``'reports"."document'``, Django's way to name a schema),
+    which no plain table name holds."""
     if name in annotations or '__' in name:
         return None
-    return cast('Field[object, object]', model._meta.get_field(name))
+    field = cast('Field[object, object]', model._meta.get_field(name))
+    return None if '"' in field.model._meta.db_table else field
 
 
 def _check_queryset(model: type[Model], queryset: object) -> None:
