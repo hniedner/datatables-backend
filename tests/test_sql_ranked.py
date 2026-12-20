@@ -956,6 +956,32 @@ def test_a_decimal_key_past_53_bits_ranks_its_row_as_the_database_holds_it():
     assert labels == ['k55', 'seven']
 
 
+#: A text key declared over an INTEGER column of SQLite's, which the driver reads back as an `int` (no table of the
+#: leg: an in-memory database)
+sqlite_text_over_integers = Table(
+    'text_keys',
+    MetaData(),
+    SQLColumn('k', String, primary_key=True),
+    SQLColumn('label', String),
+)
+
+
+def test_a_text_key_ranks_its_row_when_the_driver_reads_the_key_as_another_type():
+    """PRD-F48, PRD-O9: a key column declared `String` over SQLite's INTEGER column matches the text keys `3`, `1` and
+    `2`, as the database compares them, and ranks their rows in the list's order, though the driver reads each key
+    back as an `int`. Catches a row ranked against the key as the driver returns it, which no text key equals, so
+    every matched row falls to the end in the tie-breaker's order with no error."""
+    engine = create_engine('sqlite://')
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE text_keys (k INTEGER PRIMARY KEY, label TEXT)')
+        connection.exec_driver_sql("INSERT INTO text_keys VALUES (1, 'one'), (2, 'two'), (3, 'three')")
+    keys = SQLTable(sqlite_text_over_integers, [Column('label')])
+    with Session(engine) as database_session:
+        labels = ranked_labels(keys, ['3', '1', '2'], database_session)
+    engine.dispose()
+    assert labels == ['three', 'one', 'two']
+
+
 #: The databases that pad a CHAR(n): they store `abc` in a CHAR(8) as `abc` and five blanks and match the key `abc`
 #: without them, but its row reads back padded, so it comes after the ranked rows (PRD-O9). MEASURED 2026-12-20 in CI
 #: on PostgreSQL, SQL Server and Oracle; MySQL and MariaDB read a CHAR back without its blanks, and SQLite and DuckDB

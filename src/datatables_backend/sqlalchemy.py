@@ -1036,11 +1036,14 @@ class _RankedKey:
 
     def read(self, value: object) -> object:
         """A key the page read back as the driver reads it, in the form ``key`` returns: a whole number as an ``int``
-        (a decimal column's ``Decimal`` too), a UUID's text as the ``uuid.UUID`` it spells."""
+        (a decimal column's ``Decimal`` too), a UUID's text as the ``uuid.UUID`` it spells, and text as a ``str``, also
+        where the database holds another type under a column declared text (SQLite's INTEGER, DuckDB's UUID)."""
         if self.kind == 'whole number' and not isinstance(value, int):
             return int(cast('int | Decimal', value))
         if self.kind == 'UUID' and not isinstance(value, uuid.UUID):
             return uuid.UUID(str(value))
+        if self.kind == 'text' and not isinstance(value, str):
+            return str(value)
         return value
 
 
