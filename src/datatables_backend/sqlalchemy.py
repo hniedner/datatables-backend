@@ -1310,9 +1310,12 @@ def _scans_off(
         f'iterative scans are both disabled (hnsw.iterative_scan: {hnsw}; ivfflat.iterative_scan: {ivfflat}), so an '
         'index scan stops at its candidate list (hnsw.ef_search, 40 by default) or its probed lists (ivfflat.probes), '
         'and returns fewer rows still under a filter. Enable the setting of your index type for the role the app logs '
-        f'in as or for the database, then reconnect: ALTER ROLE {role} SET hnsw.iterative_scan = relaxed_order; or '
-        f'ALTER DATABASE {database} SET hnsw.iterative_scan = relaxed_order; (ivfflat.iterative_scan = relaxed_order '
-        'for an IVFFlat index). Rows the index does not hold (a zero vector under cosine) also shorten the answer; '
+        "in as or for the database, in a session that has first run SELECT CAST('[0]' AS vector); (until a session "
+        'has used the vector type, a role without superuser is refused the setting), then reconnect: ALTER ROLE '
+        f'{role} SET hnsw.iterative_scan = strict_order; or ALTER DATABASE {database} SET hnsw.iterative_scan = '
+        'strict_order; (ivfflat.iterative_scan = relaxed_order for an IVFFlat index; relaxed_order for HNSW too after '
+        "reading the library's docs/databases.md, as it changes the order of the app's own vector queries). Rows the "
+        'index does not hold (a zero vector under cosine) also shorten the answer; '
         'with the setting on, such a short answer is kept and logged. Neither setting exists before pgvector 0.8.0: an '
         'older pgvector needs an upgrade to 0.8.0 or later.'
     )

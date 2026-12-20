@@ -1365,7 +1365,7 @@ async def test_a_short_answer_with_the_iterative_scan_off_raises_naming_both_set
     """PRD-C21: above `max_exact_rows` (40 `crimson` rows over a bound of 2), with both iterative scans off (the test
     sets `hnsw.iterative_scan` off; `ivfflat.iterative_scan` is off by default), pgvector 0.8.x's default, the index's
     short answer raises `SchemaError` from `fetch_sync` and `fetch`, giving each setting with the value the server
-    gave, `off`, the statements that set one for the role the app logged in as and for the database, by their names
+    gave, `off`, the statements that set one (`strict_order`) for the role the app logged in as and for the database, by their names, after the one that loads pgvector in the session
     (`fetch_sync` runs after a `SET ROLE` to `pg_read_all_data`, whose settings would not apply at login), and the
     floor 0.8.0 (the branch pgvector before 0.8.0 also takes, where neither is known), without the filter's value.
     Catches a short answer kept (a page that hides the setting), raised without the fix, the values or the names, the
@@ -1384,8 +1384,9 @@ async def test_a_short_answer_with_the_iterative_scan_off_raises_naming_both_set
     needed = (
         'hnsw.iterative_scan: off',
         'ivfflat.iterative_scan: off',
-        f'ALTER ROLE "{login}" SET hnsw.iterative_scan = relaxed_order',
-        f'ALTER DATABASE "{database}" SET hnsw.iterative_scan = relaxed_order',
+        "SELECT CAST('[0]' AS vector);",
+        f'ALTER ROLE "{login}" SET hnsw.iterative_scan = strict_order',
+        f'ALTER DATABASE "{database}" SET hnsw.iterative_scan = strict_order',
         '0.8.0',
     )
     for error in (synced, fetched):
