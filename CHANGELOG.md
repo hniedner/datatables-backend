@@ -25,10 +25,11 @@ member and a nested mapping's integer key (`{1: 'one'}` becomes `{'1': 'one'}`) 
 keeps the rows' values untouched. A Flask or Django view that returns `to_dict()` sends ISO 8601 dates now, where Flask
 sent an HTTP date and Django cut a time to milliseconds; Django's durations change form (`P1DT02H00M03.500000S` becomes
 `P1DT2H3.5S`); and a NaN or an infinity arrives as `null`, where both wrote the bare words `NaN` and `Infinity`, which
-no JSON parser accepts. A client that parses the old forms needs the new ones. An app whose own encoder writes a value
-Pydantic cannot (orjson with `OPT_SERIALIZE_NUMPY` and a numpy array in a row, a Flask JSON provider with a `default`)
-gets a `PydanticSerializationError` from `to_dict()`: hand `model_dump()` to that encoder instead. `model_dump()`
-writes binary values as text or hex, like every dump; only `response.data` holds them as bytes.
+a strict JSON parser (the browser's `JSON.parse`) refuses. A client that parses the old forms needs the new ones. An app
+whose own encoder writes a value Pydantic cannot (orjson with `OPT_SERIALIZE_NUMPY` and a numpy array in a row, a Flask
+JSON provider with a `default`) gets a `PydanticSerializationError` from `to_dict()`: hand `model_dump()` to that
+encoder instead. `model_dump()` writes binary values as text or hex, like every dump; only `response.data` holds them
+as bytes.
 
 **Security:** none; this release fixes no known vulnerability.
 
