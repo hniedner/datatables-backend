@@ -54,7 +54,7 @@ What exists (READ, researched 2026-11-19):
    SQLAlchemy 2 (async and sync), OpenSearch (async and sync clients), and Elasticsearch behind the same
    contract.
 2. A search, filter and order mean the same on every backend, and the same as DataTables' client-side search, except
-   where the database decides (section 5). Search by meaning (PRD-F49) exists only on the tables PRD-D25 names; it is
+   where the database decides (section 5). Search by meaning (PRD-F49, PRD-F50) exists only on the tables PRD-D25 names; it is
    not in the `SyncTable` / `AsyncTable` Protocols.
 3. Every user mistake is found before the page is queried and answered with a stable code and a fixed text that never
    quotes the input.
@@ -1477,6 +1477,40 @@ refuses a query vector of another length with its own error (`docs/databases.md`
   filter values into the exception. Decision 029 (#553) holds the measurements.
 - **Priority:** should
 
+#### PRD-F50
+
+A query text passed to `fetch` with a query vector limits the rows of that request to at most `top_k` rows, those that
+rank best when the table's declared full-text ranking and the nearest rows (PRD-F49) are fused by reciprocal rank, each
+taken among the rows the base filter, the scope and every filter of the request leave.
+
+The text is the keyword argument `query_text` of `fetch` and `fetch_sync` on a `SQLTable` or `DjangoTable` built with
+`full_text_search=FullTextSearch(query)` beside `vector_search` (`SearchTable` follows, #599). `query` is the app's
+callable from the text to its full-text query: a pair of a match condition and a score, a higher score ranking better.
+On `SQLTable` both are SQL expressions over the source's columns, and `query` is called once, when the table is built,
+with a bind parameter in place of the text, so the text is always bound and the statement is cached as a query vector's
+is; a callable that raises, or returns no such pair, raises `TypeError` there, with a message that never shows what it
+returned. On `DjangoTable` both are Django expressions over the QuerySet's fields, built with the text on each request,
+which Django binds. The text half is the rows that match the condition under every filter, best score first, a tie
+broken by the unique key, at most `top_k`; the vector half is the nearest rows of PRD-F49 and PRD-C21. Each row of
+either half scores `1/(60 + place)` for each half it is in, its place counted from 1, the sum taken exactly; the rows
+kept are the `top_k` best. A row found by one half alone is kept, so a row without a usable vector can enter through
+the text half. It is a filter as a query vector is: `recordsTotal` and every cache key are unchanged, the shortcut of
+PRD-C8 is not taken, `recordsFiltered` is the number of rows kept, and a bounded filtered count (PRD-C20) cuts it. The
+text is the user's: it is read as the search text is, so a control character (PRD-F15) is answered `invalid_character`
+and more than 255 code points `value_too_long` (PRD-F14), before anything is sent; any other text that is empty once
+trimmed is no text. The app's text mistakes are found before the query vector's dialect is (PRD-D25). The search text keeps its meaning (PRD-F1). The app's mistakes raise `TypeError` before anything is queried:
+a query text on a table without `full_text_search`, one without a query vector, one beside `ranked`, or one that is no
+`str`.
+
+- **Reason:** A ranking by words finds the rows that name what the user typed, and the nearest rows find those that mean
+  it; fusing the two by rank needs no common scale for their scores, and the key-free tie-break keeps the order the
+  database gave each half (decision 029, point 3). Fusing in the library keeps one definition on every backend. The
+  text half costs what sorting its matches costs, which grows with the rows a word matches: 136 ms where a word matched
+  257,000 of 1,000,000 rows (decision 029); `top_k` bounds the rows read, not the rows ranked. A text alone is a later,
+  additive issue (#603), as is the search engines' form (#599). Agreed with the advisor and approved by the owner
+  2026-12-20 (#580).
+- **Priority:** should
+
 ### 4.4 Ordering (O)
 
 #### PRD-O1
@@ -1608,6 +1642,21 @@ are ordered as PRD-O3 and PRD-O8 say. With a bounded filtered count (PRD-C20) th
   and an index returns rows slightly out of distance order (decision 029).
 - **Priority:** should
 
+#### PRD-O11
+
+With a query text, a query vector and no applied order in the request, the rows come in fused order, a tie broken by
+the row's place among the nearest rows, then among the text matches.
+
+The fused order is PRD-F50's sum, best first. A row missing from the nearest rows comes after every row in them on a
+tie, and the place among the text matches decides between two such rows. The rows' keys are never compared in Python:
+each half is ordered in the database (PRD-O10). With an applied order the fused rows are ordered as PRD-O3 and PRD-O8
+say.
+
+- **Reason:** Python orders text keys by code point where the database orders them by collation, so a tie broken by
+  the key in Python would differ from the database's own order (decision 029, point 3); each half's place is the
+  database's answer.
+- **Priority:** should
+
 ### 4.5 Counts and paging (C)
 
 #### PRD-C1
@@ -1708,9 +1757,9 @@ in the reverse of the order they come in.
 
 To decide PRD-C10, the filtered count, plus the total count when PRD-C8 does not reuse it, may run before the page
 query; with a query vector, so may the nearest-rows query, the count of matching rows that decides PRD-C21 and, for
-a short answer, the reading of the database's setting; these are the only queries that may run before a refusal.
-With a query vector the filtered count is the number of rows kept (PRD-F49), so `page_out_of_range` is decided by
-it. On every backend they also run first for a request
+a short answer, the reading of the database's setting, and with a query text the text matches' query (PRD-F50);
+these are the only queries that may run before a refusal. With a query vector the filtered count is the number of
+rows kept (PRD-F49, PRD-F50), so `page_out_of_range` is decided by it. On every backend they also run first for a request
 for all rows (`length` `-1`, PRD-P13), which the filtered count decides and, on OpenSearch, sizes. The filtered count
 is a `_count` of the search's own query, so it is exact whatever a search's total says (PRD-C9).
 
@@ -2283,7 +2332,8 @@ The page query is built entirely before anything runs; the queries of PRD-C11 ru
 only fill its values or choose among statements already built.
 
 - **Reason:** With PRD-E7, a filter error is never a half-run query. The counts size OpenSearch's page and choose its
-  reversed sort (PRD-C10), and the nearest rows' keys enter SQL's page as one bound value (PRD-F49), so every mistake
+  reversed sort (PRD-C10), and the drawn keys (the nearest rows', or the fused rows') enter SQL's page as one bound
+  value (PRD-F49, PRD-F50), so every mistake
   that needs no query is still found before the first one runs.
 - **Priority:** must
 

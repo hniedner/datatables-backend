@@ -37,7 +37,9 @@ from django.core.exceptions import FieldDoesNotExist
 from django.core.exceptions import FieldError
 from django.db import connections
 from django.db.models import Aggregate
+from django.db.models import BooleanField
 from django.db.models import Expression
+from django.db.models import ExpressionWrapper
 from django.db.models import F
 from django.db.models import Field
 from django.db.models import ForeignObjectRel
@@ -63,6 +65,7 @@ from sqlalchemy import Time
 from sqlalchemy import Uuid
 from sqlalchemy import bindparam
 from sqlalchemy import create_engine
+from sqlalchemy import true
 from sqlalchemy.dialects import registry
 from sqlalchemy.dialects.mysql.mariadb import MariaDBDialect
 from sqlalchemy.dialects.mysql.mysqldb import MySQLDialect_mysqldb
@@ -75,8 +78,10 @@ from sqlalchemy.sql import column as sql_column
 from sqlalchemy.types import NullType
 
 from ._plan import MAX_OPTIONS
+from ._plan import read_query_text
 from .cache import check_cache_namespace
 from .columns import Column
+from .columns import FullTextSearch
 from .columns import VectorSearch
 from .protocol import DTParams
 from .protocol import DTResponse
@@ -89,6 +94,7 @@ if TYPE_CHECKING:
     from django.db.backends.base.base import BaseDatabaseWrapper
     from sqlalchemy import BindParameter
     from sqlalchemy import ColumnClause
+    from sqlalchemy import ColumnElement
     from sqlalchemy import Connection as SAConnection
     from sqlalchemy import FromClause
     from sqlalchemy.engine.interfaces import DBAPIConnection
@@ -106,6 +112,9 @@ __all__ = ['DjangoTable']
 _KEY = 'dtb_key'
 #: The alias of the declared vector column (PRD-D25), selected for the draw and never shown
 _VECTOR = 'dtb_vector'
+#: The aliases of a query text's match condition and score (PRD-F50), selected for the text half only
+_TEXT_MATCH = 'dtb_text_match'
+_TEXT_SCORE = 'dtb_text_score'
 
 _REPEATS = (
     'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
@@ -137,6 +146,11 @@ class DjangoTable:
             column's is; the vector is selected for the draw only, so a field that converts in Python (pgvector's
             ``VectorField``) is accepted. Under an annotation that aggregates, or for a ``distinct()`` QuerySet, the
             draw cannot use the index and sorts every row the filters leave (exact, and slower).
+        full_text_search: As for ``SQLTable``, a ``FullTextSearch`` beside ``vector_search``, whose ``query`` takes the
+            text and returns a pair of Django expressions over the QuerySet's fields: the match condition (a ``Q`` or a
+            boolean expression) and the score, a higher score ranking better, such as ``SearchRank`` (PRD-F50). It is
+            called on each request with a query text, and Django binds the text. Raises ``TypeError`` unless a
+            ``FullTextSearch`` or None, or beside no ``vector_search``.
         row_hooks, max_options, options_cache, searchbuilder_options, max_filtered_count: As for ``SQLTable``.
     """
 
@@ -154,6 +168,7 @@ class DjangoTable:
         searchbuilder_options: bool = False,
         max_filtered_count: int | None = None,
         vector_search: VectorSearch | None = None,
+        full_text_search: FullTextSearch[tuple[object, object]] | None = None,
     ) -> None:
         self._model: type[Model] = model
         self._annotations: dict[str, Expression] = dict(annotations or {})
@@ -172,6 +187,9 @@ class DjangoTable:
         if isinstance(vector_search, VectorSearch):
             self._vector = vector_search.field
             _ = _path_field(model, 'vector_search', vector_search.field, selected)
+        self._full_text: FullTextSearch[tuple[object, object]] | None = _check_full_text(
+            full_text_search, vector_search
+        )
         self._sql_table: partial[SQLTable] = partial(
             SQLTable,
             unique_key=unique_key,
@@ -186,7 +204,7 @@ class DjangoTable:
             model._default_manager.all(), vector=True
         )  # the declaration is checked once, as SQLTable checks it
 
-    def fetch_sync(
+    def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
         params: DTParams,
         queryset: QuerySet[Model],
@@ -195,17 +213,20 @@ class DjangoTable:
         cache_namespace: str | None = None,
         ranked: Sequence[object] | None = None,
         query_vector: Collection[SupportsFloat] | None = None,
+        query_text: str | None = None,
     ) -> DTResponse:
         """Answer one request from ``queryset``, which selects the rows the request may see. ``cache_namespace`` names
         the database for the table's caches, which then share entries between processes (PRD-C15). ``ranked`` is a
         list of row keys, best first, as ``SQLTable.fetch`` takes it (PRD-F48, PRD-O9): the key is the table's unique
         key, else the model's primary key. ``query_vector`` is a vector to rank the rows by, on a table built with
-        ``vector_search``, as ``SQLTable.fetch`` takes it (PRD-F49).
+        ``vector_search``, as ``SQLTable.fetch`` takes it (PRD-F49). ``query_text`` is the user's text beside it, on
+        a table built with ``full_text_search``, as ``SQLTable.fetch`` takes it (PRD-F50).
 
         Raises:
             TypeError: ``queryset`` is no QuerySet, ``cache_namespace`` is no ``str``, ``ranked`` is refused for the
                 key column, is no sequence, is text or bytes, or holds a key that is no row key, or ``query_vector``
-                is given on a table without ``vector_search`` or is refused, as ``SQLTable.fetch`` says.
+                is given on a table without ``vector_search`` or is refused, or ``query_text`` is refused, as
+                ``SQLTable.fetch`` says.
             ValueError: ``cache_namespace`` is empty, ``ranked`` holds a key ``SQLTable.fetch`` refuses with it (a
                 whole number outside the key column's range, among others) or more than 256 different keys, the
                 unique key has several columns, or ``query_vector`` holds a value ``SQLTable.fetch`` refuses.
@@ -215,13 +236,16 @@ class DjangoTable:
                 ``query_vector`` is given on another database than PostgreSQL, as ``SQLTable.fetch`` says.
         """
         namespace = check_cache_namespace(cache_namespace)
-        table = self._table(queryset, vector=query_vector is not None)
+        declared = self._full_text is not None
+        vector = query_vector is not None
+        text = read_query_text(query_text, declared=declared, vector=vector, ranked=ranked is not None)
+        table = self._table(queryset, vector=vector, text=text)
         with _engine(queryset.db).connect() as connection:
             return table.fetch_sync(
-                params, connection, cache_namespace=namespace, ranked=ranked, query_vector=query_vector
+                params, connection, cache_namespace=namespace, ranked=ranked, query_vector=query_vector, query_text=text
             )
 
-    async def fetch(
+    async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
         params: DTParams,
         queryset: QuerySet[Model],
@@ -230,10 +254,16 @@ class DjangoTable:
         cache_namespace: str | None = None,
         ranked: Sequence[object] | None = None,
         query_vector: Collection[SupportsFloat] | None = None,
+        query_text: str | None = None,
     ) -> DTResponse:
         """``fetch_sync`` in a worker thread, as Django runs its own ORM from async code."""
         return await sync_to_async(self.fetch_sync)(
-            params, queryset, cache_namespace=cache_namespace, ranked=ranked, query_vector=query_vector
+            params,
+            queryset,
+            cache_namespace=cache_namespace,
+            ranked=ranked,
+            query_vector=query_vector,
+            query_text=query_text,
         )
 
     def check_vector_search_sync(self, queryset: QuerySet[Model], /) -> bool:
@@ -282,24 +312,41 @@ class DjangoTable:
         )
         return SQLTable(source, [Column(key)], vector_search=replace(declaration, field=field.column))
 
-    def _table(self, queryset: QuerySet[Model], *, vector: bool) -> SQLTable:
+    def _table(self, queryset: QuerySet[Model], *, vector: bool, text: str | None = None) -> SQLTable:
         """The SQLTable that answers a request from ``queryset``; with ``vector``, a request with a query vector (and
         the declaration's check), it selects the vector column and takes ``vector_search``. Without, neither: a
-        ``distinct()`` QuerySet or an aggregating annotation would carry the vector through every statement."""
+        ``distinct()`` QuerySet or an aggregating annotation would carry the vector through every statement. With a
+        query ``text``, it selects the text's match condition and score, and takes them as its ``full_text_search``."""
         columns = [replace(column, field=self._aliases[column.name]) for column in self._columns]
         vector_path = self._vector if vector else None
+        texts = self._text_expressions(text)
+        source = _selectable(self._values(queryset, vector_path, texts), vector_path)
         return self._sql_table(
-            _selectable(self._values(queryset, vector_path), vector_path),
+            source,
             columns,
             vector_search=self._vector_search if vector else None,
+            full_text_search=None if texts is None else _selected_text(source),
         )
 
-    def _values(self, queryset: QuerySet[Model], vector: str | None) -> QuerySet[Model]:
-        """``queryset``'s rows as the declared columns' values and the key, and the ``vector`` path if any, under
-        their aliases."""
+    def _text_expressions(self, text: str | None) -> dict[str, object] | None:
+        """A query text's match condition and score as the app's ``query`` builds them, under their aliases (PRD-F50);
+        None without a text."""
+        if text is None or self._full_text is None:
+            return None
+        built = self._full_text.query(text)
+        match, score = _django_pair(built)
+        wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
+        return {_TEXT_MATCH: wrapped, _TEXT_SCORE: score}
+
+    def _values(
+        self, queryset: QuerySet[Model], vector: str | None, texts: Mapping[str, object] | None = None
+    ) -> QuerySet[Model]:
+        """``queryset``'s rows as the declared columns' values and the key, and the ``vector`` path and the query
+        text's ``texts`` if any, under their aliases."""
         _check_queryset(self._model, queryset)
         expressions: dict[str, object] = {self._aliases[column.name]: F(column.source) for column in self._columns}
         expressions[_KEY] = F('pk')
+        expressions |= texts or {}
         if vector is not None:
             expressions[_VECTOR] = F(vector)
         rows = _rows(queryset, grouped=self._grouped)
@@ -307,6 +354,54 @@ class DjangoTable:
 
 
 # -- the declaration ---
+
+
+def _check_full_text(full_text_search: object, vector_search: object) -> FullTextSearch[tuple[object, object]] | None:
+    """``full_text_search``, a ``FullTextSearch`` beside a vector declaration, or None (PRD-F50).
+
+    Raises:
+        TypeError: it is no ``FullTextSearch``, or it is declared without ``vector_search``.
+    """
+    if full_text_search is None:
+        return None
+    if not isinstance(full_text_search, FullTextSearch):
+        raise TypeError(
+            f'full_text_search must be a FullTextSearch, not {type(full_text_search).__name__}: pass '
+            'FullTextSearch(query), query building (match condition, score) from the text.'
+        )
+    if vector_search is None:
+        raise TypeError(
+            'full_text_search is fused with the nearest rows of a query vector: build the table with vector_search too.'
+        )
+    return cast('FullTextSearch[tuple[object, object]]', full_text_search)
+
+
+def _django_pair(built: object) -> tuple[object, object]:
+    """The app's query's answer as a pair of Django expressions (PRD-F50); no message shows it.
+
+    Raises:
+        TypeError: it is no pair.
+    """
+    kind = type(built).__name__
+    pair: tuple[object, ...] = cast('tuple[object, ...]', built) if isinstance(built, tuple) else ()
+    if len(pair) != 2:  # noqa: PLR2004  # a pair
+        raise TypeError(
+            f"full_text_search's query returned a {kind}, and it returns a pair of Django expressions: "
+            "(match condition, score), such as (Q(search_vector=query), SearchRank('search_vector', query))."
+        )
+    return pair[0], pair[1]
+
+
+def _selected_text(source: FromClause) -> FullTextSearch[tuple[ColumnElement[bool], ColumnElement[object]]]:
+    """The query text's match condition and score as ``source`` selects them, for ``SQLTable``'s full-text search: the
+    text is bound in Django's SQL already, so the bind parameter ``SQLTable`` passes is not read."""
+    match = cast('ColumnElement[bool]', source.c[_TEXT_MATCH].is_(true()))
+    score = cast('ColumnElement[object]', source.c[_TEXT_SCORE])
+
+    def selected(_: object) -> tuple[ColumnElement[bool], ColumnElement[object]]:
+        return match, score
+
+    return FullTextSearch(selected)
 
 
 def _check_store(total_cache: object) -> None:

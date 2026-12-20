@@ -21,6 +21,7 @@ from datetime import time
 from datetime import timedelta
 from decimal import Decimal
 from decimal import InvalidOperation
+from fractions import Fraction
 from functools import partial
 import html
 import logging
@@ -975,6 +976,82 @@ def vector_declaration(vector_search: object) -> VectorSearch | None:
         f'vector_search must be a VectorSearch, not {type(vector_search).__name__}: pass '
         'VectorSearch(field, dimensions) for the vector column.'
     )
+
+
+def read_query_text(text: object, *, declared: bool, vector: bool, ranked: bool) -> str | None:
+    """The app's query text (PRD-F50), as it is fused with a query vector; None for none, and for a text that is empty
+    once trimmed and that the search text's reading does not refuse. The user's mistakes in it are
+    ``check_query_text``'s.
+
+    Raises:
+        TypeError: the table declares no full-text ranking, the text is no ``str``, or it is passed without a query
+            vector or beside ``ranked``.
+    """
+    if text is None:
+        return None
+    _query_text_taken(text, declared=declared)
+    if not cast('str', text).strip() and not _text_refused(cast('str', text)):
+        return None
+    if ranked:
+        raise TypeError(
+            'query_text and ranked were both passed, and query_text is fused with a query_vector: pass query_vector '
+            'with it, not ranked.'
+        )
+    if not vector:
+        raise TypeError(
+            'query_text is fused with the nearest rows of a query_vector, and none was passed: pass query_vector, the '
+            'vector of the same words, with it.'
+        )
+    return cast('str', text)
+
+
+def _query_text_taken(text: object, *, declared: bool) -> None:
+    """``TypeError`` unless the table declares a full-text ranking and ``text`` is a ``str`` (PRD-F50)."""
+    if not declared:
+        raise TypeError(
+            'query_text needs a table that declares its full-text ranking: build the table with '
+            'full_text_search=FullTextSearch(query) beside vector_search.'
+        )
+    if not isinstance(text, str):
+        raise TypeError(f'query_text must be a str, not {type(text).__name__}: pass the text the user typed.')
+
+
+def _text_refused(text: str) -> bool:
+    """Whether the user's text is refused as the search text is: a control character, or more than
+    ``MAX_VALUE_LENGTH`` code points (``check_query_text``), which wins over its being empty once trimmed."""
+    return _control_character([text]) or len(text) > MAX_VALUE_LENGTH
+
+
+def check_query_text(text: str | None) -> None:
+    """The user's mistakes in a query text, read as the search text is (PRD-F50, PRD-F14, PRD-F15): a control
+    character, or more than ``MAX_VALUE_LENGTH`` code points; none without a text. Raise inside ``Mistakes.part``."""
+    if text is None:
+        return
+    if _control_character([text]):
+        raise mistake('datatables_control_character', SEARCH_CONTROL_CHARACTER)
+    if len(text) > MAX_VALUE_LENGTH:
+        raise mistake('datatables_value_too_long', SEARCH_TOO_LONG)
+
+
+#: The constant of reciprocal rank fusion, as decision 029 measured it (PRD-F50)
+FUSION_K = 60
+
+
+def fused[K](nearest: Sequence[K], matched: Sequence[K], top_k: int) -> list[K]:
+    """The keys of the ``top_k`` best rows when the ``nearest`` rows and the text ``matched`` rows, each best first,
+    are fused by reciprocal rank (PRD-F50, PRD-O11): each row scores ``1/(FUSION_K + place)`` for each list it is in,
+    its place counted from 1, the sum exact; a tie goes by the place among the nearest rows (a row missing from them
+    after every row in them), then among the matched rows. Keys are never compared with each other: each list's order
+    is the database's."""
+    near = {key: place for place, key in enumerate(nearest, start=1)}
+    text = {key: place for place, key in enumerate(matched, start=1)}
+    missing = len(near) + len(text) + 1
+
+    def rank(key: K) -> tuple[Fraction, int, int]:
+        score = sum((Fraction(1, FUSION_K + places[key]) for places in (near, text) if key in places), Fraction(0))
+        return -score, near.get(key, missing), text.get(key, missing)
+
+    return sorted({**near, **text}, key=rank)[:top_k]
 
 
 def draw_window[K](drawn: Sequence[K], window: tuple[int, int], *, by_rank: bool) -> Sequence[K]:
