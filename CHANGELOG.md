@@ -7,12 +7,14 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Added
 
-- A full-text ranking fused with search by meaning on `SQLTable` and `DjangoTable` (PRD-F50, PRD-O11, #580):
+- A full-text ranking fused with search by meaning on `SQLTable`, `DjangoTable` and `SearchTable` (PRD-F50, PRD-O11,
+  #580, #599):
   `full_text_search=FullTextSearch(query)` beside `vector_search`, and `fetch(..., query_text=)` beside
   `query_vector`. The rows the app's full-text query matches, best score first, and the nearest rows are fused by
   Reciprocal Rank Fusion (k 60), the `top_k` best kept; ties go by the place among the nearest rows, then among the
   text matches. The text is read as the search text is (`invalid_character`, `value_too_long`). On `SQLTable` the
-  callable is called once, when the table is built, with a bind parameter for the text.
+  callable is called once, when the table is built, with a bind parameter for the text; on `SearchTable` it returns a
+  query, put in `bool.must` beside the filters in `bool.filter`, on OpenSearch and Elasticsearch alike.
 
 - Search by meaning on OpenSearch and Elasticsearch (PRD-D25, PRD-F49, PRD-C21, #577, #578): `SearchTable` takes
   `vector_search=`, and `fetch` and `fetch_sync` take `query_vector=`, as `SQLTable` does. One search draws the `top_k`

@@ -1,5 +1,5 @@
-"""Search by meaning on the OpenSearch backend through the public API (PRD-D25, PRD-F49, PRD-O10, PRD-C11, PRD-C21,
-PRD-R8, #577).
+"""Search by meaning on the OpenSearch backend through the public API (PRD-D25, PRD-F49, PRD-F50, PRD-O10, PRD-O11,
+PRD-C11, PRD-C21, PRD-R8, #577, #599).
 
 `SearchTable(..., vector_search=VectorSearch(...))` and `fetch` / `fetch_sync(..., query_vector=...)` against
 `Cluster`, a stand-in that evaluates the part of the query DSL the backend sends over a few documents, each with the
@@ -14,7 +14,9 @@ applied order. Then the declaration check, `check_vector_search` and `check_vect
 answers of `indices.get_field_mapping`. Last, Elasticsearch (#578): elasticsearch-py's real clients, whose `search`,
 `count` and `indices` a stand-in answers (`ElasticCluster`, `ElasticIndices`), so that the engine is told from the
 client as an adopter's is; only what differs from OpenSearch is tested there (the draw's form, `num_candidates`, the
-pane's own draw, the `dense_vector` findings). What the cluster makes of the bodies is tested in
+pane's own draw, the `dense_vector` findings). Last, a query text's half fused with the nearest documents (#599): the
+stand-in's `match` query matches a field that holds the text and scores it by the text's position (`text_score`), so
+that the fused orders are reckoned by hand. What the cluster makes of the bodies is tested in
 tests/test_opensearch_live.py.
 
 Every table that declares `vector_search` is built inside a test, so that each test, and not the module's import,
@@ -50,6 +52,7 @@ import pytest
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
+from datatables_backend import FullTextSearch
 from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
 from datatables_backend import parse_request
@@ -196,6 +199,16 @@ def terms_matches(spec: Mapping[str, Any], document: Stored) -> bool:
     return held(document, name) in values
 
 
+def match_position(spec: Mapping[str, Any], document: Stored) -> int | None:
+    """Where the stand-in's `match` query finds its text in the field, counted from 0; None where it does not. The
+    stand-in reads no words: a `match` is the text inside the field's value, so that each order is reckoned by hand."""
+    [(name, text)] = spec.items()
+    value = held(document, name)
+    if not isinstance(value, str) or text not in value:
+        return None
+    return value.index(text)
+
+
 #: The queries `Cluster` evaluates, by kind; any other fails the test that sends it
 EVALUATED: dict[str, Callable[[Mapping[str, Any], Stored], bool]] = {
     'match_all': lambda _spec, _document: True,
@@ -205,6 +218,7 @@ EVALUATED: dict[str, Callable[[Mapping[str, Any], Stored], bool]] = {
     'term': term_matches,
     'terms': terms_matches,
     'wildcard': wildcard_matches,
+    'match': lambda spec, document: match_position(spec, document) is not None,
 }
 
 
@@ -212,6 +226,20 @@ def matches(query: Mapping[str, Any], document: Stored) -> bool:
     [(kind, spec)] = query.items()
     assert kind in EVALUATED, f'Cluster evaluates no {kind} query: {query}'
     return EVALUATED[kind](spec, document)
+
+
+def text_score(query: Mapping[str, Any], document: Stored) -> Fraction:
+    """The `_score` a search that is no knn search gives a document it matches: a `match` scores 1/(1 + its position),
+    the nearer the field's start the higher; a `bool` the sum of its `must` and its matching `should` clauses, its
+    `filter` and `must_not` scoring nothing, as OpenSearch's do; every other query nothing."""
+    [(kind, spec)] = query.items()
+    if kind == 'match':
+        position = match_position(spec, document)
+        return Fraction(0) if position is None else Fraction(1, 1 + position)
+    if kind != 'bool':
+        return Fraction(0)
+    scoring = [*listed(spec.get('must', [])), *(c for c in listed(spec.get('should', [])) if matches(c, document))]
+    return sum((text_score(clause, document) for clause in scoring), Fraction(0))
 
 
 def sort_entry(entry: object) -> tuple[str, str]:
@@ -228,13 +256,16 @@ def sort_fields(sort: Sequence[object]) -> list[tuple[str, str]]:
     return [sort_entry(entry) for entry in sort]
 
 
-def sorted_by(documents: Sequence[Stored], sort: Sequence[object]) -> list[Stored]:
-    """``documents`` in the order ``sort`` asks, a missing value lowest; with no sort, as stored."""
+def sorted_by(
+    documents: Sequence[Stored], sort: Sequence[object], score: Callable[[Stored], object] = lambda each: each.score
+) -> list[Stored]:
+    """``documents`` in the order ``sort`` asks, a missing value lowest, `_score` read by ``score`` (the knn score
+    unless it says otherwise); with no sort, as stored."""
     ordered = list(documents)
     for name, order in reversed(sort_fields(sort)):
 
         def value(document: Stored, name: str = name) -> tuple[bool, Any]:
-            found = document.score if name == '_score' else held(document, name)
+            found = score(document) if name == '_score' else held(document, name)
             return found is not None, found
 
         ordered.sort(key=value, reverse=order == 'desc')
@@ -302,7 +333,7 @@ class Cluster:
         aggregations = aggregations_of(body)
         if aggregations:
             return answer([], len(found), aggregations=aggregated(aggregations, found))
-        ordered = sorted_by(found, body.get('sort', []))
+        ordered = sorted_by(found, body.get('sort', []), lambda document: text_score(body['query'], document))
         start = body.get('from', 0)
         return answer([hit(document) for document in ordered[start : start + body.get('size', 10)]], len(found))
 
@@ -365,9 +396,25 @@ def draws(client: Cluster) -> list[Mapping[str, Any]]:
     return [body for body in client.searches if 'knn' in body['query']]
 
 
+def is_text_half(body: Mapping[str, Any]) -> bool:
+    """Whether a search is a query text's half (PRD-F50): a `bool` whose `must` holds a `match`, the app's query of the
+    fusion tests, which nothing else the backend sends holds."""
+    inner = body.get('query', {}).get('bool')
+    return isinstance(inner, Mapping) and any('match' in clause for clause in listed(inner.get('must', [])))
+
+
+def text_halves(client: Cluster) -> list[Mapping[str, Any]]:
+    """The searches of a query text's matches, in the order sent."""
+    return [body for body in client.searches if is_text_half(body)]
+
+
 def pages(client: Cluster) -> list[Mapping[str, Any]]:
-    """The searches that read rows: neither a draw nor a search of aggregations."""
-    return [body for body in client.searches if 'knn' not in body['query'] and not aggregations_of(body)]
+    """The searches that read rows: neither a draw, nor a text half, nor a search of aggregations."""
+    return [
+        body
+        for body in client.searches
+        if 'knn' not in body['query'] and not aggregations_of(body) and not is_text_half(body)
+    ]
 
 
 def conjuncts(query: Mapping[str, Any]) -> list[str]:
@@ -1413,3 +1460,360 @@ async def test_on_elasticsearch_a_refused_call_returns_false_and_warns_naming_vi
         assert ['vector-docs-alias' in message, 'view_index_metadata' in message] == [True, True], message
         assert 'indices:admin/mappings/fields/get' not in message, message
         assert 'secret-user' not in repr(vars(record))
+
+
+# -- a full-text half fused with the nearest documents (PRD-F50, PRD-O11, #599) ---------------------------------------
+
+#: Text no message may show (PRD-F50: a message never shows the text, nor what the app's query returned)
+UNSHOWN = 'kiwi-unshown-41'
+
+
+class Unshown:
+    """What an app's query may return that no message may show: its repr and its text are `UNSHOWN`."""
+
+    def __repr__(self) -> str:
+        return UNSHOWN
+
+    __str__ = __repr__
+
+
+def by_label(text: str) -> dict[str, Any]:
+    """The tests' full-text query on SearchTable (PRD-F50): a `match` of the label, which the stand-in scores by the
+    text's position in it (`text_score`)."""
+    return {'match': {'label': text}}
+
+
+@dataclass
+class Recorded:
+    """An app's full-text query that records what each call is given."""
+
+    query: Callable[[str], Any]
+    given: list[Any] = field(default_factory=list)
+
+    def __call__(self, text: str) -> Any:
+        self.given.append(text)
+        return self.query(text)
+
+
+def fusing(query: Callable[[str], Any] = by_label, **options: Any) -> SearchTable:
+    """`COLUMNS` on `docs` declaring `embedding` with `top_k` 3 and the full-text query ``query``, under PUBLISHED
+    unless ``options`` give another base filter."""
+    options.setdefault('base_filter', PUBLISHED)
+    return SearchTable(
+        'docs',
+        COLUMNS,
+        unique_key='id',
+        vector_search=VectorSearch(FIELD, 3, top_k=3),
+        full_text_search=FullTextSearch(query),
+        **options,
+    )
+
+
+def fused_text(text: object) -> dict[str, Any]:
+    """The keyword of `fetch` and `fetch_sync` that passes a query text (PRD-F50), as ``**fused_text(text)``: through a
+    mapping, since the tests also pass the app's mistakes (bytes), which its declared type would refuse."""
+    return {'query_text': text}
+
+
+#: The fusion tests' documents, stored in no order of their key: a label for the text half (`by_label`), a knn score
+#: (the nearest are k4, k2, k3, k6, k5; k1 holds no vector), a team and a flag for the filters and the panes. k7 and k8
+#: match `kiwi` best and are the nearest of all, outside the base filter and the scope. The same rows, by key, as
+#: tests/test_sql_vector.py's `FUSION_ROWS`, so that its reckonings hold here
+FUSION_DOCUMENTS = [
+    stored('f-5', 'k5', 'red', 'a kiwi', 0.1),
+    stored('f-1', 'k1', 'blue', 'kiwi', None),
+    stored('f-8', 'k8', 'blue', 'kiwi fig', 0.98, tenant='b'),
+    stored('f-3', 'k3', 'red', 'fig', 0.7),
+    stored('f-6', 'k6', 'red', 'xfig', 0.2, active=False),
+    stored('f-2', 'k2', 'red', 'xx kiwi', 0.8),
+    stored('f-7', 'k7', 'red', 'kiwi', 0.99, published=False),
+    stored('f-4', 'k4', 'blue', 'a fig', 0.9, active=False),
+]
+
+#: Each case's text, column search and fused rows, reckoned by hand (`top_k` 3; a row's sum is 1/(60 + place) for each
+#: half it is in). The text half is ordered by the text's position in the label, then by the key
+FUSED = [
+    # text: k1 (at 0), k5 (at 2), k2 (at 3); nearest: k4, k2, k3. Sums: k2 = 1/62 + 1/63; k4 = 1/61 = k1, k4 first by
+    # its nearest place; k5 = 1/62; k3 = 1/63
+    pytest.param('kiwi', {}, ['k2', 'k4', 'k1'], id='both halves first, a tie by the nearest place, no vector kept'),
+    # text: k3 (at 0), k6 (at 1), k4 (at 2); nearest: k4, k2, k3. Sums: k4 = 1/61 + 1/63 = k3, k4 first by its nearest
+    # place; k2 = 1/62 = k6, k2 first as k6 is in no nearest place
+    pytest.param('fig', {}, ['k4', 'k3', 'k2'], id='a tie by the nearest place, not the text place or the key'),
+    # text: k1 and k3 at 1, k6 at 2, k4 and k5 at 3, k2 at 4, so k1, k3, k6 (k1 before k3 by the key); nearest: k4, k2,
+    # k3. Sums: k3 = 1/62 + 1/63; k4 = 1/61 = k1; k2 = 1/62; k6 = 1/63
+    pytest.param('i', {}, ['k3', 'k4', 'k1'], id='text matches of one score by the key, cut at top_k'),
+    # red k2, k3, k5, k6: text: k5 (at 2), k2 (at 3); nearest: k2, k3, k6. Sums: k2 = 1/61 + 1/62; k5 = 1/61; k3 = 1/62
+    pytest.param('kiwi', {'team': {'value': 'red'}}, ['k2', 'k5', 'k3'], id='a column search on both halves'),
+    # blue k1, k4: text: k1; nearest: k4. Sums: k4 = 1/61 = k1, k4 first by its nearest place
+    pytest.param('kiwi', {'team': {'value': 'blue'}}, ['k4', 'k1'], id='fewer rows than top_k'),
+]
+
+
+def raising(text: str) -> Any:
+    raise ValueError(UNSHOWN)
+
+
+def declared_with(full_text_search: object, *, vector: bool = True) -> Callable[[], SearchTable]:
+    """`COLUMNS` on `docs` built with ``full_text_search``, beside `embedding` unless ``vector`` is False."""
+    vector_search = VectorSearch(FIELD, 3) if vector else None
+    return lambda: SearchTable(
+        'docs', COLUMNS, unique_key='id', vector_search=vector_search, full_text_search=cast('Any', full_text_search)
+    )
+
+
+@pytest.mark.parametrize(
+    ('table', 'named'),
+    [
+        pytest.param(declared_with(by_label), ('FullTextSearch(',), id='the query itself, no FullTextSearch'),
+        pytest.param(
+            declared_with(FullTextSearch(by_label), vector=False), ('vector_search',), id='no vector_search beside it'
+        ),
+        pytest.param(declared_with(FullTextSearch(raising)), ('full_text_search', 'query'), id='a query that raises'),
+        pytest.param(
+            declared_with(FullTextSearch(lambda text: Unshown())), ('full_text_search', 'mapping'), id='no mapping'
+        ),
+        pytest.param(
+            declared_with(FullTextSearch(lambda text: [by_label(text)])),
+            ('full_text_search', 'mapping'),
+            id='a list of queries',
+        ),
+        pytest.param(declared_with(FullTextSearch(lambda text: None)), ('full_text_search', 'mapping'), id='None'),
+    ],
+)
+def test_a_full_text_declaration_that_breaks_a_rule_raises_type_error_when_the_table_is_built(
+    table: Callable[[], SearchTable], named: tuple[str, ...]
+):
+    """PRD-F50: `SearchTable` refuses with `TypeError` when it is built a `full_text_search` that is no
+    `FullTextSearch`, one without `vector_search` (fusion only), and one whose query raises when called with a text,
+    or returns no mapping (something else, a list of queries, None), with a message that says what to change and
+    never shows what the query returned or raised. Catches a mistake left to the first request with a text (or to the
+    cluster's 400), a text half without the nearest documents it is fused with, and a message that quotes the app's
+    values."""
+    with pytest.raises(TypeError) as raised:
+        table()
+    message = str(raised.value)
+    assert [name for name in named if name not in message] == [], message
+    assert UNSHOWN not in message, message
+
+
+#: PRD-F50's mistakes of the app with a query text: whether the table declares `full_text_search` (all declare
+#: `vector_search`), the keywords of `fetch`, and what the `TypeError`'s message names
+TEXT_MISTAKES = [
+    pytest.param(
+        False,
+        {**nearest(QUERY_FLOATS), **fused_text(UNSHOWN)},
+        ('query_text', 'full_text_search'),
+        id='a table without full_text_search',
+    ),
+    pytest.param(True, {**nearest(QUERY_FLOATS), **fused_text(UNSHOWN.encode())}, ('query_text', 'str'), id='bytes'),
+    pytest.param(True, {**ranking(['k1']), **fused_text(UNSHOWN)}, ('query_text', 'ranked'), id='beside ranked'),
+    pytest.param(True, fused_text(UNSHOWN), ('query_text', 'query_vector'), id='without a query vector'),
+]
+
+
+@THROUGH
+@pytest.mark.parametrize(('declared', 'keywords', 'named'), TEXT_MISTAKES)
+async def test_an_apps_mistake_with_a_query_text_raises_type_error_before_any_request(
+    through: str, declared: bool, keywords: dict[str, Any], named: tuple[str, ...]
+):
+    """PRD-F50: `SearchTable` raises each mistake of the app with a query text as `SQLTable` does, through
+    `fetch_sync` and `fetch`, before anything is sent: a text for a table without `full_text_search`, one that is no
+    `str`, one beside `ranked`, and one without a query vector. The message names `query_text` and what to change, and
+    never shows the text. Catches the text ignored (the nearest documents answered as if no text was given), bytes
+    read as text, a mistake found after the draw ran, and a message that quotes the text."""
+    client = cluster(through, FUSION_DOCUMENTS)
+    searched = fusing() if declared else vector_table(vector={'top_k': 3})
+    with pytest.raises(TypeError) as raised:
+        await fetched(searched, request(*NAMES), client, scope=SCOPE, **keywords)
+    message = str(raised.value)
+    assert [name for name in named if name not in message] == [], message
+    assert UNSHOWN not in message, message
+    assert (client.searches, client.counts) == ([], [])
+
+
+@THROUGH
+@pytest.mark.parametrize(
+    ('keywords', 'code'),
+    [
+        pytest.param({**nearest(QUERY), **fused_text('ki\x07wi')}, 'invalid_character', id='a control character'),
+        pytest.param({**nearest(QUERY), **fused_text('k' * 256)}, 'value_too_long', id='256 code points'),
+        pytest.param(fused_text(' \x1f '), 'invalid_character', id='blank, a control character, no vector'),
+        pytest.param(fused_text(' ' * 256), 'value_too_long', id='256 spaces, no vector'),
+    ],
+)
+async def test_a_users_mistake_in_a_query_text_is_answered_before_any_draw_and_never_given_to_the_apps_query(
+    through: str, keywords: dict[str, Any], code: str
+):
+    """PRD-F50, PRD-F14, PRD-F15, PRD-A6: a query text is read as the search text is (the bounds are tested on SQL,
+    tests/test_sql_vector.py), so a control character is answered `invalid_character` and more than 255 code points
+    `value_too_long`, through `fetch_sync` and `fetch`, with no row, no draw, no text half and no page; a blank text
+    so refused is answered without a query vector too. The app's query is never called with the refused text (only
+    once, when the table is built). Catches the text unchecked (its half sent, or the cluster's error), a blank text
+    raised as a text without a vector (a `TypeError` for what the user typed), and the app's query given a text the
+    request refuses (which may raise in the app's code)."""
+    recorded = Recorded(by_label)
+    searched = fusing(recorded)
+    client = cluster(through, FUSION_DOCUMENTS)
+    response = await fetched(searched, request(*NAMES), client, scope=SCOPE, **keywords)
+    assert (response.errorCode, response.data) == (code, [])
+    assert (draws(client), text_halves(client), pages(client)) == ([], [], [])
+    assert len(recorded.given) == 1, recorded.given
+
+
+@THROUGH
+@pytest.mark.parametrize('words', ['', '   ', ' \r\n '])
+async def test_a_query_text_empty_once_trimmed_is_no_text(through: str, words: str):
+    """PRD-F50: a query text that is empty once trimmed is no text: beside a query vector, `fetch_sync` and `fetch`
+    answer and send what the vector alone answers and sends, and without one, what a request without either does (an
+    app passes the user's box as it is, and no vector for an empty box). Catches an empty text sent as a text half
+    (which matches every label, so k1 enters), and one refused as a text without a query vector."""
+    for vector in (nearest(QUERY), {}):
+        alone, with_words = cluster(through, FUSION_DOCUMENTS), cluster(through, FUSION_DOCUMENTS)
+        expected = await fetched(fusing(), request(*NAMES), alone, scope=SCOPE, **vector)
+        answered = await fetched(fusing(), request(*NAMES), with_words, scope=SCOPE, **vector, **fused_text(words))
+        assert answered == expected
+        assert (with_words.searches, with_words.counts) == (alone.searches, alone.counts)
+
+
+@THROUGH
+@pytest.mark.parametrize(('words', 'column_search', 'expected'), FUSED)
+async def test_a_query_text_and_a_query_vector_answer_the_top_k_documents_fused_by_reciprocal_rank(
+    through: str, words: str, column_search: dict[str, dict[str, Any]], expected: list[str]
+):
+    """PRD-F50, PRD-O11: with a query text beside a query vector, `fetch_sync` and `fetch` answer the `top_k`
+    documents of the best sum of 1/(60 + place) over the text half (the app's query's hits under every filter, best
+    `_score` first, a tie by the key, at most `top_k`) and the nearest documents, in fused order: a tie by the place
+    among the nearest, a document in none of them last. `recordsTotal` is every document the base filter and the scope
+    leave (6), `recordsFiltered` those kept; the app's query was called once when the table was built, with a text of
+    its own, and once with the request's text. `FUSED` holds each case's reckoning. Catches the halves not summed (a
+    document in both not first), a document without a vector dropped, a tie broken by the key or the text place, the
+    text half ordered otherwise (by the key alone, or with its query in a `filter`, which scores nothing) or not cut at
+    `top_k`, a filter applied to one half only (k7 and k8, outside the limits, match and are nearest), and
+    `recordsFiltered` read as `top_k`, as the nearest documents' or as the documents the filters leave."""
+    recorded = Recorded(by_label)
+    searched = fusing(recorded)
+    client = cluster(through, FUSION_DOCUMENTS)
+    params = request(*NAMES, column_search=column_search)
+    response = await fetched(searched, params, client, scope=SCOPE, **nearest(QUERY), **fused_text(words))
+    assert (row_keys(response), response.recordsTotal, response.recordsFiltered) == (expected, 6, len(expected))
+    assert [type(given) for given in recorded.given[:1]] == [str]
+    assert recorded.given[1:] == [words]
+
+
+@THROUGH
+async def test_the_text_half_is_one_search_of_top_k_with_the_apps_query_scoring_and_every_filter_beside_it(
+    through: str,
+):
+    """PRD-F50, PRD-F1: a request with a global search for `red`, under the base filter and a scope, sends one knn
+    draw and one text half: `size` `top_k`, the app's query alone in `bool.must` (so that only it scores), in its
+    `bool.filter` exactly the clauses the knn filter holds, and those of the request without a vector (the base filter,
+    the scope and the search: the search text keeps its meaning), sorted by the score, then the key ascending, asking for
+    no `_source` and no total. The page finds the fused ids again by `_id` under the same filters, and the rows are the
+    fused red documents. Under no filter at all the text half holds no `filter`. Catches the filters dropped from the
+    text half or put beside the app's query in `must` (where they score), a text half sized by the page, ties left to
+    the engine, a text half that reads each document's source, and an empty filter sent."""
+    params = request(*NAMES, search={'value': 'red'})
+    client = cluster(through, FUSION_DOCUMENTS)
+    response = await fetched(fusing(), params, client, scope=SCOPE, **nearest(QUERY), **fused_text('kiwi'))
+    assert row_keys(response) == ['k2', 'k5', 'k3']
+    [draw] = draws(client)
+    [half] = text_halves(client)
+    inner = half['query']['bool']
+    assert sorted(inner) == ['filter', 'must']
+    assert listed(inner['must']) == [by_label('kiwi')]
+    assert knn_filters(inner) == conjuncts(knn_of(draw)['filter'])
+    assert knn_filters(inner) == conjuncts(plain_page(params, scope=SCOPE)['query'])
+    assert half['size'] == 3
+    assert sort_fields(half['sort']) == [('_score', 'desc'), ('id', 'asc')]
+    assert (half['_source'], half['track_total_hits']) == (False, False)
+    [page] = pages(client)
+    found, filters = split_ids(page['query'])
+    assert found == ['f-2', 'f-3', 'f-5']
+    assert filters == conjuncts(knn_of(draw)['filter'])
+    bare = cluster(through, FUSION_DOCUMENTS)
+    unfiltered = await fetched(fusing(base_filter=None), request(*NAMES), bare, **nearest(QUERY), **fused_text('fig'))
+    assert unfiltered.error is None, unfiltered.error
+    [bare_half] = text_halves(bare)
+    assert bare_half['query'] == {'bool': {'must': [by_label('fig')]}}
+
+
+@THROUGH
+async def test_the_fused_documents_are_ordered_by_an_applied_order_and_paged_by_start_and_length(through: str):
+    """PRD-O11, PRD-F50: the fused documents of `kiwi` (k2, k4, k1, `FUSED`'s first case) come in an applied order,
+    the key descending (k4, k2, k1), and a page of one from the second is the second fused document (k4),
+    `recordsFiltered` the 3 kept in both. Catches an applied order ignored, one applied before the cut (k6, k5, k4),
+    and a page cut before the fusion or out of fused order."""
+    cases = [
+        (request(*NAMES, order=[{'column': 0, 'dir': 'desc'}]), ['k4', 'k2', 'k1']),
+        (request(*NAMES, start=1, length=1), ['k4']),
+    ]
+    for params, expected in cases:
+        client = cluster(through, FUSION_DOCUMENTS)
+        response = await fetched(fusing(), params, client, scope=SCOPE, **nearest(QUERY), **fused_text('kiwi'))
+        assert (row_keys(response), response.recordsFiltered) == (expected, 3)
+
+
+@THROUGH
+async def test_searchpanes_counts_are_read_within_the_fused_documents_and_the_last_pane_within_its_own(through: str):
+    """PRD-R8, PRD-F50: in the cascade mode, with team `red` selected last and the text `kiwi`, the rows are the fused
+    red documents (k2, k5, k3, `FUSED`'s fourth case); `active`'s counts are read within them (true 3, false 0), and
+    team's, the pane `searchPanesLast` names, within its own fusion: its own draw and its own text half, both without
+    its selection (k2, k4, k1: red 1, blue 2); each `total` stays every document's. Catches counts read within the
+    nearest documents alone (false 1), the last pane counted within the request's fused documents (red 3, blue 0),
+    within its own nearest documents alone (red 2, blue 1), or with a text half that keeps the selection (red 2, blue
+    1: k2, k4, k5)."""
+    params = request(*NAMES, searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE)
+    client = cluster(through, FUSION_DOCUMENTS)
+    response = await fetched(fusing(), params, client, scope=SCOPE, **nearest(QUERY), **fused_text('kiwi'))
+    assert row_keys(response) == ['k2', 'k5', 'k3']
+    assert pane_counts(response) == {
+        'team': {'blue': (2, 2), 'red': (4, 1)},
+        'active': {'false': (2, 0), 'true': (4, 3)},
+    }
+    assert (len(draws(client)), len(text_halves(client))) == (2, 2)
+    without, own = sorted((knn_filters(half['query']['bool']) for half in text_halves(client)), key=len)
+    assert [clause for clause in without if clause not in own] == []
+    assert len([clause for clause in own if clause not in without]) == 1  # the selection of team `red`
+
+
+def test_two_query_texts_share_one_cached_total_and_each_is_counted():
+    """PRD-F50, PRD-C8, PRD-C15: a query text is a filter as a query vector is, so no cache key holds it: a request
+    without either puts the total under one key, and one with the vector alone and two with different texts read it
+    there (no count runs), each answering its own fused documents as `recordsFiltered`. Catches a total cached per
+    text, and the fused count answered by the cached total."""
+    store = Store()
+    client = Cluster(FUSION_DOCUMENTS)
+    searched = fusing(total_cache=store)
+    answers = [
+        searched.fetch_sync(request(*NAMES), client, scope=SCOPE, **extra)
+        for extra in (
+            {},
+            nearest(QUERY),
+            {**nearest(QUERY), **fused_text('kiwi')},
+            {**nearest(QUERY), **fused_text('fig')},
+        )
+    ]
+    assert [(each.recordsTotal, each.recordsFiltered) for each in answers] == [(6, 6), (6, 3), (6, 3), (6, 3)]
+    assert [row_keys(each) for each in answers[1:]] == [['k4', 'k2', 'k3'], ['k2', 'k4', 'k1'], ['k4', 'k3', 'k2']]
+    assert store.puts == 1
+    assert len(set(store.keys)) == 1
+    assert client.counts == []
+
+
+@THROUGH
+async def test_on_elasticsearch_the_vector_half_is_a_top_level_knn_search_and_the_text_half_as_on_opensearch(
+    through: str,
+):
+    """PRD-F50, PRD-D25: with elasticsearch-py's client the nearest documents are drawn by Elasticsearch's top-level
+    knn search, and the text half is the body OpenSearch is sent for the same request; the rows are the same fused
+    documents. Catches the text half put in the knn search's `query` (whose matches Elasticsearch adds to the hits, or
+    refused beside a top-level knn), and a text half of another form on Elasticsearch."""
+    params = request(*NAMES, column_search={'team': {'value': 'red'}})
+    keywords = {'scope': SCOPE, **nearest(QUERY), **fused_text('kiwi')}
+    response, client = await elastic_fetched(fusing(), params, through, FUSION_DOCUMENTS, **keywords)
+    assert row_keys(response) == ['k2', 'k5', 'k3']
+    assert len(elastic_draws(client)) == 1
+    opensearch = Cluster(FUSION_DOCUMENTS)
+    fusing().fetch_sync(params, opensearch, **keywords)
+    assert text_halves(client) == text_halves(opensearch)
+    assert len(text_halves(client)) == 1

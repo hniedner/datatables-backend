@@ -26,6 +26,7 @@ import pytest
 from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
+from datatables_backend import FullTextSearch
 from datatables_backend import PartialResultError
 from datatables_backend import SchemaError
 from datatables_backend import TotalCache
@@ -2451,11 +2452,13 @@ def test_a_ranked_list_of_256_keys_beside_a_request_of_704_conditions_is_answere
 VECTOR_INDEX = 'dtb-test-docs-vector'  # owned by this module too: deleted and recreated on every run
 #: The field `embedding`, of 3 dimensions under cosine: on OpenSearch a `knn_vector` under Lucene's HNSW (decision
 #: 029's measured engine), on Elasticsearch an indexed `dense_vector`. And `embedding_default`, of 3 dimensions with
-#: nothing else set, which no document holds, read only by the check
+#: nothing else set, which no document holds, read only by the check. And `title`, analysed text, which the full-text
+#: query of PRD-F50 matches (`match`), read by no column
 VECTOR_MAPPING = {
     'properties': {
         'id': {'type': 'keyword'},
         'team': {'type': 'keyword'},
+        'title': {'type': 'text'},
         'embedding': (
             {'type': 'dense_vector', 'dims': 3, 'index': True, 'similarity': 'cosine'}
             if ELASTIC
@@ -2474,15 +2477,17 @@ VECTOR_MAPPING = {
 #: Elasticsearch's `cosine`, OpenSearch's `l2`
 DEFAULT_DISTANCE = 'cosine' if ELASTIC else 'l2'
 #: The documents by `_id`, indexed in this order: `c` before `b`, which hold one vector, so that their scores tie and
-#: only the key puts `b` first; `g` holds none. By cosine to `VECTOR_QUERY`: a, then b and c, then d, e and f
+#: only the key puts `b` first; `g` holds none. By cosine to `VECTOR_QUERY`: a, then b and c, then d, e and f. The word
+#: `kiwi` is in three titles of one, two and three words, so that a `match` of it scores g, then e, then b, the shorter
+#: field scoring higher (BM25's length norm, which the index's one shard computes alike for all three)
 VECTOR_DOCUMENTS: dict[str, dict[str, Any]] = {
-    'v1': {'id': 'c', 'team': 'blue', 'embedding': [1, 1, 0]},
-    'v2': {'id': 'b', 'team': 'blue', 'embedding': [1, 1, 0]},
-    'v3': {'id': 'a', 'team': 'red', 'embedding': [1, 0, 0]},
-    'v4': {'id': 'd', 'team': 'red', 'embedding': [1, 2, 0]},
-    'v5': {'id': 'e', 'team': 'red', 'embedding': [0, 1, 0]},
+    'v1': {'id': 'c', 'team': 'blue', 'title': 'plum', 'embedding': [1, 1, 0]},
+    'v2': {'id': 'b', 'team': 'blue', 'title': 'kiwi fig plum', 'embedding': [1, 1, 0]},
+    'v3': {'id': 'a', 'team': 'red', 'title': 'fig', 'embedding': [1, 0, 0]},
+    'v4': {'id': 'd', 'team': 'red', 'title': 'pear fig', 'embedding': [1, 2, 0]},
+    'v5': {'id': 'e', 'team': 'red', 'title': 'kiwi fig', 'embedding': [0, 1, 0]},
     'v6': {'id': 'f', 'team': 'blue', 'embedding': [-1, 1, 0]},
-    'v7': {'id': 'g', 'team': 'red'},
+    'v7': {'id': 'g', 'team': 'red', 'title': 'kiwi'},
 }
 VECTOR_QUERY = [1.0, 0.0, 0.0]
 
@@ -2602,3 +2607,31 @@ def test_a_vector_field_mapped_with_the_engines_defaults_is_checked_on_elasticse
         assert told == [], caplog.text
     else:
         assert [('distance' in record.getMessage(), record.levelname) for record in told] == [(True, 'WARNING')]
+
+
+async def test_a_query_text_is_fused_with_the_nearest_documents_by_reciprocal_rank_on_the_cluster(
+    vector_client: SearchClient, async_client: AsyncSearchClient
+):
+    """PRD-F50, PRD-O11 on the cluster, through `fetch_sync` and `fetch`: the text `kiwi`, matched in `title` by the
+    app's `match` query, beside `VECTOR_QUERY`, with `top_k` 4. The text half is g, e, b (the shorter title first, see
+    `VECTOR_DOCUMENTS`), the nearest documents a, b, c, d. Sums of 1/(60 + place): b = 1/62 + 1/63; a = 1/61 = g, a
+    first by its nearest place; e = 1/62; c = 1/63; d = 1/64. So the rows are b, a, g, e, and `recordsFiltered` the 4
+    kept; g holds no vector and enters by its text. Catches a text half the cluster refuses (the app's query in
+    `bool.must` beside a `filter`, a sort of `_score` then the key with no `_source`), one whose matches are not ordered
+    by the cluster's score (by the key alone: b, a, e, c), the text half dropped (a, b, c, d), and on Elasticsearch a
+    text half of a form it refuses beside the top-level knn search."""
+    searched = SearchTable(
+        VECTOR_INDEX,
+        [IndexColumn('id', text='keyword'), IndexColumn('team', text='keyword')],
+        unique_key='id',
+        vector_search=VectorSearch('embedding', 3, top_k=4),
+        full_text_search=FullTextSearch(lambda text: {'match': {'title': text}}),
+    )
+    params = request('id', 'team', order=[])
+    responses = [
+        searched.fetch_sync(params, vector_client, **nearest(VECTOR_QUERY), query_text='kiwi'),
+        await searched.fetch(params, async_client, **nearest(VECTOR_QUERY), query_text='kiwi'),
+    ]
+    for response in responses:
+        assert ids(response) == ['b', 'a', 'g', 'e']
+        assert (response.recordsTotal, response.recordsFiltered) == (len(VECTOR_DOCUMENTS), 4)

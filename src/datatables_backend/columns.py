@@ -185,7 +185,7 @@ class FullTextSearch[Q]:
         query: The app's callable from the text to its full-text query: on ``SQLTable`` a pair of a match condition and
             a score expression, a higher score ranking better, called once when the table is built with a bind
             parameter in place of the text; on ``DjangoTable`` a pair of Django expressions, built with the text on each
-            request.
+            request; on ``SearchTable`` a query (a mapping), which the text half puts in ``bool.must``.
     """
 
     query: Callable[..., Q]

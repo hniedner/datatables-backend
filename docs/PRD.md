@@ -1483,35 +1483,38 @@ A query text passed to `fetch` with a query vector limits the rows of that reque
 rank best when the table's declared full-text ranking and the nearest rows (PRD-F49) are fused by reciprocal rank, each
 taken among the rows the base filter, the scope and every filter of the request leave.
 
-The text is the keyword argument `query_text` of `fetch` and `fetch_sync` on a `SQLTable` or `DjangoTable` built with
-`full_text_search=FullTextSearch(query)` beside `vector_search` (`SearchTable` follows, #599). `query` is the app's
-callable from the text to its full-text query: a pair of a match condition and a score, a higher score ranking better.
-On `SQLTable` both are SQL expressions over the source's columns, and `query` is called once, when the table is built,
-with a bind parameter in place of the text, so the text is always bound and the statement is cached as a query vector's
-is; a callable that raises, or returns no such pair, raises `TypeError` there, with a message that never shows what it
-returned. On `DjangoTable` both are Django expressions over the QuerySet's fields and the table's `annotations`, built
-with the text on each request, which Django binds, and once when the table is built, so that a query that returns no
-pair raises `TypeError` and one that reads across a many-valued relation, which would repeat rows, `SchemaError` there;
-they are selected in a subquery of their own, so no cache key holds the text. The text half is the rows that match the
-condition under every filter, best score first, a tie broken by the unique key, at most `top_k`; the vector half is the
-nearest rows of PRD-F49 and PRD-C21. Each row of either half scores `1/(60 + place)` for each half it is in, its place
-counted from 1, the sum taken exactly; the rows kept are the `top_k` best. A row found by one half alone is kept, so a
-row without a usable vector can enter through the text half. It is a filter as a query vector is: `recordsTotal` and
-every cache key are unchanged, the shortcut of PRD-C8 is not taken, `recordsFiltered` is the number of rows kept, and a
-bounded filtered count (PRD-C20) cuts it. The text is the user's: it is read as the search text is, so a control
-character (PRD-F15) is answered `invalid_character` and more than 255 code points `value_too_long` (PRD-F14), before
-anything is sent; any other text that is empty once trimmed is no text. The app's text mistakes are found before the
-query vector's dialect is (PRD-D25). The search text keeps its meaning (PRD-F1). The app's mistakes raise `TypeError`
-before anything is queried: a query text on a table without `full_text_search`, one without a query vector, one beside
-`ranked`, or one that is no `str`.
+The text is the keyword argument `query_text` of `fetch` and `fetch_sync` on a `SQLTable`, `DjangoTable` or
+`SearchTable` built with `full_text_search=FullTextSearch(query)` beside `vector_search`. `query` is the app's callable
+from the text to its full-text query: on SQL a pair of a match condition and a score, a higher score ranking better; on
+`SearchTable` a query, which the text half puts in `bool.must` beside the request's filters in `bool.filter`, so that
+only it scores, and which is built with the text on each request and once when the table is built, so that a callable
+that raises or returns no mapping raises `TypeError` there. On `SQLTable` both are SQL expressions over the source's
+columns, and `query` is called once, when the table is built, with a bind parameter in place of the text, so the text is
+always bound and the statement is cached as a query vector's is; a callable that raises, or returns no such pair, raises
+`TypeError` there, with a message that never shows what it returned. On `DjangoTable` both are Django expressions over
+the QuerySet's fields and the table's `annotations`, built with the text on each request, which Django binds, and once
+when the table is built, so that a query that returns no pair raises `TypeError` and one that reads across a many-valued
+relation, which would repeat rows, `SchemaError` there; they are selected in a subquery of their own, so no cache key
+holds the text. The text half is the rows that match the condition under every filter, best score first, a tie broken by
+the unique key, at most `top_k`; the vector half is the nearest rows of PRD-F49 and PRD-C21. On `SearchTable` the text
+half is the hits of the app's query under every filter, by `_score` and then the key, at most `top_k`, whose `_id`s join
+the nearest documents' (a document of another index that shares an `_id` is one row of the fusion, section 5). Each row
+of either half scores `1/(60 + place)` for each half it is in, its place counted from 1, the sum taken exactly; the rows
+kept are the `top_k` best. A row found by one half alone is kept, so a row without a usable vector can enter through the
+text half. It is a filter as a query vector is: `recordsTotal` and every cache key are unchanged, the shortcut of PRD-C8
+is not taken, `recordsFiltered` is the number of rows kept, and a bounded filtered count (PRD-C20) cuts it. The text is
+the user's: it is read as the search text is, so a control character (PRD-F15) is answered `invalid_character` and more
+than 255 code points `value_too_long` (PRD-F14), before anything is sent; any other text that is empty once trimmed is
+no text. The app's text mistakes are found before the query vector's dialect is (PRD-D25). The search text keeps its
+meaning (PRD-F1). The app's mistakes raise `TypeError` before anything is queried: a query text on a table without
+`full_text_search`, one without a query vector, one beside `ranked`, or one that is no `str`.
 
 - **Reason:** A ranking by words finds the rows that name what the user typed, and the nearest rows find those that mean
   it; fusing the two by rank needs no common scale for their scores, and the key-free tie-break keeps the order the
-  database gave each half (decision 029, point 3). Fusing in the library keeps one definition on every backend. The
-  text half costs what sorting its matches costs, which grows with the rows a word matches: 136 ms where a word matched
+  database gave each half (decision 029, point 3). Fusing in the library keeps one definition on every backend. The text
+  half costs what sorting its matches costs, which grows with the rows a word matches: 136 ms where a word matched
   257,000 of 1,000,000 rows (decision 029); `top_k` bounds the rows read, not the rows ranked. A text alone is a later,
-  additive issue (#603), as is the search engines' form (#599). Agreed with the advisor and approved by the owner
-  2026-12-20 (#580).
+  additive issue (#603). Agreed with the advisor and approved by the owner 2026-12-20 (#580).
 - **Priority:** should
 
 ### 4.4 Ordering (O)
@@ -3075,9 +3078,11 @@ decides. Each difference is stated here; every other answer is the same.
 - On `SearchTable` the nearest documents are found again by `_id`, which is unique per index only: over several
   indices whose `_id`s repeat, a document that shares a nearest one's `_id` and passes the request's filters can take
   its place on the page and in the counts, unnoticed (one outside the scope never does). Telling them apart needs the
-  index in every query of the page, which this release does not send.
+  index in every query of the page, which this release does not send. With a query text (PRD-F50), two such
+  documents found one by each half are one row of the fusion, and an `_id` a half lists twice counts at its first
+  place.
   - **Between:** A table over one index, and one over several whose `_id`s repeat
-  - **Requirement:** PRD-F49
+  - **Requirement:** PRD-F49, PRD-F50
 
 ## 6. Risks
 
