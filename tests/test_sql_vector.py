@@ -255,6 +255,14 @@ def test_a_vector_field_the_source_lacks_raises_schema_error_when_the_table_is_b
     assert 'embedding' in str(raised.value), str(raised.value)
 
 
+def test_a_vector_search_that_is_no_declaration_raises_type_error_naming_vectorsearch():
+    """PRD-D25: `vector_search` given the vector column's name, not a `VectorSearch`, raises `TypeError` when `SQLTable`
+    is built, naming what to pass. Catches the name taken for a declaration and failing later without the fix."""
+    with pytest.raises(TypeError) as raised:
+        SQLTable(items, ITEM_COLUMNS, vector_search=cast('Any', 'v'))
+    assert 'VectorSearch(' in str(raised.value), str(raised.value)
+
+
 async def test_a_table_with_a_vector_column_answers_without_a_query_vector_on_any_dialect(tmp_path: Any):
     """PRD-D25, PRD-F49: a table that declares a vector column answers a request on SQLite as any table does, through
     `fetch_sync` and `fetch`, and `query_vector=None`, the default, adds nothing: the other dialect is refused only for
@@ -652,6 +660,31 @@ async def test_rows_without_a_vector_do_not_count_toward_max_exact_rows(session:
     fetched = await table.fetch(params, async_session, **nearest(QUERY))
     for response in (synced, fetched):
         assert (ids(response), response.recordsFiltered) == (exact(FAR_ROWS[:3], QUERY, 3), 3)
+
+
+@ON_PGVECTOR
+async def test_above_max_exact_rows_a_row_without_a_usable_vector_takes_no_part_where_the_draw_is_sorted(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-F49, PRD-C21: above `max_exact_rows`, on a table with no vector index, where the database answers the draw
+    by sorting the matching rows, a row with a zero vector under cosine (whose distance is NaN, sorted above every
+    number) or a NULL one (sorted last) still takes no part: two usable `crimson` rows, three zero vectors and two
+    NULLs pass the bound of 3 (five rows with a vector), and the answer is the two usable rows, through `fetch_sync`
+    and `fetch`, with an iterative scan on so that a short answer is kept on every pgvector. Catches the draw above
+    the bound filling `top_k` with what sorts after every distance, as an index never does."""
+    table = searching(top_k=3, max_exact_rows=3)
+    usable = FAR_ROWS[:2]
+    zeros = [item(key, 'crimson', [0, 0, 0]) for key in range(61, 64)]
+    nulls = [item(key, 'crimson', None) for key in (64, 65)]
+    loaded(session, [*usable, *zeros, *nulls, *NEAR_ROWS])
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    scan_on = {'hnsw.iterative_scan': 'relaxed_order'}
+    set_locally(session, scan_on)
+    synced = table.fetch_sync(params, session, **nearest(QUERY))
+    await set_locally_async(async_session, scan_on)
+    fetched = await table.fetch(params, async_session, **nearest(QUERY))
+    for response in (synced, fetched):
+        assert (ids(response), response.recordsFiltered) == (exact(usable, QUERY, 3), 2)
 
 
 def raised(call: Callable[[], object]) -> Exception | None:
