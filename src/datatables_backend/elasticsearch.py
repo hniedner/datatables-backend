@@ -12,22 +12,26 @@ from __future__ import annotations
 
 from .opensearch import AsyncMappingClient
 from .opensearch import AsyncSearchClient
+from .opensearch import AsyncVectorMappingClient
 from .opensearch import IndexColumn
 from .opensearch import MappingClient
 from .opensearch import NumberKind
 from .opensearch import SearchClient
 from .opensearch import SearchTable
 from .opensearch import TextKind
+from .opensearch import VectorMappingClient
 from .opensearch import partial_answer
 
 __all__ = [
     'AsyncMappingClient',
     'AsyncSearchClient',
+    'AsyncVectorMappingClient',
     'IndexColumn',
     'MappingClient',
     'NumberKind',
     'SearchClient',
     'SearchTable',
     'TextKind',
+    'VectorMappingClient',
     'partial_answer',
 ]

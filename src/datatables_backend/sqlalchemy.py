@@ -132,10 +132,12 @@ from ._plan import check_single_values
 from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
+from ._plan import draw_window
 from ._plan import extension_lists
 from ._plan import filter_needs
 from ._plan import kept_list
 from ._plan import listing
+from ._plan import lost_rows
 from ._plan import mistake
 from ._plan import option_lists
 from ._plan import plan
@@ -145,6 +147,7 @@ from ._plan import ranked_keys
 from ._plan import ranked_rows
 from ._plan import refused
 from ._plan import too_many_rows
+from ._plan import vector_declaration
 from ._plan import without_trailing_zeros
 from .cache import AsyncTotalStore
 from .cache import AsyncWaits
@@ -247,6 +250,13 @@ type _Query = tuple[VectorSearch, tuple[float, ...]]
 #: keys of the draw the page reads
 _QUERY_VECTOR = 'dtb_query_vector'
 _NEAREST_KEYS = 'dtb_nearest_keys'
+#: What loses a nearest row between the draw and the page on SQL (``lost_rows``): a row deleted or changed between the
+#: two statements, or a key column declared with another type than the database stores (a shorter text, a text over a
+#: ``CHAR(n)`` column), whose array of keys cannot find them all
+_LOST_ROWS = (
+    'a row changed between the draw and the page, or the key column is declared with another type than the database '
+    'stores (declare its type as stored).'
+)
 #: pgvector's operator of each distance (PRD-D25)
 _DISTANCE_OPERATORS: dict[Distance, str] = {'cosine': '<=>', 'l2': '<->', 'inner_product': '<#>'}
 
@@ -869,34 +879,20 @@ class SQLTable:
         """The page of a query vector's rows (PRD-F49): in the draw's order the statement takes the window's keys, with
         the key read last, and the rows come in the draw's order; under an applied order it takes every key of the
         draw and cuts its own window. The keys are read and bound in the type the key column stores, so each comes
-        back as it was drawn; a page that finds fewer rows than the window's keys logs ``_lost_rows``."""
-        start, length = nearest.window
-        window = drawn[start : start + length]
-        result = await waits.execute(page.params({_NEAREST_KEYS: list(window if nearest.by_rank else drawn)}))
+        back as it was drawn; a page that finds fewer rows than the window's keys logs ``lost_rows``."""
+        window = draw_window(drawn, nearest.window, by_rank=True)
+        result = await waits.execute(
+            page.params({_NEAREST_KEYS: list(draw_window(drawn, nearest.window, by_rank=nearest.by_rank))})
+        )
         if not nearest.by_rank:
             rows = cast('Sequence[Mapping[str, object]]', result.mappings().all())
         else:
-            place = {key: index for index, key in enumerate(window)}
             names = [column.name for column in self._columns]
-            read = sorted(result.all(), key=lambda row: place.get(row[-1], len(place)))
+            read = ranked_rows(result.all(), window, lambda row: row[-1])
             rows = [dict(zip(names, row[:-1], strict=True)) for row in read]
         if len(rows) < len(window):
-            self._lost_rows(len(window) - len(rows))
+            lost_rows(len(window) - len(rows), self._tie_breakers[0].key, _LOST_ROWS)
         return rows
-
-    def _lost_rows(self, lost: int) -> None:
-        """The WARNING ``datatables_nearest_rows_lost``: the page found fewer rows than the draw kept for it (PRD-F49).
-        A row deleted or changed between the two statements does that, and so does a key column declared with
-        another type than the database stores (a shorter text, a text over a ``CHAR(n)`` column), whose array of keys
-        cannot find them all; ``recordsFiltered`` still counts them. It names the key column the server declared."""
-        log.warning(
-            'datatables_nearest_rows_lost: %d of the nearest rows were not found again by the key column %s: a row '
-            'changed between the draw and the page, or the key column is declared with another type than the '
-            'database stores (declare its type as stored).',
-            lost,
-            self._tie_breakers[0].key,
-            extra={'lost': lost, 'key_column': self._tie_breakers[0].key},
-        )
 
     # -- building ---------------------------------------------------------------------------------------------------
 
@@ -1836,13 +1832,9 @@ def _check_vector_search(vector_search: object, source: FromClause) -> VectorSea
         TypeError: it is neither.
         SchemaError: the source has no column of its field.
     """
+    vector_search = vector_declaration(vector_search)
     if vector_search is None:
         return None
-    if not isinstance(vector_search, VectorSearch):
-        raise TypeError(
-            f'vector_search must be a VectorSearch, not {type(vector_search).__name__}: pass '
-            'VectorSearch(field, dimensions) for the vector column.'
-        )
     if vector_search.field not in source.columns:
         raise SchemaError(
             f'{source} has no column {vector_search.field}, which vector_search names: name the vector column as the '
