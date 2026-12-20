@@ -850,8 +850,9 @@ values, and it sees nothing else.
   kept as found: without a count of the matching documents, a cut answer looks the same as fewer matches. The
   `nmslib` engine refuses a filter inside the `knn` clause, so `check_vector_search` reports it. A field mapped
   without a space ranks by the engine's default (`l2`, as documented), which its mapping does not report, even read
-  with its defaults: those name it `undefined`, name an unset method `null` and spell the data type `FLOAT`. The check
-  reads the mapping without them, and logs that `distance` is not checked. An older index may set the space as
+  with its defaults: on 3.10.0 those name it `undefined`, name an unset method `null` and spell the data type `FLOAT`,
+  and 2.19.7 answers a 404 for such a field when the defaults are asked for. The check reads the mapping without
+  them, and logs that `distance` is not checked. An older index may set the space as
   `index.knn.space_type`, which the field mapping does not show either. A field a trained model maps (`model_id`)
   shows no dimension, and the check logs that `dimensions` is not checked.
 - **What to do:** index the vector field with `lucene` (recall 0.98 to 1.0 under every filter measured) or `faiss`
@@ -864,7 +865,8 @@ values, and it sees nothing else.
   inside it, a client order and the check on `dtb-test-docs-vector` (`tests/test_opensearch_live.py`). MEASURED by
   CI on 3.10.0 (PR #597's first run): `get_field_mapping` with `include_defaults` answers a `knn_vector` mapped by its
   length alone with `space_type` and `engine` `undefined`, `method` `null` and `data_type` `FLOAT`, and a field that
-  declares its method also with the top-level `undefined`s; the live test of a field mapped by its length alone keeps
+  declares its method also with the top-level `undefined`s; on 2.19.7 the same call answered 404 `{}` for the field
+  mapped by its length alone, whose cause was not looked into; the live test of a field mapped by its length alone keeps
   the "not checked" answer on both OpenSearch legs. That `nmslib` refuses the filter, the default `l2`, and a trained
   model's mapping are INFERRED from OpenSearch's documentation, not run.
 - **Requirement:** PRD-D25, PRD-F49, PRD-C21.

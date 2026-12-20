@@ -1523,11 +1523,9 @@ class _Engine:
 
 def _knn_param(mapping: Mapping[str, object], key: str) -> object:
     """A ``knn_vector`` parameter, ``space_type`` or ``engine``: the field's own, else its method's; None where neither
-    is set. A mapping read with its defaults names an unset one ``undefined`` and an unset method ``null`` (MEASURED
-    on OpenSearch 3.10.0, decision 029's entry in docs/databases.md), so neither counts as set."""
-    method = cast('Mapping[str, object]', mapping.get('method') or {})
-    found = [value for value in (mapping.get(key), method.get(key)) if value not in (None, 'undefined')]
-    return found[0] if found else None
+    is set."""
+    method = cast('Mapping[str, object]', mapping.get('method', {}))
+    return mapping.get(key, method.get(key))
 
 
 def _knn_space(mapping: Mapping[str, object]) -> object:
@@ -1539,7 +1537,7 @@ def _knn_stored(index: str, field: str, mapping: Mapping[str, object]) -> str | 
     """A ``data_type`` other than ``float``, which a query vector of floats is not compared with, or the ``nmslib``
     engine, which refuses a filter inside the ``knn`` clause."""
     data_type = str(mapping.get('data_type', 'float'))
-    if data_type.lower() != 'float':  # a mapping read with its defaults spells it FLOAT
+    if data_type.lower() != 'float':  # OpenSearch spells a type it reports in capitals (BYTE)
         return f'In "{index}", "{field}" stores {data_type} vectors, and a query vector is floats: map it as float.'
     if _knn_param(mapping, 'engine') == 'nmslib':
         return (
@@ -1621,7 +1619,8 @@ def _engine(client: object) -> _Engine:
 def _ask_field_mapping(client: VectorMappingClient | AsyncVectorMappingClient, index: str, field: str) -> object:
     """Call ``client.indices.get_field_mapping`` for ``field``: on Elasticsearch with its defaults, which report the
     similarity a field leaves to the engine (``cosine``); on OpenSearch without, as its defaults report no space for
-    such a field (``undefined``) and nothing else the check reads (MEASURED on 3.10.0, docs/databases.md)."""
+    such a field (``undefined``) and nothing else the check reads, and 2.19.7 answers them with a 404 for a field
+    mapped by its length alone (MEASURED by CI, docs/databases.md)."""
     if _elastic(client):
         indices = cast('_DefaultsMappings', client.indices)
         return indices.get_field_mapping(index=index, fields=field, include_defaults=True)
