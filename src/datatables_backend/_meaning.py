@@ -177,16 +177,7 @@ def read_query_text(text: object, *, declared: bool, vector: bool, ranked: bool)
     _query_text_taken(text, declared=declared)
     if not cast('str', text).strip():  # an empty box: none, unless the search text's reading refuses it (answered)
         return cast('str', text) if refused_query_text(cast('str', text)) else None
-    if ranked:
-        raise TypeError(
-            'query_text and ranked were both passed, and query_text is fused with a query_vector: pass query_vector '
-            'with it, not ranked.'
-        )
-    if not vector:
-        raise TypeError(
-            'query_text is fused with the nearest rows of a query_vector, and none was passed: pass query_vector, the '
-            'vector of the same words, with it.'
-        )
+    _fused_with_vector(vector=vector, ranked=ranked)
     return cast('str', text)
 
 
@@ -199,6 +190,21 @@ def _query_text_taken(text: object, *, declared: bool) -> None:
         )
     if not isinstance(text, str):
         raise TypeError(f'query_text must be a str, not {type(text).__name__}: pass the text the user typed.')
+
+
+def _fused_with_vector(*, vector: bool, ranked: bool) -> None:
+    """``TypeError`` unless a query text that is not empty comes with what it is fused with (PRD-F50): a query
+    vector, and no ranked list."""
+    if ranked:
+        raise TypeError(
+            'query_text and ranked were both passed, and query_text is fused with a query_vector: pass query_vector '
+            'with it, not ranked.'
+        )
+    if not vector:
+        raise TypeError(
+            'query_text is fused with the nearest rows of a query_vector, and none was passed: pass query_vector, the '
+            'vector of the same words, with it.'
+        )
 
 
 def refused_query_text(text: str) -> bool:
