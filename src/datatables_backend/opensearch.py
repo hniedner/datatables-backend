@@ -18,7 +18,6 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import replace
-import inspect
 import logging
 from typing import TYPE_CHECKING
 from typing import Protocol
@@ -36,10 +35,10 @@ from ._opensearch.clients import SyncFieldsCaps
 from ._opensearch.clients import SyncParamsCaps
 from ._opensearch.clients import aggregations_of
 from ._opensearch.clients import answer_body
+from ._opensearch.clients import ask_field_caps
 from ._opensearch.clients import ask_info
 from ._opensearch.clients import ask_info_async
 from ._opensearch.clients import forbidden
-from ._opensearch.clients import from_elasticsearch
 from ._opensearch.clients import hit_id
 from ._opensearch.clients import is_elastic
 from ._opensearch.clients import is_partial
@@ -64,13 +63,9 @@ from ._opensearch.lists import Terms
 from ._opensearch.lists import bucket_value
 from ._opensearch.mapping import ELASTIC_FIELD_CAPS_PRIVILEGE
 from ._opensearch.mapping import FIELD_CAPS_PRIVILEGE
-from ._opensearch.mapping import FieldCaps
-from ._opensearch.mapping import index_mismatch
-from ._opensearch.mapping import key_mismatch
-from ._opensearch.mapping import keyword_mismatch
-from ._opensearch.mapping import list_mismatch
-from ._opensearch.mapping import sort_mismatch
-from ._opensearch.mapping import type_mismatch
+from ._opensearch.mapping import fits
+from ._opensearch.mapping import mapped_fields
+from ._opensearch.mapping import not_checked
 from ._opensearch.query import Query
 from ._opensearch.query import all_of
 from ._opensearch.query import any_of
@@ -236,18 +231,6 @@ class AsyncVectorMappingClient(Protocol):
 
     @property
     def indices(self) -> AsyncPlainMappings | AsyncDefaultsMappings: ...
-
-
-def _ask_field_caps(client: MappingClient | AsyncMappingClient, index: str, fields: list[str]) -> object:
-    """Call ``client.field_caps`` for ``fields`` with ``include_unmapped``, without which OpenSearch leaves out the
-    ``unmapped`` entry of a field some indices do not map (MEASURED by CI on 3.10.0 and 2.19.7, #418), which the key is
-    checked for. It is asked with keywords when its signature declares ``fields`` (elasticsearch-py, where one
-    comma-joined string would be one field name), else through ``params`` (opensearch-py, and a client written for
-    1.0)."""
-    if 'fields' in inspect.signature(client.field_caps).parameters:
-        return cast('SyncFieldsCaps', client).field_caps(index=index, fields=fields, include_unmapped=True)
-    params = {'fields': ','.join(fields), 'include_unmapped': 'true'}
-    return cast('SyncParamsCaps', client).field_caps(index=index, params=params)
 
 
 class _SyncOS(SyncWaits):
@@ -730,23 +713,25 @@ class SearchTable:
             reported the same way. Any other failure of the call, such as a missing index or a cluster out of reach,
             raises.
         """
+        fields = mapped_fields(self._columns, self._unique_key)
         try:
-            answer = await cast('Awaitable[object]', _ask_field_caps(client, self._index, self._mapped_fields()))
+            answer = await cast('Awaitable[object]', ask_field_caps(client, self._index, fields))
         except Exception as error:
             if not forbidden(error):
                 raise
-            return self._not_checked(error)
-        return self._fits(answer)
+            return not_checked(self._index, error)
+        return fits(self._index, self._columns, self._unique_key, answer)
 
     def check_mapping_sync(self, client: MappingClient, /) -> bool:
         """``check_mapping`` with a sync client (``OpenSearch`` or ``Elasticsearch``)."""
+        fields = mapped_fields(self._columns, self._unique_key)
         try:
-            answer = _ask_field_caps(client, self._index, self._mapped_fields())
+            answer = ask_field_caps(client, self._index, fields)
         except Exception as error:
             if not forbidden(error):
                 raise
-            return self._not_checked(error)
-        return self._fits(answer)
+            return not_checked(self._index, error)
+        return fits(self._index, self._columns, self._unique_key, answer)
 
     async def check_vector_search(self, client: AsyncVectorMappingClient, /) -> bool:
         """Check, reading the mapping with an async client, that the index can answer the table's ``vector_search``
@@ -863,7 +848,7 @@ class SearchTable:
             )
             return None
         # an object field is answered only under a pattern: `chunks` alone gets no entry (MEASURED on 3.10.0, #615)
-        return lambda: _ask_field_caps(cast('MappingClient', client), self._index, [f'{parents[0]}*'])
+        return lambda: ask_field_caps(cast('MappingClient', client), self._index, [f'{parents[0]}*'])
 
     def _path_refused(self, error: Exception, engine: Engine) -> object:
         """``UNCHECKED`` after a WARNING when the server refused (403) to read the path's types, which leaves the
@@ -924,72 +909,6 @@ class SearchTable:
                 'alike in each.'
             )
         return errors
-
-    def _checked(self) -> list[Column]:
-        """The columns whose field a query reaches: by a filter, an order or the key. One for the document id is
-        held unsearchable and unorderable, so it is never among them."""
-        return [
-            column
-            for column in self._columns
-            if column.searchable or describe(column).orderable or column in self._unique_key
-        ]
-
-    def _mapped_fields(self) -> list[str]:
-        """The fields the check asks about, each once: each checked column's field and the keyword sub-field of a
-        ``text+keyword`` one."""
-        fields = [
-            field for column in self._checked() for field in (column.source, keyword_field(column)) if field is not None
-        ]
-        return list(dict.fromkeys(fields))
-
-    def _not_checked(self, refusal: Exception) -> bool:
-        """Log that the check could not run, naming the privilege of the server that refused: Elasticsearch's when
-        elasticsearch-py raised the refusal, else OpenSearch's. Elasticsearch's 403 carries no ``x-elastic-product``
-        header (MEASURED 2026-12-17 on 9.5.7 with security on), so the client's error decides: elasticsearch-py
-        serves only Elasticsearch (it refuses another server's first 2xx answer, READ). The server's reason is not
-        logged: it holds the user's name."""
-        elastic = type(refusal).__module__.partition('.')[0] == 'elasticsearch'
-        privilege = ELASTIC_FIELD_CAPS_PRIVILEGE if elastic else FIELD_CAPS_PRIVILEGE
-        log.warning(
-            'datatables_mapping_not_checked: the server refused (403) to read the field types of "%s", so the '
-            'declaration is not checked against its mapping. The user may lack %s, or may not reach that index.',
-            self._index,
-            privilege,
-            extra={'index': self._index, 'privilege': privilege},
-        )
-        return False
-
-    def _fits(self, answer: object) -> bool:
-        """Raise ``SchemaError`` listing every column whose field does not fit it; True when none. An answer from
-        Elasticsearch lets a ``wildcard`` field sort (``sort_mismatch``)."""
-        elastic = from_elasticsearch(answer)
-        answer = cast('Mapping[str, object]', answer_body(answer))
-        if not answer.get('indices'):
-            raise SchemaError(
-                f'No index matches "{self._index}", so its mapping cannot be checked. Name an index, an alias or a '
-                'pattern that matches one.'
-            )
-        fields = cast('FieldCaps', answer.get('fields') or {})
-        found = [
-            problem for column in self._checked() if (problem := self._mismatch(column, fields, elastic)) is not None
-        ]
-        if found:
-            listed = '\n'.join(f'- {problem}' for problem in found)
-            raise SchemaError(f'The mapping of "{self._index}" does not fit the declaration:\n{listed}')
-        return True
-
-    def _mismatch(self, column: Column, fields: FieldCaps, elastic: bool) -> str | None:
-        """What does not fit between ``column`` and the mapping of its field, or None: the type first, then the
-        keyword sub-field of a ``text+keyword`` column, then whether a filter can search it, then whether an order or
-        the key can sort by it (``elastic``: the answer is Elasticsearch's)."""
-        return (
-            type_mismatch(column, fields, key=column in self._unique_key)
-            or keyword_mismatch(column, fields)
-            or index_mismatch(column, fields)
-            or sort_mismatch(column, fields, key=column in self._unique_key, elastic=elastic)
-            or key_mismatch(column, fields, key=column in self._unique_key)
-            or list_mismatch(column, fields)
-        )
 
     # -- building ---------------------------------------------------------------------------------------------------
 
