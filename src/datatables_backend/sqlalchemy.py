@@ -244,7 +244,7 @@ class _Statements:
     #: its list, each with a second count, the rows under the whole request (the pane ``searchPanesLast`` names
     #: leaving out its own selection in its own list): the totals and the counts of PRD-R8 in one statement, so an
     #: entry's count is its own group's whatever spelling a collation groups by. With a query vector the second count
-    #: is within a draw's keys, bound as ``NEAREST_KEYS``. Read only when the request asks for counts
+    #: is within a draw's keys, bound as ``NEAREST_KEYS``. Built only when the request asks for counts, else empty
     counts: dict[str, Counts]
     #: The statements of the own list of each column whose list the answer carries (PRD-R8), by the column's name
     plain: dict[str, Listed]
@@ -569,7 +569,7 @@ class SQLTable:
         rows = await self._rows(waits, statements, (params.start, filtered, bounded), drawn)
         response = self._response(params, total, filtered, rows)
         response.recordsFilteredBounded = bounded
-        response.searchPanes, kept = await self._option_lists(params, waits, statements, lists.panes, drawn)
+        response.searchPanes, kept = await self._option_lists(waits, statements, lists.panes, drawn)
         return await self._with_lists(response, waits, lists, statements.plain, kept)
 
     async def _rows(
@@ -641,7 +641,8 @@ class SQLTable:
     ) -> _Statements:
         """Every statement of the request, built before any runs: a bad filter never leaves a half-run query. Beside
         the request come the app's ranked list and its query vector, either or neither: the filters (``_filters``),
-        the counts (``_counted``), the page (``_page_of``) and the panes' counts (``_pane_counts``).
+        the counts (``_counted``), the page (``_page_of``) and, when the request asks for them, the panes' counts
+        (``_pane_counts``).
 
         Raises:
             InvalidFilterError: the one of the user's mistakes that decides the answer, from the plan or from the
@@ -663,7 +664,9 @@ class SQLTable:
         length = params.max_length if all_rows else params.length
         length = bounded_length(length, params.start, self._bound, filters=narrows)
         page, ranking, nearest = self._page_of(filters, dialect, (params.start, length), (vector, text))
-        counts, last_nearest = self._pane_counts(filters, dialect, lists.panes, (vector, text))
+        # The panes' counts are built only for a request that asks for them (PRD-R8)
+        asked = counts_asked(params, filtered=narrows)
+        counts, last_nearest = self._pane_counts(filters, dialect, lists.panes, (vector, text)) if asked else ({}, None)
         plain = self._plain(lists.columns(refused=False), scope, dialect)
         return _Statements(
             total,
@@ -1033,24 +1036,24 @@ class SQLTable:
 
     async def _option_lists(
         self,
-        params: DTParams,
         waits: Waits,
         statements: _Statements,
         panes: Mapping[str, Column],
         drawn: Sequence[object],
     ) -> tuple[PaneLists | None, dict[str, KeptList]]:
         """The answer's SearchPanes lists (PRD-R8), and each column's list they read, by its name: each from the
-        options cache or read, or, when the request asks for counts, read with them in one statement, unless the cache
-        holds it as over the cap. With a query vector the counts take a draw's keys (``_pane_keys``)."""
-        asked = counts_asked(params, filtered=not statements.unfiltered)
+        options cache or read, or, when the request asks for counts (its ``counts``), read with them in one statement,
+        unless the cache holds it as over the cap. With a query vector the counts take a draw's keys
+        (``_pane_keys``)."""
         kept: dict[str, KeptList] = {}
         counted: dict[str, KeptList] = {}
         for key, column in panes.items():
             listed = statements.plain[column.name]
             held = await self._held(waits, listed)
-            if asked and not over_cap(held):
+            counts = statements.counts.get(key)
+            if counts is not None and not over_cap(held):
                 keys = await self._pane_keys(waits, statements, key, drawn)
-                found, counted[key] = await read_counted(waits, statements.counts[key], keys, self._max_options)
+                found, counted[key] = await read_counted(waits, counts, keys, self._max_options)
                 kept[column.name] = self._keep(held[0], found)
             else:
                 kept[column.name] = await self._kept(waits, listed, held)
