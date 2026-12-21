@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable
+from collections.abc import Callable
 from collections.abc import Coroutine
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -459,6 +460,34 @@ class AsyncWaits:
         result = store.put(key, total)
         if inspect.isawaitable(result):
             await result
+
+
+class TotalWaits(Protocol):
+    """What ``stored_total`` asks of a flow's adapter: ``SyncWaits``' and ``AsyncWaits``' store calls."""
+
+    async def read_total(self, store: TotalStore | AsyncTotalStore, key: str) -> int | None: ...
+    async def write_total(self, store: TotalStore | AsyncTotalStore, key: str, total: int) -> None: ...
+
+
+async def stored_total(
+    waits: TotalWaits,
+    store: TotalStore | AsyncTotalStore | None,
+    key: str | None,
+    count: Callable[[], Awaitable[int]],
+    *,
+    fresh: bool = False,
+) -> int:
+    """``recordsTotal`` (PRD-C18): the store's under ``key``, else ``count``'s, which is then stored. ``fresh`` counts
+    without reading the store, where the count decides the answer, and stores it too. Without a store or a key (a
+    client no weak reference follows) it counts and keeps nothing."""
+    if store is None or key is None:
+        return await count()
+    cached = None if fresh else await waits.read_total(store, key)
+    if cached is not None:
+        return cached
+    total = await count()
+    await waits.write_total(store, key, total)
+    return total
 
 
 def drive[T](flow: Coroutine[object, object, T]) -> T:

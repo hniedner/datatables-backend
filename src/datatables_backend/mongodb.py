@@ -103,6 +103,7 @@ from .cache import check_total_cache
 from .cache import drive
 from .cache import lists_of
 from .cache import require_sync_store
+from .cache import stored_total
 from .columns import Column
 from .columns import ColumnType
 from .columns import folds
@@ -558,21 +559,16 @@ class MongoTable:
         """``recordsFiltered`` and ``recordsTotal``. A request that filters nothing counts once, and that count is
         written to the total store; one that filters counts its whole filter, at most one match past a bound (PRD-C20),
         and takes the total from the store, else counts the limits and writes it."""
+
+        async def count() -> int:
+            return await waits.count(self._collection, request.within)
+
         if not request.filtered:
-            total = await waits.count(self._collection, request.within)
-            if self._total_cache is not None and request.key is not None:
-                await waits.write_total(self._total_cache, request.key, total)
+            total = await stored_total(waits, self._total_cache, request.key, count, fresh=True)
             return total, total
         limit = None if self._bound is None else self._bound + 1
         filtered = await waits.count(self._collection, request.find['filter'], limit)
-        if self._total_cache is None or request.key is None:  # no key: a client no weak reference follows
-            return filtered, await waits.count(self._collection, request.within)
-        cached = await waits.read_total(self._total_cache, request.key)
-        if cached is not None:
-            return filtered, cached
-        total = await waits.count(self._collection, request.within)
-        await waits.write_total(self._total_cache, request.key, total)
-        return filtered, total
+        return filtered, await stored_total(waits, self._total_cache, request.key, count)
 
     async def _with_lists(self, response: DTResponse, request: _Request, waits: _Waits) -> DTResponse:
         """``response`` with the option lists it carries (PRD-R8): a refusal ColumnControl's only. SearchPanes' counts

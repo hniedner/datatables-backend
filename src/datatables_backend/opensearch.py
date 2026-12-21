@@ -151,6 +151,7 @@ from .cache import drive
 from .cache import exact_json
 from .cache import lists_of
 from .cache import require_sync_store
+from .cache import stored_total
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
@@ -1105,17 +1106,13 @@ class SearchTable:
         """``recordsTotal``: ``filtered`` when the request filters nothing, else the store's, else a count of the
         limits. Every total not read from the store is written to it: the page's on each request that filters
         nothing, and a count's."""
-        if request.count is None:
-            total = filtered
-        else:
-            key = self._key(waits, request.key)
-            cached = await waits.read_total(self._total_cache, key) if self._total_cache is not None and key else None
-            if cached is not None:
-                return cached
-            total = self._count(await waits.count(index=self._index, body=request.count))
-        if self._total_cache is not None and (key := self._key(waits, request.key)):
-            await waits.write_total(self._total_cache, key, total)
-        return total
+        body = request.count
+
+        async def count() -> int:
+            return filtered if body is None else self._count(await waits.count(index=self._index, body=body))
+
+        key = self._key(waits, request.key) if self._total_cache is not None else None
+        return await stored_total(waits, self._total_cache, key, count, fresh=body is None)
 
     def _key(self, waits: _Waits, sent: str | None, facts: str = '') -> str | None:
         """The cache key of what is ``sent`` (its exact JSON), whose documents (``waits.identity``) and from which

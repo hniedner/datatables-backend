@@ -174,6 +174,7 @@ from .cache import drive
 from .cache import exact_json
 from .cache import lists_of
 from .cache import require_sync_store
+from .cache import stored_total
 from .columns import Column  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
 from .columns import FullTextSearch  # run time, as Column
 from .columns import VectorSearch  # run time, as Column
@@ -1454,14 +1455,12 @@ class SQLTable:
         with a query vector the number of rows the draw keeps (PRD-F49). All rows of an unfiltered request are counted
         afresh, as their count decides the answer."""
         key = await self._total_key(waits, statements.total) if self._total_cache is not None else None
-        store = self._total_cache if key is not None else None
-        key = key or ''
+
+        async def count() -> int:
+            return (await waits.execute(statements.total)).scalar_one()
+
         fresh = statements.unfiltered and statements.all_rows
-        total = await waits.read_total(store, key) if store is not None and not fresh else None
-        if total is None:
-            total = (await waits.execute(statements.total)).scalar_one()
-            if store is not None:
-                await waits.write_total(store, key, total)
+        total = await stored_total(waits, self._total_cache, key, count, fresh=fresh)
         if statements.nearest is not None:
             drawn = await self._draw(waits, statements.nearest)
             return total, len(drawn), drawn
