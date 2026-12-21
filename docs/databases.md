@@ -126,18 +126,21 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   back short, unfiltered too. The statement takes two steps for a role without superuser, as on managed services:
   until the session has used the vector type, PostgreSQL does not know the setting and refuses to store it
   (`permission denied to set parameter "hnsw.iterative_scan"`), so run `SELECT CAST('[0]' AS vector);` first in the
-  same session, then `ALTER DATABASE app SET hnsw.iterative_scan = strict_order;`, then reconnect. The error message
-  and these steps name `strict_order`, pgvector 1.0.0's default: the setting applies to the app's own vector queries
-  too, and `strict_order` keeps their order. `relaxed_order` finds at least as many of the true nearest rows in every
-  cell decision 029 measured (more under a filter that keeps few rows), and the library re-sorts its own draw either
-  way, but the app's own `ORDER BY ... LIMIT` queries then get rows slightly out of distance order: choose it knowing
-  that. `ivfflat.iterative_scan` takes only `off` and `relaxed_order` (MEASURED on 0.8.7). Even with the scan on, a draw stops at `hnsw.max_scan_tuples` (20,000 by default)
+  same session, then `ALTER DATABASE app SET hnsw.iterative_scan = relaxed_order;`, then reconnect. The error message,
+  these steps and the check name `relaxed_order`, on pgvector 1.0.0 too: `strict_order`, 1.0.0's default, cannot give
+  back a nearer row it finds late, so a draw keeps fewer of the true nearest rows (measured below), and
+  `check_vector_search` logs a WARNING for an HNSW index under it. The setting applies to the app's own vector queries
+  too, whose `ORDER BY ... LIMIT` then gets rows slightly out of distance order: sort them again by the distance, as
+  the library sorts its own draw. `ivfflat.iterative_scan` takes only `off` and `relaxed_order` (MEASURED on 0.8.7). Even with the scan on, a draw stops at `hnsw.max_scan_tuples` (20,000 by default)
   tuples, so a filter that keeps a small share of the rows gets a short draw once `top_k` divided by that share passes
   20,000 (`top_k` 100 under a filter keeping 0.5% of the rows); raise `hnsw.max_scan_tuples`, or `max_exact_rows` so
   that such a filter is answered exactly. The library sets no pgvector setting itself.
 - **Example:** on pgvector 0.8.7 with an HNSW index, `top_k` 100 and a filter keeping 10% of a million rows: about 4
-  rows come back and the request raises; after `ALTER DATABASE app SET hnsw.iterative_scan = strict_order` and a new
-  connection, 100 rows come back.
+  rows come back and the request raises; after `ALTER DATABASE app SET hnsw.iterative_scan = relaxed_order` and a new
+  connection, 100 rows come back. On pgvector 1.0.0, unfiltered, 1,000,000 child rows, a draw of 10,000: `strict_order`
+  kept 0.906 of the true best 100, `relaxed_order` 0.998, and on one query `strict_order` kept none at every draw from
+  1,000 to 10,000 (MEASURED 2026-12-20, #607; decision 029 point 6 found `relaxed_order` at least as good in 64 of 64
+  cells).
 - **How it is known:** the defaults are MEASURED on 2026-12-20 (`SHOW` on `pgvector/pgvector:1.0.0-pg18` and
   `0.8.7-pg18`), and so is the refused `ALTER` (a role without superuser that owns its database, on both images: the
   `ALTER DATABASE` fails on a new connection and passes after `SELECT CAST('[0]' AS vector)` in the same session); the
