@@ -1621,6 +1621,7 @@ async def test_a_short_answer_with_the_iterative_scan_off_raises_naming_both_set
         "SELECT CAST('[0]' AS vector);",
         f'ALTER ROLE "{login}" SET hnsw.iterative_scan = relaxed_order',
         f'ALTER DATABASE "{database}" SET hnsw.iterative_scan = relaxed_order',
+        'ivfflat.iterative_scan = relaxed_order for an IVFFlat index',
         '0.8.0',
     )
     for error in (synced, fetched):

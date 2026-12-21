@@ -1883,10 +1883,10 @@ def _scans_fix(settings: tuple[str | None, str | None], connected: tuple[str, st
         'role the app logs in as or for the database, in a session that has first run SELECT '
         f"CAST('[0]' AS {vector_type}); (until a session has used the vector type, a role without superuser is "
         f'refused the setting), then reconnect: ALTER ROLE {role} SET hnsw.iterative_scan = relaxed_order; or ALTER '
-        f'DATABASE {database} SET hnsw.iterative_scan = relaxed_order; (ivfflat.iterative_scan for an IVFFlat index). '
-        'The setting applies to every query of that role or database: under relaxed_order an index returns rows '
-        "slightly out of distance order, so the app's own nearest-neighbour queries sort them again by the distance, "
-        'as the library sorts its own.'
+        f'DATABASE {database} SET hnsw.iterative_scan = relaxed_order; (ivfflat.iterative_scan = relaxed_order '
+        'for an IVFFlat index). The setting applies to every query of that role or database: under relaxed_order an '
+        "index returns rows slightly out of distance order, so the app's own nearest-neighbour queries sort them "
+        'again by the distance, as the library sorts its own.'
     )
 
 
