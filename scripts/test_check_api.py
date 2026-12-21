@@ -170,6 +170,41 @@ def test_the_script_run_as_ci_runs_it_fails_on_an_undeclared_break(tmp_path: Pat
     assert b'Table.put' in run.stderr
 
 
+PRIVATE = 'src/datatables_backend/_tables.py'
+TABLE = PUBLIC.split('\n\n\n')[0] + '\n'
+# Table defined in a private module and offered by the public one, as opensearch offers IndexColumn (#617)
+RE_EXPORTED: dict[str, str | None] = {
+    'src/datatables_backend/__init__.py': '',
+    TABLES: "from ._tables import Table\n\n__all__ = ['Table', 'fetch']\n\n\ndef fetch(request): ...\n",
+    PRIVATE: TABLE,
+}
+
+
+@pytest.mark.parametrize(
+    ('base', 'head', 'status'),
+    [
+        (RE_EXPORTED, {PRIVATE: TABLE.replace('page(self, start)', 'page(self, *, start)')}, 1),
+        (API, {**RE_EXPORTED, PRIVATE: TABLE.replace('    def put(self, key): ...\n', '')}, 1),
+        (API, RE_EXPORTED, 0),
+        (RE_EXPORTED, {PRIVATE: TABLE.replace('    def _cache(self, key): ...\n', '')}, 0),
+    ],
+    ids=['re-exported class broken', 'moved and broken at once', 'moved unchanged', 'private method removed'],
+)
+def test_a_public_class_defined_in_a_private_module_is_compared_by_its_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    base: dict[str, str | None],
+    head: dict[str, str | None],
+    status: int,
+) -> None:
+    """griffe leaves out private modules, so a break of a class that a public module re-exports from one passes
+    unseen (MEASURED with griffelib 2.4 on #617's architecture read): `IndexColumn` lives in `_opensearch.columns`.
+    The check compares such a name by the class it names, so the break fails and the move alone does not."""
+    repo = build_repo(tmp_path, 'v0.1.0', files={n: t for n, t in base.items() if t is not None})
+    commit(repo, 'fix: x', head)
+    assert run(repo, monkeypatch, 'HEAD', 'HEAD~1') == status
+
+
 STORE = 'src/datatables_backend/cache.py'
 PROTOCOLS = (
     'class TotalStore:\n    def get(self, key): ...\n    def put(self, key, total): ...\n\n\n'
