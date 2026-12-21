@@ -109,9 +109,12 @@ class _CompiledStatements(MutableMapping[object, 'Compiled']):
         return len(self._entries)
 
 
-#: How every statement of the library runs: with its own cache of compiled statements (``_CompiledStatements``), which
-#: an execution's options may name without changing the caller's connection
-_OWN_CACHE: Mapping[str, object] = {'compiled_cache': _CompiledStatements(_COMPILED_TEXT)}
+#: The library's cache of compiled statements (``_CompiledStatements``): the statements it runs, and those its cache
+#: keys write (``_key_text``)
+_COMPILED = _CompiledStatements(_COMPILED_TEXT)
+#: How every statement of the library runs: with its own cache of compiled statements, which an execution's options
+#: may name without changing the caller's connection
+_OWN_CACHE: Mapping[str, object] = {'compiled_cache': _COMPILED}
 
 
 class SyncSQL(SyncWaits):
@@ -234,13 +237,38 @@ async def statements_key(
     bind = bind_of(waits.source, table)
     parts = [bind.dialect.name, schema_map(running), facts]
     for statement in statements:
-        compiled = statement.compile(dialect=bind.dialect)
-        values = exact_json(sorted(compiled.params.items(), key=lambda item: item[0]))
-        if values is None:
+        if (text := _key_text(statement, bind.dialect)) is None:
             return None
-        parts.append(f'{compiled} {values}')
+        parts.append(text)
     identity = cache_identity(waits.namespace, pool_of(running))
     return None if identity is None else cache_key('sql', identity, *parts)
+
+
+def _key_text(statement: Select[int] | Select[object, int], dialect: Dialect) -> str | None:
+    """A statement as a cache key writes it: its SQL as ``dialect`` compiles it, then every bound value exact, read
+    from this request's statement (an app may change a bound value between requests, in place or by ``callable_``, and
+    SQLAlchemy 2.1 keeps one ``.params()`` gives on the statement, handed over with its cache key);
+    None for a value with no exact text. The SQL is compiled once per shape (SQLAlchemy's cache key, which leaves the
+    values out) and kept in ``_COMPILED``; a statement SQLAlchemy cannot key is compiled each time. MEASURED (#666):
+    a total's statement of three conditions on SQLite, 64 us to compile against 11 us to read from the cache."""
+    key = statement._generate_cache_key()  # pyright: ignore[reportPrivateUsage]  # the key SQLAlchemy's own cache uses
+    if key is None:  # an element that declares no cache key
+        compiled = statement.compile(dialect=dialect)
+        return _written(compiled, compiled.params)
+    kept = ('cache key', dialect, key.key)
+    compiled = _COMPILED.get(kept)
+    if compiled is None:
+        compiled = _COMPILED[kept] = statement.compile(dialect=dialect, cache_key=key)
+    # SQLAlchemy 2.1 keeps a value `.params()` gives on the statement and hands it over with the key; 2.0's key has none
+    given = cast('Mapping[str, object] | None', getattr(key, 'params', None))
+    values = compiled.construct_params(given, extracted_parameters=key.bindparams)
+    return _written(compiled, cast('Mapping[str, object]', values))  # typed optional, it always returns a dict
+
+
+def _written(compiled: Compiled, values: Mapping[str, object]) -> str | None:
+    """The SQL and the bound values of a key's statement, the values in name order and exact; None for one without."""
+    exact = exact_json(sorted(values.items(), key=lambda item: item[0]))
+    return None if exact is None else f'{compiled} {exact}'
 
 
 def note_untested(dialect: Dialect) -> None:

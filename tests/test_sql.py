@@ -60,6 +60,7 @@ from sqlalchemy import Unicode
 from sqlalchemy import UnicodeText
 from sqlalchemy import Uuid
 from sqlalchemy import and_
+from sqlalchemy import bindparam
 from sqlalchemy import case
 from sqlalchemy import cast
 from sqlalchemy import create_engine
@@ -804,6 +805,79 @@ async def test_the_async_fetch_keeps_two_scopes_apart_too_when_they_are_passed_t
         for team in ('red', 'green')
     ]
     assert totals == [2, 1]
+
+
+#: A base filter that keeps the row of id `first`, and the call that makes it keep the rows `first` and `first + 1`
+#: by changing a bound value of the filter the table was built with
+Widened = tuple[ColumnElement[bool], Callable[[], None]]
+
+
+def _a_list_changed_in_place(first: int) -> Widened:
+    allowed = [first]
+
+    def widen() -> None:
+        allowed[:] = [first, first + 1]
+
+    return people.c.id.in_(bindparam('allowed', allowed, expanding=True)), widen
+
+
+def _a_value_reassigned(first: int) -> Widened:
+    # a comparison keeps the app's own bindparam (`in_` would copy it, and the app's reassignment would change nothing)
+    upto = bindparam('upto', first)
+
+    def widen() -> None:
+        upto.value = first + 1
+
+    return and_(people.c.id >= first, people.c.id <= upto), widen
+
+
+def _a_value_a_callable_returns(first: int) -> Widened:
+    upto = [first]
+
+    def widen() -> None:
+        upto[0] = first + 1
+
+    return and_(people.c.id >= first, people.c.id <= bindparam('upto', callable_=lambda: upto[0], type_=Integer)), widen
+
+
+WIDENED = pytest.mark.parametrize(
+    'changed',
+    [_a_list_changed_in_place, _a_value_reassigned, _a_value_a_callable_returns],
+    ids=['list-changed-in-place', 'value-reassigned', 'callable'],
+)
+
+
+@WIDENED
+def test_a_base_filter_whose_bound_value_the_app_changes_is_counted_again(
+    changed: Callable[[int], Widened], session: Session
+):
+    """SPEC-C15.1, PRD-C15: the key covers the count's bound values as they are when it runs, so an app that changes
+    the value of its base filter between two requests (an expanding `IN` list changed in place, `bindparam.value`
+    reassigned, a `callable_`) gets the new total. A key that keeps the first request's values (a memo of the key's
+    text, or of the values with the compiled SQL) answers the total of row 1 for the page of rows 1 and 2."""
+    base_filter, widen = changed(1)
+    cached = SQLTable(people, COLUMNS, base_filter=base_filter, total_cache=TotalCache(ttl=60))
+    first = cached.fetch_sync(request(*ALL), session)
+    assert (first.recordsTotal, first.recordsFiltered, ids(first)) == (1, 1, [1])
+    widen()
+    second = cached.fetch_sync(request(*ALL), session)
+    assert (second.recordsTotal, second.recordsFiltered, ids(second)) == (2, 2, [1, 2])
+
+
+def test_a_value_set_by_params_keys_each_scope_and_base_filter_apart(session: Session):
+    """SPEC-C15.1, PRD-C15: a value given with `.params()` is part of the key, as any bound value: two scopes of one
+    `text()` that differ only in it never share a total, and a base filter whose value only `.params()` gives is
+    counted. SQLAlchemy 2.1 keeps such a value on the statement, not on its bind parameter, and hands it to the
+    compiled SQL apart (`CacheKey.params`): a key that reads the values from the bind parameters alone gives the second
+    scope the first one's total, and refuses the base filter for a missing value."""
+    scoped = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    totals = [
+        scoped.fetch_sync(request(*ALL), session, scope=text('id <= :upto').bindparams(upto=0).params(upto=upto))
+        for upto in (2, 4)
+    ]
+    assert [(answer.recordsTotal, len(ids(answer))) for answer in totals] == [(2, 2), (4, 4)]
+    filtered = SQLTable(people, COLUMNS, base_filter=text('id <= :upto').params(upto=2), total_cache=TotalCache(ttl=60))
+    assert filtered.fetch_sync(request(*ALL), session).recordsTotal == 2
 
 
 class _every_row(ColumnElement[bool]):  # noqa: N801
@@ -7942,6 +8016,25 @@ def test_one_options_cache_keeps_the_lists_of_each_scope_base_filter_and_column_
     assert len(active_read) == 2
     assert len(colour_read) == 2
     assert all('team' in statement and 'active' not in statement for statement in colour_read), colour_read
+
+
+@WIDENED
+@pytest.mark.usefixtures('item_rows')
+def test_a_base_filter_whose_bound_value_the_app_changes_is_listed_again(
+    changed: Callable[[int], Widened], session: Session
+):
+    """SPEC-C19.3, PRD-C19: a list is keyed by its statements with their bound values as they are when it is read, so
+    an app that widens its base filter from row 11 (`red`) to rows 11 and 12 (`reddish` too) by changing a bound value
+    in place gets the new list. A key that keeps the first request's values lists `red` alone, and would show a user
+    the values of rows a narrowed filter no longer lets them see."""
+    base_filter, widen = changed(11)
+    table = item_table(options=('colour',), base_filter=base_filter, options_cache=OptionsCache(ttl=60))
+    params = item_request(**PANE_OPTIONS)
+    assert listed(table.fetch_sync(params, session))['colour'] == [option('red')]
+    widen()
+    second = table.fetch_sync(params, session)
+    assert item_ids(second) == [1, 2]  # the spec's rows 1 and 2, ids 11 and 12
+    assert listed(second)['colour'] == [option('red'), option('reddish')]
 
 
 @pytest.mark.usefixtures('item_rows')
