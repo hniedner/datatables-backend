@@ -87,6 +87,8 @@ dev = [
     "starlette>=1.2",
     "zizmor>=1.32",
     "xenon>=0.9.3",
+    # vulture finds unused code: the dead-code hook of .pre-commit-config.yaml (#589)
+    "vulture>=2.16",
 ]
 # git-cliff computes the release version and notes (decision 009); release.yml and ci.yml run it with
 # `--only-group release` (scripts/check_release.py), and scripts/test_cliff_config.py runs it on every pytest leg. It
@@ -156,7 +158,7 @@ src = ["src", "tests", "scripts", "examples"]
 quote-style = "single"
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "ARG", "PL", "PERF", "S", "FURB", "T20", "FIX", "TD", "TC", "ANN401"]
+select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "ARG", "PL", "PERF", "S", "FURB", "T20", "FIX", "TD", "TC", "ANN401", "ERA"]
 
 [tool.ruff.lint.per-file-ignores]
 # The request and answer models name their fields as DataTables sends and reads them (recordsTotal, errorCode)
@@ -165,6 +167,8 @@ select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "A
 "examples/test_*.py" = ["S101", "PLR2004", "ANN401"]
 "scripts/trace_check.py" = ["T201"]
 "scripts/duplicate_check.py" = ["T201"]
+# The dead-code hook's whitelist: bare names of the package, which vulture reads and nothing runs
+"scripts/vulture_whitelist.py" = ["F821", "B018"]
 "scripts/check_commits.py" = ["S603", "S607", "T201"]
 "scripts/check_api.py" = ["S603", "S607", "T201"]
 "scripts/check_dist.py" = ["S603", "S607", "T201"]
@@ -472,5 +476,6 @@ forbidden_modules = [
 [tool.coverage.run]
 # The word-scan tests run the script as a subprocess, as its hooks do; this measures those runs too.
 patch = ["subprocess"]
-# The changed-line gate measures the scripts, not their tests.
-omit = ["*/scripts/test_*.py"]  # relative to each measured process's cwd, so a glob, not a path
+# The changed-line gate measures the scripts, not their tests, nor the dead-code hook's whitelist, which vulture reads
+# and nothing runs
+omit = ["*/scripts/test_*.py", "*/scripts/vulture_whitelist.py"]  # relative to each process's cwd: a glob, not a path

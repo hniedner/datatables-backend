@@ -25,6 +25,9 @@ requirements and milestones. Notes about the application this was derived from l
   layering of the Rules below (its contracts are in `pyproject.toml`); both run in pre-commit and CI's `lint` job.
 - `uv run --frozen pre-commit run complexity --all-files` fails on a block of the package above radon grade A
   (complexity 1 to 5; xenon), and CI's `lint` job runs the same hook.
+- `uv run --frozen pre-commit run dead-code --all-files` fails on unused code in the package (vulture at confidence
+  60); a name it must take as used goes into `scripts/vulture_whitelist.py` with its reason, and CI's `lint` job runs
+  the same hook. ruff's `ERA` refuses commented-out code.
 - `uv run pre-commit install` once per clone (it installs the pre-commit and commit-msg hooks);
   `uv run pre-commit run --all-files` runs every hook by hand.
 - `uv run pytest --cov=datatables_backend --cov=scripts --cov-branch --cov-report=xml && uv run diff-cover coverage.xml

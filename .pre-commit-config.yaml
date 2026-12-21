@@ -89,6 +89,23 @@ repos:
         language: system
         files: ^src/
         pass_filenames: false
+      # The dead-code gate (#589): no unused code in the package at vulture's confidence 60. The names vulture takes as
+      # used are, by their reason: a function a decorator hands to its library (SQLAlchemy's @compiles, Pydantic's
+      # validators and serializers) and a method that overrides one a library calls (@override); a class attribute
+      # SQLAlchemy reads (inherit_cache, cache_ok, supports_statement_cache, execution_ctx_cls) or Pydantic reads
+      # (model_config); and each name of scripts/vulture_whitelist.py, with its reason there.
+      - id: dead-code
+        name: no unused code in the package (vulture)
+        entry: uv run --frozen vulture
+        args:
+          - src/datatables_backend
+          - scripts/vulture_whitelist.py
+          - --min-confidence=60
+          - --ignore-decorators=@compiles,@model_validator,@field_serializer,@model_serializer,@override
+          - --ignore-names=inherit_cache,cache_ok,supports_statement_cache,execution_ctx_cls,model_config
+        language: system
+        files: ^(src/|scripts/vulture_whitelist\.py$)
+        pass_filenames: false
       - id: uv-lock
         name: uv.lock matches pyproject.toml
         entry: uv lock --check
