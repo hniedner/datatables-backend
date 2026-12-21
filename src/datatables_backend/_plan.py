@@ -40,6 +40,7 @@ from .cache import KeptList
 from .cache import check_at_least_one
 from .columns import Column
 from .columns import ColumnType
+from .columns import FullTextSearch
 from .columns import VectorSearch
 from .columns import VectorType
 from .protocol import ALL_ROWS
@@ -415,6 +416,10 @@ class Part:
     where: Literal['any', 'start', 'end']
 
 
+#: How one end of a ``Range`` compares: OpenSearch's ``range`` keys, and MongoDB's operators without their ``$``
+type Comparison = Literal['gte', 'gt', 'lte', 'lt']
+
+
 @dataclass(frozen=True)
 class Bound:
     """One end of a ``Range``."""
@@ -431,6 +436,15 @@ class Range:
     column: Column
     lower: Bound | None
     upper: Bound | None
+
+    def comparisons(self) -> list[tuple[Comparison, int | Decimal]]:
+        """Each end that is not open as its comparison and value, the lower first: ``gte`` or ``gt``, then ``lte`` or
+        ``lt``, as each end is included or not."""
+        ends: tuple[tuple[Bound | None, Comparison, Comparison], ...] = (
+            (self.lower, 'gte', 'gt'),
+            (self.upper, 'lte', 'lt'),
+        )
+        return [(included if end.included else excluded, end.value) for end, included, excluded in ends if end]
 
 
 @dataclass(frozen=True)
@@ -462,8 +476,71 @@ class Not:
         return self.node.column
 
 
+# -- rules every backend applies the same way ---
+
+
+#: The column classes that declare what one backend reads, as a message names them (``for_one_backend``)
+_FOR_ONE_BACKEND: dict[type[Column], str] = {}
+
+
+def for_one_backend(kind: type[Column], described: str) -> None:
+    """Record that ``kind`` declares what one backend reads, ``described`` as a message names it, so another backend
+    refuses it (``one_backend``) without importing that backend."""
+    _FOR_ONE_BACKEND[kind] = described
+
+
+def one_backend(column: Column) -> str | None:
+    """What ``column`` declares for one backend, as ``for_one_backend`` described it; None for a plain column."""
+    return next((_FOR_ONE_BACKEND[kind] for kind in type(column).__mro__ if kind in _FOR_ONE_BACKEND), None)
+
+
+def folds(column: Column) -> bool:
+    """Whether an exact match on the column ignores case, as far as the declaration says: not when it is declared
+    ``fold_case=False`` (a SearchPanes selection too, PRD-F47) or a hook transforms what is searched for, whose result
+    is then sent plain and the source decides (PRD-D21, PRD-F9). A backend adds what its source's type says."""
+    return column.fold_case and column.search_value is None
+
+
+def value_at(document: Mapping[str, object], path: str) -> object:
+    """``document[path]``, or the value at a dotted path through nested mappings (a document's sub-documents or a
+    JSON source's objects); None where it is missing."""
+    if path in document:
+        return document[path]
+    node = document
+    *parents, last = path.split('.')
+    for part in parents:
+        child = node.get(part)
+        if not isinstance(child, Mapping):
+            return None
+        node = cast('Mapping[str, object]', child)  # a JSON object's or a BSON document's keys are text
+    return node.get(last)
+
+
 #: One condition on one column
 type Filter = Contains | AnyEquals | AnyOneOf | Part | Range | Days | Empty | Not
+
+
+def by_kind[R](
+    node: Filter,
+    wrapper: Callable[[Not | Empty], R],
+    text: Callable[[Contains | Part], R],
+    values: Callable[[AnyEquals | AnyOneOf], R],
+    ranged: Callable[[Range | Days], R],
+) -> R:
+    """What the family of ``node``'s kind builds of it: every backend builds a filter by its kind, and this match and
+    each family of several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error,
+    not a runtime miss."""
+    match node:
+        case Not() | Empty():
+            return wrapper(node)
+        case Contains() | Part():
+            return text(node)
+        case Equals() | OneOf():
+            return values(node)
+        case Range() | Days():
+            return ranged(node)
+        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
+            assert_never(node)
 
 
 @dataclass(frozen=True)
@@ -499,6 +576,12 @@ class Plan:
     def filtered(self) -> bool:
         """Whether the request narrows the rows beyond the table's base filter and the scope."""
         return bool(self.filters) or self.ranked is not None
+
+    @property
+    def key_descending(self) -> bool:
+        """The unique key's direction, the tie-breaker of every order: its first applied entry's, ascending without
+        one (PRD-O3, PRD-O4), so a descending order is the exact reverse of the ascending one."""
+        return bool(self.order) and self.order[0].descending
 
     @property
     def by_rank(self) -> bool:
@@ -976,6 +1059,29 @@ def vector_declaration(vector_search: object) -> VectorSearch | None:
         f'vector_search must be a VectorSearch, not {type(vector_search).__name__}: pass '
         'VectorSearch(field, dimensions) for the vector column.'
     )
+
+
+def full_text_declaration(
+    full_text_search: object, vector_search: object, builds: str
+) -> FullTextSearch[object] | None:
+    """A table's ``full_text_search``, a ``FullTextSearch`` beside a vector declaration, or None (PRD-F50); ``builds``
+    ends the message with what the backend's callable builds from the text.
+
+    Raises:
+        TypeError: it is no ``FullTextSearch``, or it is declared without ``vector_search``.
+    """
+    if full_text_search is None:
+        return None
+    if not isinstance(full_text_search, FullTextSearch):
+        raise TypeError(
+            f'full_text_search must be a FullTextSearch, not {type(full_text_search).__name__}: pass '
+            f'FullTextSearch(query), query building {builds}'
+        )
+    if vector_search is None:
+        raise TypeError(
+            'full_text_search is fused with the nearest rows of a query vector: build the table with vector_search too.'
+        )
+    return full_text_search
 
 
 def read_query_text(text: object, *, declared: bool, vector: bool, ranked: bool) -> str | None:
@@ -2396,6 +2502,17 @@ def counts_asked(params: DTParams, *, filtered: bool) -> bool:
     filters something (PRD-R8)."""
     modes = params.searchPanes_options
     return modes is not None and modes.counted and filtered
+
+
+def last_pane_apart[C](request: Plan, built: Sequence[tuple[Filter | Group, C]]) -> tuple[str, C, list[C]] | None:
+    """The pane ``searchPanesLast`` names (PRD-R8): its key, the clause of its selection, and every other clause of the
+    request, its own list's counts being read without the selection; each clause of ``built`` beside the plan's node it
+    was built from. None when it names no pane holding a value."""
+    if request.last_pane is None:
+        return None
+    key, node = request.last_pane
+    selection = next(clause for each, clause in built if each is node)
+    return key, selection, [clause for each, clause in built if each is not node]
 
 
 def _exact(value: object) -> object:

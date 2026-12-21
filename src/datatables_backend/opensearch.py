@@ -122,6 +122,7 @@ from ._plan import draw_window
 from ._plan import extension_lists
 from ._plan import fused
 from ._plan import kept_list
+from ._plan import last_pane_apart
 from ._plan import listing
 from ._plan import lost_rows
 from ._plan import mistake
@@ -135,6 +136,7 @@ from ._plan import read_query_text
 from ._plan import refused
 from ._plan import refused_with_counts
 from ._plan import too_many_rows
+from ._plan import value_at
 from .cache import AsyncTotalStore
 from .cache import AsyncWaits
 from .cache import KeptList
@@ -151,6 +153,7 @@ from .cache import drive
 from .cache import exact_json
 from .cache import lists_of
 from .cache import require_sync_store
+from .cache import stored_total
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
@@ -1005,7 +1008,8 @@ class SearchTable:
         # A query vector filters: its count is the draw's, the total is counted, and so are the panes (PRD-F49, PRD-R8)
         filters = request.filtered or vector is not None
         asked = counts_asked(params, filtered=filters)
-        last_pane = _last_pane(request, [*limits, *listed], clauses)
+        apart = last_pane_apart(request, clauses)
+        last_pane = None if apart is None else (apart[0], apart[1], all_of([*limits, *listed, *apart[2]]))
         filtered = count if filters else None
         nearest = None if vector is None else self._nearest((vector, text), must, last_pane, (request, lists))
         return _Request(
@@ -1104,17 +1108,13 @@ class SearchTable:
         """``recordsTotal``: ``filtered`` when the request filters nothing, else the store's, else a count of the
         limits. Every total not read from the store is written to it: the page's on each request that filters
         nothing, and a count's."""
-        if request.count is None:
-            total = filtered
-        else:
-            key = self._key(waits, request.key)
-            cached = await waits.read_total(self._total_cache, key) if self._total_cache is not None and key else None
-            if cached is not None:
-                return cached
-            total = self._count(await waits.count(index=self._index, body=request.count))
-        if self._total_cache is not None and (key := self._key(waits, request.key)):
-            await waits.write_total(self._total_cache, key, total)
-        return total
+        body = request.count
+
+        async def count() -> int:
+            return filtered if body is None else self._count(await waits.count(index=self._index, body=body))
+
+        key = self._key(waits, request.key) if self._total_cache is not None else None
+        return await stored_total(waits, self._total_cache, key, count, fresh=body is None)
 
     def _key(self, waits: _Waits, sent: str | None, facts: str = '') -> str | None:
         """The cache key of what is ``sent`` (its exact JSON), whose documents (``waits.identity``) and from which
@@ -1330,7 +1330,7 @@ class SearchTable:
     def _row(self, hit: Hit) -> dict[str, object]:
         source = hit.get('_source') or {}
         return {
-            column.name: hit.get(DOCUMENT_ID) if column.source == DOCUMENT_ID else _get(source, column.source)
+            column.name: hit.get(DOCUMENT_ID) if column.source == DOCUMENT_ID else value_at(source, column.source)
             for column in self._columns
         }
 
@@ -1349,36 +1349,7 @@ def _ask_field_mapping(client: VectorMappingClient | AsyncVectorMappingClient, i
     return cast('PlainMappings', client.indices).get_field_mapping(index=index, fields=field)
 
 
-# -- the pane changed last (PRD-R8) ---
-
-
-def _last_pane(
-    request: Plan, limits: Sequence[Query], clauses: Sequence[tuple[Filter | Group, Query]]
-) -> tuple[str, Query, Query] | None:
-    """The pane ``searchPanesLast`` names: its key, the clause of its selection and the search's query without it,
-    ``limits`` and the other ``clauses``, each with the plan's node it was built from."""
-    if request.last_pane is None:
-        return None
-    key, node = request.last_pane
-    selection = next(clause for each, clause in clauses if each is node)
-    return key, selection, all_of([*limits, *(clause for each, clause in clauses if each is not node)])
-
-
 # -- rows and answers ---
-
-
-def _get(source: Mapping[str, object], path: str) -> object:
-    """``source[path]``, or the value at a dotted path through nested objects."""
-    if path in source:
-        return source[path]
-    node = source
-    *parents, last = path.split('.')
-    for part in parents:
-        child = node.get(part)
-        if not isinstance(child, Mapping):
-            return None
-        node = cast('Mapping[str, object]', child)  # a JSON object's keys are text
-    return node.get(last)
 
 
 def partial_answer(answer: object, *, index: str) -> bool:

@@ -5,14 +5,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from typing import cast
 
+from .._plan import full_text_declaration
 from .._plan import vector_declaration
-from ..columns import FullTextSearch
-from ..columns import VectorSearch
 from .columns import DOCUMENT_ID
 from .query import Query
 from .query import all_of
+
+if TYPE_CHECKING:
+    from ..columns import FullTextSearch
+    from ..columns import VectorSearch
 
 #: A draw: the search of the nearest documents, and with a query text the search of its matches, whose ids are fused
 #: with the nearest ones (PRD-F50)
@@ -161,18 +165,12 @@ def engine_full_text(
         TypeError: it is no ``FullTextSearch``, it is declared without ``vector_search``, or its ``query`` raises or
             returns no mapping.
     """
-    if full_text_search is None:
+    found = full_text_declaration(
+        full_text_search, vector_search, "a query from the text, such as {'match': {'title': text}}."
+    )
+    if found is None:
         return None
-    if not isinstance(full_text_search, FullTextSearch):
-        raise TypeError(
-            f'full_text_search must be a FullTextSearch, not {type(full_text_search).__name__}: pass '
-            "FullTextSearch(query), query building a query from the text, such as {'match': {'title': text}}."
-        )
-    if vector_search is None:
-        raise TypeError(
-            'full_text_search is fused with the nearest rows of a query vector: build the table with vector_search too.'
-        )
-    declared = cast('FullTextSearch[Mapping[str, object]]', full_text_search)
+    declared = cast('FullTextSearch[Mapping[str, object]]', found)
     _ = text_query(declared, 'text')
     return declared
 

@@ -72,6 +72,8 @@ dev = [
     "fastapi>=0.133",
     "httpx2>=2.16",
     "hypothesis>=6.100",
+    # import-linter checks the layering of the imports (#589)
+    "import-linter>=2.18",
     "opensearch-py[async]>=2.6",
     "pre-commit>=4.7",
     "pytest>=8.3",
@@ -257,6 +259,177 @@ reportUnknownVariableType = "warning"
 reportUnnecessaryTypeIgnoreComment = "warning"
 reportUnusedCallResult = "warning"
 reportUnusedParameter = "warning"
+
+# The layering gate (#589 item 4), `lint-imports`: what CLAUDE.md's Rules say of the imports, as forbidden imports. Two
+# rules are the install-isolation job's, which imports each module with one extra installed: the package's
+# `__init__` (a source here would take in every module below it) and `sqlalchemy.ext.asyncio` under TYPE_CHECKING
+# only (grimp counts those imports too). That job also checks that the core needs Pydantic alone.
+[tool.importlinter]
+root_package = "datatables_backend"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "The core imports no backend and none of their packages"
+type = "forbidden"
+source_modules = [
+    "datatables_backend.protocol",
+    "datatables_backend.columns",
+    "datatables_backend._plan",
+    "datatables_backend.rows",
+    "datatables_backend.cache",
+    "datatables_backend.tables",
+    "datatables_backend._backends",
+]
+forbidden_modules = [
+    "datatables_backend.sqlalchemy",
+    "sqlalchemy",
+    "greenlet",
+    "datatables_backend.django",
+    "django",
+    "datatables_backend.opensearch",
+    "datatables_backend._opensearch",
+    "datatables_backend.elasticsearch",
+    "opensearchpy",
+    "elasticsearch",
+    "elastic_transport",
+    "datatables_backend.mongodb",
+    "pymongo",
+    "bson",
+    "gridfs",
+    "datatables_backend.fastapi",
+    "fastapi",
+    "starlette",
+]
+
+[[tool.importlinter.contracts]]
+name = "SQLAlchemy's backend imports no other backend or its packages"
+type = "forbidden"
+source_modules = [
+    "datatables_backend.sqlalchemy",
+]
+forbidden_modules = [
+    "datatables_backend.django",
+    "django",
+    "datatables_backend.opensearch",
+    "datatables_backend._opensearch",
+    "datatables_backend.elasticsearch",
+    "opensearchpy",
+    "elasticsearch",
+    "elastic_transport",
+    "datatables_backend.mongodb",
+    "pymongo",
+    "bson",
+    "gridfs",
+    "datatables_backend.fastapi",
+    "fastapi",
+    "starlette",
+]
+
+[[tool.importlinter.contracts]]
+name = "Django's backend imports SQLAlchemy's public module and no other backend"
+type = "forbidden"
+source_modules = [
+    "datatables_backend.django",
+]
+forbidden_modules = [
+    "datatables_backend.opensearch",
+    "datatables_backend._opensearch",
+    "datatables_backend.elasticsearch",
+    "opensearchpy",
+    "elasticsearch",
+    "elastic_transport",
+    "datatables_backend.mongodb",
+    "pymongo",
+    "bson",
+    "gridfs",
+    "datatables_backend.fastapi",
+    "fastapi",
+    "starlette",
+]
+
+[[tool.importlinter.contracts]]
+name = "The search engines' backend imports no other backend, and no client library"
+type = "forbidden"
+source_modules = [
+    "datatables_backend.opensearch",
+    "datatables_backend._opensearch",
+    "datatables_backend.elasticsearch",
+]
+forbidden_modules = [
+    "datatables_backend.sqlalchemy",
+    "sqlalchemy",
+    "greenlet",
+    "datatables_backend.django",
+    "django",
+    "datatables_backend.mongodb",
+    "pymongo",
+    "bson",
+    "gridfs",
+    "datatables_backend.fastapi",
+    "fastapi",
+    "starlette",
+    "opensearchpy",
+    "elasticsearch",
+    "elastic_transport",
+]
+
+[[tool.importlinter.contracts]]
+name = "MongoDB's backend imports no other backend or its packages"
+type = "forbidden"
+source_modules = [
+    "datatables_backend.mongodb",
+]
+forbidden_modules = [
+    "datatables_backend.sqlalchemy",
+    "sqlalchemy",
+    "greenlet",
+    "datatables_backend.django",
+    "django",
+    "datatables_backend.opensearch",
+    "datatables_backend._opensearch",
+    "datatables_backend.elasticsearch",
+    "opensearchpy",
+    "elasticsearch",
+    "elastic_transport",
+    "datatables_backend.fastapi",
+    "fastapi",
+    "starlette",
+]
+
+[[tool.importlinter.contracts]]
+name = "The FastAPI adapter imports no backend or its packages"
+type = "forbidden"
+source_modules = [
+    "datatables_backend.fastapi",
+]
+forbidden_modules = [
+    "datatables_backend.sqlalchemy",
+    "sqlalchemy",
+    "greenlet",
+    "datatables_backend.django",
+    "django",
+    "datatables_backend.opensearch",
+    "datatables_backend._opensearch",
+    "datatables_backend.elasticsearch",
+    "opensearchpy",
+    "elasticsearch",
+    "elastic_transport",
+    "datatables_backend.mongodb",
+    "pymongo",
+    "bson",
+    "gridfs",
+]
+
+[[tool.importlinter.contracts]]
+name = "A private package never imports its public module"
+type = "forbidden"
+source_modules = [
+    "datatables_backend._opensearch",
+]
+forbidden_modules = [
+    "datatables_backend.opensearch",
+    "datatables_backend.elasticsearch",
+]
 
 [tool.coverage.run]
 # The word-scan tests run the script as a subprocess, as its hooks do; this measures those runs too.

@@ -109,6 +109,7 @@ from ._plan import AnyEquals
 from ._plan import AnyOneOf
 from ._plan import Bound
 from ._plan import Capabilities
+from ._plan import Comparison
 from ._plan import Contains
 from ._plan import Counted
 from ._plan import Days
@@ -126,6 +127,7 @@ from ._plan import Plan
 from ._plan import Range
 from ._plan import bounded_count
 from ._plan import bounded_length
+from ._plan import by_kind
 from ._plan import check_declaration
 from ._plan import check_max_filtered_count
 from ._plan import check_max_options
@@ -140,11 +142,15 @@ from ._plan import declared_key
 from ._plan import draw_window
 from ._plan import extension_lists
 from ._plan import filter_needs
+from ._plan import folds
+from ._plan import full_text_declaration
 from ._plan import fused
 from ._plan import kept_list
+from ._plan import last_pane_apart
 from ._plan import listing
 from ._plan import lost_rows
 from ._plan import mistake
+from ._plan import one_backend
 from ._plan import option_lists
 from ._plan import plan
 from ._plan import query_vector
@@ -171,10 +177,10 @@ from .cache import drive
 from .cache import exact_json
 from .cache import lists_of
 from .cache import require_sync_store
+from .cache import stored_total
 from .columns import Column  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
 from .columns import FullTextSearch  # run time, as Column
 from .columns import VectorSearch  # run time, as Column
-from .opensearch import IndexColumn  # loads no OpenSearch client library
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
@@ -1033,8 +1039,9 @@ class SQLTable:
             nearest, page = self._nearest(vector, filtered_rows, request, dialect, window)
             nearest = self._with_text(nearest, filtered_rows, dialect, text)
             ranking = None
-        last_key, last = request.last_pane or (None, None)
-        without_last = [*(condition for node, condition in built if node is not last), *listed]
+        apart = last_pane_apart(request, built)
+        last_key = None if apart is None else apart[0]
+        without_last = conditions if apart is None else [*apart[2], *listed]
         # With a query vector the counts are taken within a draw's keys (PRD-R8): the request's, and in the list of
         # the pane `searchPanesLast` names, the pane's own draw without its selection
         within = [] if vector is None else [self._in_draw(dialect)]
@@ -1296,7 +1303,7 @@ class SQLTable:
         """The user's order with NULL as the lowest value, then the unique key (the declared one, else the primary
         key) in the direction of the first entry: the same rows come in the same order, a tie never splits across
         pages, and a descending order is the exact reverse of the ascending one."""
-        descending = bool(request.order) and request.order[0].descending
+        descending = request.key_descending
         ordered = [self._sql(item.column) for item in request.order]
         for column, item in zip(ordered, request.order, strict=True):
             stmt = stmt.order_by(self._by(column, item.descending, dialect))
@@ -1450,14 +1457,12 @@ class SQLTable:
         with a query vector the number of rows the draw keeps (PRD-F49). All rows of an unfiltered request are counted
         afresh, as their count decides the answer."""
         key = await self._total_key(waits, statements.total) if self._total_cache is not None else None
-        store = self._total_cache if key is not None else None
-        key = key or ''
+
+        async def count() -> int:
+            return (await waits.execute(statements.total)).scalar_one()
+
         fresh = statements.unfiltered and statements.all_rows
-        total = await waits.read_total(store, key) if store is not None and not fresh else None
-        if total is None:
-            total = (await waits.execute(statements.total)).scalar_one()
-            if store is not None:
-                await waits.write_total(store, key, total)
+        total = await stored_total(waits, self._total_cache, key, count, fresh=fresh)
         if statements.nearest is not None:
             drawn = await self._draw(waits, statements.nearest)
             return total, len(drawn), drawn
@@ -2111,17 +2116,9 @@ def _full_text_query(full_text_search: object, vector_search: VectorSearch | Non
         TypeError: it is no ``FullTextSearch``, it is declared without ``vector_search``, or its ``query`` raises or
             returns no pair of SQL expressions.
     """
+    full_text_search = full_text_declaration(full_text_search, vector_search, '(match condition, score) from the text.')
     if full_text_search is None:
         return None
-    if not isinstance(full_text_search, FullTextSearch):
-        raise TypeError(
-            f'full_text_search must be a FullTextSearch, not {type(full_text_search).__name__}: pass '
-            'FullTextSearch(query), query building (match condition, score) from the text.'
-        )
-    if vector_search is None:
-        raise TypeError(
-            'full_text_search is fused with the nearest rows of a query vector: build the table with vector_search too.'
-        )
     try:
         built: object = full_text_search.query(bindparam(_QUERY_TEXT, type_=String()))
     except Exception as error:
@@ -2419,13 +2416,14 @@ def _check_base_filter(base_filter: object) -> _Limit | None:
 
 
 def _check_columns(columns: Sequence[Column]) -> None:
-    """Raise ``SchemaError`` for the first column, in order, that is an ``IndexColumn`` or has an empty or blank
-    ``name`` or ``field``. One loop, so a table with two bad columns names the first column's mistake first."""
+    """Raise ``SchemaError`` for the first column, in order, that declares what another backend reads (an
+    ``IndexColumn``) or has an empty or blank ``name`` or ``field``. One loop, so a table with two bad columns names the
+    first column's mistake first."""
     for column in columns:
-        if isinstance(column, IndexColumn):
+        if (described := one_backend(column)) is not None:
             raise SchemaError(
-                f'The column "{column.name}" is an IndexColumn, which declares an OpenSearch field, and a SQL '
-                f'table ignores what it adds. Declare it as Column("{column.name}", ...) instead.'
+                f'The column "{column.name}" is {described}, and a SQL table ignores what it adds. Declare it as '
+                f'Column("{column.name}", ...) instead.'
             )
         check_name(column)  # before the missing-column check, which cannot say what an empty name is
 
@@ -2600,24 +2598,18 @@ def _is_text(column: _Expr) -> bool:
 
 
 def _condition(node: Filter, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
-    """One condition on its column: the kind of ``node`` picks the family of conditions that builds it. This match and
-    each family of several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error,
-    not a runtime miss.
+    """One condition on its column, built by the family of its kind (``by_kind``).
 
     Raises:
         InvalidFilterError: a number of the condition is one the column cannot be compared with (``_number``).
     """
-    match node:
-        case Not() | Empty():
-            return _wrapper_condition(node, column, dialect)
-        case Contains() | Part():
-            return _text_condition(node, column, dialect)
-        case Equals() | OneOf():
-            return _values_condition(node, column, dialect)
-        case Range() | Days():
-            return _range_condition(node, column, dialect)
-        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
-            assert_never(node)
+    return by_kind(
+        node,
+        lambda wrapper: _wrapper_condition(wrapper, column, dialect),
+        lambda text: _text_condition(text, column, dialect),
+        lambda values: _values_condition(values, column, dialect),
+        lambda ranged: _range_condition(ranged, column, dialect),
+    )
 
 
 def _wrapper_condition(node: Not | Empty, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
@@ -2702,7 +2694,9 @@ def _range_condition(node: Range | Days, column: _Expr, dialect: Dialect) -> Col
             several = node.lower is not None and node.upper is not None  # the two values of a `between`
             lower, upper = _whole_bounds(node, column)
             return _between(
-                column, lower, upper, lambda value: _number(column, value, node.column, dialect, listed=several)
+                column,
+                replace(node, lower=lower, upper=upper).comparisons(),
+                lambda value: _number(column, value, node.column, dialect, listed=several),
             )
         case Days():
             return _days(column, node.start, node.end)
@@ -2948,16 +2942,20 @@ def _empty(column: _Expr, declared: ColumnType, dialect: Dialect) -> ColumnEleme
 
 
 def _between(
-    column: _Expr, lower: Bound | None, upper: Bound | None, value: Callable[[int | Decimal], _Compared]
+    column: _Expr, comparisons: Sequence[tuple[Comparison, int | Decimal]], value: Callable[[int | Decimal], _Compared]
 ) -> ColumnElement[bool]:
-    """The column lies between the bounds, each included or not as it says; one of them may be open. ``value``
-    gives a bound's value as the column compares it."""
-    parts: list[ColumnElement[bool]] = []
-    if lower is not None:
-        parts.append(column >= value(lower.value) if lower.included else column > value(lower.value))
-    if upper is not None:
-        parts.append(column <= value(upper.value) if upper.included else column < value(upper.value))
-    return _all_of(column, parts)
+    """The column lies between the bounds, each compared as it says (``Range.comparisons``); one of them may be open.
+    ``value`` gives a bound's value as the column compares it."""
+    return _all_of(column, [_COMPARED[comparison](column, value(bound)) for comparison, bound in comparisons])
+
+
+#: Each end's comparison as SQLAlchemy writes it
+_COMPARED: dict[Comparison, Callable[[_Expr, _Compared], ColumnElement[bool]]] = {
+    'gte': lambda column, bound: column >= bound,
+    'gt': lambda column, bound: column > bound,
+    'lte': lambda column, bound: column <= bound,
+    'lt': lambda column, bound: column < bound,
+}
 
 
 def _all_of(column: _Expr, parts: list[ColumnElement[bool]]) -> ColumnElement[bool]:
@@ -2977,7 +2975,7 @@ def _folds(declared: Column, column: _Expr) -> bool:
     A column with a type of its own (a ``TypeDecorator``, SQLAlchemy's ``Uuid``) is never folded: such a type
     converts values and compares them in its own way, which a fold would bypass. Neither is an expression declared
     without a type, which the library cannot know to be text."""
-    return declared.fold_case and declared.search_value is None and isinstance(column.type, (String, *_NO_TEXT))
+    return folds(declared) and isinstance(column.type, (String, *_NO_TEXT))
 
 
 #: The SQL types of a column that holds no text and has no conversion of its own: a number, a boolean, a date or a time,

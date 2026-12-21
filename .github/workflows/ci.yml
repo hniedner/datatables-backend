@@ -43,6 +43,8 @@ jobs:
       - run: uv run --frozen ruff format --check .
       - run: uv run --frozen ruff check .
       - run: uv run --frozen python scripts/trace_check.py
+      # The layering gate (#589), configured in pyproject.toml
+      - run: uv run --frozen lint-imports
 
   types:
     runs-on: ubuntu-latest
@@ -231,7 +233,7 @@ jobs:
           from importlib.metadata import distribution, packages_distributions
           extra = os.environ['EXTRA']
           backend = extra.removesuffix('-async')  # an async extra adds packages to its backend's module
-          modules = ('protocol', 'columns', '_plan', 'rows', 'cache', 'tables')
+          modules = ('protocol', 'columns', '_plan', 'rows', 'cache', 'tables', '_backends')
           core = ['datatables_backend', *(f'datatables_backend.{m}' for m in modules)]
           for module in core if extra == 'core' else [*core, f'datatables_backend.{backend}']:
               importlib.import_module(module)

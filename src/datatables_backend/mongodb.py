@@ -69,6 +69,7 @@ from ._plan import Plan
 from ._plan import Range
 from ._plan import bounded_count
 from ._plan import bounded_length
+from ._plan import by_kind
 from ._plan import check_declaration
 from ._plan import check_max_filtered_count
 from ._plan import check_max_options
@@ -78,7 +79,9 @@ from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
 from ._plan import extension_lists
+from ._plan import folds
 from ._plan import kept_list
+from ._plan import last_pane_apart
 from ._plan import listing
 from ._plan import option_lists
 from ._plan import plan
@@ -87,6 +90,7 @@ from ._plan import ranked_keys
 from ._plan import ranked_rows
 from ._plan import refused
 from ._plan import too_many_rows
+from ._plan import value_at
 from ._plan import without_trailing_zeros
 from .cache import AsyncTotalStore
 from .cache import AsyncWaits
@@ -102,6 +106,7 @@ from .cache import check_total_cache
 from .cache import drive
 from .cache import lists_of
 from .cache import require_sync_store
+from .cache import stored_total
 from .columns import Column
 from .columns import ColumnType
 from .protocol import ALL_ROWS
@@ -499,10 +504,8 @@ class MongoTable:
             'skip': params.start,
             'limit': params.length,  # all rows: `_all_rows` sets it from the filtered count
         }
-        last_pane = None
-        if request.last_pane is not None:
-            key, selection = request.last_pane
-            last_pane = key, [*limits, *(clause for node, clause in compiled if node is not selection), *listed]
+        apart = last_pane_apart(request, compiled)
+        last_pane = None if apart is None else (apart[0], [*limits, *apart[2], *listed])
         return _Request(
             find=find,
             within=_and(limits),
@@ -555,21 +558,16 @@ class MongoTable:
         """``recordsFiltered`` and ``recordsTotal``. A request that filters nothing counts once, and that count is
         written to the total store; one that filters counts its whole filter, at most one match past a bound (PRD-C20),
         and takes the total from the store, else counts the limits and writes it."""
+
+        async def count() -> int:
+            return await waits.count(self._collection, request.within)
+
         if not request.filtered:
-            total = await waits.count(self._collection, request.within)
-            if self._total_cache is not None and request.key is not None:
-                await waits.write_total(self._total_cache, request.key, total)
+            total = await stored_total(waits, self._total_cache, request.key, count, fresh=True)
             return total, total
         limit = None if self._bound is None else self._bound + 1
         filtered = await waits.count(self._collection, request.find['filter'], limit)
-        if self._total_cache is None or request.key is None:  # no key: a client no weak reference follows
-            return filtered, await waits.count(self._collection, request.within)
-        cached = await waits.read_total(self._total_cache, request.key)
-        if cached is not None:
-            return filtered, cached
-        total = await waits.count(self._collection, request.within)
-        await waits.write_total(self._total_cache, request.key, total)
-        return filtered, total
+        return filtered, await stored_total(waits, self._total_cache, request.key, count)
 
     async def _with_lists(self, response: DTResponse, request: _Request, waits: _Waits) -> DTResponse:
         """``response`` with the option lists it carries (PRD-R8): a refusal ColumnControl's only. SearchPanes' counts
@@ -631,7 +629,7 @@ class MongoTable:
         return Counted(list(values.items()), empty, over=len(groups) >= _group_limit(column, self._max_options))
 
     def _row(self, document: Mapping[str, object]) -> dict[str, object]:
-        return {column.name: _cell(column, _get(document, column.source)) for column in self._columns}
+        return {column.name: _cell(column, value_at(document, column.source)) for column in self._columns}
 
 
 # -- a ranked list of keys (PRD-F48, PRD-O9) ---
@@ -805,7 +803,9 @@ class _Ranking:
             for form in _forms(key):
                 _ = first.setdefault(form, key)
         rows = ranked_rows(
-            found, self.ranked, lambda document: first.get(_ranked_value(_get(document, self.field)), _ANOTHER_SPELLING)
+            found,
+            self.ranked,
+            lambda document: first.get(_ranked_value(value_at(document, self.field)), _ANOTHER_SPELLING),
         )
         start, length = window
         return rows[start : start + length]
@@ -978,12 +978,6 @@ def _and(clauses: Sequence[_Query]) -> _Query:
     return {'$and': list(clauses)} if clauses else {}
 
 
-def _folds(column: Column) -> bool:
-    """Whether an exact match ignores case: not when the column is declared ``fold_case=False`` (a SearchPanes
-    selection is too, PRD-F47) or a hook transforms what is searched for (PRD-D21, PRD-F9)."""
-    return column.fold_case and column.search_value is None
-
-
 def _pattern(value: str, *, start: bool, end: bool) -> str:
     """``value`` as a pattern that matches it and nothing else, anchored at the ``start`` and the ``end`` of the whole
     string by ``\\A`` and ``\\z``: ``^``, ``$`` and ``\\Z`` also match at a line's end (MEASURED 2026-12-17). Python's
@@ -1033,19 +1027,8 @@ def _one_element(field: str, ops: _Query) -> list[_Query]:
 
 
 def _filter_clause(node: Filter) -> _Query:
-    """The clause of one filter: the kind of ``node`` picks the family that builds it, and ``assert_never`` makes a
-    kind the plan gains and no arm handles a type error."""
-    match node:
-        case Not() | Empty():
-            return _wrapper_clause(node)
-        case Contains() | Part():
-            return _text_clause(node)
-        case Equals() | OneOf():
-            return _values_clause(node)
-        case Range() | Days():
-            return _range_clause(node)
-        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
-            assert_never(node)
+    """The clause of one filter, built by the family of its kind (``by_kind``)."""
+    return by_kind(node, _wrapper_clause, _text_clause, _values_clause, _range_clause)
 
 
 def _wrapper_clause(node: Not | Empty) -> _Query:
@@ -1158,7 +1141,7 @@ def _equals_clause(node: AnyEquals) -> _Query:
             return _number_equals(field, node.value)
         case 'boolean':
             return {field: {'$eq': node.value}}
-        case 'string' if _folds(node.column):
+        case 'string' if folds(node.column):
             return _matches(field, str(node.value), start=True, end=True)
         case 'string':  # the hook's result, or the text, as it is (PRD-D15, PRD-D21)
             return {field: {'$eq': node.value}}
@@ -1182,7 +1165,7 @@ def _listed(node: AnyOneOf) -> list[_Query]:
             return [_days_clause(field, *day_bounds(day)) for day in node.values]
         case 'number':
             return [_number_in(field, node.values)]
-        case 'string' if _folds(node.column):
+        case 'string' if folds(node.column):
             return [{field: {'$in': [Regex(_pattern(str(value), start=True, end=True), 'i') for value in node.values]}}]
         case _:
             return [{field: {'$in': list(node.values)}}]
@@ -1265,24 +1248,17 @@ def _number_range(node: Range) -> _Query:
     number is compared as a Decimal128 with the field's ints, longs and Decimal128s and as its nearest double with its
     doubles, as ``_number_in`` compares a list."""
     field = node.column.source
-    bounds = [
-        (bound, op)
-        for bound, op in (
-            (node.lower, '$gte' if node.lower is not None and node.lower.included else '$gt'),
-            (node.upper, '$lte' if node.upper is not None and node.upper.included else '$lt'),
-        )
-        if bound is not None
-    ]
-    if all(_whole(bound.value) is not None for bound, _ in bounds):
-        return {field: {op: _whole(bound.value) for bound, op in bounds}}
+    bounds = [(f'${comparison}', value) for comparison, value in node.comparisons()]
+    if all(_whole(value) is not None for _, value in bounds):
+        return {field: {op: _whole(value) for op, value in bounds}}
     decimal: _Query = {'$type': list(_EXACT_NUMBERS)}
     binary: _Query = {'$type': 'double'}
-    for bound, op in bounds:
-        whole = _whole(bound.value)
+    for op, value in bounds:
+        whole = _whole(value)
         if whole is not None:
             decimal[op] = binary[op] = whole
             continue
-        exact = Decimal(bound.value)
+        exact = Decimal(value)
         binary[op] = float(exact)
         decimal_op, decimal_bound = _decimal_bound(exact, op)
         decimal[decimal_op] = decimal_bound
@@ -1310,25 +1286,11 @@ def _sort(request: Plan, key: tuple[Column, ...]) -> list[tuple[str, int]]:
     there is none (PRD-O4). A field is named once, by its first entry: PyMongo keeps the last pair of a field, so a
     key on a field the order names (``_id`` under a column that reads it) would undo the direction asked for. MongoDB
     sorts a missing or null value lowest, as PRD-O2 asks."""
-    descending = bool(request.order) and request.order[0].descending
+    descending = request.key_descending
     entries = [(item.column.source, item.descending) for item in request.order]
     entries += [(column.source, descending) for column in key]
     first = dict(reversed(entries))  # each field with its first entry's direction, in the order of its first entry
     return [(field, -1 if first.pop(field) else 1) for field, _ in entries if field in first]
-
-
-def _get(document: Mapping[str, object], path: str) -> object:
-    """``document[path]``, or the value at a dotted path through sub-documents; None where it is missing."""
-    if path in document:
-        return document[path]
-    node = document
-    *parents, last = path.split('.')
-    for part in parents:
-        child = node.get(part)
-        if not isinstance(child, Mapping):
-            return None
-        node = cast('Mapping[str, object]', child)  # a BSON document's keys are text
-    return node.get(last)
 
 
 def _plain(value: object) -> object:

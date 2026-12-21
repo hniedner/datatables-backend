@@ -24,10 +24,11 @@ from .._plan import Part
 from .._plan import Plan
 from .._plan import Range
 from .._plan import TextOneOf
+from .._plan import by_kind
 from .._plan import day_bounds
+from .._plan import folds
 from .._plan import mistake
 from .columns import IndexColumn
-from .columns import folds_case
 from .columns import keyword_field
 from .columns import text_kind
 from .columns import type_of
@@ -158,7 +159,7 @@ def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = Fa
 
 def _term(column: Column, field: str, value: str) -> Query:
     """The whole string equals ``value``, in any case where the column folds."""
-    if not folds_case(column):
+    if not folds(column):
         return {'term': {field: value}}
     return _regexp(field, '', value, '') or {'term': {field: {'value': value, 'case_insensitive': True}}}
 
@@ -201,20 +202,8 @@ def compile_node(node: Filter | Group) -> Query:
 
 
 def _filter_clause(node: Filter) -> Query:
-    """The clause of one filter: the kind of ``node`` picks the family that builds it. This match and each family of
-    several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error, not a runtime
-    miss."""
-    match node:
-        case Not() | Empty():
-            return _wrapper_clause(node)
-        case Contains() | Part():
-            return _text_clause(node)
-        case Equals() | OneOf():
-            return _values_clause(node)
-        case Range() | Days():
-            return _range_clause(node)
-        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
-            assert_never(node)
+    """The clause of one filter, built by the family of its kind (``by_kind``)."""
+    return by_kind(node, _wrapper_clause, _text_clause, _values_clause, _range_clause)
 
 
 def _wrapper_clause(node: Not | Empty) -> Query:
@@ -269,10 +258,7 @@ def _range_clause(node: Range | Days) -> Query:
     bounds: Query = {}
     match node:
         case Range():
-            if node.lower is not None:
-                bounds['gte' if node.lower.included else 'gt'] = _number(column, node.lower.value)
-            if node.upper is not None:
-                bounds['lte' if node.upper.included else 'lt'] = _number(column, node.upper.value)
+            bounds = {comparison: _number(column, value) for comparison, value in node.comparisons()}
         case Days():
             return _days_clause(node)
         case _:  # pragma: no cover  # unreachable, as in _filter_clause
@@ -379,7 +365,7 @@ def _one_of(node: AnyOneOf) -> Query:
         return any_of([*days, *missing])
     # The plan lets no list of values through on analysed text (PRD-D19), only an all-empty one, which names no field
     field = keyword_field(column)
-    if field is not None and node.type == 'string' and folds_case(column):
+    if field is not None and node.type == 'string' and folds(column):
         # A terms query takes no case_insensitive, so a list of strings is one term query for each value
         return any_of([*(_term(column, field, str(value)) for value in node.values), *missing])
     clauses: list[Query] = [
@@ -399,7 +385,7 @@ def sort_entries(request: Plan, key: tuple[Column, ...], *, flip: bool = False) 
     staying the lowest, so that the rows come back in exactly the reverse order. A field of several values is sorted by
     its least value ascending and its greatest descending, so a flipped entry names the ``mode`` of the direction it
     flips, or it would not reverse the order it flips."""
-    descending = bool(request.order) and request.order[0].descending
+    descending = request.key_descending
     entries = [(item.column, item.descending) for item in request.order]
     entries += [(column, descending) for column in key if all(column is not item.column for item in request.order)]
     sort: list[Query] = []
