@@ -4,8 +4,9 @@ The rule is the one pylint's duplicate-code checker applied with ``min-similarit
 comments and signatures ignored, which the repository's license policy no longer lets it run: each module is read as
 its lines of code, leaving out blank and comment-only lines, the lines of an ``import`` statement, of a docstring and
 of a function's signature (from ``def`` to its body), each line compared by its tokens, so spacing and a trailing
-comment do not count; two modules that hold a run of ``MINIMUM`` or more such lines in a row that are equal fail, one
-report per run. A run repeated within one module is not reported, as pylint did not. A pair that has to stay is an
+comment do not count, and a string of several lines counted once, whole, on its first line; two modules that hold a
+run of ``MINIMUM`` or more such lines in a row that are equal fail, one report for each pair of places that hold the
+run. A run repeated within one module is not reported, as pylint did not. A pair that has to stay is an
 entry of ``EXEMPT`` with its reason; there is no inline pragma.
 
 Usage: duplicate_check.py [PATH ...]   (default: src/datatables_backend; exit status 1 on a repeated block)
@@ -52,12 +53,18 @@ def ignored_lines(tree: ast.Module) -> set[int]:
         if isinstance(node, ast.Import | ast.ImportFrom):
             ignored.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            ignored.update(range(node.lineno, node.body[0].lineno))
+            ignored.update(range(node.lineno, _first_line(node.body[0])))
         if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and (
             docstring := _docstring(node)
         ):
             ignored.update(range(docstring.lineno, (docstring.end_lineno or docstring.lineno) + 1))
     return ignored
+
+
+def _first_line(statement: ast.stmt) -> int:
+    """Where a statement starts, its decorators included: a function's signature ends before them."""
+    decorators: list[ast.expr] = getattr(statement, 'decorator_list', [])
+    return min([statement.lineno, *(decorator.lineno for decorator in decorators)])
 
 
 def _docstring(node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr | None:
@@ -68,16 +75,15 @@ def _docstring(node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunc
 
 
 def code_lines(text: str) -> list[tuple[int, str]]:
-    """Each line of code that counts, with its number: its tokens joined by a space."""
+    """Each line of code that counts, with its number: its tokens joined by a space. A token of several lines (a
+    string) belongs to the line it starts on, whole, so two strings of several lines are equal only when their text
+    is."""
     ignored = ignored_lines(ast.parse(text))
     by_line: dict[int, list[str]] = defaultdict(list)
     for token in tokenize.generate_tokens(io.StringIO(text).readline):
-        if token.type in _SKIPPED or token.type == tokenize.ENDMARKER:
-            continue
-        for number in range(token.start[0], token.end[0] + 1):
-            if number not in ignored:
-                by_line[number].append(token.string if number == token.start[0] else '')
-    return [(number, ' '.join(part for part in parts if part)) for number, parts in sorted(by_line.items())]
+        if token.type not in _SKIPPED and token.type != tokenize.ENDMARKER and token.start[0] not in ignored:
+            by_line[token.start[0]].append(token.string)
+    return [(number, ' '.join(parts)) for number, parts in sorted(by_line.items())]
 
 
 def repeated(modules: dict[str, list[tuple[int, str]]], minimum: int = MINIMUM) -> list[Block]:
