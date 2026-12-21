@@ -525,7 +525,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 CI's `duckdb` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on a
 DuckDB file through duckdb-engine, at the versions `uv.lock` pins (DuckDB 2.0.1, duckdb-engine 0.17.0 on 2026-12-15).
 A day of a `DateTime` is its date and a timezone-aware column's day is its UTC day, by DuckDB's own forms
-(`src/datatables_backend/sqlalchemy.py`, `_day_text_duckdb` and `_utc`); the generic ones kept a timestamp's time
+(`src/datatables_backend/sqlalchemy.py`, `_day_text_duckdb` and `utc`); the generic ones kept a timestamp's time
 and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the run on issue #440).
 
 ### Only `fetch_sync` runs
@@ -587,7 +587,7 @@ unless an entry says otherwise.
   "empty" (PRD-F26) is NULL alone: `null` finds those rows, and an option list has one empty entry for them. Where
   another database tells `''` from NULL, Oracle cannot.
 - **Example:** a row written with `email = ''` shows `email: None` in `data`, and `= ''` is never true in Oracle's SQL,
-  so the library writes "empty" as `IS NULL` there (`_empty` in `src/datatables_backend/sqlalchemy.py`).
+  so the library writes "empty" as `IS NULL` there (`empty_condition` in `src/datatables_backend/sqlalchemy.py`).
 - **How it is known:** MEASURED in the `oracle` job: a row written with `''` reads back `None`, and
   `NOT (x IS NULL OR x = '')` dropped every row of an option list before the library wrote `IS NULL` alone. Pinned by SPEC-R7.1's and SPEC-F26.3's
   tests and the reference property there.
@@ -631,7 +631,7 @@ unless an entry says otherwise.
 - **What to do:** declare the column `BigInteger` (64 bits) or `Numeric(38, 0)` in the table the app gives the
   library.
 - **How it is known:** READ in SQLAlchemy's Oracle reflection (`NUMBER` with no precision and scale 0 is `INTEGER`)
-  and in `_integer_range`; not run on a server.
+  and in `integer_range`; not run on a server.
 - **Requirement:** PRD-F25.
 
 ### A key column of a bare `NUMBER` takes no ranked list

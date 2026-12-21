@@ -216,21 +216,21 @@ type SyncSource = Session | Connection
 #: A column or an expression. No code relies on its static value type (the T of ColumnElement[T]); where the SQL type
 #: matters, the code reads ``column.type`` at run time. SQLTable reads its columns through a plain FromClause, whose
 #: columns SQLAlchemy types ``KeyedColumnElement[Any]``, so they fit
-type _Expr = ColumnElement[object]
+type Expr = ColumnElement[object]
 #: A base filter or a scope: an expression (a mapped class's attribute too), or SQL text in ``text()``, which
 #: SQLAlchemy reads as a condition
-type _Limit = SQLColumnExpression[bool] | TextClause
+type Limit = SQLColumnExpression[bool] | TextClause
 #: The SELECT of a page: one value per declared column
-type _Rows = Select[*tuple[object, ...]]
+type RowsSelect = Select[*tuple[object, ...]]
 #: A list's statements: its column, the count of its empty rows and its values grouped with their rows
 type _Grouped = Select[object, int]
-type _Listed = tuple[Column, Select[int], _Grouped]
+type Listed = tuple[Column, Select[int], _Grouped]
 #: The same with a second count per row, the rows under the request (PRD-R8)
-type _Counts = tuple[Column, Select[int, int], Select[object, int, int]]
+type Counts = tuple[Column, Select[int, int], Select[object, int, int]]
 #: A list's key in the options cache and the list the cache holds there, if any (``_held``)
-type _Held = tuple[str, KeptList | None]
+type Held = tuple[str, KeptList | None]
 #: A number as a column compares it (``_number``): a Python value, or a bound parameter that carries its own type
-type _Compared = int | float | Decimal | _Expr
+type _Compared = int | float | Decimal | Expr
 
 #: The digits SQL Server's decimal type holds at most. Its ODBC driver refuses to bind a longer number (measured)
 _MSSQL_DECIMAL_DIGITS = 38
@@ -252,31 +252,31 @@ _untested_logged: set[tuple[str, str]] = set()
 
 
 #: How the list meets the key column, the list, and the start and the length of the page cut from its rows
-type _Ranking = tuple[_RankedKey, tuple[object, ...], int, int]
+type _Ranking = tuple[RankedKey, tuple[object, ...], int, int]
 #: The label of the key a page in the ranked list's order reads last (PRD-C6). The row is built by position, so a
 #: declared column of the same name changes nothing
 _RANKED_KEY = 'dtb_ranked_key'
 
 
 #: A query vector as floats, with the table's declaration of its vector column (PRD-F49)
-type _Query = tuple[VectorSearch, tuple[float, ...]]
+type Query = tuple[VectorSearch, tuple[float, ...]]
 #: The bound parameters of a query vector's nearest rows (PRD-F49): the vector as pgvector reads it in text, and the
 #: keys of the draw the page reads
-_QUERY_VECTOR = 'dtb_query_vector'
-_NEAREST_KEYS = 'dtb_nearest_keys'
-#: Each request's own number in the statements that carry its query vector (``_fresh``), counted from a random start
-#: so that processes behind one pooler, which may share a prepared statement by its text, do not repeat each other
+QUERY_VECTOR = 'dtb_query_vector'
+NEAREST_KEYS = 'dtb_nearest_keys'
+#: Each request's own number in the statements that carry its query vector (``fresh_condition``), counted from a random
+#: start so that processes behind one pooler, which may share a prepared statement by its text, do not repeat each other
 _REQUESTS = itertools.count(secrets.randbits(62))
 #: The bind parameter the full-text query is built over, in place of the text (PRD-F50)
-_QUERY_TEXT = 'dtb_query_text'
+QUERY_TEXT = 'dtb_query_text'
 #: A full-text query as SQL: its match condition and its score, a higher score ranking better (PRD-F50)
-type _TextQuery = tuple[ColumnElement[bool], ColumnElement[object]]
+type TextQuery = tuple[ColumnElement[bool], ColumnElement[object]]
 #: What a request carries beside its parameters: the app's ranked list, its query vector and its query text
-type _Beside = tuple[tuple[object, ...] | None, _Query | None, str | None]
+type _Beside = tuple[tuple[object, ...] | None, Query | None, str | None]
 #: What loses a nearest row between the draw and the page on SQL (``lost_rows``): a row deleted or changed between the
 #: two statements, or a key column declared with another type than the database stores (a shorter text, a text over a
 #: ``CHAR(n)`` column), whose array of keys cannot find them all
-_LOST_ROWS = (
+LOST_ROWS = (
     'a row changed between the draw and the page, or the key column is declared with another type than the database '
     'stores (declare its type as stored).'
 )
@@ -284,10 +284,10 @@ _LOST_ROWS = (
 _DISTANCE_OPERATORS: dict[Distance, str] = {'cosine': '<=>', 'l2': '<->', 'inner_product': '<#>'}
 
 
-class _PGVector(UserDefinedType[object]):
+class PGVector(UserDefinedType[object]):
     """pgvector's ``vector``, which the query vector, bound as text, is cast to: every PostgreSQL driver binds text,
     so the library needs no pgvector package (decision 029). ``name`` is the type as a statement names it, qualified
-    by a declared ``extension_schema`` (``_pgvector_names``)."""
+    by a declared ``extension_schema`` (``pgvector_names``)."""
 
     cache_ok: bool | None = True
 
@@ -299,7 +299,7 @@ class _PGVector(UserDefinedType[object]):
         return self.name
 
 
-def _pgvector_names(declaration: VectorSearch, dialect: Dialect) -> tuple[str, str]:
+def pgvector_names(declaration: VectorSearch, dialect: Dialect) -> tuple[str, str]:
     """pgvector's type the distance is computed in (``vector_type``, without dimensions) and the declared distance's
     operator as a statement names them (PRD-D25): with an ``extension_schema``, qualified by it, quoted by the
     dialect's identifier rules, as ``"Ext".vector`` and ``OPERATOR("Ext".<=>)``, the only forms that find them outside
@@ -312,12 +312,12 @@ def _pgvector_names(declaration: VectorSearch, dialect: Dialect) -> tuple[str, s
     return f'{schema}.{declaration.vector_type}', f'OPERATOR({schema}.{operator})'
 
 
-def _scan_settings(vector_type: str) -> Select[str | None, str | None, str, str, bool]:
+def scan_settings(vector_type: str) -> Select[str | None, str | None, str, str, bool]:
     """pgvector's iterative-scan settings (PRD-C21), the role the app logged in as (whose settings apply at login, also
     after a `SET ROLE`) and the database, read where an index's draw comes back short. `current_setting(name, true)` is
     NULL for a setting no loaded library defines, and a server backend loads pgvector's library only once a statement
     there uses its type: a statement-mode pooler, or autocommit behind a transaction-mode one, may give this statement
-    a backend that never ran the draw, so a constant cast to ``vector_type`` (``_pgvector_names``) beside the settings
+    a backend that never ran the draw, so a constant cast to ``vector_type`` (``pgvector_names``) beside the settings
     loads it first, and NULL then means pgvector before 0.8.0. Typed `str`, a setting no loaded library defines reads
     None."""
     return select(
@@ -325,7 +325,7 @@ def _scan_settings(vector_type: str) -> Select[str | None, str | None, str, str,
         func.current_setting(literal_column("'ivfflat.iterative_scan'"), true(), type_=String()),
         func.session_user(type_=String()),
         func.current_database(type_=String()),
-        sql_cast(literal_column("'[0]'"), _PGVector(vector_type)).is_not(None),
+        sql_cast(literal_column("'[0]'"), PGVector(vector_type)).is_not(None),
     )
 
 
@@ -366,14 +366,14 @@ class ChildVectors:
 
 
 @dataclass(frozen=True)
-class _Nearest:
+class Nearest:
     """A query vector's draw (PRD-F49, PRD-C21), built before any statement runs. ``counted`` counts the rows with a
     vector the filters leave, at most ``exact_up_to`` + 1: at most ``exact_up_to`` take the ``exact`` draw, more the
     one an ``index`` serves. Each reads the keys of at most ``top_k`` rows with a usable vector, nearest first, a tie by
     the key (PRD-O10). ``window`` is the page's start and length. ``by_rank``: the page comes in the draw's order and
     reads only its own keys; under an applied order it reads every key of the draw and cuts its own window. ``field`` is
     the vector column's name, which the WARNING of a short draw gives (PRD-C21), and ``vector_type`` pgvector's type as
-    the statements name it (``_pgvector_names``), which reading the settings after a short draw casts to."""
+    the statements name it (``pgvector_names``), which reading the settings after a short draw casts to."""
 
     counted: Select[int]
     exact_up_to: int
@@ -398,7 +398,7 @@ class _Statements:
     filtered: Select[int]
     #: None when the page holds no row, a bounded search's from the bound on (PRD-C20): SQL Server refuses a FETCH of
     #: 0 rows (error 10744, MEASURED in CI on 2022 and 2025)
-    page: _Rows | None
+    page: RowsSelect | None
     #: Nothing narrows the rows beyond the base filter and the scope: the total is the filtered count too (PRD-C8)
     unfiltered: bool
     #: A request for all rows: its filtered count decides whether every row is answered (PRD-P13), so it is never read
@@ -408,19 +408,19 @@ class _Statements:
     #: its list, each with a second count, the rows under the whole request (the pane ``searchPanesLast`` names
     #: leaving out its own selection in its own list): the totals and the counts of PRD-R8 in one statement, so an
     #: entry's count is its own group's whatever spelling a collation groups by. With a query vector the second count
-    #: is within a draw's keys, bound as ``_NEAREST_KEYS``. Read only when the request asks for counts
-    counts: dict[str, _Counts]
+    #: is within a draw's keys, bound as ``NEAREST_KEYS``. Read only when the request asks for counts
+    counts: dict[str, Counts]
     #: The statements of the own list of each column whose list the answer carries (PRD-R8), by the column's name
-    plain: dict[str, _Listed]
+    plain: dict[str, Listed]
     #: In the ranked list's order (PRD-O9): the list, and the page's start and length, which the page statement, reading
     #: every match, does not cut. None in any other order
     ranking: _Ranking | None = None
     #: With a query vector, its draw, whose keys the page statement and ``counts`` take as the bound value
-    #: ``_NEAREST_KEYS``
-    nearest: _Nearest | None = None
+    #: ``NEAREST_KEYS``
+    nearest: Nearest | None = None
     #: With a query vector and a selection in the pane ``searchPanesLast`` names: that pane's key and its own draw,
     #: taken without its selection, whose keys its counts take (PRD-R8). Drawn only when its counts are read
-    last_nearest: tuple[str, _Nearest] | None = None
+    last_nearest: tuple[str, Nearest] | None = None
 
 
 #: The most weight the library's cache of compiled statements holds: 81 to 114 bytes a unit, at most about 23 MB (a
@@ -489,7 +489,7 @@ class _CompiledStatements(MutableMapping[object, 'Compiled']):
 _OWN_CACHE: Mapping[str, object] = {'compiled_cache': _CompiledStatements(_COMPILED_TEXT)}
 
 
-class _SyncSQL(SyncWaits):
+class SyncSQL(SyncWaits):
     """``fetch_sync``'s handle in the one flow: each statement runs at once. On a session, a statement that names no
     table of the app's (the catalogue, the settings: ``beside``) runs with a select of ``table``, the table's source,
     as its bind clause, so that the session's ``get_bind`` routes it as the table's own selects, where the table's
@@ -517,18 +517,18 @@ class _SyncSQL(SyncWaits):
         return self.source.execute(statement, execution_options=_OWN_CACHE)
 
 
-class _AsyncSQL(AsyncWaits):
+class AsyncSQL(AsyncWaits):
     """``fetch``'s handle in the one flow: each statement is awaited."""
 
     def __init__(self, source: AsyncSource, table: FromClause, namespace: str | None = None) -> None:
         self.source: AsyncSource = source
-        #: As ``_SyncSQL.table``
+        #: As ``SyncSQL.table``
         self.table: FromClause = table
-        #: As ``_SyncSQL.namespace``
+        #: As ``SyncSQL.namespace``
         self.namespace: str | None = namespace
 
     async def running(self, table: FromClause) -> Engine | Connection | AsyncConnection | None:
-        """As ``_SyncSQL.running``, the session's connection awaited."""
+        """As ``SyncSQL.running``, the session's connection awaited."""
         if callable(getattr(self.source, 'get_bind', None)):
             return await cast('AsyncSession', self.source).connection(bind_arguments={'clause': table})
         return _running(self.source)
@@ -548,7 +548,7 @@ def _beside(table: FromClause) -> dict[str, object]:
 
 #: The handle a flow runs its statements and reads its stores through; ``source`` is the caller's own, which the
 #: cache keys and the dialect are read from
-type _Waits = _SyncSQL | _AsyncSQL
+type Waits = SyncSQL | AsyncSQL
 
 
 class SQLTable:
@@ -603,7 +603,7 @@ class SQLTable:
     _base_filter: SQLColumnExpression[bool] | TextClause | None
     _row_hooks: RowHooks
     _total_cache: TotalStore | AsyncTotalStore | None
-    _tie_breakers: list[_Expr]
+    _tie_breakers: list[Expr]
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
         self,
@@ -619,16 +619,16 @@ class SQLTable:
         searchbuilder_options: bool = False,
         max_filtered_count: int | None = None,
         vector_search: VectorSearch | None = None,
-        full_text_search: FullTextSearch[_TextQuery] | None = None,
+        full_text_search: FullTextSearch[TextQuery] | None = None,
         child_vectors: ChildVectors | None = None,
     ) -> None:
         self._options_cache: OptionsCache | None = check_options_cache(options_cache)
         self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
         self._bound: int | None = check_max_filtered_count(max_filtered_count)
-        self._source = _check_source(source)
+        self._source = check_source(source)
         self._columns = tuple(columns)
-        _check_columns(self._columns)
-        self._base_filter = _check_base_filter(base_filter)
+        check_columns(self._columns)
+        self._base_filter = check_base_filter(base_filter)
         self._row_hooks = check_row_hooks(row_hooks)
         self._total_cache = check_total_cache(total_cache)
         self._max_options: int = check_max_options(max_options)
@@ -637,13 +637,13 @@ class SQLTable:
             raise SchemaError(f'{source} has no column {", ".join(missing)}')
         check_declaration(self._columns, self._describe)  # after the missing columns: a type is read from the source
         check_single_values(self._columns)
-        _check_declared_types(self._columns, source)
+        check_declared_types(self._columns, source)
         check_options(self._columns, self._describe, self._unlistable)
-        self._tie_breakers = _tie_breakers_of(self._columns, source, unique_key)
+        self._tie_breakers = tie_breakers_of(self._columns, source, unique_key)
         self._child: ChildVectors | None = _check_child_vectors(child_vectors, vector_search, self._tie_breakers[0])
         vectors = source if self._child is None else self._child.source
-        self._vector_search: VectorSearch | None = _check_vector_search(vector_search, vectors)
-        self._full_text: _TextQuery | None = _full_text_query(full_text_search, self._vector_search)
+        self._vector_search: VectorSearch | None = checked_vector_search(vector_search, vectors)
+        self._full_text: TextQuery | None = full_text_query(full_text_search, self._vector_search)
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -718,7 +718,7 @@ class SQLTable:
                 given and the table's unique key has several columns.
             SchemaError: ``query_vector`` is given on a database other than PostgreSQL, after every mistake above.
         """
-        waits = _AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
+        waits = AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         text = self._query_text(query_text, query_vector, ranked)
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
@@ -747,7 +747,7 @@ class SQLTable:
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        waits = _SyncSQL(source, self._source, check_cache_namespace(cache_namespace))
+        waits = SyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         text = self._query_text(query_text, query_vector, ranked)
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
@@ -768,7 +768,7 @@ class SQLTable:
                 the search_path does not find it), a vector column that does not exist or is no ``vector`` of
                 ``dimensions``, or neither iterative scan on.
         """
-        return await self._check_vector(_AsyncSQL(source, self._source))
+        return await self._check_vector(AsyncSQL(source, self._source))
 
     def check_vector_search_sync(self, source: SyncSource) -> bool:
         """``check_vector_search`` for a ``Session`` or ``Connection``.
@@ -780,9 +780,9 @@ class SQLTable:
             TypeError: as ``check_vector_search`` raises it.
             SchemaError: as ``check_vector_search`` raises it.
         """
-        return drive(self._check_vector(_SyncSQL(source, self._source)))
+        return drive(self._check_vector(SyncSQL(source, self._source)))
 
-    async def _check_vector(self, waits: _Waits) -> bool:
+    async def _check_vector(self, waits: Waits) -> bool:
         """``check_vector_search`` and its sync form, written once (PRD-D25): every finding is gathered, the WARNINGs
         logged, then the errors raised as one."""
         declaration = self._vector_search
@@ -791,7 +791,7 @@ class SQLTable:
                 'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
                 'dimensions) to SQLTable, or do not call it.'
             )
-        dialect = _dialect(waits.source, self._source)
+        dialect = dialect_of(waits.source, self._source)
         if dialect.name != 'postgresql':
             raise SchemaError(
                 f'vector_search needs PostgreSQL with pgvector, and this table reads a {dialect.name} database: '
@@ -806,25 +806,25 @@ class SQLTable:
             )
         return not warnings
 
-    async def _vector_findings(self, waits: _Waits, dialect: Dialect) -> tuple[list[str], list[str]]:
+    async def _vector_findings(self, waits: Waits, dialect: Dialect) -> tuple[list[str], list[str]]:
         """The errors and the WARNINGs of ``check_vector_search``: the extension, then, with it installed, the settings,
         read beside a cast to its type in its own schema, and the column."""
         errors: list[str] = []
         warnings: list[str] = []
-        installed = (await waits.execute(_PGVECTOR_EXTENSION, beside=True)).one_or_none()
+        installed = (await waits.execute(PGVECTOR_EXTENSION, beside=True)).one_or_none()
         if installed is None:
             return ['pgvector is not installed in this database: run CREATE EXTENSION vector; (0.8.0 or later).'], []
         version, schema = cast('tuple[str, str]', tuple(installed))
         older = await self._check_extension(waits, (version, schema), errors)
         installed_type = f'{dialect.identifier_preparer.quote_schema(schema)}.vector'
-        hnsw, ivfflat, role, database, _ = (await waits.execute(_scan_settings(installed_type), beside=True)).one()
+        hnsw, ivfflat, role, database, _ = (await waits.execute(scan_settings(installed_type), beside=True)).one()
         if not older and all(setting in (None, 'off') for setting in (hnsw, ivfflat)):
-            vector_type = _pgvector_names(cast('VectorSearch', self._vector_search), dialect)[0]
-            errors.append(_scans_fix((hnsw, ivfflat), (role, database), vector_type))
+            vector_type = pgvector_names(cast('VectorSearch', self._vector_search), dialect)[0]
+            errors.append(scans_fix((hnsw, ivfflat), (role, database), vector_type))
         await self._check_column(waits, (hnsw, ivfflat), dialect, (errors, warnings))
         return errors, warnings
 
-    async def _check_extension(self, waits: _Waits, installed: tuple[str, str], errors: list[str]) -> bool:
+    async def _check_extension(self, waits: Waits, installed: tuple[str, str], errors: list[str]) -> bool:
         """The extension's findings (PRD-D25): its version, and its schema against ``extension_schema``, or, with none
         declared, whether the search_path finds its type. True for a version before 0.8.0, which has neither iterative
         scan, so that only the upgrade is asked for."""
@@ -844,7 +844,7 @@ class SQLTable:
             )
         if (
             declared is None
-            and cast('str | None', (await waits.execute(_VECTOR_ON_PATH, beside=True)).scalar_one()) is None
+            and cast('str | None', (await waits.execute(VECTOR_ON_PATH, beside=True)).scalar_one()) is None
         ):
             errors.append(
                 f'pgvector is installed in the schema {schema}, which the search_path does not reach: declare '
@@ -854,7 +854,7 @@ class SQLTable:
 
     async def _check_column(
         self,
-        waits: _Waits,
+        waits: Waits,
         settings: tuple[str | None, str | None],
         dialect: Dialect,
         findings: tuple[list[str], list[str]],
@@ -872,10 +872,10 @@ class SQLTable:
                 'are not checked.'
             )
             return
-        name = _relation_name((source.schema, source.name), await waits.running(cast('FromClause', source)), dialect)
+        name = relation_name((source.schema, source.name), await waits.running(cast('FromClause', source)), dialect)
         column = cast('ColumnClause[object]', source.c[declaration.field]).name
-        found = (await waits.execute(_VECTOR_COLUMN.params(relation=name, column=column), beside=True)).one_or_none()
-        error, warning = _column_findings(name, column, found, declaration)
+        found = (await waits.execute(VECTOR_COLUMN.params(relation=name, column=column), beside=True)).one_or_none()
+        error, warning = column_findings(name, column, found, declaration)
         if error is not None:
             errors.append(error)
             return
@@ -885,18 +885,18 @@ class SQLTable:
         if cast('Row[str, str, int, str]', found)[3] not in ('r', 'p'):
             warnings.append(f'{name} is no table but a view or another relation, so the index is not checked.')
             return
-        indexes = (await waits.execute(_VECTOR_INDEXES.params(relation=name, column=column), beside=True)).all()
-        warnings.extend(_index_findings(column, declaration, indexes, settings))
+        indexes = (await waits.execute(VECTOR_INDEXES.params(relation=name, column=column), beside=True)).all()
+        warnings.extend(index_findings(column, declaration, indexes, settings))
 
-    def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> _Query | None:
+    def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> Query | None:
         """The app's query vector as floats, with the table's declaration (PRD-F49): the app's mistakes first, the
         vector's and then the key column's, so that its own tests on SQLite find them, and then the database
         (PRD-D25)."""
         if vector is None:
             return None
         checked = query_vector(vector, self._vector_search, ranked=ranked is not None)
-        dialect = _dialect(source, self._source)
-        _ = _ranked_key(ranked_key_column(self._tie_breakers, 'query_vector'), dialect, 'query_vector')
+        dialect = dialect_of(source, self._source)
+        _ = ranked_key(ranked_key_column(self._tie_breakers, 'query_vector'), dialect, 'query_vector')
         if dialect.name != 'postgresql':
             raise SchemaError(
                 f'query_vector needs PostgreSQL with pgvector, and this table reads a {dialect.name} database: a '
@@ -914,17 +914,17 @@ class SQLTable:
 
     def _ranked(self, ranked: object, source: AsyncSource | SyncSource) -> tuple[object, ...] | None:
         """The app's ranked list, each key once in the form the rows are ranked by on the source's database
-        (PRD-F48, ``_RankedKey``)."""
+        (PRD-F48, ``RankedKey``)."""
         if ranked is None:
             return None
         column = ranked_key_column(self._tie_breakers)
-        return ranked_keys(ranked, _ranked_key(column, _dialect(source, self._source)).key)
+        return ranked_keys(ranked, ranked_key(column, dialect_of(source, self._source)).key)
 
-    async def _fetch(self, params: DTParams, waits: _Waits, scope: _Limit | None, beside: _Beside) -> DTResponse:
+    async def _fetch(self, params: DTParams, waits: Waits, scope: Limit | None, beside: _Beside) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``. Beside the request come
         the app's ranked list, its query vector and its query text."""
-        dialect = _dialect(waits.source, self._source)
-        _note_untested(dialect)
+        dialect = dialect_of(waits.source, self._source)
+        note_untested(dialect)
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
         try:
             statements = self._statements(params, dialect, scope, lists, beside)
@@ -949,7 +949,7 @@ class SQLTable:
         return await self._with_lists(response, waits, lists, statements.plain, kept)
 
     async def _page(
-        self, waits: _Waits, page: _Rows, statements: _Statements, drawn: Sequence[object]
+        self, waits: Waits, page: RowsSelect, statements: _Statements, drawn: Sequence[object]
     ) -> Sequence[Mapping[str, object]]:
         """The rows of the page, read by ``page``. In the ranked list's order (PRD-O9) the statement reads every match,
         at most one for each key the database finds equal, with the key last; they are ranked here and the window cut
@@ -968,7 +968,7 @@ class SQLTable:
         return [dict(zip(names, row[:-1], strict=True)) for row in rows[start : start + length]]
 
     async def _nearest_page(
-        self, waits: _Waits, page: _Rows, nearest: _Nearest, drawn: Sequence[object]
+        self, waits: Waits, page: RowsSelect, nearest: Nearest, drawn: Sequence[object]
     ) -> Sequence[Mapping[str, object]]:
         """The page of a query vector's rows (PRD-F49): in the draw's order the statement takes the window's keys, with
         the key read last, and the rows come in the draw's order; under an applied order it takes every key of the
@@ -976,7 +976,7 @@ class SQLTable:
         back as it was drawn; a page that finds fewer rows than the window's keys logs ``lost_rows``."""
         window = draw_window(drawn, nearest.window, by_rank=True)
         result = await waits.execute(
-            page.params({_NEAREST_KEYS: list(draw_window(drawn, nearest.window, by_rank=nearest.by_rank))})
+            page.params({NEAREST_KEYS: list(draw_window(drawn, nearest.window, by_rank=nearest.by_rank))})
         )
         if not nearest.by_rank:
             rows = cast('Sequence[Mapping[str, object]]', result.mappings().all())
@@ -985,7 +985,7 @@ class SQLTable:
             read = ranked_rows(result.all(), window, lambda row: row[-1])
             rows = [dict(zip(names, row[:-1], strict=True)) for row in read]
         if len(rows) < len(window):
-            lost_rows(len(window) - len(rows), self._tie_breakers[0].key, _LOST_ROWS)
+            lost_rows(len(window) - len(rows), self._tie_breakers[0].key, LOST_ROWS)
         return rows
 
     # -- building ---------------------------------------------------------------------------------------------------
@@ -994,7 +994,7 @@ class SQLTable:
         self,
         params: DTParams,
         dialect: Dialect,
-        scope: _Limit | None,
+        scope: Limit | None,
         lists: Listing,
         beside: _Beside,
     ) -> _Statements:
@@ -1015,7 +1015,7 @@ class SQLTable:
         limited = select(*(self._sql(column).label(column.name) for column in self._columns)).select_from(self._source)
         limited = limited.where(*limits)
         # The ranked list is a filter as any other, under every count (PRD-F48), bound in the stored type
-        key = None if request.ranked is None else _ranked_key(self._tie_breakers[0], dialect)
+        key = None if request.ranked is None else ranked_key(self._tie_breakers[0], dialect)
         listed = [] if key is None else [key.column.in_([key.bound(each) for each in request.ranked or ()])]
         built = self._conditions(request, dialect, mistakes)
         conditions = [*(condition for _, condition in built), *listed]
@@ -1074,9 +1074,9 @@ class SQLTable:
         )
 
     def _nearest(
-        self, vector: _Query, rows: _Rows, request: Plan, dialect: Dialect, window: tuple[int, int]
-    ) -> tuple[_Nearest, _Rows | None]:
-        """A query vector's draw (``_Nearest``) over ``rows``, the rows under the base filter, the scope and the
+        self, vector: Query, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int]
+    ) -> tuple[Nearest, RowsSelect | None]:
+        """A query vector's draw (``Nearest``) over ``rows``, the rows under the base filter, the scope and the
         conditions it is drawn under (the request's, or the pane ``searchPanesLast`` names without its selection:
         PRD-R8), and the page's statement over them, None for a page of no row (PRD-F49, PRD-C21, PRD-O10, decision
         029).
@@ -1086,31 +1086,31 @@ class SQLTable:
         whose distance is a number: neither NULL nor NaN (a zero vector under cosine), which sorts above every number.
         The exact draw computes it for every row the filters leave in a ``MATERIALIZED`` CTE, which no index can
         order, and sorts them; the other orders by the distance alone, the index's own operator ascending, takes
-        ``top_k`` and ranks them, since an index returns rows slightly out of distance order (``_own_draws``). Under
+        ``top_k`` and ranks them, since an index returns rows slightly out of distance order (``own_draws``). Under
         child vectors both draw the rows' child rows, joined on the key, and group them to rows, the other taking
-        ``max_exact_rows`` child rows (``_child_draws``, PRD-D26). The page finds the draw's keys through
+        ``max_exact_rows`` child rows (``child_draws``, PRD-D26). The page finds the draw's keys through
         ``_in_draw``. Rows without a vector are left out of both, so the exact draw computes no distance for them."""
         declaration, floats = vector
-        key = _ranked_key(self._tie_breakers[0], dialect, 'query_vector')
+        key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
         vectors = (self._source if self._child is None else self._child.source).columns[declaration.field]
         text = '[' + ','.join(map(repr, floats)) + ']'
-        vector_type, operator = _pgvector_names(declaration, dialect)
-        column: _Expr = vectors
-        compared = _PGVector(vector_type)
+        vector_type, operator = pgvector_names(declaration, dialect)
+        column: Expr = vectors
+        compared = PGVector(vector_type)
         if declaration.vector_type == 'halfvec':
-            compared = _PGVector(f'{vector_type}({declaration.dimensions})')
+            compared = PGVector(f'{vector_type}({declaration.dimensions})')
             column = sql_cast(vectors, compared)
         distance = column.op(operator, return_type=Float())(
-            sql_cast(bindparam(_QUERY_VECTOR, text, type_=String()), compared)
+            sql_cast(bindparam(QUERY_VECTOR, text, type_=String()), compared)
         )
         # under child vectors each row comes once for each of its child rows, its key read from the row's side
         pairs = rows if self._child is None else rows.join(self._child.source, self._joined(self._child))
         drawn = pairs.with_only_columns(key.column.label('k'), distance.label('d')).where(
-            vectors.is_not(None), _fresh()
+            vectors.is_not(None), fresh_condition()
         )
         with_vector = pairs.with_only_columns(literal(1)).where(vectors.is_not(None))
-        exact, index = (_own_draws if self._child is None else _child_draws)(drawn, distance, declaration)
-        nearest = _Nearest(
+        exact, index = (own_draws if self._child is None else child_draws)(drawn, distance, declaration)
+        nearest = Nearest(
             select(func.count()).select_from(with_vector.limit(declaration.exact_up_to + 1).subquery()),
             declaration.exact_up_to,
             exact,
@@ -1134,32 +1134,32 @@ class SQLTable:
         """The join of the rows to their child rows (PRD-D26): the child's ``parent_key`` is the table's key."""
         return child.source.columns[child.parent_key] == self._tie_breakers[0]
 
-    def _with_text(self, nearest: _Nearest, rows: _Rows, dialect: Dialect, text: str | None) -> _Nearest:
+    def _with_text(self, nearest: Nearest, rows: RowsSelect, dialect: Dialect, text: str | None) -> Nearest:
         """``nearest`` with the text half of a query text over ``rows`` (PRD-F50): the keys of the rows its full-text
-        query matches, best score first, a tie by the key, at most ``top_k``, the text bound as ``_QUERY_TEXT``; as it
+        query matches, best score first, a tie by the key, at most ``top_k``, the text bound as ``QUERY_TEXT``; as it
         is without one. A NULL score sorts last."""
         if text is None or self._full_text is None:
             return nearest
         match, score = self._full_text
-        key = _ranked_key(self._tie_breakers[0], dialect, 'query_text').column
+        key = ranked_key(self._tie_breakers[0], dialect, 'query_text').column
         matched = rows.with_only_columns(key.label('k')).where(match).order_by(score.desc().nulls_last(), key)
-        return replace(nearest, text=matched.limit(nearest.top_k).params({_QUERY_TEXT: text}))
+        return replace(nearest, text=matched.limit(nearest.top_k).params({QUERY_TEXT: text}))
 
     def _in_draw(self, dialect: Dialect) -> ColumnElement[bool]:
-        """The rows whose key is among a draw's keys, bound as ``_NEAREST_KEYS`` when the statement runs: one array in
+        """The rows whose key is among a draw's keys, bound as ``NEAREST_KEYS`` when the statement runs: one array in
         the type the key column stores (a ``text[]`` against a ``CHAR(n)`` column compares as text and loses a padded
         key)."""
-        key = _ranked_key(self._tie_breakers[0], dialect, 'query_vector')
-        array = ARRAY(_without_collation(key.stored))
-        return key.column == any_(sql_cast(bindparam(_NEAREST_KEYS, type_=array), array))
+        key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
+        array = ARRAY(without_collation(key.stored))
+        return key.column == any_(sql_cast(bindparam(NEAREST_KEYS, type_=array), array))
 
     def _paged(
-        self, rows: _Rows, request: Plan, dialect: Dialect, window: tuple[int, int], key: _RankedKey | None
-    ) -> tuple[_Rows | None, _Ranking | None]:
+        self, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int], key: RankedKey | None
+    ) -> tuple[RowsSelect | None, _Ranking | None]:
         """The page's statement, None for a page of no row. In the ranked list's order (PRD-O9) it reads every match
         in the tie-breaker's order, with the key last, and the page is cut once they are ranked: the list's at most
         256 keys bound the rows read, as each key matches at most one row of a unique key. The key is read as the
-        driver reads it (``_RankedKey``)."""
+        driver reads it (``RankedKey``)."""
         start, length = window
         if not length:
             return None, None
@@ -1168,25 +1168,25 @@ class SQLTable:
         keyed = rows.add_columns(key.raw.label(_RANKED_KEY))
         return self._ordered(keyed, request, dialect), (key, request.ranked, start, length)
 
-    def _limits(self, scope: _Limit | None) -> list[_Limit]:
+    def _limits(self, scope: Limit | None) -> list[Limit]:
         """The base filter and the scope, those that are set."""
         return [limit for limit in (self._base_filter, scope) if limit is not None]
 
-    def _plain(self, columns: Sequence[Column], scope: _Limit | None, dialect: Dialect) -> dict[str, _Listed]:
+    def _plain(self, columns: Sequence[Column], scope: Limit | None, dialect: Dialect) -> dict[str, Listed]:
         """The statements of each column's own list under the base filter and the scope, by the column's name."""
         limits = self._limits(scope)
         return {column.name: (column, *self._list(column, limits, dialect)) for column in columns}
 
     def _list(
-        self, column: Column, limits: Sequence[_Limit], dialect: Dialect
+        self, column: Column, limits: Sequence[Limit], dialect: Dialect
     ) -> tuple[Select[int], Select[object, int]]:
         """The two statements of a column's option list under ``limits``, the base filter and the scope: the count of
         the rows PRD-F26 calls empty, which is what the empty option selects (PRD-F47), and the other rows grouped by
         value, one more group than ``max_options`` at most. Counting the empty rows by the same condition the
         selection uses keeps the two equal also where a PAD SPACE collation finds ``' '`` equal to ``''``."""
-        expr = _as_variant(self._sql(column), dialect)
-        empty = _empty(expr, self._type_of(column), dialect)
-        value = _as_stored(expr)
+        expr = as_variant(self._sql(column), dialect)
+        empty = empty_condition(expr, self._type_of(column), dialect)
+        value = as_stored(expr)
         counted = select(func.count()).select_from(self._source).where(*limits, empty)
         grouped = (
             select(value, func.count())
@@ -1200,7 +1200,7 @@ class SQLTable:
     def _counted_list(
         self,
         column: Column,
-        limits: Sequence[_Limit],
+        limits: Sequence[Limit],
         conditions: Sequence[ColumnElement[bool]],
         dialect: Dialect,
     ) -> tuple[Select[int, int], Select[object, int, int]]:
@@ -1208,9 +1208,9 @@ class SQLTable:
         grouped twice, over the base filter and the scope and under ``conditions`` too, and the two joined on the
         value: the database compares them, so a count meets its own group whatever spelling a collation that ignores
         case, accents or trailing spaces names each group by, and each grouping can be served by an index."""
-        expr = _as_variant(self._sql(column), dialect)
-        empty = _empty(expr, self._type_of(column), dialect)
-        value = _as_stored(expr)
+        expr = as_variant(self._sql(column), dialect)
+        empty = empty_condition(expr, self._type_of(column), dialect)
+        value = as_stored(expr)
         source = self._source
         totals = select(value.label('value'), func.count().label('row_count')).select_from(source)
         totals = totals.where(*limits, not_(empty)).group_by(value).subquery()
@@ -1238,8 +1238,8 @@ class SQLTable:
     def _unlistable(self, column: Column) -> str | None:
         """Why the column's values cannot be listed and selected, or None when they can: its stored SQL type must be
         one whose grouping and equality agree, and be of its declared kind (PRD-R8)."""
-        stored = _stored_type(self._sql(column))
-        name = _name(stored)
+        stored = stored_type(self._sql(column))
+        name = sql_type_name(stored)
         kind = self._type_of(column)
         fits = {
             'string': isinstance(stored, String),  # an `Enum` is a `String`
@@ -1253,7 +1253,7 @@ class SQLTable:
             'integer or a Numeric that is no float declared number, or a Boolean declared boolean'
         )
 
-    def _sql(self, column: Column) -> _Expr:
+    def _sql(self, column: Column) -> Expr:
         return self._source.columns[column.source]
 
     def _describe(self, column: Column) -> Capabilities:
@@ -1265,7 +1265,7 @@ class SQLTable:
     def _type_of(self, column: Column) -> ColumnType:
         if column.type is not None:
             return column.type
-        sql_type = _stored_type(self._sql(column))
+        sql_type = stored_type(self._sql(column))
         if isinstance(sql_type, Boolean):  # SQL Server's BIT too; a reflected MySQL TINYINT(1) is an Integer
             return 'boolean'
         if isinstance(sql_type, Integer | Numeric | Float):
@@ -1296,10 +1296,10 @@ class SQLTable:
                 return None
             return and_(*parts) if node.logic == 'AND' else or_(*parts)
         with mistakes.part():
-            return _condition(node, _as_variant(self._sql(node.column), dialect), dialect)
+            return filter_condition(node, as_variant(self._sql(node.column), dialect), dialect)
         return None
 
-    def _ordered(self, stmt: _Rows, request: Plan, dialect: Dialect) -> _Rows:
+    def _ordered(self, stmt: RowsSelect, request: Plan, dialect: Dialect) -> RowsSelect:
         """The user's order with NULL as the lowest value, then the unique key (the declared one, else the primary
         key) in the direction of the first entry: the same rows come in the same order, a tie never splits across
         pages, and a descending order is the exact reverse of the ascending one."""
@@ -1314,7 +1314,7 @@ class SQLTable:
                 stmt = stmt.order_by(self._by(key, descending, dialect))
         return stmt
 
-    def _by(self, column: _Expr, descending: bool, dialect: Dialect) -> _Expr:
+    def _by(self, column: Expr, descending: bool, dialect: Dialect) -> Expr:
         """One term of the order. Where NULL goes is written only where it must be: not on a database that orders
         NULL lowest itself, and not for a column that holds none, since on PostgreSQL an index in the default order
         does not serve an order that says where NULL goes. Only a column of a table, declared not nullable (a
@@ -1329,7 +1329,7 @@ class SQLTable:
     # -- running ----------------------------------------------------------------------------------------------------
 
     async def _total_key(
-        self, waits: _Waits, *statements: Select[int] | Select[object, int], facts: str = ''
+        self, waits: Waits, *statements: Select[int] | Select[object, int], facts: str = ''
     ) -> str | None:
         """Whose data (the app's ``cache_namespace``, else the engine's pool) and the statements as this database runs
         them, under the schema map they run under, with every bound value of the source, the base filter and the
@@ -1339,23 +1339,23 @@ class SQLTable:
         running = await waits.running(self._source)
         if running is None:
             return None
-        bind = _bind(waits.source, self._source)
-        parts = [bind.dialect.name, _schema_map(running), facts]
+        bind = bind_of(waits.source, self._source)
+        parts = [bind.dialect.name, schema_map(running), facts]
         for statement in statements:
             compiled = statement.compile(dialect=bind.dialect)
             values = exact_json(sorted(compiled.params.items(), key=lambda item: item[0]))
             if values is None:
                 return None
             parts.append(f'{compiled} {values}')
-        identity = cache_identity(waits.namespace, _pool(running))
+        identity = cache_identity(waits.namespace, pool_of(running))
         return None if identity is None else cache_key('sql', identity, *parts)
 
-    async def _kept(self, waits: _Waits, listed: _Listed, held: _Held) -> KeptList:
+    async def _kept(self, waits: Waits, listed: Listed, held: Held) -> KeptList:
         """A column's option list: the one the options cache ``held`` (``_held``), else read and then kept."""
         key, kept = held
         return kept if kept is not None else self._keep(key, await self._read(waits, *listed))
 
-    async def _read(self, waits: _Waits, column: Column, empty: Select[int], grouped: Select[object, int]) -> KeptList:
+    async def _read(self, waits: Waits, column: Column, empty: Select[int], grouped: Select[object, int]) -> KeptList:
         """A column's values with their rows, read by its two statements, the second only when the first is within the
         cap; no list when they are over it."""
         values = [(value, rows) for value, rows in await waits.execute(grouped)]
@@ -1366,7 +1366,7 @@ class SQLTable:
     async def _option_lists(
         self,
         params: DTParams,
-        waits: _Waits,
+        waits: Waits,
         statements: _Statements,
         panes: Mapping[str, Column],
         drawn: Sequence[object],
@@ -1381,7 +1381,7 @@ class SQLTable:
         for key, column in panes.items():
             listed = statements.plain[column.name]
             held = await self._held(waits, listed)
-            if asked and not _over(held):
+            if asked and not over_cap(held):
                 keys = None if statements.nearest is None else drawn
                 if statements.last_nearest is not None and statements.last_nearest[0] == key:
                     keys = await self._draw(waits, statements.last_nearest[1])
@@ -1394,9 +1394,9 @@ class SQLTable:
     async def _with_lists(
         self,
         response: DTResponse,
-        waits: _Waits,
+        waits: Waits,
         lists: Listing,
-        plain: Mapping[str, _Listed],
+        plain: Mapping[str, Listed],
         kept: dict[str, KeptList],
     ) -> DTResponse:
         """``response`` with ColumnControl's and SearchBuilder's lists (PRD-R8): each column's list from ``kept``, the
@@ -1407,7 +1407,7 @@ class SQLTable:
                 kept[column.name] = await self._kept(waits, listed, await self._held(waits, listed))
         return extension_lists(response, lists, kept)
 
-    async def _held(self, waits: _Waits, listed: _Listed) -> _Held:
+    async def _held(self, waits: Waits, listed: Listed) -> Held:
         """The options cache's key of a column's list, its two plain statements as this database runs them
         (``_total_key``), and the list the cache holds under it; ``('', None)`` without a cache."""
         cache = self._options_cache
@@ -1419,13 +1419,13 @@ class SQLTable:
         return ('', None) if key is None else (key, lists_of(cache).get(key))
 
     async def _read_counted(
-        self, waits: _Waits, counts: _Counts, keys: Sequence[object] | None
+        self, waits: Waits, counts: Counts, keys: Sequence[object] | None
     ) -> tuple[KeptList, KeptList]:
         """A column's list and its counts under the request, read in one statement (PRD-R8); the caller keeps the list
         in the options cache in place of the one it holds. With a query vector the counts take ``keys``, a draw's."""
         column, empty, grouped = counts
         if keys is not None:
-            empty, grouped = empty.params({_NEAREST_KEYS: list(keys)}), grouped.params({_NEAREST_KEYS: list(keys)})
+            empty, grouped = empty.params({NEAREST_KEYS: list(keys)}), grouped.params({NEAREST_KEYS: list(keys)})
         rows = [tuple(row) for row in await waits.execute(grouped)]
         over = self._over(column, rows)
         if over is not None:
@@ -1438,11 +1438,11 @@ class SQLTable:
         """The list and the counts of one read: each group's value with its total, and with its count. A column over the
         cap gets no list and so no counts, and its WARNING once."""
         totals = kept_list(
-            column, Counted([(row[0], _whole(row[1])) for row in rows], _whole(empty[0])), self._max_options
+            column, Counted([(row[0], whole_count(row[1])) for row in rows], whole_count(empty[0])), self._max_options
         )
         if totals.entries is None:  # over the cap: no list, so nothing is counted
             return totals, totals
-        counts = Counted([(row[0], _whole(row[2])) for row in rows], _whole(empty[1]))
+        counts = Counted([(row[0], whole_count(row[2])) for row in rows], whole_count(empty[1]))
         return totals, kept_list(column, counts, self._max_options)
 
     def _keep(self, key: str, kept: KeptList) -> KeptList:
@@ -1451,7 +1451,7 @@ class SQLTable:
             lists_of(self._options_cache).put(key, kept)
         return kept
 
-    async def _counts(self, waits: _Waits, statements: _Statements) -> tuple[int, int, Sequence[object]]:
+    async def _counts(self, waits: Waits, statements: _Statements) -> tuple[int, int, Sequence[object]]:
         """``recordsTotal`` and ``recordsFiltered``, and a query vector's draw (no key without one): the total from
         the store, else counted (and then stored); the filtered count is the total when nothing filters (PRD-C8), and
         with a query vector the number of rows the draw keeps (PRD-F49). All rows of an unfiltered request are counted
@@ -1470,7 +1470,7 @@ class SQLTable:
             return total, total, ()
         return total, (await waits.execute(statements.filtered)).scalar_one(), ()
 
-    async def _draw(self, waits: _Waits, nearest: _Nearest) -> Sequence[object]:
+    async def _draw(self, waits: Waits, nearest: Nearest) -> Sequence[object]:
         """The keys a query vector draws: its nearest rows (``_nearest_keys``), fused with the text half's matches when
         there is a query text (PRD-F50)."""
         drawn = await self._nearest_keys(waits, nearest)
@@ -1478,7 +1478,7 @@ class SQLTable:
             return drawn
         return fused(drawn, (await waits.execute(nearest.text)).scalars().all(), nearest.top_k)
 
-    async def _nearest_keys(self, waits: _Waits, nearest: _Nearest) -> Sequence[object]:
+    async def _nearest_keys(self, waits: Waits, nearest: Nearest) -> Sequence[object]:
         """The keys of a query vector's nearest rows, nearest first (PRD-F49): the exact draw when at most
         ``exact_up_to`` rows with a vector match, else the one an index serves (PRD-C21)."""
         matching = (await waits.execute(nearest.counted)).scalar_one()
@@ -1491,7 +1491,7 @@ class SQLTable:
             await self._short(waits, nearest, len(drawn))
         return drawn
 
-    async def _child_keys(self, waits: _Waits, nearest: _Nearest) -> Sequence[object]:
+    async def _child_keys(self, waits: Waits, nearest: Nearest) -> Sequence[object]:
         """The keys an index's draw of child rows finds, each beside the number of child rows drawn (PRD-D26): fewer
         than ``top_k`` rows in a draw of ``capped_at`` child rows are kept, with the WARNING
         ``datatables_nearest_rows_short`` of ``cause`` ``capped``; in a shorter draw they are PRD-C21's short
@@ -1504,20 +1504,20 @@ class SQLTable:
         if drawn < cast('int', nearest.capped_at):
             await self._short(waits, nearest, len(keys), drawn=drawn)
         else:
-            _log_short(nearest, len(keys), cause='capped', drawn=drawn)
+            log_short(nearest, len(keys), cause='capped', drawn=drawn)
         return keys
 
-    async def _short(self, waits: _Waits, nearest: _Nearest, found: int, *, drawn: int | None = None) -> None:
+    async def _short(self, waits: Waits, nearest: Nearest, found: int, *, drawn: int | None = None) -> None:
         """An index's draw of fewer than ``top_k`` rows (PRD-C21): with neither of pgvector's iterative scans on, or
         neither known (pgvector before 0.8.0), ``SchemaError``, as a scan under a filter then stops at its candidate
         list; else the rows are kept and the WARNING ``datatables_nearest_rows_short`` gives the vector column, the
         bound in effect, ``top_k`` and the rows found. With one scan on and the other off the rows are kept, as which
         index answered is not known. The settings are read on the draw's own connection, beside a vector cast
-        (``_scan_settings``)."""
-        hnsw, ivfflat, role, database, _ = (await waits.execute(_scan_settings(nearest.vector_type), beside=True)).one()
+        (``scan_settings``)."""
+        hnsw, ivfflat, role, database, _ = (await waits.execute(scan_settings(nearest.vector_type), beside=True)).one()
         if all(setting in (None, 'off') for setting in (hnsw, ivfflat)):
-            raise SchemaError(_scans_off(nearest, found, (hnsw, ivfflat), (role, database)))
-        _log_short(nearest, found, cause='short', drawn=drawn)
+            raise SchemaError(scans_off(nearest, found, (hnsw, ivfflat), (role, database)))
+        log_short(nearest, found, cause='short', drawn=drawn)
 
     def _response(
         self, params: DTParams, total: int, filtered: int, rows: Sequence[Mapping[str, object]]
@@ -1564,15 +1564,15 @@ _KEY_RANGE = (-(2**63), 2**63 - 1)
 
 
 @dataclass(frozen=True)
-class _RankedKey:
+class RankedKey:
     """How a ranked list meets the table's key column on one database (PRD-F48): the column as the type it stores
     there, which the list is bound in; the column as the driver reads it, with no conversion of SQLAlchemy's, which the
     page reads the key back as (a decimal type of a driver with no decimals of its own reads a whole number through a
     float); the kind of key the stored type holds; and the ``TypeDecorator`` whose bind conversion each key passes
     first, once, where the column's type has one."""
 
-    column: _Expr
-    raw: _Expr
+    column: Expr
+    raw: Expr
     stored: TypeEngine[object]
     kind: _KeyKind
     converter: TypeDecorator[object] | None
@@ -1627,11 +1627,11 @@ class _RankedKey:
 
     def bound(self, key: object) -> object:
         """A key in the form ``key`` returns, as the list binds it in the stored type. A whole number is bound as the
-        search binds one in a list (``_typed_number``), each on its own, since SQLAlchemy types an IN list of ``int``
+        search binds one in a list (``typed_number``), each on its own, since SQLAlchemy types an IN list of ``int``
         by its first entry."""
         if isinstance(key, uuid.UUID):
             return key if getattr(self.stored, 'as_uuid', True) else str(key)
-        return _typed_number(self.column, key) if isinstance(key, int) else key
+        return typed_number(self.column, key) if isinstance(key, int) else key
 
     def read(self, value: object) -> object:
         """A key the page read back as the driver reads it, in the form ``key`` returns: a whole number as an ``int``
@@ -1646,16 +1646,14 @@ class _RankedKey:
         return value
 
 
-def _scans_off(
-    nearest: _Nearest, found: int, settings: tuple[str | None, str | None], connected: tuple[str, str]
-) -> str:
+def scans_off(nearest: Nearest, found: int, settings: tuple[str | None, str | None], connected: tuple[str, str]) -> str:
     """``SchemaError``'s message for an index's short draw with neither iterative scan on (PRD-C21): both settings as
-    the server gave them, how to set one (``_scans_fix``), the other cause (rows the index does not hold), and the
+    the server gave them, how to set one (``scans_fix``), the other cause (rows the index does not hold), and the
     floor 0.8.0. It holds no value of the request."""
     return (
         f'The nearest rows of the vector column {nearest.field} came back short: above max_exact_rows '
         f'({nearest.exact_up_to}) the index answered {found} of top_k ({nearest.top_k}) rows, and '
-        f'{_scans_fix(settings, connected, nearest.vector_type)} Rows the index does not hold (a zero vector under '
+        f'{scans_fix(settings, connected, nearest.vector_type)} Rows the index does not hold (a zero vector under '
         'cosine) also shorten the answer; with the setting on, such a short answer is kept and logged. Neither setting '
         'exists before pgvector 0.8.0: an older pgvector needs an upgrade to 0.8.0 or later.'
     )
@@ -1717,20 +1715,20 @@ _PG_CLASS_ID = literal_column("'pg_catalog.pg_class'::regclass", Integer())
 _PG_AM = table('pg_am', sql_column('oid', Integer()), sql_column('amname', String()), schema='pg_catalog')
 _PG_OPCLASS = table('pg_opclass', sql_column('oid', Integer()), sql_column('opcname', String()), schema='pg_catalog')
 #: pgvector's version and schema in this database, no row without it (``check_vector_search``)
-_PGVECTOR_EXTENSION = (
+PGVECTOR_EXTENSION = (
     select(_PG_EXTENSION.c.extversion, _PG_NAMESPACE.c.nspname)
     .join_from(_PG_EXTENSION, _PG_NAMESPACE, _PG_NAMESPACE.c.oid == _PG_EXTENSION.c.extnamespace)
     .where(_PG_EXTENSION.c.extname == literal_column("'vector'"))
 )
 #: pgvector's type as the search_path finds it, NULL where it does not
-_VECTOR_ON_PATH = select(sql_cast(func.to_regtype(literal_column("'vector'")), String()))
+VECTOR_ON_PATH = select(sql_cast(func.to_regtype(literal_column("'vector'")), String()))
 #: The table, by its name as the dialect quotes it, and the vector column, by its name, of the two statements below
 _RELATION = func.to_regclass(bindparam('relation', type_=String()))
 _COLUMN = bindparam('column', type_=String())
 _RELATION_CLASS = _PG_CLASS.alias('rel')
 #: The vector column: its type as PostgreSQL spells it, its type's name, its dimensions (-1 for none) and the
 #: relation's kind (`r` a table, `p` a partitioned one)
-_VECTOR_COLUMN = (
+VECTOR_COLUMN = (
     select(
         func.format_type(_PG_ATTRIBUTE.c.atttypid, _PG_ATTRIBUTE.c.atttypmod, type_=String()),
         _PG_TYPE.c.typname,
@@ -1751,7 +1749,7 @@ _FIRST = _PG_ATTRIBUTE.alias('first')
 #: alone; its text is no fixed form: decision 029): pgvector's HNSW and IVFFlat indexes take one column, and the
 #: planner uses no index a failed `CREATE INDEX CONCURRENTLY` left, nor a partial one for a filter that does not
 #: imply its WHERE clause
-_VECTOR_INDEXES = (
+VECTOR_INDEXES = (
     select(
         _PG_AM.c.amname,
         _PG_OPCLASS.c.opcname,
@@ -1785,20 +1783,20 @@ _VECTOR_INDEXES = (
 )
 
 
-def _relation_name(
+def relation_name(
     table: tuple[str | None, str], running: Engine | Connection | AsyncConnection | None, dialect: Dialect
 ) -> str:
     """A table's name, its schema and name, as the dialect quotes it, in the schema the connection's
     ``schema_translate_map`` gives it, as the requests read it."""
     schema, name = table
     if running is not None:
-        translate = _synced(running).get_execution_options().get('schema_translate_map')
+        translate = synced_bind(running).get_execution_options().get('schema_translate_map')
         schema = cast('str | None', cast('Mapping[object, object]', translate or {}).get(schema, schema))
     preparer = dialect.identifier_preparer
     return preparer.quote(name) if schema is None else f'{preparer.quote_schema(schema)}.{preparer.quote(name)}'
 
 
-def _column_findings(
+def column_findings(
     name: str, column: str, found: Row[str, str, int, str] | None, declaration: VectorSearch
 ) -> tuple[str | None, str | None]:
     """The vector column's error or WARNING, or neither (PRD-D25): ``found`` is its type as PostgreSQL spells it, its
@@ -1856,7 +1854,7 @@ def _operator_class(vector_type: VectorType, distance: Distance) -> str:
     return f'{vector_type}_{_OPERATOR_CLASS_TAILS[distance]}'
 
 
-def _index_findings(
+def index_findings(
     column: str,
     declaration: VectorSearch,
     indexes: Sequence[Row[str, str, str, int, bool]],
@@ -1942,7 +1940,7 @@ def _scan_off(column: str, serving: list[str], settings: tuple[str | None, str |
     ]
 
 
-def _scans_fix(settings: tuple[str | None, str | None], connected: tuple[str, str], vector_type: str) -> str:
+def scans_fix(settings: tuple[str | None, str | None], connected: tuple[str, str], vector_type: str) -> str:
     """Both iterative-scan settings as the server gave them, what that does to an index scan, and how to turn one on
     for the role the app logs in as (``connected``: it and the database) in a session that has used ``vector_type``:
     the fix that a short draw's ``SchemaError`` and ``check_vector_search`` give, from this one place (PRD-C21,
@@ -1968,7 +1966,7 @@ def _pg_quoted(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _without_collation(stored: TypeEngine[object]) -> TypeEngine[object]:
+def without_collation(stored: TypeEngine[object]) -> TypeEngine[object]:
     """The key column's stored type as an array of keys holds it: without a collation, which no array type takes. The
     column's collation still decides the comparison, as a value's default collation gives way to a column's."""
     if not isinstance(stored, String) or stored.collation is None:
@@ -1978,7 +1976,7 @@ def _without_collation(stored: TypeEngine[object]) -> TypeEngine[object]:
     return element
 
 
-def _log_short(nearest: _Nearest, found: int, *, cause: Literal['short', 'capped'], drawn: int | None) -> None:
+def log_short(nearest: Nearest, found: int, *, cause: Literal['short', 'capped'], drawn: int | None) -> None:
     """The WARNING ``datatables_nearest_rows_short`` of a draw kept with fewer than ``top_k`` rows: ``cause`` ``short``
     for an index's short answer (PRD-C21), ``capped`` for a draw of ``max_exact_rows`` child rows (PRD-D26), and under
     child vectors ``drawn``, the child rows drawn."""
@@ -1997,8 +1995,8 @@ def _log_short(nearest: _Nearest, found: int, *, cause: Literal['short', 'capped
 _NAN = sql_cast(literal_column("'NaN'"), DOUBLE_PRECISION)
 
 
-def _own_draws(
-    drawn: _Rows, distance: ColumnElement[float], declaration: VectorSearch
+def own_draws(
+    drawn: RowsSelect, distance: ColumnElement[float], declaration: VectorSearch
 ) -> tuple[Select[object], Select[object]]:
     """The exact draw and the one an index serves over the table's own vector column (PRD-C21, PRD-O10): the keys
     of the ``top_k`` rows nearest, from ``drawn``'s keys ``k`` and distances ``d``."""
@@ -2010,8 +2008,8 @@ def _own_draws(
     return exact, select(served.c.k).where(served.c.d < _NAN).order_by(served.c.d + 0, served.c.k)
 
 
-def _child_draws(
-    drawn: _Rows, distance: ColumnElement[float], declaration: VectorSearch
+def child_draws(
+    drawn: RowsSelect, distance: ColumnElement[float], declaration: VectorSearch
 ) -> tuple[Select[object], Select[object]]:
     """The exact draw and the one an index serves under child vectors (PRD-D26): ``drawn`` holds a row's key ``k``
     and distance ``d`` for each of its child rows. The exact draw groups every child row; the other groups the
@@ -2035,9 +2033,9 @@ def _nearest_rows(drawn: CTE, top_k: int) -> Select[object]:
     return select(best.c.k).order_by(best.c.d, best.c.k).limit(top_k)
 
 
-def _check_child_vectors(child_vectors: object, vector_search: object, key: _Expr) -> ChildVectors | None:
+def _check_child_vectors(child_vectors: object, vector_search: object, key: Expr) -> ChildVectors | None:
     """``child_vectors``, a ``ChildVectors`` beside a ``vector_search`` whose child has its ``parent_key``, of the kind
-    of the table's ``key``, or None (PRD-D26); its ``field`` is checked in the child by ``_check_vector_search``.
+    of the table's ``key``, or None (PRD-D26); its ``field`` is checked in the child by ``checked_vector_search``.
 
     Raises:
         TypeError: it is neither, or it is declared without ``vector_search``.
@@ -2066,12 +2064,12 @@ def _check_child_vectors(child_vectors: object, vector_search: object, key: _Exp
     return child_vectors
 
 
-def _check_parent_key_kind(child_vectors: ChildVectors, key: _Expr) -> None:
+def _check_parent_key_kind(child_vectors: ChildVectors, key: Expr) -> None:
     """Raises ``SchemaError`` when the child's ``parent_key`` holds another kind of key than the table's ``key`` (a text
     against a whole number), which the database would refuse at the first request with an error that carries the
     request's values (PRD-D26); a type of no kind of key is left to the database."""
     held = child_vectors.source.columns[child_vectors.parent_key].type
-    kinds = {_key_kind(_impl(stored)) for stored in (held, key.type)}
+    kinds = {key_kind(impl_of(stored)) for stored in (held, key.type)}
     if None not in kinds and len(kinds) > 1:
         raise SchemaError(
             f"{child_vectors.source}.{child_vectors.parent_key} is declared {held}, and the table's key {key} is "
@@ -2079,7 +2077,7 @@ def _check_parent_key_kind(child_vectors: ChildVectors, key: _Expr) -> None:
         )
 
 
-def _check_vector_search(vector_search: object, source: FromClause) -> VectorSearch | None:
+def checked_vector_search(vector_search: object, source: FromClause) -> VectorSearch | None:
     """``vector_search``, a ``VectorSearch`` whose field the source has, or None (PRD-D25).
 
     Raises:
@@ -2097,7 +2095,7 @@ def _check_vector_search(vector_search: object, source: FromClause) -> VectorSea
     return vector_search
 
 
-def _fresh() -> ColumnElement[bool]:
+def fresh_condition() -> ColumnElement[bool]:
     """A condition that always holds, holding a number no other request's statement holds, rendered into the
     statement's text when it runs (``literal_execute``): the planner folds it away, and no statement that carries a
     query vector is ever executed twice with the same text. A driver that prepares a statement it sees again
@@ -2108,8 +2106,8 @@ def _fresh() -> ColumnElement[bool]:
     return bindparam('dtb_request', next(_REQUESTS), type_=BigInteger(), literal_execute=True) >= literal_column('0')
 
 
-def _full_text_query(full_text_search: object, vector_search: VectorSearch | None) -> _TextQuery | None:
-    """``full_text_search``'s query built over the bind parameter ``_QUERY_TEXT``, or None for none (PRD-F50). No
+def full_text_query(full_text_search: object, vector_search: VectorSearch | None) -> TextQuery | None:
+    """``full_text_search``'s query built over the bind parameter ``QUERY_TEXT``, or None for none (PRD-F50). No
     message shows what the app's callable returned.
 
     Raises:
@@ -2120,7 +2118,7 @@ def _full_text_query(full_text_search: object, vector_search: VectorSearch | Non
     if full_text_search is None:
         return None
     try:
-        built: object = full_text_search.query(bindparam(_QUERY_TEXT, type_=String()))
+        built: object = full_text_search.query(bindparam(QUERY_TEXT, type_=String()))
     except Exception as error:
         raise TypeError(
             f"full_text_search's query raised {type(error).__name__} when the table called it with a bind parameter "
@@ -2129,7 +2127,7 @@ def _full_text_query(full_text_search: object, vector_search: VectorSearch | Non
     return _text_pair(built)
 
 
-def _text_pair(built: object) -> _TextQuery:
+def _text_pair(built: object) -> TextQuery:
     """``built`` as a full-text query: a pair of SQL expressions, the match condition and the score."""
     kind = type(built).__name__
     pair: tuple[object, ...] = cast('tuple[object, ...]', built) if isinstance(built, tuple) else ()
@@ -2138,7 +2136,7 @@ def _text_pair(built: object) -> _TextQuery:
             f"full_text_search's query returned a {kind}, and it returns a pair of SQL expressions: "
             "(match condition, score), such as (tsv.op('@@')(query), func.ts_rank_cd(tsv, query))."
         )
-    return cast('_TextQuery', pair)
+    return cast('TextQuery', pair)
 
 
 def _uuid_key(place: int, value: object, wrong: str) -> uuid.UUID:
@@ -2158,11 +2156,11 @@ def _uuid_key(place: int, value: object, wrong: str) -> uuid.UUID:
 
 def _check_whole_number(place: int, number: int | Decimal, stored: TypeEngine[object]) -> None:
     """``ValueError`` for a whole number outside the range the key column's declared type holds (an integer type's,
-    ``_integer_range``, or a ``Numeric(p, 0)``'s ``p`` digits), or outside the signed 64 bits a ranked list takes
+    ``integer_range``, or a ``Numeric(p, 0)``'s ``p`` digits), or outside the signed 64 bits a ranked list takes
     (``_KEY_RANGE``), compared as numbers."""
     precision = cast('int | None', getattr(stored, 'precision', None))
-    if _is_integer(stored):
-        lowest, highest = _integer_range(stored)
+    if is_integer(stored):
+        lowest, highest = integer_range(stored)
         held, wider = f'{lowest} to {highest}', 'a BigInteger'
     elif precision is not None:
         highest = cast('int', 10**precision) - 1  # a precision is never negative
@@ -2201,18 +2199,18 @@ def _text_key(place: int, value: object, wrong: str) -> str:
     return value
 
 
-def _ranked_key(column: _Expr, dialect: Dialect, name: str = 'ranked') -> _RankedKey:
+def ranked_key(column: Expr, dialect: Dialect, name: str = 'ranked') -> RankedKey:
     """How a ranked list, or the nearest rows of a query vector (``name``, which the messages name), meets ``column``,
-    the table's key, on ``dialect`` (``_RankedKey``).
+    the table's key, on ``dialect`` (``RankedKey``).
 
     Raises:
-        TypeError: the column stores no whole number, text or UUID (``_key_kind``), or a type of the app's own
+        TypeError: the column stores no whole number, text or UUID (``key_kind``), or a type of the app's own
             (``_check_library_type``), or its type is a decorator a list bound in the stored type would bypass
             (``_stored_key_type``).
     """
     stored, decorator = _stored_key_type(column, dialect, name)
     _check_library_type(stored, dialect, name)
-    kind = _key_kind(stored)
+    kind = key_kind(stored)
     if kind is None:
         numeric = ' Declare a whole-number one as Integer, BigInteger or Numeric(p, 0).'
         raise TypeError(
@@ -2221,12 +2219,12 @@ def _ranked_key(column: _Expr, dialect: Dialect, name: str = 'ranked') -> _Ranke
             f'{numeric if isinstance(stored, Numeric) and not isinstance(stored, Float) else ""}'
         )
     converter = decorator if decorator is not None and _overrides(decorator, 'process_bind_param') else None
-    coerced = cast('_Expr', type_coerce(column, stored))
-    return _RankedKey(coerced, cast('_Expr', type_coerce(column, NullType())), stored, kind, converter, dialect)
+    coerced = cast('Expr', type_coerce(column, stored))
+    return RankedKey(coerced, cast('Expr', type_coerce(column, NullType())), stored, kind, converter, dialect)
 
 
 def _stored_key_type(
-    column: _Expr, dialect: Dialect, name: str
+    column: Expr, dialect: Dialect, name: str
 ) -> tuple[TypeEngine[object], TypeDecorator[object] | None]:
     """The type ``column`` stores on ``dialect``: its type there, a variant included, and for a ``TypeDecorator`` the
     type it loads there, its variant there included; and the decorator.
@@ -2235,12 +2233,12 @@ def _stored_key_type(
         TypeError: the decorator loads another decorator, or defines more of ``TypeDecorator``'s own than
             ``_DECORATOR_TAKES``.
     """
-    declared = _as_variant(column, dialect).type
+    declared = as_variant(column, dialect).type
     if not isinstance(declared, TypeDecorator):
         return declared, None
     type_name = type(declared).__name__
     loaded = cast('TypeEngine[object]', declared.load_dialect_impl(dialect))
-    stored = _as_variant(cast('_Expr', type_coerce(column, loaded)), dialect).type
+    stored = as_variant(cast('Expr', type_coerce(column, loaded)), dialect).type
     if isinstance(stored, TypeDecorator):
         raise TypeError(
             f'{name} needs a key column that stores whole numbers, text or UUIDs, and its type {type_name} is a '
@@ -2277,17 +2275,17 @@ def _check_library_type(stored: TypeEngine[object], dialect: Dialect, name: str)
     )
 
 
-def _impl(declared: TypeEngine[object]) -> TypeEngine[object]:
+def impl_of(declared: TypeEngine[object]) -> TypeEngine[object]:
     """The type ``declared`` stores: a ``TypeDecorator``'s own, else itself."""
     return cast('TypeEngine[object]', declared.impl_instance) if isinstance(declared, TypeDecorator) else declared
 
 
-def _key_kind(stored: TypeEngine[object]) -> _KeyKind | None:
+def key_kind(stored: TypeEngine[object]) -> _KeyKind | None:
     """The kind of key a column of the type ``stored`` holds (PRD-F48), None for none: a ``Numeric`` holds whole
     numbers only with a scale of 0, or with none and a precision (SQL's ``NUMERIC(p)`` is ``NUMERIC(p, 0)``), and is
     decided first, as Oracle's ``NUMBER`` is an ``Integer`` too; a ``Float`` (a ``Numeric`` with a precision and no
     scale) holds fractions; an integer type holds keys where its range fits in 64 bits, signed or not
-    (``_integer_range``: DuckDB's wider ones are bound by no driver alike); an ``Enum`` is a ``String`` of a few
+    (``integer_range``: DuckDB's wider ones are bound by no driver alike); an ``Enum`` is a ``String`` of a few
     values, and no key."""
     if issubclass(type(stored), Integer | Numeric):  # a Float is a Numeric
         return 'whole number' if _holds_whole_keys(stored) else None
@@ -2299,13 +2297,13 @@ def _key_kind(stored: TypeEngine[object]) -> _KeyKind | None:
 
 
 def _holds_whole_keys(stored: TypeEngine[object]) -> bool:
-    """Whether an integer or decimal type holds whole-number keys, as ``_key_kind`` says."""
+    """Whether an integer or decimal type holds whole-number keys, as ``key_kind`` says."""
     if isinstance(stored, Float):
         return False
     if issubclass(type(stored), Numeric):
         scale = cast('int | None', getattr(stored, 'scale', None))
         return scale == 0 or (scale is None and getattr(stored, 'precision', None) is not None)
-    lowest, highest = _integer_range(stored)
+    lowest, highest = integer_range(stored)
     return lowest >= -(2**63) and highest <= 2**64 - 1
 
 
@@ -2314,7 +2312,7 @@ def _overrides(decorator: TypeDecorator[object], name: str) -> bool:
     return getattr_static(type(decorator), name) is not getattr_static(TypeDecorator, name)
 
 
-def _whole(value: object) -> int:
+def whole_count(value: object) -> int:
     """A count read from a row of untyped values."""
     return int(cast('int', value))
 
@@ -2326,23 +2324,23 @@ def _escape_like(value: str, dialect: Dialect) -> str:
     return escaped if dialect.name == 'oracle' else escaped.replace('[', '\\[')
 
 
-def _schema_map(bind: Engine | Connection | AsyncConnection) -> str:
+def schema_map(bind: Engine | Connection | AsyncConnection) -> str:
     """The ``schema_translate_map`` the statements run under, which SQLAlchemy applies when a statement runs, not when
     it is compiled, so the key holds it (PRD-C15)."""
-    synced = _synced(bind)
+    synced = synced_bind(bind)
     translated = cast('Mapping[object, object]', synced.get_execution_options().get('schema_translate_map') or {})
     # SQLAlchemy adds '_none' beside None to the map when it first runs under it: the map as the app wrote it
     written = {key: value for key, value in translated.items() if key != '_none' or None not in translated}
     return repr(sorted(map(repr, written.items()))) if written else ''
 
 
-def _pool(bind: Engine | Connection | AsyncConnection) -> object:
+def pool_of(bind: Engine | Connection | AsyncConnection) -> object:
     """The pool behind ``bind``, which an engine's copies made by ``execution_options()`` share: whose data a key is
     of when the app names no namespace (``cache_identity``)."""
-    return _synced(bind).engine.pool
+    return synced_bind(bind).engine.pool
 
 
-def _synced(bind: Engine | Connection | AsyncConnection) -> Engine | Connection:
+def synced_bind(bind: Engine | Connection | AsyncConnection) -> Engine | Connection:
     """The sync engine or connection of ``bind``; an async one wraps one."""
     return cast('Engine | Connection', getattr(bind, 'sync_connection', None) or getattr(bind, 'sync_engine', bind))
 
@@ -2356,7 +2354,7 @@ def _running(source: object) -> Engine | Connection | AsyncConnection | None:
     return cast('Connection | AsyncConnection', source) if has_options and hasattr(source, 'engine') else None
 
 
-def _bind(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:
+def bind_of(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Connection | AsyncConnection:
     """The engine or connection behind a session for ``table`` (a session may bind each table to its own engine), or
     the connection itself."""
     get_bind = getattr(source, 'get_bind', None)  # a Session or an AsyncSession
@@ -2365,16 +2363,16 @@ def _bind(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Conne
     return get_bind(clause=table) if get_bind else cast('Connection | AsyncConnection', source)
 
 
-def _over(held: _Held) -> bool:
+def over_cap(held: Held) -> bool:
     """Whether the options cache holds the column's list as over the cap, so it is neither read nor counted."""
     return held[1] is not None and held[1].entries is None
 
 
-def _dialect(source: AsyncSource | SyncSource, table: FromClause) -> Dialect:
-    return _bind(source, table).dialect
+def dialect_of(source: AsyncSource | SyncSource, table: FromClause) -> Dialect:
+    return bind_of(source, table).dialect
 
 
-def _note_untested(dialect: Dialect) -> None:
+def note_untested(dialect: Dialect) -> None:
     """Log ``datatables_untested_backend`` the first time this process answers from a dialect and driver that is not
     a supported entry (PRD-A14). Two fetches that start together may both log it: no lock guards the set, as a repeated
     line costs less than a lock on every fetch."""
@@ -2391,7 +2389,7 @@ def _note_untested(dialect: Dialect) -> None:
     )
 
 
-def _check_source(source: object) -> FromClause:
+def check_source(source: object) -> FromClause:
     """``source``, a table, a join or a subquery (PRD-A7). A mapped class or a ``select()`` would raise SQLAlchemy's
     bare ``AttributeError`` at its first use, which names neither the argument nor the fix, so it is refused here."""
     if isinstance(source, FromClause):
@@ -2404,18 +2402,18 @@ def _check_source(source: object) -> FromClause:
     )
 
 
-def _check_base_filter(base_filter: object) -> _Limit | None:
+def check_base_filter(base_filter: object) -> Limit | None:
     """``base_filter``, a SQL expression (SQL text in ``text()`` too) or None. SQLAlchemy refuses plain text, a table
     or a ``select()`` only when a statement runs it, which is a user's request, so they are refused here."""
     if base_filter is None or isinstance(base_filter, SQLColumnExpression | TextClause):  # an ORM attribute too
-        return cast('_Limit | None', base_filter)
+        return cast('Limit | None', base_filter)
     raise TypeError(
         f'base_filter must be a SQL expression, not {type(base_filter).__name__}: build it from the columns '
         "(people.c.active == True), or wrap SQL text in sqlalchemy.text('...')."
     )
 
 
-def _check_columns(columns: Sequence[Column]) -> None:
+def check_columns(columns: Sequence[Column]) -> None:
     """Raise ``SchemaError`` for the first column, in order, that declares what another backend reads (an
     ``IndexColumn``) or has an empty or blank ``name`` or ``field``. One loop, so a table with two bad columns names the
     first column's mistake first."""
@@ -2428,9 +2426,9 @@ def _check_columns(columns: Sequence[Column]) -> None:
         check_name(column)  # before the missing-column check, which cannot say what an empty name is
 
 
-def _tie_breakers_of(
+def tie_breakers_of(
     columns: Sequence[Column], source: FromClause, unique_key: str | Sequence[str] | None
-) -> list[_Expr]:
+) -> list[Expr]:
     """The columns that end every order: the declared key's, which wins over the source's primary key, else the
     primary key itself, which must be unique for every row the source shows (PRD-D11)."""
     if unique_key is not None:
@@ -2460,7 +2458,7 @@ def _key_is_not_unique(source: FromClause) -> bool:
     if isinstance(source, Join):
         return _key_is_not_unique(source.left) or _key_is_not_unique(source.right)
     # `getattr` is typed `Any | None`
-    primary_key = cast('Collection[_Expr] | None', getattr(source, 'primary_key', None))
+    primary_key = cast('Collection[Expr] | None', getattr(source, 'primary_key', None))
     tables = _row_sources(source)
     if not primary_key or any(not table.primary_key for table in tables):
         return True
@@ -2508,7 +2506,7 @@ def _rows_from_a_union(source: FromClause) -> bool:
     return isinstance(element, Select) and any(_rows_from_a_union(inner) for inner in element.get_final_froms())
 
 
-def _as_variant(column: _Expr, dialect: Dialect) -> _Expr:
+def as_variant(column: Expr, dialect: Dialect) -> Expr:
     """The column as the type it has on ``dialect`` where ``with_variant`` gives it another there (a ``String`` that
     is PostgreSQL's ``INET``), which is what the database stores and compares; the SQL is the same. An integer whose
     variant is an integer takes the variant's range only where it holds the declared one: ``Integer().with_variant(
@@ -2518,18 +2516,18 @@ def _as_variant(column: _Expr, dialect: Dialect) -> _Expr:
     ``_variant_mapping`` (2.0 and 2.1), which no public name reads for one dialect."""
     variants = cast('Mapping[str, TypeEngine[object]]', getattr(column.type, '_variant_mapping', None) or {})
     variant = variants.get(dialect.name)
-    if variant is None or (_is_integer(column.type) and _is_integer(variant) and not _within(column.type, variant)):
+    if variant is None or (is_integer(column.type) and is_integer(variant) and not _within(column.type, variant)):
         return column
-    return cast('_Expr', type_coerce(column, variant))
+    return cast('Expr', type_coerce(column, variant))
 
 
 def _within(inner: TypeEngine[object], outer: TypeEngine[object]) -> bool:
-    """Whether every number the integer type ``inner`` holds, ``outer`` holds too (``_integer_range``)."""
-    (low, high), (lowest, highest) = _integer_range(inner), _integer_range(outer)
+    """Whether every number the integer type ``inner`` holds, ``outer`` holds too (``integer_range``)."""
+    (low, high), (lowest, highest) = integer_range(inner), integer_range(outer)
     return lowest <= low and high <= highest
 
 
-def _stored_type(column: _Expr) -> TypeEngine[object]:
+def stored_type(column: Expr) -> TypeEngine[object]:
     """The type the column stores, seen through every ``TypeDecorator`` around it but an ``Interval``, which stores a
     date-time where the database has no interval type and is no date (PRD-D22)."""
     stored = column.type
@@ -2538,11 +2536,11 @@ def _stored_type(column: _Expr) -> TypeEngine[object]:
     return stored
 
 
-def _as_stored(column: _Expr) -> _Expr:
+def as_stored(column: Expr) -> Expr:
     """The column as its option list reads it: an ``Enum`` as the text it stores, which a selection is compared with
     (PRD-F47), not as the member SQLAlchemy makes of it, whose name need not be that text (``values_callable``). The
     SQL is the same."""
-    return type_coerce(column, String()) if isinstance(_stored_type(column), Enum) else column
+    return type_coerce(column, String()) if isinstance(stored_type(column), Enum) else column
 
 
 _CAST = ' to compare it as it is stored, or give the column (or its expression, by a cast) a {declared} type'
@@ -2567,7 +2565,7 @@ _MISFITS: tuple[tuple[type | tuple[type, ...], ColumnType, frozenset[ColumnType]
 )
 
 
-def _check_declared_types(columns: Sequence[Column], source: FromClause) -> None:
+def check_declared_types(columns: Sequence[Column], source: FromClause) -> None:
     """A declared type that does not fit the column's SQL type is the integrator's mistake (PRD-D22): a string
     column declared a number, a date or a boolean, a date column declared a number, a boolean column declared a
     number or a date, an interval column declared a number or a date, and a number column declared a date. Every
@@ -2576,28 +2574,29 @@ def _check_declared_types(columns: Sequence[Column], source: FromClause) -> None
         declared = column.type
         if declared is None:
             continue
-        stored = _stored_type(source.columns[column.source])
+        stored = stored_type(source.columns[column.source])
         for kind, fits, misfits, fix in _MISFITS:
             if isinstance(stored, kind) and declared in misfits:
                 raise SchemaError(
-                    f'The column "{column.name}" is declared {declared} but its SQL type is {_name(stored)}, which the '
-                    f'databases compare differently or refuse: declare it {fits}{fix.format(declared=declared)}.'
+                    f'The column "{column.name}" is declared {declared} but its SQL type is '
+                    f'{sql_type_name(stored)}, which the databases compare differently or refuse: declare it '
+                    f'{fits}{fix.format(declared=declared)}.'
                 )
 
 
-def _name(sql_type: TypeEngine[object]) -> str:
+def sql_type_name(sql_type: TypeEngine[object]) -> str:
     """The SQL type's name, as the integrator wrote it: an ``Interval`` compiles to ``DATETIME`` by default."""
     return 'INTERVAL' if isinstance(sql_type, Interval) else str(sql_type)
 
 
-def _is_text(column: _Expr) -> bool:
+def _is_text(column: Expr) -> bool:
     """Whether the column holds text: a string type, or one whose values read as ``str`` itself. A subclass of ``str``
     is no text type's (PostgreSQL's ``BIT`` reads as SQLAlchemy's ``BitString``, and compares with no text), and a
     ``TypeDecorator`` without ``python_type`` is not assumed to hold text."""
-    return isinstance(column.type, String) or _python_type(column.type) is str
+    return isinstance(column.type, String) or python_type_of(column.type) is str
 
 
-def _condition(node: Filter, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+def filter_condition(node: Filter, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     """One condition on its column, built by the family of its kind (``by_kind``).
 
     Raises:
@@ -2612,54 +2611,54 @@ def _condition(node: Filter, column: _Expr, dialect: Dialect) -> ColumnElement[b
     )
 
 
-def _wrapper_condition(node: Not | Empty, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+def _wrapper_condition(node: Not | Empty, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     match node:
         case Not():
-            negated = not_(_condition(node.node, column, dialect))
+            negated = not_(filter_condition(node.node, column, dialect))
             # NULL is not equal to, does not contain and is not between anything, so it passes every negative
             # condition (PRD-F37), where SQL's own NOT would drop it. "Not empty" is the one it does not pass
             return negated if isinstance(node.node, Empty) else or_(negated, column.is_(None))
         case Empty():
-            return _empty(column, node.type, dialect)
-        case _:  # pragma: no cover  # unreachable, as in _condition
+            return empty_condition(column, node.type, dialect)
+        case _:  # pragma: no cover  # unreachable, as in filter_condition
             assert_never(node)
 
 
-def _text_condition(node: Contains | Part, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+def _text_condition(node: Contains | Part, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     match node:
         case Contains():
             return _contains_condition(node, column, dialect)
         case Part():
             return _part_condition(node, column, dialect)
-        case _:  # pragma: no cover  # unreachable, as in _condition
+        case _:  # pragma: no cover  # unreachable, as in filter_condition
             assert_never(node)
 
 
-def _values_condition(node: AnyEquals | AnyOneOf, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+def _values_condition(node: AnyEquals | AnyOneOf, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     match node:
         case Equals():
             return _equals_condition(node, column, dialect)
         case OneOf():
             return _list_condition(node, column, dialect)
-        case _:  # pragma: no cover  # unreachable, as in _condition
+        case _:  # pragma: no cover  # unreachable, as in filter_condition
             assert_never(node)
 
 
-def _contains_condition(node: Contains, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+def _contains_condition(node: Contains, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     pattern = f'%{_escape_like(node.value, dialect)}%'
-    sql_type = _stored_type(column)
+    sql_type = stored_type(column)
     if isinstance(sql_type, Date | DateTime):
-        return _day_text(_utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
+        return day_text(utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
     return _text(column).ilike(pattern, escape='\\')
 
 
-def _part_condition(node: Part, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+def _part_condition(node: Part, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     escaped = _escape_like(node.value, dialect)
     pattern = {'any': f'%{escaped}%', 'start': f'{escaped}%', 'end': f'%{escaped}'}[node.where]
     return _text(column).ilike(pattern, escape='\\')
 
 
-def _equals_condition(node: AnyEquals, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+def _equals_condition(node: AnyEquals, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     if node.type == 'number':
         if _left_out(column, node.value):
             return false()
@@ -2674,7 +2673,7 @@ def _equals_condition(node: AnyEquals, column: _Expr, dialect: Dialect) -> Colum
     return compared == sent if labels is None or node.value in labels else false()
 
 
-def _list_condition(node: AnyOneOf, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+def _list_condition(node: AnyOneOf, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     values: Sequence[object]
     if node.type == 'number':
         values = [
@@ -2688,7 +2687,7 @@ def _list_condition(node: AnyOneOf, column: _Expr, dialect: Dialect) -> ColumnEl
     return _one_of(node, column, values, dialect)
 
 
-def _range_condition(node: Range | Days, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
+def _range_condition(node: Range | Days, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
     match node:
         case Range():
             several = node.lower is not None and node.upper is not None  # the two values of a `between`
@@ -2700,17 +2699,17 @@ def _range_condition(node: Range | Days, column: _Expr, dialect: Dialect) -> Col
             )
         case Days():
             return _days(column, node.start, node.end)
-        case _:  # pragma: no cover  # unreachable, as in _condition
+        case _:  # pragma: no cover  # unreachable, as in filter_condition
             assert_never(node)
 
 
-def _whole_bounds(node: Range, column: _Expr) -> tuple[Bound | None, Bound | None]:
+def _whole_bounds(node: Range, column: Expr) -> tuple[Bound | None, Bound | None]:
     """The bounds of a number range. On a plain integer column a bound with a fraction is the whole number next to it
     inside the range, which every database compares exactly: ``< 7.5`` is ``<= 7`` and ``> 7.5`` is ``>= 8``. A float
     of the fraction may equal a whole number (8.0000000000000000001 is 8.0), and SQL Server's driver refuses a decimal
     of more than 38 digits. A ``TypeDecorator`` over an integer may convert the number, so it keeps the fraction
     (``_integer``)."""
-    if not _is_integer(column.type):
+    if not is_integer(column.type):
         return node.lower, node.upper
     return _inward(node.lower, math.ceil), _inward(node.upper, math.floor)
 
@@ -2722,14 +2721,14 @@ def _inward(bound: Bound | None, whole: Callable[[Decimal], int]) -> Bound | Non
     return Bound(whole(bound.value), True)
 
 
-def _left_out(column: _Expr, value: object) -> bool:
+def _left_out(column: Expr, value: object) -> bool:
     """Whether ``value`` is a number with a fraction on an integer column (also under a ``TypeDecorator``), which no
     row equals: ``=`` matches nothing and a list leaves it out. Sent, it would be rounded on the way: PostgreSQL's cast
     to INTEGER makes 31.4 31, and a float makes 8.0000000000000000001 8."""
-    return _is_integer(_stored_type(column)) and isinstance(value, Decimal) and _fraction(value)
+    return is_integer(stored_type(column)) and isinstance(value, Decimal) and _fraction(value)
 
 
-def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool) -> _Compared:
+def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool) -> _Compared:
     """``value`` as the column compares it, by the type the column stores (PRD-F25).
 
     An integer column has a range (as SQL Server's and PostgreSQL's integers have it): 16 bits for a ``SmallInteger``,
@@ -2751,16 +2750,16 @@ def _number(column: _Expr, value: int | Decimal, declared: Column, dialect: Dial
 
     The reason names ``declared`` and the bounds, which are the column's, not the user's; ``listed`` says the value is
     one of several (a list, or the two of a ``between``), as for ``parse_number``."""
-    sql_type = _stored_type(column)
+    sql_type = stored_type(column)
     needed = filter_needs(declared, 'number', listed=listed)
-    if _is_integer(sql_type):
+    if is_integer(sql_type):
         return _integer(column, value, needed, declared, dialect)
     if not (
         isinstance(sql_type, Numeric) and not isinstance(sql_type, Float)
     ):  # a Float is a Numeric in SQLAlchemy 2.0
         bound = float(value) if isinstance(value, Decimal) or not -(2**63) <= value < 2**63 else value
         return _oracle_number(bound, sql_type, needed, declared, dialect)
-    value = _oracle_number(value, _stored_type(column), needed, declared, dialect)
+    value = _oracle_number(value, stored_type(column), needed, declared, dialect)
     if dialect.name == 'duckdb' and not isinstance(column.type, TypeDecorator):  # a decorator converts what it gets
         return _duckdb_decimal(column, value, needed, declared)
     return _decimal(column, value, needed, declared, dialect)
@@ -2792,21 +2791,21 @@ def _oracle_number[N: int | float | Decimal](
     return value
 
 
-def _integer(column: _Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> _Compared:
+def _integer(column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> _Compared:
     """``value`` for an integer column: a whole number must lie in the column's range (``_number`` says how)."""
     # Only a bound of a range under a TypeDecorator has a fraction here (`_whole_bounds`, `_left_out`). It is bound
     # as a float of its own: as the decorator's type, psycopg 3 and asyncpg would cast it to the impl's INTEGER,
     # which rounds 7.5 to 8
     if _fraction(value):
-        return literal(_oracle_number(float(value), _stored_type(column), needed, declared, dialect), Float())
+        return literal(_oracle_number(float(value), stored_type(column), needed, declared, dialect), Float())
     number = int(value)  # 8.0 is the whole number 8
-    low, high = _integer_range(_stored_type(column))
+    low, high = integer_range(stored_type(column))
     if not low <= number <= high:
         raise mistake('datatables_number_out_of_range', f'{needed} between {low} and {high}.', declared)
     return number
 
 
-def _is_integer(sql_type: TypeEngine[object]) -> bool:
+def is_integer(sql_type: TypeEngine[object]) -> bool:
     """Whether a type holds whole numbers: an ``Integer`` that is no ``Numeric`` (Oracle's ``NUMBER`` is both, and
     holds fractions)."""
     return isinstance(sql_type, Integer) and not isinstance(sql_type, Numeric)
@@ -2832,7 +2831,7 @@ _INTEGER_TYPES: dict[str, tuple[int, bool]] = {
 }
 
 
-def _integer_range(sql_type: TypeEngine[object]) -> tuple[int, int]:
+def integer_range(sql_type: TypeEngine[object]) -> tuple[int, int]:
     """The lowest and the highest number an integer type holds: by the dialect's own name where it has one
     (``_INTEGER_TYPES``), else 16 bits for a ``SmallInteger``, 64 for a ``BigInteger`` and 32 for any other
     ``Integer``; from zero up where the type is unsigned: by its own ``unsigned`` flag where it has one (MySQL's),
@@ -2850,8 +2849,8 @@ def _fraction(value: int | Decimal) -> bool:
 
 
 def _decimal(
-    column: _Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect
-) -> int | Decimal | _Expr:
+    column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect
+) -> int | Decimal | Expr:
     """``value`` for a column that compares exactly: an ``int`` within 64 bits as that ``int`` (the driver's own
     integer), any other number as a ``Decimal`` with every digit written but a fraction's trailing zeros. SQL Server
     refuses a number of more than 38 digits in all, which is the user's mistake here (``_number``)."""
@@ -2873,14 +2872,14 @@ def _decimal(
     return literal(Decimal(value), Numeric())
 
 
-def _duckdb_decimal(column: _Expr, value: int | Decimal, needed: str, declared: Column) -> _Expr:
+def _duckdb_decimal(column: Expr, value: int | Decimal, needed: str, declared: Column) -> Expr:
     """``value`` for a DuckDB ``DECIMAL`` column, as a cast of its text, so that no driver turns it into a float
     (duckdb-engine leaves SQLAlchemy's ``supports_native_decimal`` off, which binds a ``Decimal`` as one).
 
     DuckDB compares two decimals in one type that holds both, of at most 38 digits: the more digits before the point of
     the two and the more after it. A comparison that needs more fails the query (MEASURED, DuckDB 2.0.1), so such a
     number is the user's mistake here. A ``NUMERIC`` without a precision is DuckDB's ``DECIMAL(18, 3)``."""
-    stored = _stored_type(column)
+    stored = stored_type(column)
     precision: int | None = getattr(stored, 'precision', None)
     scale_of_column: int | None = getattr(stored, 'scale', None)
     column_scale = (scale_of_column or 0) if precision else 3
@@ -2909,13 +2908,13 @@ def _digits(value: int | Decimal) -> int:
     return max(len(digits) + exponent, 0) + max(-exponent, 0)
 
 
-def _boolean(column: _Expr, value: bool) -> bool | int:
+def _boolean(column: Expr, value: bool) -> bool | int:
     """``value`` as the column holds it: 1 or 0 for a number column declared boolean (a MySQL ``TINYINT(1)``), which
     PostgreSQL does not compare with a boolean."""
-    return value if isinstance(_stored_type(column), Boolean) else int(value)
+    return value if isinstance(stored_type(column), Boolean) else int(value)
 
 
-def _empty(column: _Expr, declared: ColumnType, dialect: Dialect) -> ColumnElement[bool]:
+def empty_condition(column: Expr, declared: ColumnType, dialect: Dialect) -> ColumnElement[bool]:
     """ "Empty" (PRD-F26): no value, and the empty string too where the column stores text, whatever type it is
     declared as. What it stores is its SQL type on this database, seen through every ``TypeDecorator`` around it:
     one may store another type on another database, as SQLAlchemy's GUID recipe does (a ``CHAR`` here, a ``UUID``
@@ -2942,7 +2941,7 @@ def _empty(column: _Expr, declared: ColumnType, dialect: Dialect) -> ColumnEleme
 
 
 def _between(
-    column: _Expr, comparisons: Sequence[tuple[Comparison, int | Decimal]], value: Callable[[int | Decimal], _Compared]
+    column: Expr, comparisons: Sequence[tuple[Comparison, int | Decimal]], value: Callable[[int | Decimal], _Compared]
 ) -> ColumnElement[bool]:
     """The column lies between the bounds, each compared as it says (``Range.comparisons``); one of them may be open.
     ``value`` gives a bound's value as the column compares it."""
@@ -2950,7 +2949,7 @@ def _between(
 
 
 #: Each end's comparison as SQLAlchemy writes it
-_COMPARED: dict[Comparison, Callable[[_Expr, _Compared], ColumnElement[bool]]] = {
+_COMPARED: dict[Comparison, Callable[[Expr, _Compared], ColumnElement[bool]]] = {
     'gte': lambda column, bound: column >= bound,
     'gt': lambda column, bound: column > bound,
     'lte': lambda column, bound: column <= bound,
@@ -2958,7 +2957,7 @@ _COMPARED: dict[Comparison, Callable[[_Expr, _Compared], ColumnElement[bool]]] =
 }
 
 
-def _all_of(column: _Expr, parts: list[ColumnElement[bool]]) -> ColumnElement[bool]:
+def _all_of(column: Expr, parts: list[ColumnElement[bool]]) -> ColumnElement[bool]:
     """Every one of a range's conditions on its ends; with both ends open (``<=`` the last day there is, PRD-F24)
     every row with a value."""
     if not parts:
@@ -2966,7 +2965,7 @@ def _all_of(column: _Expr, parts: list[ColumnElement[bool]]) -> ColumnElement[bo
     return and_(*parts)  # one part compiles as that part alone
 
 
-def _folds(declared: Column, column: _Expr) -> bool:
+def _folds(declared: Column, column: Expr) -> bool:
     """Whether an exact match on a string column ignores case: its own SQL type is a string type (``String`` and
     its family, an ``Enum`` among them) or one that holds no text and is compared as its text (``_NO_TEXT``), it is
     not declared ``fold_case=False``, and no hook transforms what is searched for. Otherwise the comparison is sent
@@ -3012,7 +3011,7 @@ class _Addresses(Container[object]):
         return True
 
 
-def _as_sent(declared: Column, column: _Expr, dialect: Dialect) -> tuple[_Expr, Container[object] | None]:
+def _as_sent(declared: Column, column: Expr, dialect: Dialect) -> tuple[Expr, Container[object] | None]:
     """What a string column's exact match compares a value with, as sent, and the only values that can match, or
     None for any. A client's text never reaches a binder or a database that refuses it (#534).
 
@@ -3031,7 +3030,7 @@ def _as_sent(declared: Column, column: _Expr, dialect: Dialect) -> tuple[_Expr, 
     if name in {'INET', 'CIDR'} and dialect.name == 'postgresql':
         return column, _Addresses(network=name == 'CIDR')
     if not isinstance(sql_type, _SENT_AS_IS) and not _binary(sql_type):
-        return cast('_Expr', _text(column)), None
+        return cast('Expr', _text(column)), None
     if isinstance(sql_type, Enum) and bool(getattr(sql_type, 'native_enum', False)) and dialect.name == 'postgresql':
         return column, cast('Enum', sql_type).enums
     return column, None
@@ -3039,39 +3038,39 @@ def _as_sent(declared: Column, column: _Expr, dialect: Dialect) -> tuple[_Expr, 
 
 def _binary(sql_type: TypeEngine[object]) -> bool:
     """Whether a type holds bytes, which an exact match sends the value's UTF-8 bytes (``_typed``)."""
-    return _python_type(sql_type) is bytes and not isinstance(sql_type, TypeDecorator)
+    return python_type_of(sql_type) is bytes and not isinstance(sql_type, TypeDecorator)
 
 
-def _text(column: _Expr) -> ColumnElement[str]:
+def _text(column: Expr) -> ColumnElement[str]:
     """The column as text, for a search or a fold: itself when it holds text, else converted by a SQL ``CAST``. An
     ``Enum`` is cast too: PostgreSQL stores one as a type of its own, which has no text functions. A float column
     (``Float``, ``REAL``, ``DOUBLE``, also under a ``TypeDecorator``; a ``Numeric`` is none) is written by
-    ``_number_text``, so that no database writes it with fewer digits than the table shows (PRD-F23)."""
+    ``number_text``, so that no database writes it with fewer digits than the table shows (PRD-F23)."""
     if _is_text(column) and not isinstance(column.type, Enum):
         return cast('ColumnElement[str]', column)  # its type's Python type is str or a subclass (`_is_text`)
-    if isinstance(_stored_type(column), Float):
-        return _number_text(column)
-    return _cast_text(column)
+    if isinstance(stored_type(column), Float):
+        return number_text(column)
+    return cast_text(column)
 
 
-def _lower(column: _Expr) -> _Expr:
+def _lower(column: Expr) -> Expr:
     """The column in lower case, as the database folds it, so that a case-sensitive collation matches too."""
     return func.lower(_text(column))
 
 
-def _days(column: _Expr, start: date | None, end: date | None) -> ColumnElement[bool]:
+def _days(column: Expr, start: date | None, end: date | None) -> ColumnElement[bool]:
     """The column's day lies from ``start``, included, up to ``end``, not included, either of them open, whether it
     holds dates or datetimes: a datetime is compared with the midnight that begins the day, in UTC where the column
     carries a zone."""
-    sql_type = _stored_type(column)
+    sql_type = stored_type(column)
 
-    def at(day: date) -> date | _DayStart:
+    def at(day: date) -> date | DayStart:
         if not isinstance(sql_type, DateTime):
             return day
         midnight = datetime(day.year, day.month, day.day)
         aware = _aware(sql_type)
         bound = literal(midnight.replace(tzinfo=UTC) if aware else midnight, column.type)
-        return _DayStart(_utc_midnight(bound) if aware else bound)
+        return DayStart(utc_midnight(bound) if aware else bound)
 
     parts: list[ColumnElement[bool]] = []
     if start is not None:
@@ -3081,7 +3080,7 @@ def _days(column: _Expr, start: date | None, end: date | None) -> ColumnElement[
     return _all_of(column, parts)
 
 
-def _one_of(node: AnyOneOf, column: _Expr, values: Sequence[object], dialect: Dialect) -> ColumnElement[bool]:
+def _one_of(node: AnyOneOf, column: Expr, values: Sequence[object], dialect: Dialect) -> ColumnElement[bool]:
     """A list of exact values (``values``: the node's, as the column compares them), and the rows without a value
     where the list holds an empty entry (PRD-F17, PRD-F20), which is never one of the values sent. On a date
     column the row's day is one of the list's days. A column whose SQL type is a ``Date`` holds a day and nothing
@@ -3090,15 +3089,13 @@ def _one_of(node: AnyOneOf, column: _Expr, values: Sequence[object], dialect: Di
     bounds keep within every database's limit (PRD-C17)."""
     parts = _value_parts(node, column, values, dialect)
     if node.empty:
-        parts.append(_empty(column, node.type, dialect))
+        parts.append(empty_condition(column, node.type, dialect))
     return or_(*parts)
 
 
-def _value_parts(
-    node: AnyOneOf, column: _Expr, values: Sequence[object], dialect: Dialect
-) -> list[ColumnElement[bool]]:
+def _value_parts(node: AnyOneOf, column: Expr, values: Sequence[object], dialect: Dialect) -> list[ColumnElement[bool]]:
     """The conditions of a list's values, none for a list of an empty entry alone."""
-    if node.type == 'date' and not isinstance(_stored_type(column), Date):
+    if node.type == 'date' and not isinstance(stored_type(column), Date):
         return [_days(column, *day_bounds(day)) for day in node.values]
     if node.type == 'number' and values:
         return [_numbers_in(node, column, values)]
@@ -3107,15 +3104,15 @@ def _value_parts(
     return []
 
 
-def _numbers_in(node: NumberOneOf, column: _Expr, values: Sequence[object]) -> ColumnElement[bool]:
+def _numbers_in(node: NumberOneOf, column: Expr, values: Sequence[object]) -> ColumnElement[bool]:
     # Each number is typed as `=` types it, by the column's own rules for a value of its Python type.
     # SQLAlchemy would type a whole list by its first entry: `1, 18446744073709551616` made both an INTEGER on
     # PostgreSQL, and SQLite binds no Decimal. A fraction on an integer column is left out (`_left_out`)
     held = [value for raw, value in zip(node.values, values, strict=True) if not _left_out(column, raw)]
-    return column.in_([_typed_number(column, value) for value in held]) if held else false()
+    return column.in_([typed_number(column, value) for value in held]) if held else false()
 
 
-def _typed_number(column: _Expr, value: object) -> object:
+def typed_number(column: Expr, value: object) -> object:
     """A number of an IN list typed as ``=`` types it, by the column's own rules for a value of its Python type: an
     IN list is typed by its first entry, and `1, 18446744073709551616` made both an INTEGER on PostgreSQL."""
     if isinstance(value, ClauseElement):
@@ -3123,7 +3120,7 @@ def _typed_number(column: _Expr, value: object) -> object:
     return literal(value, column.type.coerce_compared_value(operators.eq, value))
 
 
-def _values_in(node: AnyOneOf, column: _Expr, values: Sequence[object], dialect: Dialect) -> ColumnElement[bool]:
+def _values_in(node: AnyOneOf, column: Expr, values: Sequence[object], dialect: Dialect) -> ColumnElement[bool]:
     if node.type != 'string':
         return column.in_(values)
     if _folds(node.column, column):
@@ -3133,7 +3130,7 @@ def _values_in(node: AnyOneOf, column: _Expr, values: Sequence[object], dialect:
     return compared.in_(held) if held else false()
 
 
-def _python_type(sql_type: TypeEngine[object]) -> type | None:
+def python_type_of(sql_type: TypeEngine[object]) -> type | None:
     """The Python type a SQL type's values read as, or None where the type does not say."""
     try:
         return sql_type.python_type
@@ -3141,7 +3138,7 @@ def _python_type(sql_type: TypeEngine[object]) -> type | None:
         return None
 
 
-def _typed(declared: Column, column: _Expr, value: object, *, listed: bool) -> object:
+def _typed(declared: Column, column: Expr, value: object, *, listed: bool) -> object:
     """``value`` of an exact match as a ``Uuid`` column's type takes it (#517): the ``uuid.UUID`` it reads as, or
     that UUID's text where the type takes text (``as_uuid=False``), so a UUID in any case and spelling Python's
     ``uuid`` reads is compared as the one UUID. Sent as text, it fails the query where the type stores 32 hex digits
@@ -3179,7 +3176,7 @@ def _aware(sql_type: TypeEngine[object]) -> bool:
     )
 
 
-class _utc(FunctionElement[datetime]):  # noqa: N801
+class utc(FunctionElement[datetime]):  # noqa: N801
     """A timezone-aware column as its UTC time, where the database would otherwise give its day in another zone
     (PRD-F42): PostgreSQL and DuckDB in the session's, SQL Server and Oracle in the offset the value was stored with.
     Elsewhere it is the column itself: SQLite and a MySQL ``DATETIME`` store no offset, and a MySQL ``TIMESTAMP`` is
@@ -3189,38 +3186,38 @@ class _utc(FunctionElement[datetime]):  # noqa: N801
     inherit_cache: bool | None = True
 
 
-@compiles(_utc)
-def _utc_default(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(utc)
+def _utc_default(element: utc, compiler: SQLCompiler, **kw: object) -> str:
     return compiler.process(element.clauses, **kw)
 
 
-@compiles(_utc, 'postgresql')
-@compiles(_utc, 'duckdb')
-def _utc_postgresql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(utc, 'postgresql')
+@compiles(utc, 'duckdb')
+def _utc_postgresql(element: utc, compiler: SQLCompiler, **kw: object) -> str:
     return f"({compiler.process(element.clauses, **kw)} AT TIME ZONE 'UTC')"
 
 
-@compiles(_utc, 'oracle')
-def _utc_oracle(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(utc, 'oracle')
+def _utc_oracle(element: utc, compiler: SQLCompiler, **kw: object) -> str:
     """A ``TIMESTAMP WITH TIME ZONE`` in UTC. SQLAlchemy writes a ``DateTime(timezone=True)`` on Oracle as a ``DATE``,
     which stores no offset, so it is the column itself; an Oracle ``TIMESTAMP(timezone=True)`` stores one."""
     value = compiler.process(element.clauses, **kw)
     return f'SYS_EXTRACT_UTC({value})' if _zoned_on_oracle(element, compiler) else value
 
 
-def _zoned_on_oracle(element: _utc | _utc_midnight, compiler: SQLCompiler) -> bool:
+def _zoned_on_oracle(element: utc | utc_midnight, compiler: SQLCompiler) -> bool:
     """Whether the expression ``element`` wraps is an Oracle ``TIMESTAMP WITH TIME ZONE``, not the ``DATE`` that
     SQLAlchemy creates for a ``DateTime(timezone=True)``."""
-    stored = _stored_type(element.clauses.clauses[0]).dialect_impl(compiler.dialect)
+    stored = stored_type(element.clauses.clauses[0]).dialect_impl(compiler.dialect)
     return isinstance(stored, TIMESTAMP) and bool(stored.timezone)
 
 
-@compiles(_utc, 'mssql')
-def _utc_mssql(element: _utc, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(utc, 'mssql')
+def _utc_mssql(element: utc, compiler: SQLCompiler, **kw: object) -> str:
     return f"SWITCHOFFSET({compiler.process(element.clauses, **kw)}, '+00:00')"
 
 
-class _utc_midnight(FunctionElement[datetime]):  # noqa: N801
+class utc_midnight(FunctionElement[datetime]):  # noqa: N801
     """A UTC midnight that bounds a timezone-aware column's day (``_days``), bound as it is, as the column's type.
     python-oracledb writes an aware datetime's wall time without its offset, which Oracle then reads in the session's
     zone (MEASURED 2026-12-16, python-oracledb 26.2.0), so on Oracle a midnight for a ``TIMESTAMP WITH TIME ZONE`` is
@@ -3231,18 +3228,18 @@ class _utc_midnight(FunctionElement[datetime]):  # noqa: N801
     inherit_cache: bool | None = True
 
 
-@compiles(_utc_midnight)
-def _utc_midnight_default(element: _utc_midnight, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(utc_midnight)
+def _utc_midnight_default(element: utc_midnight, compiler: SQLCompiler, **kw: object) -> str:
     return compiler.process(element.clauses, **kw)
 
 
-@compiles(_utc_midnight, 'oracle')
-def _utc_midnight_oracle(element: _utc_midnight, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(utc_midnight, 'oracle')
+def _utc_midnight_oracle(element: utc_midnight, compiler: SQLCompiler, **kw: object) -> str:
     midnight = compiler.process(element.clauses, **kw)
     return f"FROM_TZ(CAST({midnight} AS TIMESTAMP), '+00:00')" if _zoned_on_oracle(element, compiler) else midnight
 
 
-class _DayStart(FunctionElement[datetime]):
+class DayStart(FunctionElement[datetime]):
     """The midnight that bounds a datetime column's day (``_days``), bound as the column's type. SQLite holds a datetime
     as text, which SQLAlchemy writes as ``2024-03-05 00:00:00.000000``, Django, raw SQL and most other writers as
     ``2024-03-05 00:00:00``, and some as the bare day ``2024-03-05``; each sorts before the one before it. So on SQLite
@@ -3254,64 +3251,64 @@ class _DayStart(FunctionElement[datetime]):
     inherit_cache: bool | None = True
 
 
-@compiles(_DayStart)
-def _day_start_default(element: _DayStart, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(DayStart)
+def _day_start_default(element: DayStart, compiler: SQLCompiler, **kw: object) -> str:
     return compiler.process(element.clauses, **kw)
 
 
-@compiles(_DayStart, 'sqlite')
-def _day_start_sqlite(element: _DayStart, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(DayStart, 'sqlite')
+def _day_start_sqlite(element: DayStart, compiler: SQLCompiler, **kw: object) -> str:
     bound = compiler.process(element.clauses, **kw)
     return f"CASE WHEN substr({bound}, 11) = ' 00:00:00.000000' THEN substr({bound}, 1, 10) ELSE {bound} END"
 
 
-class _day_text(FunctionElement[str]):  # noqa: N801
+class day_text(FunctionElement[str]):  # noqa: N801
     """A date or datetime column as ``YYYY-MM-DD`` text, so a free-text search can match a day."""
 
     type: TypeEngine[str] = String()
     inherit_cache: bool | None = True
 
 
-@compiles(_day_text)
-def _day_text_default(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(day_text)
+def _day_text_default(element: day_text, compiler: SQLCompiler, **kw: object) -> str:
     return f'CAST({compiler.process(element.clauses, **kw)} AS VARCHAR(10))'
 
 
-@compiles(_day_text, 'sqlite')
-def _day_text_sqlite(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(day_text, 'sqlite')
+def _day_text_sqlite(element: day_text, compiler: SQLCompiler, **kw: object) -> str:
     """``date(x)``, which SQLite documents as ``strftime('%Y-%m-%d', x)``: no ``%`` in the SQL, which a driver or
     wrapper with ``%s`` placeholders would read as one (Django's query log formats it, #499)."""
     return f'date({compiler.process(element.clauses, **kw)})'
 
 
-@compiles(_day_text, 'mssql')
-def _day_text_mssql(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(day_text, 'mssql')
+def _day_text_mssql(element: day_text, compiler: SQLCompiler, **kw: object) -> str:
     return f'CONVERT(VARCHAR(10), {compiler.process(element.clauses, **kw)}, 23)'
 
 
-@compiles(_day_text, 'postgresql')
-@compiles(_day_text, 'oracle')
-def _day_text_postgresql(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(day_text, 'postgresql')
+@compiles(day_text, 'oracle')
+def _day_text_postgresql(element: day_text, compiler: SQLCompiler, **kw: object) -> str:
     return f"to_char({compiler.process(element.clauses, **kw)}, 'YYYY-MM-DD')"
 
 
-@compiles(_day_text, 'duckdb')
-def _day_text_duckdb(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(day_text, 'duckdb')
+def _day_text_duckdb(element: day_text, compiler: SQLCompiler, **kw: object) -> str:
     """DuckDB's ``CAST(... AS VARCHAR(10))`` keeps a timestamp's time, as the length is not enforced (MEASURED,
     DuckDB 2.0.1); its day, as a date, is written ``YYYY-MM-DD``."""
     return f'CAST(CAST({compiler.process(element.clauses, **kw)} AS DATE) AS VARCHAR)'
 
 
-@compiles(_day_text, 'mysql')
-@compiles(_day_text, 'mariadb')
-def _day_text_mysql(element: _day_text, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(day_text, 'mysql')
+@compiles(day_text, 'mariadb')
+def _day_text_mysql(element: day_text, compiler: SQLCompiler, **kw: object) -> str:
     """The first ten characters of the value's text, which MySQL and MariaDB write as ``YYYY-MM-DD ...`` for a date,
     a ``DATETIME`` and a ``TIMESTAMP`` (in the session's zone). No ``DATE_FORMAT``: its ``%`` is written ``%%`` for a
     driver with ``%s`` placeholders, and a driver with ``?`` ones sends it doubled, which reads as literal text."""
     return f'LEFT(CAST({compiler.process(element.clauses, **kw)} AS CHAR), 10)'
 
 
-class _number_text(FunctionElement[str]):  # noqa: N801
+class number_text(FunctionElement[str]):  # noqa: N801
     """A float column as text, so a free-text search can match the number as the table shows it (PRD-F23). The
     database's own cast, except on SQL Server, whose ``CAST`` keeps six digits (``1.23457e+006`` for 1234567), and on
     PostgreSQL, whose ``real`` text writes 1234567 as ``1.234567e+06``: either would lose the row to a search for the
@@ -3321,12 +3318,12 @@ class _number_text(FunctionElement[str]):  # noqa: N801
     inherit_cache: bool | None = True
 
 
-@compiles(_number_text)
-def _number_text_default(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(number_text)
+def _number_text_default(element: number_text, compiler: SQLCompiler, **kw: object) -> str:
     return compiler.process(sql_cast(element.clauses.clauses[0], String), **kw)
 
 
-class _cast_text(FunctionElement[str]):  # noqa: N801
+class cast_text(FunctionElement[str]):  # noqa: N801
     """A column that holds no text and no float, as text: the database's own ``CAST``, except on Oracle
     (``_oracle_text``)."""
 
@@ -3334,8 +3331,8 @@ class _cast_text(FunctionElement[str]):  # noqa: N801
     inherit_cache: bool | None = True
 
 
-@compiles(_cast_text)
-def _cast_text_default(element: _cast_text, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(cast_text)
+def _cast_text_default(element: cast_text, compiler: SQLCompiler, **kw: object) -> str:
     return compiler.process(sql_cast(element.clauses.clauses[0], String), **kw)
 
 
@@ -3343,9 +3340,9 @@ def _cast_text_default(element: _cast_text, compiler: SQLCompiler, **kw: object)
 _ORACLE_FLOAT_DIGITS = {BINARY_DOUBLE: 15, BINARY_FLOAT: 7}
 
 
-@compiles(_number_text, 'oracle')
-@compiles(_cast_text, 'oracle')
-def _oracle_text(element: _number_text | _cast_text, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(number_text, 'oracle')
+@compiles(cast_text, 'oracle')
+def _oracle_text(element: number_text | cast_text, compiler: SQLCompiler, **kw: object) -> str:
     """Oracle's text of a value, by a fixed format: its ``CAST`` writes a date by the session's ``NLS_DATE_FORMAT``
     (``05-MAR-24``), a number without the zero before its point (``.7``) and a ``BINARY_DOUBLE`` with an exponent
     (``1.7E+001``), MEASURED on Oracle Database Free 23.26. A date is written ``YYYY-MM-DD``, a date-time
@@ -3354,7 +3351,7 @@ def _oracle_text(element: _number_text | _cast_text, compiler: SQLCompiler, **kw
     float and its full one writes 0.7 as ``.69999999999999996``. Oracle's ``FLOAT``, ``REAL`` and ``DOUBLE PRECISION``
     are decimal numbers, written whole."""
     column = element.clauses.clauses[0]
-    stored = _stored_type(column).dialect_impl(compiler.dialect)
+    stored = stored_type(column).dialect_impl(compiler.dialect)
     value = compiler.process(column, **kw)
     if isinstance(stored, DateTime):
         return f"TO_CHAR({value}, 'YYYY-MM-DD HH24:MI:SS')"
@@ -3377,8 +3374,8 @@ def _oracle_text(element: _number_text | _cast_text, compiler: SQLCompiler, **kw
 # A `real` of a million or more is written with an exponent (1.234567e+06), so it is widened to a double, whose text
 # writes it whole. A smaller one keeps its own text: a double writes a `real` by its binary value (0.7 as
 # 0.699999988079071). A double column's text is the same in both branches
-@compiles(_number_text, 'postgresql')
-def _number_text_postgresql(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(number_text, 'postgresql')
+def _number_text_postgresql(element: number_text, compiler: SQLCompiler, **kw: object) -> str:
     number = element.clauses.clauses[0]
     widened = sql_cast(sql_cast(number, DOUBLE_PRECISION), String)
     return compiler.process(case((func.abs(number) < _EXPONENT_FROM, sql_cast(number, String)), else_=widened), **kw)
@@ -3386,6 +3383,6 @@ def _number_text_postgresql(element: _number_text, compiler: SQLCompiler, **kw: 
 
 # FORMAT without a culture follows the session's language (Microsoft's documentation, not run here); with 'de-DE' it
 # writes a comma, and it refuses 'invariant' (measured, docs/decisions/006)
-@compiles(_number_text, 'mssql')
-def _number_text_mssql(element: _number_text, compiler: SQLCompiler, **kw: object) -> str:
+@compiles(number_text, 'mssql')
+def _number_text_mssql(element: number_text, compiler: SQLCompiler, **kw: object) -> str:
     return f"FORMAT({compiler.process(element.clauses, **kw)}, 'R', 'en-US')"
