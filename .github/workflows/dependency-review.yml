@@ -48,9 +48,11 @@ jobs:
           # decision of 2026-11-24).
           # numpy (BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0) is test-only too: the `recipes` dependency
           # group, for the test that a NumPy array passes as a query vector (PRD-F49), never a requirement of the wheel.
+          # sqlite-vec declares MIT and Apache-2.0 in its classifiers only, so the action detects no licence; it is
+          # test-only too: the dev group, for the search by meaning on SQLite (#640), never a requirement of the wheel.
           allow-dependencies-licenses: >-
             pkg:pypi/aiohappyeyeballs, pkg:pypi/protobuf, pkg:pypi/psycopg, pkg:pypi/psycopg-binary,
-            pkg:pypi/psycopg2-binary, pkg:pypi/mysqlclient, pkg:pypi/numpy
+            pkg:pypi/psycopg2-binary, pkg:pypi/mysqlclient, pkg:pypi/numpy, pkg:pypi/sqlite-vec
       # The action only lists a dependency whose licence it cannot detect; it fails on forbidden and unresolved
       # licences alone. Its invalid-license-changes output (empty when no dependency changed) holds them under
       # `unlicensed`, without the exempted packages above.

@@ -633,3 +633,57 @@ async def test_a_djangotable_on_sqlite_keeps_refusing_a_query_vector_before_any_
     for error in (synced, fetched):
         assert isinstance(error, SchemaError), repr(error)
         assert 'PostgreSQL' in str(error), str(error)
+
+
+@pytest.mark.parametrize(
+    ('declared', 'keywords', 'error'),
+    [
+        pytest.param(False, {'query_vector': [1.0, 2.0, 3.0]}, TypeError, id='a table without vector_search'),
+        pytest.param(True, {'query_vector': [1.0, 2.0]}, ValueError, id='another length'),
+        pytest.param(True, {'query_vector': [math.nan, 1.0, 2.0]}, ValueError, id='a NaN element'),
+        pytest.param(True, {'query_vector': [1.0, 2.0, 3.0], 'ranked': [1]}, TypeError, id='ranked beside it'),
+    ],
+)
+async def test_a_djangotables_apps_mistake_with_a_query_vector_raises_before_its_sqlite_refusal(
+    django_configured: None, declared: bool, keywords: dict[str, Any], error: type[Exception]
+):
+    """PRD-D25, PRD-F49: on SQLite (Django's alias `memory_one`, holding no table), `DjangoTable`'s `fetch_sync` and
+    `fetch` raise the app's mistake with a query vector (no `vector_search`, another length, a NaN element, `ranked`
+    beside it) as `TypeError` or `ValueError`, before the `SchemaError` that refuses SQLite, so that an app's own tests
+    on SQLite find them, as SQLTable's do. Catches the SQLite refusal checked before the vector (#674's review)."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecItem
+
+    rows = VecItem.objects.using('memory_one').all()
+    search = VectorSearch('v', 3) if declared else None
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        table = await sync_to_async(lambda: DjangoTable(VecItem, COLUMNS, vector_search=search))()
+        synced = await sync_to_async(lambda: raised(lambda: table.fetch_sync(request(*NAMES), rows, **keywords)))()
+        fetched = await raised_async(lambda: table.fetch(request(*NAMES), rows, **keywords))
+    finally:
+        await sync_to_async(connections.close_all)()
+    for each in (synced, fetched):
+        assert type(each) is error, repr(each)
+
+
+async def test_the_check_leaves_a_failure_of_the_database_that_is_no_finding_as_the_databases_own_error(
+    tmp_path: Any,
+):
+    """PRD-D25 on SQLite (#674's review): `check_vector_search_sync` and `check_vector_search` on a database file that
+    cannot be opened raise the database's own `OperationalError`, not a `SchemaError` that says sqlite-vec is not
+    loaded or the column is missing. Catches every `OperationalError` read as a finding, which sends the adopter to fix
+    the wrong thing."""
+    missing = tmp_path / 'no such directory' / 'vectors.db'
+    engines = VecEngines(
+        create_engine(f'sqlite:///{missing}'), create_async_engine(f'sqlite+aiosqlite:///{missing}'), missing
+    )
+    try:
+        outcomes = await checked(searching(), engines)
+    finally:
+        engines.engine.dispose()
+        await engines.async_engine.dispose()
+    for outcome in outcomes:
+        assert isinstance(outcome, OperationalError), repr(outcome)

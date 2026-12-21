@@ -26,9 +26,11 @@ past 9999).
   pgvector. The extension is the app's to install and load on each connection ([the recipe][usage-sqlite-vec]); the
   vectors are a BLOB of float32 values, one vector per row in this release (child vectors and a query text beside the
   vector raise there), and pgvector's `extension_schema`, `vector_type='halfvec'` and `inner_product` raise.
-- On SQLite a stored value that is no BLOB of `dimensions` float32 values fails every request whose filters keep its
-  row, with the extension's own error: the column cannot declare its dimension as pgvector's does, and leaving the row
-  out would hide the app's data mistake. `check_vector_search` counts such rows over the whole table.
+- On SQLite a stored value that is no vector of `dimensions` float32 values (another length, a number, a text that is
+  no JSON array of `dimensions` numbers) fails every request whose filters keep its row, with the extension's own
+  error: the column cannot declare its dimension as pgvector's does, and leaving the row out would hide the app's data
+  mistake. A JSON array text of the right length is read as a vector. `check_vector_search` counts every value that is
+  no BLOB of the right length, texts included, over the whole table.
 - On the search engines the nearest documents are the engine's answer at every size: the library has no exact side there, so
   `max_exact_rows` raises when the table is built. An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give

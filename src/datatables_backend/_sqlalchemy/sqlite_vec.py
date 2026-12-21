@@ -147,22 +147,18 @@ def in_draw(key: Expr) -> ColumnElement[bool]:
 
 
 async def check_sqlite(waits: Waits, declaration: VectorSearch, source: FromClause) -> bool:
-    """``check_vector_search`` on SQLite (PRD-D25, decision 030, points 3 and 6): sqlite-vec loaded on the connection,
-    and the vector column readable with every value a BLOB of ``dimensions`` float32 values or NULL, counted over the
-    whole table, as one such row aborts every request that keeps it. The message names no key."""
-    try:
-        _ = await waits.execute(select(func.vec_version()), beside=True)
-    except OperationalError as refused:
-        raise SchemaError(
-            'sqlite-vec is not loaded on this connection, so every search by meaning fails: load it on each '
-            'connection with a connect listener (the usage guide shows it for pysqlite and aiosqlite).'
-        ) from refused
+    """``check_vector_search`` on SQLite (PRD-D25, decision 030, points 3 and 6): sqlite-vec loaded on the connection
+    (``_check_loaded``), and the vector column readable with every value a BLOB of ``dimensions`` float32 values or
+    NULL, counted over the whole table, as such a value fails a request that keeps its row or, as a JSON array text, is
+    read as a vector though the column holds BLOBs. The message names no key."""
+    await _check_loaded(waits)
     column = source.columns[declaration.field]
     width = 4 * declaration.dimensions
     malformed = or_(func.typeof(column).not_in(['blob', 'null']), func.length(column) != width)
     try:
         found = (await waits.execute(select(func.count()).select_from(source).where(malformed))).scalar_one()
     except OperationalError as refused:
+        _reraise_unless(refused, 'no such column', 'no such table')
         raise SchemaError(
             f'the vector column {declaration.field} of {source} cannot be read: the table has no such column, or the '
             'connection finds no such table.'
@@ -170,8 +166,29 @@ async def check_sqlite(waits: Waits, declaration: VectorSearch, source: FromClau
     if found:
         raise SchemaError(
             f'vector_search on the column {declaration.field} cannot be answered: {found} rows hold a value that is no '
-            f'BLOB of {declaration.dimensions} float32 values ({width} bytes), and a request whose filters keep one '
-            f"fails. Find them with WHERE typeof({declaration.field}) NOT IN ('blob', 'null') OR "
+            f'BLOB of {declaration.dimensions} float32 values ({width} bytes). Such a value fails a request whose '
+            'filters keep its row, or, as a text of a JSON array, is read as a vector though the column holds BLOBs. '
+            f"Find them with WHERE typeof({declaration.field}) NOT IN ('blob', 'null') OR "
             f'length({declaration.field}) <> {width}.'
         )
     return True
+
+
+async def _check_loaded(waits: Waits) -> None:
+    """Raises ``SchemaError`` where sqlite-vec is not loaded on the connection (``vec_version()`` is no function);
+    any other failure of the database (a locked file, one that cannot be opened) is its own error, unchanged."""
+    try:
+        _ = await waits.execute(select(func.vec_version()), beside=True)
+    except OperationalError as refused:
+        _reraise_unless(refused, 'no such function')
+        raise SchemaError(
+            'sqlite-vec is not loaded on this connection, so every search by meaning fails: load it on each '
+            'connection with a connect listener (the usage guide shows it for pysqlite and aiosqlite).'
+        ) from refused
+
+
+def _reraise_unless(refused: OperationalError, *causes: str) -> None:
+    """Raises ``refused`` again, unchanged, unless SQLite's message names one of ``causes``: only those are the
+    declaration's findings."""
+    if not any(cause in str(refused.orig) for cause in causes):
+        raise refused

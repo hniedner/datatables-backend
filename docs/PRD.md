@@ -685,8 +685,9 @@ tests find those on any database. On SQLite, where the dialect is known only at 
 `vector_type='halfvec'`, `distance='inner_product'` (sqlite-vec has no inner product), child vectors (PRD-D26) and a
 query text (PRD-F50) raise `SchemaError` there, before any query, naming what to change; a table that declares a
 `full_text_search` answers a query vector alone, and `DjangoTable` on SQLite raises, as Django has no vector field
-there. A stored value that is no BLOB of `dimensions` float32 values fails in the database for a request whose filters
-keep its row, with the extension's own error, unwrapped. A
+there. A stored value that is no vector of `dimensions` float32 values (another length, a number, a text that is no
+JSON array of `dimensions` numbers) fails in the database for a request whose filters keep its row, with the
+extension's own error, unwrapped; a JSON array text of `dimensions` numbers is read as a vector. A
 column of other dimensions or of a type `vector_type` does not take (a `halfvec` column under `'vector'` answers, as
 pgvector casts the query vector to `halfvec`), or an extension the search_path does not find while `extension_schema` is
 unset, fails in the database at the first request, as any schema mistake the source does not show does; the read-only

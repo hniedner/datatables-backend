@@ -667,11 +667,13 @@ What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
   ([decision 030](decisions/030-search-by-meaning-on-sqlite.md#time)).
 - **Two distances**, `'cosine'` and `'l2'`. `'inner_product'`, `extension_schema` and `vector_type='halfvec'` raise
   `SchemaError` at the first request with a query vector, and so do `child_vectors` and a `query_text` beside the
-  vector, as do `check_vector_search`'s.
-- **A stored value that is no vector of the declared length** (another length, a number, a text) fails every request
-  whose filters keep its row, with the extension's own error ([the entry][databases-sqlite-vec] lists them). Run
-  `check_vector_search` after loading data: it counts such rows over the whole table and gives the condition that finds
-  them. A row whose vector is NULL, the zero vector under cosine or holds a NaN takes no part.
+  vector; `check_vector_search` raises for them too.
+- **A stored value that is no vector of the declared length** (another length, a number, a text that is no JSON array
+  of `dimensions` numbers) fails every request whose filters keep its row, with the extension's own error ([the
+  entry][databases-sqlite-vec] lists them); a JSON array text of the right length is read as a vector. Run
+  `check_vector_search` after loading data: it counts every value that is no BLOB of the right length, texts included,
+  over the whole table, and gives the condition that finds them. A row whose vector is NULL, the zero vector under
+  cosine, or one with a NaN element under `'l2'` takes no part.
 - **The database's error carries the statement's bound values**, the filter values and the query vector included, as
   every SQLAlchemy error does: create the engine with `hide_parameters=True` where such errors reach a log.
 

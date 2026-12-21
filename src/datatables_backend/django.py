@@ -55,6 +55,7 @@ from ._django.source import VECTOR
 from ._django.source import DjangoQuery
 from ._django.source import selectable
 from ._lists import MAX_OPTIONS
+from ._meaning import query_vector as checked_query_vector
 from ._meaning import read_query_text
 from ._meaning import refused_query_text
 from .cache import check_cache_namespace
@@ -196,6 +197,8 @@ class DjangoTable:
         # a text without a vector is one the search text's reading refuses, which SQLTable answers
         table = self._table(queryset, vector=vector or text is not None, text=text)
         if vector:
+            # the app's mistakes with the vector first, as SQLTable finds them before a database's refusal (PRD-D25)
+            _ = checked_query_vector(query_vector, self._vector_search, ranked=ranked is not None)
             _check_vector_database(queryset.db)
         with django_engine(queryset.db).connect() as connection:
             return table.fetch_sync(
