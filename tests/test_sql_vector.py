@@ -1215,6 +1215,33 @@ def test_no_statement_that_carries_the_query_vector_runs_twice_with_the_same_tex
 
 
 @ON_PGVECTOR
+@pytest.mark.parametrize('options', [{}, {'max_exact_rows': 3}], ids=['exact side', 'index side'])
+@pytest.mark.parametrize('mode', ['sync', 'async'])
+async def test_a_request_with_a_query_vector_sends_todays_statements_and_no_more(
+    session: Session, async_session: AsyncSession, mode: str, options: dict[str, Any]
+):
+    """PRD-F49, PRD-C21: every statement a request with a query vector sends, through either fetch, once the connection
+    is open, with 6 of the 60 rows matching its filter: the total, the count that decides the side, the draw (exact at
+    or below `max_exact_rows`, the index's above it, which finds all 3 rows here, so no setting is read) and the page,
+    4 on either side. Catches a rework that adds a round trip to the draw or around it: the tests above pin the rows,
+    the text of the statements that carry the vector, or that none is sent at all."""
+    table = searching(top_k=3, **options)
+    loaded(session, [*FAR_ROWS, *NEAR_ROWS])
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    sent: list[str] = []
+    if mode == 'sync':
+        session.connection()  # a first connection learns the dialect, which is no statement of the request
+        event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+        response = table.fetch_sync(params, session, **nearest(QUERY))
+    else:
+        await async_session.connection()
+        event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: sent.append(args[2]))
+        response = await table.fetch(params, async_session, **nearest(QUERY))
+    assert (response.error, response.recordsFiltered) == (None, 3)
+    assert len(sent) == 4, sent
+
+
+@ON_PGVECTOR
 async def test_the_exact_side_finds_the_nearest_rows_a_forced_index_would_miss(
     session: Session, async_session: AsyncSession
 ):
