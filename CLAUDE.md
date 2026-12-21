@@ -45,7 +45,7 @@ requirements and milestones. Notes about the application this was derived from l
   8.x Elasticsearch needs `uv pip install 'elasticsearch[async]<9'` and `uv run --no-sync`). SQL Server also needs
   Microsoft's ODBC Driver 18. The SQL tests own the tables `dtb_test_people`, `dtb_test_tags`, `dtb_test_stamps`,
   `dtb_test_panes` (with its PostgreSQL enum type `dtb_test_pane_level`), `dtb_test_vec_items` (one test makes it a
-  partitioned table with the partition `dtb_test_vec_items_part`), `dtb_test_vec_keys` and `dtb_test_vec_tags` (and on
+  partitioned table with the partition `dtb_test_vec_items_part`), `dtb_test_vec_keys`, `dtb_test_vec_tags` and `dtb_test_vec_chunks` (and on
   a pgvector server the database `dtb_test_vec_ext`, which `tests/test_sql_vector.py` creates when it is missing, with
   pgvector in its schema `Ext-Vec`, so the user must be allowed to create both, and its `dtb_test_vec_items` in
   `public` and in `Ext-Vec`; one test drops pgvector inside its own transaction and rolls it back, so the user must own

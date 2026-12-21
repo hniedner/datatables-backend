@@ -619,6 +619,31 @@ While the app runs, two WARNINGs on the `datatables_backend` logger tell of a pa
 `datatables_nearest_rows_lost`, nearest rows the page could not find again by the key
 ([the entry](databases.md#a-nearest-row-the-page-cannot-find-again-is-logged-as-lost)).
 
+### Over a child table of chunks
+
+A document split into chunks keeps one vector per chunk in a table of its own. Declare that table and the column
+that holds the document's key with `ChildVectors`; `VectorSearch`'s `field` then names the chunk table's vector
+column, and a document's distance is that of its nearest chunk:
+
+```python
+from datatables_backend.sqlalchemy import ChildVectors
+
+documents = SQLTable(
+    document,
+    [Column('id'), Column('title')],
+    vector_search=VectorSearch('embedding', 1536),
+    child_vectors=ChildVectors(chunk, 'document_id'),
+)
+```
+
+Requests and their filters are the documents', as without chunks, and `recordsFiltered` counts documents. Up to
+`max_exact_rows` chunks under a request's filters the nearest documents are exact. Above it, one draw takes
+`max_exact_rows` chunks the index serves and ranks the documents among them; when those chunks hold fewer than `top_k`
+documents (a few long documents near the query), the documents found are kept and the WARNING
+`datatables_nearest_rows_short` gives `cause` `capped`. A larger `max_exact_rows` then finds more, at the cost of a
+larger draw (PRD-D26). `check_vector_search` checks the chunk table's column and index. `DjangoTable` and
+`SearchTable` take no chunk table yet, and a row carries no column of its nearest chunk.
+
 ### On OpenSearch and Elasticsearch
 
 A `SearchTable` over an index with a `knn_vector` field (OpenSearch) or a `dense_vector` field (Elasticsearch) takes the same declaration, and `fetch` and `fetch_sync` the

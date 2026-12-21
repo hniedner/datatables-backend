@@ -756,6 +756,35 @@ returns False exactly when it logged a WARNING and True when it found nothing; a
   rows are picked, as on SQL (agreed with the advisor 2026-12-20, #577).
 - **Priority:** should
 
+#### PRD-D26
+
+A table's vector column may be in a child table that holds any number of vectors per row, and a row's distance is that
+of its nearest vector.
+
+The declaration is `ChildVectors(source, parent_key)` from `datatables_backend.sqlalchemy`, passed as `child_vectors=`
+to `SQLTable` beside `vector_search` (PRD-D25). `source` is the child table (any `FromClause`), `vector_search`'s
+`field` then names its vector column, and `parent_key` names its column that holds the parent row's unique key
+(PRD-F49); neither is shown. A child source without `field` or `parent_key` raises `SchemaError` when the table is
+built, and `child_vectors` without `vector_search`, a `source` that is no `FromClause`, or an empty `parent_key` raises
+`TypeError` or `ValueError`. The child's rows are joined to the rows the base filter, the scope and the request's
+filters leave, on `parent_key` equal to the unique key, which is read from the parent's side; no filter applies to the
+child's own columns. A row with no child row whose vector is usable takes no part, and `recordsFiltered` counts rows,
+never child rows. `max_exact_rows` counts the child rows the join leaves (PRD-C21): at or below it, the distance of
+every one is computed and each row ranked by its nearest; above it, one nearest-rows query draws `max_exact_rows`
+child rows the index serves, and the rows among them are ranked by their nearest drawn vector (PRD-O10). When the
+drawn child rows hold fewer than `top_k` rows, no second draw runs: a draw of `max_exact_rows` child rows keeps the
+rows found and logs `datatables_nearest_rows_short` with `cause` `capped`, and a shorter one is PRD-C21's short answer;
+under child vectors that WARNING also gives `drawn`, the number of child rows drawn.
+`check_vector_search` looks the vector column and its index up in the child's table. `DjangoTable` and `SearchTable`
+take no child vectors in this release (#600, #601), and no column of a row's nearest child row is returned (#602).
+
+- **Reason:** A document split into chunks keeps one vector per chunk, and its best chunk is what makes it relevant.
+  Under a filter, the exact grouping of the child rows (each row's nearest) costs less than repeated larger draws up
+  to 100,000 child rows, as the planner serves a joined draw above a few hundred rows by a full scan anyway; one draw
+  bounded by `max_exact_rows` keeps the cost a client can drive to one nearest-rows query (decision 029, #579, agreed
+  with the advisor 2026-12-20).
+- **Priority:** should
+
 ### 4.3 Filtering and search (F)
 
 #### PRD-F1
@@ -1963,7 +1992,7 @@ connection: when neither is on, or neither is known (pgvector before 0.8.0), the
 message names both settings with the values the server gave (`off`, or not set), how to set them for the role or the
 database, and the floor 0.8.0; otherwise the rows
 found are kept, `recordsFiltered` is their number, and the WARNING `datatables_nearest_rows_short` names the table's
-vector field and the `max_exact_rows` in effect. With one setting on and the other off, a short answer is kept, as
+vector field and the `max_exact_rows` in effect, with `cause` `short` (PRD-D26 gives the other cause). With one setting on and the other off, a short answer is kept, as
 the library cannot tell which index answered. A short answer is never run again exactly, and gets no error code. The
 rule holds for every nearest-rows query of a request, the `searchPanesLast` pane's of PRD-R8 included. Above the
 bound, any full answer can miss some of the true nearest rows, most under a filter that selects a region of the
