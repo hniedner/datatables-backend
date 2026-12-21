@@ -476,5 +476,6 @@ forbidden_modules = [
 [tool.coverage.run]
 # The word-scan tests run the script as a subprocess, as its hooks do; this measures those runs too.
 patch = ["subprocess"]
-# The changed-line gate measures the scripts, not their tests.
-omit = ["*/scripts/test_*.py"]  # relative to each measured process's cwd, so a glob, not a path
+# The changed-line gate measures the scripts, not their tests, nor the dead-code hook's whitelist, which vulture reads
+# and nothing runs
+omit = ["*/scripts/test_*.py", "*/scripts/vulture_whitelist.py"]  # relative to each process's cwd: a glob, not a path
