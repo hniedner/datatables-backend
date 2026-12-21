@@ -297,6 +297,40 @@ class Leaf(models.Model):
         db_table = 'dtb_test_dj_leaf'
 
 
+class LeafBase(models.Model):
+    """A row whose vector field the multi-table subclass `InheritedLeaf` inherits: the field's column is in this
+    table, not in the subclass's. Its table is never created."""
+
+    embedding = VectorField(null=True)
+
+    objects: ClassVar[models.Manager['LeafBase']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_dj_leaf_base'
+
+
+class InheritedLeaf(LeafBase):
+    """A child row of `Folder` (`inherited_leaves`) whose vector field is its parent model's, in `LeafBase`'s table:
+    refused as child vectors, which read one table. Its table is never created."""
+
+    folder = models.ForeignKey(Folder, models.DO_NOTHING, related_name='inherited_leaves')
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        managed = False
+        db_table = 'dtb_test_dj_inherited_leaf'
+
+
+class SubFolder(Folder):
+    """A multi-table subclass of `Folder`, whose primary key is its pointer to `Folder`: `Leaf.folder` points at
+    `Folder`'s key, which holds the same values, so `leaves__embedding` names child vectors of it too. Its table is
+    never created."""
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        managed = False
+        db_table = 'dtb_test_dj_sub_folder'
+
+
 class Member(models.Model):
     """The model of docs/django.md's view, which tests/test_recipes.py runs."""
 

@@ -82,13 +82,15 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   command. `documents.check_vector_search_sync(Document.objects.all())` raises for what breaks a request and returns
   False after a WARNING for what costs speed.
 - **Chunks, several vectors per row.** When a `Chunk` model holds the vectors, with `document = ForeignKey(Document,
-  related_name='chunks')`, name them by the path across that reverse foreign key: `vector_search=VectorSearch(
+  related_name='chunks')`, name them by the path across that reverse foreign key, as a QuerySet filter names it (the
+  `related_query_name`, else the `related_name`, else the model's name, `chunk`): `vector_search=VectorSearch(
   'chunks__embedding', 1536)`. A document's distance is that of its nearest chunk, and the rules of a chunk table on
   `SQLTable` hold ([the usage guide](usage.md#over-a-child-table-of-chunks), PRD-D26): `max_exact_rows` counts the
   chunks with a vector, and `check_vector_search_sync` checks the chunk table's column and index. The path is exactly
-  the reverse foreign key and the vector field; a many-to-many, a `GenericRelation`, a foreign key to another column
-  than the primary key or to the model itself, or a hop before or after it raises `SchemaError` when the table is
-  built, naming the part and the shape that works.
+  the reverse foreign key and a vector field of the chunk model's own table; a many-to-many, a `GenericRelation`, a
+  foreign key to another column than the primary key or to the model itself, an inherited vector field, a hop before
+  or after it, or a `unique_key` other than the primary key raises `SchemaError` when the table is built, naming the
+  part and the shape that works.
 - **The QuerySet.** Pass a QuerySet of the table's model, as the view would list it: filtered, through a manager,
   with `select_related` or `defer` if you like. The table selects the declared columns itself and pages, orders and
   counts the rows, so pass the QuerySet whole: not sliced, not combined (`union`) and not `values()`. A QuerySet that

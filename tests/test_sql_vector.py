@@ -482,6 +482,37 @@ def test_a_djangotable_vector_path_across_a_reverse_foreign_key_or_one_to_one_is
     assert error is None, repr(error)
 
 
+def test_a_djangotable_child_path_of_a_multi_table_subclass_whose_key_points_at_its_parent_is_built(
+    django_configured: None,
+):
+    """PRD-D26, #614's review: `SubFolder` inherits `Folder` across tables, so its primary key is its pointer to
+    `Folder`, and `Leaf.folder` points at `Folder`'s key: the same values, so `leaves__embedding` names child vectors
+    of `SubFolder` too. Catches the foreign key refused for pointing at the parent's key, which the model's rows
+    share."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import SubFolder
+
+    error = raised(lambda: DjangoTable(SubFolder, [Column('slug')], vector_search=VectorSearch('leaves__embedding', 3)))
+    assert error is None, repr(error)
+
+
+def test_a_djangotable_child_path_beside_a_unique_key_other_than_the_primary_key_raises(django_configured: None):
+    """PRD-D26, #614's review: the child's foreign key holds the model's primary key, and the rows are joined to their
+    chunks on the table's unique key, so a `unique_key` naming another column (`slug`) beside a child path raises
+    `SchemaError` when the table is built, naming `unique_key`. Catches the chunks joined on the other column: a
+    database error for a column of another type, and wrong rows without a word for a whole-number one."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import Folder
+
+    error = raised(
+        lambda: DjangoTable(
+            Folder, [Column('slug')], unique_key='slug', vector_search=VectorSearch('leaves__embedding', 3)
+        )
+    )
+    assert isinstance(error, SchemaError), repr(error)
+    assert 'unique_key' in str(error), str(error)
+
+
 def names_alone(message: str, part: str) -> bool:
     """Whether ``message`` names ``part`` of a path on its own: not only inside the whole path (`tags__embedding`),
     which a message of any path's refusal holds."""
@@ -497,6 +528,11 @@ def names_alone(message: str, part: str) -> bool:
         pytest.param('children__embedding', 'children', id='a foreign key from the model to itself'),
         pytest.param('up__leaves__embedding', 'up', id='a hop before the reverse foreign key'),
         pytest.param('leaves__source__embedding', 'source', id='a hop after the reverse foreign key'),
+        pytest.param(
+            'inherited_leaves__embedding',
+            'embedding',
+            id="a vector field the child inherits, in its parent model's table (#614's review)",
+        ),
     ],
 )
 def test_a_djangotable_vector_path_of_another_shape_than_child_vectors_raises_naming_the_part_and_the_fix(

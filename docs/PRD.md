@@ -782,12 +782,15 @@ states both and the capped draw.
 
 On `DjangoTable` the child is named by `vector_search`'s field path, with no declaration of its own:
 `VectorSearch('chunks__embedding', 768)`. The path is exactly two parts: a reverse foreign key of the model (the
-related model's `ForeignKey` to the model's primary key, read from the model's side by its related name) and the
-related model's vector field. It is read as `ChildVectors` over the related model's table, its `parent_key` the
+related model's `ForeignKey` to the model's primary key, or to a parent's under multi-table inheritance, named as a
+QuerySet filter names it: its `related_query_name`, else its `related_name`, else the related model's name) and a
+vector field in the related model's own table. It is read as `ChildVectors` over the related model's table, its `parent_key` the
 foreign key's column, so every rule above holds. A path of any other shape raises `SchemaError` when the table is
 built, naming the part of the path and the fix: a many-to-many relation, a `GenericRelation` (whose join would leave
 out its content type), a foreign key whose `to_field` names another column than the primary key, a foreign key from
-the model to itself, or a hop before the reverse foreign key or after it. A reverse one-to-one relation is no child:
+the model to itself, a vector field the related model inherits from another table, or a hop before the reverse
+foreign key or after it; so does a `unique_key` other than the primary key beside it, as the rows are joined to their
+child rows on the table's key. A reverse one-to-one relation is no child:
 its path reads a single value, as any single-valued path does (PRD-D25).
 
 - **Reason:** A document split into chunks keeps one vector per chunk, and its best chunk is what makes it relevant.
