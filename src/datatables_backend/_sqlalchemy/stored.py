@@ -1,0 +1,125 @@
+"""What a column stores on a dialect: its type through its decorators and variants, and an integer type's range; with
+the expression types the other modules read."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+from typing import cast
+
+from sqlalchemy import BigInteger
+from sqlalchemy import Enum
+from sqlalchemy import Integer
+from sqlalchemy import Interval
+from sqlalchemy import Numeric
+from sqlalchemy import SmallInteger
+from sqlalchemy import String
+from sqlalchemy import type_coerce
+from sqlalchemy.sql import Select
+from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.types import TypeDecorator
+from sqlalchemy.types import TypeEngine
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from sqlalchemy.engine import Dialect
+
+#: A column or an expression. No code relies on its static value type (the T of ColumnElement[T]); where the SQL type
+#: matters, the code reads ``column.type`` at run time. SQLTable reads its columns through a plain FromClause, whose
+#: columns SQLAlchemy types ``KeyedColumnElement[Any]``, so they fit
+type Expr = ColumnElement[object]
+#: The SELECT of a page: one value per declared column
+type RowsSelect = Select[*tuple[object, ...]]
+
+
+def impl_of(declared: TypeEngine[object]) -> TypeEngine[object]:
+    """The type ``declared`` stores: a ``TypeDecorator``'s own, else itself."""
+    return cast('TypeEngine[object]', declared.impl_instance) if isinstance(declared, TypeDecorator) else declared
+
+
+def as_variant(column: Expr, dialect: Dialect) -> Expr:
+    """The column as the type it has on ``dialect`` where ``with_variant`` gives it another there (a ``String`` that
+    is PostgreSQL's ``INET``), which is what the database stores and compares; the SQL is the same. An integer whose
+    variant is an integer takes the variant's range only where it holds the declared one: ``Integer().with_variant(
+    BigInteger(), 'sqlite')`` is 64 bits there; ``BigInteger().with_variant(Integer(), 'sqlite')``, SQLAlchemy's
+    recipe for a key SQLite autoincrements, stays 64 bits, and an unsigned type whose variant is signed (a database
+    with no unsigned type) stays unsigned. SQLAlchemy keeps the variants in
+    ``_variant_mapping`` (2.0 and 2.1), which no public name reads for one dialect."""
+    variants = cast('Mapping[str, TypeEngine[object]]', getattr(column.type, '_variant_mapping', None) or {})
+    variant = variants.get(dialect.name)
+    if variant is None or (is_integer(column.type) and is_integer(variant) and not _within(column.type, variant)):
+        return column
+    return cast('Expr', type_coerce(column, variant))
+
+
+def _within(inner: TypeEngine[object], outer: TypeEngine[object]) -> bool:
+    """Whether every number the integer type ``inner`` holds, ``outer`` holds too (``integer_range``)."""
+    (low, high), (lowest, highest) = integer_range(inner), integer_range(outer)
+    return lowest <= low and high <= highest
+
+
+def stored_type(column: Expr) -> TypeEngine[object]:
+    """The type the column stores, seen through every ``TypeDecorator`` around it but an ``Interval``, which stores a
+    date-time where the database has no interval type and is no date (PRD-D22)."""
+    stored = column.type
+    while isinstance(stored, TypeDecorator) and not isinstance(stored, Interval):
+        stored = stored.impl_instance
+    return stored
+
+
+def as_stored(column: Expr) -> Expr:
+    """The column as its option list reads it: an ``Enum`` as the text it stores, which a selection is compared with
+    (PRD-F47), not as the member SQLAlchemy makes of it, whose name need not be that text (``values_callable``). The
+    SQL is the same."""
+    return type_coerce(column, String()) if isinstance(stored_type(column), Enum) else column
+
+
+def sql_type_name(sql_type: TypeEngine[object]) -> str:
+    """The SQL type's name, as the integrator wrote it: an ``Interval`` compiles to ``DATETIME`` by default."""
+    return 'INTERVAL' if isinstance(sql_type, Interval) else str(sql_type)
+
+
+def is_integer(sql_type: TypeEngine[object]) -> bool:
+    """Whether a type holds whole numbers: an ``Integer`` that is no ``Numeric`` (Oracle's ``NUMBER`` is both, and
+    holds fractions)."""
+    return isinstance(sql_type, Integer) and not isinstance(sql_type, Numeric)
+
+
+#: The bits, and whether they are unsigned, of the integer types a dialect names for itself, by class name: MySQL's
+#: (whose ``unsigned`` flag decides the sign) and duckdb_engine's, which are plain ``Integer`` subclasses
+_INTEGER_TYPES: dict[str, tuple[int, bool]] = {
+    'TINYINT': (8, True),  # SQL Server's and Sybase's hold 0 to 255; MySQL's says itself whether it is unsigned
+    'MEDIUMINT': (24, False),
+    'TinyInteger': (8, False),
+    'UTinyInteger': (8, True),
+    'UInt8': (8, True),
+    'USmallInteger': (16, True),
+    'UInt16': (16, True),
+    'UInteger': (32, True),
+    'UInt32': (32, True),
+    'UBigInteger': (64, True),
+    'UInt64': (64, True),
+    'HugeInteger': (128, False),
+    'UHugeInteger': (128, True),
+    'VarInt': (1024, False),  # DuckDB's has no range; this one holds every number a request may carry (255 digits)
+}
+
+
+def integer_range(sql_type: TypeEngine[object]) -> tuple[int, int]:
+    """The lowest and the highest number an integer type holds: by the dialect's own name where it has one
+    (``_INTEGER_TYPES``), else 16 bits for a ``SmallInteger``, 64 for a ``BigInteger`` and 32 for any other
+    ``Integer``; from zero up where the type is unsigned: by its own ``unsigned`` flag where it has one (MySQL's),
+    else by the name."""
+    default = 16 if isinstance(sql_type, SmallInteger) else 64 if isinstance(sql_type, BigInteger) else 32
+    bits, unsigned = _INTEGER_TYPES.get(type(sql_type).__name__, (default, False))
+    if getattr(sql_type, 'unsigned', unsigned):
+        return 0, 2**bits - 1
+    return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
+
+
+def python_type_of(sql_type: TypeEngine[object]) -> type | None:
+    """The Python type a SQL type's values read as, or None where the type does not say."""
+    try:
+        return sql_type.python_type
+    except NotImplementedError:
+        return None

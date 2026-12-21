@@ -287,6 +287,7 @@ source_modules = [
 ]
 forbidden_modules = [
     "datatables_backend.sqlalchemy",
+    "datatables_backend._sqlalchemy",
     "sqlalchemy",
     "greenlet",
     "datatables_backend.django",
@@ -313,6 +314,7 @@ name = "SQLAlchemy's backend imports no other backend or its packages"
 type = "forbidden"
 source_modules = [
     "datatables_backend.sqlalchemy",
+    "datatables_backend._sqlalchemy",
 ]
 forbidden_modules = [
     "datatables_backend.django",
@@ -368,6 +370,7 @@ source_modules = [
 ]
 forbidden_modules = [
     "datatables_backend.sqlalchemy",
+    "datatables_backend._sqlalchemy",
     "sqlalchemy",
     "greenlet",
     "datatables_backend.django",
@@ -395,6 +398,7 @@ source_modules = [
 ]
 forbidden_modules = [
     "datatables_backend.sqlalchemy",
+    "datatables_backend._sqlalchemy",
     "sqlalchemy",
     "greenlet",
     "datatables_backend.django",
@@ -419,6 +423,7 @@ source_modules = [
 ]
 forbidden_modules = [
     "datatables_backend.sqlalchemy",
+    "datatables_backend._sqlalchemy",
     "sqlalchemy",
     "greenlet",
     "datatables_backend.django",
@@ -444,12 +449,24 @@ source_modules = [
     "datatables_backend._opensearch",
     "datatables_backend._django",
     "datatables_backend._mongodb",
+    "datatables_backend._sqlalchemy",
 ]
 forbidden_modules = [
     "datatables_backend.opensearch",
     "datatables_backend.elasticsearch",
     "datatables_backend.django",
     "datatables_backend.mongodb",
+]
+
+[[tool.importlinter.contracts]]
+# Apart from the contract above, whose `_django` imports the public `sqlalchemy` by design
+name = "SQLAlchemy's private package never imports its public module"
+type = "forbidden"
+source_modules = [
+    "datatables_backend._sqlalchemy",
+]
+forbidden_modules = [
+    "datatables_backend.sqlalchemy",
 ]
 
 [tool.coverage.run]
