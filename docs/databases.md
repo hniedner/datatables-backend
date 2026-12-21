@@ -921,6 +921,29 @@ values, and it sees nothing else.
   model's mapping are INFERRED from OpenSearch's documentation, not run.
 - **Requirement:** PRD-D25, PRD-F49, PRD-C21.
 
+### A nested vector field needs `nested_vectors`, or every search by meaning finds nothing
+
+- **What you see:** a document's vectors in a `nested` field (`chunks.embedding` under a nested `chunks`) are searched
+  through a `nested` query around the `knn` query, its filters inside the `knn` clause; `nested_vectors='chunks'`
+  makes the draw so (PRD-D26). Without the wrapper OpenSearch answers the `knn` query on a nested field with no hit
+  and no error, so every request finds no row; a `nested` wrapper on a field mapped as an object is refused (400). An
+  object field cannot hold several vectors (indexing two is refused), so a dotted vector field in an object holds one.
+  `get_field_mapping` answers a nested field and an object field alike, so `check_vector_search` reads the path's
+  types with `get_mapping` for a dotted field, and raises for either mismatch. `k` counts documents: a draw holds
+  `top_k` documents whenever that many match, each once, even when a few documents' chunks crowd the nearest, and a
+  document without a vector in the field is never among them. Under `faiss` a document whose many chunks crowd the
+  query keeps fewer of the true nearest documents: recall 0.70 (0.34 over 3 shards) where `lucene` kept 0.98;
+  `method_parameters.ef_search` 500 on the query gave 0.94 to 1.0, 100 or 200 did not help. On 2.19.7 `lucene` kept
+  0.775 at `k` 10 unfiltered (0.96 at `k` 50); `nmslib` refuses a nested `knn` under a filter, and 3.10.0 refuses
+  to create an `nmslib` index.
+- **What to do:** declare `nested_vectors` for a nested vector field, index it with `lucene`, and run
+  `check_vector_search` at start-up.
+- **How it is known:** MEASURED on 3.10.0 and 2.19.7, `lucene` and `faiss`, 5,006 documents of 32 dimensions with 1
+  to 20 chunks each and 3 documents of 500 chunks each near a query, exact truth in Python, 2026-12-20 (#601); one data
+  set at a small dimension, so the recall figures are this set's. CI's OpenSearch legs run the nested draw under
+  cosine and `l2`, a filter inside it and the check on `dtb-test-docs-nested` (`tests/test_opensearch_live.py`).
+- **Requirement:** PRD-D25, PRD-D26.
+
 ### Sorting on the document `_id` is deprecated
 
 - **What you see:** a sort on `_id` is accepted on a default cluster (`indices.id_field_data.enabled` is `true`),
@@ -1515,6 +1538,22 @@ with Elasticsearch's answers.
   rule, the defaults, `bfloat16` and the privilege are READ 2026-12-20 from Elasticsearch's `dense_vector` page and
   the get field mapping API reference; that `bfloat16` takes a query vector of floats is INFERRED, not run.
 - **Requirement:** PRD-D25, PRD-F49, PRD-C21.
+
+### A nested vector field is searched by its path, and 8.19's `int8` default keeps less of the nearest
+
+- **What you see:** a document's vectors in a `nested` field are searched by the top-level `knn` on the field's path
+  (`chunks.embedding`), which ranks each document by its nearest vector and takes the filters on the document's own
+  fields inside it; `nested_vectors` changes no request there, and `check_vector_search` logs a WARNING when it
+  contradicts the mapping (PRD-D26). `k` counts documents, each once, and a draw holds `top_k` of them whenever that
+  many match. On 8.19.26 the default `int8_hnsw` of a 32-dimension field kept 0.81 to 0.91 of the true nearest
+  documents, and more `num_candidates` did not help; `hnsw` (unquantized) kept 0.96 to 1.0, and 9.5.7's `int8_hnsw`
+  0.9 to 0.99.
+- **What to do:** declare `nested_vectors` for a nested vector field, so the declaration fits the mapping on either
+  engine; on 8.19 map the field `index_options: {"type": "hnsw"}` where recall matters more than memory.
+- **How it is known:** MEASURED on 9.5.7 and 8.19.26 with the data set of the OpenSearch entry above, 2026-12-20
+  (#601); that the 8.19 loss comes from `int8` at a small dimension is INFERRED, not measured at 768. CI's
+  Elasticsearch legs run the nested draw and the check on `dtb-test-docs-nested`.
+- **Requirement:** PRD-D25, PRD-D26.
 
 ### Not tested: security, Serverless, Elastic Cloud and cross-cluster search
 

@@ -16,8 +16,10 @@ answers of `indices.get_field_mapping`. Last, Elasticsearch (#578): elasticsearc
 client as an adopter's is; only what differs from OpenSearch is tested there (the draw's form, `num_candidates`, the
 pane's own draw, the `dense_vector` findings). Last, a query text's half fused with the nearest documents (#599): the
 stand-in's `match` query matches a field that holds the text and scores it by the text's position (`text_score`), so
-that the fused orders are reckoned by hand. What the cluster makes of the bodies is tested in
-tests/test_opensearch_live.py.
+that the fused orders are reckoned by hand. Last, nested vectors (PRD-D26, #601): `NestedCluster` holds the same
+documents' vectors in the nested field `chunks`, answering as spike #601 measured, so that a nested table is compared
+with a flat one request by request, and the check against recorded answers of `indices.get_mapping`. What the cluster
+makes of the bodies is tested in tests/test_opensearch_live.py.
 
 Every table that declares `vector_search` is built inside a test, so that each test, and not the module's import,
 fails while `SearchTable` does not take it.
@@ -56,8 +58,10 @@ from datatables_backend import FullTextSearch
 from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
 from datatables_backend import parse_request
+from datatables_backend.opensearch import AsyncVectorMappingClient
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
+from datatables_backend.opensearch import VectorMappingClient
 
 from .conftest import Store
 from .conftest import elastic_answer
@@ -90,14 +94,15 @@ def vector_table(
     unique_key: str | tuple[str, ...] = 'id',
     vector: Mapping[str, Any] | None = None,
     index: str = 'docs',
+    field: str = FIELD,
     **options: Any,
 ) -> SearchTable:
-    """`COLUMNS` on ``index`` declaring the vector field `embedding` of 3 dimensions, `top_k` 4 unless ``vector`` says
-    otherwise, under PUBLISHED unless ``options`` give another base filter."""
+    """`COLUMNS` on ``index`` declaring the vector field ``field`` (`embedding`) of 3 dimensions, `top_k` 4 unless
+    ``vector`` says otherwise, under PUBLISHED unless ``options`` give another base filter."""
     options.setdefault('base_filter', PUBLISHED)
     declared: dict[str, Any] = {'top_k': 4, **(vector or {})}
     return SearchTable(
-        index, COLUMNS, unique_key=unique_key, vector_search=VectorSearch(FIELD, 3, **declared), **options
+        index, COLUMNS, unique_key=unique_key, vector_search=VectorSearch(field, 3, **declared), **options
     )
 
 
@@ -861,15 +866,21 @@ def mappings(by_index: Mapping[str, Mapping[str, Any] | None]) -> dict[str, Any]
 class Indices:
     """`client.indices` with a `get_field_mapping` of opensearch-py's signature (its query parameters, such as
     `include_defaults`, through ``params``), that answers ``answer`` (or raises ``error``) and keeps the index and the
-    fields of each call, and its ``params`` in ``defaults``."""
+    fields of each call, and its ``params`` in ``defaults``; and a `get_mapping` that answers ``tree`` and keeps the
+    index of each call in ``mapped``."""
 
     answer: Any
     error: Exception | None = None
+    tree: Any = None
     asked: list[tuple[object, list[str]]] = field(default_factory=list)
     defaults: list[object] = field(default_factory=list)
+    mapped: list[object] = field(default_factory=list)
 
     def get_field_mapping(self, *, fields: Any, index: Any = None, params: Any = None, headers: Any = None) -> Any:
         return self.answered(index, fields, params)
+
+    def get_mapping(self, *, index: Any = None, params: Any = None, headers: Any = None) -> Any:
+        return self.mapping_of(index)
 
     def answered(self, index: object, fields: Any, defaults: object) -> Any:
         self.asked.append((index, fields.split(',') if isinstance(fields, str) else list(fields)))
@@ -878,10 +889,15 @@ class Indices:
             raise self.error
         return self.answer
 
+    def mapping_of(self, index: object) -> Any:
+        self.mapped.append(index)
+        assert self.tree is not None, 'the test gave get_mapping no answer'
+        return self.tree
+
 
 @dataclass
 class AsyncIndices:
-    """`Indices` behind an async `get_field_mapping`."""
+    """`Indices` behind an async `get_field_mapping` and `get_mapping`."""
 
     inner: Indices
 
@@ -890,19 +906,22 @@ class AsyncIndices:
     ) -> Any:
         return self.inner.get_field_mapping(fields=fields, index=index, params=params, headers=headers)
 
+    async def get_mapping(self, *, index: Any = None, params: Any = None, headers: Any = None) -> Any:
+        return self.inner.get_mapping(index=index, params=params, headers=headers)
+
 
 class Mapped:
-    """A client whose `indices.get_field_mapping` answers as `Indices` says."""
+    """A client whose `indices.get_field_mapping` and `indices.get_mapping` answer as `Indices` says."""
 
-    def __init__(self, answer: Mapping[str, Any], *, error: Exception | None = None):
-        self.indices = Indices(answer, error)
+    def __init__(self, answer: Mapping[str, Any], *, error: Exception | None = None, tree: Any = None):
+        self.indices = Indices(answer, error, tree)
 
 
 class AsyncMapped:
-    """`Mapped` behind an async `get_field_mapping`."""
+    """`Mapped` behind an async `get_field_mapping` and `get_mapping`."""
 
-    def __init__(self, answer: Mapping[str, Any], *, error: Exception | None = None):
-        self.indices = AsyncIndices(Indices(answer, error))
+    def __init__(self, answer: Mapping[str, Any], *, error: Exception | None = None, tree: Any = None):
+        self.indices = AsyncIndices(Indices(answer, error, tree))
 
 
 def conforming(
@@ -949,7 +968,8 @@ async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
     distance names (`cosinesimil`, `l2`, `innerproduct`; in the method or at the field's top level), in every index,
     returns True through both checks and logs nothing. Catches a fitting mapping refused (the space read from one
     place only, a distance's name compared with the engine's, Faiss taken for nmslib, an explicit `float` taken for
-    another type), a check that asks for more than the vector field, and one that asks OpenSearch for its defaults."""
+    another type), a check that asks for more than the vector field (also `get_mapping` for a `field` without a dot,
+    which has no object field on its path, PRD-D25), and one that asks OpenSearch for its defaults."""
     searched = vector_table(vector={'distance': distance})
     client, async_client = Mapped(answer), AsyncMapped(answer)
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
@@ -957,6 +977,7 @@ async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
     assert await searched.check_vector_search(cast('Any', async_client)) is True
     assert client.indices.asked == async_client.indices.inner.asked == [('docs', [FIELD])]
     assert client.indices.defaults == async_client.indices.inner.defaults == [None]
+    assert client.indices.mapped == async_client.indices.inner.mapped == []  # no dot in `embedding`: no path to read
     assert caplog.records == []
 
 
@@ -1096,12 +1117,12 @@ UNREACHABLE = 'http://127.0.0.1:9'
 MAX_CANDIDATES = 10_000
 
 
-def elastic_knn(body: Mapping[str, Any]) -> Mapping[str, Any]:
+def elastic_knn(body: Mapping[str, Any], vector_field: str = FIELD) -> Mapping[str, Any]:
     """A top-level `knn` search's one clause, on the declared field, with the `num_candidates` Elasticsearch takes."""
     spec = body['knn']
     assert isinstance(spec, Mapping), f'one knn clause, not a list of them: {spec}'
     spec = cast('Mapping[str, Any]', spec)
-    assert spec['field'] == FIELD, spec
+    assert spec['field'] == vector_field, spec
     assert spec['k'] <= spec['num_candidates'] <= MAX_CANDIDATES, f'Elasticsearch refuses this knn search: {spec}'
     return spec
 
@@ -1112,7 +1133,11 @@ class ElasticCluster(Cluster):
     leaves, sorted as the body asks, at most `size` of them, and `hits.total` `k` when a total is tracked. What
     Elasticsearch refuses or answers otherwise fails the test that sends it: OpenSearch's query-level `knn` (no such
     query there), a `query` beside the top-level `knn` (whose matches Elasticsearch adds to the hits), a
-    `num_candidates` below `k` or above 10,000, and a `_count` of a knn search."""
+    `num_candidates` below `k` or above 10,000, and a `_count` of a knn search. The vector field is ``vector_field``:
+    a nested one (`chunks.embedding`, PRD-D26) the top-level `knn` ranks by each document's nearest vector on its own
+    (spike #601), as the stand-in's scores are."""
+
+    vector_field: str = FIELD
 
     def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
         if 'knn' not in body:
@@ -1122,7 +1147,7 @@ class ElasticCluster(Cluster):
         json.dumps(body)
         self.searches.append(body)
         assert 'query' not in body, f'a query beside the knn search adds its own matches on Elasticsearch: {body}'
-        spec = elastic_knn(body)
+        spec = elastic_knn(body, self.vector_field)
         filters = listed(spec.get('filter', []))
         pool = [
             document
@@ -1150,12 +1175,19 @@ class AsyncElasticCluster(ElasticCluster):
 
 
 async def elastic_fetched(
-    searched: SearchTable, params: DTParams, through: str, documents: Sequence[Stored] = DOCUMENTS, **keywords: Any
+    searched: SearchTable,
+    params: DTParams,
+    through: str,
+    documents: Sequence[Stored] = DOCUMENTS,
+    *,
+    vector_field: str = FIELD,
+    **keywords: Any,
 ) -> tuple[DTResponse, ElasticCluster]:
     """The answer of `fetch_sync` (``through`` 'sync') or `fetch` with elasticsearch-py's client of that kind, whose
-    `search` and `count` an `ElasticCluster` of ``documents`` answers, and that stand-in."""
+    `search` and `count` an `ElasticCluster` of ``documents`` and ``vector_field`` answers, and that stand-in."""
     if through == 'sync':
         recorded = ElasticCluster(documents)
+        recorded.vector_field = vector_field
         client = Elasticsearch(UNREACHABLE)
         vars(client).update(search=recorded.search, count=recorded.count)
         try:
@@ -1163,6 +1195,7 @@ async def elastic_fetched(
         finally:
             client.close()
     async_recorded = AsyncElasticCluster(documents)
+    async_recorded.vector_field = vector_field
     async_client = AsyncElasticsearch(UNREACHABLE)
     vars(async_client).update(search=async_recorded.search, count=async_recorded.count)
     try:
@@ -1273,31 +1306,47 @@ def dense_mapping(dims: int = 3, *, similarity: str | None = 'cosine', **extra: 
 
 @dataclass
 class ElasticIndices(Indices):
-    """`Indices` with elasticsearch-py's signature of `get_field_mapping`, which declares `include_defaults`; it keeps
-    that keyword in ``defaults``."""
+    """`Indices` with elasticsearch-py's signatures of `get_field_mapping`, which declares `include_defaults` (it keeps
+    that keyword in ``defaults``), and of `get_mapping`, whose options are keywords too."""
 
     def get_field_mapping(  # type: ignore[override]
         self, *, fields: Any, index: Any = None, include_defaults: Any = None
     ) -> Any:
         return self.answered(index, fields, include_defaults)
 
+    def get_mapping(self, *, index: Any = None) -> Any:  # type: ignore[override]
+        return self.mapping_of(index)
+
 
 @dataclass
 class AsyncElasticIndices:
-    """`ElasticIndices` behind an async `get_field_mapping`."""
+    """`ElasticIndices` behind an async `get_field_mapping` and `get_mapping`."""
 
     inner: ElasticIndices
 
     async def get_field_mapping(self, *, fields: Any, index: Any = None, include_defaults: Any = None) -> Any:
         return self.inner.get_field_mapping(fields=fields, index=index, include_defaults=include_defaults)
 
+    async def get_mapping(self, *, index: Any = None) -> Any:
+        return self.inner.get_mapping(index=index)
+
+
+def elastic_indices(
+    answer: Mapping[str, Any], error: Exception | None, tree: Mapping[str, Any] | None
+) -> ElasticIndices:
+    """`ElasticIndices` answering ``answer`` and ``tree`` as Elasticsearch does (an `ObjectApiResponse` each)."""
+    return ElasticIndices(elastic_answer(answer), error, None if tree is None else elastic_answer(tree))
+
 
 def elastic_check_sync(
-    searched: SearchTable, answer: Mapping[str, Any], error: Exception | None = None
+    searched: SearchTable,
+    answer: Mapping[str, Any],
+    error: Exception | None = None,
+    tree: Mapping[str, Any] | None = None,
 ) -> tuple[bool, ElasticIndices]:
-    """`check_vector_search_sync` with elasticsearch-py's client, whose `indices` answers ``answer`` as Elasticsearch
-    does (an `ObjectApiResponse`) or raises ``error``, and that `indices`."""
-    indices = ElasticIndices(elastic_answer(answer), error)
+    """`check_vector_search_sync` with elasticsearch-py's client, whose `indices` answers ``answer`` (and ``tree`` to
+    `get_mapping`) as Elasticsearch does or raises ``error``, and that `indices`."""
+    indices = elastic_indices(answer, error, tree)
     client = Elasticsearch(UNREACHABLE)
     vars(client)['indices'] = indices
     try:
@@ -1307,10 +1356,13 @@ def elastic_check_sync(
 
 
 async def elastic_check(
-    searched: SearchTable, answer: Mapping[str, Any], error: Exception | None = None
+    searched: SearchTable,
+    answer: Mapping[str, Any],
+    error: Exception | None = None,
+    tree: Mapping[str, Any] | None = None,
 ) -> tuple[bool, ElasticIndices]:
     """`elastic_check_sync` through `check_vector_search` with the async client."""
-    indices = ElasticIndices(elastic_answer(answer), error)
+    indices = elastic_indices(answer, error, tree)
     client = AsyncElasticsearch(UNREACHABLE)
     vars(client)['indices'] = AsyncElasticIndices(indices)
     try:
@@ -1495,15 +1547,15 @@ class Recorded:
         return self.query(text)
 
 
-def fusing(query: Callable[[str], Any] = by_label, **options: Any) -> SearchTable:
-    """`COLUMNS` on `docs` declaring `embedding` with `top_k` 3 and the full-text query ``query``, under PUBLISHED
-    unless ``options`` give another base filter."""
+def fusing(query: Callable[[str], Any] = by_label, *, field: str = FIELD, **options: Any) -> SearchTable:
+    """`COLUMNS` on `docs` declaring ``field`` (`embedding`) with `top_k` 3 and the full-text query ``query``, under
+    PUBLISHED unless ``options`` give another base filter."""
     options.setdefault('base_filter', PUBLISHED)
     return SearchTable(
         'docs',
         COLUMNS,
         unique_key='id',
-        vector_search=VectorSearch(FIELD, 3, top_k=3),
+        vector_search=VectorSearch(field, 3, top_k=3),
         full_text_search=FullTextSearch(query),
         **options,
     )
@@ -1817,3 +1869,366 @@ async def test_on_elasticsearch_the_vector_half_is_a_top_level_knn_search_and_th
     fusing().fetch_sync(params, opensearch, **keywords)
     assert text_halves(client) == text_halves(opensearch)
     assert len(text_halves(client)) == 1
+
+
+# -- nested vectors: a document's vectors in a nested field (PRD-D26, PRD-D25, #601) ---------------------------------
+
+#: The nested field the nested tables name, and their vector field's full path in it
+NESTED = 'chunks'
+NESTED_FIELD = 'chunks.embedding'
+
+
+class NestedCluster(Cluster):
+    """`Cluster` over the same documents with their vectors in the nested field `chunks` (PRD-D26), each document's
+    score that of its nearest chunk (None: it has no chunk), answering as spike #601 measured OpenSearch 3.10.0 and
+    2.19.7: a `nested` query on `chunks` around a knn query on `chunks.embedding` ranks each document by its nearest
+    chunk, the knn's `filter` on the document's own fields applied before its `k` nearest documents are picked, each
+    document once; a knn query on `chunks.embedding` without the `nested` query answers no hit and no error. The knn
+    query matches each document's nearest chunk alone, so its `score_mode` ranks nothing otherwise (MEASURED on 3.10.0,
+    Lucene and Faiss: `avg`, the default, scored a document of a near and a far chunk as `max` did)."""
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        query = body['query']
+        if 'nested' not in query and 'knn' not in query:
+            return Cluster.search(self, index=index, body=body)
+        assert index == 'docs'
+        json.dumps(body)
+        self.searches.append(body)
+        if 'knn' in query:  # on a nested field, without the `nested` query: 200 and no hit (spike #601)
+            return answer([], 0)
+        nested = query['nested']
+        assert (nested['path'], list(nested['query'])) == (NESTED, ['knn']), nested
+        [(name, spec)] = nested['query']['knn'].items()
+        assert name == NESTED_FIELD, name
+        assert not aggregations_of(body), f'an aggregation beside a nested knn query was not measured: {body}'
+        pool = [
+            document
+            for document in self.documents
+            if document.score is not None and matches(spec.get('filter', {'match_all': {}}), document)
+        ]
+        kept = sorted_by(pool, body.get('sort', ['_score']))[: spec['k']]
+        hits = [hit(document, source=body.get('_source') is not False) for document in kept[: body.get('size', 10)]]
+        return answer(hits, None if body.get('track_total_hits') is False else len(kept))
+
+
+class AsyncNestedCluster(NestedCluster):
+    async def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return NestedCluster.search(self, index=index, body=body)
+
+    async def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:  # type: ignore[override]
+        return Cluster.count(self, index=index, body=body)
+
+
+def nested_cluster(through: str, documents: Sequence[Stored]) -> Cluster:
+    return (AsyncNestedCluster if through == 'async' else NestedCluster)(documents)
+
+
+def is_draw(body: Mapping[str, Any]) -> bool:
+    """Whether a search is a draw of the nearest documents, in any engine's form."""
+    query = body.get('query', {})
+    return 'knn' in body or 'knn' in query or 'nested' in query
+
+
+def wrapped(draw: Mapping[str, Any]) -> dict[str, Any]:
+    """A flat table's OpenSearch draw as PRD-D26 has a nested table send it: its knn clause, on the nested field's
+    path, inside a `nested` query on `chunks` scored by the best chunk, and nothing else changed."""
+    [(name, spec)] = draw['query']['knn'].items()
+    assert name == FIELD, name
+    knn = {'knn': {NESTED_FIELD: spec}}
+    return {**draw, 'query': {'nested': {'path': NESTED, 'score_mode': 'max', 'query': knn}}}
+
+
+#: Requests a nested table answers as a flat one: the table of a vector field (`vector_table` or `fusing`), the
+#: documents, the request and the keywords of `fetch`
+AS_FLAT = [
+    pytest.param(
+        vector_table,
+        DOCUMENTS,
+        request(*NAMES, search={'value': 'red'}),
+        {'scope': SCOPE, **nearest(QUERY)},
+        id='a draw under the base filter, the scope and a search',
+    ),
+    pytest.param(
+        fusing,
+        FUSION_DOCUMENTS,
+        request(*NAMES, column_search={'team': {'value': 'red'}}),
+        {'scope': SCOPE, **nearest(QUERY), **fused_text('kiwi')},
+        id='a draw fused with a text half',
+    ),
+    pytest.param(
+        lambda **options: vector_table(vector={'top_k': 3}, **options),
+        PANE_DOCUMENTS,
+        request(*NAMES, searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE),
+        nearest(QUERY),
+        id="the last pane's own draw",
+    ),
+]
+
+
+@THROUGH
+@pytest.mark.parametrize(('table', 'documents', 'params', 'keywords'), AS_FLAT)
+async def test_on_opensearch_nested_vectors_wrap_each_draw_in_a_nested_query_of_the_best_chunk_and_change_nothing_else(
+    through: str,
+    table: Callable[..., SearchTable],
+    documents: Sequence[Stored],
+    params: DTParams,
+    keywords: dict[str, Any],
+):
+    """PRD-D26, PRD-F49, PRD-F50, PRD-R8: a table that names the nested field `chunks` and declares `chunks.embedding`
+    answers what a flat table of `embedding` answers over the same documents (each document's nearest chunk scores as
+    its flat vector), through `fetch_sync` and `fetch`: each draw, the request's and the last pane's own, is the flat
+    draw's knn clause on `chunks.embedding` inside `{"nested": {"path": "chunks", "score_mode": "max", "query": ...}}`,
+    its `filter` inside the knn clause, and every other search (the text half, the page of `ids`, the counts) is the
+    flat table's. Catches today's knn query sent on a nested field (OpenSearch answers it with no hit and no error),
+    the filter moved beside the `nested` query (a post-filter: a short page), a text half or a page that nesting
+    changes, and a body other than PRD-D26's (spike #601's: `score_mode` `max`, which 3.10.0 ranks as its default,
+    `NestedCluster`, so that only the body holds it)."""
+    flat, nested = cluster(through, documents), nested_cluster(through, documents)
+    expected = await fetched(table(), params, flat, **keywords)
+    assert row_keys(expected) != []
+    answered = await fetched(table(field=NESTED_FIELD, nested_vectors=NESTED), params, nested, **keywords)
+    assert answered == expected
+    assert [body for body in nested.searches if is_draw(body)] == [
+        wrapped(body) for body in flat.searches if is_draw(body)
+    ]
+    assert [body for body in nested.searches if not is_draw(body)] == [
+        body for body in flat.searches if not is_draw(body)
+    ]
+    assert nested.counts == flat.counts
+
+
+@THROUGH
+@pytest.mark.parametrize(('table', 'documents', 'params', 'keywords'), AS_FLAT)
+async def test_on_elasticsearch_nested_vectors_change_only_the_knn_field_to_its_path(
+    through: str,
+    table: Callable[..., SearchTable],
+    documents: Sequence[Stored],
+    params: DTParams,
+    keywords: dict[str, Any],
+):
+    """PRD-D26, PRD-D25: on Elasticsearch, whose top-level `knn` on a nested field's path ranks each document by its
+    nearest vector on its own (spike #601), a nested table answers and sends what a flat table does, with the knn's
+    `field` `chunks.embedding` alone changed: no `nested` query, no `query` beside the knn, the same `k`,
+    `num_candidates`, filter, sort and page. Catches OpenSearch's `nested` query sent to Elasticsearch, and a body
+    that nesting changes otherwise."""
+    expected, flat = await elastic_fetched(table(), params, through, documents, **keywords)
+    assert row_keys(expected) != []
+    answered, nested = await elastic_fetched(
+        table(field=NESTED_FIELD, nested_vectors=NESTED),
+        params,
+        through,
+        documents,
+        vector_field=NESTED_FIELD,
+        **keywords,
+    )
+    assert answered == expected
+    assert nested.searches == [
+        {**body, 'knn': {**body['knn'], 'field': NESTED_FIELD}} if 'knn' in body else body for body in flat.searches
+    ]
+    assert nested.counts == flat.counts
+
+
+def nested_declared(field: str = NESTED_FIELD, *, vector: bool = True, **options: Any) -> SearchTable:
+    """`COLUMNS` on `docs` declaring ``field`` of 3 dimensions (no `vector_search` when ``vector`` is False)."""
+    vector_search = VectorSearch(field, 3) if vector else None
+    return SearchTable('docs', COLUMNS, unique_key='id', vector_search=vector_search, **options)
+
+
+@pytest.mark.parametrize(
+    ('field', 'options', 'error', 'named'),
+    [
+        pytest.param(
+            NESTED_FIELD, {'vector': False, 'nested_vectors': NESTED}, TypeError, 'vector_search', id='no-vector_search'
+        ),
+        pytest.param(NESTED_FIELD, {'nested_vectors': ''}, ValueError, 'nested_vectors', id='empty'),
+        pytest.param(NESTED_FIELD, {'nested_vectors': cast('Any', 1)}, TypeError, 'nested_vectors', id='no-str'),
+        pytest.param('embedding', {'nested_vectors': NESTED}, ValueError, 'nested_vectors', id='a-field-outside-it'),
+        pytest.param(
+            'chunksx.embedding', {'nested_vectors': NESTED}, ValueError, 'nested_vectors', id='a-field-of-a-longer-name'
+        ),
+        pytest.param(NESTED, {'nested_vectors': NESTED}, ValueError, 'nested_vectors', id='the-nested-field-itself'),
+    ],
+)
+def test_a_nested_vectors_declaration_that_breaks_a_rule_raises_when_the_table_is_built(
+    field: str, options: dict[str, Any], error: type[Exception], named: str
+):
+    """PRD-D26: `nested_vectors` without `vector_search` (`TypeError`), an empty one (`ValueError`), one that is no
+    `str` (`TypeError`), and a `field` that is not a path inside it (`ValueError`): a field outside it, one whose
+    first name only starts with it (`chunksx.embedding` is not inside `chunks`), and the nested field itself, each
+    raises when the table is built, naming what to change. A table of `chunks.embedding` inside `chunks` is built
+    first, so that each error is the mistake's own. Catches a mistake left to the first request (OpenSearch answers a
+    knn query on a field outside the `nested` path with no hit and no error), a prefix test without the dot, and a
+    number taken for a name."""
+    nested_declared(nested_vectors=NESTED)
+    with pytest.raises(error) as raised:
+        nested_declared(field, **options)
+    assert named in str(raised.value), str(raised.value)
+
+
+def field_mappings(vector_field: str, by_index: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """A `get_field_mapping` answer for a dotted ``vector_field``: each index with its full name and its mapping under
+    its leaf name (spike #601: the same for a nested and an object field)."""
+    leaf = vector_field.rpartition('.')[2]
+    return {
+        index: {'mappings': {vector_field: {'full_name': vector_field, 'mapping': {leaf: dict(mapping)}}}}
+        for index, mapping in by_index.items()
+    }
+
+
+def mapping_tree(vector_field: str, nested: Sequence[str], vector: Mapping[str, Any]) -> dict[str, Any]:
+    """An index's entry of a `get_mapping` answer whose ``vector_field`` maps ``vector``: each object field on its path
+    is `nested` where ``nested`` names its path, else a plain object, which the answer gives no `type` (MEASURED on
+    OpenSearch 3.10.0 for one mapped `"type": "object"` too)."""
+    *parents, leaf = vector_field.split('.')
+    properties: dict[str, Any] = {leaf: dict(vector)}
+    for depth in range(len(parents), 0, -1):
+        entry: dict[str, Any] = {'properties': properties}
+        if '.'.join(parents[:depth]) in nested:
+            entry = {'type': 'nested', **entry}
+        properties = {parents[depth - 1]: entry}
+    return {'mappings': {'properties': {'id': {'type': 'keyword'}, **properties}}}
+
+
+def nested_check_table(field: str = NESTED_FIELD, nested_vectors: str | None = None) -> SearchTable:
+    """`vector_table` of ``field``, with ``nested_vectors`` when it names one."""
+    options: dict[str, Any] = {} if nested_vectors is None else {'nested_vectors': nested_vectors}
+    return vector_table(field=field, **options)
+
+
+@pytest.mark.parametrize(
+    ('nested_vectors', 'nested'),
+    [
+        pytest.param(NESTED, (NESTED,), id='a-nested-field-nested_vectors-names'),
+        pytest.param(None, (), id='an-object-field-and-no-nested_vectors'),
+    ],
+)
+async def test_a_dotted_field_whose_path_fits_nested_vectors_reads_the_path_once_and_returns_true(
+    nested_vectors: str | None, nested: tuple[str, ...], caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25, PRD-D26: for `chunks.embedding` the check reads the vector field as for any field (one
+    `get_field_mapping` call) and the type of `chunks` with one `get_mapping` call on the table's index; a nested
+    `chunks` that `nested_vectors` names, and a plain object `chunks` with no `nested_vectors` (a dotted field as
+    today), return True through both checks and log nothing. Catches the path not read (get_field_mapping answers a
+    nested and an object field alike), and a fitting path, or a plain object, reported."""
+    answer = field_mappings(NESTED_FIELD, {'docs-1': knn_mapping()})
+    tree = {'docs-1': mapping_tree(NESTED_FIELD, nested, knn_mapping())}
+    searched = nested_check_table(nested_vectors=nested_vectors)
+    client, async_client = Mapped(answer, tree=tree), AsyncMapped(answer, tree=tree)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    assert searched.check_vector_search_sync(cast('Any', client)) is True
+    assert await searched.check_vector_search(cast('Any', async_client)) is True
+    assert client.indices.asked == async_client.indices.inner.asked == [('docs', [NESTED_FIELD])]
+    assert client.indices.mapped == async_client.indices.inner.mapped == ['docs']
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    ('nested_vectors', 'nested', 'named'),
+    [
+        pytest.param(
+            None, {'docs-1': (NESTED,)}, ("nested_vectors='chunks'",), id='a-nested-field-nested_vectors-does-not-name'
+        ),
+        pytest.param(NESTED, {'docs-1': ()}, ('docs-1', 'chunks'), id='nested_vectors-naming-an-object-field'),
+        pytest.param(
+            NESTED, {'docs-1': (NESTED,), 'docs-2': ()}, ('docs-2',), id='nested-in-one-index-an-object-in-the-other'
+        ),
+        pytest.param(
+            None,
+            {'docs-1': (NESTED,), 'docs-2': ()},
+            ('docs-1', "nested_vectors='chunks'"),
+            id='the-same-indices-without-nested_vectors',
+        ),
+    ],
+)
+def test_on_opensearch_a_path_that_contradicts_nested_vectors_is_a_schema_error(
+    nested_vectors: str | None, nested: dict[str, tuple[str, ...]], named: tuple[str, ...]
+):
+    """PRD-D25, PRD-D26: on OpenSearch, through both checks, a nested `chunks` that `nested_vectors` does not name
+    (its requests find no row, without an error) raises `SchemaError` naming the fix `nested_vectors='chunks'`, and
+    `nested_vectors` naming a plain object (which OpenSearch refuses with a 400) raises naming the index and the
+    field; each index is read, so a `chunks` nested in `docs-1` and an object in `docs-2` is a finding of the index
+    that contradicts the declaration, whichever that is. Catches the silent no-row request let through to production,
+    the first index alone read, and a message without the index or the fix."""
+    vectors = {index: knn_mapping() for index in nested}
+    answer = field_mappings(NESTED_FIELD, vectors)
+    tree = {index: mapping_tree(NESTED_FIELD, paths, knn_mapping()) for index, paths in nested.items()}
+    searched = nested_check_table(nested_vectors=nested_vectors)
+    for raising in (
+        lambda: searched.check_vector_search_sync(cast('Any', Mapped(answer, tree=tree))),
+        lambda: asyncio.run(searched.check_vector_search(cast('Any', AsyncMapped(answer, tree=tree)))),
+    ):
+        with pytest.raises(SchemaError) as raised:
+            raising()
+        message = str(raised.value)
+        assert [name for name in named if name not in message] == [], message
+
+
+@pytest.mark.parametrize(
+    ('nested_vectors', 'nested', 'expected', 'named'),
+    [
+        pytest.param(NESTED, (NESTED,), True, None, id='a-nested-field-nested_vectors-names'),
+        pytest.param(None, (), True, None, id='an-object-field-and-no-nested_vectors'),
+        pytest.param(
+            None, (NESTED,), False, "nested_vectors='chunks'", id='a-nested-field-nested_vectors-does-not-name'
+        ),
+        pytest.param(NESTED, (), False, 'chunks', id='nested_vectors-naming-an-object-field'),
+    ],
+)
+async def test_on_elasticsearch_a_path_that_contradicts_nested_vectors_returns_false_with_one_warning(
+    nested_vectors: str | None,
+    nested: tuple[str, ...],
+    expected: bool,
+    named: str | None,
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-D25, PRD-D26: Elasticsearch answers a nested field's path either way (its top-level knn), so with
+    elasticsearch-py's client the two contradictions OpenSearch raises for each return False through both checks with
+    one WARNING `datatables_vector_search_check`, naming the fix or the field, and the two fitting paths return True and
+    log nothing; each reads `chunks` with one `get_mapping` call. Catches OpenSearch's `SchemaError` raised for a
+    table whose requests answer, a contradiction passed without a word, and the path not read on Elasticsearch."""
+    answer = field_mappings(NESTED_FIELD, {'docs-1': dense_mapping()})
+    tree = {'docs-1': mapping_tree(NESTED_FIELD, nested, dense_mapping())}
+    searched = nested_check_table(nested_vectors=nested_vectors)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    synced, indices = elastic_check_sync(searched, answer, tree=tree)
+    asynced, async_indices = await elastic_check(searched, answer, tree=tree)
+    assert (synced, asynced) == (expected, expected)
+    assert indices.mapped == async_indices.mapped == ['docs']
+    told = [(record.levelname, record.getMessage().split(':')[0]) for record in caplog.records]
+    assert told == ([] if named is None else [('WARNING', 'datatables_vector_search_check')] * 2)
+    if named is not None:
+        assert [record.getMessage() for record in caplog.records if named not in record.getMessage()] == []
+
+
+@pytest.mark.parametrize('nested_vectors', ['chunks', 'chunks.parts'])
+@pytest.mark.parametrize('engine', ['opensearch', 'elasticsearch'])
+def test_a_nested_field_inside_another_on_the_path_is_a_schema_error_on_both_engines(engine: str, nested_vectors: str):
+    """PRD-D25, PRD-D26: `chunks.parts.embedding` under a nested `chunks.parts` inside a nested `chunks` is not
+    supported: through both checks, on OpenSearch and on Elasticsearch, `SchemaError` says so, whichever of the two
+    `nested_vectors` names. Catches a nested field inside another taken for one level (its draw would rank by the
+    inner level alone), and an Elasticsearch WARNING where the declaration cannot be served."""
+    vector_field = 'chunks.parts.embedding'
+    mapping = knn_mapping() if engine == 'opensearch' else dense_mapping()
+    answer = field_mappings(vector_field, {'docs-1': mapping})
+    tree = {'docs-1': mapping_tree(vector_field, ('chunks', 'chunks.parts'), mapping)}
+    searched = nested_check_table(vector_field, nested_vectors)
+    if engine == 'opensearch':
+        checks = [
+            lambda: searched.check_vector_search_sync(cast('Any', Mapped(answer, tree=tree))),
+            lambda: asyncio.run(searched.check_vector_search(cast('Any', AsyncMapped(answer, tree=tree)))),
+        ]
+    else:
+        checks = [
+            lambda: elastic_check_sync(searched, answer, tree=tree),
+            lambda: asyncio.run(elastic_check(searched, answer, tree=tree)),
+        ]
+    for raising in checks:
+        with pytest.raises(SchemaError, match='supported'):
+            raising()
+
+
+def mapping_readers(client: VectorMappingClient, async_client: AsyncVectorMappingClient) -> tuple[object, object]:
+    """Never called: basedpyright checks that the client protocols take `indices.get_mapping(index=...)`, which the
+    check calls for a dotted `field` (PRD-D25), so that an adopter's wrapper typed by them without it fails the
+    adopter's type check, not the check at start-up; `conforming` checks that both libraries' clients still fit."""
+    return client.indices.get_mapping(index='docs'), async_client.indices.get_mapping(index='docs')

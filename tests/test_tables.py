@@ -70,7 +70,12 @@ OPTIONS_OF_ONE_TABLE = {
     'child_vectors': (
         {SQLTable},
         "a child table's vectors (PRD-D26) on SQL: DjangoTable names them by vector_search's path across a reverse "
-        "foreign key, and the search engines' nested vectors are #601",
+        "foreign key, and the search engines' are a nested field of the mapping, `nested_vectors`",
+    ),
+    'nested_vectors': (
+        {SearchTable},
+        "a document's vectors in a `nested` field of the mapping (PRD-D26), the search engines' form of SQL's "
+        '`child_vectors`; MongoDB has no vector search',
     ),
 }
 # Options both have, with the same name and default, that mean something else on one (the test cannot see meaning; the
