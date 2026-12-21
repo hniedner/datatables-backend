@@ -206,6 +206,14 @@ def aggregations_of(answer: Mapping[str, object]) -> Mapping[str, Mapping[str, o
     return cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
 
 
+def shard_counts(answer: Mapping[str, object]) -> dict[str, int | None]:
+    """The ``_shards`` counts of a search or count answer (``partial_answer``), None for one missing or of the wrong
+    type."""
+    shards = answer.get('_shards')
+    fields: Mapping[str, object] = cast('Mapping[str, object]', shards) if isinstance(shards, Mapping) else {}
+    return {name: whole_number(fields.get(name), 0) for name in ('total', 'successful', 'failed')}
+
+
 def is_partial(fields: Mapping[str, object], counts: Mapping[str, int | None], index: str) -> bool:
     """Whether the answer says it is partial (``partial_answer``), logged at ERROR when it is."""
     total, successful, failed = counts['total'], counts['successful'], counts['failed']

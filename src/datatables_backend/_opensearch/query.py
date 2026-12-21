@@ -413,9 +413,9 @@ def sort_entries(request: Plan, key: tuple[Column, ...], *, flip: bool = False) 
 def _entries(request: Plan, key: tuple[Column, ...]) -> list[tuple[Column, bool]]:
     """Each column the rows are sorted by, with its direction: the order's entries, then each key column it does not
     name, in the key's direction (``Plan.key_descending``)."""
+    named = {id(item.column) for item in request.order}  # by identity, as the plan holds the declared columns
     entries = [(item.column, item.descending) for item in request.order]
-    named = [column for column, _ in entries]
-    return entries + [(column, request.key_descending) for column in key if all(column is not each for each in named)]
+    return entries + [(column, request.key_descending) for column in key if id(column) not in named]
 
 
 #: How one entry sorts, by its direction and whether the page is flipped: a missing value always the lowest, and a

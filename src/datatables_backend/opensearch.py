@@ -42,32 +42,30 @@ from ._opensearch.clients import hit_id
 from ._opensearch.clients import is_elastic
 from ._opensearch.clients import is_partial
 from ._opensearch.clients import lower_bound
+from ._opensearch.clients import shard_counts
 from ._opensearch.clients import unread_parts
-from ._opensearch.clients import whole_number
 from ._opensearch.columns import DOCUMENT_ID
 from ._opensearch.columns import IndexColumn
 from ._opensearch.columns import NumberKind
 from ._opensearch.columns import TextKind
 from ._opensearch.columns import describe
 from ._opensearch.columns import keyword_field
-from ._opensearch.columns import type_of
 from ._opensearch.columns import unlistable
 from ._opensearch.declaration import check_number_kinds
 from ._opensearch.declaration import check_orderable
 from ._opensearch.declaration import check_unused_kinds
 from ._opensearch.declaration import checked_key
 from ._opensearch.declaration import held_column
-from ._opensearch.lists import ListBody
-from ._opensearch.lists import Terms
-from ._opensearch.lists import bucket_value
+from ._opensearch.lists import counts_body
+from ._opensearch.lists import list_body
+from ._opensearch.lists import pane_apart
+from ._opensearch.lists import read_lists
 from ._opensearch.mapping import fits
 from ._opensearch.mapping import mapped_fields
 from ._opensearch.mapping import not_checked
 from ._opensearch.query import Query
 from ._opensearch.query import all_of
-from ._opensearch.query import any_of
 from ._opensearch.query import compile_node
-from ._opensearch.query import empty_option
 from ._opensearch.query import sort_entries
 from ._opensearch.ranked import first_place
 from ._opensearch.ranked import ranked_clause
@@ -91,7 +89,6 @@ from ._opensearch.vector_check import path_caps_async
 from ._opensearch.vector_check import vector_fits
 from ._opensearch.vector_check import vector_not_checked
 from ._plan import MAX_OPTIONS
-from ._plan import Counted
 from ._plan import Filter
 from ._plan import Group
 from ._plan import Listing
@@ -107,7 +104,6 @@ from ._plan import counts_asked
 from ._plan import draw_window
 from ._plan import extension_lists
 from ._plan import fused
-from ._plan import kept_list
 from ._plan import last_pane_apart
 from ._plan import listing
 from ._plan import lost_rows
@@ -175,8 +171,6 @@ log = logging.getLogger('datatables_backend')
 
 #: OpenSearch's default ``index.max_result_window``: ``from + size`` beyond it fails the whole search
 _MAX_RESULT_WINDOW = 10_000
-#: The aggregation of the counts search that holds the selection of the pane changed last (PRD-R8)
-_SELECTED = 'selected'
 
 
 #: The client protocols give the body as a ``dict``, which elasticsearch-py's ``Dict[str, Any]`` takes (as do
@@ -352,6 +346,26 @@ def _paging(params: DTParams, request: Plan, drawn: bool, window: int) -> tuple[
         return False, 0, window
     within = params.length != ALL_ROWS and params.start + params.length <= window
     return not (drawn or within), params.start, params.length
+
+
+def _shown(params: DTParams, matched: int) -> int:
+    """How many rows the page asks for of the ``matched`` ones: every row from ``start`` for all rows, else its
+    length."""
+    return matched - params.start if params.length == ALL_ROWS else params.length
+
+
+def _nearest_body(search: _SearchBody, nearest: Nearest, ids: Sequence[str], window: tuple[int, int]) -> _SearchBody:
+    """The search of a query vector's page (PRD-F49) for the draw's ``ids`` under the request's filters, ``window``
+    being the page's start and size: from the first id in the draw's order, as the page puts the hits in it, else
+    from the start under the applied order."""
+    start, size = window
+    return {
+        **search,
+        'query': within_ids(ids, nearest.within),
+        'from': 0 if nearest.by_rank else start,
+        'size': size,
+        'track_total_hits': False,
+    }
 
 
 class SearchTable:
@@ -619,23 +633,17 @@ class SearchTable:
         """The page of a query vector's documents (PRD-F49): in the draw's order the search finds the window's ids and
         the hits are put in the draw's order; under an applied order it finds every id of the draw, sorted, and cuts
         its own window. A page that finds fewer documents than the window's ids logs ``lost_rows``."""
-        shown = (params.start, len(drawn) - params.start if params.length == ALL_ROWS else params.length)
-        window = draw_window(drawn, shown, by_rank=True)
-        if not window:
+        shown = (params.start, _shown(params, len(drawn)))
+        if not (window := draw_window(drawn, shown, by_rank=True)):
             return []
-        body: _SearchBody = {
-            **request.search,
-            'query': within_ids(draw_window(drawn, shown, by_rank=nearest.by_rank), nearest.within),
-            'from': 0 if nearest.by_rank else params.start,
-            'size': len(window),
-            'track_total_hits': False,
-        }
+        ids = draw_window(drawn, shown, by_rank=nearest.by_rank)
+        body = _nearest_body(request.search, nearest, ids, (params.start, len(window)))
         hits = self._hits(await waits.search(index=self._index, body=body), 'nearest page')
         if nearest.by_rank:
             hits = ranked_rows(hits, window, hit_id)
         if len(hits) < len(window):
             lost_rows(len(window) - len(hits), DOCUMENT_ID, LOST_DOCUMENTS)
-        return [self._row_hooks.apply(self._row(hit)) for hit in hits]
+        return self._rows(hits)
 
     def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -896,41 +904,6 @@ class SearchTable:
         """The query of the base filter and the scope, the one option lists are read under (PRD-R8)."""
         return all_of(self._limits(scope))
 
-    def _list_body(self, lists: Sequence[tuple[str, Column]], query: Query) -> ListBody:
-        """One search of the option lists under ``query``, the base filter and the scope (PRD-R8): for each listed
-        column a ``terms`` aggregation of one more bucket than ``max_options``, so that a full list is told from a cut
-        one, and a ``filter`` aggregation of the documents its empty option selects (PRD-F47)."""
-        aggs: dict[str, Query] = {}
-        for index, (_, column) in enumerate(lists):
-            aggs |= self._column_aggs(index, column)
-        return {'query': query, 'size': 0, 'aggs': aggs}
-
-    def _column_aggs(self, index: int, column: Column) -> dict[str, Query]:
-        """A listed column's two aggregations: a ``terms`` aggregation of its values, one more bucket than
-        ``max_options``, and a ``filter`` aggregation of the documents its empty option selects (PRD-F47)."""
-        field = cast('str', keyword_field(column))  # a listed string has a keyword field; any other column, its own
-        empty = empty_option(column, blank=type_of(column) == 'string')
-        return {
-            f'values{index}': {'terms': {'field': field, 'size': self._max_options + 1}},
-            f'empty{index}': {'filter': any_of(empty) if len(empty) > 1 else empty[0]},
-        }
-
-    def _counts_body(self, counted: Sequence[tuple[str, Column]], request: _Request) -> ListBody:
-        """One search of the counts of PRD-R8 for the ``counted`` columns. Its query is the whole request's, but for
-        the selection of the pane ``searchPanesLast`` names when that pane is counted: its aggregations are at the top,
-        and one ``filter`` aggregation of its selection wraps every other column's, so the selection is held once."""
-        last = request.last_pane
-        if last is None or last[0] not in {key for key, _ in counted}:
-            return self._list_body(counted, request.search['query'])
-        key, selection, without = last
-        aggs: dict[str, Query] = {}
-        others: dict[str, Query] = {}
-        for index, (each, column) in enumerate(counted):
-            (aggs if each == key else others).update(self._column_aggs(index, column))
-        if others:
-            aggs[_SELECTED] = {'filter': selection, 'aggs': others}
-        return {'query': without, 'size': 0, 'aggs': aggs}
-
     # -- running ----------------------------------------------------------------------------------------------------
 
     def _filtered(self, answer: Mapping[str, object]) -> int:
@@ -982,7 +955,7 @@ class SearchTable:
         maximum = min(params.max_length, self._max_result_window)
         if (refusal := too_many_rows(params, total, filtered, maximum)) is not None:
             return refusal
-        length = filtered - params.start if params.length == ALL_ROWS else params.length
+        length = _shown(params, filtered)
         if params.start + length <= self._max_result_window:  # only all rows: any other page is counted beyond it
             return {**request.search, 'size': length}, False
         if filtered - params.start <= self._max_result_window:
@@ -1022,17 +995,18 @@ class SearchTable:
         """Each column's list under ``query``, by its name: from the options cache, else in one search."""
         kept, missing = self._cached(columns, query, waits)
         if missing:
-            body = self._list_body(missing, query)
+            body = list_body(missing, query, self._max_options)
             kept |= self._lists(await waits.search(index=self._index, body=body), missing, query, waits)
         return kept
 
     async def _pane_counts(
         self, counted: Sequence[tuple[str, Column]], request: _Request, waits: _Waits, drawn: Sequence[str]
     ) -> dict[str, KeptList]:
-        """The counts of PRD-R8 for the ``counted`` columns, by key: in one search (``_counts_body``); with a query
+        """The counts of PRD-R8 for the ``counted`` columns, by key: in one search (``counts_body``); with a query
         vector each within a draw (``_nearest_counts``)."""
         if request.nearest is None:
-            answer = await waits.search(index=self._index, body=self._counts_body(counted, request))
+            body = counts_body(counted, request.last_pane, request.search['query'], self._max_options)
+            answer = await waits.search(index=self._index, body=body)
             return self._counts(answer, counted)
         return await self._nearest_counts(counted, request.nearest, waits, drawn)
 
@@ -1042,10 +1016,9 @@ class SearchTable:
         """The counts within a draw (PRD-R8): every column's within ``drawn``, the request's draw, but that of the pane
         ``searchPanesLast`` names, which takes its own draw without its selection, as on SQL."""
         pane, draw, without = nearest.last or ('', ({}, None), {})
-        others = [(key, column) for key, column in counted if key != pane]
+        own, others = pane_apart(counted, pane)
         counts = await self._counted_within(others, within_ids(drawn, nearest.within), waits)
-        if len(others) < len(counted):
-            own = [(key, column) for key, column in counted if key == pane]
+        if own:
             counts |= await self._counted_within(own, within_ids(await self._drawn(waits, draw), without), waits)
         return counts
 
@@ -1055,7 +1028,7 @@ class SearchTable:
         """The counts of the ``counted`` columns under ``query``, in one search; none for no column."""
         if not counted:
             return {}
-        answer = await waits.search(index=self._index, body=self._list_body(counted, query))
+        answer = await waits.search(index=self._index, body=list_body(counted, query, self._max_options))
         return self._counts(answer, counted)
 
     def _to_count(self, request: _Request, kept: Mapping[str, KeptList]) -> list[tuple[str, Column]]:
@@ -1070,14 +1043,7 @@ class SearchTable:
         whose counts are over the cap gets no list."""
         if partial_answer(answer, index=self._index):
             raise PartialResultError(f'The option counts of {self._index} did not cover every shard.')
-        top = aggregations_of(answer)
-        if top is None:
-            return {key: KeptList(()) for key, _ in counted}
-        inner = cast('Mapping[str, Mapping[str, object]]', top.get(_SELECTED, {}))
-        counts: dict[str, KeptList] = {}
-        for index, (key, column) in enumerate(counted):
-            counts[key] = self._read_list(top if f'values{index}' in top else inner, index, column)
-        return counts
+        return read_lists(aggregations_of(answer), counted, max_options=self._max_options, index=self._index)
 
     def _cached(
         self, columns: Sequence[Column], query: Query, waits: _Waits
@@ -1086,21 +1052,25 @@ class SearchTable:
         which are searched for."""
         kept: dict[str, KeptList] = {}
         missing: list[tuple[str, Column]] = []
-        cache = self._options_cache
         for column in columns:
-            key = self._list_key(column, query, waits) if cache is not None else None
-            found = lists_of(cache).get(key) if cache is not None and key is not None else None
-            if found is None:
+            if (found := self._stored_list(column, query, waits)) is None:
                 missing.append((column.name, column))
             else:
                 kept[column.name] = found
         return kept, missing
 
+    def _stored_list(self, column: Column, query: Query, waits: _Waits) -> KeptList | None:
+        """The column's list under ``query`` in the options cache; None without a cache, a key or a stored list."""
+        cache = self._options_cache
+        if cache is None or (key := self._list_key(column, query, waits)) is None:
+            return None
+        return lists_of(cache).get(key)
+
     def _list_key(self, column: Column, query: Query, waits: _Waits) -> str | None:
         """The options cache's key of a column's list: the column's own list search under ``query``, the base filter
         and the scope, so two scopes never share a list (PRD-C19), and how the column reads its values; None where the
         search has no exact text."""
-        body = self._list_body((('', column),), query)
+        body = list_body((('', column),), query, self._max_options)
         return self._key(waits, exact_json(body), repr((column.type, column.fold_case, column.many, self._max_options)))
 
     def _lists(
@@ -1108,38 +1078,16 @@ class SearchTable:
     ) -> dict[str, KeptList]:
         """The option lists of the list search's ``answer``, by key, each kept in the options cache. Raises
         ``PartialResultError`` for an answer not known to cover every shard; an aggregation or a count missing from it
-        raises ``KeyError``, never reads as none, unless the answer has no shard at all, where every list is empty."""
+        raises ``KeyError``, never reads as none, unless the answer has no shard at all, where every list is empty.
+        A list is kept once every list was read."""
         if partial_answer(answer, index=self._index):
             raise PartialResultError(f'The option lists of {self._index} did not cover every shard.')
-        aggregations = aggregations_of(answer)
-        kept: dict[str, KeptList] = {}
-        for index, (key, column) in enumerate(lists):
-            kept[key] = KeptList(()) if aggregations is None else self._read_list(aggregations, index, column)
-            if self._options_cache is not None and (stored := self._list_key(column, query, waits)) is not None:
-                lists_of(self._options_cache).put(stored, kept[key])
+        kept = read_lists(aggregations_of(answer), lists, max_options=self._max_options, index=self._index)
+        if self._options_cache is not None:
+            for key, column in lists:
+                if (stored := self._list_key(column, query, waits)) is not None:
+                    lists_of(self._options_cache).put(stored, kept[key])
         return kept
-
-    def _read_list(self, aggregations: Mapping[str, Mapping[str, object]], index: int, column: Column) -> KeptList:
-        """The list of the ``index``-th column of a list search from its ``aggregations``."""
-        terms = cast('Terms', aggregations[f'values{index}'])
-        empty = int(cast('int', aggregations[f'empty{index}']['doc_count']))
-        return kept_list(column, self._counted(column, terms, empty), self._max_options)
-
-    def _counted(self, column: Column, terms: Terms, empty: int) -> Counted:
-        """One column's values from its ``terms`` aggregation. The list is over the bound when a value was left out
-        (``sum_other_doc_count`` above 0) or one bucket more than ``max_options`` came back; it then gets no list, so
-        its counts are not read. A list within the bound must be exact: a ``doc_count_error_upper_bound`` above 0
-        raises ``PartialResultError``."""
-        values = [
-            (bucket_value(column, bucket), int(bucket['doc_count']))
-            for bucket in terms['buckets']
-            if bucket['key'] != ''  # `''` is counted with the empty documents
-        ]
-        if terms['sum_other_doc_count'] > 0 or len(values) > self._max_options:
-            return Counted(values, empty, over=True)
-        if terms['doc_count_error_upper_bound'] != 0:
-            raise PartialResultError(f'The option counts of {self._index} may be wrong: a shard did not count all.')
-        return Counted(values, empty)
 
     def _response(
         self, params: DTParams, answer: Mapping[str, object], total: int, filtered: int, *, reverse: bool = False
@@ -1147,8 +1095,7 @@ class SearchTable:
         hits = cast('SearchAnswer', answer)['hits']['hits']
         if reverse:  # a reversed page comes back from the end: the rows are shown in the order asked
             hits = hits[::-1]
-        data = [self._row_hooks.apply(self._row(hit)) for hit in hits]
-        return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=data)
+        return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=self._rows(hits))
 
     def _ranked_response(
         self, params: DTParams, answer: Mapping[str, object], counts: tuple[int, int], request: _Request
@@ -1159,10 +1106,13 @@ class SearchTable:
         hits = cast('SearchAnswer', answer)['hits']['hits']
         if request.by_rank:
             hits = ranked_rows(hits, range(len(request.ranked or ())), first_place)
-        end = None if params.length == ALL_ROWS else params.start + params.length
-        data = [self._row_hooks.apply(self._row(hit)) for hit in hits[params.start : end]]
+        data = self._rows(hits[params.start : params.start + _shown(params, len(hits))])
         total, filtered = counts
         return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=data)
+
+    def _rows(self, hits: Sequence[Hit]) -> list[dict[str, object]]:
+        """The page's rows of ``hits``, in their order, each shaped by the row hooks."""
+        return [self._row_hooks.apply(self._row(hit)) for hit in hits]
 
     def _row(self, hit: Hit) -> dict[str, object]:
         source = hit.get('_source') or {}
@@ -1208,9 +1158,7 @@ def partial_answer(answer: object, *, index: str) -> bool:
         log.error('opensearch_answer_unverifiable', extra={'index': index, 'unreadable': ['answer']})
         return True
     fields = cast('Mapping[str, object]', answer)
-    shards = fields.get('_shards')
-    shard_fields: Mapping[str, object] = cast('Mapping[str, object]', shards) if isinstance(shards, Mapping) else {}
-    counts = {name: whole_number(shard_fields.get(name), 0) for name in ('total', 'successful', 'failed')}
+    counts = shard_counts(fields)
     if is_partial(fields, counts, index):
         return True
     if unreadable := unread_parts(fields, counts):
