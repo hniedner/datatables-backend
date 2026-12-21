@@ -28,11 +28,20 @@ class RowHooks:
 
     def apply(self, row: Row) -> Row:
         shaped = self.shape(row) if self.shape else row
-        if self.row_id and (row_id := self.row_id(shaped)) is not None and row_id != '':  # 0 is an id (PRD-R3)
-            shaped['DT_RowId'] = row_id
-        if self.row_data and (row_data := self.row_data(shaped)):
-            shaped['DT_RowData'] = row_data
+        _add(shaped, 'DT_RowId', self.row_id, _is_row_id)
+        _add(shaped, 'DT_RowData', self.row_data, bool)
         return shaped
+
+
+def _add(row: Row, key: str, hook: Callable[[Row], object] | None, adds: Callable[[object], bool]) -> None:
+    """Puts what ``hook`` returns for ``row`` under ``key``, where there is a hook and what it returns ``adds``."""
+    if hook and adds(value := hook(row)):
+        row[key] = value
+
+
+def _is_row_id(value: object) -> bool:
+    """Whether ``value`` is a row's id: ``None`` and ``''`` are none, and ``0`` is one (PRD-R3)."""
+    return value is not None and value != ''
 
 
 def check_row_hooks(row_hooks: object) -> RowHooks:

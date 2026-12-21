@@ -275,6 +275,7 @@ name = "The core imports no backend and none of their packages"
 type = "forbidden"
 source_modules = [
     "datatables_backend.protocol",
+    "datatables_backend._cells",
     "datatables_backend.columns",
     "datatables_backend._plan",
     "datatables_backend.rows",
@@ -287,6 +288,7 @@ forbidden_modules = [
     "sqlalchemy",
     "greenlet",
     "datatables_backend.django",
+    "datatables_backend._django",
     "django",
     "datatables_backend.opensearch",
     "datatables_backend._opensearch",
@@ -295,6 +297,7 @@ forbidden_modules = [
     "elasticsearch",
     "elastic_transport",
     "datatables_backend.mongodb",
+    "datatables_backend._mongodb",
     "pymongo",
     "bson",
     "gridfs",
@@ -311,6 +314,7 @@ source_modules = [
 ]
 forbidden_modules = [
     "datatables_backend.django",
+    "datatables_backend._django",
     "django",
     "datatables_backend.opensearch",
     "datatables_backend._opensearch",
@@ -319,6 +323,7 @@ forbidden_modules = [
     "elasticsearch",
     "elastic_transport",
     "datatables_backend.mongodb",
+    "datatables_backend._mongodb",
     "pymongo",
     "bson",
     "gridfs",
@@ -332,6 +337,7 @@ name = "Django's backend imports SQLAlchemy's public module and no other backend
 type = "forbidden"
 source_modules = [
     "datatables_backend.django",
+    "datatables_backend._django",
 ]
 forbidden_modules = [
     "datatables_backend.opensearch",
@@ -341,6 +347,7 @@ forbidden_modules = [
     "elasticsearch",
     "elastic_transport",
     "datatables_backend.mongodb",
+    "datatables_backend._mongodb",
     "pymongo",
     "bson",
     "gridfs",
@@ -362,8 +369,10 @@ forbidden_modules = [
     "sqlalchemy",
     "greenlet",
     "datatables_backend.django",
+    "datatables_backend._django",
     "django",
     "datatables_backend.mongodb",
+    "datatables_backend._mongodb",
     "pymongo",
     "bson",
     "gridfs",
@@ -380,12 +389,14 @@ name = "MongoDB's backend imports no other backend or its packages"
 type = "forbidden"
 source_modules = [
     "datatables_backend.mongodb",
+    "datatables_backend._mongodb",
 ]
 forbidden_modules = [
     "datatables_backend.sqlalchemy",
     "sqlalchemy",
     "greenlet",
     "datatables_backend.django",
+    "datatables_backend._django",
     "django",
     "datatables_backend.opensearch",
     "datatables_backend._opensearch",
@@ -409,6 +420,7 @@ forbidden_modules = [
     "sqlalchemy",
     "greenlet",
     "datatables_backend.django",
+    "datatables_backend._django",
     "django",
     "datatables_backend.opensearch",
     "datatables_backend._opensearch",
@@ -417,6 +429,7 @@ forbidden_modules = [
     "elasticsearch",
     "elastic_transport",
     "datatables_backend.mongodb",
+    "datatables_backend._mongodb",
     "pymongo",
     "bson",
     "gridfs",
@@ -427,10 +440,14 @@ name = "A private package never imports its public module"
 type = "forbidden"
 source_modules = [
     "datatables_backend._opensearch",
+    "datatables_backend._django",
+    "datatables_backend._mongodb",
 ]
 forbidden_modules = [
     "datatables_backend.opensearch",
     "datatables_backend.elasticsearch",
+    "datatables_backend.django",
+    "datatables_backend.mongodb",
 ]
 
 [tool.coverage.run]

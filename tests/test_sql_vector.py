@@ -544,6 +544,7 @@ def names_alone(message: str, part: str) -> bool:
         pytest.param('children__embedding', 'children', id='a foreign key from the model to itself'),
         pytest.param('up__leaves__embedding', 'up', id='a hop before the reverse foreign key'),
         pytest.param('leaves__source__embedding', 'source', id='a hop after the reverse foreign key'),
+        pytest.param('leaves', 'leaves', id='a path that ends at the reverse foreign key'),
         pytest.param(
             'linked_leaves__embedding', 'linked_leaves', id='the reverse of a relation that is no foreign key'
         ),
