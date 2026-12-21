@@ -50,11 +50,16 @@ def _check_scaling_factor(column: Column) -> None:
             f'The column "{column.name}" declares scaling_factor={factor!r} but not number="scaled_float", whose '
             'mapping alone has a scaling factor. Drop scaling_factor=, or declare the column number="scaled_float".'
         )
-    if isinstance(factor, bool) or not isinstance(factor, int | float) or not (0 < factor <= sys.float_info.max):
+    if not _positive_finite(factor):
         raise SchemaError(
             f'The column "{column.name}" declares scaling_factor={factor!r}, which is not a positive finite number. '
             "Declare the scaling_factor of the field's mapping."
         )
+
+
+def _positive_finite(factor: object) -> bool:
+    """Whether ``factor`` is a positive finite number; a bool is none."""
+    return not isinstance(factor, bool) and isinstance(factor, int | float) and 0 < factor <= sys.float_info.max
 
 
 def _check_text_fits(column: Column) -> None:
@@ -80,16 +85,20 @@ def _check_number_fits(column: Column) -> None:
     reading the document id) the message says only to drop it: declaring ``type="number"``, as it says elsewhere, would
     only lead to the refusal of a ``number`` that nothing reads (``_unused_kind``)."""
     if isinstance(column, IndexColumn) and column.number is not None and type_of(column) != 'number':
-        unread = column.source == DOCUMENT_ID or not column.searchable
         fix = (
             'Drop number=.'
-            if unread
+            if _unfiltered(column)
             else f'Declare it IndexColumn("{column.name}", type="number", number="{column.number}"), or drop number=.'
         )
         raise SchemaError(
             f'The column "{column.name}" declares number="{column.number}" but is not a number column, so no number '
             f'range applies to it. {fix}'
         )
+
+
+def _unfiltered(column: Column) -> bool:
+    """Whether no filter reaches ``column``: it reads the document id, or is declared unsearchable."""
+    return column.source == DOCUMENT_ID or not column.searchable
 
 
 def _check_document_id(column: Column) -> None:
@@ -157,20 +166,30 @@ def _unused_on_unsearchable(column: IndexColumn, key: Sequence[Column]) -> str |
     or a ``text`` on one
     that is also declared ``orderable=False`` and is not in the ``key``; None otherwise. The fix for a ``text`` is to
     let the column be searched, not ordered: ``text='text'`` has no whole string to sort by."""
+    return _unread_number(column, key) or _unread_text(column, key)
+
+
+def _unread_number(column: IndexColumn, key: Sequence[Column]) -> str | None:
+    """The message for a ``number`` on an unsearchable column, unless a ranked list reads its whole-number kind."""
     # A ranked list checks its keys against the whole-number kind of a key of one column (PRD-F48)
     read_by_ranked = len(key) == 1 and column in key and column.number in WHOLE_KINDS
-    if column.number is not None and not read_by_ranked:
-        return (
-            f'The column "{column.name}" declares number={column.number!r} but is declared '
-            f'searchable={column.searchable!r}, so no filter reaches it and no number range applies. Drop number=, or '
-            'declare the column searchable.'
-        )
-    if column.text is not None and column.orderable is False and column not in key:
-        return (
-            f'The column "{column.name}" declares text={column.text!r} but is not searched, not ordered and not the '
-            'key, so no string field is read for it. Drop text=, or declare the column searchable.'
-        )
-    return None
+    if column.number is None or read_by_ranked:
+        return None
+    return (
+        f'The column "{column.name}" declares number={column.number!r} but is declared '
+        f'searchable={column.searchable!r}, so no filter reaches it and no number range applies. Drop number=, or '
+        'declare the column searchable.'
+    )
+
+
+def _unread_text(column: IndexColumn, key: Sequence[Column]) -> str | None:
+    """The message for a ``text`` on an unsearchable column also declared ``orderable=False`` and not in the ``key``."""
+    if column.text is None or column.orderable is not False or column in key:
+        return None
+    return (
+        f'The column "{column.name}" declares text={column.text!r} but is not searched, not ordered and not the '
+        'key, so no string field is read for it. Drop text=, or declare the column searchable.'
+    )
 
 
 def _unused_kind(column: Column, key: Sequence[Column]) -> str | None:
@@ -199,14 +218,18 @@ def check_number_kinds(columns: Sequence[Column]) -> None:
     without it a number its field refuses fails the request on the server. The columns are held (``held_column``), so
     one that reads the document id is unsearchable here and needs no kind. It runs last, so every other mistake of the
     declaration is told first."""
-    for column in columns:
-        declared = isinstance(column, IndexColumn) and column.number is not None
-        if type_of(column) == 'number' and column.searchable and not declared:
-            raise SchemaError(
-                f'The column "{column.name}" is a number column that declares no number kind. Declare '
-                f'IndexColumn("{column.name}", type="number", number=...) with the mapping type of its field, one of '
-                f'{", ".join(NUMBER_KINDS)}; a number that field refuses is then answered with invalid_number.'
-            )
+    if (column := next((column for column in columns if _needs_kind(column)), None)) is not None:
+        raise SchemaError(
+            f'The column "{column.name}" is a number column that declares no number kind. Declare '
+            f'IndexColumn("{column.name}", type="number", number=...) with the mapping type of its field, one of '
+            f'{", ".join(NUMBER_KINDS)}; a number that field refuses is then answered with invalid_number.'
+        )
+
+
+def _needs_kind(column: Column) -> bool:
+    """Whether ``column`` is a number column a filter reaches that declares no ``number``."""
+    declared = isinstance(column, IndexColumn) and column.number is not None
+    return type_of(column) == 'number' and column.searchable and not declared
 
 
 def checked_key(columns: Sequence[Column], unique_key: str | Sequence[str] | None) -> tuple[Column, ...]:
@@ -223,7 +246,7 @@ def checked_key(columns: Sequence[Column], unique_key: str | Sequence[str] | Non
             'The server deprecates sorting on `_id` (field data). Copy the id into a `keyword` field of the '
             'documents and name that column as the key.'
         )
-    if unkeyable := [column.name for column in key if not can_sort(column)]:
+    if unkeyable := _unsortable(key):
         raise SchemaError(
             f'unique_key {", ".join(unkeyable)}: analysed text has no whole string to sort by. Declare the '
             'column IndexColumn(..., text="keyword") (or "text+keyword"), or name a number or a date.'
@@ -233,8 +256,12 @@ def checked_key(columns: Sequence[Column], unique_key: str | Sequence[str] | Non
 
 def check_orderable(columns: Sequence[Column]) -> None:
     """``SchemaError`` for an orderable column of analysed text only, which has no whole string to sort by."""
-    unsortable = [column.name for column in columns if column.orderable and not can_sort(column)]
-    if unsortable:
+    if unsortable := _unsortable([column for column in columns if column.orderable]):
         raise SchemaError(
             f'{", ".join(unsortable)}: analysed text has no whole string to sort by, so it cannot be orderable'
         )
+
+
+def _unsortable(columns: Sequence[Column]) -> list[str]:
+    """The names of ``columns`` of analysed text only, which has no whole string to sort by (``can_sort``)."""
+    return [column.name for column in columns if not can_sort(column)]

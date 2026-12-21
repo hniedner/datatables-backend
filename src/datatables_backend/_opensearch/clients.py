@@ -218,7 +218,7 @@ def is_partial(fields: Mapping[str, object], counts: Mapping[str, int | None], i
     """Whether the answer says it is partial (``partial_answer``), logged at ERROR when it is."""
     total, successful, failed = counts['total'], counts['successful'], counts['failed']
     # A shard may be missing from the answer without being counted as failed
-    missing = total is not None and successful is not None and successful < total
+    missing = _fewer_answered(total, successful)
     timed_out = fields.get('timed_out') is True
     if not (failed or missing or timed_out or _lost_clusters(fields)):
         return False
@@ -243,19 +243,28 @@ def _lost_clusters(fields: Mapping[str, object]) -> bool:
     if not isinstance(clusters, Mapping):
         return False
     counts = cast('Mapping[str, object]', clusters)
-    total, successful = counts.get('total'), counts.get('successful')
-    if type(total) is int and type(successful) is int and successful < total:
-        return True
     lost = ('skipped', 'failed', 'partial', 'running')
-    return any(type(count := counts.get(name)) is int and count > 0 for name in lost)
+    fewer = _fewer_answered(counts.get('total'), counts.get('successful'))
+    return fewer or any(type(count := counts.get(name)) is int and count > 0 for name in lost)
+
+
+def _fewer_answered(total: object, successful: object) -> bool:
+    """Whether fewer shards or clusters answered than were searched: both counts read as whole numbers, and
+    ``successful`` below ``total``."""
+    return type(total) is int and type(successful) is int and successful < total
 
 
 def unread_parts(fields: Mapping[str, object], counts: Mapping[str, int | None]) -> list[str]:
     """What of the answer could not be read, by its path: ``_shards`` or its counts, and ``timed_out``."""
-    if isinstance(fields.get('_shards'), Mapping):
-        unreadable = [f'_shards.{name}' for name, value in counts.items() if value is None]
-    else:
-        unreadable = ['_shards']
+    unreadable = _unread_shards(fields, counts)
     if 'timed_out' in fields and not isinstance(fields['timed_out'], bool):
         unreadable.append('timed_out')
     return unreadable
+
+
+def _unread_shards(fields: Mapping[str, object], counts: Mapping[str, int | None]) -> list[str]:
+    """What of ``_shards`` could not be read: the whole of it when it is no object, else each count that is no whole
+    number."""
+    if not isinstance(fields.get('_shards'), Mapping):
+        return ['_shards']
+    return [f'_shards.{name}' for name, value in counts.items() if value is None]

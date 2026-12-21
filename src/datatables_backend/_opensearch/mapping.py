@@ -18,6 +18,7 @@ from .columns import describe
 from .columns import keyword_field
 from .columns import text_kind
 from .columns import type_of
+from .columns import whole_field
 
 if TYPE_CHECKING:
     from ..columns import Column
@@ -90,12 +91,18 @@ def _type_mismatch(column: Column, fields: FieldCaps, *, key: bool) -> str | Non
     [mapped] = types
     if mapped in _expected(column):
         return None
-    fix = _FITTING.get(mapped)
-    if fix is None:
-        reached = {'searchable': column.searchable, 'orderable': describe(column).orderable}
-        flags = [flag for flag, set_ in reached.items() if set_]
-        return f'{where}, mapped as {mapped}, which no column type reads. {_steps(flags, key=key)}.'
-    return f'{where}, mapped as {mapped}, which its declaration does not read. Declare it {fix}.'
+    return _unread_type(column, f'{where}, mapped as {mapped}', mapped, key=key)
+
+
+def _unread_type(column: Column, said: str, mapped: str, *, key: bool) -> str:
+    """The message for a field mapped as a type ``column``'s declaration does not read, after what is ``said`` of the
+    field and its type: the declaration that reads it, or, for a type no column type reads, the flags (and for the
+    key, another key) that take the column out of it."""
+    if (fix := _FITTING.get(mapped)) is not None:
+        return f'{said}, which its declaration does not read. Declare it {fix}.'
+    reached = {'searchable': column.searchable, 'orderable': describe(column).orderable}
+    flags = [flag for flag, set_ in reached.items() if set_]
+    return f'{said}, which no column type reads. {_steps(flags, key=key)}.'
 
 
 def _keyword_mismatch(column: Column, fields: FieldCaps) -> str | None:
@@ -124,14 +131,49 @@ def _index_mismatch(column: Column, fields: FieldCaps) -> str | None:
     if not column.searchable:
         return None
     string = type_of(column) == 'string'
-    read = [column.source, *([sub] if (sub := keyword_field(column)) else [])]
-    for name in dict.fromkeys(read):
+    for name in _filtered_fields(column):
         if not all(_searched(entry, string=string) for entry in _types(fields, name).values()):
             return (
                 f'The column "{column.name}" searches the field "{name}", which is not indexed, so a filter on it '
                 'fails or finds nothing. Declare it searchable=False, or map the field with index: true.'
             )
     return None
+
+
+def _filtered_fields(column: Column) -> list[str]:
+    """The fields a filter of ``column`` reads, each once: its own and its keyword field."""
+    return list(dict.fromkeys([column.source, *([sub] if (sub := keyword_field(column)) else [])]))
+
+
+def _doc_values_lack(types: Mapping[str, Mapping[str, object]], *, wildcard_fits: bool) -> str | None:
+    """What keeps a field mapped as ``types`` from being sorted or counted by its doc values: ``'wildcard'`` for a
+    ``wildcard`` field, unless ``wildcard_fits``; ``'doc values'`` for one that answers ``aggregatable: false``; None
+    for neither."""
+    if 'wildcard' in types and not wildcard_fits:
+        return 'wildcard'
+    if all(entry.get('aggregatable') is not False for entry in types.values()):
+        return None
+    return 'doc values'
+
+
+#: What a sort by a field lacks, as its message names it (``_sort_mismatch``), and the same for a list
+_SORT_UNFIT = {
+    'wildcard': 'The column "{name}" is sorted by "{field}", a wildcard field, which sorts wrongly. {fix}.',
+    'doc values': (
+        'The column "{name}" is sorted by "{field}", which cannot be sorted (it has no doc values). {fix}, '
+        'or map the field with doc values.'
+    ),
+}
+_LIST_UNFIT = {
+    'wildcard': (
+        'The column "{name}" lists the values of "{field}", a wildcard field, whose counts OpenSearch gets '
+        'wrong (Elasticsearch is not tested for them). Remove options=True, or map the field as keyword.'
+    ),
+    'doc values': (
+        'The column "{name}" lists the values of "{field}", which has no doc values to count. Remove '
+        'options=True, or map the field with doc values.'
+    ),
+}
 
 
 def _sort_mismatch(column: Column, fields: FieldCaps, *, key: bool, elastic: bool) -> str | None:
@@ -142,24 +184,18 @@ def _sort_mismatch(column: Column, fields: FieldCaps, *, key: bool, elastic: boo
     8.19.26), so there it fits."""
     if not (key or describe(column).orderable):
         return None
-    field = keyword_field(column) or column.source
-    types = _types(fields, field)
-    fix = _steps(['orderable'] if describe(column).orderable else [], key=key)
-    if 'wildcard' in types and not elastic:
-        return f'The column "{column.name}" is sorted by "{field}", a wildcard field, which sorts wrongly. {fix}.'
-    if all(entry.get('aggregatable') is not False for entry in types.values()):
+    field = whole_field(column)
+    if (lack := _doc_values_lack(_types(fields, field), wildcard_fits=elastic)) is None:
         return None
-    return (
-        f'The column "{column.name}" is sorted by "{field}", which cannot be sorted (it has no doc values). {fix}, '
-        'or map the field with doc values.'
-    )
+    fix = _steps(['orderable'] if describe(column).orderable else [], key=key)
+    return _SORT_UNFIT[lack].format(name=column.name, field=field, fix=fix)
 
 
 def _key_mismatch(column: Column, fields: FieldCaps, *, key: bool) -> str | None:
     """Whether every index maps the field the key sorts ``column`` by. An order on another column names the type an
     index without its field assumes (``_unmapped_type``); the key does not, so that a key some documents lack fails
     loudly instead of leaving their order to chance, and a search fails on an index that does not map it."""
-    field = keyword_field(column) or column.source
+    field = whole_field(column)
     unmapped = fields.get(field, {}).get('unmapped')
     if not key or unmapped is None:
         return None
@@ -177,19 +213,9 @@ def _list_mismatch(column: Column, fields: FieldCaps) -> str | None:
     2026-11-30)."""
     if not column.options:
         return None
-    field = keyword_field(column) or column.source
-    types = _types(fields, field)
-    if 'wildcard' in types:
-        return (
-            f'The column "{column.name}" lists the values of "{field}", a wildcard field, whose counts OpenSearch gets '
-            'wrong (Elasticsearch is not tested for them). Remove options=True, or map the field as keyword.'
-        )
-    if all(entry.get('aggregatable') is not False for entry in types.values()):
-        return None
-    return (
-        f'The column "{column.name}" lists the values of "{field}", which has no doc values to count. Remove '
-        'options=True, or map the field with doc values.'
-    )
+    field = whole_field(column)
+    lack = _doc_values_lack(_types(fields, field), wildcard_fits=False)
+    return None if lack is None else _LIST_UNFIT[lack].format(name=column.name, field=field)
 
 
 def _checked_columns(columns: Sequence[Column], key: Sequence[Column]) -> list[Column]:
