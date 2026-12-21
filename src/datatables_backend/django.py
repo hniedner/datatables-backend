@@ -82,6 +82,7 @@ from sqlalchemy.sql import column as sql_column
 from sqlalchemy.types import NullType
 
 from ._plan import MAX_OPTIONS
+from ._plan import full_text_declaration
 from ._plan import read_query_text
 from ._plan import refused_query_text
 from .cache import check_cache_namespace
@@ -398,18 +399,8 @@ def _check_full_text(full_text_search: object, vector_search: object) -> FullTex
     Raises:
         TypeError: it is no ``FullTextSearch``, or it is declared without ``vector_search``.
     """
-    if full_text_search is None:
-        return None
-    if not isinstance(full_text_search, FullTextSearch):
-        raise TypeError(
-            f'full_text_search must be a FullTextSearch, not {type(full_text_search).__name__}: pass '
-            'FullTextSearch(query), query building (match condition, score) from the text.'
-        )
-    if vector_search is None:
-        raise TypeError(
-            'full_text_search is fused with the nearest rows of a query vector: build the table with vector_search too.'
-        )
-    return cast('FullTextSearch[tuple[object, object]]', full_text_search)
+    declared = full_text_declaration(full_text_search, vector_search, '(match condition, score) from the text.')
+    return cast('FullTextSearch[tuple[object, object]] | None', declared)
 
 
 def _django_pair(built: object) -> tuple[object, object]:

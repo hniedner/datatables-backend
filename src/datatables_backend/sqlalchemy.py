@@ -140,6 +140,7 @@ from ._plan import declared_key
 from ._plan import draw_window
 from ._plan import extension_lists
 from ._plan import filter_needs
+from ._plan import full_text_declaration
 from ._plan import fused
 from ._plan import kept_list
 from ._plan import listing
@@ -2111,17 +2112,9 @@ def _full_text_query(full_text_search: object, vector_search: VectorSearch | Non
         TypeError: it is no ``FullTextSearch``, it is declared without ``vector_search``, or its ``query`` raises or
             returns no pair of SQL expressions.
     """
+    full_text_search = full_text_declaration(full_text_search, vector_search, '(match condition, score) from the text.')
     if full_text_search is None:
         return None
-    if not isinstance(full_text_search, FullTextSearch):
-        raise TypeError(
-            f'full_text_search must be a FullTextSearch, not {type(full_text_search).__name__}: pass '
-            'FullTextSearch(query), query building (match condition, score) from the text.'
-        )
-    if vector_search is None:
-        raise TypeError(
-            'full_text_search is fused with the nearest rows of a query vector: build the table with vector_search too.'
-        )
     try:
         built: object = full_text_search.query(bindparam(_QUERY_TEXT, type_=String()))
     except Exception as error:

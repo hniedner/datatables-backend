@@ -40,6 +40,7 @@ from .cache import KeptList
 from .cache import check_at_least_one
 from .columns import Column
 from .columns import ColumnType
+from .columns import FullTextSearch
 from .columns import VectorSearch
 from .columns import VectorType
 from .protocol import ALL_ROWS
@@ -976,6 +977,29 @@ def vector_declaration(vector_search: object) -> VectorSearch | None:
         f'vector_search must be a VectorSearch, not {type(vector_search).__name__}: pass '
         'VectorSearch(field, dimensions) for the vector column.'
     )
+
+
+def full_text_declaration(
+    full_text_search: object, vector_search: object, builds: str
+) -> FullTextSearch[object] | None:
+    """A table's ``full_text_search``, a ``FullTextSearch`` beside a vector declaration, or None (PRD-F50); ``builds``
+    ends the message with what the backend's callable builds from the text.
+
+    Raises:
+        TypeError: it is no ``FullTextSearch``, or it is declared without ``vector_search``.
+    """
+    if full_text_search is None:
+        return None
+    if not isinstance(full_text_search, FullTextSearch):
+        raise TypeError(
+            f'full_text_search must be a FullTextSearch, not {type(full_text_search).__name__}: pass '
+            f'FullTextSearch(query), query building {builds}'
+        )
+    if vector_search is None:
+        raise TypeError(
+            'full_text_search is fused with the nearest rows of a query vector: build the table with vector_search too.'
+        )
+    return full_text_search
 
 
 def read_query_text(text: object, *, declared: bool, vector: bool, ranked: bool) -> str | None:
