@@ -53,9 +53,11 @@ class Nearest:
     the key (PRD-O10). ``window`` is the page's start and length. ``by_rank``: the page comes in the draw's order and
     reads only its own keys; under an applied order it reads every key of the draw and cuts its own window. ``field`` is
     the vector column's name, which the WARNING of a short draw gives (PRD-C21), and ``vector_type`` pgvector's type as
-    the statements name it (``pgvector_names``), which reading the settings after a short draw casts to."""
+    the statements name it (``pgvector_names``), which reading the settings after a short draw casts to. On SQLite
+    ``counted`` is None: the ``exact`` draw answers at every size, each row its key and its distance
+    (``sqlite_vec.exact_draw``)."""
 
-    counted: Select[int]
+    counted: Select[int] | None
     exact_up_to: int
     exact: Select[object]
     index: Select[object]
