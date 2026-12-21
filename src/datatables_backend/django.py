@@ -53,9 +53,9 @@ from ._django.source import TEXT_SCORE
 from ._django.source import VECTOR
 from ._django.source import DjangoQuery
 from ._django.source import selectable
-from ._plan import MAX_OPTIONS
-from ._plan import read_query_text
-from ._plan import refused_query_text
+from ._lists import MAX_OPTIONS
+from ._meaning import read_query_text
+from ._meaning import refused_query_text
 from .cache import check_cache_namespace
 from .columns import Column
 from .columns import FullTextSearch

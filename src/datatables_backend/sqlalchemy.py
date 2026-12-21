@@ -45,38 +45,38 @@ from sqlalchemy.sql import FromClause
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.elements import TextClause  # noqa: TC002  # run time, as Column
 
-from ._plan import MAX_OPTIONS
+from ._lists import MAX_OPTIONS
+from ._lists import Counted
+from ._lists import Listing
+from ._lists import check_max_options
+from ._lists import check_options
+from ._lists import check_searchbuilder_options
+from ._lists import counts_asked
+from ._lists import extension_lists
+from ._lists import kept_list
+from ._lists import last_pane_apart
+from ._lists import listing
+from ._lists import option_lists
+from ._meaning import check_query_text
+from ._meaning import draw_window
+from ._meaning import fused
+from ._meaning import lost_rows
+from ._meaning import query_vector
+from ._meaning import ranked_key_column
+from ._meaning import ranked_keys
+from ._meaning import ranked_rows
+from ._meaning import read_query_text
 from ._plan import Capabilities
-from ._plan import Counted
 from ._plan import Filter
 from ._plan import Group
-from ._plan import Listing
 from ._plan import Mistakes
 from ._plan import Plan
 from ._plan import bounded_count
 from ._plan import bounded_length
 from ._plan import check_declaration
 from ._plan import check_max_filtered_count
-from ._plan import check_max_options
-from ._plan import check_options
-from ._plan import check_query_text
-from ._plan import check_searchbuilder_options
 from ._plan import check_single_values
-from ._plan import counts_asked
-from ._plan import draw_window
-from ._plan import extension_lists
-from ._plan import fused
-from ._plan import kept_list
-from ._plan import last_pane_apart
-from ._plan import listing
-from ._plan import lost_rows
-from ._plan import option_lists
 from ._plan import plan
-from ._plan import query_vector
-from ._plan import ranked_key_column
-from ._plan import ranked_keys
-from ._plan import ranked_rows
-from ._plan import read_query_text
 from ._plan import refused
 from ._plan import too_many_rows
 from ._sqlalchemy.conditions import empty_condition
@@ -920,7 +920,12 @@ class SQLTable:
         """``_list``'s two statements, each with a second count, the rows under ``conditions`` (PRD-R8). The values are
         grouped twice, over the base filter and the scope and under ``conditions`` too, and the two joined on the
         value: the database compares them, so a count meets its own group whatever spelling a collation that ignores
-        case, accents or trailing spaces names each group by, and each grouping can be served by an index."""
+        case, accents or trailing spaces names each group by, and each grouping can be served by an index. With no
+        condition the counts are the totals (the pane ``searchPanesLast`` names, filtered by its own selection alone):
+        the rows are grouped once, by ``_list``, and each count is read beside its total."""
+        if not conditions:
+            counted, grouped = self._list(column, limits, dialect)
+            return counted.add_columns(func.count()), grouped.add_columns(func.count())
         expr = as_variant(self._sql(column), dialect)
         empty = empty_condition(expr, self._type_of(column), dialect)
         value = as_stored(expr)

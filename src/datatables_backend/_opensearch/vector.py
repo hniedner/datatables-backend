@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from typing import cast
 
-from .._plan import full_text_declaration
-from .._plan import vector_declaration
+from .._meaning import full_text_declaration
+from .._meaning import vector_declaration
 from .columns import DOCUMENT_ID
 from .query import Query
 from .query import all_of

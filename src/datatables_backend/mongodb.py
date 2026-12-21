@@ -34,6 +34,21 @@ from bson import Timestamp
 from bson import json_util
 from bson.datetime_ms import DatetimeMS
 
+from ._lists import MAX_OPTIONS
+from ._lists import Counted
+from ._lists import Listing
+from ._lists import check_max_options
+from ._lists import check_options
+from ._lists import check_searchbuilder_options
+from ._lists import counts_asked
+from ._lists import extension_lists
+from ._lists import kept_list
+from ._lists import last_pane_apart
+from ._lists import listing
+from ._lists import option_lists
+from ._meaning import ranked_key_column
+from ._meaning import ranked_keys
+from ._meaning import ranked_rows
 from ._mongodb.lists import group_limit
 from ._mongodb.lists import list_pipeline
 from ._mongodb.lists import list_value
@@ -47,32 +62,17 @@ from ._mongodb.ranked import key_forms
 from ._mongodb.ranked import ranked_filter
 from ._mongodb.ranked import ranked_key
 from ._mongodb.ranked import ranked_value
-from ._plan import MAX_OPTIONS
 from ._plan import Capabilities
-from ._plan import Counted
 from ._plan import Filter
 from ._plan import Group
-from ._plan import Listing
 from ._plan import Mistakes
 from ._plan import Plan
 from ._plan import bounded_count
 from ._plan import bounded_length
 from ._plan import check_declaration
 from ._plan import check_max_filtered_count
-from ._plan import check_max_options
-from ._plan import check_options
-from ._plan import check_searchbuilder_options
-from ._plan import counts_asked
 from ._plan import declared_key
-from ._plan import extension_lists
-from ._plan import kept_list
-from ._plan import last_pane_apart
-from ._plan import listing
-from ._plan import option_lists
 from ._plan import plan
-from ._plan import ranked_key_column
-from ._plan import ranked_keys
-from ._plan import ranked_rows
 from ._plan import refused
 from ._plan import too_many_rows
 from ._plan import value_at
@@ -543,9 +543,21 @@ class MongoTable:
         for key, column in request.listing.panes.items():
             if kept[column.name].entries is not None:
                 clauses = request.last_pane.get(key, request.clauses)
-                pipeline = list_pipeline(column, clauses, self._max_options)
-                counts[key] = await self._aggregated(column, pipeline, waits, natural=not clauses)
+                counts[key] = await self._pane_count(column, clauses, (kept[column.name], request.limits), waits)
         return counts
+
+    async def _pane_count(
+        self, column: Column, clauses: list[Query], listed: tuple[KeptList, list[Query]], waits: _Waits
+    ) -> KeptList:
+        """One pane's counts under ``clauses``. Where they are the limits alone (the pane ``searchPanesLast`` names,
+        filtered by its own selection alone) the counts are the totals: its list, read in this request without an
+        options cache, is them, and no second ``aggregate`` runs. Else, and from a cache (counts are never cached),
+        they are read by their own ``aggregate``."""
+        kept, limits = listed
+        if clauses == limits and self._options_cache is None:
+            return kept
+        pipeline = list_pipeline(column, clauses, self._max_options)
+        return await self._aggregated(column, pipeline, waits, natural=not clauses)
 
     async def _read(self, columns: Sequence[Column], limits: list[Query], waits: _Waits) -> dict[str, KeptList]:
         """Each column's list under the ``limits``, by its name (``_list_of``)."""

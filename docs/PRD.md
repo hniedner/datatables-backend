@@ -2308,8 +2308,10 @@ vector (PRD-F49), the request's filters include it: a `count` is taken within th
 query; so a `count` of 3 can be followed by more rows when the entry is selected (section 5). Counts are read on each request that filters
 and never cached, and an entry no row under the request holds has `count` 0. On SQL the list is read with its counts,
 the two groupings joined on the value so that the database compares them, whatever spelling a collation names a group
-by. On OpenSearch the counts are attached to the list's entries: a value the list does not hold (a list from an
-options cache, PRD-C19) is not counted, and a column whose counts hold more values than `max_options` gets no list, as
+by; where nothing but the pane's own selection filters (the list of the pane `searchPanesLast` names), its counts are
+its totals and the rows are grouped once, on SQL and, without an options cache, on MongoDB. On OpenSearch the counts
+are attached to the list's entries: a value the list does not hold (a list from an options cache, PRD-C19) is not
+counted, and a column whose counts hold more values than `max_options` gets no list, as
 when its list does. The rows PRD-F47's empty option
 finds are one entry `{label: '', value: null}`, listed when there are any. Entries are in ascending order of the value
 (numbers as numbers, `-Infinity` first and `NaN` last, as PostgreSQL orders them; text by code point), the empty entry
@@ -2541,8 +2543,8 @@ connection (PRD-J1).
 
 #### PRD-Q3
 
-The core (`protocol`, `columns`, `_plan`, `rows`, `cache`, `tables`) imports only Pydantic and the standard library;
-each backend imports only its own extra; `sqlalchemy.ext.asyncio` is imported only for type checking.
+The core (`protocol`, `_cells`, `columns`, `_plan`, `_meaning`, `_lists`, `rows`, `cache`, `tables`) imports only
+Pydantic and the standard library; each backend imports only its own extra; `sqlalchemy.ext.asyncio` is imported only for type checking.
 
 - **Reason:** A sync-only or single-extra install must work; `sqlalchemy.ext.asyncio` needs `greenlet`.
 - **Priority:** must

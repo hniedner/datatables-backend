@@ -8498,6 +8498,33 @@ def test_counts_are_read_only_when_they_can_differ_from_the_totals(session: Sess
 
 
 @pytest.mark.usefixtures('item_rows')
+@pytest.mark.parametrize(
+    ('beside', 'grouped', 'active'),
+    [
+        ({}, [0, 0, 1, 2], ACTIVE_LAST_ACTIVE),
+        ({'search': {'value': 'apple'}}, [0, 0, 2, 2], {'false': (1, 0), 'true': (2, 1), None: (1, 0)}),
+    ],
+    ids=['its-selection-alone', 'beside-a-search'],
+)
+async def test_the_last_panes_list_is_grouped_once_when_its_own_selection_is_the_only_filter(
+    session: Session, async_session: AsyncSession, beside: dict[str, Any], grouped: list[int], active: Counts
+):
+    """SPEC-R8.14, SPEC-R8.13, through `fetch_sync` and `fetch`: with `active` `true` selected and changed last and
+    nothing else filtering, `active`'s counts leave out its own selection and so are its totals: its list is read
+    as the plain one, one GROUP BY, while `colour`'s, counted under that selection, keeps its two joined groupings.
+    Beside a search `active`'s counts differ from its totals, so it keeps both groupings too. The GROUP BYs of each
+    list statement, fewest first. Catches the rows grouped twice for counts that cannot differ from the totals, and
+    the shortcut taken where another filter is left (counts equal to totals: `true` would count 2, not 1)."""
+    session.commit()  # the async session reads the rows too
+    body: dict[str, Any] = {'searchPanes': {'active': ['true']}, 'searchPanesLast': 'active', **beside}
+    synced, synced_read = lists_read(session, counted_items, modes=CASCADE, **body)
+    fetched, fetched_read = await async_lists_read(async_session, counted_items, modes=CASCADE, **body)
+    for response, read in ((synced, synced_read), (fetched, fetched_read)):
+        assert sorted(statement.upper().count('GROUP BY') for statement in read) == grouped, read
+        assert counts_of(response, folded=False)['active'] == active
+
+
+@pytest.mark.usefixtures('item_rows')
 def test_counts_are_read_on_every_request_and_attached_to_a_cached_list(session: Session):
     """SPEC-C19.9: on SQL a filtered request with `cascade` reads each list with its counts (decision 022), so
     neither comes from the cache: a cached count would show the first request's numbers, and a cached list
@@ -8533,14 +8560,15 @@ def test_counts_are_read_on_every_request_and_attached_to_a_cached_list(session:
 
 async def test_the_async_fetch_reads_a_list_with_its_counts_and_keeps_it(async_session: AsyncSession):
     """SPEC-C19.9 through `fetch`, which reads and keeps its lists by its own lines: a filtered request with `cascade`
-    reads `colour` and `active` with their counts (two statements each) and keeps the lists, so the unfiltered request
-    after it reads none; a column the cache holds as over the cap is neither read nor counted."""
+    reads `colour` with its counts and `active` (two statements each) and keeps the lists, so the unfiltered request
+    after it reads none; a column the cache holds as over the cap is neither read nor counted. Only `colour`'s list is
+    joined with its counts: `active`'s own selection is the request's only filter, so its counts are its totals."""
     await async_session.execute(people.insert(), ITEM_ROWS)
     table = item_table(options=('colour', 'active'), options_cache=OptionsCache(ttl=60))
     body: dict[str, Any] = {'searchPanes': {'active': ['true']}, 'searchPanesLast': 'active'}
     counted, read = await async_lists_read(async_session, table, modes=CASCADE, **body)
     assert len(read) == 4
-    assert sum('JOIN' in statement.upper() for statement in read) == 2, read
+    assert sum('JOIN' in statement.upper() for statement in read) == 1, read
     assert {entry['value']: entry['count'] for entry in listed(counted)['active']} == {'false': 1, 'true': 2, None: 1}
     _, unfiltered_read = await async_lists_read(async_session, table, modes=CASCADE)
     assert unfiltered_read == []

@@ -30,11 +30,11 @@ from sqlalchemy.sql.expression import CompoundSelect
 from sqlalchemy.sql.expression import FunctionElement
 from sqlalchemy.sql.util import find_tables
 
+from .._meaning import full_text_declaration
+from .._meaning import vector_declaration
 from .._plan import check_name
 from .._plan import declared_key
-from .._plan import full_text_declaration
 from .._plan import one_backend
-from .._plan import vector_declaration
 from ..protocol import SchemaError
 from .stored import Expr
 from .stored import sql_type_name
