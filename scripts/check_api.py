@@ -8,7 +8,8 @@ from 1.0. A break in commits typed ``fix:`` would release as a patch.
 ``check_api.py HEAD [BASE]`` compares the package ``datatables_backend`` under ``src/`` where HEAD forked from BASE
 (their merge base) with HEAD, both read from git (not the working tree), with ``griffe.find_breaking_changes``: a
 removed public name, a removed or renamed parameter, a parameter that changes kind or loses its default, a new required
-parameter, a removed attribute. Private names (a leading underscore, a private module) and additions are never a break.
+parameter, a removed attribute. Private names (a leading underscore, a private module) and additions are never a break;
+a public name that names an object of a private module is compared by that object (``moved``).
 A change the owner accepted as no break is left out by name (``POSITIONAL_ONLY``).
 griffe 2.4 does not compare annotations, so a changed parameter, attribute or return type, or a Pydantic field made
 required, passes unseen; the notes review is the check there. When BASE is empty or not a commit of the clone it
@@ -20,6 +21,7 @@ than a break needs is refused even when the commits were not checked.
 """
 
 import argparse
+from collections.abc import Iterator
 import re
 import subprocess
 import sys
@@ -48,11 +50,69 @@ def git(*args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
 def breaks(old: str, new: str) -> list[str]:
     """One line per break of the public API from the commit ``old`` to the commit ``new``, the accepted ones aside."""
     before, after = (griffe.load_git(PACKAGE, ref=ref, repo='.', search_paths=['src']) for ref in (old, new))
+    found = [*griffe.find_breaking_changes(before, after)]
+    for was, now in moved(before, after):
+        found += compared(was, now)
+    lines = (CONTROL.sub('?', ESCAPE.sub('', b.explain())) for b in found if not accepted(b))
+    return list(dict.fromkeys(lines))
+
+
+type _Loaded = griffe.Object | griffe.Alias
+
+
+def moved(before: _Loaded, after: _Loaded) -> Iterator[tuple[_Loaded, _Loaded]]:
+    """Each public name that names an object of the package, with the object it named before, where the two differ.
+    griffe marks a name seen before it follows an alias, so an object that moves to a private module and is offered
+    from its old place (``opensearch.IndexColumn``, #617) is never compared with what it was: a break made with the
+    move would pass unseen. A name whose alias ends outside the loaded package names no object of ours: left out."""
+    for alias in package_aliases(after):
+        now = resolved(alias)
+        was = previous(before, alias.path)
+        if now is not None and was is not None and was.path != now.path:
+            yield was, now
+
+
+def compared(was: _Loaded, now: _Loaded) -> list[griffe.Breakage]:
+    """The breaks from ``was`` to ``now``. griffe compares the members of the objects it is given, so a function's own
+    parameters are compared from its parent: the parents are compared and only what concerns the object is kept (griffe
+    files a break under the old object or the new one). An object offered under another name than its own is compared
+    directly, which covers a class's members only."""
+    if was.name != now.name or was.parent is None or now.parent is None:
+        return [*griffe.find_breaking_changes(was, now)]
     return [
-        CONTROL.sub('?', ESCAPE.sub('', b.explain()))
-        for b in griffe.find_breaking_changes(before, after)
-        if not accepted(b)
+        b
+        for b in griffe.find_breaking_changes(was.parent, now.parent)
+        if any(b.obj.path == path or b.obj.path.startswith(f'{path}.') for path in (was.path, now.path))
     ]
+
+
+def package_aliases(module: _Loaded) -> Iterator[griffe.Alias]:
+    """The public names of the module and of its public submodules, depth first, that name an object of the
+    package."""
+    for member in module.members.values():
+        if isinstance(member, griffe.Alias) and member.is_public and member.target_path.startswith(f'{PACKAGE}.'):
+            yield member
+    for sub in module.modules.values():
+        if not sub.name.startswith('_'):
+            yield from package_aliases(sub)
+
+
+def previous(before: _Loaded, path: str) -> _Loaded | None:
+    """The object ``path`` named in ``before``; None for a name that is new, which breaks nobody."""
+    try:
+        was = before[path.removeprefix(f'{PACKAGE}.')]
+    except KeyError:
+        return None
+    return resolved(was)
+
+
+def resolved(obj: _Loaded) -> _Loaded | None:
+    """The object at the end of an alias's chain, or the object itself; None when the chain leaves the loaded package
+    (a name taken from another library), which griffe cannot follow."""
+    try:
+        return obj.final_target if isinstance(obj, griffe.Alias) else obj
+    except griffe.AliasResolutionError:
+        return None
 
 
 def accepted(breakage: griffe.Breakage) -> bool:

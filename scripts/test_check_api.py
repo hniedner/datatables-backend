@@ -170,6 +170,50 @@ def test_the_script_run_as_ci_runs_it_fails_on_an_undeclared_break(tmp_path: Pat
     assert b'Table.put' in run.stderr
 
 
+PRIVATE = 'src/datatables_backend/_tables.py'
+FETCH = 'src/datatables_backend/_fetch.py'
+TABLE = PUBLIC.split('\n\n\n')[0] + '\n'
+# Table and fetch defined in private modules and offered by the public one, as opensearch offers IndexColumn (#617)
+MOVED: dict[str, str | None] = {
+    TABLES: "from ._fetch import fetch\nfrom ._tables import Table\n\n__all__ = ['Table', 'fetch']\n",
+    PRIVATE: TABLE,
+    FETCH: 'def fetch(request): ...\n',
+}
+
+
+@pytest.mark.parametrize(
+    ('head', 'status'),
+    [
+        ({**MOVED, PRIVATE: TABLE.replace('    def put(self, key): ...\n', '')}, 1),
+        ({**MOVED, FETCH: 'def fetch(request, *, extra): ...\n'}, 1),
+        (MOVED, 0),
+    ],
+    ids=['class moved and broken', 'function moved and broken', 'both moved unchanged'],
+)
+def test_an_object_that_moves_to_a_private_module_is_compared_with_what_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, head: dict[str, str | None], status: int
+) -> None:
+    """griffe marks a name seen before it follows an alias, so a public class or function that moves to a private
+    module and is offered from its old place, as `IndexColumn` moved to `_opensearch.columns`, was never compared with
+    what it was: a break made with the move passed (MEASURED with griffelib 2.4, #617). A move alone breaks nothing."""
+    repo = changed(tmp_path, 'fix: x', head)
+    assert run(repo, monkeypatch, 'HEAD', 'HEAD~1') == status
+
+
+def test_a_name_that_named_another_librarys_object_is_left_to_griffe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A public name that offered another library's class, which griffe cannot load, and now names one of ours has no
+    old object to compare with: following its alias raised `AliasResolutionError`, so the check crashed instead of
+    answering."""
+    base = {
+        TABLES: "from json import JSONDecoder as Table\n\n__all__ = ['Table', 'fetch']\n\n\ndef fetch(request): ...\n"
+    }
+    repo = build_repo(tmp_path, 'v0.1.0', files={'src/datatables_backend/__init__.py': '', **base})
+    commit(repo, 'fix: x', {**MOVED, FETCH: 'def fetch(request): ...\n'})
+    assert run(repo, monkeypatch, 'HEAD', 'HEAD~1') == 0
+
+
 STORE = 'src/datatables_backend/cache.py'
 PROTOCOLS = (
     'class TotalStore:\n    def get(self, key): ...\n    def put(self, key, total): ...\n\n\n'

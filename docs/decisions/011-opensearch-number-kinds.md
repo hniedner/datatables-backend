@@ -105,6 +105,6 @@ each of these branches and `main` on 2026-12-01, not run). Near 2^63 that unit i
 double above it both round to the largest long, so on those releases a number within one unit of the edge finds what
 the edge or the double next to it finds, or is refused: none the library sends is clamped further than the edge itself
 is.
-`IndexColumn(..., scaling_factor=...)` refuses a number beyond the edge with `invalid_number` (`_SCALED_EDGE` in `opensearch.py`). Without
+`IndexColumn(..., scaling_factor=...)` refuses a number beyond the edge with `invalid_number` (`_SCALED_EDGE` in `_opensearch/query.py`). Without
 the factor the clamp stays a stated limit. `_field_caps` does not report `scaling_factor` (decision 013), so the
 start-up check cannot compare a declared factor with the mapping's.
