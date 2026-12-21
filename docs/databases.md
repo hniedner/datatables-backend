@@ -1739,7 +1739,7 @@ in CI) unless an entry says otherwise.
 - **What you see:** a `date` column compares the field with BSON dates at UTC midnight; a date stored as a string is
   no date to it, so a date condition finds no such document, while it still shows in the row.
 - **What to do:** store dates as BSON dates, or declare such a field a string column.
-- **How it is known:** READ in `src/datatables_backend/mongodb.py` (`_days_clause`).
+- **How it is known:** READ in `src/datatables_backend/_mongodb/query.py` (`_days_clause`).
 - **Requirement:** PRD-F21.
 
 ### A view that repeats `_id` needs a unique key of its own

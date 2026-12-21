@@ -2014,6 +2014,19 @@ def test_a_set_and_a_mapping_key_of_binary_values_are_written_as_text():
     ]
 
 
+def test_a_cell_nested_two_hundred_mappings_deep_is_written_with_its_binary_value_as_text():
+    """SPEC-R1.2: a JSON cell nests as deep as an app's data does; one 200 mappings deep, well within what Pydantic
+    writes, is written, its binary value as hex. Catches a walk of the cell that spends so many frames on each level
+    that it raises RecursionError, and the page a 500, before Pydantic's own limit."""
+    cell: object = b'\xff'
+    for _ in range(200):
+        cell = {'k': cell}
+    written = json.loads(DTResponse(draw=1, data=[{'doc': cell}]).model_dump_json())['data'][0]['doc']
+    for _ in range(200):
+        written = written['k']
+    assert written == 'ff'
+
+
 def test_a_mapping_whose_keys_would_read_alike_as_text_is_refused_not_merged():
     """SPEC-R1.3: a binary key and a text key that read alike once the binary one is hex (`{b'\\xff': 1, 'ff': 2}`)
     would merge into one entry and drop the other; the mapping is left as it is, so the dump fails naming the column."""
