@@ -6167,6 +6167,60 @@ async def test_the_async_fetch_answers_both_counts_with_one_count_when_nothing_f
     assert counts_then_page(statements) == ran
 
 
+#: A table with three columns declared `options=True`, each read for its list by two statements (PRD-R8)
+LISTED_THREE = SQLTable(people, [Column('id'), *(Column(name, options=True) for name in ('name', 'team', 'age'))])
+LISTED_NAMES = ('id', 'name', 'team', 'age')
+#: A request that names a pane the table does not declare: refused with `invalid_filter` (PRD-E7)
+UNDECLARED_PANE = {'searchPanes': {'nope': ['x']}}
+
+
+@pytest.mark.parametrize(
+    ('asked', 'answer'),
+    [
+        ((table, {}), (None, 2)),  # the count, which answers both (PRD-C8), and the page
+        ((table, {'search': {'value': 'red'}}), (None, 3)),  # the total, the filtered count, the page
+        ((LISTED_THREE, {'searchPanes_options': {'viewCount': True}}), (None, 8)),  # a count, the page, 2 per list
+        (
+            (
+                LISTED_THREE,
+                {
+                    'searchPanes': {'name': ['Ann'], 'team': ['red'], 'age': ['31']},
+                    'searchPanes_options': {'cascade': True, 'viewCount': True},
+                },
+            ),
+            (None, 9),  # the total, the filtered count, the page, and each pane's list with its counts in 2
+        ),
+        ((LISTED_THREE, UNDECLARED_PANE), ('invalid_filter', 6)),  # ColumnControl's lists alone (PRD-R8)
+    ],
+    ids=['plain', 'filtered', 'option-lists', 'cascade-3-panes', 'refused-with-lists'],
+)
+@pytest.mark.parametrize('mode', ['sync', 'async'])
+async def test_an_ordinary_request_sends_todays_statements_and_no_more(
+    session: Session,
+    async_session: AsyncSession,
+    mode: str,
+    asked: tuple[SQLTable, dict[str, Any]],
+    answer: tuple[str | None, int],
+):
+    """Every statement each ordinary request sends, through either fetch, once the connection is open, beside the
+    code it is answered with: a count of them all, not only those that name the table, so a probe of the server's
+    version or settings counts too. Catches a rework that adds a round trip to the counts, the page, the lists or a
+    refusal. The other tests that read the statements pin their text, their order on the table or what a cache saves,
+    and fail on an added one only where it changes what they read, which a rework may change with it."""
+    on, body = asked
+    statements: list[str] = []
+    names = LISTED_NAMES if on is LISTED_THREE else ALL
+    if mode == 'sync':
+        session.connection()  # a first connection learns the dialect, which is no statement of the request
+        event.listen(session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+        response = on.fetch_sync(request(*names, **body), session)
+    else:
+        await async_session.connection()
+        event.listen(async_session.get_bind(), 'before_cursor_execute', lambda *args: statements.append(args[2]))
+        response = await on.fetch(request(*names, **body), async_session)
+    assert (response.errorCode, len(statements)) == answer, statements
+
+
 EVE = {'id': 6, 'name': 'Eve', 'team': 'red', 'secret': 's6'}
 
 
