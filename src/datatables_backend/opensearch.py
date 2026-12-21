@@ -159,6 +159,7 @@ from .protocol import PartialResultError
 from .protocol import SchemaError
 from .rows import RowHooks
 from .rows import check_row_hooks
+from .rows import value_at
 
 if TYPE_CHECKING:
     from ._opensearch.clients import CountAnswer
@@ -1330,7 +1331,7 @@ class SearchTable:
     def _row(self, hit: Hit) -> dict[str, object]:
         source = hit.get('_source') or {}
         return {
-            column.name: hit.get(DOCUMENT_ID) if column.source == DOCUMENT_ID else _get(source, column.source)
+            column.name: hit.get(DOCUMENT_ID) if column.source == DOCUMENT_ID else value_at(source, column.source)
             for column in self._columns
         }
 
@@ -1365,20 +1366,6 @@ def _last_pane(
 
 
 # -- rows and answers ---
-
-
-def _get(source: Mapping[str, object], path: str) -> object:
-    """``source[path]``, or the value at a dotted path through nested objects."""
-    if path in source:
-        return source[path]
-    node = source
-    *parents, last = path.split('.')
-    for part in parents:
-        child = node.get(part)
-        if not isinstance(child, Mapping):
-            return None
-        node = cast('Mapping[str, object]', child)  # a JSON object's keys are text
-    return node.get(last)
 
 
 def partial_answer(answer: object, *, index: str) -> bool:

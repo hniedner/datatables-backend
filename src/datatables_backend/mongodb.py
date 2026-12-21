@@ -112,6 +112,7 @@ from .protocol import InvalidFilterError
 from .protocol import SchemaError
 from .rows import RowHooks
 from .rows import check_row_hooks
+from .rows import value_at
 
 if TYPE_CHECKING:
     from pymongo.asynchronous.database import AsyncDatabase
@@ -632,7 +633,7 @@ class MongoTable:
         return Counted(list(values.items()), empty, over=len(groups) >= _group_limit(column, self._max_options))
 
     def _row(self, document: Mapping[str, object]) -> dict[str, object]:
-        return {column.name: _cell(column, _get(document, column.source)) for column in self._columns}
+        return {column.name: _cell(column, value_at(document, column.source)) for column in self._columns}
 
 
 # -- a ranked list of keys (PRD-F48, PRD-O9) ---
@@ -806,7 +807,9 @@ class _Ranking:
             for form in _forms(key):
                 _ = first.setdefault(form, key)
         rows = ranked_rows(
-            found, self.ranked, lambda document: first.get(_ranked_value(_get(document, self.field)), _ANOTHER_SPELLING)
+            found,
+            self.ranked,
+            lambda document: first.get(_ranked_value(value_at(document, self.field)), _ANOTHER_SPELLING),
         )
         start, length = window
         return rows[start : start + length]
@@ -1305,20 +1308,6 @@ def _sort(request: Plan, key: tuple[Column, ...]) -> list[tuple[str, int]]:
     entries += [(column.source, descending) for column in key]
     first = dict(reversed(entries))  # each field with its first entry's direction, in the order of its first entry
     return [(field, -1 if first.pop(field) else 1) for field, _ in entries if field in first]
-
-
-def _get(document: Mapping[str, object], path: str) -> object:
-    """``document[path]``, or the value at a dotted path through sub-documents; None where it is missing."""
-    if path in document:
-        return document[path]
-    node = document
-    *parents, last = path.split('.')
-    for part in parents:
-        child = node.get(part)
-        if not isinstance(child, Mapping):
-            return None
-        node = cast('Mapping[str, object]', child)  # a BSON document's keys are text
-    return node.get(last)
 
 
 def _plain(value: object) -> object:
