@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import TYPE_CHECKING
+from typing import cast
 
 from sqlalchemy import DOUBLE_PRECISION
 from sqlalchemy import TIMESTAMP
@@ -215,6 +216,11 @@ def _oracle_text(element: number_text | cast_text, compiler: SQLCompiler, **kw: 
         return f"TO_CHAR({value}, 'YYYY-MM-DD')"
     if not isinstance(stored, Numeric | Float):  # a Float is no Numeric in SQLAlchemy 2.1
         return compiler.process(sql_cast(column, String), **kw)
+    return _oracle_number_text(value, cast('TypeEngine[object]', stored))
+
+
+def _oracle_number_text(value: str, stored: TypeEngine[object]) -> str:
+    """The compiled number ``value`` as Oracle text, with its leading zero, as ``_oracle_text`` says."""
     text = f"TO_CHAR({value}, 'TM9')"
     digits = next((kept for kind, kept in _ORACLE_FLOAT_DIGITS.items() if isinstance(stored, kind)), None)
     if digits is not None:
