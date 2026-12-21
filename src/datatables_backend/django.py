@@ -116,12 +116,12 @@ __all__ = ['DjangoTable']
 
 #: The column of the subquery that holds the row's primary key: the tie-breaker of every order (PRD-O3) unless the
 #: table names a unique key
-_KEY = 'dtb_key'
+KEY = 'dtb_key'
 #: The alias of the declared vector column (PRD-D25), selected for the draw and never shown
-_VECTOR = 'dtb_vector'
+VECTOR = 'dtb_vector'
 #: The aliases of a query text's match condition and score (PRD-F50), selected for the text half only
-_TEXT_MATCH = 'dtb_text_match'
-_TEXT_SCORE = 'dtb_text_score'
+TEXT_MATCH = 'dtb_text_match'
+TEXT_SCORE = 'dtb_text_score'
 
 _REPEATS = (
     'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
@@ -185,28 +185,26 @@ class DjangoTable:
         self._annotations: dict[str, Expression] = dict(annotations or {})
         self._columns: tuple[Column, ...] = tuple(columns)
         self._aliases: dict[str, str] = {column.name: f'dtb_c{index}' for index, column in enumerate(self._columns)}
-        _check_store(total_cache)
-        selected = _annotated(model, self._annotations)
+        check_store(total_cache)
+        selected = annotated_fields(model, self._annotations)
         #: Whether an annotation aggregates, so that the table groups each row's related values
-        self._grouped: bool = bool(self._annotations) and _groups(model, self._annotations)
+        self._grouped: bool = bool(self._annotations) and annotations_group(model, self._annotations)
         for column in self._columns:
-            _check_path(model, column, selected)
+            check_path(model, column, selected)
         #: The declaration, passed to SQLTable as it is (one that is no VectorSearch, SQLTable refuses), and the vector
-        #: column's path, read under `_VECTOR` for a request with a query vector only
+        #: column's path, read under `VECTOR` for a request with a query vector only
         self._vector_search: VectorSearch | None = vector_search
         self._vector: str | None = None
         #: Where the vectors are when ``vector_search``'s path crosses a reverse foreign key (PRD-D26), else None
         self._child: ChildVectors | None = None
         if isinstance(vector_search, VectorSearch):
-            self._child = _child_vectors(model, vector_search.field, selected)
+            self._child = read_child_vectors(model, vector_search.field, selected)
             if self._child is not None:
-                _check_child_key(model, self._columns, unique_key, selected)
+                check_child_key(model, self._columns, unique_key, selected)
             self._vector = None if self._child is not None else vector_search.field
             if self._child is None:
-                _ = _path_field(model, 'vector_search', vector_search.field, selected)
-        self._full_text: FullTextSearch[tuple[object, object]] | None = _check_full_text(
-            full_text_search, vector_search
-        )
+                _ = path_field(model, 'vector_search', vector_search.field, selected)
+        self._full_text: FullTextSearch[tuple[object, object]] | None = check_full_text(full_text_search, vector_search)
         self._sql_table: partial[SQLTable] = partial(
             SQLTable,
             unique_key=unique_key,
@@ -257,7 +255,7 @@ class DjangoTable:
         text = read_query_text(query_text, declared=declared, vector=vector, ranked=ranked is not None)
         # a text without a vector is one the search text's reading refuses, which SQLTable answers
         table = self._table(queryset, vector=vector or text is not None, text=text)
-        with _engine(queryset.db).connect() as connection:
+        with django_engine(queryset.db).connect() as connection:
             return table.fetch_sync(
                 params, connection, cache_namespace=namespace, ranked=ranked, query_vector=query_vector, query_text=text
             )
@@ -304,7 +302,7 @@ class DjangoTable:
                 'dimensions) to DjangoTable, or do not call it.'
             )
         table = self._checked(queryset, self._vector_search)
-        with _engine(queryset.db).connect() as connection:
+        with django_engine(queryset.db).connect() as connection:
             return table.check_vector_search_sync(connection)
 
     async def check_vector_search(self, queryset: QuerySet[Model], /) -> bool:
@@ -315,10 +313,10 @@ class DjangoTable:
         """The SQLTable the declaration check runs on: over the table of the model that holds the field, under the
         field's column, where ``declaration`` names a field of the model itself; else the one that answers a query
         vector, whose source is a select, so the check says the column is not checked."""
-        field = _own_field(self._model, declaration.field, self._annotations)
+        field = own_field(self._model, declaration.field, self._annotations)
         if field is None:
             return self._table(queryset, vector=True)
-        _check_queryset(self._model, queryset)
+        check_queryset(self._model, queryset)
         owner = field.model._meta
         key = cast('Field[object, object]', owner.pk).column
         source = Table(
@@ -336,7 +334,7 @@ class DjangoTable:
         query ``text``, it selects the text's match condition and score, and takes them as its ``full_text_search``."""
         columns = [replace(column, field=self._aliases[column.name]) for column in self._columns]
         vector_path = self._vector if vector else None
-        source = _selectable(self._values(queryset, vector_path), vector_path)
+        source = selectable(self._values(queryset, vector_path), vector_path)
         return self._sql_table(
             source,
             columns,
@@ -354,8 +352,8 @@ class DjangoTable:
         if not text or self._full_text is None:
             return None
         if refused_query_text(text):
-            return _REFUSED_TEXT
-        return _selected_text(source, self._text_source(queryset, text))
+            return REFUSED_TEXT
+        return selected_text(source, self._text_source(queryset, text))
 
     def _text_source(self, queryset: QuerySet[Model], text: str) -> FromClause:
         """A query text's match condition and score by row key, as the app's ``query`` builds them, in a subquery of
@@ -366,34 +364,36 @@ class DjangoTable:
             SchemaError: they read across a many-valued relation, which would repeat a row.
         """
         full_text = cast('FullTextSearch[tuple[object, object]]', self._full_text)
-        match, score = _django_pair(full_text.query(text))
+        match, score = django_pair(full_text.query(text))
         wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
-        rows = _rows(queryset, grouped=self._grouped).annotate(**self._annotations)  # the rows as `_values` reads them
-        values = rows.values(**{_KEY: F('pk'), _TEXT_MATCH: wrapped, _TEXT_SCORE: score})
-        query = cast('_Query', cast('object', values.query))
-        if any(_reads_across(query, query.annotations[alias]) for alias in (_TEXT_MATCH, _TEXT_SCORE)):
+        rows = queryset_rows(queryset, grouped=self._grouped).annotate(
+            **self._annotations
+        )  # the rows as `_values` reads them
+        values = rows.values(**{KEY: F('pk'), TEXT_MATCH: wrapped, TEXT_SCORE: score})
+        query = cast('DjangoQuery', cast('object', values.query))
+        if any(reads_across(query, query.annotations[alias]) for alias in (TEXT_MATCH, TEXT_SCORE)):
             raise SchemaError(
                 "full_text_search's query reads across a many-valued relation, so it repeats rows: rank by the model's "
                 'own fields, or aggregate the related values.'
             )
-        return _selectable(cast('QuerySet[Model]', values), name='dtb_text', binds='dtb_t')
+        return selectable(cast('QuerySet[Model]', values), name='dtb_text', binds='dtb_t')
 
     def _values(self, queryset: QuerySet[Model], vector: str | None) -> QuerySet[Model]:
         """``queryset``'s rows as the declared columns' values and the key, and the ``vector`` path if any, under their
         aliases."""
-        _check_queryset(self._model, queryset)
+        check_queryset(self._model, queryset)
         expressions: dict[str, object] = {self._aliases[column.name]: F(column.source) for column in self._columns}
-        expressions[_KEY] = F('pk')
+        expressions[KEY] = F('pk')
         if vector is not None:
-            expressions[_VECTOR] = F(vector)
-        rows = _rows(queryset, grouped=self._grouped)
+            expressions[VECTOR] = F(vector)
+        rows = queryset_rows(queryset, grouped=self._grouped)
         return cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
 
 
 # -- the declaration ---
 
 
-def _check_full_text(full_text_search: object, vector_search: object) -> FullTextSearch[tuple[object, object]] | None:
+def check_full_text(full_text_search: object, vector_search: object) -> FullTextSearch[tuple[object, object]] | None:
     """``full_text_search``, a ``FullTextSearch`` beside a vector declaration, or None (PRD-F50).
 
     Raises:
@@ -403,7 +403,7 @@ def _check_full_text(full_text_search: object, vector_search: object) -> FullTex
     return cast('FullTextSearch[tuple[object, object]] | None', declared)
 
 
-def _django_pair(built: object) -> tuple[object, object]:
+def django_pair(built: object) -> tuple[object, object]:
     """The app's query's answer as a pair of Django expressions (PRD-F50); no message shows it.
 
     Raises:
@@ -425,10 +425,10 @@ def _never_read(_: object) -> tuple[ColumnElement[bool], ColumnElement[object]]:
 
 #: The full-text search of a request whose text the search text's reading refuses (``refused_query_text``): SQLTable
 #: answers the mistake before any statement runs, so this pair is never read
-_REFUSED_TEXT = FullTextSearch(_never_read)
+REFUSED_TEXT = FullTextSearch(_never_read)
 
 
-def _selected_text(
+def selected_text(
     source: FromClause, texts: FromClause
 ) -> FullTextSearch[tuple[ColumnElement[bool], ColumnElement[object]]]:
     """The query text's match condition and score as ``texts`` selects them by the key of ``source``'s rows, for
@@ -436,8 +436,8 @@ def _selected_text(
     passes is not read."""
     # The column bare, not `IS true`: PostgreSQL pulls the subquery up, and `(tsv @@ q) IS TRUE` is no clause a GIN
     # index serves, where `tsv @@ q` is (MEASURED on PostgreSQL 18, docs/databases.md)
-    match = and_(texts.c[_KEY] == source.c[_KEY], cast('ColumnElement[bool]', texts.c[_TEXT_MATCH]))
-    score = cast('ColumnElement[object]', texts.c[_TEXT_SCORE])
+    match = and_(texts.c[KEY] == source.c[KEY], cast('ColumnElement[bool]', texts.c[TEXT_MATCH]))
+    score = cast('ColumnElement[object]', texts.c[TEXT_SCORE])
 
     def selected(_: object) -> tuple[ColumnElement[bool], ColumnElement[object]]:
         return match, score
@@ -445,7 +445,7 @@ def _selected_text(
     return FullTextSearch(selected)
 
 
-def _check_store(total_cache: object) -> None:
+def check_store(total_cache: object) -> None:
     """Raise ``TypeError`` for an ``AsyncTotalStore``: ``fetch`` runs ``fetch_sync`` in a thread, which cannot await
     it."""
     if any(inspect.iscoroutinefunction(getattr(total_cache, method, None)) for method in ('get', 'put')):
@@ -455,7 +455,7 @@ def _check_store(total_cache: object) -> None:
         )
 
 
-def _annotated(model: type[Model], annotations: Mapping[str, Expression]) -> dict[str, Field[object, object]]:
+def annotated_fields(model: type[Model], annotations: Mapping[str, Expression]) -> dict[str, Field[object, object]]:
     """The output field of each of ``annotations``.
 
     Raises:
@@ -465,12 +465,12 @@ def _annotated(model: type[Model], annotations: Mapping[str, Expression]) -> dic
     if not annotations:
         return {}
     try:
-        query = cast('_Query', cast('object', model._default_manager.annotate(**annotations).query))
-        fields = {name: cast('_Selected', query.annotations[name]).output_field for name in annotations}
+        query = cast('DjangoQuery', cast('object', model._default_manager.annotate(**annotations).query))
+        fields = {name: cast('Selected', query.annotations[name]).output_field for name in annotations}
     except (FieldError, ValueError) as found:  # ValueError: a name that is a field's
         raise SchemaError(f'The annotations cannot be selected: {found}') from None
     if (
-        any(_reads_across(query, annotation) for annotation in query.annotations.values())
+        any(reads_across(query, annotation) for annotation in query.annotations.values())
         if query.group_by is not None  # an aggregate among them groups by the others
         else _repeats_rows(query)
     ):
@@ -482,11 +482,11 @@ def _annotated(model: type[Model], annotations: Mapping[str, Expression]) -> dic
     return fields
 
 
-def _check_path(model: type[Model], column: Column, annotated: Mapping[str, Field[object, object]]) -> None:
+def check_path(model: type[Model], column: Column, annotated: Mapping[str, Field[object, object]]) -> None:
     """Raise ``SchemaError`` for a column whose ``field`` is no path of single-valued fields from ``model`` nor an
     annotation, or that reads a field converting its values in Python, which the SQL the library runs does not."""
     path = column.source
-    field = _path_field(model, f'The column "{column.name}"', path, annotated)
+    field = path_field(model, f'The column "{column.name}"', path, annotated)
     if hasattr(field, 'from_db_value'):  # Django's Field has none: a field class that defines or inherits one converts
         raise SchemaError(
             f'The column "{column.name}" reads {path!r}, whose values Django converts in Python (from_db_value), '
@@ -501,13 +501,13 @@ _CHILD_SHAPE = (
 )
 
 
-def _child_vectors(
+def read_child_vectors(
     model: type[Model], path: str, annotated: Mapping[str, Field[object, object]]
 ) -> ChildVectors | None:
     """The child vectors ``vector_search``'s ``path`` names (PRD-D26): a reverse foreign key of ``model`` to its
     primary key and the related model's vector field, read as ``ChildVectors`` over the related model's table, its
     ``parent_key`` the foreign key's column and its vector column under the path, which the WARNINGs name. None for a
-    path that crosses no many-valued relation, or an annotation, which ``_path_field`` reads.
+    path that crosses no many-valued relation, or an annotation, which ``path_field`` reads.
 
     Raises:
         SchemaError: it crosses a many-valued relation in another shape, naming the part that breaks it.
@@ -529,7 +529,7 @@ def _child_vectors(
 def _child_at(
     model: type[Model], path: str, place: int, relation: Field[object, object] | ForeignObjectRel
 ) -> ChildVectors:
-    """``_child_vectors`` for the many-valued ``relation`` at ``place`` in ``path``."""
+    """``read_child_vectors`` for the many-valued ``relation`` at ``place`` in ``path``."""
     parts = path.split('__')
     if place > 0:
         raise SchemaError(
@@ -587,7 +587,7 @@ def _child_table(child: type[Model], path: str) -> str:
     return table
 
 
-def _check_child_key(
+def check_child_key(
     model: type[Model],
     columns: Sequence[Column],
     unique_key: str | Sequence[str] | None,
@@ -604,7 +604,7 @@ def _check_child_key(
         source = declared[names[0]].source
         # a key of the model itself, not one reached across a relation (under multi-table inheritance its parent's
         # key holds the same values)
-        if '__' not in source and _path_field(model, 'unique_key', source, annotated).primary_key:
+        if '__' not in source and path_field(model, 'unique_key', source, annotated).primary_key:
             return
     raise SchemaError(
         f'unique_key names {", ".join(names)}, and vector_search names child vectors, whose foreign key holds the '
@@ -652,7 +652,7 @@ def _not_to_the_key(model: type[Model], relation: ManyToOneRel) -> str | None:
     return None
 
 
-def _path_field(
+def path_field(
     model: type[Model], reader: str, path: str, annotated: Mapping[str, Field[object, object]]
 ) -> Field[object, object]:
     """The field ``path`` names: an annotation's output field, else the field at the end of single-valued relations
@@ -703,7 +703,7 @@ def _unknown(reader: str, path: str, model: type[Model]) -> SchemaError:
     )
 
 
-def _own_field(model: type[Model], name: str, annotations: Mapping[str, Expression]) -> Field[object, object] | None:
+def own_field(model: type[Model], name: str, annotations: Mapping[str, Expression]) -> Field[object, object] | None:
     """The field ``name`` of ``model`` itself, or None for a forward path or an annotation, which no table holds, and
     for a field whose model's ``db_table`` is quoted already (``'reports"."document'``, Django's way to name a schema),
     which no plain table name holds."""
@@ -713,11 +713,11 @@ def _own_field(model: type[Model], name: str, annotations: Mapping[str, Expressi
     return None if '"' in field.model._meta.db_table else field
 
 
-def _check_queryset(model: type[Model], queryset: object) -> None:
+def check_queryset(model: type[Model], queryset: object) -> None:
     """Raise ``TypeError`` for an argument that is no QuerySet, and ``SchemaError`` for one the table cannot serve."""
     if not isinstance(queryset, QuerySet):
         raise TypeError(f'DjangoTable takes a QuerySet of {model.__name__}, not {type(queryset).__name__}.')
-    query = cast('_Query', cast('object', queryset.query))
+    query = cast('DjangoQuery', cast('object', queryset.query))
     if queryset.model is not model:
         raise SchemaError(f'The QuerySet is of {queryset.model.__name__}; this table shows {model.__name__}.')
     reshaped = _reshaped(queryset, query)
@@ -727,30 +727,32 @@ def _check_queryset(model: type[Model], queryset: object) -> None:
         raise SchemaError(_REPEATS)
 
 
-def _rows(queryset: QuerySet[Model], *, grouped: bool) -> QuerySet[Model]:
+def queryset_rows(queryset: QuerySet[Model], *, grouped: bool) -> QuerySet[Model]:
     """The rows the table selects from: ``queryset`` without its order, or the model's rows whose keys it selects when
     its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
     multiply or narrow what a ``grouped`` table's aggregates count (#523), and ``DISTINCT ON`` keeps the row its order
     picks, which the table's own order would replace (#524). No manager's filter is added to the keys it selects."""
-    query = cast('_Query', cast('object', queryset.query))
+    query = cast('DjangoQuery', cast('object', queryset.query))
     if query.distinct_fields or (grouped and _joins(query)):
         unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)  # on the QuerySet's database
         return unfiltered.filter(pk__in=queryset.values('pk'))
     return queryset.order_by()
 
 
-def _joins(query: _Query) -> bool:
+def _joins(query: DjangoQuery) -> bool:
     """Whether ``query`` joins over a many-valued relation, or tables of its own (``extra()``), or groups by an
     aggregate of its own, any of which a ``GROUP BY`` of the table's would read."""
     return query.group_by is not None or bool(query.extra_tables) or any(_repeats(j) for j in query.alias_map.values())
 
 
-def _groups(model: type[Model], annotations: Mapping[str, Expression]) -> bool:
+def annotations_group(model: type[Model], annotations: Mapping[str, Expression]) -> bool:
     """Whether ``annotations`` group the model's rows: one of them aggregates."""
-    return cast('_Query', cast('object', model._default_manager.annotate(**annotations).query)).group_by is not None
+    return (
+        cast('DjangoQuery', cast('object', model._default_manager.annotate(**annotations).query)).group_by is not None
+    )
 
 
-def _reshaped(queryset: object, query: _Query) -> str | None:
+def _reshaped(queryset: object, query: DjangoQuery) -> str | None:
     """Why ``queryset`` gives other rows than its model's, which the table pages and selects itself, if it does."""
     if query.is_sliced or query.combinator:
         return 'The QuerySet is sliced or combined: pass the QuerySet itself; the table pages it.'
@@ -762,17 +764,17 @@ def _reshaped(queryset: object, query: _Query) -> str | None:
     return None
 
 
-def _repeats_rows(query: _Query) -> bool:
+def _repeats_rows(query: DjangoQuery) -> bool:
     """Whether ``query`` can give a row of its model more than once in the table's rows: it joins over a many-valued
     relation, or tables of its own (``extra()``), and is neither distinct nor grouped. A grouped one (by an aggregate
-    annotation) is grouped by the model's fields and the columns the table selects, which ``_annotated`` checks, not
-    by a request QuerySet's own annotations: the table does not select those."""
+    annotation) is grouped by the model's fields and the columns the table selects, which ``annotated_fields`` checks,
+    not by a request QuerySet's own annotations: the table does not select those."""
     if query.distinct or query.group_by is not None:
         return False
     return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
 
 
-def _reads_across(query: _Query, expression: object) -> bool:
+def reads_across(query: DjangoQuery, expression: object) -> bool:
     """Whether ``expression`` reads, outside an aggregate or a subquery, a column of a table that ``query`` reaches
     over a many-valued relation: the column's table, or one on the way to it, is joined over one."""
     if isinstance(expression, Aggregate | Subquery):
@@ -783,8 +785,8 @@ def _reads_across(query: _Query, expression: object) -> bool:
         if _repeats(join):
             return True
         alias = cast('str | None', getattr(join, 'parent_alias', None))
-    sources = cast('_Selected', expression).get_source_expressions()
-    return any(_reads_across(query, source) for source in sources if source is not None)
+    sources = cast('Selected', expression).get_source_expressions()
+    return any(reads_across(query, source) for source in sources if source is not None)
 
 
 def _repeats(join: object) -> bool:
@@ -796,7 +798,7 @@ def _repeats(join: object) -> bool:
     return many or (bool(getattr(field, 'multiple', False)) and not bool(getattr(field, 'concrete', True)))
 
 
-class _Query(Protocol):
+class DjangoQuery(Protocol):
     """What the table reads of a QuerySet's ``query`` (Django's ``Query``, which its stubs leave thin)."""
 
     is_sliced: bool
@@ -818,7 +820,7 @@ class _Compiler(Protocol):
 # -- the source ---
 
 
-def _selectable(
+def selectable(
     values: QuerySet[Model], vector: str | None = None, *, name: str = 'dtb_rows', binds: str = 'dtb_p'
 ) -> FromClause:
     """``values``'s SQL as a subquery of typed columns (``_DjangoSQL``): Django's ``%s`` placeholders become named binds
@@ -829,7 +831,7 @@ def _selectable(
     distance operator types what it computes, and keyed by its declared path, ``vector``, so that ``vector_search``
     names it and so do the draw's messages. The subquery is ``name``d and its binds named from ``binds``, so that two
     of them, the rows and a query text's (``DjangoTable._text_source``), can meet in one statement."""
-    query = cast('_Query', cast('object', values.query))
+    query = cast('DjangoQuery', cast('object', values.query))
     sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
     bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
     typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
@@ -837,11 +839,11 @@ def _selectable(
 
 
 def _typed(alias: str, expression: object, vector: str | None) -> ColumnClause[object]:
-    """The column ``_selectable`` reads under ``alias``: the key, the vector keyed by its path ``vector``, or a
+    """The column ``selectable`` reads under ``alias``: the key, the vector keyed by its path ``vector``, or a
     declared column's, typed by ``expression``'s output field."""
-    if alias == _KEY:
+    if alias == KEY:
         return SQLColumn(alias, _sql_type(expression), primary_key=True)
-    if alias == _VECTOR:
+    if alias == VECTOR:
         return SQLColumn(alias, NullType(), key=vector)
     return sql_column(alias, _sql_type(expression))
 
@@ -874,7 +876,7 @@ def _compile_django_sql(element: _DjangoSQL, compiler: SQLCompiler, **kw: object
     )
 
 
-class _Selected(Protocol):
+class Selected(Protocol):
     """A selected expression of a query: its type is its output field's."""
 
     output_field: Field[object, object]
@@ -890,7 +892,7 @@ class _Related(Protocol):
 
 def _sql_type(expression: object) -> TypeEngine[object]:
     """The SQLAlchemy type of a selected expression, from its Django output field."""
-    field = cast('_Selected', expression).output_field
+    field = cast('Selected', expression).output_field
     if field.is_relation:
         field = cast('_Related', cast('object', field)).target_field
     kind = field.get_internal_type()
@@ -953,7 +955,7 @@ _LOCK = threading.Lock()
 _IDENTITY = ('ENGINE', 'HOST', 'PORT', 'NAME', 'USER', 'OPTIONS')
 
 
-def _engine(alias: str) -> Engine:
+def django_engine(alias: str) -> Engine:
     """The engine whose every connection is ``_Connection`` over Django's connection of ``alias`` in the calling
     thread: no pool (each ``connect`` asks Django again), and no reset on return, which would roll Django's transaction
     back."""
@@ -975,12 +977,12 @@ def _engine(alias: str) -> Engine:
 def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
     """The SQLAlchemy URL and engine options for Django's database. The URL names the dialect and, as its database,
     a digest of the alias and the settings that decide what the database holds (``_IDENTITY``), so an alias whose
-    settings change gets a new engine (``_engine``), and with it a new pool, of which the caches' keys are unless the
-    app passes a ``cache_namespace``; the engine never connects by it. SQLite writes ``%s`` binds, which Django's
-    SQLite cursor turns into its own; PostgreSQL uses the driver Django uses, without hstore, which would register a
-    type on Django's connection; on psycopg2 through ``_DjangoPsycopg2``. MySQL and MariaDB, which Django's MySQL
-    backend serves through mysqlclient alone, use ``_DjangoMySQLdb`` under the dialect of the server Django connected
-    to.
+    settings change gets a new engine (``django_engine``), and with it a new pool, of which the caches' keys are
+    unless the app passes a ``cache_namespace``; the engine never connects by it. SQLite writes ``%s`` binds, which
+    Django's SQLite cursor turns into its own; PostgreSQL uses the driver Django uses, without hstore, which would
+    register a type on Django's connection; on psycopg2 through ``_DjangoPsycopg2``. MySQL and MariaDB, which Django's
+    MySQL backend serves through mysqlclient alone, use ``_DjangoMySQLdb`` under the dialect of the server Django
+    connected to.
 
     Raises:
         SchemaError: the database is not SQLite, PostgreSQL, MySQL or MariaDB.
