@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from itertools import chain
 from typing import cast
 
 from pydantic_core import PydanticSerializationError
@@ -46,7 +47,7 @@ def _readable_items(items: list[object] | tuple[object, ...] | set[object] | fro
     """``_readable`` for a list, tuple or set: itself when it holds no binary value, else a list, or a tuple where it
     was a tuple."""
     read = [_readable(each) for each in items]
-    if all(new is old for new, old in zip(read, items, strict=True)):
+    if _unchanged(read, items):
         return items
     return tuple(read) if isinstance(items, tuple) else read
 
@@ -62,12 +63,18 @@ def _readable_mapping(mapping: dict[object, object]) -> dict[object, object]:
 
 
 def _read_entries(mapping: dict[object, object]) -> dict[object, object]:
-    """``mapping`` with its keys and values read, each entry as a pair (``_readable_items``): itself when none
-    changes or two keys merge."""
-    entries: list[object] = [*mapping.items()]
-    read = cast('list[tuple[object, object]]', _readable_items(entries))  # a list of pairs, each read or as it was
+    """``mapping`` with its keys and values read: itself when none changes or two keys merge. Each key and value is
+    read straight, so a level of a nested cell costs as few frames as Pydantic's own walk of it."""
+    read = [(_readable(key), _readable(each)) for key, each in mapping.items()]
     changed = dict(read)
-    return mapping if read is entries or len(changed) < len(mapping) else changed
+    if len(changed) < len(mapping) or _unchanged(chain.from_iterable(read), chain.from_iterable(mapping.items())):
+        return mapping
+    return changed
+
+
+def _unchanged(read: Iterable[object], values: Iterable[object]) -> bool:
+    """Whether each of ``read`` is the very value of ``values`` it was read from: nothing in them was binary."""
+    return all(new is old for new, old in zip(read, values, strict=True))
 
 
 def unwritable_cell(rows: list[dict[str, object]]) -> tuple[str, object] | None:

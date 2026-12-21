@@ -919,8 +919,8 @@ def _malformed(parameter: str | None = None, fix: str | None = None) -> Malforme
     return refusal
 
 
-#: What a paging number out of its range must be, from and to (PRD-P9, PRD-P10, PRD-P13), by its request parameter
-_RANGES = {
+#: The fix of a paging number out of its range, which names the range (PRD-P9, PRD-P10, PRD-P13), by its parameter
+_RANGE_FIXES = {
     'draw': f'send a whole number from 0 to {MAX_PAGING_NUMBER}.',
     'start': f'send a whole number from 0 to {MAX_START}.',
     'length': f'send -1 for all rows, or a whole number from 1 to {MAX_PAGING_NUMBER}.',
@@ -948,8 +948,8 @@ def _what_to_send(error: ErrorDetails) -> str | None:
     if kind in _REFUSALS:
         return _REFUSALS[kind]
     where = tuple(error['loc'])
-    if len(where) == 1 and where[0] in _RANGES:
-        return _RANGES[where[0]] if kind in _OUT_OF_RANGE else 'send a whole number, as DataTables does.'
+    if len(where) == 1 and where[0] in _RANGE_FIXES:
+        return _RANGE_FIXES[where[0]] if kind in _OUT_OF_RANGE else 'send a whole number, as DataTables does.'
     return _field_fix(where)
 
 
