@@ -8,18 +8,19 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 ## [2.3.1] - 2026-12-21
 
 This release makes a request cheaper and changes no answer. On SQL a request whose total and option lists come from
-their caches no longer compiles the statements of its cache keys each time (0.89 to 0.50 ms a request on SQLite), the
-pane counts are built only when the request asks for them, and on SQL and MongoDB the pane `searchPanesLast` names,
-when its own selection is the only filter, is grouped once instead of twice. Writing the answer skips the walk for rows
-of plain values (`model_dump_json()` of 1,000 rows of 20 cells: 4.0 to 2.5 ms). Inside, the large modules are split
-into private packages, every block of the package is at radon grade A (complexity 1 to 5), and gates in pre-commit and
-CI hold complexity, duplicated code, import layering, dead code and the statements of a plain request per backend.
+their caches no longer compiles the statements of its cache keys each time (0.89 to 0.50 ms on SQLite for a request
+with a base filter, the total and three cached lists), the pane counts are built only when the request asks for them,
+and on SQL, and on MongoDB without an options cache, the pane `searchPanesLast` names, when its own selection is the
+only filter, is grouped once instead of twice. Writing the answer skips the walk for rows of plain values
+(`model_dump_json()` of 1,000 rows of 20 plain cells: 4.0 to 2.5 ms). Inside, the large modules are split into private
+packages, every block of the package is at radon grade A (complexity 1 to 5), and gates in pre-commit and CI hold
+complexity, duplicated code, import layering, dead code and the statements of a plain request per backend.
 
-**Upgrade impact:** none; no change to your code is needed. The public modules export the same names with the same
-signatures, and a cache key's text is unchanged, so a shared total or options cache stays warm across the upgrade.
-Private names (those starting with `_`) moved: `datatables_backend._plan`'s search-by-meaning helpers and option lists
-are in `_meaning` and `_lists`, and the backends' internals in `_sqlalchemy`, `_opensearch`, `_mongodb` and
-`_django`; code that imported them must follow.
+**Upgrade impact:** none for code that uses the public modules; no change to it is needed. They export the same names
+with the same signatures, and a cache key's text is unchanged, so a shared total or options cache stays warm across the
+upgrade. Private names (those starting with `_`) moved: `datatables_backend._plan`'s search-by-meaning helpers and
+option lists are in `_meaning` and `_lists`, and the backends' internals in `_sqlalchemy`, `_opensearch`, `_mongodb`
+and `_django`; code that imported them must follow.
 
 **Security:** none; this release fixes no known vulnerability.
 
