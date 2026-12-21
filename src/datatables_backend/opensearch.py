@@ -346,6 +346,41 @@ class _Request:
         return {'query': self.search['query']}
 
 
+class _Counting(TypedDict):
+    """The parts of ``_Request`` that say what is counted (``SearchTable._counting``)."""
+
+    count: _CountBody | None
+    counted: bool
+    flipped: list[Query]
+    key: str | None
+    list_query: Query
+    counts_asked: bool
+
+
+def _built(request: Plan, mistakes: Mistakes, text: str | None) -> list[tuple[Filter | Group, Query]]:
+    """The clause of each filter of the plan, beside its node, once every clause is built; the query text is checked
+    with them. Raises the one of the user's mistakes that decides the answer (``InvalidFilterError``)."""
+    clauses: list[tuple[Filter | Group, Query]] = []
+    for node in request.filters:
+        with mistakes.part():  # a number the field refuses (step 3) waits for the plan's own, earlier mistakes
+            clauses.append((node, compile_node(node)))
+    with mistakes.part():
+        check_query_text(text)
+    mistakes.raise_first()
+    return clauses
+
+
+def _paging(params: DTParams, request: Plan, drawn: bool, window: int) -> tuple[bool, int, int]:
+    """Whether the counts run first, and the page's ``from`` and ``size``. The counts run first for a page past the
+    result window or all rows (``length`` -1), the last step of PRD-E3, so any other mistake won (PRD-C10, PRD-C11);
+    not for a draw, whose count is its own. A ranked list reads the window from the first row, and its page is cut from
+    that (``_response``), so none is counted."""
+    if request.ranked is not None:
+        return False, 0, window
+    within = params.length != ALL_ROWS and params.start + params.length <= window
+    return not (drawn or within), params.start, params.length
+
+
 class SearchTable:
     """A DataTables view of an OpenSearch or Elasticsearch index. Build it once; ``fetch`` answers each request.
 
@@ -977,55 +1012,59 @@ class SearchTable:
         mistakes = Mistakes()
         request = plan(params, self._columns, describe, mistakes, ranked)
         limits = self._limits(scope)
-        clauses: list[tuple[Filter | Group, Query]] = []
-        for node in request.filters:
-            with mistakes.part():  # a number the field refuses (step 3) waits for the plan's own, earlier mistakes
-                clauses.append((node, compile_node(node)))
-        with mistakes.part():
-            check_query_text(text)
-        mistakes.raise_first()
+        clauses = _built(request, mistakes, text)
         # The ranked list is a filter as any other, under every count but the total's (PRD-F48)
-        key = self._unique_key[0]
-        listed = [] if request.ranked is None else [ranked_clause(keyword_field(key) or key.source, request.ranked)]
+        listed = self._ranked_clauses(request)
         must = [*limits, *(clause for _, clause in clauses), *listed]
-        # The last step of PRD-E3, so any other mistake won. A ranked list reads the window from the first row, and its
-        # page is cut from that (`_response`), so none is counted
-        within = params.length != ALL_ROWS and params.start + params.length <= self._max_result_window
-        counted = request.ranked is None and vector is None and not within
-        start, size = (0, self._max_result_window) if request.ranked is not None else (params.start, params.length)
-        search: _SearchBody = {
-            'query': all_of(must),
-            'from': start,
-            'size': size,  # all rows: `_counted_page` sets it from the filtered count
-            'track_total_hits': True,
-            # The id is in the hit, not in `_source`; the key is a column of another field, so the list is never empty
-            '_source': [column.source for column in self._columns if column.source != DOCUMENT_ID],
-            'sort': sort_entries(request, self._unique_key),
-        }
-        count: _CountBody = {'query': all_of(limits)}
-        flipped = sort_entries(request, self._unique_key, flip=True) if counted else []
-        cached = exact_json(limits) if self._total_cache is not None else None  # None: the request is not cached
+        counted, start, size = _paging(params, request, vector is not None, self._max_result_window)
         # A query vector filters: its count is the draw's, the total is counted, and so are the panes (PRD-F49, PRD-R8)
         filters = request.filtered or vector is not None
-        asked = counts_asked(params, filtered=filters)
         apart = last_pane_apart(request, clauses)
         last_pane = None if apart is None else (apart[0], apart[1], all_of([*limits, *listed, *apart[2]]))
-        filtered = count if filters else None
         nearest = None if vector is None else self._nearest((vector, text), must, last_pane, (request, lists))
         return _Request(
-            search=search,
-            count=filtered,
-            counted=counted,
-            flipped=flipped,
-            key=cached,
+            search=self._search_body(request, all_of(must), start, size),
+            **self._counting(params, request, limits, filters=filters, counted=counted),
             listing=lists,
-            list_query=count['query'],
-            counts_asked=asked,
             last_pane=last_pane,
             ranked=request.ranked,
             by_rank=request.by_rank,
             nearest=nearest,
         )
+
+    def _ranked_clauses(self, request: Plan) -> list[Query]:
+        """The clause of the app's ranked list on the key's whole field, or none without one (PRD-F48)."""
+        key = self._unique_key[0]
+        return [] if request.ranked is None else [ranked_clause(keyword_field(key) or key.source, request.ranked)]
+
+    def _search_body(self, request: Plan, query: Query, start: int, size: int) -> _SearchBody:
+        """The page's search: the documents ``query`` matches from ``start``, ``size`` of them (all rows:
+        ``_counted_page`` sets it from the filtered count), in the plan's order."""
+        return {
+            'query': query,
+            'from': start,
+            'size': size,
+            'track_total_hits': True,
+            # The id is in the hit, not in `_source`; the key is a column of another field, so the list is never empty
+            '_source': [column.source for column in self._columns if column.source != DOCUMENT_ID],
+            'sort': sort_entries(request, self._unique_key),
+        }
+
+    def _counting(
+        self, params: DTParams, request: Plan, limits: Sequence[Query], *, filters: bool, counted: bool
+    ) -> _Counting:
+        """What the request counts: the filtered count's body when it filters (else the total answers it), the reversed
+        sort of a page counted first (PRD-C10), the total's cache key (None: not cached), the lists' query and whether
+        the counts of PRD-R8 are asked for."""
+        limited = all_of(limits)
+        return {
+            'count': {'query': limited} if filters else None,
+            'counted': counted,
+            'flipped': sort_entries(request, self._unique_key, flip=True) if counted else [],
+            'key': exact_json(limits) if self._total_cache is not None else None,
+            'list_query': limited,
+            'counts_asked': counts_asked(params, filtered=filters),
+        }
 
     def _nearest(
         self,
