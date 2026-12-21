@@ -98,12 +98,14 @@ empties the system's cache of it. p50 / p95 in ms, over 30 requests warm (20 at 
 | 1,000,000 | all | 1,182 / 1,187 | 2,737 / 2,752 |
 
 - Warm, the time grows with the rows the filters leave: about 1.2 µs a row for a full scan and 1.7 µs a row read
-  through the index on `n`. At 192 dimensions and 1,000,000 rows a full scan took 361 ms (p50); issue #639 quotes
-  192 ms from the extension's author for that size.
-- Cold, it does not: SQLite's planner reads the rows the index on `n` selects in the index's order, which on a cold
-  disk is random order. At 30% of 1,000,000 rows that took 22.8 s, against 2.4 s for a forced full scan and 2.7 s
-  unfiltered; warm the same plan is the fastest (51 ms against 509 ms for a full scan at 3%). The library does not
-  choose the plan, and the client's filter decides which plan SQLite takes.
+  through the index on `n`. At 192 dimensions and 1,000,000 rows a full scan took 361 ms (p50; a run of its own whose
+  output was not kept); issue #639 quotes 192 ms from the extension's author for that size.
+- Cold, it does not. SQLite's planner reads the rows the index on `n` selects in the index's order. At 30% of
+  1,000,000 rows that took 22.8 s cold, against 2.4 s with a full scan forced (`WHERE +n < 30`, which keeps SQLite
+  off the index) and 2.7 s unfiltered. Warm, the index plan is the fastest: 51 ms at 3%, against 509 ms with the
+  scan forced (p50 of the forced-scan run; its output was not kept, as for the 192 dimensions). INFERRED from the
+  plans and the times: from a cold disk the index's order is a random order of reads. The library does not choose
+  the plan, and the client's filter decides which plan SQLite takes.
 - A row of 768 float32 values fills a 4 KiB page: 1,000,000 rows took 4.12 GB, written in 3.75 s.
 
 ## Leaving out the rows without a distance
@@ -148,17 +150,18 @@ in tables of its own, filled by the app, and cannot read another table's column.
    whose distance came back NULL (a zero vector under cosine, a NaN element under L2) are dropped from the draw in
    Python. A NULL then never displaces a row with a distance, and the distance is computed once a row: testing it in
    `WHERE` costs 60% more (measured above). The draw can then hold fewer than `top_k` keys, as on PostgreSQL when
-   fewer rows have a distance, and `recordsFiltered` counts the keys kept (PRD-F49). In the child shape, `min()`
-   leaves NULLs out (READ, SQLite's documentation of aggregate functions; not run with NULL children), so the same form
-   serves the parents; #642 runs it. `docs/differences.md` says that a NaN element, like the zero vector, makes a row
-   unfindable.
-3. **A stored value of another type or length raises the database's error.** It cannot exist on PostgreSQL, where the
-   column declares its dimension. It is the app's data mistake; leaving the row out would hide it. The library does
+   fewer rows have a distance, and `recordsFiltered` counts the keys kept (PRD-F49). The child shape follows in point
+   7. `docs/differences.md` says that a row whose distance comes back NULL (a zero vector under cosine, a NaN element
+   under L2) is unfindable.
+3. **A stored value that is no BLOB of the declared length raises the database's error,** or, for a text that is no
+   JSON array, the extension's parser's. A JSON text of the right length works (measured above), but the column is
+   declared a BLOB, so the check counts every text too. Such values cannot exist on PostgreSQL, where the column
+   declares its type and dimension. They are the app's data mistake; leaving the row out would hide it. The library does
    not wrap the extension's errors by their text: the extension is pre-1.0, and its wording is not the library's to
    pin. `docs/databases.md` lists the messages of the table above with their causes, and SQLite's own `no such
    function: vec_distance_cosine` for an extension that is not loaded. `check_vector_search` counts such rows over
    the whole table: `typeof(embedding) NOT IN ('blob', 'null') OR length(embedding) <> 4 * dimensions`, which needs no
-   extension. A sample is not enough, since one row aborts every request that keeps it. The check reads the table
+   extension and leaves NULL aside (point 2). A sample is not enough, since one row aborts every request that keeps it. The check reads the table
    once, off the request's path, and reports the count and the condition that finds the rows, never a key. The
    exception SQLAlchemy raises carries the statement's bound parameters, the filter values and the query vector
    included, unless the engine sets `hide_parameters=True`; the library's own messages and logs never do. That holds
@@ -170,9 +173,12 @@ in tables of its own, filled by the app, and cannot read another table's column.
 6. **The app loads the extension;** the library does not import `sqlite_vec`. The usage guide gives the sync and the
    async listener, and says which Python builds cannot load an extension. `check_vector_search` reports an extension
    that is not loaded (`vec_version()` fails).
-7. **The child shape is one grouped statement**, `min` of the distances per parent, in the form of point 2. It was
-   checked for correctness on about 900 child rows and not timed. #642 measures it at 100,000 and 1,000,000 child
-   rows, with NULL children, before anything is stated for it.
+7. **The child shape is one grouped statement**, `min` of the distances per parent, in the form of point 2:
+   `child.embedding IS NOT NULL` in the `WHERE` clause, since a child row without a vector aborts the statement as a
+   row does, and `ORDER BY distance NULLS LAST`. `min()` leaves NULL distances out (READ, SQLite's documentation of
+   aggregate functions), so a parent whose children all have a NULL distance comes back with a NULL distance and is
+   dropped in Python. It was checked for correctness on about 900 child rows, none NULL, and not timed. #642 measures
+   it at 100,000 and 1,000,000 child rows, with NULL children, before anything is stated for it.
 8. **The cost is a stated limit** for `docs/differences.md`. Warm, a request takes about 0.1 s at 100,000 rows and 0.5
    to 1.2 s at 1,000,000 rows here. From a cold disk it takes 2.7 s unfiltered at 1,000,000 rows, but up to 23 s when
    a filter leaves 30% and SQLite reads those rows in the index's order; a client's filter can cause that. The cost is
@@ -197,7 +203,8 @@ The build changes these requirements, and issue #640's text follows this record:
   validated and has no effect.
 - The declaration check: on SQLite it counts the malformed vectors over the whole table, and reports an extension
   that is not loaded.
-- PRD-F49 and section 5: a NaN element, like the zero vector, makes a row unfindable.
+- PRD-F49 and section 5: on SQLite a row whose distance comes back NULL (a zero vector under cosine, a NaN element
+  under L2) is unfindable, as a zero vector under cosine is on PostgreSQL.
 
 Not measured: Linux, a server-grade disk, the page's statement by keys, the child shape's time and its NULL children,
 a stored NaN under cosine or a stored infinity, and the cold case beyond 5 requests per cell at 1,000,000 rows.
