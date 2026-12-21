@@ -274,6 +274,7 @@ name = "The core imports no backend and none of their packages"
 type = "forbidden"
 source_modules = [
     "datatables_backend.protocol",
+    "datatables_backend._cells",
     "datatables_backend.columns",
     "datatables_backend._plan",
     "datatables_backend.rows",

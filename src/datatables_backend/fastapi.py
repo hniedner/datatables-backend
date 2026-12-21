@@ -259,10 +259,17 @@ def _inlined(schema: object, definitions: Mapping[str, object], seen: tuple[str,
     components; a definition met again inside itself (a SearchBuilder group in a group) becomes an untyped object."""
     if isinstance(schema, list):
         return [_inlined(item, definitions, seen) for item in cast('list[object]', schema)]
-    if not isinstance(schema, dict):
-        return schema
-    node = {key: value for key, value in cast('dict[str, object]', schema).items() if key not in {'$ref', '$defs'}}
-    ref = cast('dict[str, object]', schema).get('$ref')
+    if isinstance(schema, dict):
+        return _inlined_object(cast('dict[str, object]', schema), definitions, seen)
+    return schema
+
+
+def _inlined_object(schema: dict[str, object], definitions: Mapping[str, object], seen: tuple[str, ...]) -> object:
+    """``_inlined`` for a JSON object: the definition its ``$ref`` names, with its other keys, or each of its values
+    inlined; its ``$defs`` are left out."""
+    node = dict(schema)
+    ref = node.pop('$ref', None)
+    _ = node.pop('$defs', None)
     if not isinstance(ref, str):
         return {key: _inlined(value, definitions, seen) for key, value in node.items()}
     name = ref.rsplit('/', 1)[-1]
