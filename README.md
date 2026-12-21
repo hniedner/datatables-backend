@@ -26,8 +26,8 @@ expects.
   has a ceiling ([Safety](#safety)).
 - **A user's mistake is an answer, not a crash:** a bad date, number or filter comes back with one of eight stable
   error codes and a message that says how to fix it.
-- **Rows found by meaning:** on PostgreSQL with pgvector, OpenSearch and Elasticsearch, the table finds the rows nearest
-  to the vector of the user's words in its own vector column, under every filter and scope ([the recipe][usage-vector]);
+- **Rows found by meaning:** on PostgreSQL with pgvector, SQLite with sqlite-vec, OpenSearch and Elasticsearch, the
+  table finds the rows nearest to the vector of the user's words in its own vector column, under every filter and scope ([the recipe][usage-vector]);
   from a search that runs elsewhere (passages in another table, a vector database, a k-NN query), the keys it found go
   to `fetch` as `ranked`, and the table shows those rows in that order ([the recipe][usage-ranked]).
 - **Any framework:** a FastAPI dependency is included; a Django view, a Flask route or a route in any other framework

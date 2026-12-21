@@ -1,4 +1,4 @@
-"""``check_vector_search``'s findings in PostgreSQL's catalogue (PRD-D25)."""
+"""``check_vector_search``'s findings in PostgreSQL's catalogue (PRD-D25); SQLite's are ``sqlite_vec.check_sqlite``."""
 
 from __future__ import annotations
 
@@ -30,6 +30,8 @@ from .pgvector import scan_settings
 from .pgvector import scans_fix
 from .running import dialect_of
 from .running import synced_bind
+from .sqlite_vec import check_sqlite
+from .sqlite_vec import unanswered
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -183,11 +185,19 @@ async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: 
             'dimensions) to SQLTable, or do not call it.'
         )
     dialect = dialect_of(waits.source, waits.table)
-    if dialect.name != 'postgresql':
-        raise SchemaError(
-            f'vector_search needs PostgreSQL with pgvector, and this table reads a {dialect.name} database: '
-            'search by meaning runs on PostgreSQL only.'
-        )
+    refusal = unanswered(dialect.name, declaration, child=vectors[1], text=False, subject='vector_search')
+    if refusal is not None:
+        raise SchemaError(refusal)
+    if dialect.name == 'sqlite':
+        return await check_sqlite(waits, declaration, vectors[0])
+    return await _checked_postgresql(waits, dialect, declaration, vectors)
+
+
+async def _checked_postgresql(
+    waits: Waits, dialect: Dialect, declaration: VectorSearch, vectors: tuple[FromClause, bool]
+) -> bool:
+    """``check_vector`` on PostgreSQL: every finding gathered (``_findings``), the WARNINGs logged, then the errors
+    raised as one."""
     errors, warnings = await _findings(waits, dialect, declaration, vectors)
     for warning in warnings:
         log.warning('datatables_vector_search_check: %s', warning, extra={'vector_field': declaration.field})

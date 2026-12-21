@@ -136,3 +136,11 @@ def test_no_push_to_main_cancels_another_runs_ci() -> None:
         concurrency['group']
         == "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}"
     )
+
+
+def test_every_tests_leg_requires_the_search_by_meaning_on_sqlite() -> None:
+    """The tests of the search by meaning on SQLite skip where Python's sqlite3 cannot load an extension, unless
+    DTB_REQUIRE_SQLITE_VEC is 1 (tests/conftest.py): without it on the tests job, a runner's Python that lost
+    loadable extensions would skip them all, and CI would pass with SQLite's vector search untested (decision 030)."""
+    job = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']['tests']
+    assert job.get('env', {}).get('DTB_REQUIRE_SQLITE_VEC') == '1'

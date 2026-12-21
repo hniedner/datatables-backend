@@ -520,6 +520,31 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   error text (`docs/decisions/005-the-largest-request-the-bounds-allow.md`).
 - **Requirement:** PRD-C17.
 
+### A stored value that is no vector fails a search by meaning with sqlite-vec's own error
+
+- **What you see:** a search by meaning on SQLite fails as an `OperationalError` (which SQLAlchemy wraps) whenever the
+  filters keep a row whose vector column holds a value sqlite-vec 0.1.9 cannot read as a vector of the query vector's
+  dimensions. The library does not reword these errors: the extension is before its 1.0, and its wording is its own.
+
+  | Stored value | sqlite-vec's error |
+  |---|---|
+  | A BLOB of another number of dimensions | `Vector dimension mistmatch. First vector has 3 dimensions, while the second has 4 dimensions.` (its spelling) |
+  | A BLOB whose length is no multiple of 4 | `Error reading 1st vector: invalid float32 vector BLOB length. Must be divisible by 4, found 5` |
+  | An empty BLOB | `zero-length vectors are not supported.` |
+  | An INTEGER or a FLOAT | `Error reading 1st vector: Input must have type BLOB (compact format) or TEXT (JSON), found INTEGER` |
+  | A text that is no JSON array | `JSON array parsing error: Input does not start with '['` |
+
+  A connection that has not loaded the extension fails every search by meaning with SQLite's own `no such function:
+  vec_distance_cosine` (`vec_distance_l2` under `'l2'`). A NULL is left out before the distance is computed, and the
+  zero vector under cosine or a NaN element under `'l2'` has a NULL distance, which the library leaves out (PRD-F49).
+- **What to do:** store each vector as a BLOB of `dimensions` float32 values; `check_vector_search` counts the rows
+  that are not over the whole table and gives the condition that finds them. Load the extension on every connection
+  ([the recipe](usage.md#on-sqlite-with-sqlite-vec)).
+- **How it is known:** MEASURED 2026-12-21 on sqlite-vec 0.1.9, SQLite 3.53.1 and 3.55.0
+  ([decision 030](decisions/030-search-by-meaning-on-sqlite.md#values-that-are-no-vector)); pinned by
+  `tests/test_sql_vector_sqlite.py`.
+- **Requirement:** PRD-D25, PRD-F49.
+
 ## DuckDB
 
 CI's `duckdb` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on a

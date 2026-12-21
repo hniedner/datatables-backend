@@ -13,9 +13,22 @@ past 9999).
 
 ## Search by meaning
 
-- Only `SQLTable` on PostgreSQL with pgvector, `DjangoTable` over it, and `SearchTable` on OpenSearch and
-  Elasticsearch run a search by meaning (`query_vector`), which is not in the `SyncTable` and `AsyncTable` Protocols.
-  MongoDB has none: its neighbour query has no portable form.
+- Only `SQLTable` on PostgreSQL with pgvector, `DjangoTable` over it, `SQLTable` on SQLite with the sqlite-vec
+  extension, and `SearchTable` on OpenSearch and Elasticsearch run a search by meaning (`query_vector`), which is not in
+  the `SyncTable` and `AsyncTable` Protocols. MongoDB has none: its `$vectorSearch` needs a separate search process and
+  an index that names every filter field, and takes no text-contains filter. MySQL Community stores vectors but has no
+  distance function. `DjangoTable` on SQLite has none, as Django has no vector field there.
+- On SQLite every answer is exact, so `max_exact_rows` has no effect, and its cost is reading every row the filters
+  leave: about 0.1 s a request at 100,000 rows of 768 dimensions and 1.2 s at 1,000,000, warm on a laptop; from a cold
+  disk 2.7 s unfiltered at 1,000,000 rows, but up to 23 s when a filter leaves 30% of them and SQLite reads those rows
+  through an index, in random order ([decision 030](decisions/030-search-by-meaning-on-sqlite.md#time)). A client's
+  filter can cause that. A table larger than the app can afford to scan per request belongs on PostgreSQL with
+  pgvector. The extension is the app's to install and load on each connection ([the recipe][usage-sqlite-vec]); the
+  vectors are a BLOB of float32 values, one vector per row in this release (child vectors and a query text beside the
+  vector raise there), and pgvector's `extension_schema`, `vector_type='halfvec'` and `inner_product` raise.
+- On SQLite a stored value that is no BLOB of `dimensions` float32 values fails every request whose filters keep its
+  row, with the extension's own error: the column cannot declare its dimension as pgvector's does, and leaving the row
+  out would hide the app's data mistake. `check_vector_search` counts such rows over the whole table.
 - On the search engines the nearest documents are the engine's answer at every size: the library has no exact side there, so
   `max_exact_rows` raises when the table is built. An answer of fewer than `top_k` documents is kept as found, with no
   error and no WARNING: without a count of the matching documents, which a nearest-documents search does not give
@@ -31,7 +44,7 @@ past 9999).
   another length with its own error, the one mistake the library leaves to the engine: a request reads no mapping, so
   the library cannot know the field's similarity per request.
 - The search keeps the nearest rows, not the matching ones: a row without a vector (not yet embedded) or with a zero
-  vector under cosine is left out even when it matches every filter, as it has no distance to rank it by, and
+  vector under cosine, and on SQLite one with an element that is NaN, is left out even when it matches every filter, as it has no distance to rank it by, and
   `recordsFiltered` is never more than `top_k`, the most rows one request ranks.
 - Above `max_exact_rows` matching rows the nearest rows are the index's answer, because an exact answer measures every
   matching row and its cost grows with their number ([decision 029](decisions/029-search-by-meaning.md)). Any full
@@ -152,3 +165,4 @@ past 9999).
 [number-opensearch]: databases.md#a-number-outside-the-range-of-a-wrongly-declared-field-fails-the-request
 [number-elasticsearch]: databases.md#a-number-outside-the-range-of-a-wrongly-declared-field-finds-nothing
 [float-rounding]: databases.md#a-double-float-or-half_float-field-keeps--00-apart-from-00-float-and-half_float-round-a-tiny-number
+[usage-sqlite-vec]: usage.md#on-sqlite-with-sqlite-vec

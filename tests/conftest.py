@@ -5,6 +5,7 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import field
 from datetime import UTC
 from datetime import date
 from datetime import datetime
@@ -19,6 +20,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import tracemalloc
 from typing import TYPE_CHECKING
@@ -52,10 +54,12 @@ from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import cast as sql_cast
 from sqlalchemy import create_engine
+from sqlalchemy import event
 from sqlalchemy import text
 from sqlalchemy.dialects import oracle
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Dialect
+from sqlalchemy.engine import Engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -764,10 +768,81 @@ def _pgvector_leg() -> bool:
 PGVECTOR_LEG = _pgvector_leg()
 #: The reason a test of search by meaning against the database does not run elsewhere, said in its skip
 NO_PGVECTOR = (
-    'search by meaning runs on PostgreSQL with pgvector only (PRD-D25): SQLite, MySQL, MariaDB, SQL Server, Oracle and '
-    'DuckDB have no pgvector, so this leg has none to test'
+    'this test needs PostgreSQL with pgvector (PRD-D25): SQLite, MySQL, MariaDB, SQL Server, Oracle and DuckDB have no '
+    'pgvector, so this leg has none to test (SQLite with sqlite-vec has tests/test_sql_vector_sqlite.py)'
 )
 ON_PGVECTOR = pytest.mark.skipif(not PGVECTOR_LEG, reason=NO_PGVECTOR)
+
+#: Why the tests of search by meaning on SQLite skip: Python's documentation says a build may lack loadable extensions,
+#: as macOS's own /usr/bin/python3 does (decision 030). DTB_REQUIRE_SQLITE_VEC=1 (a CI leg) makes it a failure instead
+NO_LOADABLE_EXTENSIONS = (
+    "this Python's sqlite3 cannot load an extension (sqlite3.Connection has no enable_load_extension), so sqlite-vec "
+    'cannot be loaded'
+)
+
+
+def load_sqlite_vec(dbapi_connection: Any, _record: object) -> None:
+    """The `connect` listener of a pysqlite engine that loads sqlite-vec, as the app adds it (decision 030, point 6):
+    the library loads no extension."""
+    import sqlite_vec  # pyright: ignore[reportMissingTypeStubs]  # the package ships no types
+
+    dbapi_connection.enable_load_extension(True)
+    sqlite_vec.load(dbapi_connection)
+    dbapi_connection.enable_load_extension(False)
+
+
+def load_sqlite_vec_async(dbapi_connection: Any, _record: object) -> None:
+    """The `connect` listener of an aiosqlite engine (on its `sync_engine`) that loads sqlite-vec: SQLAlchemy hands it
+    an adapted connection, on which the sync listener fails, and `sqlite_vec.load()` on the aiosqlite connection never
+    awaits its coroutine; `run_async` awaits the two calls on the aiosqlite connection (decision 030, MEASURED)."""
+    import sqlite_vec  # pyright: ignore[reportMissingTypeStubs]  # the package ships no types
+
+    async def load(connection: Any) -> None:
+        await connection.enable_load_extension(True)
+        await connection.load_extension(sqlite_vec.loadable_path())
+        await connection.enable_load_extension(False)
+
+    dbapi_connection.run_async(load)
+
+
+@dataclass
+class VecEngines:
+    """A pysqlite and an aiosqlite engine on one SQLite file, each connection with sqlite-vec loaded by the app's
+    listener, and every statement either sends with its parameters and its compiled form (`sent`)."""
+
+    engine: Engine
+    async_engine: AsyncEngine
+    path: Path
+    sent: list[tuple[str, Any, object]] = field(default_factory=list)
+
+    def statements(self) -> list[str]:
+        """The text of every statement sent."""
+        return [statement for statement, _, _ in self.sent]
+
+
+@pytest.fixture
+async def sqlite_vec(tmp_path: Path) -> AsyncIterator[VecEngines]:
+    """`VecEngines` on a new SQLite file (PRD-D25 on SQLite, #640). On a Python whose sqlite3 cannot load an extension
+    the test skips, saying so (`NO_LOADABLE_EXTENSIONS`), unless DTB_REQUIRE_SQLITE_VEC=1; it skips for nothing else."""
+    if not hasattr(sqlite3.Connection, 'enable_load_extension'):
+        if os.environ.get('DTB_REQUIRE_SQLITE_VEC') == '1':
+            pytest.fail(f'DTB_REQUIRE_SQLITE_VEC is set, and {NO_LOADABLE_EXTENSIONS}')
+        pytest.skip(NO_LOADABLE_EXTENSIONS)
+    path = tmp_path / 'vectors.db'
+    engines = VecEngines(create_engine(f'sqlite:///{path}'), create_async_engine(f'sqlite+aiosqlite:///{path}'), path)
+    event.listen(engines.engine, 'connect', load_sqlite_vec)
+    event.listen(engines.async_engine.sync_engine, 'connect', load_sqlite_vec_async)
+
+    def record(_conn: object, _cursor: object, statement: str, parameters: Any, context: Any, _many: bool) -> None:
+        engines.sent.append((statement, parameters, context.compiled))
+
+    for each in (engines.engine, engines.async_engine.sync_engine):
+        event.listen(each, 'before_cursor_execute', record)
+    try:
+        yield engines
+    finally:
+        engines.engine.dispose()
+        await engines.async_engine.dispose()
 
 
 def columncontrol(column: str, logic: str, value: str = '', **extra: Any) -> dict[str, dict[str, Any]]:

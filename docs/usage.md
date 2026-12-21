@@ -618,6 +618,66 @@ While the app runs, two WARNINGs on the `datatables_backend` logger tell of a pa
 `datatables_nearest_rows_lost`, nearest rows the page could not find again by the key
 ([the entry](databases.md#a-nearest-row-the-page-cannot-find-again-is-logged-as-lost)).
 
+### On SQLite with sqlite-vec
+
+The same declaration runs on SQLite once the [sqlite-vec](https://github.com/asg017/sqlite-vec) extension is loaded on
+each connection, so one table serves PostgreSQL in production and SQLite in the app's tests. The vector column is a
+BLOB of `dimensions` float32 values in the machine's byte order, one vector per row
+(`struct.pack(f'{len(vector)}f', *vector)`, or a NumPy array's `.astype('float32').tobytes()`). The app installs
+`sqlite-vec` and loads it; the library imports nothing of it:
+
+```python
+import sqlite_vec
+from sqlalchemy import create_engine, event
+from sqlalchemy.ext.asyncio import create_async_engine
+
+engine = create_engine('sqlite:///app.db')
+
+
+@event.listens_for(engine, 'connect')
+def load_sqlite_vec(connection, _record):
+    connection.enable_load_extension(True)
+    sqlite_vec.load(connection)
+    connection.enable_load_extension(False)
+
+
+async_engine = create_async_engine('sqlite+aiosqlite:///app.db')
+
+
+@event.listens_for(async_engine.sync_engine, 'connect')
+def load_sqlite_vec_async(connection, _record):
+    async def load(aiosqlite_connection):  # aiosqlite's own connection, whose calls are awaited
+        await aiosqlite_connection.enable_load_extension(True)
+        await aiosqlite_connection.load_extension(sqlite_vec.loadable_path())
+        await aiosqlite_connection.enable_load_extension(False)
+
+    connection.run_async(load)
+```
+
+The async engine needs a listener of its own: SQLAlchemy hands it an adapted connection, on which the sync listener
+fails, and `sqlite_vec.load()` on aiosqlite's connection never awaits its call, so the first request fails with
+`no such function`. A Python whose `sqlite3` cannot load extensions has no `enable_load_extension`; macOS's own
+`/usr/bin/python3` is one, while the builds uv, pyenv and Homebrew install can.
+
+What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
+
+- **Every answer is exact.** sqlite-vec has no index for it, so each request measures every row the filters leave,
+  and `max_exact_rows` has no effect. Warm, that is about 0.1 s at 100,000 rows of 768 dimensions and 1.2 s at
+  1,000,000; from a cold disk it is several times that, and more under a filter SQLite serves by an index
+  ([decision 030](decisions/030-search-by-meaning-on-sqlite.md#time)).
+- **Two distances**, `'cosine'` and `'l2'`. `'inner_product'`, `extension_schema` and `vector_type='halfvec'` raise
+  `SchemaError` at the first request with a query vector, and so do `child_vectors` and a `query_text` beside the
+  vector, as do `check_vector_search`'s.
+- **A stored value that is no vector of the declared length** (another length, a number, a text) fails every request
+  whose filters keep its row, with the extension's own error ([the entry][databases-sqlite-vec] lists them). Run
+  `check_vector_search` after loading data: it counts such rows over the whole table and gives the condition that finds
+  them. A row whose vector is NULL, the zero vector under cosine or holds a NaN takes no part.
+- **The database's error carries the statement's bound values**, the filter values and the query vector included, as
+  every SQLAlchemy error does: create the engine with `hide_parameters=True` where such errors reach a log.
+
+`DjangoTable` on SQLite raises for a query vector, as Django has no vector field there: answer such a table with
+`SQLTable`.
+
 ### Over a child table of chunks
 
 A document split into chunks keeps one vector per chunk in a table of its own. Declare that table and the column
@@ -839,6 +899,7 @@ The limits, plainly ([differences.md](differences.md#search-by-meaning) gives ea
   `VectorSearch('embedding', 1536, extension_schema='extensions')`.
 
 [databases-iterative-scan]: databases.md#with-pgvector-08x-a-search-by-meaning-above-max_exact_rows-can-raise-until-an-iterative-scan-is-on
+[databases-sqlite-vec]: databases.md#a-stored-value-that-is-no-vector-fails-a-search-by-meaning-with-sqlite-vecs-own-error
 
 ## Rows found by meaning: pass their keys to `fetch`
 

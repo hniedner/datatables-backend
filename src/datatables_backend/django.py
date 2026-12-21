@@ -21,6 +21,7 @@ from typing import SupportsFloat
 from typing import cast
 
 from asgiref.sync import sync_to_async
+from django.db import connections
 from django.db.models import BooleanField
 from django.db.models import Expression
 from django.db.models import ExpressionWrapper
@@ -194,6 +195,8 @@ class DjangoTable:
         text = read_query_text(query_text, declared=declared, vector=vector, ranked=ranked is not None)
         # a text without a vector is one the search text's reading refuses, which SQLTable answers
         table = self._table(queryset, vector=vector or text is not None, text=text)
+        if vector:
+            _check_vector_database(queryset.db)
         with django_engine(queryset.db).connect() as connection:
             return table.fetch_sync(
                 params, connection, cache_namespace=namespace, ranked=ranked, query_vector=query_vector, query_text=text
@@ -241,6 +244,7 @@ class DjangoTable:
                 'dimensions) to DjangoTable, or do not call it.'
             )
         table = self._checked(queryset, self._vector_search)
+        _check_vector_database(queryset.db)
         with django_engine(queryset.db).connect() as connection:
             return table.check_vector_search_sync(connection)
 
@@ -326,3 +330,14 @@ class DjangoTable:
             expressions[VECTOR] = F(vector)
         rows = queryset_rows(queryset, grouped=self._grouped)
         return cast('QuerySet[Model]', rows.annotate(**self._annotations).values(**expressions))
+
+
+def _check_vector_database(alias: str) -> None:
+    """Raises ``SchemaError`` for a search by meaning on a SQLite database of Django's (PRD-D25): Django has no vector
+    field for it, and sqlite-vec's BLOB column is answered by ``SQLTable``. Another database than PostgreSQL is
+    ``SQLTable``'s to refuse."""
+    if connections[alias].vendor == 'sqlite':
+        raise SchemaError(
+            'DjangoTable runs a search by meaning on PostgreSQL with pgvector, and this database is SQLite, for which '
+            'Django has no vector field: answer a SQLite table with sqlite-vec through SQLTable over SQLAlchemy.'
+        )

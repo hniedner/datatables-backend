@@ -666,7 +666,8 @@ A table may declare one vector column, with its dimensions and its distance, tha
 The declaration is `VectorSearch(field, dimensions, *, distance='cosine', top_k=100, max_exact_rows=None,
 extension_schema=None, vector_type='vector')`, passed as `vector_search=`. `SQLTable` takes it on PostgreSQL with
 pgvector 0.8.0 or later (`docs/databases.md` gives the versions tested and pgvector's bounds), and `DjangoTable` over
-it; `SearchTable` takes it on OpenSearch and Elasticsearch, and `MongoTable` has none. `field` is the
+it, and on SQLite with the sqlite-vec extension, which the app loads on each connection, over a BLOB column of
+`dimensions` float32 values; `SearchTable` takes it on OpenSearch and Elasticsearch, and `MongoTable` has none. `field` is the
 source's name for the vector column, as `Column.field` names a column's (it is never shown), and a source without it
 raises `SchemaError` when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000,
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
@@ -679,7 +680,13 @@ default, or `'halfvec'` for a `halfvec` column or for a `vector` column under a 
 under `'halfvec'` both the column and the query vector are cast to `halfvec(dimensions)`, the one form that serves both.
 A declaration that breaks one of these rules, or names an empty `field` or `extension_schema`, raises `TypeError` or
 `ValueError` when it is built. A `fetch` with a query vector on another dialect raises `SchemaError` before any query,
-naming PostgreSQL with pgvector, after the app's mistakes of PRD-F49, so that an app's own tests on SQLite find those. A
+naming PostgreSQL with pgvector and SQLite with sqlite-vec, after the app's mistakes of PRD-F49, so that an app's own
+tests find those on any database. On SQLite, where the dialect is known only at the request, `extension_schema`,
+`vector_type='halfvec'`, `distance='inner_product'` (sqlite-vec has no inner product), child vectors (PRD-D26) and a
+query text (PRD-F50) raise `SchemaError` there, before any query, naming what to change; a table that declares a
+`full_text_search` answers a query vector alone, and `DjangoTable` on SQLite raises, as Django has no vector field
+there. A stored value that is no BLOB of `dimensions` float32 values fails in the database for a request whose filters
+keep its row, with the extension's own error, unwrapped. A
 column of other dimensions or of a type `vector_type` does not take (a `halfvec` column under `'vector'` answers, as
 pgvector casts the query vector to `halfvec`), or an extension the search_path does not find while `extension_schema` is
 unset, fails in the database at the first request, as any schema mistake the source does not show does; the read-only
@@ -698,7 +705,7 @@ built: the engines have no exact side in this release (PRD-C21). The rows are fo
 
 The declaration check is `SQLTable.check_vector_search(source)` (`check_vector_search_sync` for a sync source). It is
 optional, reads only the catalogue and the settings, and nothing else depends on it. It raises one `SchemaError` that
-lists every finding by which a request would raise: another dialect than PostgreSQL, no pgvector extension or one before
+lists every finding by which a request would raise: another dialect than PostgreSQL or SQLite, no pgvector extension or one before
 0.8.0, the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
 find), a vector column that does not exist, is of other dimensions or of a type neither `vector_type` computes over (a
 `halfvec` one of other dimensions under `'vector'` is named with the fix `vector_type='halfvec'`), and neither
@@ -722,6 +729,12 @@ sync code) checks the same on the QuerySet's database, with the same findings, W
 `vector_search` names a concrete field of the model itself, its column and indexes are looked up in the model's table; a
 forward path, an annotation or a model whose `db_table` is quoted already (Django's way to name a schema) is a source
 that is no `Table`, whose type and index are not checked (one WARNING).
+
+On SQLite the check raises `SchemaError` for what the request refuses there (above), for sqlite-vec not loaded on the
+connection (`vec_version()` fails), for a vector column the table cannot read, and for the rows whose value is no BLOB
+of `dimensions` float32 values, NULL aside: it counts them over the whole table, under no base filter, as one such row
+fails every request that keeps it, and names their number and the condition that finds them, never a key. It logs no
+WARNING. `DjangoTable`'s check raises on SQLite, as its requests do.
 
 `SearchTable.check_vector_search(client)` (`check_vector_search_sync` with a sync client) reads the vector field's
 mapping (on Elasticsearch with its defaults) in every index the table's `index` names, through `indices.get_field_mapping` (the clients
@@ -1515,7 +1528,7 @@ The vector is the keyword argument `query_vector` of `fetch` and `fetch_sync` on
 and no cache key changes (PRD-C15, PRD-C19); `recordsFiltered` is the number of rows kept, at most `top_k`, never the
 number of rows the filters leave; a bounded filtered count (PRD-C20) cuts it at `max_filtered_count`. `None`, the
 default, adds nothing. A row without a usable vector (NULL, or a zero vector under cosine, whose distance is not a
-number) takes no part. The search text keeps its meaning (PRD-F1): a query vector does not replace it, as a key list
+number, and on SQLite one with an element that is NaN) takes no part. The search text keeps its meaning (PRD-F1): a query vector does not replace it, as a key list
 does not. On SQL the table's unique key is one column of the kinds PRD-F48 takes, checked as it checks them, and the
 rows are found again by it; on `SearchTable` they are found again by the hit's `_id` under the request's filters, so
 a document outside the scope never comes back for one that shares its `_id` in another index (one inside it can,
@@ -2030,6 +2043,12 @@ rule holds for every nearest-rows query of a request, the `searchPanesLast` pane
 bound, any full answer can miss some of the true nearest rows, most under a filter that selects a region of the
 vectors (section 5).
 
+On SQLite the nearest rows are exact at every size, as sqlite-vec has no index for them: no count runs before the
+nearest-rows query, and `max_exact_rows` is validated and has no effect, so one declaration serves PostgreSQL and SQLite.
+The query computes each distance once, sorts a row without one (a zero vector under cosine, an element that is NaN)
+last, and such rows are left out of the rows kept. Its time grows with the rows the filters leave, and from a cold disk
+it can grow beyond the cost of reading the whole table (decision 030).
+
 On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query of `top_k`, the
 request's filters inside it, sorted by the score and then the unique key, whose hits are the rows kept. On Elasticsearch
 it considers `min(max(2 × top_k, 100), 10,000)` candidates (`num_candidates`, measured in decision 029). An answer of
@@ -2043,7 +2062,8 @@ than Lucene's (decision 029).
   `hnsw.ef_search` rows, fewer under a filter: an error naming the setting is the fix, where a short page would hide it.
   An exact rerun above the bound has no bounded cost, and a client could trigger it; the user cannot fix a short answer,
   so it is no user error (PRD-E2). The library sets no pgvector setting: a setting changes the app's own vector queries
-  too. The measurements are [decision 029](decisions/029-search-by-meaning.md).
+  too. The measurements are [decision 029](decisions/029-search-by-meaning.md); SQLite's are
+  [decision 030](decisions/030-search-by-meaning-on-sqlite.md).
 - **Priority:** should
 
 ### 4.6 Errors (E)
@@ -3113,11 +3133,17 @@ decides. Each difference is stated here; every other answer is the same.
   not in the `SyncTable` and `AsyncTable` Protocols. MongoDB has none: its neighbour query has no portable form.
   - **Between:** MongoDB, and the other backends
   - **Requirement:** PRD-D25, PRD-F49
-- A row without a vector (not yet embedded, NULL) or with a zero vector under cosine is left out of a search by meaning
-  even when it matches every filter, as it has no distance to rank it by, and `recordsFiltered` is never more than
-  `top_k`: the search keeps the nearest rows, not the matching ones.
+- A row without a vector (not yet embedded, NULL) or with a zero vector under cosine, and on SQLite one with an element
+  that is NaN, is left out of a search by meaning even when it matches every filter, as it has no distance to rank it
+  by, and `recordsFiltered` is never more than `top_k`: the search keeps the nearest rows, not the matching ones.
   - **Between:** A search by meaning and the other filters
   - **Requirement:** PRD-F49
+- On SQLite every search by meaning is exact and reads every row the filters leave: its time grows with them (about
+  0.1 s at 100,000 rows of 768 dimensions and 1.2 s at 1,000,000, warm), and from a cold disk a filter that SQLite
+  serves by an index can cost more than reading the whole table (decision 030). A table larger than the app can scan
+  per request belongs on PostgreSQL with pgvector.
+  - **Between:** A search by meaning and SQLite
+  - **Requirement:** PRD-C21
 - Above `max_exact_rows`, the nearest rows are the index's answer, as an exact answer's cost grows with the matching
   rows: any full answer can miss some of the true nearest
   rows, most under a filter that selects a region of the vectors (a mean of 65 to 86% kept in decision 029's region

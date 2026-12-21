@@ -1,12 +1,15 @@
 """Search by meaning on the SQL backend through the public API (PRD-D25, PRD-F49, PRD-O10, PRD-C21, PRD-C11, #553).
 
-Two parts. The first needs no vector database and runs on every leg, on SQLite in memory: `VectorSearch`'s refusals
-when it is built (PRD-D25), and the refusals of `fetch` and `fetch_sync` that come before any query (PRD-F49, and
-PRD-D25's other dialect). PRD-D25 orders them: the app's mistakes of PRD-F49 (`ranked` beside a query vector, a table
-without a vector column, the vector itself, the table's unique key) come before the `SchemaError` of another dialect,
-so that an app's own tests find them on SQLite too; a vector the rules accept reaches that refusal, and that is how
-the tests below tell an accepted vector from a refused one. The declaration check's refusals before any statement
-(PRD-D25: a table without `vector_search`, another dialect) run there too, SQLTable's and DjangoTable's, and so do
+Two parts. The first needs no vector database and runs on every leg, in memory: `VectorSearch`'s refusals when it is
+built (PRD-D25), and the refusals of `fetch` and `fetch_sync` that come before any query (PRD-F49, and PRD-D25's
+database without vectors). PRD-D25 orders them: the app's mistakes of PRD-F49 (`ranked` beside a query vector, a table
+without a vector column, the vector itself, the table's unique key) come before the `SchemaError` of a database the
+library runs no search by meaning on, and they are found on SQLite (which runs one through sqlite-vec since #640:
+tests/test_sql_vector_sqlite.py) before any statement; a vector the rules accept reaches the refusal of a database
+without vectors, which runs on a stand-in, SQLite's dialect under MySQL's name (`NoVectors`), and that is how the
+tests below tell an accepted vector from a refused one. The declaration check's refusals before any statement
+(PRD-D25: a table without `vector_search`, a database without vectors) run there too, SQLTable's and DjangoTable's
+(whose SQLite keeps refusing, #640), and so do
 the vector paths DjangoTable takes as child vectors and refuses when it is built (PRD-D26, over the models `Folder` and
 `Leaf`, whose tables are never created).
 
@@ -80,6 +83,9 @@ from sqlalchemy import event
 from sqlalchemy import func
 from sqlalchemy import select
 from sqlalchemy import text
+from sqlalchemy.dialects import registry
+from sqlalchemy.dialects.sqlite.aiosqlite import SQLiteDialect_aiosqlite
+from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
@@ -193,12 +199,45 @@ class Sessions:
     sent: list[str] = field(default_factory=list)
 
 
+class NoVectors(SQLiteDialect_pysqlite):
+    """SQLite's dialect under the name of a database the library runs no search by meaning on (MySQL, #640), so that
+    the refusal of such a database runs on every leg, in memory: a stand-in, as no leg's default run has another
+    driver. Nothing of it but its name is read before the refusal, and a statement sent fails as the missing table."""
+
+    name = 'mysql'
+    supports_statement_cache = True
+
+
+class AsyncNoVectors(SQLiteDialect_aiosqlite):
+    """`NoVectors` for aiosqlite."""
+
+    name = 'mysql'
+    supports_statement_cache = True
+
+
+registry.register('dtb_no_vectors.pysqlite', __name__, 'NoVectors')
+registry.register('dtb_no_vectors.aiosqlite', __name__, 'AsyncNoVectors')
+
+
 @pytest.fixture
 async def memory() -> Any:
     """`Sessions` on SQLite in memory: databases with no table, so a statement that ran is also the database's missing
     table."""
-    engine = create_engine('sqlite://')
-    async_engine = create_async_engine('sqlite+aiosqlite://')
+    async for sessions in sessions_on('sqlite://', 'sqlite+aiosqlite://'):
+        yield sessions
+
+
+@pytest.fixture
+async def no_vectors() -> Any:
+    """`Sessions` on a database without a search by meaning (`NoVectors`), in memory and with no table."""
+    async for sessions in sessions_on('dtb_no_vectors+pysqlite://', 'dtb_no_vectors+aiosqlite://'):
+        yield sessions
+
+
+async def sessions_on(url: str, async_url: str) -> AsyncIterator[Sessions]:
+    """`Sessions` on the engines of ``url`` and ``async_url``, closed and disposed at the end."""
+    engine = create_engine(url)
+    async_engine = create_async_engine(async_url)
     sessions = Sessions(Session(engine), AsyncSession(async_engine))
     event.listen(engine, 'before_cursor_execute', lambda *args: sessions.sent.append(args[2]))
     event.listen(async_engine.sync_engine, 'before_cursor_execute', lambda *args: sessions.sent.append(args[2]))
@@ -687,26 +726,30 @@ ACCEPTED = [
 ]
 
 
+#: What the refusal of a database without a search by meaning names: those that run one (#640)
+WITH_VECTORS = ('PostgreSQL', 'SQLite')
+
+
 @pytest.mark.parametrize(('vector', 'options'), ACCEPTED)
-async def test_a_query_vector_on_another_dialect_raises_before_any_query_naming_postgresql_with_pgvector(
-    memory: Sessions, vector: Callable[[], object], options: dict[str, Any]
+async def test_a_query_vector_on_a_database_without_vectors_raises_before_any_query_naming_those_with_them(
+    no_vectors: Sessions, vector: Callable[[], object], options: dict[str, Any]
 ):
-    """PRD-D25: on SQLite a query vector raises `SchemaError` before any statement, through `fetch_sync` and `fetch`,
-    with a message that names PostgreSQL with pgvector; and every vector the rules of PRD-F49 accept reaches that
-    refusal, with the same message as a plain list of floats, so it passed every rule first. Catches a query sent to a database without vectors (it fails
-    there as the missing table, or worse, as a query that runs), a message that leaves out what to use, and an
-    accepted vector refused: a tuple, an array of a numerical library, `Fraction`s, the largest magnitude, a zero
-    vector under a distance whose value is a number, under `vector_type='halfvec'` an element pgvector rounds into
-    halfvec's range or to a step above 0 (a bound of 65,504 applied before the rounding, or a zero test that compares
-    with half's smallest step, 5.96e-8, instead of rounding), and under `'vector'` halfvec's bounds applied to a
-    column that holds float4."""
+    """PRD-D25: on a database the library runs no search by meaning on (`NoVectors`, MySQL's name) a query vector
+    raises `SchemaError` before any statement, through `fetch_sync` and `fetch`, with a message that names the
+    databases that run one, PostgreSQL and SQLite (#640); and every vector the rules of PRD-F49 accept reaches that
+    refusal, with the same message as a plain list of floats, so it passed every rule first. Catches a query sent to a
+    database without vectors (it fails there as the missing table, or worse, as a query that runs), a message that
+    leaves out what to use (today's names PostgreSQL alone), and an accepted vector refused: a tuple, an array of a
+    numerical library, `Fraction`s, the largest magnitude, a zero vector under a distance whose value is a number, under
+    `vector_type='halfvec'` an element pgvector rounds into halfvec's range or to a step above 0 (a bound of 65,504
+    applied before the rounding, or a zero test that compares with half's smallest step, 5.96e-8, instead of
+    rounding), and under `'vector'` halfvec's bounds applied to a column that holds float4."""
     table = searching(**options)
-    plain = await refusals(table, memory, SchemaError, lambda: nearest([1.0, 2.0, 3.0]))
+    plain = await refusals(table, no_vectors, SchemaError, lambda: nearest([1.0, 2.0, 3.0]))
     for raised in plain:
-        assert 'PostgreSQL' in str(raised.value), str(raised.value)
-        assert 'pgvector' in str(raised.value), str(raised.value)
+        assert [name for name in WITH_VECTORS if name not in str(raised.value)] == [], str(raised.value)
     for raised, expected in zip(
-        await refusals(table, memory, SchemaError, lambda: nearest(vector())), plain, strict=True
+        await refusals(table, no_vectors, SchemaError, lambda: nearest(vector())), plain, strict=True
     ):
         assert str(raised.value) == str(expected.value)
 
@@ -717,16 +760,16 @@ def numpy_or_skip() -> Any:
 
 
 @pytest.mark.parametrize('dtype', ['float16', 'float32', 'float64', 'int64'])
-async def test_a_numpy_array_passes_as_its_floats_do(memory: Sessions, dtype: str):
+async def test_a_numpy_array_passes_as_its_floats_do(no_vectors: Sessions, dtype: str):
     """PRD-F49 (#570): a NumPy array of each scalar type NumPy registers as `numbers.Real` passes every rule through
-    `fetch_sync` and `fetch`, reaching SQLite's refusal of the dialect with the message a list of floats gets, though
-    the library imports no NumPy. `Floats` (`ACCEPTED`) holds the same for a stand-in on every leg; this one catches
-    a NumPy release whose scalar types no longer register as `numbers.Real` (float16 and int64 included), which would
-    refuse every NumPy array PRD-F49 accepts."""
+    `fetch_sync` and `fetch`, reaching the refusal of a database without vectors (`NoVectors`) with the message a list
+    of floats gets, though the library imports no NumPy. `Floats` (`ACCEPTED`) holds the same for a stand-in on every
+    leg; this one catches a NumPy release whose scalar types no longer register as `numbers.Real` (float16 and int64
+    included), which would refuse every NumPy array PRD-F49 accepts."""
     numpy = numpy_or_skip()
     table = searching()
-    plain = await refusals(table, memory, SchemaError, lambda: nearest([1.0, 2.0, 3.0]))
-    passed = await refusals(table, memory, SchemaError, lambda: nearest(numpy.array([1, 2, 3], dtype=dtype)))
+    plain = await refusals(table, no_vectors, SchemaError, lambda: nearest([1.0, 2.0, 3.0]))
+    passed = await refusals(table, no_vectors, SchemaError, lambda: nearest(numpy.array([1, 2, 3], dtype=dtype)))
     assert [str(each.value) for each in passed] == [str(each.value) for each in plain]
 
 
@@ -954,27 +997,35 @@ def checking(**options: Any) -> SQLTable:
 
 
 @pytest.mark.parametrize(
-    ('table', 'error', 'named'),
+    ('table', 'without_vectors', 'expected'),
     [
-        pytest.param(lambda: SQLTable(declared, ITEM_COLUMNS), TypeError, ('vector_search',), id='no vector_search'),
-        pytest.param(checking, SchemaError, ('PostgreSQL', 'pgvector'), id='another dialect'),
+        pytest.param(
+            lambda: SQLTable(declared, ITEM_COLUMNS), False, (TypeError, ('vector_search',)), id='no vector_search'
+        ),
+        pytest.param(checking, True, (SchemaError, WITH_VECTORS), id='a database without vectors'),
     ],
 )
 async def test_a_declaration_check_that_cannot_start_raises_before_any_statement(
-    memory: Sessions, table: Callable[[], SQLTable], error: type[Exception], named: tuple[str, ...]
+    memory: Sessions,
+    no_vectors: Sessions,
+    table: Callable[[], SQLTable],
+    without_vectors: bool,
+    expected: tuple[type[Exception], tuple[str, ...]],
 ):
-    """PRD-D25: `check_vector_search_sync` and `check_vector_search` on SQLite raise before any statement: a table
-    without `vector_search` raises `TypeError` naming it (before the dialect, so an app's own tests on SQLite find it),
-    and a declaration on another dialect than PostgreSQL raises `SchemaError` naming PostgreSQL with pgvector, read
-    from the dialect alone. Catches a check that returns True for a table with nothing to check (the adopter reads it
-    as verified), the dialect left to a catalogue query that fails as the database's own error, and a probe sent to
-    find the dialect."""
-    synced = raised(lambda: table().check_vector_search_sync(memory.session))
-    fetched = await raised_async(lambda: table().check_vector_search(memory.async_session))
+    """PRD-D25: `check_vector_search_sync` and `check_vector_search` raise before any statement: on SQLite a table
+    without `vector_search` raises `TypeError` naming it (so an app's own tests on SQLite find it), and on a database
+    the library runs no search by meaning on (`NoVectors`) a declaration raises `SchemaError` naming the databases
+    that run one, PostgreSQL and SQLite (#640), read from the dialect alone. Catches a check that returns True for a
+    table with nothing to check (the adopter reads it as verified), the dialect left to a catalogue query that fails
+    as the database's own error, a probe sent to find the dialect, and a message that names PostgreSQL alone."""
+    sessions = no_vectors if without_vectors else memory
+    error, named = expected
+    synced = raised(lambda: table().check_vector_search_sync(sessions.session))
+    fetched = await raised_async(lambda: table().check_vector_search(sessions.async_session))
     for each in (synced, fetched):
         assert isinstance(each, error), repr(each)
         assert [name for name in named if name not in str(each)] == [], str(each)
-    assert memory.sent == []
+    assert sessions.sent == []
 
 
 @pytest.mark.parametrize(

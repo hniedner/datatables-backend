@@ -109,6 +109,11 @@ from ._sqlalchemy.running import Waits
 from ._sqlalchemy.running import dialect_of
 from ._sqlalchemy.running import note_untested
 from ._sqlalchemy.running import statements_key
+from ._sqlalchemy.sqlite_vec import distance as sqlite_distance
+from ._sqlalchemy.sqlite_vec import drawn_keys
+from ._sqlalchemy.sqlite_vec import exact_draw
+from ._sqlalchemy.sqlite_vec import in_draw as sqlite_in_draw
+from ._sqlalchemy.sqlite_vec import unanswered
 from ._sqlalchemy.stored import Expr
 from ._sqlalchemy.stored import RowsSelect
 from ._sqlalchemy.stored import as_stored
@@ -448,11 +453,13 @@ class SQLTable:
                 ``query_vector`` holds another number of elements than ``dimensions``, an element that is NaN,
                 infinite or larger in magnitude than 3.4028235e38, or is the zero vector under cosine; or either is
                 given and the table's unique key has several columns.
-            SchemaError: ``query_vector`` is given on a database other than PostgreSQL, after every mistake above.
+            SchemaError: ``query_vector`` is given on a database other than PostgreSQL with pgvector or SQLite with
+                sqlite-vec, or on SQLite beside what only pgvector has (``extension_schema``, ``vector_type='halfvec'``,
+                ``inner_product``), child vectors or a ``query_text``; after every mistake above.
         """
         waits = AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         text = self._query_text(query_text, query_vector, ranked)
-        vector = self._query_vector(query_vector, ranked, source)
+        vector = self._query_vector(query_vector, ranked, source, text=text)
         keys = self._ranked(ranked, source)
         return await self._fetch(params, waits, scope, (keys, vector, text))
 
@@ -481,7 +488,7 @@ class SQLTable:
             require_sync_store(self._total_cache)
         waits = SyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         text = self._query_text(query_text, query_vector, ranked)
-        vector = self._query_vector(query_vector, ranked, source)
+        vector = self._query_vector(query_vector, ranked, source, text=text)
         keys = self._ranked(ranked, source)
         return drive(self._fetch(params, waits, scope, (keys, vector, text)))
 
@@ -516,21 +523,22 @@ class SQLTable:
         vectors = self._vectors, self._child is not None
         return drive(check_vector(SyncSQL(source, self._source), self._vector_search, vectors))
 
-    def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> Query | None:
+    def _query_vector(
+        self, vector: object, ranked: object, source: AsyncSource | SyncSource, *, text: str | None
+    ) -> Query | None:
         """The app's query vector as floats, with the table's declaration (PRD-F49): the app's mistakes first, the
-        vector's and then the key column's, so that its own tests on SQLite find them, and then the database
-        (PRD-D25)."""
+        vector's and then the key column's, so that its own tests on SQLite find them, and then what the database
+        cannot answer (PRD-D25, ``unanswered``), the query ``text`` beside it included."""
         if vector is None:
             return None
         checked = query_vector(vector, self._vector_search, ranked=ranked is not None)
         dialect = dialect_of(source, self._source)
         _ = ranked_key(ranked_key_column(self._tie_breakers, 'query_vector'), dialect, 'query_vector')
-        if dialect.name != 'postgresql':
-            raise SchemaError(
-                f'query_vector needs PostgreSQL with pgvector, and this table reads a {dialect.name} database: a '
-                'search by meaning runs where the vectors are stored. Elsewhere, find the nearest rows in the store '
-                'that holds the vectors and pass their keys as ranked.'
-            )
+        declaration = checked[0]
+        child, fused_text = self._child is not None, text is not None
+        refusal = unanswered(dialect.name, declaration, child=child, text=fused_text, subject='query_vector')
+        if refusal is not None:
+            raise SchemaError(refusal)
         return checked
 
     def _query_text(self, text: object, vector: object, ranked: object) -> str | None:
@@ -713,7 +721,7 @@ class SQLTable:
         page = None
         if length:
             keyed = rows.where(self._in_draw(dialect))
-            key = ranked_key(self._tie_breakers[0], dialect, 'query_vector').column.label(_RANKED_KEY)
+            key = self._drawn_key(dialect).label(_RANKED_KEY)
             page = (
                 self._ordered(keyed, request, dialect).offset(start).limit(length)
                 if request.order
@@ -783,7 +791,9 @@ class SQLTable:
         them, since an index returns rows slightly out of distance order (``own_draws``). Under child vectors both draw
         the rows' child rows, joined on the key (the child's ``parent_key``), and group them to rows, the other taking
         ``max_exact_rows`` child rows (``child_draws``, PRD-D26). Rows without a vector are left out of both, so the
-        exact draw computes no distance for them."""
+        exact draw computes no distance for them. On SQLite the draw is ``_sqlite_nearest``'s."""
+        if dialect.name == 'sqlite':
+            return self._sqlite_nearest(vector, rows, request, dialect, window)
         declaration = vector[0]
         key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
         vectors = self._vectors.columns[declaration.field]
@@ -813,6 +823,30 @@ class SQLTable:
             capped_at=None if child is None else declaration.exact_up_to,
         )
 
+    def _sqlite_nearest(
+        self, vector: Query, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int]
+    ) -> Nearest:
+        """A query vector's draw on SQLite with sqlite-vec (PRD-F49, PRD-C21, decision 030): exact at every size, so
+        no count decides it and ``max_exact_rows`` changes nothing; the rows with a vector the filters leave, their
+        keys as the driver reads them (``_drawn_key``) and their distance (``sqlite_vec.distance``), the ``top_k``
+        nearest, a NULL distance last and dropped when read (``exact_draw``)."""
+        declaration = vector[0]
+        vectors = self._vectors.columns[declaration.field]
+        computed = sqlite_distance(vector, vectors)
+        drawn = rows.with_only_columns(self._drawn_key(dialect).label('k'), computed.label('d')).where(
+            vectors.is_not(None)
+        )
+        draw = exact_draw(drawn, declaration.top_k)
+        exact_up_to = declaration.exact_up_to
+        field = declaration.field
+        return Nearest(None, exact_up_to, draw, draw, window, not request.order, declaration.top_k, field, '')
+
+    def _drawn_key(self, dialect: Dialect) -> Expr:
+        """The key column as a draw reads it and the page reads it back: as the driver reads it on SQLite, where the
+        keys go back as one JSON array (``sqlite_vec.in_draw``), else in the type it stores (PRD-F49)."""
+        key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
+        return key.raw if dialect.name == 'sqlite' else key.column
+
     def _with_text(self, nearest: Nearest, rows: RowsSelect, dialect: Dialect, text: str | None) -> Nearest:
         """``nearest`` with the text half of a query text over ``rows`` (PRD-F50): the keys of the rows its full-text
         query matches, best score first, a tie by the key, at most ``top_k``, the text bound as ``QUERY_TEXT``; as it
@@ -827,8 +861,10 @@ class SQLTable:
     def _in_draw(self, dialect: Dialect) -> ColumnElement[bool]:
         """The rows whose key is among a draw's keys, bound as ``NEAREST_KEYS`` when the statement runs: one array in
         the type the key column stores (a ``text[]`` against a ``CHAR(n)`` column compares as text and loses a padded
-        key)."""
+        key). On SQLite one JSON array (``sqlite_vec.in_draw``)."""
         key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
+        if dialect.name == 'sqlite':
+            return sqlite_in_draw(key.column)
         array = ARRAY(without_collation(key.stored))
         return key.column == any_(sql_cast(bindparam(NEAREST_KEYS, type_=array), array))
 
@@ -1132,7 +1168,10 @@ async def _drawn_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:
 
 async def _nearest_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:
     """The keys of a query vector's nearest rows, nearest first (PRD-F49): the exact draw when at most
-    ``exact_up_to`` rows with a vector match, else the one an index serves (PRD-C21)."""
+    ``exact_up_to`` rows with a vector match, else the one an index serves (PRD-C21); without a count (SQLite), the
+    exact draw at every size, its rows without a distance dropped (``drawn_keys``)."""
+    if nearest.counted is None:
+        return drawn_keys(cast('Sequence[tuple[object, object]]', (await waits.execute(nearest.exact)).all()))
     matching = (await waits.execute(nearest.counted)).scalar_one()
     if matching <= nearest.exact_up_to:
         return (await waits.execute(nearest.exact)).scalars().all()
