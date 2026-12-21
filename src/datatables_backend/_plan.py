@@ -798,7 +798,7 @@ def plan(
     return Plan(filters=filters, order=tuple(order), last_pane=last_pane, ranked=ranked)
 
 
-def _resolved(requested: DTColumn, declared: Mapping[str, Column]) -> str:
+def resolved_name(requested: DTColumn, declared: Mapping[str, Column]) -> str:
     """The name of the declared column a request column is: the one its ``name`` names, else the one its ``data``
     names (PRD-P15). With neither declared, its own key, which no declared column has."""
     for name in (requested.name, requested.data):
@@ -817,7 +817,7 @@ def _by_origin(params: DTParams, declared: Mapping[str, Column]) -> Mapping[str,
     for requested in params.columns:
         if requested.data and requested.data not in seen:
             seen.add(requested.data)
-            if (column := declared.get(_resolved(requested, declared))) is not None:
+            if (column := declared.get(resolved_name(requested, declared))) is not None:
                 found[requested.data] = column
     return found
 
@@ -912,7 +912,7 @@ def _column_filter(
 ) -> Filter | Group | None:
     """The filter of one column search. It checks the control characters and the bounds first, since they come before
     every refusal of step 4 (PRD-E3), then the column."""
-    if isinstance(part, _FixedTerm) and _control_character([part.value]):
+    if isinstance(part, _FixedTerm) and has_control_character([part.value]):
         raise mistake('datatables_control_character', FIXED_CONTROL_CHARACTER, declared.get(key))
     _no_control_character([part.value, *(part.multi_values or [])], declared.get(key))
     _within_the_bounds_of(part, declared.get(key), describe)  # before step 4 can hide them
@@ -1125,7 +1125,7 @@ def _query_text_taken(text: object, *, declared: bool) -> None:
 def refused_query_text(text: str) -> bool:
     """Whether the user's text is refused as the search text is: a control character, or more than
     ``MAX_VALUE_LENGTH`` code points (``check_query_text``), which wins over its being empty once trimmed."""
-    return _control_character([text]) or len(text) > MAX_VALUE_LENGTH
+    return has_control_character([text]) or len(text) > MAX_VALUE_LENGTH
 
 
 def check_query_text(text: str | None) -> None:
@@ -1133,7 +1133,7 @@ def check_query_text(text: str | None) -> None:
     character, or more than ``MAX_VALUE_LENGTH`` code points; none without a text. Raise inside ``Mistakes.part``."""
     if text is None:
         return
-    if _control_character([text]):
+    if has_control_character([text]):
         raise mistake('datatables_control_character', SEARCH_CONTROL_CHARACTER)
     if len(text) > MAX_VALUE_LENGTH:
         raise mistake('datatables_value_too_long', SEARCH_TOO_LONG)
@@ -1353,7 +1353,7 @@ def _group_part(
     """A grouped search: the global search's rules over the request columns it lists, each once (PRD-F46). A column
     the server did not declare, or declares unsearchable, is refused as a column search on it is (PRD-F41), once the
     term is known to add something; the request's ``searchable`` is not read, since the server decides."""
-    keys = dict.fromkeys(_resolved(params.columns[index], declared) for index in group.columns)
+    keys = dict.fromkeys(resolved_name(params.columns[index], declared) for index in group.columns)
     listed = [declared.get(key) for key in keys]
 
     def offered() -> None:
@@ -1375,7 +1375,7 @@ def _smart_search(
     of a hooked column; none for text with no word. ``control_character`` and ``no_column`` are the reasons of those
     two refusals; ``offered`` raises the refusal of a column the search may not be on. Raises the user's mistakes."""
     text = search.value
-    if _control_character([text]):
+    if has_control_character([text]):
         raise mistake('datatables_control_character', control_character)
     if len(text) > MAX_VALUE_LENGTH:  # before every refusal of step 4 that would hide it (PRD-E3)
         raise mistake('datatables_value_too_long', SEARCH_TOO_LONG)
@@ -1397,7 +1397,7 @@ def _searchable_columns(
     for requested in params.columns:
         # A column the server did not declare takes no part, like one that only renders: refusing it would
         # fail every search of a table that shows such a column
-        column = declared.get(_resolved(requested, declared)) if requested.searchable else None
+        column = declared.get(resolved_name(requested, declared)) if requested.searchable else None
         # Nor does a column the backend cannot search for text: a boolean on every backend ("true" as search
         # text is nothing a user reads in the cell), a number or a date on OpenSearch
         if column is not None and column.searchable and describe(column).searched and column.name not in covered:
@@ -1538,7 +1538,7 @@ def _idle_text(search: Search, column: Column | None) -> bool:
         return not search.value
     if not search.value.strip(_SPACES):
         return True
-    if _control_character([search.value]):  # `!` and a tab reduce to no word, yet must be refused (PRD-F15)
+    if has_control_character([search.value]):  # `!` and a tab reduce to no word, yet must be refused (PRD-F15)
         return False
     return (column is None or column.search_value is None) and not _words(search.value)
 
@@ -1588,7 +1588,7 @@ def _column_parts(
     read."""
     held: list[tuple[str, Search | BuilderCriterion]] = []
     for requested in params.columns:
-        key = _resolved(requested, declared)
+        key = resolved_name(requested, declared)
         searches = [requested.search, *(_FixedTerm(value=fixed.term) for fixed in requested.search.fixed)]
         held.extend((key, search) for search in searches if _is_search(search, declared.get(key)))
         held.extend(_control_entries(requested, declared))
@@ -1605,7 +1605,7 @@ def _control_entries(
     """The filters a column's ColumnControl holds, in the order PRD-E3 reads them: its search, then its list."""
     held: list[tuple[str, Search | BuilderCriterion]] = []
     control = requested.columnControl
-    key = _resolved(requested, declared)
+    key = resolved_name(requested, declared)
     if control.search.logic in ('', 'contains'):
         contains = Search(value=control.search.value)
         if _is_search(contains, declared.get(key)):
@@ -1714,7 +1714,7 @@ def _order_entry(
     Skipped: an entry on a column that only renders (no name, or ``function``, how DataTables sends a function
     ``data``, unless the server declares that name), and one the request marks unorderable on a name the server did
     not declare or declares unorderable."""
-    column = declared.get(_resolved(requested, declared))
+    column = declared.get(resolved_name(requested, declared))
     if column is None:
         nameless = not requested.name and requested.data in (None, '', 'function')
         if nameless or not requested.orderable:
@@ -1745,7 +1745,7 @@ def _filterable(column: Column | None) -> Column:
     return column
 
 
-def _control_character(texts: Iterable[str]) -> bool:
+def has_control_character(texts: Iterable[str]) -> bool:
     """Whether a value the request reads holds a control character (Unicode category Cc) other than LF and CR."""
     return any(unicodedata.category(char) == 'Cc' and char not in '\n\r' for text in texts for char in text)
 
@@ -1753,7 +1753,7 @@ def _control_character(texts: Iterable[str]) -> bool:
 def _no_control_character(texts: Iterable[str], column: Column | None) -> None:
     """No value of a column's filter holds a control character. ``column`` is the declared column the filter is on,
     which the reason names; None for a name the server did not declare, which it never does."""
-    if _control_character(texts):
+    if has_control_character(texts):
         where = f'The filter on "{column.name}"' if column else 'A column filter'
         raise mistake(
             'datatables_control_character',
@@ -2185,7 +2185,7 @@ def _plain_text_search(search: Search, column: Column, able: Capabilities) -> Fi
     this is called, so the text holds a word here, or, on a hooked column (PRD-D17), is not spaces only."""
     if column.search_value is not None:  # before the words: its text has no grammar, only a whole value (PRD-D17)
         # Python's strip is Unicode White_Space for admitted text: the characters it adds (U+001C to U+001F) are
-        # control characters, which `_control_character` refuses
+        # control characters, which `has_control_character` refuses
         whole = search.value.strip()
         return TextEquals(column, _hooked(column, whole)) if whole else None
     single = _single_value(search.value, column, able)
@@ -2306,7 +2306,7 @@ def _split_on_bars(body: str, alone: bool) -> list[str] | None:
         if char == _BAR:
             _keep(values, current)
             current = []
-        elif len(current) <= MAX_VALUE_LENGTH or _control_character([char]):
+        elif len(current) <= MAX_VALUE_LENGTH or has_control_character([char]):
             current.append(char)
     _keep(values, current)
     return values
@@ -2401,7 +2401,7 @@ def listing(params: DTParams, columns: Sequence[Column], *, builder: bool) -> Li
     """The option lists of the request: SearchPanes' when it holds ``searchPanes_options``, ColumnControl's always, as
     its requests do not say which columns have one, and SearchBuilder's when the table is built with ``builder``."""
     declared = {column.name: column for column in columns}
-    resolved = [(requested, declared.get(_resolved(requested, declared))) for requested in params.columns]
+    resolved = [(requested, declared.get(resolved_name(requested, declared))) for requested in params.columns]
     by_data = _listed((requested.data, column) for requested, column in resolved)
     # ColumnControl's search is its request column's own, named by no key: the first listed column of a key wins
     listed = [(requested, column) for requested, column in resolved if column is not None and column.options]
