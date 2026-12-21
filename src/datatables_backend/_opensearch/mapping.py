@@ -240,9 +240,15 @@ def fits(index: str, columns: Sequence[Column], key: Sequence[Column], answer: o
         )
     fields = cast('FieldCaps', body.get('fields') or {})
     if found := _mismatches(columns, key, fields, elastic=elastic):
-        listed = '\n'.join(f'- {problem}' for problem in found)
-        raise SchemaError(f'The mapping of "{index}" does not fit the declaration:\n{listed}')
+        raise unfit(index, 'the declaration', found)
     return True
+
+
+def unfit(index: str, declared: str, problems: list[str]) -> SchemaError:
+    """The ``SchemaError`` that lists each of ``problems`` between the mapping of ``index`` and what is
+    ``declared``."""
+    listed = '\n'.join(f'- {problem}' for problem in problems)
+    return SchemaError(f'The mapping of "{index}" does not fit {declared}:\n{listed}')
 
 
 def _mismatches(columns: Sequence[Column], key: Sequence[Column], fields: FieldCaps, *, elastic: bool) -> list[str]:

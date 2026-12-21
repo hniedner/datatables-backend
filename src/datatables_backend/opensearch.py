@@ -12,7 +12,6 @@ names).
 from __future__ import annotations
 
 from collections.abc import Awaitable
-from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -61,8 +60,6 @@ from ._opensearch.declaration import held_column
 from ._opensearch.lists import ListBody
 from ._opensearch.lists import Terms
 from ._opensearch.lists import bucket_value
-from ._opensearch.mapping import ELASTIC_FIELD_CAPS_PRIVILEGE
-from ._opensearch.mapping import FIELD_CAPS_PRIVILEGE
 from ._opensearch.mapping import fits
 from ._opensearch.mapping import mapped_fields
 from ._opensearch.mapping import not_checked
@@ -85,20 +82,14 @@ from ._opensearch.vector import engine_full_text
 from ._opensearch.vector import engine_vector
 from ._opensearch.vector import text_query
 from ._opensearch.vector import within_ids
-from ._opensearch.vector_check import ELASTICSEARCH
 from ._opensearch.vector_check import NOT_ASKED
-from ._opensearch.vector_check import OPENSEARCH
-from ._opensearch.vector_check import UNCHECKED
-from ._opensearch.vector_check import Engine
+from ._opensearch.vector_check import VectorCheck
+from ._opensearch.vector_check import VectorRead
 from ._opensearch.vector_check import engine_of
-from ._opensearch.vector_check import parent_paths
-from ._opensearch.vector_check import path_findings
-from ._opensearch.vector_check import shape_text
-from ._opensearch.vector_check import unreported_by_index
-from ._opensearch.vector_check import vector_mappings
-from ._opensearch.vector_check import vector_mismatch
-from ._opensearch.vector_check import vector_shape
-from ._opensearch.vector_check import version_warning
+from ._opensearch.vector_check import path_caps
+from ._opensearch.vector_check import path_caps_async
+from ._opensearch.vector_check import vector_fits
+from ._opensearch.vector_check import vector_not_checked
 from ._plan import MAX_OPTIONS
 from ._plan import Counted
 from ._plan import Filter
@@ -154,7 +145,6 @@ from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import InvalidFilterError
 from .protocol import PartialResultError
-from .protocol import SchemaError
 from .rows import RowHooks
 from .rows import check_row_hooks
 
@@ -758,18 +748,16 @@ class SearchTable:
                 ``nested_vectors`` does not name, or ``nested_vectors`` naming an object field, and on either engine a
                 nested field inside another.
         """
-        declaration, engine = self._vector_declared(), engine_of(client)
+        check = self._vector_check(client)
         try:
-            answer = await cast('Awaitable[object]', _ask_field_mapping(client, self._index, declaration.field))
+            answer = await cast('Awaitable[object]', _ask_field_mapping(client, self._index, check.declaration.field))
         except Exception as error:
             if not forbidden(error):
                 raise
-            return self._vector_not_checked(engine)
-        caps = await self._path_caps_async(client, declaration.field, engine)
-        version = NOT_ASKED
-        if self._nested is not None and engine is OPENSEARCH:
-            version = await ask_info_async(client)
-        return self._vector_fits(engine, declaration, answer, caps, version)
+            return vector_not_checked(check)
+        caps = await path_caps_async(client, check)
+        version = await ask_info_async(client) if check.asks_version else NOT_ASKED
+        return vector_fits(check, VectorRead(answer, caps, version))
 
     def check_vector_search_sync(self, client: VectorMappingClient, /) -> bool:
         """``check_vector_search`` with a sync client (``OpenSearch``).
@@ -781,134 +769,25 @@ class SearchTable:
             TypeError: as ``check_vector_search`` raises it.
             SchemaError: as ``check_vector_search`` raises it.
         """
-        declaration, engine = self._vector_declared(), engine_of(client)
+        check = self._vector_check(client)
         try:
-            answer = _ask_field_mapping(client, self._index, declaration.field)
+            answer = _ask_field_mapping(client, self._index, check.declaration.field)
         except Exception as error:
             if not forbidden(error):
                 raise
-            return self._vector_not_checked(engine)
-        caps = self._path_caps(client, declaration.field, engine)
-        version = ask_info(client) if self._nested is not None and engine is OPENSEARCH else NOT_ASKED
-        return self._vector_fits(engine, declaration, answer, caps, version)
+            return vector_not_checked(check)
+        caps = path_caps(client, check)
+        version = ask_info(client) if check.asks_version else NOT_ASKED
+        return vector_fits(check, VectorRead(answer, caps, version))
 
-    def _vector_declared(self) -> VectorSearch:
-        """The table's ``vector_search``, which the check reads the mapping for."""
+    def _vector_check(self, client: object) -> VectorCheck:
+        """The check of the table's ``vector_search`` with ``client``, whose engine it reads the mapping of."""
         if self._vector_search is None:
             raise TypeError(
                 'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
                 'dimensions) to SearchTable, or do not call it.'
             )
-        return self._vector_search
-
-    def _vector_not_checked(self, engine: Engine) -> bool:
-        """Log that the server refused (403) to read the vector field's mapping, naming the index and the privilege
-        ``engine`` asks for it."""
-        log.warning(
-            'datatables_vector_search_check: the server refused (403) to read the mapping of "%s", so vector_search '
-            'is not checked against it. The user may lack %s, or may not reach that index.',
-            self._index,
-            engine.privilege,
-            extra={'index': self._index, 'privilege': engine.privilege},
-        )
-        return False
-
-    def _path_caps(self, client: object, field: str, engine: Engine) -> object:
-        """The ``field_caps`` answer on the object fields of a dotted ``field``'s path (PRD-D26): None for a field
-        without a dot, ``UNCHECKED`` when they cannot be read (``_path_asked``, ``_path_refused``)."""
-        if not (parents := parent_paths(field)):
-            return None
-        if (asked := self._path_asked(client, parents)) is None:
-            return UNCHECKED
-        try:
-            return asked()
-        except Exception as error:
-            return self._path_refused(error, engine)
-
-    async def _path_caps_async(self, client: object, field: str, engine: Engine) -> object:
-        """``_path_caps`` with an async client."""
-        if not (parents := parent_paths(field)):
-            return None
-        if (asked := self._path_asked(client, parents)) is None:
-            return UNCHECKED
-        try:
-            return await cast('Awaitable[object]', asked())
-        except Exception as error:
-            return self._path_refused(error, engine)
-
-    def _path_asked(self, client: object, parents: list[str]) -> Callable[[], object] | None:
-        """The call that reads the types of a dotted vector field's ``parents`` with the client's ``field_caps``
-        (PRD-D26); None, after a WARNING that the path is not checked, for a client without it."""
-        if not callable(getattr(client, 'field_caps', None)):
-            log.warning(
-                'datatables_vector_search_check: the client has no field_caps, so the path of the vector field in '
-                '"%s" is not checked: on OpenSearch a nested field on it needs nested_vectors.',
-                self._index,
-                extra={'index': self._index},
-            )
-            return None
-        # an object field is answered only under a pattern: `chunks` alone gets no entry (MEASURED on 3.10.0, #615)
-        return lambda: ask_field_caps(cast('MappingClient', client), self._index, [f'{parents[0]}*'])
-
-    def _path_refused(self, error: Exception, engine: Engine) -> object:
-        """``UNCHECKED`` after a WARNING when the server refused (403) to read the path's types, which leaves the
-        rest of the check to run; any other error is raised."""
-        if not forbidden(error):
-            raise error
-        privilege = ELASTIC_FIELD_CAPS_PRIVILEGE if engine is ELASTICSEARCH else FIELD_CAPS_PRIVILEGE
-        log.warning(
-            'datatables_vector_search_check: the server refused (403) to read the field types of "%s", so the path of '
-            'the vector field is not checked. The user may lack %s.',
-            self._index,
-            privilege,
-            extra={'index': self._index, 'privilege': privilege},
-        )
-        return UNCHECKED
-
-    def _vector_fits(
-        self, engine: Engine, declaration: VectorSearch, answer: object, caps: object, version: object
-    ) -> bool:
-        """Log each WARNING of the mapping's ``answer``, for a dotted field of its path's types in ``caps``
-        (``path_findings``; ``UNCHECKED`` when they could not be read, None for a field without a path), and under
-        ``nested_vectors`` on OpenSearch of the server's ``version`` (``version_warning``), then raise
-        ``SchemaError`` listing every finding against ``declaration``; True when there is neither."""
-        mappings = vector_mappings(answer, declaration.field)
-        if not mappings:
-            raise SchemaError(
-                f'No index matches "{self._index}", so its vector field cannot be checked. Name an index, an alias or '
-                'a pattern that matches one.'
-            )
-        errors = self._vector_errors(engine, declaration, mappings)
-        unchecked = unreported_by_index(engine, declaration.field, mappings)
-        mapped = {index for index, mapping in mappings.items() if mapping is not None}
-        path_errors, path_warnings = path_findings(engine, declaration, (self._nested, mapped), caps)
-        errors.extend(path_errors)
-        if (older := version_warning(version)) is not None:
-            path_warnings.append(older)
-        for warning in path_warnings:
-            log.warning('datatables_vector_search_check: %s', warning, extra={'vector_field': declaration.field})
-        if errors:
-            listed = '\n'.join(f'- {problem}' for problem in errors)
-            raise SchemaError(f'The mapping of "{self._index}" does not fit vector_search:\n{listed}')
-        return not unchecked and not path_warnings and caps is not UNCHECKED
-
-    def _vector_errors(
-        self, engine: Engine, declaration: VectorSearch, mappings: Mapping[str, Mapping[str, object] | None]
-    ) -> list[str]:
-        """Every finding against ``declaration`` in the vector field's ``mappings``, by index, and one for a field
-        mapped two ways across them."""
-        errors = [
-            problem
-            for index, mapping in mappings.items()
-            for problem in vector_mismatch(engine, declaration, index, mapping)
-        ]
-        if len({vector_shape(engine, mapping) for mapping in mappings.values()}) > 1:
-            each = '; '.join(f'"{index}" {shape_text(engine, mapping)}' for index, mapping in mappings.items())
-            errors.append(
-                f'"{declaration.field}" is mapped two ways across the indices of "{self._index}" ({each}): map it '
-                'alike in each.'
-            )
-        return errors
+        return VectorCheck(self._index, self._vector_search, self._nested, engine_of(client))
 
     # -- building ---------------------------------------------------------------------------------------------------
 
