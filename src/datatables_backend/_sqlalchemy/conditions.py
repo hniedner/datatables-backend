@@ -1,0 +1,648 @@
+"""A plan's filters as SQL conditions, each number as its column compares it (PRD-F25)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from collections.abc import Container
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import UTC
+from datetime import date
+from datetime import datetime
+from decimal import Decimal
+import ipaddress
+import math
+import re
+from typing import TYPE_CHECKING
+from typing import assert_never
+from typing import cast
+from typing import override
+import uuid
+
+from sqlalchemy import Boolean
+from sqlalchemy import Date
+from sqlalchemy import DateTime
+from sqlalchemy import Enum
+from sqlalchemy import Float
+from sqlalchemy import Integer
+from sqlalchemy import Numeric
+from sqlalchemy import String
+from sqlalchemy import Time
+from sqlalchemy import Uuid
+from sqlalchemy import and_
+from sqlalchemy import cast as sql_cast
+from sqlalchemy import false
+from sqlalchemy import func
+from sqlalchemy import literal
+from sqlalchemy import not_
+from sqlalchemy import or_
+from sqlalchemy import type_coerce
+from sqlalchemy.dialects.mssql import DATETIMEOFFSET
+from sqlalchemy.dialects.oracle import BINARY_DOUBLE
+from sqlalchemy.dialects.oracle import BINARY_FLOAT
+from sqlalchemy.dialects.postgresql import INTERVAL
+from sqlalchemy.sql import operators
+from sqlalchemy.sql.elements import ClauseElement
+from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.types import NullType
+from sqlalchemy.types import TypeDecorator
+from sqlalchemy.types import TypeEngine
+
+from .._plan import AnyEquals
+from .._plan import AnyOneOf
+from .._plan import Bound
+from .._plan import Comparison
+from .._plan import Contains
+from .._plan import Days
+from .._plan import Empty
+from .._plan import Equals
+from .._plan import Filter
+from .._plan import Not
+from .._plan import NumberOneOf
+from .._plan import OneOf
+from .._plan import Part
+from .._plan import Range
+from .._plan import by_kind
+from .._plan import day_bounds
+from .._plan import filter_needs
+from .._plan import folds
+from .._plan import mistake
+from .._plan import without_trailing_zeros
+from .functions import DayStart
+from .functions import cast_text
+from .functions import day_text
+from .functions import number_text
+from .functions import utc
+from .functions import utc_midnight
+from .stored import Expr
+from .stored import integer_range
+from .stored import is_integer
+from .stored import python_type_of
+from .stored import stored_type
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Dialect
+
+    from ..columns import Column
+    from ..columns import ColumnType
+
+#: A number as a column compares it (``_number``): a Python value, or a bound parameter that carries its own type
+type _Compared = int | float | Decimal | Expr
+
+#: The digits SQL Server's decimal type holds at most. Its ODBC driver refuses to bind a longer number (measured)
+_MSSQL_DECIMAL_DIGITS = 38
+#: The most digits a DuckDB DECIMAL holds
+_DUCKDB_DECIMAL_DIGITS = 38
+#: What an Oracle NUMBER holds, and so what python-oracledb binds as one (a float too): a size below 1e126, none
+#: nearer to zero than 1e-130 but zero itself, and 40 significant digits (MEASURED, python-oracledb 26.2.0, thin mode)
+_ORACLE_NUMBER_BELOW = Decimal('1e126')
+_ORACLE_NUMBER_FROM = Decimal('1e-130')
+_ORACLE_NUMBER_DIGITS = 40
+
+
+def _escape_like(value: str, dialect: Dialect) -> str:
+    """``value`` with LIKE's wildcards escaped by ``\\``: ``%``, ``_``, and ``[`` (a character class on SQL Server)
+    except on Oracle, which refuses an escape before any character but ``%``, ``_`` and the escape (ORA-01424)."""
+    escaped = value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    return escaped if dialect.name == 'oracle' else escaped.replace('[', '\\[')
+
+
+def _is_text(column: Expr) -> bool:
+    """Whether the column holds text: a string type, or one whose values read as ``str`` itself. A subclass of ``str``
+    is no text type's (PostgreSQL's ``BIT`` reads as SQLAlchemy's ``BitString``, and compares with no text), and a
+    ``TypeDecorator`` without ``python_type`` is not assumed to hold text."""
+    return isinstance(column.type, String) or python_type_of(column.type) is str
+
+
+def filter_condition(node: Filter, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
+    """One condition on its column, built by the family of its kind (``by_kind``).
+
+    Raises:
+        InvalidFilterError: a number of the condition is one the column cannot be compared with (``_number``).
+    """
+    return by_kind(
+        node,
+        lambda wrapper: _wrapper_condition(wrapper, column, dialect),
+        lambda text: _text_condition(text, column, dialect),
+        lambda values: _values_condition(values, column, dialect),
+        lambda ranged: _range_condition(ranged, column, dialect),
+    )
+
+
+def _wrapper_condition(node: Not | Empty, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
+    match node:
+        case Not():
+            negated = not_(filter_condition(node.node, column, dialect))
+            # NULL is not equal to, does not contain and is not between anything, so it passes every negative
+            # condition (PRD-F37), where SQL's own NOT would drop it. "Not empty" is the one it does not pass
+            return negated if isinstance(node.node, Empty) else or_(negated, column.is_(None))
+        case Empty():
+            return empty_condition(column, node.type, dialect)
+        case _:  # pragma: no cover  # unreachable, as in filter_condition
+            assert_never(node)
+
+
+def _text_condition(node: Contains | Part, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
+    match node:
+        case Contains():
+            return _contains_condition(node, column, dialect)
+        case Part():
+            return _part_condition(node, column, dialect)
+        case _:  # pragma: no cover  # unreachable, as in filter_condition
+            assert_never(node)
+
+
+def _values_condition(node: AnyEquals | AnyOneOf, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
+    match node:
+        case Equals():
+            return _equals_condition(node, column, dialect)
+        case OneOf():
+            return _list_condition(node, column, dialect)
+        case _:  # pragma: no cover  # unreachable, as in filter_condition
+            assert_never(node)
+
+
+def _contains_condition(node: Contains, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
+    pattern = f'%{_escape_like(node.value, dialect)}%'
+    sql_type = stored_type(column)
+    if isinstance(sql_type, Date | DateTime):
+        return day_text(utc(column) if _aware(sql_type) else column).ilike(pattern, escape='\\')
+    return _text(column).ilike(pattern, escape='\\')
+
+
+def _part_condition(node: Part, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
+    escaped = _escape_like(node.value, dialect)
+    pattern = {'any': f'%{escaped}%', 'start': f'{escaped}%', 'end': f'%{escaped}'}[node.where]
+    return _text(column).ilike(pattern, escape='\\')
+
+
+def _equals_condition(node: AnyEquals, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
+    if node.type == 'number':
+        if _left_out(column, node.value):
+            return false()
+        return column == _number(column, node.value, node.column, dialect, listed=False)
+    if node.type == 'boolean':
+        return column == _boolean(column, node.value)
+    # The value is folded by the database too: Python lowers letters that SQLite's lower() leaves alone
+    if _folds(node.column, column):
+        return _lower(column) == func.lower(node.value)
+    compared, labels = _as_sent(node.column, column, dialect)
+    sent = _typed(node.column, column, node.value, listed=False)
+    return compared == sent if labels is None or node.value in labels else false()
+
+
+def _list_condition(node: AnyOneOf, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
+    values: Sequence[object]
+    if node.type == 'number':
+        values = [
+            value if _left_out(column, value) else _number(column, value, node.column, dialect, listed=True)
+            for value in node.values
+        ]
+    elif node.type == 'boolean':
+        values = [_boolean(column, value) for value in node.values]
+    else:
+        values = node.values
+    return _one_of(node, column, values, dialect)
+
+
+def _range_condition(node: Range | Days, column: Expr, dialect: Dialect) -> ColumnElement[bool]:
+    match node:
+        case Range():
+            several = node.lower is not None and node.upper is not None  # the two values of a `between`
+            lower, upper = _whole_bounds(node, column)
+            return _between(
+                column,
+                replace(node, lower=lower, upper=upper).comparisons(),
+                lambda value: _number(column, value, node.column, dialect, listed=several),
+            )
+        case Days():
+            return _days(column, node.start, node.end)
+        case _:  # pragma: no cover  # unreachable, as in filter_condition
+            assert_never(node)
+
+
+def _whole_bounds(node: Range, column: Expr) -> tuple[Bound | None, Bound | None]:
+    """The bounds of a number range. On a plain integer column a bound with a fraction is the whole number next to it
+    inside the range, which every database compares exactly: ``< 7.5`` is ``<= 7`` and ``> 7.5`` is ``>= 8``. A float
+    of the fraction may equal a whole number (8.0000000000000000001 is 8.0), and SQL Server's driver refuses a decimal
+    of more than 38 digits. A ``TypeDecorator`` over an integer may convert the number, so it keeps the fraction
+    (``_integer``)."""
+    if not is_integer(column.type):
+        return node.lower, node.upper
+    return _inward(node.lower, math.ceil), _inward(node.upper, math.floor)
+
+
+def _inward(bound: Bound | None, whole: Callable[[Decimal], int]) -> Bound | None:
+    """``bound``, or the whole number ``whole`` rounds its fraction to, included."""
+    if bound is None or not isinstance(bound.value, Decimal) or not _fraction(bound.value):
+        return bound
+    return Bound(whole(bound.value), True)
+
+
+def _left_out(column: Expr, value: object) -> bool:
+    """Whether ``value`` is a number with a fraction on an integer column (also under a ``TypeDecorator``), which no
+    row equals: ``=`` matches nothing and a list leaves it out. Sent, it would be rounded on the way: PostgreSQL's cast
+    to INTEGER makes 31.4 31, and a float makes 8.0000000000000000001 8."""
+    return is_integer(stored_type(column)) and isinstance(value, Decimal) and _fraction(value)
+
+
+def _number(column: Expr, value: int | Decimal, declared: Column, dialect: Dialect, *, listed: bool) -> _Compared:
+    """``value`` as the column compares it, by the type the column stores (PRD-F25).
+
+    An integer column has a range (as SQL Server's and PostgreSQL's integers have it): 16 bits for a ``SmallInteger``,
+    64 for a ``BigInteger``, 32 for any other ``Integer``, from zero up where the type says it is unsigned (MySQL's). On
+    SQL Server a ``Numeric`` column takes a number of at most 38 digits in all, before and after the decimal point (a
+    fraction's trailing zeros not counted), whatever the column declares: its driver refuses a longer one (measured). A
+    number outside the integer range or past the 38 digits is the user's mistake, as is one wider than DuckDB compares
+    with the column (``_duckdb_decimal``) or one an Oracle ``NUMBER`` cannot hold (``_oracle_number``). No other
+    database bounds a ``Numeric`` column here: ``< 1000`` on a ``Numeric(5, 2)`` is a fair question, and they answer
+    it.
+
+    A number goes as the column compares. To an exact ``Numeric`` column it goes as a ``Decimal`` with every digit
+    written but a fraction's trailing zeros, when it has a point or an exponent or lies outside the signed 64-bit range
+    that a driver sends a whole number in. A plain integer column never gets a fraction (``_whole_bounds``,
+    ``_left_out``); a ``TypeDecorator`` over an integer gets a range bound with one as the nearest float. A whole number
+    written with a point (``8.0``) goes to an integer column as that whole number.
+    To any other column (a ``Float``, an expression without a type) it goes as the nearest float, which holds every
+    number a request may carry (at most 255 characters, below 1.8e308).
+
+    The reason names ``declared`` and the bounds, which are the column's, not the user's; ``listed`` says the value is
+    one of several (a list, or the two of a ``between``), as for ``parse_number``."""
+    sql_type = stored_type(column)
+    needed = filter_needs(declared, 'number', listed=listed)
+    if is_integer(sql_type):
+        return _integer(column, value, needed, declared, dialect)
+    if not (
+        isinstance(sql_type, Numeric) and not isinstance(sql_type, Float)
+    ):  # a Float is a Numeric in SQLAlchemy 2.0
+        bound = float(value) if isinstance(value, Decimal) or not -(2**63) <= value < 2**63 else value
+        return _oracle_number(bound, sql_type, needed, declared, dialect)
+    value = _oracle_number(value, stored_type(column), needed, declared, dialect)
+    if dialect.name == 'duckdb' and not isinstance(column.type, TypeDecorator):  # a decorator converts what it gets
+        return _duckdb_decimal(column, value, needed, declared)
+    return _decimal(column, value, needed, declared, dialect)
+
+
+def _oracle_number[N: int | float | Decimal](
+    value: N, sql_type: TypeEngine[object], needed: str, declared: Column, dialect: Dialect
+) -> N:
+    """``value``, as it is bound. On Oracle a number a NUMBER cannot hold raises ``invalid_number``, as the user's
+    mistake: python-oracledb would refuse to bind it (``DPY-4003``), a float too. A float has no more digits than a
+    NUMBER holds, so only its size is read. On another database, and on a ``BINARY_DOUBLE`` or ``BINARY_FLOAT``
+    column, which binds a float of its own type, any number a request may carry is bound."""
+    if dialect.name != 'oracle' or isinstance(sql_type.dialect_impl(dialect), BINARY_DOUBLE | BINARY_FLOAT):
+        return value
+    exact = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)  # a float as the driver writes it
+    if abs(exact) >= _ORACLE_NUMBER_BELOW or (exact and abs(exact) < _ORACLE_NUMBER_FROM):
+        raise mistake(
+            'datatables_number_out_of_range',
+            f'{needed} whose size is below 1e126 and, unless it is 0, at least 1e-130.',
+            declared,
+        )
+    significant = ''.join(map(str, exact.as_tuple().digits)).strip('0')  # no Decimal.normalize: it rounds to 28
+    if not isinstance(value, float) and len(significant) > _ORACLE_NUMBER_DIGITS:
+        raise mistake(
+            'datatables_number_out_of_range',
+            f'{needed} of at most {_ORACLE_NUMBER_DIGITS} significant digits; shorten the number.',
+            declared,
+        )
+    return value
+
+
+def _integer(column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect) -> _Compared:
+    """``value`` for an integer column: a whole number must lie in the column's range (``_number`` says how)."""
+    # Only a bound of a range under a TypeDecorator has a fraction here (`_whole_bounds`, `_left_out`). It is bound
+    # as a float of its own: as the decorator's type, psycopg 3 and asyncpg would cast it to the impl's INTEGER,
+    # which rounds 7.5 to 8
+    if _fraction(value):
+        return literal(_oracle_number(float(value), stored_type(column), needed, declared, dialect), Float())
+    number = int(value)  # 8.0 is the whole number 8
+    low, high = integer_range(stored_type(column))
+    if not low <= number <= high:
+        raise mistake('datatables_number_out_of_range', f'{needed} between {low} and {high}.', declared)
+    return number
+
+
+def _fraction(value: int | Decimal) -> bool:
+    """Whether ``value`` has a fraction, which no whole number equals."""
+    return isinstance(value, Decimal) and value != value.to_integral_value()
+
+
+def _decimal(
+    column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect
+) -> int | Decimal | Expr:
+    """``value`` for a column that compares exactly: an ``int`` within 64 bits as that ``int`` (the driver's own
+    integer), any other number as a ``Decimal`` with every digit written but a fraction's trailing zeros. SQL Server
+    refuses a number of more than 38 digits in all, which is the user's mistake here (``_number``)."""
+    if isinstance(value, Decimal):
+        value = without_trailing_zeros(value)
+    if dialect.name == 'mssql' and _digits(value) > _MSSQL_DECIMAL_DIGITS:
+        raise mistake(
+            'datatables_number_out_of_range',
+            f'{needed} with at most {_MSSQL_DECIMAL_DIGITS} digits in all, before and after the decimal point; '
+            'shorten the number.',
+            declared,
+        )
+    if isinstance(value, int) and -(2**63) <= value < 2**63:
+        return value
+    if isinstance(column.type, TypeDecorator):  # it converts what it is given, so the column's own type must see it
+        return Decimal(value)
+    # Bound as a scale-free NUMERIC: asyncpg would cast a Decimal compared with the column to the column's own
+    # NUMERIC(p, s), and a number with more digits than that overflowed it
+    return literal(Decimal(value), Numeric())
+
+
+def _duckdb_decimal(column: Expr, value: int | Decimal, needed: str, declared: Column) -> Expr:
+    """``value`` for a DuckDB ``DECIMAL`` column, as a cast of its text, so that no driver turns it into a float
+    (duckdb-engine leaves SQLAlchemy's ``supports_native_decimal`` off, which binds a ``Decimal`` as one).
+
+    DuckDB compares two decimals in one type that holds both, of at most 38 digits: the more digits before the point of
+    the two and the more after it. A comparison that needs more fails the query (MEASURED, DuckDB 2.0.1), so such a
+    number is the user's mistake here. A ``NUMERIC`` without a precision is DuckDB's ``DECIMAL(18, 3)``."""
+    stored = stored_type(column)
+    precision: int | None = getattr(stored, 'precision', None)
+    scale_of_column: int | None = getattr(stored, 'scale', None)
+    column_scale = (scale_of_column or 0) if precision else 3
+    column_whole = (precision or 18) - column_scale
+    exact = without_trailing_zeros(Decimal(value))
+    _, digits, exponent = exact.as_tuple()
+    scale = max(-int(exponent), 0)
+    whole = max(len(digits) + int(exponent), 0) if any(digits) else 0
+    if max(whole, column_whole) + max(scale, column_scale) > _DUCKDB_DECIMAL_DIGITS:
+        raise mistake(
+            'datatables_number_out_of_range',
+            f'{needed} of at most {_DUCKDB_DECIMAL_DIGITS} digits, where the column counts {column_whole} digits '
+            f'before the decimal point and {column_scale} after it; shorten the number.',
+            declared,
+        )
+    return sql_cast(literal(f'{exact:f}', String()), Numeric(max(whole + scale, 1), scale))
+
+
+def _digits(value: int | Decimal) -> int:
+    """The digits of ``value`` before and after the decimal point, as SQL Server's decimal counts them (at most 38),
+    the zeros at the end of a whole number included."""
+    if isinstance(value, int):
+        return len(str(abs(value))) if value else 0
+    _, digits, point = value.as_tuple()
+    exponent = int(point)  # a finite number's
+    return max(len(digits) + exponent, 0) + max(-exponent, 0)
+
+
+def _boolean(column: Expr, value: bool) -> bool | int:
+    """``value`` as the column holds it: 1 or 0 for a number column declared boolean (a MySQL ``TINYINT(1)``), which
+    PostgreSQL does not compare with a boolean."""
+    return value if isinstance(stored_type(column), Boolean) else int(value)
+
+
+def empty_condition(column: Expr, declared: ColumnType, dialect: Dialect) -> ColumnElement[bool]:
+    """ "Empty" (PRD-F26): no value, and the empty string too where the column stores text, whatever type it is
+    declared as. What it stores is its SQL type on this database, seen through every ``TypeDecorator`` around it:
+    one may store another type on another database, as SQLAlchemy's GUID recipe does (a ``CHAR`` here, a ``UUID``
+    on PostgreSQL). A string type holds text, and an ``Enum`` only when ``''`` is one of its values, since
+    PostgreSQL refuses to compare a native enum with any other text. A column of another type (a ``Uuid``, a
+    number, a date) is never compared with text. Only for an expression without a SQL type does the declaration
+    decide. Oracle stores ``''`` as NULL, so there "empty" is NULL alone.
+
+    The empty string is compared with what is stored, not sent through a ``TypeDecorator``, whose conversion is
+    written for the values of its column and may refuse ``''``."""
+    stored: TypeEngine[object] = column.type
+    while isinstance(stored, TypeDecorator):
+        stored = stored.load_dialect_impl(dialect)
+    if isinstance(stored, Enum):
+        holds_text = '' in stored.enums
+    elif isinstance(stored, NullType):
+        holds_text = declared == 'string'
+    else:
+        holds_text = isinstance(stored, String)
+    if not holds_text or dialect.name == 'oracle':  # Oracle stores '' as no value, and `= ''` is never true there
+        return column.is_(None)
+    text = type_coerce(column, stored) if isinstance(column.type, TypeDecorator) else column
+    return or_(column.is_(None), text == '')
+
+
+def _between(
+    column: Expr, comparisons: Sequence[tuple[Comparison, int | Decimal]], value: Callable[[int | Decimal], _Compared]
+) -> ColumnElement[bool]:
+    """The column lies between the bounds, each compared as it says (``Range.comparisons``); one of them may be open.
+    ``value`` gives a bound's value as the column compares it."""
+    return _all_of(column, [_COMPARED[comparison](column, value(bound)) for comparison, bound in comparisons])
+
+
+#: Each end's comparison as SQLAlchemy writes it
+_COMPARED: dict[Comparison, Callable[[Expr, _Compared], ColumnElement[bool]]] = {
+    'gte': lambda column, bound: column >= bound,
+    'gt': lambda column, bound: column > bound,
+    'lte': lambda column, bound: column <= bound,
+    'lt': lambda column, bound: column < bound,
+}
+
+
+def _all_of(column: Expr, parts: list[ColumnElement[bool]]) -> ColumnElement[bool]:
+    """Every one of a range's conditions on its ends; with both ends open (``<=`` the last day there is, PRD-F24)
+    every row with a value."""
+    if not parts:
+        return column.is_not(None)
+    return and_(*parts)  # one part compiles as that part alone
+
+
+def _folds(declared: Column, column: Expr) -> bool:
+    """Whether an exact match on a string column ignores case: its own SQL type is a string type (``String`` and
+    its family, an ``Enum`` among them) or one that holds no text and is compared as its text (``_NO_TEXT``), it is
+    not declared ``fold_case=False``, and no hook transforms what is searched for. Otherwise the comparison is sent
+    plain (``_as_sent``), and the column's collation decides (PRD-D21, PRD-F9).
+
+    A column with a type of its own (a ``TypeDecorator``, SQLAlchemy's ``Uuid``) is never folded: such a type
+    converts values and compares them in its own way, which a fold would bypass. Neither is an expression declared
+    without a type, which the library cannot know to be text."""
+    return folds(declared) and isinstance(column.type, (String, *_NO_TEXT))
+
+
+#: The SQL types of a column that holds no text and has no conversion of its own: a number, a boolean, a date or a time,
+#: a PostgreSQL ``INTERVAL`` (SQLAlchemy's ``Interval`` is a ``TypeDecorator``)
+_NO_TEXT = (Integer, Numeric, Boolean, Date, DateTime, Time, INTERVAL)
+
+
+#: The SQL types an exact match sends the value to as it is, as any text is one they can hold or a value they read:
+#: text, an ``Enum``, a ``Uuid`` (whose value ``_typed`` reads), a ``TypeDecorator`` (which converts it itself) and an
+#: expression without a type
+_SENT_AS_IS = (String, Uuid, TypeDecorator, NullType)
+
+
+#: An address as PostgreSQL's ``inet`` and ``cidr`` read it: digits, dots and colons, and a prefix length
+_ADDRESS = re.compile(r'[0-9A-Fa-f:.]+(?:/[0-9]{1,3})?')
+
+
+class _Addresses(Container[object]):
+    """The values a PostgreSQL ``INET`` or ``CIDR`` column can match: an address as Python's ``ipaddress`` reads it
+    (a network with no host bits set, for a ``CIDR``). PostgreSQL refuses any other text with an error, and the text of
+    an address always carries its mask (``10.0.0.1/32``), so neither the text nor the column's own binder serves."""
+
+    def __init__(self, network: bool) -> None:
+        self._network: bool = network
+
+    @override
+    def __contains__(self, value: object) -> bool:
+        if not _ADDRESS.fullmatch(str(value)):  # Python reads a netmask (`/255.0.0.0`) and a scope (`%eth0`) too
+            return False
+        try:
+            _ = ipaddress.ip_network(str(value)) if self._network else ipaddress.ip_interface(str(value))
+        except ValueError:
+            return False
+        return True
+
+
+def _as_sent(declared: Column, column: Expr, dialect: Dialect) -> tuple[Expr, Container[object] | None]:
+    """What a string column's exact match compares a value with, as sent, and the only values that can match, or
+    None for any. A client's text never reaches a binder or a database that refuses it (#534).
+
+    Only a type any text suits is sent the value as it is (``_SENT_AS_IS``), and a binary one its UTF-8 bytes
+    (``_typed``). Any other column is compared as its text, as a search reads it: a number, a boolean or a date, which
+    PostgreSQL refuses beside text, MySQL turns ``abc`` into 0 for, and SQL Server fails converting, and a type the
+    library does not know, which may refuse text too (PostgreSQL's ``JSONB``, ``MONEY`` and ``BIT``, an ``ARRAY``):
+    there a match is the column's text, and the database uses no index for it. A PostgreSQL ``INET`` or ``CIDR`` is
+    compared as it is, with an address alone (``_Addresses``). PostgreSQL refuses to compare a native enum with any
+    text that is none of its labels, and matches a label exactly, so only a label is sent there; elsewhere an
+    ``Enum`` is text, and its collation decides (PRD-D21). A hook's result is sent as the hook returns it."""
+    if declared.search_value is not None:
+        return column, None
+    sql_type: TypeEngine[object] = column.type
+    name = type(sql_type).__name__
+    if name in {'INET', 'CIDR'} and dialect.name == 'postgresql':
+        return column, _Addresses(network=name == 'CIDR')
+    if not isinstance(sql_type, _SENT_AS_IS) and not _binary(sql_type):
+        return cast('Expr', _text(column)), None
+    if isinstance(sql_type, Enum) and bool(getattr(sql_type, 'native_enum', False)) and dialect.name == 'postgresql':
+        return column, cast('Enum', sql_type).enums
+    return column, None
+
+
+def _binary(sql_type: TypeEngine[object]) -> bool:
+    """Whether a type holds bytes, which an exact match sends the value's UTF-8 bytes (``_typed``)."""
+    return python_type_of(sql_type) is bytes and not isinstance(sql_type, TypeDecorator)
+
+
+def _text(column: Expr) -> ColumnElement[str]:
+    """The column as text, for a search or a fold: itself when it holds text, else converted by a SQL ``CAST``. An
+    ``Enum`` is cast too: PostgreSQL stores one as a type of its own, which has no text functions. A float column
+    (``Float``, ``REAL``, ``DOUBLE``, also under a ``TypeDecorator``; a ``Numeric`` is none) is written by
+    ``number_text``, so that no database writes it with fewer digits than the table shows (PRD-F23)."""
+    if _is_text(column) and not isinstance(column.type, Enum):
+        return cast('ColumnElement[str]', column)  # its type's Python type is str or a subclass (`_is_text`)
+    if isinstance(stored_type(column), Float):
+        return number_text(column)
+    return cast_text(column)
+
+
+def _lower(column: Expr) -> Expr:
+    """The column in lower case, as the database folds it, so that a case-sensitive collation matches too."""
+    return func.lower(_text(column))
+
+
+def _days(column: Expr, start: date | None, end: date | None) -> ColumnElement[bool]:
+    """The column's day lies from ``start``, included, up to ``end``, not included, either of them open, whether it
+    holds dates or datetimes: a datetime is compared with the midnight that begins the day, in UTC where the column
+    carries a zone."""
+    sql_type = stored_type(column)
+
+    def at(day: date) -> date | DayStart:
+        if not isinstance(sql_type, DateTime):
+            return day
+        midnight = datetime(day.year, day.month, day.day)
+        aware = _aware(sql_type)
+        bound = literal(midnight.replace(tzinfo=UTC) if aware else midnight, column.type)
+        return DayStart(utc_midnight(bound) if aware else bound)
+
+    parts: list[ColumnElement[bool]] = []
+    if start is not None:
+        parts.append(column >= at(start))
+    if end is not None:
+        parts.append(column < at(end))
+    return _all_of(column, parts)
+
+
+def _one_of(node: AnyOneOf, column: Expr, values: Sequence[object], dialect: Dialect) -> ColumnElement[bool]:
+    """A list of exact values (``values``: the node's, as the column compares them), and the rows without a value
+    where the list holds an empty entry (PRD-F17, PRD-F20), which is never one of the values sent. On a date
+    column the row's day is one of the list's days. A column whose SQL type is a ``Date`` holds a day and nothing
+    else, so its days are one IN list. A column of any other type, a datetime or one only declared a date, may hold
+    a time, so each entry gets the day's two bounds, as ``=`` gives it: two parameters each, which PRD-F38's
+    bounds keep within every database's limit (PRD-C17)."""
+    parts = _value_parts(node, column, values, dialect)
+    if node.empty:
+        parts.append(empty_condition(column, node.type, dialect))
+    return or_(*parts)
+
+
+def _value_parts(node: AnyOneOf, column: Expr, values: Sequence[object], dialect: Dialect) -> list[ColumnElement[bool]]:
+    """The conditions of a list's values, none for a list of an empty entry alone."""
+    if node.type == 'date' and not isinstance(stored_type(column), Date):
+        return [_days(column, *day_bounds(day)) for day in node.values]
+    if node.type == 'number' and values:
+        return [_numbers_in(node, column, values)]
+    if values:
+        return [_values_in(node, column, values, dialect)]
+    return []
+
+
+def _numbers_in(node: NumberOneOf, column: Expr, values: Sequence[object]) -> ColumnElement[bool]:
+    # Each number is typed as `=` types it, by the column's own rules for a value of its Python type.
+    # SQLAlchemy would type a whole list by its first entry: `1, 18446744073709551616` made both an INTEGER on
+    # PostgreSQL, and SQLite binds no Decimal. A fraction on an integer column is left out (`_left_out`)
+    held = [value for raw, value in zip(node.values, values, strict=True) if not _left_out(column, raw)]
+    return column.in_([typed_number(column, value) for value in held]) if held else false()
+
+
+def typed_number(column: Expr, value: object) -> object:
+    """A number of an IN list typed as ``=`` types it, by the column's own rules for a value of its Python type: an
+    IN list is typed by its first entry, and `1, 18446744073709551616` made both an INTEGER on PostgreSQL."""
+    if isinstance(value, ClauseElement):
+        return value
+    return literal(value, column.type.coerce_compared_value(operators.eq, value))
+
+
+def _values_in(node: AnyOneOf, column: Expr, values: Sequence[object], dialect: Dialect) -> ColumnElement[bool]:
+    if node.type != 'string':
+        return column.in_(values)
+    if _folds(node.column, column):
+        return _lower(column).in_([func.lower(value) for value in values])
+    compared, labels = _as_sent(node.column, column, dialect)
+    held = [_typed(node.column, column, value, listed=True) for value in values if labels is None or value in labels]
+    return compared.in_(held) if held else false()
+
+
+def _typed(declared: Column, column: Expr, value: object, *, listed: bool) -> object:
+    """``value`` of an exact match as a ``Uuid`` column's type takes it (#517): the ``uuid.UUID`` it reads as, or
+    that UUID's text where the type takes text (``as_uuid=False``), so a UUID in any case and spelling Python's
+    ``uuid`` reads is compared as the one UUID. Sent as text, it fails the query where the type stores 32 hex digits
+    (SQLite, MySQL), and its case and dashes would decide the match. A value of any other column, and a hook's
+    result, go as sent (PRD-D15).
+
+    Raises:
+        InvalidFilterError: the value is no UUID: no row holds it, and a database's own UUID type fails the query on
+            it.
+    """
+    sql_type = column.type
+    if declared.search_value is not None or not isinstance(value, str):
+        return value
+    if _binary(sql_type):
+        return value.encode()
+    if not isinstance(sql_type, Uuid):
+        return value
+    try:
+        read = uuid.UUID(value)
+    except ValueError:
+        needed = filter_needs(declared, 'UUID', listed=listed)
+        raise mistake('datatables_uuid_unreadable', f'{needed}, such as {_A_UUID}.', declared) from None
+    return read if sql_type.as_uuid else str(read)
+
+
+#: The UUID a refusal shows as an example: RFC 4122's own
+_A_UUID = 'f81d4fae-7dec-11d0-a765-00a0c91e6bf6'
+
+
+def _aware(sql_type: TypeEngine[object]) -> bool:
+    """Whether a column of this type carries a time zone (PRD-F21): a ``DateTime(timezone=True)``, or SQL Server's
+    own ``DATETIMEOFFSET``, which a reflected table has and which does not set that flag."""
+    return isinstance(sql_type, DATETIMEOFFSET) or (
+        isinstance(sql_type, DateTime) and bool(getattr(sql_type, 'timezone', False))
+    )
