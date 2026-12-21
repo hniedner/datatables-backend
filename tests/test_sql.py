@@ -60,6 +60,7 @@ from sqlalchemy import Unicode
 from sqlalchemy import UnicodeText
 from sqlalchemy import Uuid
 from sqlalchemy import and_
+from sqlalchemy import bindparam
 from sqlalchemy import case
 from sqlalchemy import cast
 from sqlalchemy import create_engine
@@ -804,6 +805,22 @@ async def test_the_async_fetch_keeps_two_scopes_apart_too_when_they_are_passed_t
         for team in ('red', 'green')
     ]
     assert totals == [2, 1]
+
+
+def test_a_base_filter_value_computed_as_it_runs_keys_each_total_by_the_value_of_its_request(session: Session):
+    """PRD-C15: a base filter whose bound value SQLAlchemy computes each time the statement runs (``callable_``), such
+    as a date a moment ago, is `id > 1` on the first request and `id > 3` on the second. A key the table kept from the
+    first request, as it keeps the text of its statements without a scope, would show the second the first's total."""
+    cutoff = [1]
+    computed = bindparam('cutoff', callable_=lambda: cutoff[0], type_=Integer)
+    cached = SQLTable(
+        people, [Column('id'), Column('name')], base_filter=people.c.id > computed, total_cache=TotalCache()
+    )
+    totals: list[int] = []
+    for each in (1, 3):
+        cutoff[0] = each
+        totals.append(cached.fetch_sync(request('id', 'name'), session).recordsTotal)
+    assert totals == [4, 2]
 
 
 class _every_row(ColumnElement[bool]):  # noqa: N801

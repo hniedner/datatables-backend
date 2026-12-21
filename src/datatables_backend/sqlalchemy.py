@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from typing import SupportsFloat
 from typing import cast
 from typing import final
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import ARRAY
 from sqlalchemy import Boolean
@@ -105,6 +106,7 @@ from ._sqlalchemy.ranked import key_kind
 from ._sqlalchemy.ranked import ranked_key
 from ._sqlalchemy.running import AsyncSQL
 from ._sqlalchemy.running import SyncSQL
+from ._sqlalchemy.running import Texts
 from ._sqlalchemy.running import Waits
 from ._sqlalchemy.running import dialect_of
 from ._sqlalchemy.running import note_untested
@@ -352,6 +354,8 @@ class SQLTable:
         vectors = source if self._child is None else self._child.source
         self._vector_search: VectorSearch | None = checked_vector_search(vector_search, vectors)
         self._full_text: TextQuery | None = full_text_query(full_text_search, self._vector_search)
+        #: The statements of its requests without a scope as their cache keys write them (PRD-C15)
+        self._texts: Texts = WeakKeyDictionary()
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
         self,
@@ -426,7 +430,8 @@ class SQLTable:
                 given and the table's unique key has several columns.
             SchemaError: ``query_vector`` is given on a database other than PostgreSQL, after every mistake above.
         """
-        waits = AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
+        texts = None if scope is not None else self._texts
+        waits = AsyncSQL(source, self._source, check_cache_namespace(cache_namespace), texts)
         text = self._query_text(query_text, query_vector, ranked)
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
@@ -455,7 +460,8 @@ class SQLTable:
         """
         if self._total_cache is not None:
             require_sync_store(self._total_cache)
-        waits = SyncSQL(source, self._source, check_cache_namespace(cache_namespace))
+        texts = None if scope is not None else self._texts
+        waits = SyncSQL(source, self._source, check_cache_namespace(cache_namespace), texts)
         text = self._query_text(query_text, query_vector, ranked)
         vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
@@ -1106,7 +1112,7 @@ class SQLTable:
             return '', None
         column = listed[0]  # how the list's values are read shapes them (PRD-R8)
         facts = repr((column.type, column.fold_case, column.many, self._max_options))
-        key = await statements_key(waits, self._source, listed[1], listed[2], facts=facts)
+        key = await statements_key(waits, self._source, listed[1], listed[2], facts=facts, of=column.name)
         return ('', None) if key is None else (key, lists_of(cache).get(key))
 
     async def _read_counted(
