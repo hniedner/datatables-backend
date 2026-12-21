@@ -24,6 +24,7 @@ from .._plan import Part
 from .._plan import Plan
 from .._plan import Range
 from .._plan import TextOneOf
+from .._plan import by_kind
 from .._plan import day_bounds
 from .._plan import mistake
 from .columns import IndexColumn
@@ -201,20 +202,8 @@ def compile_node(node: Filter | Group) -> Query:
 
 
 def _filter_clause(node: Filter) -> Query:
-    """The clause of one filter: the kind of ``node`` picks the family that builds it. This match and each family of
-    several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error, not a runtime
-    miss."""
-    match node:
-        case Not() | Empty():
-            return _wrapper_clause(node)
-        case Contains() | Part():
-            return _text_clause(node)
-        case Equals() | OneOf():
-            return _values_clause(node)
-        case Range() | Days():
-            return _range_clause(node)
-        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
-            assert_never(node)
+    """The clause of one filter, built by the family of its kind (``by_kind``)."""
+    return by_kind(node, _wrapper_clause, _text_clause, _values_clause, _range_clause)
 
 
 def _wrapper_clause(node: Not | Empty) -> Query:

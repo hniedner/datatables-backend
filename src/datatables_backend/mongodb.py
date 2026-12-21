@@ -69,6 +69,7 @@ from ._plan import Plan
 from ._plan import Range
 from ._plan import bounded_count
 from ._plan import bounded_length
+from ._plan import by_kind
 from ._plan import check_declaration
 from ._plan import check_max_filtered_count
 from ._plan import check_max_options
@@ -1033,19 +1034,8 @@ def _one_element(field: str, ops: _Query) -> list[_Query]:
 
 
 def _filter_clause(node: Filter) -> _Query:
-    """The clause of one filter: the kind of ``node`` picks the family that builds it, and ``assert_never`` makes a
-    kind the plan gains and no arm handles a type error."""
-    match node:
-        case Not() | Empty():
-            return _wrapper_clause(node)
-        case Contains() | Part():
-            return _text_clause(node)
-        case Equals() | OneOf():
-            return _values_clause(node)
-        case Range() | Days():
-            return _range_clause(node)
-        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
-            assert_never(node)
+    """The clause of one filter, built by the family of its kind (``by_kind``)."""
+    return by_kind(node, _wrapper_clause, _text_clause, _values_clause, _range_clause)
 
 
 def _wrapper_clause(node: Not | Empty) -> _Query:

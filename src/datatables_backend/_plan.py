@@ -467,6 +467,29 @@ class Not:
 type Filter = Contains | AnyEquals | AnyOneOf | Part | Range | Days | Empty | Not
 
 
+def by_kind[R](
+    node: Filter,
+    wrapper: Callable[[Not | Empty], R],
+    text: Callable[[Contains | Part], R],
+    values: Callable[[AnyEquals | AnyOneOf], R],
+    ranged: Callable[[Range | Days], R],
+) -> R:
+    """What the family of ``node``'s kind builds of it: every backend builds a filter by its kind, and this match and
+    each family of several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error,
+    not a runtime miss."""
+    match node:
+        case Not() | Empty():
+            return wrapper(node)
+        case Contains() | Part():
+            return text(node)
+        case Equals() | OneOf():
+            return values(node)
+        case Range() | Days():
+            return ranged(node)
+        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
+            assert_never(node)
+
+
 @dataclass(frozen=True)
 class Group:
     """A SearchBuilder group that holds at least one criterion."""

@@ -126,6 +126,7 @@ from ._plan import Plan
 from ._plan import Range
 from ._plan import bounded_count
 from ._plan import bounded_length
+from ._plan import by_kind
 from ._plan import check_declaration
 from ._plan import check_max_filtered_count
 from ._plan import check_max_options
@@ -2593,24 +2594,18 @@ def _is_text(column: _Expr) -> bool:
 
 
 def _condition(node: Filter, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
-    """One condition on its column: the kind of ``node`` picks the family of conditions that builds it. This match and
-    each family of several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error,
-    not a runtime miss.
+    """One condition on its column, built by the family of its kind (``by_kind``).
 
     Raises:
         InvalidFilterError: a number of the condition is one the column cannot be compared with (``_number``).
     """
-    match node:
-        case Not() | Empty():
-            return _wrapper_condition(node, column, dialect)
-        case Contains() | Part():
-            return _text_condition(node, column, dialect)
-        case Equals() | OneOf():
-            return _values_condition(node, column, dialect)
-        case Range() | Days():
-            return _range_condition(node, column, dialect)
-        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
-            assert_never(node)
+    return by_kind(
+        node,
+        lambda wrapper: _wrapper_condition(wrapper, column, dialect),
+        lambda text: _text_condition(text, column, dialect),
+        lambda values: _values_condition(values, column, dialect),
+        lambda ranged: _range_condition(ranged, column, dialect),
+    )
 
 
 def _wrapper_condition(node: Not | Empty, column: _Expr, dialect: Dialect) -> ColumnElement[bool]:
