@@ -28,8 +28,6 @@ type NumberKind = Literal[
 
 # typeshed types `TypeAliasType.__value__` as `Any`
 TEXT_KINDS: tuple[TextKind, ...] = get_args(cast('object', TextKind.__value__))
-
-
 NUMBER_KINDS: tuple[NumberKind, ...] = get_args(cast('object', NumberKind.__value__))
 
 
