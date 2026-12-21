@@ -274,6 +274,7 @@ name = "The core imports no backend and none of their packages"
 type = "forbidden"
 source_modules = [
     "datatables_backend.protocol",
+    "datatables_backend._cells",
     "datatables_backend.columns",
     "datatables_backend._plan",
     "datatables_backend.rows",
@@ -286,6 +287,7 @@ forbidden_modules = [
     "sqlalchemy",
     "greenlet",
     "datatables_backend.django",
+    "datatables_backend._django",
     "django",
     "datatables_backend.opensearch",
     "datatables_backend._opensearch",
@@ -311,6 +313,7 @@ source_modules = [
 ]
 forbidden_modules = [
     "datatables_backend.django",
+    "datatables_backend._django",
     "django",
     "datatables_backend.opensearch",
     "datatables_backend._opensearch",
@@ -333,6 +336,7 @@ name = "Django's backend imports SQLAlchemy's public module and no other backend
 type = "forbidden"
 source_modules = [
     "datatables_backend.django",
+    "datatables_backend._django",
 ]
 forbidden_modules = [
     "datatables_backend.opensearch",
@@ -364,6 +368,7 @@ forbidden_modules = [
     "sqlalchemy",
     "greenlet",
     "datatables_backend.django",
+    "datatables_backend._django",
     "django",
     "datatables_backend.mongodb",
     "datatables_backend._mongodb",
@@ -390,6 +395,7 @@ forbidden_modules = [
     "sqlalchemy",
     "greenlet",
     "datatables_backend.django",
+    "datatables_backend._django",
     "django",
     "datatables_backend.opensearch",
     "datatables_backend._opensearch",
@@ -413,6 +419,7 @@ forbidden_modules = [
     "sqlalchemy",
     "greenlet",
     "datatables_backend.django",
+    "datatables_backend._django",
     "django",
     "datatables_backend.opensearch",
     "datatables_backend._opensearch",
@@ -432,11 +439,13 @@ name = "A private package never imports its public module"
 type = "forbidden"
 source_modules = [
     "datatables_backend._opensearch",
+    "datatables_backend._django",
     "datatables_backend._mongodb",
 ]
 forbidden_modules = [
     "datatables_backend.opensearch",
     "datatables_backend.elasticsearch",
+    "datatables_backend.django",
     "datatables_backend.mongodb",
 ]
 

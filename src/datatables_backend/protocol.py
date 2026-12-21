@@ -6,9 +6,11 @@ https://datatables.net/manual/extensions/searchbuilder/serverside.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from itertools import chain
 from itertools import groupby
 import json
 import logging
@@ -42,8 +44,10 @@ from pydantic import model_validator
 from pydantic_core import ErrorDetails
 from pydantic_core import PydanticCustomError
 from pydantic_core import PydanticSerializationError
-from pydantic_core import to_json
 
+from ._cells import no_json_form
+from ._cells import readable_rows
+from ._cells import unwritable_cell
 from .cache import check_at_least_one
 
 if TYPE_CHECKING:
@@ -177,7 +181,7 @@ def _column_index(value: object) -> int:
     within the request's columns is checked by ``DTParams``."""
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
-    if isinstance(value, str) and _index(value):
+    if _index(value):
         return int(value)
     raise PydanticCustomError('search_group_column', 'refused')
 
@@ -299,12 +303,20 @@ class ColumnControlSearch(_Model):
 
     @model_validator(mode='after')
     def _answerable(self) -> ColumnControlSearch:
-        if self.value and not self.logic:
+        if not self.value:  # with no value no logic is missing and no date is compared
+            return self
+        if not self.logic:
             raise _refusal('columncontrol_no_logic')
-        compares = bool(self.value) and self.logic not in ('empty', 'notEmpty')
-        if compares and self.type == 'date' and self.mask and not all(part in self.mask for part in _DAY_MASK):
+        if _partial_days(self.logic, self.type, self.mask):
             raise _refusal('columncontrol_mask')
         return self
+
+
+def _partial_days(logic: str, control: str, mask: str) -> bool:
+    """Whether a search with a value compares dates (``logic`` other than ``empty`` and ``notEmpty``, which read no
+    date, on the date control) whose ``mask`` leaves out ``YYYY``, ``MM`` or ``DD``."""
+    compares = logic not in ('empty', 'notEmpty') and control == 'date'
+    return compares and bool(mask) and not all(part in mask for part in _DAY_MASK)
 
 
 def _indexed_entries(value: object) -> list[object] | None:
@@ -316,7 +328,7 @@ def _indexed_entries(value: object) -> list[object] | None:
     if not isinstance(value, Mapping):
         return None
     fields = cast('Mapping[object, object]', value)  # `isinstance` leaves its keys and values unknown
-    if not all(isinstance(key, str) and _index(key) for key in fields):
+    if not all(map(_index, fields)):
         return None
     return [fields[key] for key in sorted(cast('Iterable[str]', fields), key=int)]  # every key is text, checked
 
@@ -328,9 +340,13 @@ def _entries(value: object) -> list[str]:
     entries = _indexed_entries(value)
     if entries is None:
         raise _refusal('columncontrol_list')
-    if any(isinstance(entry, bool) or not isinstance(entry, (str, int)) for entry in entries):
+    return [_entry_text(entry) for entry in entries]
+
+
+def _entry_text(entry: object) -> str:
+    if isinstance(entry, bool) or not isinstance(entry, (str, int)):
         raise _refusal('columncontrol_entry')
-    return [str(entry) for entry in entries]
+    return str(entry)
 
 
 _Entries = Annotated[list[str], BeforeValidator(_entries)]
@@ -397,7 +413,7 @@ def _finished(fields: Mapping[object, object]) -> bool:
     if not isinstance(condition, str) or fields.get('origData') in (None, '') or not _is_list(values):
         return False
     needed = values_taken(condition)
-    return sum(1 for value in values[:needed] if value) >= needed
+    return sum(map(bool, values[:needed])) >= needed
 
 
 def _array_criterion(value: object) -> Mapping[object, object] | None:
@@ -601,7 +617,8 @@ def _within_the_columns(params: DTParams) -> None:
         raise PydanticCustomError(
             'order_column', "Invalid order parameter: column must be the index of one of the request's columns."
         )
-    if any(index >= len(params.columns) for group in params.search.grouped for index in group.columns):
+    # the highest index a grouped search names; -1, below any number of columns, when none does
+    if max(chain.from_iterable(group.columns for group in params.search.grouped), default=-1) >= len(params.columns):
         raise PydanticCustomError(
             'group_column',
             "Invalid search parameter: a grouped search's columns must be indexes of the request's columns.",
@@ -694,11 +711,11 @@ class DTResponse(_Model):
                 Pydantic reports it inside its own ``PydanticSerializationError``. Any other failure, such as one inside
                 a serializer of the app's own model, is Pydantic's own, unchanged.
         """
-        rows = _readable_rows(data)
+        rows = readable_rows(data)
         try:
             return cast('object', handler(rows))
         except (PydanticSerializationError, UnicodeDecodeError) as error:  # UnicodeDecodeError: bytes inside a model
-            unwritable = _unwritable(rows) if _no_json_form(error) else None
+            unwritable = unwritable_cell(rows) if no_json_form(error) else None
             if unwritable is None:  # raised for another reason, which is Pydantic's to report
                 raise
             column, value = unwritable
@@ -733,119 +750,6 @@ class DTResponse(_Model):
         """Every dump, and so a route annotated ``-> DTResponse``, leaves out an unset field of ``_UNSET_LEFT_OUT``."""
         dumped = cast('dict[str, object]', handler(self))
         return {key: value for key, value in dumped.items() if value is not None or key not in _UNSET_LEFT_OUT}
-
-
-#: A binary value, as classes and as the set of their types, and what ``_readable`` changes or looks into
-_BINARY = (bytes, bytearray, memoryview)
-_BINARY_TYPES = frozenset(_BINARY)
-_WALKED = (*_BINARY, dict, list, tuple, set, frozenset)
-
-
-def _readable_rows(rows: list[dict[str, object]]) -> list[dict[str, object]]:
-    """``_readable`` for the rows of an answer. A row's keys are the names the table declares, so a row of plain
-    values, the most common one, is looked at once, by its values alone."""
-    return [
-        cast('dict[str, object]', _readable_mapping(cast('dict[object, object]', row)))
-        if any(isinstance(each, _WALKED) for each in row.values())
-        else row
-        for row in rows
-    ]
-
-
-def _readable(value: object) -> object:
-    """``value`` with each binary value as its text where it is UTF-8, as Pydantic writes bytes, and as hex where it is
-    not, which no JSON can hold as it is (PRD-R1): hex is how a person reads a hash, a ``BINARY(16)`` UUID or a
-    rowversion. A column that holds both kinds shows both. A list, tuple, set or dict that holds no binary value, a
-    dict's keys included, is returned itself. One that does is a list, or a tuple where it was a tuple (a named tuple
-    too): a set becomes a list, as JSON writes it, so two members that read alike once they are text are both kept."""
-    match value:
-        case bytes() | bytearray() | memoryview():
-            return _binary_text(bytes(cast('bytes', value)))
-        case dict():
-            return _readable_mapping(cast('dict[object, object]', value))
-        case list() | tuple() | set() | frozenset():
-            items = cast('list[object] | tuple[object, ...] | set[object] | frozenset[object]', value)
-            read = [_readable(each) for each in items]
-            if all(new is old for new, old in zip(read, items, strict=True)):
-                return items
-            return tuple(read) if isinstance(items, tuple) else read
-        case _:
-            return value
-
-
-def _readable_mapping(mapping: dict[object, object]) -> dict[object, object]:
-    """``_readable`` for a mapping: itself when it holds no binary value, and also when two of its keys would read
-    alike once binary keys are text. A key that is not UTF-8 (``{b'\\xff': 1, 'ff': 2}``) then fails the JSON dump,
-    naming the column, where hex would drop an entry; a UTF-8 key (``{b'a': 1, 'a': 2}``) is merged as Pydantic writes
-    it. Its keys are looked at by their type alone."""
-    if _BINARY_TYPES.isdisjoint(map(type, mapping)) and not any(isinstance(each, _WALKED) for each in mapping.values()):
-        return mapping
-    changed = {_readable(key): _readable(each) for key, each in mapping.items()}
-    if len(changed) < len(mapping):
-        return mapping
-    pairs = zip(changed.items(), mapping.items(), strict=True)
-    unchanged = all(new_key is key and new is each for (new_key, new), (key, each) in pairs)
-    return mapping if unchanged else changed
-
-
-def _unwritable(rows: list[dict[str, object]]) -> tuple[str, object] | None:
-    """The first cell of ``rows`` that no JSON can hold, as its column and the value inside it that cannot be written,
-    or None; looked for only once writing the rows failed."""
-    for row in rows:
-        for column, cell in row.items():
-            value = _unwritable_value(cell)
-            if value is not _WRITABLE:
-                return str(column), value
-    return None
-
-
-#: What ``_unwritable_value`` answers for a value that JSON can hold
-_WRITABLE = object()
-
-
-def _unwritable_value(cell: object) -> object:
-    """The innermost value in ``cell`` that ``to_json`` cannot write, looking into mappings, lists, tuples and sets
-    (``_inside``) but not into a model or a dataclass, or ``_WRITABLE``; a value whose own serializer fails is not
-    looked for (``_no_json_form``)."""
-    try:
-        _ = to_json(cell)
-    except PydanticSerializationError as error:  # to_json wraps every failure in its own class
-        if not _no_json_form(error):
-            return _WRITABLE
-        found = (_unwritable_value(each) for each in _inside(cell))
-        return next((each for each in found if each is not _WRITABLE), cell)
-    return _WRITABLE
-
-
-#: What Pydantic's message says of a value that has no JSON form: an unknown type, or bytes that are not UTF-8
-#: ("invalid utf-8 sequence ...", a key's "...: invalid utf-8", a cut sequence's "incomplete utf-8 byte sequence ...").
-#: Python's own codec never says "invalid utf-8", so an app's own decode error is not taken for one, even where a
-#: python-mode dump lets it through as a bare UnicodeDecodeError: the message decides, not the class
-_NO_JSON_FORM = ('Unable to serialize unknown type', 'invalid utf-8', 'incomplete utf-8')
-
-
-def _no_json_form(error: Exception) -> bool:
-    """Whether ``error``, raised writing a value, says the value has no JSON form, rather than that a serializer of the
-    app's own failed."""
-    return any(text in str(error) for text in _NO_JSON_FORM)
-
-
-def _inside(cell: object) -> list[object]:
-    """What a mapping (its keys and values), a list, a tuple or a set holds; nothing for any other value."""
-    if isinstance(cell, dict):
-        mapping = cast('dict[object, object]', cell)
-        return [*mapping.keys(), *mapping.values()]
-    if isinstance(cell, list | tuple | set | frozenset):
-        return list(cast('Iterable[object]', cell))
-    return []
-
-
-def _binary_text(data: bytes) -> str:
-    """``data`` as its text where it is UTF-8, else as hex."""
-    try:
-        return data.decode()
-    except UnicodeDecodeError:
-        return data.hex()
 
 
 #: The fields of an answer every dump leaves out when they are unset
@@ -902,6 +806,8 @@ class SchemaError(DataTablesError, RuntimeError):
 
 #: The most digits of a list index in a flat key (PRD-P7): it bounds the indexes a key may hold
 _MAX_INDEX_DIGITS = 9
+#: A list index (``_index``): ``0``, or ASCII digits up to that many without a leading zero
+_INDEX = re.compile(rf'0|[1-9][0-9]{{0,{_MAX_INDEX_DIGITS - 1}}}')
 #: A key and a value: an item of a list of pairs
 _PAIR = 2
 _HEAD = re.compile(r'[^.\[\]]*')
@@ -994,10 +900,7 @@ def parse_request(data: _Request, *, max_length: int = MAX_PAGE_LENGTH) -> DTPar
     if not isinstance(data, Mapping) and not _is_multi(data) and isinstance(cast('object', data), Iterable):
         request = list(data)  # pairs may be an iterator, and a refusal reads them again for the draw
     try:
-        try:
-            return _parse(request, max_length)
-        except RecursionError:  # flat keys or a JSON body nested deeper than Python walks: no request has that
-            raise _malformed() from None
+        return _parse(request, max_length)
     except MalformedRequestError as exc:
         exc.draw = _draw(request)
         log.warning(exc.event, extra={'parameter': exc.parameter})
@@ -1016,8 +919,14 @@ def _malformed(parameter: str | None = None, fix: str | None = None) -> Malforme
     return refusal
 
 
-#: The number a request parameter may hold, from and to (PRD-P9, PRD-P10, PRD-P13)
-_RANGES = {'draw': (0, MAX_PAGING_NUMBER), 'start': (0, MAX_START), 'length': (1, MAX_PAGING_NUMBER)}
+#: The fix of a paging number out of its range, which names the range (PRD-P9, PRD-P10, PRD-P13), by its parameter
+_RANGE_FIXES = {
+    'draw': f'send a whole number from 0 to {MAX_PAGING_NUMBER}.',
+    'start': f'send a whole number from 0 to {MAX_START}.',
+    'length': f'send -1 for all rows, or a whole number from 1 to {MAX_PAGING_NUMBER}.',
+}
+#: The errors of a paging number out of its range: past a bound of the field, or a ``length`` of 0
+_OUT_OF_RANGE = ('greater_than_equal', 'less_than_equal', 'page_length')
 #: What a field of the protocol must be, named by the protocol's own field names and never by a client's key
 _FIELDS = {
     'column': 'column must be a whole number.',
@@ -1035,29 +944,36 @@ _CRITERION_FIELDS = {**_FIELDS, 'data': 'data must be text.'}
 def _what_to_send(error: ErrorDetails) -> str | None:
     """What a request parameter or one of its fields must be, for the first error of a validation, or None where
     nothing is said beyond the parameter. The field is named only if it is one of the protocol's (``_FIELDS``)."""
-    if error['type'] in _REFUSALS:
-        return _REFUSALS[error['type']]
+    kind = error['type']
+    if kind in _REFUSALS:
+        return _REFUSALS[kind]
     where = tuple(error['loc'])
-    if len(where) == 1 and where[0] in _RANGES:
-        if error['type'] in ('greater_than_equal', 'less_than_equal', 'page_length'):
-            low, high = _RANGES[where[0]]
-            every = '-1 for all rows, or ' if where[0] == 'length' else ''
-            return f'send {every}a whole number from {low} to {high}.'
-        return 'send a whole number, as DataTables does.'
+    if len(where) == 1 and where[0] in _RANGE_FIXES:
+        return _RANGE_FIXES[where[0]] if kind in _OUT_OF_RANGE else 'send a whole number, as DataTables does.'
+    return _field_fix(where)
+
+
+def _field_fix(where: tuple[int | str, ...]) -> str | None:
+    """What the field at the end of ``where``, an error's path, must be, if it is one of the protocol's: under
+    ``searchBuilder`` a criterion's (``_CRITERION_FIELDS``), else ``_FIELDS``; None for any other path."""
     fields = _CRITERION_FIELDS if where and where[0] == 'searchBuilder' else _FIELDS
     return fields.get(where[-1]) if where and isinstance(where[-1], str) else None
 
 
 def _parse(data: _Request, max_length: int) -> DTParams:
-    # `_is_flat` is False only for a mapping (pairs and multi-dicts are always flat); its keys stay as sent, text or not
-    body = _unflatten(_counted(data)) if _is_flat(data) else dict(cast('Mapping[str, object]', data))
-    if not body.keys() & DTParams.model_fields.keys():  # empty, or another protocol (e.g. DataTables 1.9's sEcho)
-        raise MalformedRequestError(
-            'The table request holds no DataTables parameter: send them as a JSON object or as a form.'
-        )
-    _within_size(body)
-    _encodable(body)
-    return _validated(body, max_length)
+    try:
+        # `_is_flat` is False only for a mapping (pairs and multi-dicts are always flat); its keys stay as sent, text
+        # or not
+        body = _unflatten(_counted(data)) if _is_flat(data) else dict(cast('Mapping[str, object]', data))
+        if not body.keys() & DTParams.model_fields.keys():  # empty, or another protocol (e.g. DataTables 1.9's sEcho)
+            raise MalformedRequestError(
+                'The table request holds no DataTables parameter: send them as a JSON object or as a form.'
+            )
+        _within_size(body)
+        _encodable(body)
+        return _validated(body, max_length)
+    except RecursionError:  # flat keys or a JSON body nested deeper than Python walks: no request has that
+        raise _malformed() from None
 
 
 #: The most columns a request holds (PRD-P22): above the 960 PRD-C17's budget lets one word cover
@@ -1076,7 +992,8 @@ def _within_size(body: _Tree) -> None:
     columns = body.get('columns')
     if isinstance(columns, list | tuple) and len(cast('list[object] | tuple[object, ...]', columns)) > _MAX_COLUMNS:
         raise _malformed('columns', f'the request holds more than {_MAX_COLUMNS} columns. Send at most {_MAX_COLUMNS}.')
-    counted = _count([value for key, value in body.items() if key in DTParams.model_fields])
+    # in any order: whether the count passes `MAX_VALUES` does not depend on it
+    counted = _count([body[key] for key in body.keys() & DTParams.model_fields.keys()])
     if counted > MAX_VALUES:
         raise _too_large()
 
@@ -1103,22 +1020,29 @@ def _counted(data: _Request) -> list[tuple[object, object]]:
         previous_key = key
         if len(path) > _MAX_SEGMENTS:
             raise _malformed(path[0], f'a key holds more than {_MAX_SEGMENTS} parts. Send at most {_MAX_SEGMENTS}.')
-        shared = next((index for index, (a, b) in enumerate(zip(previous, path, strict=False)) if a != b), None)
-        built = len(path) - (min(len(previous), len(path)) if shared is None else shared)
-        values = max(len(raw), 1) if _is_list(raw) else 1  # an empty list is one pair all the same
-        counted += (
-            max(built, 1) + values - 1 if path else 0
-        )  # each pair is one or more, its first value in its last part
+        counted += _built(previous, path, raw)
         previous = path
         if counted > MAX_VALUES:
             raise _too_large()
     return pairs
 
 
+def _built(previous: list[str], path: list[str], raw: object) -> int:
+    """What one pair of a flat request builds, its key's segments ``path`` and its value ``raw``, after a key of the
+    segments ``previous``: one or more, its first value in its last part, and one more for each further value of a
+    list; nothing for a key that is not under a request parameter."""
+    if not path:
+        return 0
+    aligned = enumerate(zip(previous, path, strict=False))
+    shared = next((index for index, (a, b) in aligned if a != b), min(len(previous), len(path)))
+    values = max(len(raw), 1) if _is_list(raw) else 1  # an empty list is one pair all the same
+    return max(len(path) - shared, 1) + values - 1
+
+
 def _segments(key: object) -> list[str]:
     """The segments of a flat key under a request parameter (``columns[0][data]`` has three), else none; a key of that
     parameter that is malformed counts as one segment of its own."""
-    if not isinstance(key, str) or _head(key) not in DTParams.model_fields:
+    if not _parameter_key(key):
         return []
     if len(key) > _MAX_KEY_LENGTH:  # before it is split: the split's cost grows with the key
         raise _malformed(
@@ -1142,13 +1066,21 @@ def _count(values: list[object]) -> int:
     """The objects, lists and values in ``values`` at any depth, counting stopped once past ``MAX_VALUES``."""
     counted = len(values)
     while values and counted <= MAX_VALUES:
-        node = values.pop()
-        if isinstance(node, dict | list | tuple):  # a caller in the process may pass a tuple, which Pydantic reads
-            inner = cast('dict[object, object] | list[object] | tuple[object, ...]', node)
-            counted += len(inner)
-            if counted <= MAX_VALUES:  # a larger object or list is not copied
-                values.extend(inner.values() if isinstance(inner, dict) else inner)
+        inner = _held(values.pop())
+        counted += len(inner)
+        if counted <= MAX_VALUES:  # a larger object or list is not copied
+            values.extend(inner)
     return counted
+
+
+def _held(node: object) -> Collection[object]:
+    """What a node of a request holds: an object's values, a list's or a tuple's items (a caller in the process may
+    pass a tuple, which Pydantic reads), nothing for a value."""
+    if isinstance(node, dict):
+        return cast('dict[object, object]', node).values()
+    if isinstance(node, list | tuple):
+        return cast('list[object] | tuple[object, ...]', node)
+    return ()
 
 
 def _encodable(body: _Tree) -> None:
@@ -1187,26 +1119,28 @@ _DRAW: TypeAdapter[int] = TypeAdapter(Annotated[_Integer, Field(ge=0, le=MAX_PAG
 
 
 def _draw(data: object) -> int | None:
-    """The request's ``draw`` when it alone reads as a valid one, whatever else is wrong with the request."""
-    values = _draw_values(data)
-    if values is None:
-        return None
-    return _valid_draw(values)
-
-
-def _draw_values(data: object) -> list[object] | None:
-    """The values the request holds for ``draw``, as its shape gives them: a multi-dict's ``getlist``, a mapping's one
-    value (or the list of a flat key), the pairs of a list that are named ``draw``; None for any other request."""
+    """The request's ``draw`` when it alone reads as a valid one, whatever else is wrong with the request, from the
+    values its shape gives: a multi-dict's ``getlist``, a mapping's (``_keyed_draws``), a list's (``_paired_draws``);
+    None for any other request."""
     if _is_multi(data):
-        return data.getlist('draw')
+        return _valid_draw(data.getlist('draw'))
     if isinstance(data, Mapping):
-        fields = cast('Mapping[str, object]', data)  # `Mapping` alone leaves its keys and values unknown
-        raw = fields.get('draw')
-        # Among flat keys a list is the values of one key (as urllib's parse_qs gives them)
-        return raw if _is_list(raw) and _is_flat(fields) else [raw]
+        return _valid_draw(_keyed_draws(cast('Mapping[str, object]', data)))  # `Mapping` leaves its keys unknown
     if _is_list(data):
-        return [pair[1] for pair in data if _is_pair(pair) and pair[0] == 'draw']
+        return _valid_draw(_paired_draws(data))
     return None
+
+
+def _keyed_draws(fields: Mapping[str, object]) -> list[object]:
+    """The values a mapping holds for ``draw``: its one value, or among flat keys a list, the values of one key (as
+    urllib's parse_qs gives them)."""
+    raw = fields.get('draw')
+    return raw if _is_list(raw) and _is_flat(fields) else [raw]
+
+
+def _paired_draws(pairs: list[object]) -> list[object]:
+    """The values of the pairs of a list that are named ``draw``; any other item is passed over."""
+    return [pair[1] for pair in pairs if _is_pair(pair) and pair[0] == 'draw']
 
 
 def _valid_draw(values: list[object]) -> int | None:
@@ -1229,7 +1163,12 @@ def _is_flat(data: _Request) -> bool:
     if _is_multi(data) or not isinstance(data, Mapping):  # a multi-dict of form fields, or pairs
         return True
     keys = cast('Mapping[object, object]', data)  # a caller's keys are whatever it sent, not only text (SPEC-P6.3)
-    return any(isinstance(key, str) and _head(key) in DTParams.model_fields and _head(key) != key for key in keys)
+    return any(_parameter_key(key) and _head(key) != key for key in keys)
+
+
+def _parameter_key(key: object) -> TypeGuard[str]:
+    """Whether ``key`` is text whose head, its name before the first ``.``, ``[`` or ``]``, is a request parameter."""
+    return isinstance(key, str) and _head(key) in DTParams.model_fields
 
 
 def _head(key: str) -> str:
@@ -1283,7 +1222,7 @@ def _items_of(data: _Request) -> Iterable[tuple[object, object]]:
         return _multi_items(data)
     if isinstance(data, Mapping):
         return cast('Mapping[object, object]', data).items()  # keys are whatever the caller sent (SPEC-P6.3)
-    if not _is_list(data) or not all(_is_pair(item) for item in data):
+    if not _is_list(data) or not all(map(_is_pair, data)):
         raise _malformed()
     return cast('list[tuple[object, object]]', data)  # each item is a pair, tuple or list (`_is_pair`), only unpacked
 
@@ -1296,11 +1235,12 @@ def _multi_items(data: _MultiDict) -> list[tuple[object, object]]:
     if callable(multi_items):
         return list(cast('Iterable[tuple[object, object]]', multi_items()))
     lists = getattr(data, 'lists', None)
+    grouped: Iterable[tuple[object, list[object]]]  # each key with every value it holds
     if callable(lists):
-        return [
-            (key, value) for key, values in cast('Iterable[tuple[object, list[object]]]', lists()) for value in values
-        ]
-    return [(key, value) for key in data for value in data.getlist(key)]
+        grouped = cast('Iterable[tuple[object, list[object]]]', lists())
+    else:  # `getlist` per key, where neither is offered
+        grouped = zip(data, map(data.getlist, data), strict=True)
+    return [(key, value) for key, values in grouped for value in values]
 
 
 def _first(pair: tuple[object, object]) -> object:
@@ -1322,10 +1262,10 @@ def _add(root: _Tree, key: object, raws: list[object]) -> None:
 def _values_of(key: str, raw: object, path: list[str]) -> list[object]:
     """The values one flat key holds: a list is its values, anything else is one. Raises ``MalformedRequestError`` for
     an empty list under a single-value key, and for an object among the values (JSON and form mixed)."""
-    if _is_list(raw) and not raw and not key.endswith('[]'):  # no value for a single-value key
-        raise _malformed(path[0])
     values = raw if _is_list(raw) else [raw]
-    if any(isinstance(value, dict) for value in values):  # an object among flat keys: JSON and form mixed
+    if not values and not key.endswith('[]'):  # no value for a single-value key
+        raise _malformed(path[0])
+    if any(map(_is_tree, values)):  # an object among flat keys: JSON and form mixed
         raise _malformed(path[0])
     return values
 
@@ -1357,9 +1297,9 @@ def _assign(node: _Tree, path: list[str], values: list[object]) -> None:
         node[last] = value
 
 
-def _index(key: str) -> bool:
-    """Whether ``key`` is a list index: ``0``, or at most 9 ASCII digits without a leading zero."""
-    return key == '0' or (key.isascii() and key.isdigit() and len(key) <= _MAX_INDEX_DIGITS and not key.startswith('0'))
+def _index(key: object) -> TypeGuard[str]:
+    """Whether ``key`` is a list index: text that is ``0``, or at most 9 ASCII digits without a leading zero."""
+    return isinstance(key, str) and _INDEX.fullmatch(key) is not None
 
 
 def _lists(node: object) -> object:
@@ -1383,22 +1323,21 @@ def _appended(mapping: _Tree) -> list[object] | None:
     """The list a ``key[]`` holder stands for, with its values read in turn, or None for a holder that has no ``''``
     key. Raises ``MalformedRequestError`` for ``key[]`` beside ``key[part]``, and for a ``key[][part]`` (a field under
     an append, which nothing sends)."""
-    if '' in mapping and len(mapping) > 1:  # key[] beside key[part]: an append and a field under one parent
+    if '' not in mapping:
+        return None
+    if len(mapping) > 1:  # key[] beside key[part]: an append and a field under one parent
         raise _malformed()
-    if set(mapping) == {''}:
-        held = mapping['']
-        if not _is_list(held):  # key[][part]: a field under an append, which nothing sends
-            raise _malformed()
-        return [_lists(value) for value in held]
-    return None
+    held = mapping['']
+    if not _is_list(held):  # key[][part]: a field under an append, which nothing sends
+        raise _malformed()
+    return [_lists(value) for value in held]
 
 
 def _indexed(converted: _Tree) -> object:
     """``converted`` as a list in index order when its keys are the indexes 0..n-1; otherwise as it is. Raises
     ``MalformedRequestError`` for indexes with a gap."""
-    if converted and all(_index(key) for key in converted):
-        indexes = sorted(int(key) for key in converted)
-        if indexes != list(range(len(indexes))):
+    if converted and all(map(_index, converted)):
+        if sorted(map(int, converted)) != list(range(len(converted))):
             raise _malformed()
-        return [converted[str(index)] for index in indexes]
+        return [converted[str(index)] for index in range(len(converted))]
     return converted
