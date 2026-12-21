@@ -152,15 +152,9 @@ def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = Fa
     is asked, without a character a ``wildcard`` could misread, ``_may_fold_to_a_wildcard``). A value is at most
     255 code points (PRD-F14), the longest measured as a ``regexp`` on every server: a pattern is then at most 768
     UTF-16 units, under the 1,000 of the default ``index.max_regex_length``."""
-    if not _wants_regexp(value, marks=marks):
+    if not (_cased_beyond_ascii(value) or (marks and any(map(_may_fold_to_a_wildcard, value)))):
         return None
     return {'regexp': {field: {'value': f'{before}{_literal(value)}{after}', 'case_insensitive': True}}}
-
-
-def _wants_regexp(value: str, *, marks: bool) -> bool:
-    """Whether ``value`` needs a ``regexp``: it holds a cased character outside ASCII, or, where ``marks`` is asked,
-    a character a ``wildcard`` could misread (``_may_fold_to_a_wildcard``)."""
-    return _cased_beyond_ascii(value) or (marks and any(map(_may_fold_to_a_wildcard, value)))
 
 
 def _literal(value: str) -> str:
@@ -484,7 +478,7 @@ def _unmapped_type(column: Column, key: tuple[Column, ...]) -> str | None:
     map it fails loudly (PRD section 5; ``check_mapping`` reports it) and never sorts its documents as tied."""
     if any(column is part for part in key):
         return None
-    if type_of(column) != 'number':
-        return _UNMAPPED_TYPES.get(type_of(column))
+    if (kind_of := type_of(column)) != 'number':
+        return _UNMAPPED_TYPES.get(kind_of)
     kind = column.number if isinstance(column, IndexColumn) else None
     return _SORTED_AS.get(kind, kind)

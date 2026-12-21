@@ -421,14 +421,11 @@ def _kinds_by_index(caps: object, fields: list[str]) -> dict[str, list[str | Non
     """Each index of a ``field_caps`` answer with the type of each of ``fields`` in it, None where it does not map
     one: an entry by type lists its ``indices`` only when the indices differ, else it holds for all."""
     body = cast('Mapping[str, object]', answer_body(caps))
-    indices = [str(index) for index in cast('list[object]', body.get('indices') or [])]
     entries = cast('FieldCaps', body.get('fields') or {})
-    return {index: _kinds_in(entries, fields, index) for index in indices}
-
-
-def _kinds_in(entries: FieldCaps, fields: list[str], index: str) -> list[str | None]:
-    """The type of each of ``fields`` in ``index``, None where it does not map one (``_kind_in``)."""
-    return [_kind_in(entries.get(name, {}), index) for name in fields]
+    return {
+        str(index): [_kind_in(entries.get(name, {}), str(index)) for name in fields]
+        for index in cast('list[object]', body.get('indices') or [])
+    }
 
 
 def _kind_in(by_type: Mapping[str, Mapping[str, object]], index: str) -> str | None:

@@ -84,30 +84,25 @@ def _type_mismatch(column: Column, fields: FieldCaps, *, key: bool) -> str | Non
     if not types:
         return f"{where}, which is not mapped. Map the field, or correct the column's field=."
     if len(types) > 1:
-        return (
-            f'{where}, which is mapped as {_each_way(types)}. No declaration fits each; map it one way in every index.'
+        each = '; '.join(
+            f'{kind} in {", ".join(cast("list[str]", entry.get("indices", [])))}' for kind, entry in types.items()
         )
+        return f'{where}, which is mapped as {each}. No declaration fits each; map it one way in every index.'
     [mapped] = types
     if mapped in _expected(column):
         return None
     return _unread_type(column, f'{where}, mapped as {mapped}', mapped, key=key)
 
 
-def _unread_type(column: Column, where: str, mapped: str, *, key: bool) -> str:
-    """The fix for a field mapped as a type ``column``'s declaration does not read: the declaration that reads it, or,
-    for a type no column type reads, the flags (and for the key, another key) that take the column out of it."""
+def _unread_type(column: Column, said: str, mapped: str, *, key: bool) -> str:
+    """The message for a field mapped as a type ``column``'s declaration does not read, after what is ``said`` of the
+    field and its type: the declaration that reads it, or, for a type no column type reads, the flags (and for the
+    key, another key) that take the column out of it."""
     if (fix := _FITTING.get(mapped)) is not None:
-        return f'{where}, which its declaration does not read. Declare it {fix}.'
+        return f'{said}, which its declaration does not read. Declare it {fix}.'
     reached = {'searchable': column.searchable, 'orderable': describe(column).orderable}
     flags = [flag for flag, set_ in reached.items() if set_]
-    return f'{where}, which no column type reads. {_steps(flags, key=key)}.'
-
-
-def _each_way(types: Mapping[str, Mapping[str, object]]) -> str:
-    """Each type a field is mapped as, with the indices that map it so."""
-    return '; '.join(
-        f'{kind} in {", ".join(cast("list[str]", entry.get("indices", [])))}' for kind, entry in types.items()
-    )
+    return f'{said}, which no column type reads. {_steps(flags, key=key)}.'
 
 
 def _keyword_mismatch(column: Column, fields: FieldCaps) -> str | None:
