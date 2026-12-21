@@ -609,9 +609,8 @@ whatever the table's size and index, so on 0.8.x it fails while a small table's 
 once more than `max_exact_rows` rows match a request. One WARNING on the `datatables_backend` logger,
 `datatables_vector_search_check`, names each finding that costs speed or that it could not check: no index on the
 column, an index for another distance, an index whose own iterative scan is off while the other's is on, an HNSW index
-under `strict_order`, a `halfvec`
-column under `'vector'`, a column declared without dimensions, a source that is no table (a join, a select, an alias) or
-a view. It returns `False` exactly when it logged a WARNING, and `True` when it found nothing (PRD-D25). `DjangoTable`
+under `strict_order`, a `halfvec` column under `'vector'`, a column declared without dimensions, a source that is no
+table (a join, a select, an alias) or a view. It returns `False` exactly when it logged a WARNING, and `True` when it found nothing (PRD-D25). `DjangoTable`
 has the same check, which takes a QuerySet ([on Django](django.md)).
 
 While the app runs, two WARNINGs on the `datatables_backend` logger tell of a page with fewer rows than expected:
@@ -637,7 +636,7 @@ documents = SQLTable(
 ```
 
 Requests and their filters are the documents', as without chunks, and `recordsFiltered` counts documents. Up to
-`max_exact_rows` chunks under a request's filters the nearest documents are exact. Above it, one draw takes
+`max_exact_rows` chunks with a vector under a request's filters the nearest documents are exact. Above it, one draw takes
 `max_exact_rows` chunks the index serves and ranks the documents among them; when those chunks hold fewer than `top_k`
 documents (a few long documents near the query), the documents found are kept and the WARNING
 `datatables_nearest_rows_short` gives `cause` `capped`. A larger `max_exact_rows` then finds more, at the cost of a

@@ -764,19 +764,21 @@ of its nearest vector.
 The declaration is `ChildVectors(source, parent_key)` from `datatables_backend.sqlalchemy`, passed as `child_vectors=`
 to `SQLTable` beside `vector_search` (PRD-D25). `source` is the child table (any `FromClause`), `vector_search`'s
 `field` then names its vector column, and `parent_key` names its column that holds the parent row's unique key
-(PRD-F49); neither is shown. A child source without `field` or `parent_key` raises `SchemaError` when the table is
+(PRD-F49); neither is shown. A child source without `field` or `parent_key`, or a `parent_key` declared as another
+kind of key than the unique key (text against a whole number, PRD-F48's kinds), raises `SchemaError` when the table is
 built, and `child_vectors` without `vector_search`, a `source` that is no `FromClause`, or an empty `parent_key` raises
 `TypeError` or `ValueError`. The child's rows are joined to the rows the base filter, the scope and the request's
 filters leave, on `parent_key` equal to the unique key, which is read from the parent's side; no filter applies to the
 child's own columns. A row with no child row whose vector is usable takes no part, and `recordsFiltered` counts rows,
-never child rows. `max_exact_rows` counts the child rows the join leaves (PRD-C21): at or below it, the distance of
+never child rows. `max_exact_rows` counts the child rows with a vector the join leaves (PRD-C21): at or below it, the distance of
 every one is computed and each row ranked by its nearest; above it, one nearest-rows query draws `max_exact_rows`
 child rows the index serves, and the rows among them are ranked by their nearest drawn vector (PRD-O10). When the
 drawn child rows hold fewer than `top_k` rows, no second draw runs: a draw of `max_exact_rows` child rows keeps the
 rows found and logs `datatables_nearest_rows_short` with `cause` `capped`, and a shorter one is PRD-C21's short answer;
 under child vectors that WARNING also gives `drawn`, the number of child rows drawn.
 `check_vector_search` looks the vector column and its index up in the child's table. `DjangoTable` and `SearchTable`
-take no child vectors in this release (#600, #601), and no column of a row's nearest child row is returned (#602).
+take no child vectors in this release (#600, #601), and no column of a row's nearest child row is returned (#602);
+`docs/differences.md` states both and the capped draw.
 
 - **Reason:** A document split into chunks keeps one vector per chunk, and its best chunk is what makes it relevant.
   Under a filter, the exact grouping of the child rows (each row's nearest) costs less than repeated larger draws up

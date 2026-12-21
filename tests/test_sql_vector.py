@@ -389,6 +389,25 @@ unvectored_chunks = Table(
             'item_id',
             id='a parent_key the child lacks',
         ),
+        pytest.param(
+            # PostgreSQL would refuse `text = integer` at the first request, its error carrying the request's values
+            lambda: SQLTable(
+                parents,
+                ITEM_COLUMNS,
+                vector_search=VectorSearch('embedding', 3),
+                child_vectors=child_vectors(
+                    Table(
+                        'dtb_test_vec_chunks',
+                        MetaData(),
+                        SQLColumn('parent_id', String(10)),
+                        SQLColumn('embedding', Vector(3)),
+                    )
+                ),
+            ),
+            SchemaError,
+            'parent_id',
+            id="a parent_key of another kind than the table's key",
+        ),
     ],
 )
 def test_child_vectors_that_break_a_rule_raise_when_the_table_is_built(
@@ -2350,6 +2369,35 @@ def test_searchpanes_counts_are_read_within_the_nearest_rows_and_totals_are_not(
         for entry in entries
         if entry['count'] != entry['total']
     ] == []
+
+
+@ON_PGVECTOR
+def test_searchpanes_counts_under_child_vectors_count_rows_not_their_child_rows(session: Session):
+    """PRD-R8, PRD-D26: `PANE_ROWS`' rows as parents with two child vectors each (at `key` and `key + 0.5` from the
+    zero query under l2), team `red` selected last in the cascade mode, `top_k` 3: the rows are the 3 nearest red
+    parents (1, 3, 5), and team's counts, within the pane's own draw without its selection (1, 2, 3), are red 2, blue 1,
+    green 0, each `total` every parent's. Catches counts or totals read over the rows joined to their child rows (each
+    doubled), and the pane's draw ranked by child rows instead of rows."""
+    children_loaded(
+        session,
+        [parent(row['id'], row['team']) for row in PANE_ROWS],
+        [
+            chunk(10 * row['id'] + offset, row['id'], [row['v'][0] + offset / 2, 0, 0])
+            for row in PANE_ROWS
+            for offset in (0, 1)
+        ],
+    )
+    panes = SQLTable(
+        parents,
+        [Column('id'), Column('team', options=True)],
+        vector_search=VectorSearch('embedding', 3, distance='l2', top_k=3),
+        child_vectors=child_vectors(),
+    )
+    params = request('id', 'team', searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE)
+    response = panes.fetch_sync(params, session, **nearest([0, 0, 0]))
+    assert (ids(response), response.recordsFiltered) == ([1, 3, 5], 3)
+    teams = {entry['value']: (entry['total'], entry['count']) for entry in listed(response)['team']}
+    assert teams == {'blue': (2, 1), 'green': (1, 0), 'red': (4, 2)}
 
 
 #: The draw an index serves without a filter, in raw SQL: what the forced settings make of the team pane's own draw

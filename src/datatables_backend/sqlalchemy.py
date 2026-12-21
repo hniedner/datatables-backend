@@ -634,7 +634,7 @@ class SQLTable:
         _check_declared_types(self._columns, source)
         check_options(self._columns, self._describe, self._unlistable)
         self._tie_breakers = _tie_breakers_of(self._columns, source, unique_key)
-        self._child: ChildVectors | None = _check_child_vectors(child_vectors, vector_search)
+        self._child: ChildVectors | None = _check_child_vectors(child_vectors, vector_search, self._tie_breakers[0])
         vectors = source if self._child is None else self._child.source
         self._vector_search: VectorSearch | None = _check_vector_search(vector_search, vectors)
         self._full_text: _TextQuery | None = _full_text_query(full_text_search, self._vector_search)
@@ -860,9 +860,10 @@ class SQLTable:
         declaration = cast('VectorSearch', self._vector_search)
         source = self._source if self._child is None else self._child.source
         if not isinstance(source, Table):
+            named = "the table's source" if self._child is None else 'the child table of child_vectors'
             warnings.append(
-                "the table's source is no Table but a join, a select or an alias, so the vector column's type and "
-                'its index are not checked.'
+                f"{named} is no Table but a join, a select or an alias, so the vector column's type and its index "
+                'are not checked.'
             )
             return
         name = _relation_name((source.schema, source.name), await waits.running(cast('FromClause', source)), dialect)
@@ -1078,9 +1079,10 @@ class SQLTable:
         whose distance is a number: neither NULL nor NaN (a zero vector under cosine), which sorts above every number.
         The exact draw computes it for every row the filters leave in a ``MATERIALIZED`` CTE, which no index can
         order, and sorts them; the other orders by the distance alone, the index's own operator ascending, takes
-        ``top_k`` and ranks them, since an index returns rows slightly out of distance order. The page finds the
-        draw's keys through ``_in_draw``. Rows without a vector are left out of both, so the exact draw computes no
-        distance for them."""
+        ``top_k`` and ranks them, since an index returns rows slightly out of distance order (``_own_draws``). Under
+        child vectors both draw the rows' child rows, joined on the key, and group them to rows, the other taking
+        ``max_exact_rows`` child rows (``_child_draws``, PRD-D26). The page finds the draw's keys through
+        ``_in_draw``. Rows without a vector are left out of both, so the exact draw computes no distance for them."""
         declaration, floats = vector
         key = _ranked_key(self._tie_breakers[0], dialect, 'query_vector')
         vectors = (self._source if self._child is None else self._child.source).columns[declaration.field]
@@ -2028,13 +2030,15 @@ def _nearest_rows(drawn: CTE, top_k: int) -> Select[object]:
     return select(best.c.k).order_by(best.c.d, best.c.k).limit(top_k)
 
 
-def _check_child_vectors(child_vectors: object, vector_search: object) -> ChildVectors | None:
-    """``child_vectors``, a ``ChildVectors`` beside a ``vector_search`` whose child has its ``parent_key``, or None
-    (PRD-D26); its ``field`` is checked in the child by ``_check_vector_search``.
+def _check_child_vectors(child_vectors: object, vector_search: object, key: _Expr) -> ChildVectors | None:
+    """``child_vectors``, a ``ChildVectors`` beside a ``vector_search`` whose child has its ``parent_key``, of the kind
+    of the table's ``key``, or None (PRD-D26); its ``field`` is checked in the child by ``_check_vector_search``.
 
     Raises:
         TypeError: it is neither, or it is declared without ``vector_search``.
-        SchemaError: the child has no column of its ``parent_key``.
+        SchemaError: the child has no column of its ``parent_key``, or one of another kind than the key (a text
+            against a whole number), which the database would refuse at the first request with an error that carries
+            the request's values.
     """
     if child_vectors is None:
         return None
@@ -2053,7 +2057,21 @@ def _check_child_vectors(child_vectors: object, vector_search: object) -> ChildV
             f'{child_vectors.source} has no column {child_vectors.parent_key}, which ChildVectors names as its '
             'parent_key: name the column as the child table names it.'
         )
+    _check_parent_key_kind(child_vectors, key)
     return child_vectors
+
+
+def _check_parent_key_kind(child_vectors: ChildVectors, key: _Expr) -> None:
+    """Raises ``SchemaError`` when the child's ``parent_key`` holds another kind of key than the table's ``key`` (a text
+    against a whole number), which the database would refuse at the first request with an error that carries the
+    request's values (PRD-D26); a type of no kind of key is left to the database."""
+    held = child_vectors.source.columns[child_vectors.parent_key].type
+    kinds = {_key_kind(_impl(stored)) for stored in (held, key.type)}
+    if None not in kinds and len(kinds) > 1:
+        raise SchemaError(
+            f"{child_vectors.source}.{child_vectors.parent_key} is declared {held}, and the table's key {key} is "
+            f"declared {key.type}: the child's parent_key holds the key, so declare both of one kind."
+        )
 
 
 def _check_vector_search(vector_search: object, source: FromClause) -> VectorSearch | None:
@@ -2260,6 +2278,11 @@ def _check_library_type(stored: TypeEngine[object], dialect: Dialect, name: str)
         f'{type(stored).__name__} of {module}: declare the key column with the SQLAlchemy type it is stored as, or '
         'with a TypeDecorator over that type.'
     )
+
+
+def _impl(declared: TypeEngine[object]) -> TypeEngine[object]:
+    """The type ``declared`` stores: a ``TypeDecorator``'s own, else itself."""
+    return cast('TypeEngine[object]', declared.impl_instance) if isinstance(declared, TypeDecorator) else declared
 
 
 def _key_kind(stored: TypeEngine[object]) -> _KeyKind | None:
