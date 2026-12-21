@@ -1278,6 +1278,76 @@ The answer is HTTP 200 with `errorCode` `query_failed` and the text "The table q
 the request; pass a text of yours as `message` (RUN 2026-11-29 with FastAPI's test client, on a table whose `fetch`
 raised). `USER_ERROR_CODES` tells the two apart where you read answers.
 
+## A table called from your own code
+
+Nothing in a table needs a DataTables client. A tool, a job or an API that pages by `offset` and `limit` builds the
+request from a mapping with `parse_request`, and passes `fetch` or `fetch_sync` the same keywords a route does. Here
+`documents` is a `SQLTable` over `documents_table` with the columns `id` and `title` and a `vector_search`:
+
+```python
+from collections.abc import Sequence
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from datatables_backend import parse_request
+
+
+def list_documents(
+    session: Session,
+    tenant: int,  # from the caller's identity, never from its arguments
+    offset: int = 0,
+    limit: int = 50,
+    title: str = '',
+    vector: Sequence[float] | None = None,
+) -> dict[str, Any]:
+    """A page of the tenant's documents and how many match, or the error that says what to change."""
+    params = parse_request(
+        {
+            'start': offset,
+            'length': limit,
+            # the columns a search or an order may name; each row holds every declared column
+            'columns': [{'data': 'id'}, {'data': 'title', 'search': {'value': title}}],
+        }
+    )
+    scope = documents_table.c.tenant_id == tenant
+    answer = documents.fetch_sync(params, session, scope=scope, query_vector=vector)
+    if answer.errorCode is not None:  # refused: no rows, and `error` says what to change
+        return {'error': answer.error, 'error_code': answer.errorCode}
+    return {'total': answer.recordsFiltered, 'rows': answer.to_dict()['data']}
+```
+
+- **The request.** `start` and `length` are the offset and the limit. A column's `search.value` filters that column,
+  every word found in it, and `'search': {'value': ...}` searches the listed columns alone. With no `order` the rows
+  come by the unique key, ascending, so pages never overlap or skip a row; `'order': [{'column': 1, 'dir': 'desc'}]`
+  orders by the second listed column, the key still breaking ties.
+- **The keywords.** With `query_vector` the rows are the nearest, nearest first while the request has no order
+  ([Rows found by meaning](#rows-found-by-meaning-the-table-runs-the-search)); `query_text` beside it fuses a full-text
+  ranking. `ranked` takes the keys a search of the app's own found, best first
+  ([pass their keys](#rows-found-by-meaning-pass-their-keys-to-fetch)), and `cache_namespace` names the data source
+  in a shared total cache ([A shared total cache](#a-shared-total-cache)). `await documents.fetch(...)` takes the same
+  on an `AsyncSession`.
+- **The answer.** `recordsFiltered` counts the rows that match, `recordsTotal` those the scope and the `base_filter`
+  leave, and `data` holds the page. A mistake the caller can fix comes back with `errorCode` (one of the codes of
+  PRD-E2 in [the PRD](PRD.md)) and `error`, which says what to change, and no rows; reading only `data` would take a
+  refusal for an empty page. Any other failure raises, as [above](#a-failure-that-is-not-the-users).
+
+The bounds are those of every request:
+
+- **`limit`** is 1 to `max_length` (1,000 unless `parse_request(..., max_length=...)` sets another), or -1 for every
+  row from `offset`, which is answered only while at most `max_length` rows remain and is otherwise refused with
+  `page_out_of_range` ([Page length](#page-length)). `offset` is at least 0; past the last row the page is empty.
+  Outside these bounds `parse_request` raises `MalformedRequestError`, naming `length` or `start`: an API that takes
+  them from its client checks them first, so that its error names its own parameters.
+- **A search or filter text** holds at most 255 code points (`value_too_long`) and 16 words (`too_many_words`), and no
+  control character (`invalid_character`); `query_text` is held to the same but for the words. Bound a text before
+  the app embeds it into `query_vector`, which `fetch` cannot do.
+- **With `query_vector`** at most `top_k` rows match (100 by default, at most 1,000): `recordsFiltered` is never more,
+  and the pages end there. `ranked` holds at most 256 different keys; more raise `ValueError`.
+
+Source: `parse_request`'s docstring; PRD-P13, PRD-O3, PRD-O4, PRD-F14, PRD-F49 and PRD-E2. `tests/test_usage.py` runs
+the function as written on SQLite, by meaning through sqlite-vec too.
+
 ## Slow queries and timeouts
 
 The library sets no timeout and cancels no query: a request runs until the database or OpenSearch answers. On a large
