@@ -246,7 +246,8 @@ async def statements_key(
 
 def _key_text(statement: Select[int] | Select[object, int], dialect: Dialect) -> str | None:
     """A statement as a cache key writes it: its SQL as ``dialect`` compiles it, then every bound value exact, read
-    from this request's statement (an app may change a bound value between requests, in place or by ``callable_``);
+    from this request's statement (an app may change a bound value between requests, in place or by ``callable_``, and
+    SQLAlchemy 2.1 keeps one ``.params()`` gives on the statement, handed over with its cache key);
     None for a value with no exact text. The SQL is compiled once per shape (SQLAlchemy's cache key, which leaves the
     values out) and kept in ``_COMPILED``; a statement SQLAlchemy cannot key is compiled each time. MEASURED (#666):
     a total's statement of three conditions on SQLite, 64 us to compile against 11 us to read from the cache."""
@@ -258,7 +259,10 @@ def _key_text(statement: Select[int] | Select[object, int], dialect: Dialect) ->
     compiled = _COMPILED.get(kept)
     if compiled is None:
         compiled = _COMPILED[kept] = statement.compile(dialect=dialect, cache_key=key)
-    return _written(compiled, compiled.construct_params(extracted_parameters=key.bindparams) or {})
+    # SQLAlchemy 2.1 keeps a value `.params()` gives on the statement and hands it over with the key; 2.0's key has none
+    given = cast('Mapping[str, object] | None', getattr(key, 'params', None))
+    values = compiled.construct_params(given, extracted_parameters=key.bindparams)
+    return _written(compiled, cast('Mapping[str, object]', values))  # typed optional, it always returns a dict
 
 
 def _written(compiled: Compiled, values: Mapping[str, object]) -> str | None:

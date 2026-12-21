@@ -864,6 +864,22 @@ def test_a_base_filter_whose_bound_value_the_app_changes_is_counted_again(
     assert (second.recordsTotal, second.recordsFiltered, ids(second)) == (2, 2, [1, 2])
 
 
+def test_a_value_set_by_params_keys_each_scope_and_base_filter_apart(session: Session):
+    """SPEC-C15.1, PRD-C15: a value given with `.params()` is part of the key, as any bound value: two scopes of one
+    `text()` that differ only in it never share a total, and a base filter whose value only `.params()` gives is
+    counted. SQLAlchemy 2.1 keeps such a value on the statement, not on its bind parameter, and hands it to the
+    compiled SQL apart (`CacheKey.params`): a key that reads the values from the bind parameters alone gives the second
+    scope the first one's total, and refuses the base filter for a missing value."""
+    scoped = SQLTable(people, COLUMNS, total_cache=TotalCache(ttl=60))
+    totals = [
+        scoped.fetch_sync(request(*ALL), session, scope=text('id <= :upto').bindparams(upto=0).params(upto=upto))
+        for upto in (2, 4)
+    ]
+    assert [(answer.recordsTotal, len(ids(answer))) for answer in totals] == [(2, 2), (4, 4)]
+    filtered = SQLTable(people, COLUMNS, base_filter=text('id <= :upto').params(upto=2), total_cache=TotalCache(ttl=60))
+    assert filtered.fetch_sync(request(*ALL), session).recordsTotal == 2
+
+
 class _every_row(ColumnElement[bool]):  # noqa: N801
     """A condition with a handler for each database the tests run on and none for SQLAlchemy's default dialect, as
     an application's own construct or MySQL's ``MATCH`` has."""
