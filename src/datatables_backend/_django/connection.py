@@ -1,0 +1,263 @@
+"""An engine over Django's own connection: SQLAlchemy runs every statement through Django's cursor."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from collections.abc import Mapping
+from collections.abc import Sequence
+from datetime import date
+from datetime import datetime
+from datetime import time
+import hashlib
+import threading
+from typing import TYPE_CHECKING
+from typing import Protocol
+from typing import cast
+from typing import override
+
+from django.db import connections
+from sqlalchemy import Engine
+from sqlalchemy import create_engine
+from sqlalchemy.dialects import registry
+from sqlalchemy.dialects.mysql.mariadb import MariaDBDialect
+from sqlalchemy.dialects.mysql.mysqldb import MySQLDialect_mysqldb
+from sqlalchemy.dialects.postgresql.psycopg2 import PGDialect_psycopg2
+from sqlalchemy.dialects.postgresql.psycopg2 import PGExecutionContext_psycopg2
+from sqlalchemy.engine import URL
+from sqlalchemy.pool import NullPool
+
+from ..protocol import SchemaError
+
+if TYPE_CHECKING:
+    from types import ModuleType
+
+    from django.db.backends.base.base import BaseDatabaseWrapper
+    from sqlalchemy import Connection as SAConnection
+    from sqlalchemy.engine.interfaces import DBAPIConnection
+
+#: Each alias's engine, with the URL it was made for: a new URL (the alias's settings changed) makes a new engine
+_ENGINES: dict[str, tuple[URL, Engine]] = {}
+_LOCK = threading.Lock()
+
+#: The settings of a Django database that decide which rows its connections see; never its password
+_IDENTITY = ('ENGINE', 'HOST', 'PORT', 'NAME', 'USER', 'OPTIONS')
+
+
+def django_engine(alias: str) -> Engine:
+    """The engine whose every connection is ``_Connection`` over Django's connection of ``alias`` in the calling
+    thread: no pool (each ``connect`` asks Django again), and no reset on return, which would roll Django's transaction
+    back."""
+    url, options = _dialect(connections[alias])
+    with _LOCK:
+        held = _ENGINES.get(alias)
+        if held is not None and held[0] == url:
+            return held[1]
+
+        def creator() -> _Connection:
+            connections[alias].ensure_connection()
+            return _Connection(alias)
+
+        engine = create_engine(url, creator=creator, poolclass=NullPool, pool_reset_on_return=None, **options)
+        _ENGINES[alias] = (url, engine)
+        return engine
+
+
+def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
+    """The SQLAlchemy URL and engine options for Django's database. The URL names the dialect and, as its database,
+    a digest of the alias and the settings that decide what the database holds (``_IDENTITY``), so an alias whose
+    settings change gets a new engine (``django_engine``), and with it a new pool, of which the caches' keys are
+    unless the app passes a ``cache_namespace``; the engine never connects by it. SQLite writes ``%s`` binds, which
+    Django's SQLite cursor turns into its own; PostgreSQL uses the driver Django uses, without hstore, which would
+    register a type on Django's connection; on psycopg2 through ``_DjangoPsycopg2``. MySQL and MariaDB, which Django's
+    MySQL backend serves through mysqlclient alone, use ``_DjangoMySQLdb`` under the dialect of the server Django
+    connected to.
+
+    Raises:
+        SchemaError: the database is not SQLite, PostgreSQL, MySQL or MariaDB.
+    """
+    settings_dict = cast('Mapping[str, object]', wrapper.settings_dict)
+    # The alias too: two aliases of equal settings can be two databases (SQLite's `:memory:`, one per connection)
+    identity = repr([wrapper.alias, *(settings_dict.get(name) for name in _IDENTITY)])
+    database = hashlib.sha256(identity.encode()).hexdigest()
+    match wrapper.vendor:
+        case 'sqlite':
+            return URL.create('sqlite+pysqlite', database=database), {'paramstyle': 'format'}
+        case 'postgresql':
+            driver = cast('_Backend', cast('object', wrapper)).Database.__name__  # psycopg or psycopg2
+            dialect = 'postgresql+psycopg' if driver == 'psycopg' else f'postgresql+{_PSYCOPG2}'
+            return URL.create(dialect, database=database), {'use_native_hstore': False}
+        case 'mysql':
+            wrapper.ensure_connection()  # `mysql_is_mariadb` reads the open connection, else opens one of its own
+            name = 'mariadb' if cast('_MySQLBackend', cast('object', wrapper)).mysql_is_mariadb else 'mysql'
+            return URL.create(f'{name}+{_MYSQLDB}', database=database), {}
+        case vendor:
+            raise SchemaError(
+                f'DjangoTable answers from SQLite, PostgreSQL, MySQL and MariaDB; this database is {vendor}. Answer it '
+                'with SQLTable over SQLAlchemy (docs/django.md).'
+            )
+
+
+#: The name ``_DjangoPsycopg2`` is registered under, as the driver of a ``postgresql+...`` URL
+_PSYCOPG2 = 'dtb_django_psycopg2'
+
+
+class _DjangoPsycopg2Context(PGExecutionContext_psycopg2):
+    """The psycopg2 dialect's execution context, but leaving the connection's notices to Django: its ``post_exec``
+    would read and empty them through the cursor's ``connection``."""
+
+    @override
+    def post_exec(self) -> None:
+        return None
+
+
+class _DjangoPsycopg2(PGDialect_psycopg2):
+    """SQLAlchemy's psycopg2 dialect, but for a connection Django set up: its ``on_connect`` would register UUIDs on
+    the connection (``extras.register_uuid``, which psycopg2 refuses on ``_Connection``, and which Django's psycopg2
+    backend does for the whole process itself), a client encoding and JSON loaders, none of which the table may
+    change on Django's connection."""
+
+    execution_ctx_cls: type[PGExecutionContext_psycopg2] = _DjangoPsycopg2Context
+    supports_statement_cache: bool = True
+
+    @override
+    def on_connect(self) -> None:
+        return None
+
+
+registry.register(f'postgresql.{_PSYCOPG2}', __name__, _DjangoPsycopg2.__name__)
+
+#: The name ``_DjangoMySQLdb`` is registered under, as the driver of a ``mysql+...`` or ``mariadb+...`` URL
+_MYSQLDB = 'dtb_django_mysqldb'
+
+
+class _DjangoMySQLdb(MySQLDialect_mysqldb):
+    """SQLAlchemy's mysqlclient dialect, but for a connection Django set up: its ``on_connect`` would send ``SET NAMES``
+    on Django's connection, and the character set is read by SQL instead of by mysqlclient's
+    ``character_set_name()``, a call ``_Connection`` does not pass on (SQLAlchemy would warn and assume latin1)."""
+
+    supports_statement_cache: bool = True
+
+    @override
+    def on_connect(self) -> Callable[[DBAPIConnection], None]:
+        return _dropped
+
+    @override
+    def _detect_charset(self, connection: SAConnection) -> str:
+        """The connection's character set, which ``character_set_name()`` reads from the same session variable."""
+        return str(connection.exec_driver_sql('SELECT @@character_set_client').scalar())
+
+
+class _DjangoMariaDBMySQLdb(MariaDBDialect, _DjangoMySQLdb):  # pyright: ignore[reportUnsafeMultipleInheritance]  # as SQLAlchemy's own mariadb.loader builds MariaDBDialect_mysqldb
+    """``_DjangoMySQLdb`` as SQLAlchemy's ``mariadb`` dialect, as ``mariadb+mysqldb`` makes it."""
+
+    supports_statement_cache: bool = True
+
+
+registry.register(f'mysql.{_MYSQLDB}', __name__, _DjangoMySQLdb.__name__)
+registry.register(f'mariadb.{_MYSQLDB}', __name__, _DjangoMariaDBMySQLdb.__name__)
+
+
+class _Backend(Protocol):
+    """A Django database backend's wrapper: ``Database`` is its driver module."""
+
+    Database: ModuleType
+
+
+class _MySQLBackend(Protocol):
+    """Django's MySQL backend's wrapper, which serves MySQL and MariaDB alike and tells which it is connected to."""
+
+    mysql_is_mariadb: bool
+
+
+class _Connection:
+    """What SQLAlchemy is given as its DBAPI connection: cursors are Django's own (``connections[alias].cursor()``), so
+    Django's transaction, error wrapping and query log see every statement; a call that would end, close or change
+    Django's connection is dropped (SQLAlchemy's rollback on first connect and on close, a SQLite ``create_function``,
+    a psycopg notice handler), and any other call is refused by name, so a SQLAlchemy that starts calling something
+    new fails loudly instead of reaching Django's connection."""
+
+    _DROPPED: frozenset[str] = frozenset({'commit', 'rollback', 'close', 'create_function', 'add_notice_handler'})
+
+    def __init__(self, alias: str) -> None:
+        object.__setattr__(self, '_alias', alias)
+
+    def cursor(self, *_args: object, **_kwargs: object) -> _Cursor:
+        wrapper = connections[cast('str', object.__getattribute__(self, '_alias'))]
+        return _Cursor(wrapper.cursor(), sqlite=wrapper.vendor == 'sqlite')
+
+    def __getattr__(self, name: str) -> object:
+        if name in self._DROPPED:
+            return _dropped
+        wrapper = connections[cast('str', object.__getattribute__(self, '_alias'))]
+        value = cast('object', getattr(cast('object', wrapper.connection), name))
+        if callable(value):
+            raise AttributeError(f"DjangoTable does not pass {name}() to Django's connection")
+        return value
+
+    @override
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(f"DjangoTable does not set {name} on Django's connection")
+
+
+def _dropped(*_args: object, **_kwargs: object) -> None:
+    """A call on Django's connection the table does not pass on."""
+
+
+class _DjangoCursor(Protocol):
+    description: object
+    rowcount: int
+
+    def execute(self, sql: str, params: object = ...) -> object: ...
+    def fetchone(self) -> Sequence[object] | None: ...
+    def fetchmany(self, size: int = ...) -> Sequence[Sequence[object]]: ...
+    def fetchall(self) -> Sequence[Sequence[object]]: ...
+    def close(self) -> None: ...
+
+
+class _Cursor:
+    """Django's cursor as SQLAlchemy reads it. On SQLite Django reads dates and datetimes into Python values itself
+    (``detect_types``), where SQLAlchemy's SQLite types read text: they are given back as their ISO text."""
+
+    def __init__(self, cursor: object, *, sqlite: bool) -> None:
+        self._cursor: _DjangoCursor = cast('_DjangoCursor', cursor)
+        self._sqlite: bool = sqlite
+
+    @property
+    def description(self) -> object:
+        return self._cursor.description
+
+    @property
+    def rowcount(self) -> int:
+        return self._cursor.rowcount
+
+    def execute(self, sql: str, params: object = None) -> object:
+        return self._cursor.execute(sql) if params is None else self._cursor.execute(sql, params)
+
+    def fetchone(self) -> Sequence[object] | None:
+        row = self._cursor.fetchone()
+        return _as_text(row) if self._sqlite and row is not None else row
+
+    def fetchmany(self, size: int | None = None) -> Sequence[Sequence[object]]:
+        rows = self._cursor.fetchmany() if size is None else self._cursor.fetchmany(size)
+        return [_as_text(row) for row in rows] if self._sqlite else rows
+
+    def fetchall(self) -> Sequence[Sequence[object]]:
+        rows = self._cursor.fetchall()
+        return [_as_text(row) for row in rows] if self._sqlite else rows
+
+    def close(self) -> None:
+        self._cursor.close()
+
+
+def _as_text(row: Sequence[object]) -> tuple[object, ...]:
+    return tuple(_iso(value) for value in row)
+
+
+def _iso(value: object) -> object:
+    match value:
+        case datetime():
+            return value.isoformat(' ')
+        case date() | time():
+            return value.isoformat()
+        case _:
+            return value
