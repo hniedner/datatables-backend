@@ -20,6 +20,9 @@ requirements and milestones. Notes about the application this was derived from l
   `src/datatables_backend/_backends.py` (`--check` only compares; `scripts/test_backends_table.py` runs it in CI).
 - `uv run --frozen python scripts/trace_check.py` checks that a test names every enforced requirement of the PRD and
   that each xfail is strict; its docstring lists every check.
+- `uv run --frozen pylint src/datatables_backend` fails on a block of 8 or more lines repeated in `src` (its one
+  checker), and `uv run --frozen lint-imports` on an import that breaks the layering of the Rules below; both are set
+  in `pyproject.toml` and run in pre-commit and CI's `lint` job.
 - `uv run pre-commit install` once per clone (it installs the pre-commit and commit-msg hooks);
   `uv run pre-commit run --all-files` runs every hook by hand.
 - `uv run pytest --cov=datatables_backend --cov=scripts --cov-branch --cov-report=xml && uv run diff-cover coverage.xml

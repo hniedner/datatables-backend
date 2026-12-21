@@ -72,8 +72,11 @@ dev = [
     "fastapi>=0.133",
     "httpx2>=2.16",
     "hypothesis>=6.100",
+    # import-linter checks the layering, pylint (its duplicate-code checker alone) repeated blocks (#589)
+    "import-linter>=2.18",
     "opensearch-py[async]>=2.6",
     "pre-commit>=4.7",
+    "pylint>=4.2",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "pytest-cov>=5.0",
@@ -257,6 +260,108 @@ reportUnknownVariableType = "warning"
 reportUnnecessaryTypeIgnoreComment = "warning"
 reportUnusedCallResult = "warning"
 reportUnusedParameter = "warning"
+
+# The duplicate-code gate (#589 item 3): pylint runs this one checker, on src only. A block of 8 or more lines that is
+# token-equal to another fails; one rule written twice under other names stays the review's to find.
+[tool.pylint.main]
+disable = ["all"]
+enable = ["duplicate-code"]
+
+[tool.pylint.similarities]
+min-similarity-lines = 8
+ignore-imports = true
+ignore-docstrings = true
+ignore-signatures = true
+ignore-comments = true
+
+# The layering gate (#589 item 4), `lint-imports`: what CLAUDE.md's Rules section states of the imports.
+[tool.importlinter]
+root_package = "datatables_backend"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "The core imports no backend and no third party but Pydantic"
+type = "forbidden"
+source_modules = [
+    "datatables_backend.protocol",
+    "datatables_backend.columns",
+    "datatables_backend._plan",
+    "datatables_backend.rows",
+    "datatables_backend.cache",
+    "datatables_backend.tables",
+]
+forbidden_modules = [
+    "datatables_backend.sqlalchemy",
+    "datatables_backend.django",
+    "datatables_backend.opensearch",
+    "datatables_backend._opensearch",
+    "datatables_backend.elasticsearch",
+    "datatables_backend.mongodb",
+    "datatables_backend.fastapi",
+    "sqlalchemy",
+    "django",
+    "opensearchpy",
+    "elasticsearch",
+    "pymongo",
+    "bson",
+    "fastapi",
+    "starlette",
+]
+
+[[tool.importlinter.contracts]]
+name = "SQLAlchemy's backend imports no other backend"
+type = "forbidden"
+source_modules = ["datatables_backend.sqlalchemy"]
+forbidden_modules = [
+    "datatables_backend.django",
+    "datatables_backend.opensearch",
+    "datatables_backend._opensearch",
+    "datatables_backend.elasticsearch",
+    "datatables_backend.mongodb",
+    "datatables_backend.fastapi",
+]
+
+[[tool.importlinter.contracts]]
+name = "Django's backend imports SQLAlchemy's public module and no other backend"
+type = "forbidden"
+source_modules = ["datatables_backend.django"]
+forbidden_modules = [
+    "datatables_backend.opensearch",
+    "datatables_backend._opensearch",
+    "datatables_backend.elasticsearch",
+    "datatables_backend.mongodb",
+    "datatables_backend.fastapi",
+]
+
+[[tool.importlinter.contracts]]
+name = "The search engines' backend imports no other backend"
+type = "forbidden"
+source_modules = ["datatables_backend.opensearch", "datatables_backend._opensearch", "datatables_backend.elasticsearch"]
+forbidden_modules = [
+    "datatables_backend.sqlalchemy",
+    "datatables_backend.django",
+    "datatables_backend.mongodb",
+    "datatables_backend.fastapi",
+]
+
+[[tool.importlinter.contracts]]
+name = "MongoDB's backend imports no other backend"
+type = "forbidden"
+source_modules = ["datatables_backend.mongodb"]
+forbidden_modules = [
+    "datatables_backend.sqlalchemy",
+    "datatables_backend.django",
+    "datatables_backend.opensearch",
+    "datatables_backend._opensearch",
+    "datatables_backend.elasticsearch",
+    "datatables_backend.fastapi",
+]
+
+[[tool.importlinter.contracts]]
+name = "A private package never imports its public module"
+type = "forbidden"
+source_modules = ["datatables_backend._opensearch"]
+forbidden_modules = ["datatables_backend.opensearch", "datatables_backend.elasticsearch"]
 
 [tool.coverage.run]
 # The word-scan tests run the script as a subprocess, as its hooks do; this measures those runs too.

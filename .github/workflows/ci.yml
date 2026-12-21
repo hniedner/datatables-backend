@@ -43,6 +43,9 @@ jobs:
       - run: uv run --frozen ruff format --check .
       - run: uv run --frozen ruff check .
       - run: uv run --frozen python scripts/trace_check.py
+      # The duplicate-code and layering gates (#589), configured in pyproject.toml
+      - run: uv run --frozen pylint src/datatables_backend
+      - run: uv run --frozen lint-imports
 
   types:
     runs-on: ubuntu-latest
