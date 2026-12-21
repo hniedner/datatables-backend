@@ -18,53 +18,52 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import replace
-from decimal import Decimal
 import inspect
 import logging
 import re
-import struct
-import sys
-from typing import Literal
+from typing import TYPE_CHECKING
 from typing import Protocol
 from typing import SupportsFloat
 from typing import TypedDict
-from typing import assert_never
 from typing import cast
-from typing import get_args
-import unicodedata
 
+from ._opensearch.columns import DOCUMENT_ID
+from ._opensearch.columns import NUMBER_KINDS
+from ._opensearch.columns import IndexColumn
+from ._opensearch.columns import NumberKind
+from ._opensearch.columns import TextKind
+from ._opensearch.columns import can_sort
+from ._opensearch.columns import describe
+from ._opensearch.columns import keyword_field
+from ._opensearch.columns import text_kind
+from ._opensearch.columns import type_of
+from ._opensearch.columns import unlistable
+from ._opensearch.declaration import check_number_kinds
+from ._opensearch.declaration import check_unused_kinds
+from ._opensearch.declaration import held_column
+from ._opensearch.query import Query
+from ._opensearch.query import all_of
+from ._opensearch.query import any_of
+from ._opensearch.query import compile_node
+from ._opensearch.query import empty_option
+from ._opensearch.query import sort_entries
+from ._opensearch.ranked import first_place
+from ._opensearch.ranked import ranked_clause
+from ._opensearch.ranked import ranked_key
 from ._plan import MAX_OPTIONS
-from ._plan import AnyEquals
-from ._plan import AnyOneOf
-from ._plan import Capabilities
-from ._plan import Contains
 from ._plan import Counted
-from ._plan import Days
-from ._plan import Empty
-from ._plan import Equals
 from ._plan import Filter
 from ._plan import Group
 from ._plan import Listing
 from ._plan import Mistakes
-from ._plan import Not
-from ._plan import OneOf
-from ._plan import Part
 from ._plan import Plan
-from ._plan import Range
-from ._plan import TextOneOf
 from ._plan import check_declaration
-from ._plan import check_flags
-from ._plan import check_hook
 from ._plan import check_max_options
-from ._plan import check_name
-from ._plan import check_one_of
 from ._plan import check_options
 from ._plan import check_query_text
 from ._plan import check_searchbuilder_options
 from ._plan import check_single_values
-from ._plan import check_type
 from ._plan import counts_asked
-from ._plan import day_bounds
 from ._plan import declared_key
 from ._plan import draw_window
 from ._plan import extension_lists
@@ -101,7 +100,6 @@ from .cache import exact_json
 from .cache import lists_of
 from .cache import require_sync_store
 from .columns import Column
-from .columns import ColumnType
 from .columns import Distance
 from .columns import FullTextSearch
 from .columns import VectorSearch
@@ -113,6 +111,11 @@ from .protocol import PartialResultError
 from .protocol import SchemaError
 from .rows import RowHooks
 from .rows import check_row_hooks
+
+if TYPE_CHECKING:
+    from ._opensearch.clients import CountAnswer
+    from ._opensearch.clients import Hit
+    from ._opensearch.clients import SearchAnswer
 
 __all__ = [
     'AsyncMappingClient',
@@ -130,136 +133,13 @@ __all__ = [
 
 log = logging.getLogger('datatables_backend')
 
-#: How a string field is mapped: ``keyword``; ``text`` (analysed only); or ``text`` with a ``.keyword`` subfield,
-#: which is what dynamic mapping creates for a string
-type TextKind = Literal['keyword', 'text', 'text+keyword']
-
-#: The mapping type of a number field (decision 011). ``byte`` and ``short`` are refused by OpenSearch only beyond an
-#: ``integer``'s range, and carry its bounds. ``double`` and ``scaled_float`` refuse no finite number, so they are
-#: checked by the floor alone, which every number column has: at most 255 characters (PRD-F14) and finite as a double
-#: (PRD-F25). A ``scaled_float`` clamps a number whose scaled value passes a ``long`` unless the column declares its
-#: ``scaling_factor``, which lives in the mapping, which no request reads and ``_field_caps`` does not report.
-type NumberKind = Literal[
-    'byte', 'short', 'integer', 'long', 'unsigned_long', 'float', 'half_float', 'double', 'scaled_float'
-]
-
-#: What OpenSearch accepts for each ``NumberKind`` (decision 011): the lowest and the highest number, as the message
-#: names them. ``double`` and ``scaled_float`` carry a double's range, which the floor already enforces, so they are
-#: never refused here. ``byte`` and ``short`` carry an ``integer``'s, which is where OpenSearch refuses theirs. The
-#: floats' range is where a number rounds to infinity in their format, as the field reads it (``_FLOAT_FORMATS``),
-#: which ``_accepted`` asks of ``struct``: ``half_float`` takes 65519.99, which is 65504 in half.
-INTEGER_BOUNDS = (-(2**31), 2**31 - 1)
-_NUMBER_BOUNDS: dict[str, tuple[int | float, int | float]] = {
-    'byte': INTEGER_BOUNDS,
-    'short': INTEGER_BOUNDS,
-    'integer': INTEGER_BOUNDS,
-    'long': (-(2**63), 2**63 - 1),
-    'unsigned_long': (0, 2**64 - 1),
-    'float': (-3.4028234663852886e38, 3.4028234663852886e38),
-    'half_float': (-65504, 65504),
-    'double': (-1.7976931348623157e308, 1.7976931348623157e308),
-    'scaled_float': (-1.7976931348623157e308, 1.7976931348623157e308),
-}
-# typeshed types `TypeAliasType.__value__` as `Any`
-TEXT_KINDS: tuple[TextKind, ...] = get_args(cast('object', TextKind.__value__))
-NUMBER_KINDS: tuple[NumberKind, ...] = get_args(cast('object', NumberKind.__value__))
-#: The IEEE 754 formats (``struct``'s single and half precision) a float field rounds a number through, in order: a
-#: ``half_float`` field reads the number as a 32-bit float first and rounds that to half (CI run 46091503895,
-#: OpenSearch 3.10.0 and 2.19.7: its 400 for 65519.999 names the float 65520.0; the exact edge, 65519.998046875, is
-#: computed from that).
-_FLOAT_FORMATS = {'float': ('<f',), 'half_float': ('<f', '<e')}
-#: The largest float, and the tie between it and 2^128, which rounds to infinity. A float field rounds a whole number
-#: straight from its digits, so it holds every one below the tie (MEASURED 2026-12-01 on 3.10.0 and 2.19.7, #353)
-_FLOAT_MAX = 2**128 - 2**104
-_FLOAT_TIE = 2**128 - 2**103
-#: The largest scaled value a ``scaled_float`` field reads as it is: the number times its factor, as a double, is
-#: rounded to a long, and one beyond ±2^63 is clamped to the largest value the field holds (MEASURED 2026-11-29 on
-#: 3.10.0 and 2.19.7 with the factors 100 and 0.5, decision 011)
-_SCALED_EDGE = 2.0**63
-_AN = frozenset({'integer', 'unsigned_long'})  # the kinds whose name takes "an"
 
 #: OpenSearch's default ``index.max_result_window``: ``from + size`` beyond it fails the whole search
 _MAX_RESULT_WINDOW = 10_000
-#: The document's own id: a metadata field, read from the hit (never from ``_source``). OpenSearch deprecates sorting
-#: on it (field data), so a column for it is neither orderable nor a key, and it has no text to search
-DOCUMENT_ID = '_id'
 #: The header Elasticsearch sends on every answer, and elasticsearch-py checks (``_from_elasticsearch``)
 _PRODUCT = 'x-elastic-product'
 #: The aggregation of the counts search that holds the selection of the pane changed last (PRD-R8)
 _SELECTED = 'selected'
-#: The prefix of the name of each key's clause of a ranked list (PRD-F48), followed by the key's place: a hit's
-#: ``matched_queries`` names the keys the cluster matched it with, which rank it (PRD-O9)
-_RANKED_NAME = 'datatables_backend.ranked.'
-#: The whole-number kinds a key column of a ranked list may declare, each with its own range, outside which no key can
-#: match (PRD-F48). Not ``_NUMBER_BOUNDS``, which gives ``byte`` and ``short`` the range a filter's number is refused
-#: beyond
-WHOLE_KINDS: dict[str, tuple[int, int]] = {
-    'byte': (-(2**7), 2**7 - 1),
-    'short': (-(2**15), 2**15 - 1),
-    'integer': INTEGER_BOUNDS,
-    'long': (-(2**63), 2**63 - 1),
-    'unsigned_long': (0, 2**64 - 1),
-}
-
-
-@dataclass(frozen=True, kw_only=True)
-class IndexColumn(Column):
-    """A ``Column`` that says how its string field is mapped. A plain ``Column`` is taken as ``text+keyword``.
-
-    ``text`` says how a string column's field is mapped; ``None`` means it does not say, and a string column is then
-    read as ``text+keyword``. A ``text`` other than ``None`` on a column that is not a string column raises
-    ``SchemaError``.
-
-    A column whose field is the document id, ``_id``, reads the hit's id. It is never searchable, whatever its
-    ``searchable`` says (an id has no text to match), and never orderable: the server deprecates sorting on ``_id``, so
-    ``orderable=True`` on it raises ``SchemaError``, and so do a ``search_value``, a ``text`` and a ``number``: nothing
-    would read them. The same holds for a ``search_value`` on any column declared ``searchable=False``, for a
-    ``number`` on one but a whole-number kind on a key of one column (a ranked list reads it), and for a ``text`` on
-    one that is also ``orderable=False`` and is not the key (see ``docs/rules.md``).
-
-    A number column (``type='number'``) says the mapping type of its field with ``number``. A number that the server
-    refuses for that type is then answered with ``invalid_number`` before the query (PRD-D23), where OpenSearch would
-    otherwise fail the request with the client's ``RequestError`` and Elasticsearch find nothing (MEASURED
-    2026-12-16). A searchable number column without it, a plain ``Column``
-    included, raises ``SchemaError``; one that no filter reaches (``searchable=False``, or the document id) needs none.
-    A ``number`` other than ``None`` on a column that is not a number column raises
-    ``SchemaError``, and so does a ``text`` or a ``number`` other than ``None`` that is none of the kinds. A ``double``
-    or ``scaled_float`` kind is checked by the floor alone (see ``NumberKind``), unless a ``scaled_float`` column also
-    declares its field's ``scaling_factor``: a number whose scaled value passes a ``long``, which the field would clamp
-    to the largest value it holds, is then answered with ``invalid_number`` too. A ``scaling_factor`` on another kind,
-    or one that is no positive finite number, raises ``SchemaError``.
-    """
-
-    text: TextKind | None = None
-    number: NumberKind | None = None
-    scaling_factor: float | None = None
-
-
-class _Total(TypedDict):
-    value: int
-    relation: str
-
-
-class Hit(TypedDict, total=False):
-    _id: str
-    _source: Mapping[str, object]
-    #: The names of the named queries the hit matched: a list, or a mapping by name where the scores are asked for
-    matched_queries: Sequence[str] | Mapping[str, object]
-
-
-class _Hits(TypedDict):
-    total: _Total | int
-    hits: list[Hit]
-
-
-class SearchAnswer(TypedDict):
-    """The keys of a search answer read here; ``partial_answer`` checks ``_shards`` and ``timed_out``."""
-
-    hits: _Hits
-
-
-class CountAnswer(TypedDict):
-    count: int
 
 
 #: The client protocols give the body as a ``dict``, which elasticsearch-py's ``Dict[str, Any]`` takes (as do
@@ -425,10 +305,6 @@ type _Beside = tuple[tuple[object, ...] | None, _Vector | None, str | None]
 type _Draw = tuple[Query, Query | None]
 
 
-#: A query, a clause of one or a sort entry, as the request body carries it; its values are not looked into, so
-#: ``object`` is enough
-type Query = dict[str, object]
-
 #: The body of a search (``from`` is a keyword, hence the functional form)
 _SearchBody = TypedDict(
     '_SearchBody',
@@ -464,10 +340,6 @@ class _Terms(TypedDict):
     buckets: list[_Bucket]
     sum_other_doc_count: int
     doc_count_error_upper_bound: int
-
-
-#: The whole-number kinds a list is read from: a float's bucket key and its equality are not shown to agree (PRD-R8)
-_LISTED_NUMBERS = frozenset({'long', 'integer', 'short', 'byte'})
 
 
 @dataclass(frozen=True)
@@ -2170,278 +2042,11 @@ def _last_pane(
 # -- a ranked list of keys (PRD-F48, PRD-O9) ---
 
 
-def ranked_key(column: Column) -> Callable[[int, object], object]:
-    """The word on one key of a ranked list and its place (``ranked_keys``) for the key ``column``: the key as it is
-    sent, a plain ``str`` for a string column and a plain ``int`` within its kind's range for a number column of a
-    whole-number kind (``WHOLE_KINDS``).
-
-    Raises:
-        TypeError: the column is of another type, whose values the cluster compares otherwise than a key is checked
-            here (a float kind or ``scaled_float`` rounds, a number column that declares no kind may be any).
-    """
-    kind = type_of(column)
-    number = column.number if isinstance(column, IndexColumn) else None
-    if kind == 'string':
-        return _text_key
-    if kind == 'number' and number in WHOLE_KINDS:
-        return _whole_key(number, WHOLE_KINDS[number])
-    held = f'number="{number}"' if number else 'no number kind' if kind == 'number' else f'type="{kind}"'
-    raise TypeError(
-        f'ranked needs a key column of text or of whole numbers, and this table\'s, "{column.name}", declares '
-        f'{held}: key the table by a string column, or by a number column declared IndexColumn(..., type="number", '
-        f'number=...) with a whole-number kind, one of {", ".join(WHOLE_KINDS)}.'
-    )
-
-
-def _text_key(place: int, key: object) -> str:
-    """A key of a string key column: a ``str`` that encodes as UTF-8, as the request body is sent, sent as a plain
-    ``str`` whatever a subclass adds."""
-    if not isinstance(key, str):
-        raise TypeError(
-            f'ranked[{place}] is of type {type(key).__name__}, and a key of a string key column is a str: pass each '
-            'key as the text its field holds (str(key) for a number or a UUID).'
-        )
-    key = str.__str__(key)  # a subclass's own methods do not decide what is sent
-    try:
-        _ = key.encode()
-    except UnicodeEncodeError:
-        raise ValueError(
-            f'ranked[{place}] is text that does not encode as UTF-8 (it holds a lone surrogate), which no field '
-            'holds: pass each key as the text its field holds.'
-        ) from None
-    return key
-
-
-def _whole_key(kind: str, bounds: tuple[int, int]) -> Callable[[int, object], object]:
-    """The word on a key of a number key column of the whole-number ``kind``, whose range is ``bounds``: a plain
-    ``int`` (not a ``bool``) within it."""
-    low, high = bounds
-
-    def whole(place: int, key: object) -> int:
-        if isinstance(key, bool) or not isinstance(key, int):
-            raise TypeError(
-                f'ranked[{place}] is of type {type(key).__name__}, and a key of a number key column of kind {kind} '
-                'is an int: pass int(key) for a whole number held in another type.'
-            )
-        key = int.__int__(key)  # a subclass's own comparisons do not decide what is sent
-        if not low <= key <= high:
-            raise ValueError(
-                f'ranked[{place}] is a whole number outside the range of {kind}, {low} to {high}, which no document '
-                'of the key field holds: leave it out.'
-            )
-        return key
-
-    return whole
-
-
-def ranked_clause(field: str, keys: Sequence[object]) -> Query:
-    """The clause of a ranked list on the key ``field``: a ``term`` for each key, named after its place, so that each
-    hit's ``matched_queries`` says which keys the cluster matched it with (``first_place``); an empty list matches
-    no document."""
-    if not keys:
-        return {'match_none': {}}
-    should = [{'term': {field: {'value': key, '_name': f'{_RANKED_NAME}{place}'}}} for place, key in enumerate(keys)]
-    return {'bool': {'should': should, 'minimum_should_match': 1}}
-
-
-def first_place(hit: Hit) -> int | None:
-    """The lowest place among the keys of a ranked list that ``hit`` matched, by the names of its ``matched_queries``
-    (``ranked_clause``); a name of the app's own named queries is no place. None when it names none."""
-    places = [
-        int(place)
-        for name in hit.get('matched_queries') or ()
-        if (place := name.removeprefix(_RANKED_NAME)) != name and place.isascii() and place.isdigit()
-    ]
-    return min(places, default=None)
-
-
 def _lower_bound(answer: Mapping[str, object]) -> bool:
     """Whether the search's total says only "at least this many" (PRD-C9): ``track_total_hits`` is sent, but a server
     or a proxy in between may not honour it."""
     total = cast('SearchAnswer', answer)['hits']['total']
     return isinstance(total, Mapping) and total.get('relation') == 'gte'
-
-
-def _check_kinds(column: Column) -> None:
-    """Raise ``SchemaError`` for a ``text`` or a ``number`` other than ``None`` that is none of the kinds: a ``Literal``
-    checks nothing at run time, and the table would build and fail, wrongly refuse, or answer as analysed text only, a
-    filter or an order. The message names the column, what was written and the accepted kinds; the name and the value
-    are the server's, never the client's."""
-    if not isinstance(column, IndexColumn):
-        return
-    check_one_of(column, 'text', column.text, TEXT_KINDS, 'kind')
-    check_one_of(column, 'number', column.number, NUMBER_KINDS, 'kind')
-
-
-def _check_scaling_factor(column: Column) -> None:
-    """Raise ``SchemaError`` for a ``scaling_factor`` on a column that does not declare ``number="scaled_float"``,
-    whose field has no factor, or one that is no positive finite number (a bool included), which would refuse every
-    number or none."""
-    if not isinstance(column, IndexColumn) or column.scaling_factor is None:
-        return
-    factor = cast('object', column.scaling_factor)  # `object`: the annotation does not stop a caller passing anything
-    if column.number != 'scaled_float':
-        raise SchemaError(
-            f'The column "{column.name}" declares scaling_factor={factor!r} but not number="scaled_float", whose '
-            'mapping alone has a scaling factor. Drop scaling_factor=, or declare the column number="scaled_float".'
-        )
-    if isinstance(factor, bool) or not isinstance(factor, int | float) or not (0 < factor <= sys.float_info.max):
-        raise SchemaError(
-            f'The column "{column.name}" declares scaling_factor={factor!r}, which is not a positive finite number. '
-            "Declare the scaling_factor of the field's mapping."
-        )
-
-
-def _check_text_fits(column: Column) -> None:
-    """Raise ``SchemaError`` for a ``text`` other than ``None`` on a column that is no string column: the declaration is
-    for another column, and nothing would read it. Run after ``check_type``, which makes the type one of the four. Not
-    for a column that reads the document id: whatever its type, its ``text`` is unused (``_unused_on_document_id``), and
-    to declare it a string, as this message says, would only lead there."""
-    if (
-        isinstance(column, IndexColumn)
-        and column.text is not None
-        and column.source != DOCUMENT_ID
-        and type_of(column) != 'string'
-    ):
-        raise SchemaError(
-            f'The column "{column.name}" declares text={column.text!r} but is not a string column, so no string field '
-            f'applies to it. Drop text=, or declare the column type="string".'
-        )
-
-
-def _check_number_fits(column: Column) -> None:
-    """Raise ``SchemaError`` for a ``number`` other than ``None`` on a column that is no number column: the declaration
-    is for another column, and nothing would read it. On a column that no filter reaches (declared unsearchable, or
-    reading the document id) the message says only to drop it: declaring ``type="number"``, as it says elsewhere, would
-    only lead to the refusal of a ``number`` that nothing reads (``_unused_kind``)."""
-    if isinstance(column, IndexColumn) and column.number is not None and type_of(column) != 'number':
-        unread = column.source == DOCUMENT_ID or not column.searchable
-        fix = (
-            'Drop number=.'
-            if unread
-            else f'Declare it IndexColumn("{column.name}", type="number", number="{column.number}"), or drop number=.'
-        )
-        raise SchemaError(
-            f'The column "{column.name}" declares number="{column.number}" but is not a number column, so no number '
-            f'range applies to it. {fix}'
-        )
-
-
-def _check_document_id(column: Column) -> None:
-    """Raise ``SchemaError`` for a ``search_value`` on a column that reads the document id: the id is read from the hit
-    and is never searched, so the hook would never run. Not the message of ``check_hook_is_searched``, which tells the
-    integrator to declare the column searchable: ``searchable`` is ignored on the id. An empty name and a hook that
-    cannot be called are raised first, as for any column, because ``check_declaration`` has not run yet. A ``text`` or
-    a ``number`` on the id (a ``number`` on one that is a number column; on another type it was refused earlier, by
-    ``_check_number_fits``) is refused later, by ``check_unused_kinds``, after the refusals to order or key on it."""
-    check_name(column)
-    check_hook(column)
-    if column.search_value is not None:
-        raise SchemaError(
-            f'The column "{column.name}" has a search_value hook but shows the document id, which is never searched, '
-            'so the hook never runs. Remove the hook.'
-        )
-
-
-def held_column(column: Column) -> Column:
-    """The column as the table holds it. One for the document id is held neither searchable nor orderable, so the plan
-    refuses a filter or an order on it by its rules for any column the server declares unsearchable or unorderable, and
-    the global search leaves it out. ``orderable=True`` on it is the server's mistake, and so is a hook; a ``text`` or a
-    ``number`` on it is refused later, by ``check_unused_kinds``. A field type declared on a column that is no number
-    column is the server's mistake too, and so is a ``type`` that is none of the four, or a ``text`` or ``number`` other
-    than ``None`` that is none of its kinds, or a ``text`` other than ``None`` on a column that is no string column. A
-    ``number`` on a column that no filter reaches is refused too, by ``check_unused_kinds``, or by the not-a-number-
-    column message, which then says only to drop it."""
-    check_type(column)  # first: what follows reads the type
-    _check_kinds(column)
-    _check_scaling_factor(column)
-    _check_text_fits(column)
-    _check_number_fits(column)
-    if column.source != DOCUMENT_ID:
-        return column
-    check_flags(column)  # before the `replace` below, which would hide a flag that is not a bool from check_declaration
-    if column.orderable:
-        raise SchemaError(
-            f'The column "{column.name}" shows the document id and cannot be orderable: the server deprecates sorting '
-            'on `_id` (field data). Order by a `keyword` field instead.'
-        )
-    _check_document_id(column)
-    return replace(column, searchable=False, orderable=False)
-
-
-def _unused_on_document_id(column: IndexColumn) -> str | None:
-    """The message for a ``text`` or a ``number`` on a column that reads the document id, which is read from the hit and
-    never searched or ordered; None for neither. ``searchable`` is ignored on the id, so the only fix is to drop it. A
-    ``number`` on an id column that is no number column was refused earlier, by ``_check_number_fits``."""
-    if column.text is not None:
-        return (
-            f'The column "{column.name}" declares text={column.text!r} but shows the document id, which is read from '
-            'the hit and never searched or ordered, so no string field is read for it. Drop text=.'
-        )
-    if column.number is not None:
-        return (
-            f'The column "{column.name}" declares number={column.number!r} but shows the document id, which is never '
-            'searched, so no number range applies. Drop number=.'
-        )
-    return None
-
-
-def _unused_on_unsearchable(column: IndexColumn, key: Sequence[Column]) -> str | None:
-    """The message for a ``number`` on a column declared unsearchable (a number column: another type was refused
-    earlier, by ``_check_number_fits``) but a whole-number kind on a ``key`` of one column, which a ranked list reads,
-    or a ``text`` on one
-    that is also declared ``orderable=False`` and is not in the ``key``; None otherwise. The fix for a ``text`` is to
-    let the column be searched, not ordered: ``text='text'`` has no whole string to sort by."""
-    # A ranked list checks its keys against the whole-number kind of a key of one column (PRD-F48)
-    read_by_ranked = len(key) == 1 and column in key and column.number in WHOLE_KINDS
-    if column.number is not None and not read_by_ranked:
-        return (
-            f'The column "{column.name}" declares number={column.number!r} but is declared '
-            f'searchable={column.searchable!r}, so no filter reaches it and no number range applies. Drop number=, or '
-            'declare the column searchable.'
-        )
-    if column.text is not None and column.orderable is False and column not in key:
-        return (
-            f'The column "{column.name}" declares text={column.text!r} but is not searched, not ordered and not the '
-            'key, so no string field is read for it. Drop text=, or declare the column searchable.'
-        )
-    return None
-
-
-def _unused_kind(column: Column, key: Sequence[Column]) -> str | None:
-    """The message for a ``text`` or a ``number`` of ``column`` that nothing reads, or None. On the document id it is
-    any ``text`` or ``number`` (``_unused_on_document_id``). On a column that is not searched, a ``number`` is, and a
-    ``text`` only when the column is also declared ``orderable=False`` and is not in the ``key``, whose sort ends every
-    order: a ``text`` also picks the field a column is sorted by and decides its default ``orderable``, so one on a
-    column with the default ``orderable`` is left alone, though ``text='text'`` then only turns its ordering off."""
-    if not isinstance(column, IndexColumn):
-        return None
-    if column.source == DOCUMENT_ID:
-        return _unused_on_document_id(column)
-    return None if column.searchable else _unused_on_unsearchable(column, key)
-
-
-def check_unused_kinds(columns: Sequence[Column], key: Sequence[Column]) -> None:
-    """Raise ``SchemaError`` for a ``number`` or a ``text`` that nothing reads (``_unused_kind``). It runs after the
-    refusals to order or key on the document id, so a ``text`` on the id is told that first."""
-    for column in columns:
-        if (message := _unused_kind(column, key)) is not None:
-            raise SchemaError(message)
-
-
-def check_number_kinds(columns: Sequence[Column]) -> None:
-    """Raise ``SchemaError`` for a number column that a filter reaches and that declares no ``number`` (PRD-D23):
-    without it a number its field refuses fails the request on the server. The columns are held (``held_column``), so
-    one that reads the document id is unsearchable here and needs no kind. It runs last, so every other mistake of the
-    declaration is told first."""
-    for column in columns:
-        declared = isinstance(column, IndexColumn) and column.number is not None
-        if type_of(column) == 'number' and column.searchable and not declared:
-            raise SchemaError(
-                f'The column "{column.name}" is a number column that declares no number kind. Declare '
-                f'IndexColumn("{column.name}", type="number", number=...) with the mapping type of its field, one of '
-                f'{", ".join(NUMBER_KINDS)}; a number that field refuses is then answered with invalid_number.'
-            )
 
 
 # -- the start-up check (PRD-D8, decision 013) ---
@@ -2620,21 +2225,6 @@ def _list_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     )
 
 
-def unlistable(column: Column) -> str | None:
-    """Why OpenSearch cannot list the column's values, or None: a string needs its keyword field, a number one of the
-    whole-number kinds (PRD-R8)."""
-    if column.source == DOCUMENT_ID:  # held unsearchable, so the reason is asked before the generic ones
-        return 'shows the document id, which has no value to list'
-    match type_of(column):
-        case 'string' if keyword_field(column) is None:
-            return 'is analysed text only, which has no whole values to list'
-        case 'number' if not (isinstance(column, IndexColumn) and column.number in _LISTED_NUMBERS):
-            kind = column.number if isinstance(column, IndexColumn) else None
-            return f'is a {kind} field: a list takes long, integer, short or byte'
-        case _:
-            return None
-
-
 def _bucket_value(column: Column, bucket: _Bucket) -> object:
     """A ``terms`` bucket's value as the column's type holds it: a boolean's key is 1 or 0, its text ``true`` or
     ``false``."""
@@ -2644,411 +2234,6 @@ def _bucket_value(column: Column, bucket: _Bucket) -> object:
 
 
 # -- query building ---
-
-
-def type_of(column: Column) -> ColumnType:
-    return column.type or 'string'
-
-
-def text_kind(column: Column) -> TextKind:
-    return column.text or 'text+keyword' if isinstance(column, IndexColumn) else 'text+keyword'
-
-
-def keyword_field(column: Column) -> str | None:
-    """The field that holds the whole value (for exact matches, wildcards and sorting): a column's own field, or a
-    string's keyword field; None for a string that is analysed text only."""
-    if type_of(column) != 'string':
-        return column.source
-    match text_kind(column):
-        case 'keyword':
-            return column.source
-        case 'text+keyword':
-            return f'{column.source}.keyword'
-        case 'text':
-            return None
-
-
-def can_sort(column: Column) -> bool:
-    """Whether the index holds something to sort the column by: not for a string that is analysed text only, on
-    which OpenSearch refuses the whole search."""
-    return keyword_field(column) is not None
-
-
-def describe(column: Column) -> Capabilities:
-    """A column can be sorted by unless it is declared not to, or left undeclared and not sortable. Only a string
-    takes part in the global search, and a column search on a number or a date is one value: OpenSearch cannot match
-    a number or a date as text without a script (PRD-F32, PRD-F33, PRD-F34). What can be sorted by is also what holds
-    a whole string, to equal, to anchor on and to hook; a string that is analysed text only holds none (PRD-D19,
-    PRD-D20)."""
-    kind = type_of(column)
-    orderable = can_sort(column) if column.orderable is None else column.orderable
-    return Capabilities(kind, orderable, searched=kind == 'string', whole_string=can_sort(column))
-
-
-def all_of(clauses: Sequence[Query]) -> Query:
-    """Every clause; with none, a query that matches every document."""
-    return {'bool': {'must': list(clauses)}} if clauses else {'match_all': {}}
-
-
-def any_of(clauses: list[Query]) -> Query:
-    return {'bool': {'should': clauses, 'minimum_should_match': 1}}
-
-
-def _not(clause: Query) -> Query:
-    return {'bool': {'must_not': [clause]}}
-
-
-def folds_case(column: Column) -> bool:
-    """Whether an exact match on a string column ignores case: not when it is declared ``fold_case=False`` or a hook
-    transforms what is searched for. The query is then sent plain, and the field's mapping decides (PRD-D21,
-    PRD-F9)."""
-    return column.fold_case and column.search_value is None
-
-
-def _cased(char: str) -> bool:
-    """Whether ``char`` has another case, as this interpreter's Unicode tables have it."""
-    return char.lower() != char or char.upper() != char
-
-
-def _cased_beyond_ascii(value: str) -> bool:
-    """Whether ``value`` holds a character outside ASCII that has another case. On a ``term`` and a ``wildcard``
-    query OpenSearch's ``case_insensitive`` folds ASCII letters only; on a ``regexp`` query it folds such a
-    character too, from OpenSearch 3.1 on (PRD-F9). Every other value keeps the query it had, by decision: a
-    ``regexp`` would fold a few characters more for it (the Kelvin sign to ``k``)."""
-    return any(not char.isascii() and _cased(char) for char in value)
-
-
-#: The characters ``asciifolding`` makes a ``*`` that no compatibility form of Unicode does: the low asterisk and the
-#: asterisk operator (Lucene's ``ASCIIFoldingFilter``); every other one it folds to a mark NFKC folds too.
-_FOLDED_TO_A_MARK = frozenset({chr(0x204E), chr(0x2217)})
-
-
-def _may_fold_to_a_wildcard(char: str) -> bool:
-    r"""Whether a normalizer may make ``char`` a ``*``, ``?`` or ``\``, in the pattern of a ``wildcard`` query too,
-    where it is then that query's own syntax; a backslash before it does not help there (measured for the fullwidth
-    forms, docs/decisions/003). It is computed, not listed: a character outside ASCII whose NFKC or NFKD form is one
-    of the three (the fullwidth, small and vertical forms), or one ``asciifolding`` makes ``*``. A character folded to
-    several (``⁇`` to ``??``) keeps its ``wildcard``: no form of query measured is right for it (PRD section 5)."""
-    if char.isascii():
-        return False
-    forms = {unicodedata.normalize('NFKC', char), unicodedata.normalize('NFKD', char)}
-    return char in _FOLDED_TO_A_MARK or not forms.isdisjoint({'*', '?', '\\'})
-
-
-def _bare(char: str) -> bool:
-    """Whether ``char`` goes into a ``regexp`` without a backslash (``_regexp`` says why each kind does)."""
-    if char.isalnum() or _cased(char) or char.isspace():
-        return True
-    if unicodedata.category(char)[0] == 'M' or unicodedata.category(char) == 'Cf':
-        return True
-    folded = unicodedata.normalize('NFKC', char)[:1]
-    return folded.isascii() and folded.isalnum()
-
-
-def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = False) -> Query | None:
-    """The whole string is ``value`` in any case, between the patterns ``before`` and ``after``; None for a value
-    that keeps its ``term`` or ``wildcard`` query: one without a cased character outside ASCII (and, where ``marks``
-    is asked, without a character a ``wildcard`` could misread, ``_may_fold_to_a_wildcard``). A value is at most
-    255 code points (PRD-F14), the longest measured as a ``regexp`` on every server: a pattern is then at most 768
-    UTF-16 units, under the 1,000 of the default ``index.max_regex_length``.
-
-    A character of ``value`` gets a backslash, also when it is outside ASCII: the server runs the pattern through
-    the field's normalizer, which can make an ASCII bracket of a fullwidth one. The backslash makes it that
-    character and nothing else, except where a normalizer turns one character into several (PRD section 5 states
-    that limit). Five kinds of character get none (``_bare``):
-
-    - an alphanumeric one, which is no operator of the syntax;
-    - a cased one that is not alphanumeric (a circled letter): a normalizer can make it an ASCII letter, and a
-      backslash before a letter is a class of the syntax or an error;
-    - one whose NFKC form starts with an ASCII letter or digit (``™``, ``㎗``), for the same reason;
-    - whitespace, which is no operator either: a normalizer that trims takes a space at the end of the pattern and
-      would leave its backslash there, which is an error;
-    - a combining mark or a format character (an accent, a variation selector, a joiner), which a normalizer may
-      drop, leaving its backslash before what follows, or compose with the character before it. No such character
-      has a compatibility form that is an operator of the syntax."""
-    wanted = _cased_beyond_ascii(value) or (marks and any(map(_may_fold_to_a_wildcard, value)))
-    if not wanted:
-        return None
-    literal = ''.join(char if _bare(char) else f'\\{char}' for char in value)
-    return {'regexp': {field: {'value': f'{before}{literal}{after}', 'case_insensitive': True}}}
-
-
-def _term(column: Column, field: str, value: str) -> Query:
-    """The whole string equals ``value``, in any case where the column folds."""
-    if not folds_case(column):
-        return {'term': {field: value}}
-    return _regexp(field, '', value, '') or {'term': {field: {'value': value, 'case_insensitive': True}}}
-
-
-def _part(column: Column, field: str, value: str, *, start: bool = False, end: bool = False) -> Query:
-    """The whole string holds ``value`` in any case: anywhere, or at its ``start`` or its ``end``. A value with a
-    mark that a ``wildcard`` could misread (``_may_fold_to_a_wildcard``) is a ``regexp`` too. A hooked column's
-    value is what its hook made of the text, and is sent as before."""
-    pattern = f'{"" if start else "*"}{_escape_wildcard(value)}{"" if end else "*"}'
-    wildcard: Query = {'wildcard': {field: {'value': pattern, 'case_insensitive': True}}}
-    if column.search_value is not None:
-        return wildcard
-    return _regexp(field, '' if start else '.*', value, '' if end else '.*', marks=True) or wildcard
-
-
-def _escape_wildcard(value: str) -> str:
-    """``value`` with the wildcard query's special characters escaped: ``\\``, ``*``, ``?``."""
-    return value.replace('\\', '\\\\').replace('*', '\\*').replace('?', '\\?')
-
-
-def _string_contains(column: Column, value: str) -> Query:
-    """A string column contains ``value``: a wildcard on the whole string, a phrase of its tokens on analysed text, or
-    either. A phrase also where the analyser splits one word (``a-b``): a ``match`` would find text with ``a`` alone."""
-    keyword = keyword_field(column)
-    text_match: Query = {'match_phrase': {column.source: value}}
-    if keyword is None:
-        return text_match
-    wildcard = _part(column, keyword, value)
-    if text_kind(column) == 'keyword':
-        return wildcard
-    return any_of([text_match, wildcard])
-
-
-def compile_node(node: Filter | Group) -> Query:
-    """The clause of one node of the plan."""
-    if isinstance(node, Group):
-        clauses = [compile_node(item) for item in node.items]
-        return {'bool': {'must': clauses}} if node.logic == 'AND' else any_of(clauses)
-    return _filter_clause(node)
-
-
-def _filter_clause(node: Filter) -> Query:
-    """The clause of one filter: the kind of ``node`` picks the family that builds it. This match and each family of
-    several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error, not a runtime
-    miss."""
-    match node:
-        case Not() | Empty():
-            return _wrapper_clause(node)
-        case Contains() | Part():
-            return _text_clause(node)
-        case Equals() | OneOf():
-            return _values_clause(node)
-        case Range() | Days():
-            return _range_clause(node)
-        case _:  # pragma: no cover  # unreachable: the arms above name every kind (assert_never checks it)
-            assert_never(node)
-
-
-def _wrapper_clause(node: Not | Empty) -> Query:
-    """The clause of a negation or an empty test; the one family that recurses, since ``Not`` compiles its node."""
-    field = node.column.source
-    match node:
-        case Not(node=Empty()):  # "not empty" is asked for directly, not as the negation of a negation
-            return {'exists': {'field': field}}
-        case Not():  # a must_not keeps a document without the field, so a missing value passes (PRD-F37)
-            return _not(compile_node(node.node))
-        case Empty():
-            return _not({'exists': {'field': field}})
-        case _:  # pragma: no cover  # unreachable, as in _filter_clause
-            assert_never(node)
-
-
-def _text_clause(node: Contains | Part) -> Query:
-    column = node.column
-    match node:
-        case Contains() | Part(where='any'):  # one word: the query syntax is no part of a search (PRD-F8)
-            return _string_contains(column, str(node.value))
-        case Part():
-            return _part(
-                column,
-                cast('str', keyword_field(column)),
-                str(node.value),
-                start=node.where == 'start',
-                end=node.where == 'end',
-            )
-        case _:  # pragma: no cover  # unreachable, as in _filter_clause
-            assert_never(node)
-
-
-def _values_clause(node: AnyEquals | AnyOneOf) -> Query:
-    column = node.column
-    match node:
-        case Equals() if node.type != 'string':
-            return {'term': {column.source: _number(column, node.value)}}
-        case Equals() if column.search_value is not None:  # the hook's result as it is, as a list sends it (PRD-D15)
-            return {'term': {cast('str', keyword_field(column)): _json(node.value)}}
-        case Equals():  # the plan lets no analysed-only text through to a match that needs the whole string (PRD-D19)
-            return _term(column, cast('str', keyword_field(column)), str(node.value))
-        case OneOf():
-            return _one_of(node)
-        case _:  # pragma: no cover  # unreachable, as in _filter_clause
-            assert_never(node)
-
-
-def _range_clause(node: Range | Days) -> Query:
-    """A range of numbers, or of days in the one format every date field reads: ISO days."""
-    column = node.column
-    bounds: Query = {}
-    match node:
-        case Range():
-            if node.lower is not None:
-                bounds['gte' if node.lower.included else 'gt'] = _number(column, node.lower.value)
-            if node.upper is not None:
-                bounds['lte' if node.upper.included else 'lt'] = _number(column, node.upper.value)
-        case Days():
-            return _days_clause(node)
-        case _:  # pragma: no cover  # unreachable, as in _filter_clause
-            assert_never(node)
-    return {'range': {column.source: bounds}}
-
-
-def _days_clause(node: Days) -> Query:
-    """The days from ``start``, included, up to ``end``, not included; with both open (``<=`` the last day there is,
-    PRD-F24) every document with a value."""
-    if node.start is None and node.end is None:
-        return {'exists': {'field': node.column.source}}
-    bounds: Query = {}
-    if node.start is not None:
-        bounds['gte'] = str(node.start)
-    if node.end is not None:
-        bounds['lt'] = str(node.end)
-    bounds['format'] = 'strict_date'
-    return {'range': {node.column.source: bounds}}
-
-
-def _accepted(kind: str, sent: int | float, factor: float | None = None) -> bool:
-    """Whether OpenSearch answers ``sent`` on a field of ``kind``. A float field refuses a number that rounds to
-    infinity in its format, as it reads the number: through each of ``_FLOAT_FORMATS``, so a ``half_float`` field's
-    ``65519.999`` is the float 65520.0 and overflows half, where straight to half it would be 65504. ``struct.pack``
-    raises ``OverflowError`` there. It is given a float: ``struct`` would raise ``struct.error`` for an int too large to
-    convert. ``_float_of(sent)``, which clamps a whole number just below the tie, is outside the ``try``: it would
-    raise ``OverflowError`` for one too large for a double, which a number never is: a whole number has at most 255
-    digits (PRD-F14) and any other is the finite double ``_json`` made of what ``parse_number`` allowed. With
-    ``factor``, a ``scaled_float``'s: whether the number times it stays within ±2^63."""
-    if kind in _FLOAT_FORMATS:
-        number = _float_of(sent)
-        try:
-            for form in _FLOAT_FORMATS[kind]:
-                # `struct.unpack` is typed `tuple[Any, ...]`; the format is one float
-                number = cast('float', struct.unpack(form, struct.pack(form, number))[0])
-        except OverflowError:
-            return False
-        return True
-    if factor is not None:  # a scaled_float: the field reads the number times its factor as a long (decision 011)
-        return abs(float(sent) * factor) <= _SCALED_EDGE
-    low, high = _NUMBER_BOUNDS[kind]
-    return low <= sent <= high  # exact: Python compares an int and a float without rounding either
-
-
-def _float_of(sent: int | float) -> float:
-    """``sent`` as a double that a float field rounds as it rounds ``sent``. A whole number below the tie is clamped to
-    the largest float, which is exact: through a double, one of 39 digits in [tie - 2^74, tie) would round up to the
-    tie itself and overflow, where the field reads it as the largest float (#353)."""
-    if isinstance(sent, int) and abs(sent) < _FLOAT_TIE:
-        return float(max(-_FLOAT_MAX, min(sent, _FLOAT_MAX)))
-    return float(sent)
-
-
-def _number(column: Column, value: object) -> object:
-    """``value`` as the request body carries it (``_json``), checked against the field type the column declares: a
-    number OpenSearch refuses for it is the user's mistake, answered before the query (PRD-D23). The check is on what is
-    sent: a number with a point or an exponent goes as a float (or as ``0``), which may round to the edge."""
-    sent = _json(value)
-    kind, factor = (column.number, column.scaling_factor) if isinstance(column, IndexColumn) else (None, None)
-    if kind is None or not isinstance(sent, int | float) or _accepted(kind, sent, factor):
-        return sent
-    field = f'{"an" if kind in _AN else "a"} {kind} field'
-    if factor is not None:
-        field = f'{field} with scaling_factor {factor}'
-        low, high = -_SCALED_EDGE / factor, _SCALED_EDGE / factor
-    else:
-        low, high = _NUMBER_BOUNDS[kind]
-    raise mistake(
-        'datatables_number_out_of_range',
-        f'A number in the filter on "{column.name}" must be one the server accepts for {field}, between {low} and '
-        f'{high}; use a number within that range.',
-        column,
-    )
-
-
-def _json(value: object) -> object:
-    """``value`` as the request body carries it: a number with a point or an exponent is a float, which is what
-    OpenSearch reads a query's number as, so the body stays plain JSON (SPEC-A8.1). A number whose double is zero is
-    ``0``, as ``0`` is sent: ``-0.00`` or ``-1e-400`` would be the float -0.0, which a ``double``, ``float`` or
-    ``half_float`` field keeps apart from 0.0 (PRD-F25, docs/databases.md)."""
-    if not isinstance(value, Decimal):
-        return value
-    return float(value) or 0  # a falsy float is 0.0 or -0.0
-
-
-def empty_option(column: Column, *, blank: bool) -> list[Query]:
-    """The clauses of a list's empty entry: a document without the field, and with ``blank`` one whose whole string
-    is ``''`` too, where the column has a keyword field to hold it."""
-    clauses = [compile_node(Empty(column, type_of(column)))]
-    if blank and (whole := keyword_field(column)) is not None:
-        clauses.append({'term': {whole: ''}})
-    return clauses
-
-
-def _one_of(node: AnyOneOf) -> Query:
-    """A list of exact values, and the documents without the field where the list holds an empty entry (PRD-F17,
-    PRD-F20), which is never one of the values sent."""
-    column = node.column
-    # `blank`: a pane's empty option or a ColumnControl list's (PRD-F47, PRD-F45), never set without `empty`
-    missing = empty_option(column, blank=isinstance(node, TextOneOf) and node.blank) if node.empty else []
-    if node.type == 'date':  # each day as the range `=` gives it
-        days = [compile_node(Days(column, *day_bounds(day))) for day in node.values]
-        return any_of([*days, *missing])
-    # The plan lets no list of values through on analysed text (PRD-D19), only an all-empty one, which names no field
-    field = keyword_field(column)
-    if field is not None and node.type == 'string' and folds_case(column):
-        # A terms query takes no case_insensitive, so a list of strings is one term query for each value
-        return any_of([*(_term(column, field, str(value)) for value in node.values), *missing])
-    clauses: list[Query] = [
-        *([{'terms': {field: [_number(column, value) for value in node.values]}}] if node.values else []),
-        *missing,
-    ]
-    return clauses[0] if len(clauses) == 1 else any_of(clauses)
-
-
-def sort_entries(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list[Query]:
-    """The user's order, then the unique key (PRD-O3) in the direction of the first applied entry, ascending when
-    there is none (PRD-O4); a key column the order names is not named again. A document without the field is the
-    lowest value: left to itself OpenSearch puts it last in either direction. A string is sorted by its keyword
-    field; the plan lets no analysed-only text through, and the key is checked at construction.
-
-    ``flip`` gives the sort of a reversed page (PRD-C10): every entry, the key too, runs the other way, a missing value
-    staying the lowest, so that the rows come back in exactly the reverse order. A field of several values is sorted by
-    its least value ascending and its greatest descending, so a flipped entry names the ``mode`` of the direction it
-    flips, or it would not reverse the order it flips."""
-    descending = bool(request.order) and request.order[0].descending
-    entries = [(item.column, item.descending) for item in request.order]
-    entries += [(column, descending) for column in key if all(column is not item.column for item in request.order)]
-    sort: list[Query] = []
-    for column, original in entries:
-        name = keyword_field(column) or column.source
-        reverse = original != flip
-        placed = {'order': 'desc', 'missing': '_last'} if reverse else {'order': 'asc', 'missing': '_first'}
-        if flip:
-            placed['mode'] = 'max' if original else 'min'
-        if (unmapped := _unmapped_type(column, key)) is not None:
-            placed['unmapped_type'] = unmapped
-        sort.append({name: placed})
-    return sort
-
-
-def _unmapped_type(column: Column, key: tuple[Column, ...]) -> str | None:
-    """The field type a sort assumes on an index that does not map the column's field, whose documents then have no
-    value: without it OpenSearch fails that index's shards (PRD-O2), as one of a pattern or an alias that predates the
-    field does. A number column names its declared kind, a ``scaled_float`` a ``double``, which is how it sorts, since
-    a ``scaled_float`` needs its scaling factor; one without a kind names none, as the sort type it would assume might
-    not be the field's. The key names none either: its order is what keeps a page stable, so an index that does not
-    map it fails loudly (PRD section 5; ``check_mapping`` reports it) and never sorts its documents as tied."""
-    if any(column is part for part in key):
-        return None
-    match type_of(column):
-        case 'string':
-            return 'keyword'
-        case 'date' | 'boolean' as kind:
-            return kind
-        case 'number':
-            kind = column.number if isinstance(column, IndexColumn) else None
-            return 'double' if kind == 'scaled_float' else kind
 
 
 def _get(source: Mapping[str, object], path: str) -> object:
