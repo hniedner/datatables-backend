@@ -741,7 +741,7 @@ model's, `model_id`, or an Elasticsearch field whose `dims` the first document s
 a WARNING for each index and each, that `distance` or `dimensions` is not checked. It
 returns False exactly when it logged a WARNING and True when it found nothing; a table without `vector_search` raises
 `TypeError`. For a `field` whose path holds a dot, the check also reads the type of each object field on the path in
-every index (`indices.get_mapping`, which the client protocols take too) against `nested_vectors` (PRD-D26). On
+every index, through the client's `field_caps` when it has one (logging that the path is not checked when it has none, or when the server refuses the call), against `nested_vectors` (PRD-D26). On
 OpenSearch a nested field on the path without `nested_vectors` naming it, whose requests find no row without an
 error, raises, and so does `nested_vectors` naming a field that is not nested, which OpenSearch refuses; on
 Elasticsearch, which answers either way, each logs a WARNING. A nested field inside another nested field is not

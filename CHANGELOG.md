@@ -18,10 +18,11 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   vector_search=VectorSearch('chunks.embedding', 1536), nested_vectors='chunks')` ranks each document by its nearest
   vector in a `nested` field, with the request's filters on the document's fields inside the draw. On OpenSearch the
   draw is a `nested` query around the `knn` query; on Elasticsearch the top-level `knn` on the path, unchanged.
-- `check_vector_search` reads the path of a dotted vector field with `indices.get_mapping` (PRD-D25): on OpenSearch a
-  nested field `nested_vectors` does not name, or `nested_vectors` naming an object field, raises `SchemaError`; on
-  Elasticsearch each logs a WARNING; a nested field inside another raises on both. `VectorMappingClient` and
-  `AsyncVectorMappingClient` take `indices.get_mapping` too.
+- `check_vector_search` reads the path of a dotted vector field through the client's `field_caps` (PRD-D25): on
+  OpenSearch a nested field `nested_vectors` does not name, or `nested_vectors` naming an object field, raises
+  `SchemaError`; on Elasticsearch each logs a WARNING; a nested field inside another raises on both. A client without
+  `field_caps`, or a server that refuses it, gets one WARNING that the path is not checked; `VectorMappingClient` and
+  `AsyncVectorMappingClient` are unchanged, and a field without a dot is checked as before.
 
 ### Fixed
 

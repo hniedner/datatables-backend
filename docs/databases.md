@@ -929,7 +929,7 @@ values, and it sees nothing else.
   and no error, so every request finds no row; a `nested` wrapper on a field mapped as an object is refused (400). An
   object field cannot hold several vectors (indexing two is refused), so a dotted vector field in an object holds one.
   `get_field_mapping` answers a nested field and an object field alike, so `check_vector_search` reads the path's
-  types with `get_mapping` for a dotted field, and raises for either mismatch. `k` counts documents: a draw holds
+  types with `field_caps` for a dotted field, and raises for either mismatch. `k` counts documents: a draw holds
   `top_k` documents whenever that many match, each once, even when a few documents' chunks crowd the nearest, and a
   document without a vector in the field is never among them. Under `faiss` a document whose many chunks crowd the
   query keeps fewer of the true nearest documents: recall 0.70 (0.34 over 3 shards) where `lucene` kept 0.98;

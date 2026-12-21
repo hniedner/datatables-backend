@@ -18,7 +18,7 @@ pane's own draw, the `dense_vector` findings). Last, a query text's half fused w
 stand-in's `match` query matches a field that holds the text and scores it by the text's position (`text_score`), so
 that the fused orders are reckoned by hand. Last, nested vectors (PRD-D26, #601): `NestedCluster` holds the same
 documents' vectors in the nested field `chunks`, answering as spike #601 measured, so that a nested table is compared
-with a flat one request by request, and the check against recorded answers of `indices.get_mapping`. What the cluster
+with a flat one request by request, and the check against recorded answers of the client's `field_caps`. What the cluster
 makes of the bodies is tested in tests/test_opensearch_live.py.
 
 Every table that declares `vector_search` is built inside a test, so that each test, and not the module's import,
@@ -58,10 +58,8 @@ from datatables_backend import FullTextSearch
 from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
 from datatables_backend import parse_request
-from datatables_backend.opensearch import AsyncVectorMappingClient
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.opensearch import SearchTable
-from datatables_backend.opensearch import VectorMappingClient
 
 from .conftest import Store
 from .conftest import elastic_answer
@@ -862,12 +860,35 @@ def mappings(by_index: Mapping[str, Mapping[str, Any] | None]) -> dict[str, Any]
     }
 
 
+def field_caps_of(tree: Mapping[str, Any], fields: Sequence[str]) -> dict[str, Any]:
+    """The `field_caps` answer (`include_unmapped`) for ``fields`` of the indices whose mappings ``tree`` holds by
+    index, as `get_mapping` would give them: a field's type `nested`, or `object` for an object without a `type`, or
+    `unmapped`; an entry by type lists its `indices` only when the indices differ, as the engines answer (MEASURED on
+    OpenSearch 3.10.0 and 2.19.7, Elasticsearch 9.5.7 and 8.19.26, #601's spike)."""
+    indices = sorted(tree)
+    answer: dict[str, Any] = {}
+    for name in fields:
+        kinds: dict[str, list[str]] = {}
+        for index in indices:
+            node: Any = {'properties': tree[index]['mappings']['properties']}
+            for part in name.split('.'):
+                node = node.get('properties', {}).get(part)
+                if node is None:
+                    break
+            kind = 'unmapped' if node is None else node.get('type', 'object')
+            kinds.setdefault(kind, []).append(index)
+        answer[name] = {
+            kind: {'type': kind} | ({} if len(kinds) == 1 else {'indices': listed}) for kind, listed in kinds.items()
+        }
+    return {'indices': indices, 'fields': answer}
+
+
 @dataclass
 class Indices:
     """`client.indices` with a `get_field_mapping` of opensearch-py's signature (its query parameters, such as
     `include_defaults`, through ``params``), that answers ``answer`` (or raises ``error``) and keeps the index and the
-    fields of each call, and its ``params`` in ``defaults``; and a `get_mapping` that answers ``tree`` and keeps the
-    index of each call in ``mapped``."""
+    fields of each call, and its ``params`` in ``defaults``; and the answer of the client's `field_caps`
+    (`caps`) to the mappings ``tree``, which keeps the index of each call in ``mapped`` (or raises ``caps_error``)."""
 
     answer: Any
     error: Exception | None = None
@@ -875,12 +896,10 @@ class Indices:
     asked: list[tuple[object, list[str]]] = field(default_factory=list)
     defaults: list[object] = field(default_factory=list)
     mapped: list[object] = field(default_factory=list)
+    caps_error: Exception | None = None
 
     def get_field_mapping(self, *, fields: Any, index: Any = None, params: Any = None, headers: Any = None) -> Any:
         return self.answered(index, fields, params)
-
-    def get_mapping(self, *, index: Any = None, params: Any = None, headers: Any = None) -> Any:
-        return self.mapping_of(index)
 
     def answered(self, index: object, fields: Any, defaults: object) -> Any:
         self.asked.append((index, fields.split(',') if isinstance(fields, str) else list(fields)))
@@ -889,15 +908,17 @@ class Indices:
             raise self.error
         return self.answer
 
-    def mapping_of(self, index: object) -> Any:
+    def caps(self, index: object, fields: Any) -> Any:
         self.mapped.append(index)
-        assert self.tree is not None, 'the test gave get_mapping no answer'
-        return self.tree
+        if self.caps_error is not None:
+            raise self.caps_error
+        assert self.tree is not None, 'the test gave field_caps no mappings'
+        return field_caps_of(self.tree, fields.split(',') if isinstance(fields, str) else list(fields))
 
 
 @dataclass
 class AsyncIndices:
-    """`Indices` behind an async `get_field_mapping` and `get_mapping`."""
+    """`Indices` behind an async `get_field_mapping`."""
 
     inner: Indices
 
@@ -906,22 +927,40 @@ class AsyncIndices:
     ) -> Any:
         return self.inner.get_field_mapping(fields=fields, index=index, params=params, headers=headers)
 
-    async def get_mapping(self, *, index: Any = None, params: Any = None, headers: Any = None) -> Any:
-        return self.inner.get_mapping(index=index, params=params, headers=headers)
-
 
 class Mapped:
-    """A client whose `indices.get_field_mapping` and `indices.get_mapping` answer as `Indices` says."""
+    """A client whose `indices.get_field_mapping` answers as `Indices` says, and whose `field_caps`, of
+    opensearch-py's signature (``params``), answers its mappings ``tree``."""
 
-    def __init__(self, answer: Mapping[str, Any], *, error: Exception | None = None, tree: Any = None):
-        self.indices = Indices(answer, error, tree)
+    def __init__(
+        self,
+        answer: Mapping[str, Any],
+        *,
+        error: Exception | None = None,
+        tree: Any = None,
+        caps_error: Exception | None = None,
+    ):
+        self.indices = Indices(answer, error, tree, caps_error=caps_error)
+
+    def field_caps(self, *, index: Any = None, body: Any = None, params: Any = None, headers: Any = None) -> Any:
+        return self.indices.caps(index, params['fields'])
 
 
 class AsyncMapped:
-    """`Mapped` behind an async `get_field_mapping` and `get_mapping`."""
+    """`Mapped` behind an async `get_field_mapping` and `field_caps`."""
 
-    def __init__(self, answer: Mapping[str, Any], *, error: Exception | None = None, tree: Any = None):
-        self.indices = AsyncIndices(Indices(answer, error, tree))
+    def __init__(
+        self,
+        answer: Mapping[str, Any],
+        *,
+        error: Exception | None = None,
+        tree: Any = None,
+        caps_error: Exception | None = None,
+    ):
+        self.indices = AsyncIndices(Indices(answer, error, tree, caps_error=caps_error))
+
+    async def field_caps(self, *, index: Any = None, body: Any = None, params: Any = None, headers: Any = None) -> Any:
+        return self.indices.inner.caps(index, params['fields'])
 
 
 def conforming(
@@ -968,7 +1007,7 @@ async def test_a_fitting_mapping_is_read_with_one_call_and_returns_true(
     distance names (`cosinesimil`, `l2`, `innerproduct`; in the method or at the field's top level), in every index,
     returns True through both checks and logs nothing. Catches a fitting mapping refused (the space read from one
     place only, a distance's name compared with the engine's, Faiss taken for nmslib, an explicit `float` taken for
-    another type), a check that asks for more than the vector field (also `get_mapping` for a `field` without a dot,
+    another type), a check that asks for more than the vector field (also `field_caps` for a `field` without a dot,
     which has no object field on its path, PRD-D25), and one that asks OpenSearch for its defaults."""
     searched = vector_table(vector={'distance': distance})
     client, async_client = Mapped(answer), AsyncMapped(answer)
@@ -1306,36 +1345,33 @@ def dense_mapping(dims: int = 3, *, similarity: str | None = 'cosine', **extra: 
 
 @dataclass
 class ElasticIndices(Indices):
-    """`Indices` with elasticsearch-py's signatures of `get_field_mapping`, which declares `include_defaults` (it keeps
-    that keyword in ``defaults``), and of `get_mapping`, whose options are keywords too."""
+    """`Indices` with elasticsearch-py's signature of `get_field_mapping`, which declares `include_defaults` (it keeps
+    that keyword in ``defaults``); its `field_caps` answers come as Elasticsearch's (an `ObjectApiResponse`)."""
 
     def get_field_mapping(  # type: ignore[override]
         self, *, fields: Any, index: Any = None, include_defaults: Any = None
     ) -> Any:
         return self.answered(index, fields, include_defaults)
 
-    def get_mapping(self, *, index: Any = None) -> Any:  # type: ignore[override]
-        return self.mapping_of(index)
+    def caps(self, index: object, fields: Any) -> Any:
+        return elastic_answer(super().caps(index, fields))
 
 
 @dataclass
 class AsyncElasticIndices:
-    """`ElasticIndices` behind an async `get_field_mapping` and `get_mapping`."""
+    """`ElasticIndices` behind an async `get_field_mapping`."""
 
     inner: ElasticIndices
 
     async def get_field_mapping(self, *, fields: Any, index: Any = None, include_defaults: Any = None) -> Any:
         return self.inner.get_field_mapping(fields=fields, index=index, include_defaults=include_defaults)
 
-    async def get_mapping(self, *, index: Any = None) -> Any:
-        return self.inner.get_mapping(index=index)
-
 
 def elastic_indices(
     answer: Mapping[str, Any], error: Exception | None, tree: Mapping[str, Any] | None
 ) -> ElasticIndices:
-    """`ElasticIndices` answering ``answer`` and ``tree`` as Elasticsearch does (an `ObjectApiResponse` each)."""
-    return ElasticIndices(elastic_answer(answer), error, None if tree is None else elastic_answer(tree))
+    """`ElasticIndices` answering ``answer`` (and ``tree`` to the client's `field_caps`) as Elasticsearch does."""
+    return ElasticIndices(elastic_answer(answer), error, tree)
 
 
 def elastic_check_sync(
@@ -1345,10 +1381,11 @@ def elastic_check_sync(
     tree: Mapping[str, Any] | None = None,
 ) -> tuple[bool, ElasticIndices]:
     """`check_vector_search_sync` with elasticsearch-py's client, whose `indices` answers ``answer`` (and ``tree`` to
-    `get_mapping`) as Elasticsearch does or raises ``error``, and that `indices`."""
+    `field_caps`) as Elasticsearch does or raises ``error``, and that `indices`."""
     indices = elastic_indices(answer, error, tree)
     client = Elasticsearch(UNREACHABLE)
     vars(client)['indices'] = indices
+    vars(client)['field_caps'] = lambda *, index=None, fields=None, include_unmapped=None: indices.caps(index, fields)
     try:
         return searched.check_vector_search_sync(client), indices
     finally:
@@ -1365,6 +1402,11 @@ async def elastic_check(
     indices = elastic_indices(answer, error, tree)
     client = AsyncElasticsearch(UNREACHABLE)
     vars(client)['indices'] = AsyncElasticIndices(indices)
+
+    async def field_caps(*, index: Any = None, fields: Any = None, include_unmapped: Any = None) -> Any:
+        return indices.caps(index, fields)
+
+    vars(client)['field_caps'] = field_caps
     try:
         return await searched.check_vector_search(client), indices
     finally:
@@ -2076,7 +2118,7 @@ def field_mappings(vector_field: str, by_index: Mapping[str, Mapping[str, Any]])
 
 
 def mapping_tree(vector_field: str, nested: Sequence[str], vector: Mapping[str, Any]) -> dict[str, Any]:
-    """An index's entry of a `get_mapping` answer whose ``vector_field`` maps ``vector``: each object field on its path
+    """An index's entry of mappings (as `get_mapping` gives them) whose ``vector_field`` maps ``vector``: each object field on its path
     is `nested` where ``nested`` names its path, else a plain object, which the answer gives no `type` (MEASURED on
     OpenSearch 3.10.0 for one mapped `"type": "object"` too)."""
     *parents, leaf = vector_field.split('.')
@@ -2106,7 +2148,7 @@ async def test_a_dotted_field_whose_path_fits_nested_vectors_reads_the_path_once
     nested_vectors: str | None, nested: tuple[str, ...], caplog: pytest.LogCaptureFixture
 ):
     """PRD-D25, PRD-D26: for `chunks.embedding` the check reads the vector field as for any field (one
-    `get_field_mapping` call) and the type of `chunks` with one `get_mapping` call on the table's index; a nested
+    `get_field_mapping` call) and the type of `chunks` with one `field_caps` call on the table's index; a nested
     `chunks` that `nested_vectors` names, and a plain object `chunks` with no `nested_vectors` (a dotted field as
     today), return True through both checks and log nothing. Catches the path not read (get_field_mapping answers a
     nested and an object field alike), and a fitting path, or a plain object, reported."""
@@ -2184,7 +2226,7 @@ async def test_on_elasticsearch_a_path_that_contradicts_nested_vectors_returns_f
     """PRD-D25, PRD-D26: Elasticsearch answers a nested field's path either way (its top-level knn), so with
     elasticsearch-py's client the two contradictions OpenSearch raises for each return False through both checks with
     one WARNING `datatables_vector_search_check`, naming the fix or the field, and the two fitting paths return True and
-    log nothing; each reads `chunks` with one `get_mapping` call. Catches OpenSearch's `SchemaError` raised for a
+    log nothing; each reads `chunks` with one `field_caps` call. Catches OpenSearch's `SchemaError` raised for a
     table whose requests answer, a contradiction passed without a word, and the path not read on Elasticsearch."""
     answer = field_mappings(NESTED_FIELD, {'docs-1': dense_mapping()})
     tree = {'docs-1': mapping_tree(NESTED_FIELD, nested, dense_mapping())}
@@ -2227,8 +2269,56 @@ def test_a_nested_field_inside_another_on_the_path_is_a_schema_error_on_both_eng
             raising()
 
 
-def mapping_readers(client: VectorMappingClient, async_client: AsyncVectorMappingClient) -> tuple[object, object]:
-    """Never called: basedpyright checks that the client protocols take `indices.get_mapping(index=...)`, which the
-    check calls for a dotted `field` (PRD-D25), so that an adopter's wrapper typed by them without it fails the
-    adopter's type check, not the check at start-up; `conforming` checks that both libraries' clients still fit."""
-    return client.indices.get_mapping(index='docs'), async_client.indices.get_mapping(index='docs')
+class FieldMappingOnly:
+    """A client whose `indices.get_field_mapping` answers ``answer``, and that has no `field_caps`: an app's own
+    wrapper typed by `VectorMappingClient` alone."""
+
+    def __init__(self, answer: Mapping[str, Any]):
+        self.indices = Indices(answer)
+
+
+def test_a_dotted_field_on_a_client_without_field_caps_is_checked_but_its_path_and_says_so(
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-D25, PRD-D26, #615's review: `VectorMappingClient` asks for `indices.get_field_mapping` alone, so a client
+    without `field_caps` still checks a dotted field's mapping (a `dimension` of 5 against 3 raises as before) and,
+    where the mapping fits, returns False with one WARNING that the path is not checked, naming `nested_vectors`.
+    Catches the check raising `AttributeError` for a wrapper that passed in 2.2.0, a path left unread without a word,
+    and the mapping's findings skipped with it."""
+    searched = nested_check_table(nested_vectors=NESTED)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    fitting = FieldMappingOnly(field_mappings(NESTED_FIELD, {'docs-1': knn_mapping()}))
+    assert searched.check_vector_search_sync(cast('Any', fitting)) is False
+    told = [record.getMessage() for record in caplog.records]
+    assert len(told) == 1, told
+    assert 'field_caps' in told[0], told
+    assert 'nested_vectors' in told[0], told
+    wrong = FieldMappingOnly(field_mappings(NESTED_FIELD, {'docs-1': knn_mapping(5)}))
+    with pytest.raises(SchemaError, match='dimension'):
+        searched.check_vector_search_sync(cast('Any', wrong))
+
+
+@pytest.mark.parametrize('dimension', [3, 5])
+def test_a_refused_field_caps_leaves_the_path_unchecked_and_the_mapping_checked(
+    dimension: int, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25, PRD-D26, #615's review: a 403 on the path's `field_caps` call does not drop the check: through both
+    checks a fitting mapping returns False with one WARNING naming `indices:data/read/field_caps` (the privilege
+    `check_mapping` names), and a `dimension` of 5 against 3 still raises. Catches a refusal of the path's call taken
+    for a refusal of the whole check, the privilege of another call named, and the refusal raised."""
+    answer = field_mappings(NESTED_FIELD, {'docs-1': knn_mapping(dimension)})
+    searched = nested_check_table(nested_vectors=NESTED)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    checks = [
+        lambda: searched.check_vector_search_sync(cast('Any', Mapped(answer, caps_error=REFUSAL))),
+        lambda: asyncio.run(searched.check_vector_search(cast('Any', AsyncMapped(answer, caps_error=REFUSAL)))),
+    ]
+    for checked in checks:
+        if dimension == 5:
+            with pytest.raises(SchemaError, match='dimension'):
+                checked()
+        else:
+            assert checked() is False
+    told = [record.getMessage() for record in caplog.records]
+    assert len(told) == 2, told
+    assert all('indices:data/read/field_caps' in message for message in told), told

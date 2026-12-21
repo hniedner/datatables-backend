@@ -711,14 +711,16 @@ if not await documents.check_vector_search(client):  # check_vector_search_sync 
 ```
 
 One `indices.get_field_mapping` call reads the field (on Elasticsearch with its defaults) in every index `index`
-names. One
-`SchemaError` lists every finding, each with the declaration that fits: no index matches, or the field is not mapped,
+names, and for a dotted field (`chunks.embedding`) one `field_caps` call reads the types on its path, when the client
+has `field_caps`, against `nested_vectors` (below). One `SchemaError` lists every finding, each with the declaration that fits: no index matches, or the field is not mapped,
 no `knn_vector` (`dense_vector`), of other dimensions, of a `data_type` (`element_type`) that holds no floats, under
 `nmslib`, mapped `index: false` on Elasticsearch, of another space or similarity than `distance` names, or mapped two
 ways across the indices. A WARNING `datatables_vector_search_check` names each index whose mapping reports no space
 or no dimension (a trained model's), where `distance` or `dimensions` is not checked, and a refusal (403) of the
 call, which needs the privilege `indices:admin/mappings/fields/get` on OpenSearch and `view_index_metadata` on
-Elasticsearch. It returns `False` exactly when it logged a WARNING (PRD-D25).
+Elasticsearch; for a dotted field also a client without `field_caps`, and a refusal of that call, which needs
+`indices:data/read/field_caps` on OpenSearch and `view_index_metadata` or `read` on Elasticsearch, as `check_mapping`
+does. It returns `False` exactly when it logged a WARNING (PRD-D25).
 
 ### Fused with a full-text ranking
 
