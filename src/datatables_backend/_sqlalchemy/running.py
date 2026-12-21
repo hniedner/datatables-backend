@@ -7,7 +7,6 @@ from collections import OrderedDict
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import MutableMapping
-from collections.abc import Sequence
 from collections.abc import Sized
 import logging
 import threading
@@ -15,7 +14,6 @@ from typing import TYPE_CHECKING
 from typing import cast
 from typing import final
 from typing import override
-from weakref import WeakKeyDictionary
 
 from sqlalchemy import select
 from sqlalchemy.engine import Connection
@@ -37,7 +35,6 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql import FromClause
     from sqlalchemy.sql import Select
-    from sqlalchemy.sql.compiler import SQLCompiler
     from sqlalchemy.sql.selectable import TypedReturnsRows
 
 log = logging.getLogger('datatables_backend')
@@ -46,10 +43,6 @@ log = logging.getLogger('datatables_backend')
 #: again here, as a private module never imports its public one
 type AsyncSource = AsyncSession | AsyncConnection
 type SyncSource = Session | Connection
-#: A table's statements as its cache keys write them (``statements_key``), by the dialect that compiled them, then by
-#: the statements' name: ``''`` the total's, a column's name its list's. A table keeps them for its requests without a
-#: scope, whose statements are the same on every request; an entry goes with its dialect
-type Texts = WeakKeyDictionary[Dialect, dict[str, tuple[str, ...] | None]]
 
 #: The untested dialects and drivers this process has logged (PRD-A14)
 _untested_logged: set[tuple[str, str]] = set()
@@ -128,15 +121,11 @@ class SyncSQL(SyncWaits):
     rows are (a session may bind each table to its own engine, or route by the kind of statement); every other
     statement reaches ``get_bind`` as itself."""
 
-    def __init__(
-        self, source: SyncSource, table: FromClause, namespace: str | None = None, texts: Texts | None = None
-    ) -> None:
+    def __init__(self, source: SyncSource, table: FromClause, namespace: str | None = None) -> None:
         self.source: SyncSource = source
         self.table: FromClause = table
         #: The app's name for the data source, which a cache key holds in place of the engine's pool (PRD-C15)
         self.namespace: str | None = namespace
-        #: The table's ``Texts``, which the cache keys read and fill; None for a request with a scope
-        self.texts: Texts | None = texts
 
     async def running(self, table: FromClause) -> Engine | Connection | AsyncConnection | None:
         """What the statements run on, whose options the cache key reads, asked for only when a cache is read: a
@@ -156,16 +145,12 @@ class SyncSQL(SyncWaits):
 class AsyncSQL(AsyncWaits):
     """``fetch``'s handle in the one flow: each statement is awaited."""
 
-    def __init__(
-        self, source: AsyncSource, table: FromClause, namespace: str | None = None, texts: Texts | None = None
-    ) -> None:
+    def __init__(self, source: AsyncSource, table: FromClause, namespace: str | None = None) -> None:
         self.source: AsyncSource = source
         #: As ``SyncSQL.table``
         self.table: FromClause = table
         #: As ``SyncSQL.namespace``
         self.namespace: str | None = namespace
-        #: As ``SyncSQL.texts``
-        self.texts: Texts | None = texts
 
     async def running(self, table: FromClause) -> Engine | Connection | AsyncConnection | None:
         """As ``SyncSQL.running``, the session's connection awaited."""
@@ -235,60 +220,26 @@ def dialect_of(source: AsyncSource | SyncSource, table: FromClause) -> Dialect:
 
 
 async def statements_key(
-    waits: Waits, table: FromClause, *statements: Select[int] | Select[object, int], facts: str = '', of: str = ''
+    waits: Waits, table: FromClause, *statements: Select[int] | Select[object, int], facts: str = ''
 ) -> str | None:
     """Whose data (the app's ``cache_namespace``, else the engine's pool) and the statements as this database runs
     them, under the schema map they run under, with every bound value of ``table`` (the table's source), the base
     filter and the request's scope written exactly, and ``facts`` that shape the answer: two scopes that differ only in
     a value never share a total, nor a list (PRD-C15, PRD-C19). None for a source whose connection the table does not
-    recognise or a bound value that has no exact text: the request reads and keeps nothing in a cache. ``of`` names
-    the statements in the table's ``Texts`` (``waits.texts``), which spare a request without a scope their compiling."""
+    recognise or a bound value that has no exact text: the request reads and keeps nothing in a cache."""
     running = await waits.running(table)
     if running is None:
         return None
-    dialect = bind_of(waits.source, table).dialect
-    kept = {} if waits.texts is None else waits.texts.setdefault(dialect, {})  # under a scope, for this request alone
-    texts = _texts(statements, dialect, kept, of)
-    if texts is None:
-        return None
-    identity = cache_identity(waits.namespace, pool_of(running))
-    parts = (dialect.name, schema_map(running), facts, *texts)
-    return None if identity is None else cache_key('sql', identity, *parts)
-
-
-def _texts(
-    statements: Sequence[Select[int] | Select[object, int]],
-    dialect: Dialect,
-    kept: dict[str, tuple[str, ...] | None],
-    name: str,
-) -> tuple[str, ...] | None:
-    """The statements as ``dialect`` compiles them, each with its bound values written exactly, None where a value
-    has no exact text: from ``kept`` under ``name``, else compiled and kept there, unless a bound value is computed each
-    time a statement runs (``_computed``)."""
-    if name not in kept:
-        compiled = [statement.compile(dialect=dialect) for statement in statements]
-        texts = _written(compiled)
-        if _computed(compiled):
-            return texts
-        kept[name] = texts
-    return kept[name]
-
-
-def _written(compiled: Sequence[SQLCompiler]) -> tuple[str, ...] | None:
-    """Each compiled statement with its bound values written exactly; None where a value has no exact text."""
-    texts: list[str] = []
-    for each in compiled:
-        values = exact_json(sorted(each.params.items(), key=lambda item: item[0]))
+    bind = bind_of(waits.source, table)
+    parts = [bind.dialect.name, schema_map(running), facts]
+    for statement in statements:
+        compiled = statement.compile(dialect=bind.dialect)
+        values = exact_json(sorted(compiled.params.items(), key=lambda item: item[0]))
         if values is None:
             return None
-        texts.append(f'{each} {values}')
-    return tuple(texts)
-
-
-def _computed(compiled: Sequence[SQLCompiler]) -> bool:
-    """Whether a bound value of the statements is computed each time one runs (a ``callable_``, such as a moment ago),
-    which a request may change: their text is then not kept."""
-    return any(bind.callable is not None for each in compiled for bind in each.binds.values())
+        parts.append(f'{compiled} {values}')
+    identity = cache_identity(waits.namespace, pool_of(running))
+    return None if identity is None else cache_key('sql', identity, *parts)
 
 
 def note_untested(dialect: Dialect) -> None:
