@@ -341,7 +341,7 @@ def _paging(params: DTParams, request: Plan, drawn: bool, window: int) -> tuple[
     """Whether the counts run first, and the page's ``from`` and ``size``. The counts run first for a page past the
     result window or all rows (``length`` -1), the last step of PRD-E3, so any other mistake won (PRD-C10, PRD-C11);
     not for a draw, whose count is its own. A ranked list reads the window from the first row, and its page is cut from
-    that (``_response``), so none is counted."""
+    that (``_ranked_response``), so none is counted."""
     if request.ranked is not None:
         return False, 0, window
     within = params.length != ALL_ROWS and params.start + params.length <= window

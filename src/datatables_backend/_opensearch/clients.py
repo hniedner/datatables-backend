@@ -119,7 +119,7 @@ def from_elasticsearch(answer: object) -> bool:
 
 
 def is_elastic(client: object) -> bool:
-    """Whether ``client`` is elasticsearch-py's, which serves Elasticsearch alone (``_not_checked``)."""
+    """Whether ``client`` is elasticsearch-py's, which serves Elasticsearch alone (``mapping.not_checked``)."""
     return type(client).__module__.partition('.')[0] == 'elasticsearch'
 
 
