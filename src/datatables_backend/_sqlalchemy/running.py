@@ -181,8 +181,9 @@ def schema_map(bind: Engine | Connection | AsyncConnection) -> str:
     it is compiled, so the key holds it (PRD-C15)."""
     synced = synced_bind(bind)
     translated = cast('Mapping[object, object]', synced.get_execution_options().get('schema_translate_map') or {})
-    # SQLAlchemy adds '_none' beside None to the map when it first runs under it: the map as the app wrote it
-    written = {key: value for key, value in translated.items() if key != '_none' or None not in translated}
+    written = dict(translated)
+    if None in written:  # SQLAlchemy adds '_none' beside None when it first runs under the map: the map as written
+        _ = written.pop('_none', None)
     return repr(sorted(map(repr, written.items()))) if written else ''
 
 

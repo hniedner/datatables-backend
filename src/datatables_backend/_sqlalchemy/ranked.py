@@ -29,6 +29,8 @@ from .stored import integer_range
 from .stored import is_integer
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sqlalchemy.engine import Dialect
 
 type _KeyKind = Literal['whole number', 'text', 'UUID']
@@ -114,12 +116,7 @@ class RankedKey:
         """``value`` as the ``int`` it is, within what the column and its database hold."""
         if isinstance(value, bool) or not isinstance(value, Integral | Decimal):
             raise TypeError(wrong)
-        if isinstance(value, Decimal) and (not value.is_finite() or value != value.to_integral_value()):
-            raise ValueError(
-                f'ranked[{place}] is a Decimal that is no whole number, and the key column stores whole numbers: '
-                'pass each key as an int.'
-            )
-        number = value if isinstance(value, Decimal) else int(value)
+        number = _whole_decimal(place, value) if isinstance(value, Decimal) else int(value)
         _check_whole_number(place, number, self.stored)  # before int(), which takes long for a Decimal of 1E+5000000
         return int(number)
 
@@ -135,13 +132,26 @@ class RankedKey:
         """A key the page read back as the driver reads it, in the form ``key`` returns: a whole number as an ``int``
         (a decimal column's ``Decimal`` too), a UUID's text as the ``uuid.UUID`` it spells, and text as a ``str``, also
         where the database holds another type under a column declared text (SQLite's INTEGER, DuckDB's UUID)."""
-        if self.kind == 'whole number' and not isinstance(value, int):
-            return int(cast('int | Decimal', value))
-        if self.kind == 'UUID' and not isinstance(value, uuid.UUID):
-            return uuid.UUID(str(value))
-        if self.kind == 'text' and not isinstance(value, str):
-            return str(value)
-        return value
+        form, read = _READ_AS[self.kind]
+        return value if isinstance(value, form) else read(value)
+
+
+#: The form a key of each kind is read back in, and how a value in another form is read as one (``RankedKey.read``)
+_READ_AS: dict[_KeyKind, tuple[type, Callable[[object], object]]] = {
+    'whole number': (int, lambda value: int(cast('int | Decimal', value))),
+    'UUID': (uuid.UUID, lambda value: uuid.UUID(str(value))),
+    'text': (str, str),
+}
+
+
+def _whole_decimal(place: int, value: Decimal) -> Decimal:
+    """``value``, a ``Decimal`` that is a whole number."""
+    if not value.is_finite() or value != value.to_integral_value():
+        raise ValueError(
+            f'ranked[{place}] is a Decimal that is no whole number, and the key column stores whole numbers: '
+            'pass each key as an int.'
+        )
+    return value
 
 
 def _uuid_key(place: int, value: object, wrong: str) -> uuid.UUID:
@@ -163,26 +173,32 @@ def _check_whole_number(place: int, number: int | Decimal, stored: TypeEngine[ob
     """``ValueError`` for a whole number outside the range the key column's declared type holds (an integer type's,
     ``integer_range``, or a ``Numeric(p, 0)``'s ``p`` digits), or outside the signed 64 bits a ranked list takes
     (``_KEY_RANGE``), compared as numbers."""
-    precision = cast('int | None', getattr(stored, 'precision', None))
-    if is_integer(stored):
-        lowest, highest = integer_range(stored)
-        held, wider = f'{lowest} to {highest}', 'a BigInteger'
-    elif precision is not None:
-        highest = cast('int', 10**precision) - 1  # a precision is never negative
-        lowest, held, wider = -highest, f'at most {precision} digits', 'with more digits'
-    else:  # a Numeric(scale=0) declares no digits
-        lowest = highest = None
-        held = wider = ''
-    if lowest is not None and highest is not None and not lowest <= number <= highest:
-        raise ValueError(
-            f'ranked[{place}] is a whole number outside the range the key column declares, {held}: leave it out, or '
-            f'declare the column {wider} where it holds wider numbers.'
-        )
+    declared = _declared_range(stored)
+    if declared is not None:
+        lowest, highest, held, wider = declared
+        if not lowest <= number <= highest:
+            raise ValueError(
+                f'ranked[{place}] is a whole number outside the range the key column declares, {held}: leave it '
+                f'out, or declare the column {wider} where it holds wider numbers.'
+            )
     if not _KEY_RANGE[0] <= number <= _KEY_RANGE[1]:
         raise ValueError(
             f'ranked[{place}] is a whole number outside the signed 64 bits ranked takes, {_KEY_RANGE[0]} to '
             f'{_KEY_RANGE[1]}: leave it out.'
         )
+
+
+def _declared_range(stored: TypeEngine[object]) -> tuple[int, int, str, str] | None:
+    """The lowest and the highest whole number the key column's declared type holds, as a message writes that range,
+    and the wider type a message suggests; None for a ``Numeric(scale=0)``, which declares no digits."""
+    if is_integer(stored):
+        lowest, highest = integer_range(stored)
+        return lowest, highest, f'{lowest} to {highest}', 'a BigInteger'
+    precision = cast('int | None', getattr(stored, 'precision', None))
+    if precision is None:
+        return None
+    highest = cast('int', 10**precision) - 1  # a precision is never negative
+    return -highest, highest, f'at most {precision} digits', 'with more digits'
 
 
 def _text_key(place: int, value: object, wrong: str) -> str:
@@ -213,7 +229,7 @@ def ranked_key(column: Expr, dialect: Dialect, name: str = 'ranked') -> RankedKe
             (``_check_library_type``), or its type is a decorator a list bound in the stored type would bypass
             (``_stored_key_type``).
     """
-    stored, decorator = _stored_key_type(column, dialect, name)
+    stored, converter = _stored_key_type(column, dialect, name)
     _check_library_type(stored, dialect, name)
     kind = key_kind(stored)
     if kind is None:
@@ -223,7 +239,6 @@ def ranked_key(column: Expr, dialect: Dialect, name: str = 'ranked') -> RankedKe
             f'key stores {type(stored).__name__}: key the table by a column of one of those kinds.'
             f'{numeric if isinstance(stored, Numeric) and not isinstance(stored, Float) else ""}'
         )
-    converter = decorator if decorator is not None and _overrides(decorator, 'process_bind_param') else None
     coerced = cast('Expr', type_coerce(column, stored))
     return RankedKey(coerced, cast('Expr', type_coerce(column, NullType())), stored, kind, converter, dialect)
 
@@ -232,7 +247,8 @@ def _stored_key_type(
     column: Expr, dialect: Dialect, name: str
 ) -> tuple[TypeEngine[object], TypeDecorator[object] | None]:
     """The type ``column`` stores on ``dialect``: its type there, a variant included, and for a ``TypeDecorator`` the
-    type it loads there, its variant there included; and the decorator.
+    type it loads there, its variant there included; and the decorator where it converts a key as it binds it
+    (``RankedKey.converter``).
 
     Raises:
         TypeError: the decorator loads another decorator, or defines more of ``TypeDecorator``'s own than
@@ -250,11 +266,7 @@ def _stored_key_type(
             f'TypeDecorator over another, {type(stored).__name__}: key the table by a column of a plain type or of '
             'one TypeDecorator over it.'
         )
-    own = sorted(
-        attribute
-        for attribute in vars(TypeDecorator)
-        if not attribute.startswith('_') and attribute not in _DECORATOR_TAKES and _overrides(declared, attribute)
-    )
+    own = _own_definitions(declared)
     if own:
         raise TypeError(
             f'{name} needs a key column that stores whole numbers, text or UUIDs in a type whose keys bind and compare '
@@ -262,7 +274,17 @@ def _stored_key_type(
             'type it stores would bypass: key the table by a column of a plain type, or of a TypeDecorator that '
             'converts in process_bind_param and process_result_value alone.'
         )
-    return stored, declared
+    return stored, declared if _overrides(declared, 'process_bind_param') else None
+
+
+def _own_definitions(decorator: TypeDecorator[object]) -> list[str]:
+    """The public names of ``TypeDecorator``'s own that the class of ``decorator`` defines anew and
+    ``_DECORATOR_TAKES`` does not name, sorted."""
+    return sorted(
+        attribute
+        for attribute in vars(TypeDecorator)
+        if not attribute.startswith('_') and attribute not in _DECORATOR_TAKES and _overrides(decorator, attribute)
+    )
 
 
 def _check_library_type(stored: TypeEngine[object], dialect: Dialect, name: str) -> None:
@@ -289,11 +311,11 @@ def key_kind(stored: TypeEngine[object]) -> _KeyKind | None:
     values, and no key."""
     if issubclass(type(stored), Integer | Numeric):  # a Float is a Numeric
         return 'whole number' if _holds_whole_keys(stored) else None
-    if isinstance(stored, Uuid):
-        return 'UUID'
-    if isinstance(stored, String) and not isinstance(stored, Enum):
-        return 'text'
-    return None
+    return next((kind for sql_type, kind in _KEY_KINDS if isinstance(stored, sql_type)), None)
+
+
+#: The kind of key each SQL type that holds no number holds, the first that fits deciding (``key_kind``)
+_KEY_KINDS: tuple[tuple[type, _KeyKind | None], ...] = ((Uuid, 'UUID'), (Enum, None), (String, 'text'))
 
 
 def _holds_whole_keys(stored: TypeEngine[object]) -> bool:
@@ -302,7 +324,7 @@ def _holds_whole_keys(stored: TypeEngine[object]) -> bool:
         return False
     if issubclass(type(stored), Numeric):
         scale = cast('int | None', getattr(stored, 'scale', None))
-        return scale == 0 or (scale is None and getattr(stored, 'precision', None) is not None)
+        return scale == 0 if scale is not None else getattr(stored, 'precision', None) is not None
     lowest, highest = integer_range(stored)
     return lowest >= -(2**63) and highest <= 2**64 - 1
 

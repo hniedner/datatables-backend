@@ -47,15 +47,17 @@ def as_variant(column: Expr, dialect: Dialect) -> Expr:
     ``_variant_mapping`` (2.0 and 2.1), which no public name reads for one dialect."""
     variants = cast('Mapping[str, TypeEngine[object]]', getattr(column.type, '_variant_mapping', None) or {})
     variant = variants.get(dialect.name)
-    if variant is None or (is_integer(column.type) and is_integer(variant) and not _within(column.type, variant)):
+    if variant is None or _narrows(column.type, variant):
         return column
     return cast('Expr', type_coerce(column, variant))
 
 
-def _within(inner: TypeEngine[object], outer: TypeEngine[object]) -> bool:
-    """Whether every number the integer type ``inner`` holds, ``outer`` holds too (``integer_range``)."""
-    (low, high), (lowest, highest) = integer_range(inner), integer_range(outer)
-    return lowest <= low and high <= highest
+def _narrows(declared: TypeEngine[object], variant: TypeEngine[object]) -> bool:
+    """Whether both types are integers and ``variant`` misses a number ``declared`` holds (``integer_range``)."""
+    if not (is_integer(declared) and is_integer(variant)):
+        return False
+    (low, high), (lowest, highest) = integer_range(declared), integer_range(variant)
+    return not (lowest <= low and high <= highest)
 
 
 def stored_type(column: Expr) -> TypeEngine[object]:

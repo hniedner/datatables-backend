@@ -45,6 +45,8 @@ from .vector import TextQuery
 if TYPE_CHECKING:
     from collections.abc import Collection
 
+    from sqlalchemy.types import TypeEngine
+
     from ..columns import Column
     from ..columns import ColumnType
     from ..columns import VectorSearch
@@ -168,18 +170,24 @@ def _key_is_not_unique(source: FromClause) -> bool:
     checked side by side, since its reduced key drops a column equal to one it joins on. Every table a subquery
     reads counts, also in a ``WHERE`` or a scalar subquery, so such a subquery is refused though its own key may be
     whole: declare ``unique_key`` there. A source whose rows come from a ``UNION`` (or another compound select) is
-    refused too: SQLAlchemy reports the first branch's key for it, which another branch can repeat."""
-    if _rows_from_a_union(source):
-        return True
+    refused too: SQLAlchemy reports the first branch's key for it, which another branch can repeat. A join's own
+    union check is its sides'."""
     if isinstance(source, Join):
         return _key_is_not_unique(source.left) or _key_is_not_unique(source.right)
+    return _rows_from_a_union(source) or _key_misses_a_table(source)
+
+
+def _key_misses_a_table(source: FromClause) -> bool:
+    """Whether the primary key of a source that is no join is none, or misses a table it reads (``_row_sources``)."""
     # `getattr` is typed `Any | None`
     primary_key = cast('Collection[Expr] | None', getattr(source, 'primary_key', None))
-    tables = _row_sources(source)
-    if not primary_key or any(not table.primary_key for table in tables):
-        return True
-    return any(
-        not any(column in kept.proxy_set for kept in primary_key) for table in tables for column in table.primary_key
+    return not primary_key or not all(_holds_the_key_of(table, primary_key) for table in _row_sources(source))
+
+
+def _holds_the_key_of(table: FromClause, primary_key: Collection[Expr]) -> bool:
+    """Whether ``table`` has a primary key, and ``primary_key`` holds each of its columns."""
+    return bool(table.primary_key) and all(
+        any(column in kept.proxy_set for kept in primary_key) for column in table.primary_key
     )
 
 
@@ -193,33 +201,38 @@ def _row_sources(source: FromClause) -> list[FromClause]:
 
 def _on_the_row_path(source: FromClause) -> list[FromClause]:
     """The aliases of tables, table-valued functions and ``VALUES`` lists the source's rows come from: the source
-    itself, a side of a join, or a ``FROM`` of a subquery, CTE or alias under them (as ``_rows_from_a_union`` walks)."""
-    if isinstance(source, Join):
-        return [*_on_the_row_path(source.left), *_on_the_row_path(source.right)]
+    itself, a side of a join, or a ``FROM`` of a subquery, CTE or alias under them (``_rows_from``)."""
     if isinstance(source, Values) or (
         isinstance(source, Alias) and isinstance(source.element, TableClause | FunctionElement)
     ):
         return [source]
-    element = getattr(source, 'element', None)
-    if isinstance(element, FromClause):
-        return _on_the_row_path(element)
-    if isinstance(element, Select):
-        return [found for inner in element.get_final_froms() for found in _on_the_row_path(inner)]
-    return []
+    found: list[FromClause] = []
+    for inner in _rows_from(source):
+        found += _on_the_row_path(inner)
+    return found
 
 
 def _rows_from_a_union(source: FromClause) -> bool:
     """Whether a compound select is on the path the source's rows come from: the source itself, a subquery or CTE of
-    one, a side of a join, or a ``FROM`` of a select under them. One in a ``WHERE`` or a scalar subquery filters or
-    adds a value, and the tables it reads are judged as any subquery's are."""
-    if isinstance(source, Join):
-        return _rows_from_a_union(source.left) or _rows_from_a_union(source.right)
-    element = getattr(source, 'element', None)  # a subquery, CTE or alias holds what it selects from
-    if isinstance(element, CompoundSelect):
+    one, a side of a join, or a ``FROM`` of a select under them (``_rows_from``). One in a ``WHERE`` or a scalar
+    subquery filters or adds a value, and the tables it reads are judged as any subquery's are."""
+    if isinstance(getattr(source, 'element', None), CompoundSelect):
         return True
-    if isinstance(element, FromClause):  # an alias of a subquery
-        return _rows_from_a_union(element)
-    return isinstance(element, Select) and any(_rows_from_a_union(inner) for inner in element.get_final_froms())
+    for inner in _rows_from(source):  # noqa: SIM110  # any() of a generator spends a frame more on each level
+        if _rows_from_a_union(inner):
+            return True
+    return False
+
+
+def _rows_from(source: FromClause) -> Sequence[FromClause]:
+    """What the source's rows come from, one step down: a join's two sides, what a subquery, CTE or alias selects
+    from (an alias of a subquery), or the ``FROM`` of the select it holds; nothing for a table."""
+    if isinstance(source, Join):
+        return source.left, source.right
+    element = getattr(source, 'element', None)  # a subquery, CTE or alias holds what it selects from
+    if isinstance(element, FromClause):
+        return (element,)
+    return element.get_final_froms() if isinstance(element, Select) else ()
 
 
 _CAST = ' to compare it as it is stored, or give the column (or its expression, by a cast) a {declared} type'
@@ -254,10 +267,19 @@ def check_declared_types(columns: Sequence[Column], source: FromClause) -> None:
         if declared is None:
             continue
         stored = stored_type(source.columns[column.source])
-        for kind, fits, misfits, fix in _MISFITS:
-            if isinstance(stored, kind) and declared in misfits:
-                raise SchemaError(
-                    f'The column "{column.name}" is declared {declared} but its SQL type is '
-                    f'{sql_type_name(stored)}, which the databases compare differently or refuse: declare it '
-                    f'{fits}{fix.format(declared=declared)}.'
-                )
+        misfit = _misfit(stored, declared)
+        if misfit is not None:
+            fits, fix = misfit
+            raise SchemaError(
+                f'The column "{column.name}" is declared {declared} but its SQL type is '
+                f'{sql_type_name(stored)}, which the databases compare differently or refuse: declare it '
+                f'{fits}{fix.format(declared=declared)}.'
+            )
+
+
+def _misfit(stored: TypeEngine[object], declared: ColumnType) -> tuple[ColumnType, str] | None:
+    """The type the first of ``_MISFITS`` that refuses ``declared`` on ``stored`` says it fits, and its other fix; None
+    where none refuses it."""
+    return next(
+        ((fits, fix) for kind, fits, misfits, fix in _MISFITS if isinstance(stored, kind) and declared in misfits), None
+    )
