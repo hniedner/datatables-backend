@@ -24,6 +24,9 @@ from sqlalchemy.orm import Session
 from .._backends import supported
 from ..cache import AsyncWaits
 from ..cache import SyncWaits
+from ..cache import cache_identity
+from ..cache import cache_key
+from ..cache import exact_json
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Compiled
@@ -31,6 +34,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql import FromClause
+    from sqlalchemy.sql import Select
     from sqlalchemy.sql.selectable import TypedReturnsRows
 
 log = logging.getLogger('datatables_backend')
@@ -213,6 +217,29 @@ def bind_of(source: AsyncSource | SyncSource, table: FromClause) -> Engine | Con
 
 def dialect_of(source: AsyncSource | SyncSource, table: FromClause) -> Dialect:
     return bind_of(source, table).dialect
+
+
+async def statements_key(
+    waits: Waits, table: FromClause, *statements: Select[int] | Select[object, int], facts: str = ''
+) -> str | None:
+    """Whose data (the app's ``cache_namespace``, else the engine's pool) and the statements as this database runs
+    them, under the schema map they run under, with every bound value of ``table`` (the table's source), the base
+    filter and the request's scope written exactly, and ``facts`` that shape the answer: two scopes that differ only in
+    a value never share a total, nor a list (PRD-C15, PRD-C19). None for a source whose connection the table does not
+    recognise or a bound value that has no exact text: the request reads and keeps nothing in a cache."""
+    running = await waits.running(table)
+    if running is None:
+        return None
+    bind = bind_of(waits.source, table)
+    parts = [bind.dialect.name, schema_map(running), facts]
+    for statement in statements:
+        compiled = statement.compile(dialect=bind.dialect)
+        values = exact_json(sorted(compiled.params.items(), key=lambda item: item[0]))
+        if values is None:
+            return None
+        parts.append(f'{compiled} {values}')
+    identity = cache_identity(waits.namespace, pool_of(running))
+    return None if identity is None else cache_key('sql', identity, *parts)
 
 
 def note_untested(dialect: Dialect) -> None:

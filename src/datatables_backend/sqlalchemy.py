@@ -106,11 +106,9 @@ from ._sqlalchemy.ranked import ranked_key
 from ._sqlalchemy.running import AsyncSQL
 from ._sqlalchemy.running import SyncSQL
 from ._sqlalchemy.running import Waits
-from ._sqlalchemy.running import bind_of
 from ._sqlalchemy.running import dialect_of
 from ._sqlalchemy.running import note_untested
-from ._sqlalchemy.running import pool_of
-from ._sqlalchemy.running import schema_map
+from ._sqlalchemy.running import statements_key
 from ._sqlalchemy.stored import Expr
 from ._sqlalchemy.stored import RowsSelect
 from ._sqlalchemy.stored import as_stored
@@ -140,13 +138,10 @@ from .cache import AsyncTotalStore
 from .cache import KeptList
 from .cache import OptionsCache
 from .cache import TotalStore
-from .cache import cache_identity
-from .cache import cache_key
 from .cache import check_cache_namespace
 from .cache import check_options_cache
 from .cache import check_total_cache
 from .cache import drive
-from .cache import exact_json
 from .cache import lists_of
 from .cache import require_sync_store
 from .cache import stored_total
@@ -1046,28 +1041,6 @@ class SQLTable:
 
     # -- running ----------------------------------------------------------------------------------------------------
 
-    async def _total_key(
-        self, waits: Waits, *statements: Select[int] | Select[object, int], facts: str = ''
-    ) -> str | None:
-        """Whose data (the app's ``cache_namespace``, else the engine's pool) and the statements as this database runs
-        them, under the schema map they run under, with every bound value of the source, the base filter and the
-        request's scope written exactly, and ``facts`` that shape the answer: two scopes that differ only in a value
-        never share a total, nor a list (PRD-C15, PRD-C19). None for a source whose connection the table does not
-        recognise or a bound value that has no exact text: the request reads and keeps nothing in a cache."""
-        running = await waits.running(self._source)
-        if running is None:
-            return None
-        bind = bind_of(waits.source, self._source)
-        parts = [bind.dialect.name, schema_map(running), facts]
-        for statement in statements:
-            compiled = statement.compile(dialect=bind.dialect)
-            values = exact_json(sorted(compiled.params.items(), key=lambda item: item[0]))
-            if values is None:
-                return None
-            parts.append(f'{compiled} {values}')
-        identity = cache_identity(waits.namespace, pool_of(running))
-        return None if identity is None else cache_key('sql', identity, *parts)
-
     async def _kept(self, waits: Waits, listed: Listed, held: Held) -> KeptList:
         """A column's option list: the one the options cache ``held`` (``_held``), else read and then kept."""
         key, kept = held
@@ -1127,13 +1100,13 @@ class SQLTable:
 
     async def _held(self, waits: Waits, listed: Listed) -> Held:
         """The options cache's key of a column's list, its two plain statements as this database runs them
-        (``_total_key``), and the list the cache holds under it; ``('', None)`` without a cache."""
+        (``statements_key``), and the list the cache holds under it; ``('', None)`` without a cache."""
         cache = self._options_cache
         if cache is None:
             return '', None
         column = listed[0]  # how the list's values are read shapes them (PRD-R8)
         facts = repr((column.type, column.fold_case, column.many, self._max_options))
-        key = await self._total_key(waits, listed[1], listed[2], facts=facts)
+        key = await statements_key(waits, self._source, listed[1], listed[2], facts=facts)
         return ('', None) if key is None else (key, lists_of(cache).get(key))
 
     async def _read_counted(
@@ -1174,7 +1147,7 @@ class SQLTable:
         the store, else counted (and then stored); the filtered count is the total when nothing filters (PRD-C8), and
         with a query vector the number of rows the draw keeps (PRD-F49). All rows of an unfiltered request are counted
         afresh, as their count decides the answer."""
-        key = await self._total_key(waits, statements.total) if self._total_cache is not None else None
+        key = await statements_key(waits, self._source, statements.total) if self._total_cache is not None else None
 
         async def count() -> int:
             return (await waits.execute(statements.total)).scalar_one()
