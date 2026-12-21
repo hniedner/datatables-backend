@@ -48,6 +48,8 @@ jobs:
       - run: uv run --frozen lint-imports
       # The complexity gate (#589): every block of the package at grade A, as its pre-commit hook says
       - run: uv run --frozen pre-commit run complexity --all-files
+      # The dead-code gate (#589): no unused code in the package, as its pre-commit hook says
+      - run: uv run --frozen pre-commit run dead-code --all-files
 
   types:
     runs-on: ubuntu-latest
