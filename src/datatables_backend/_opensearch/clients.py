@@ -1,10 +1,19 @@
-"""What a client answers: the search and count answers as the table reads them."""
+"""How a client is asked and what it answers: the calls the start-up checks make of a client, and the search and count
+answers as the table reads them."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from collections.abc import Mapping
 from collections.abc import Sequence
+import logging
+from typing import Protocol
 from typing import TypedDict
+from typing import cast
+
+from .columns import DOCUMENT_ID
+
+log = logging.getLogger('datatables_backend')
 
 
 class _Total(TypedDict):
@@ -32,3 +41,204 @@ class SearchAnswer(TypedDict):
 
 class CountAnswer(TypedDict):
     count: int
+
+
+#: The header Elasticsearch sends on every answer, and elasticsearch-py checks (``from_elasticsearch``)
+_PRODUCT = 'x-elastic-product'
+
+
+#: What the start-up check asks of a client: `_field_caps` only, so a client for requests need not offer it.
+#: opensearch-py's signature has ``params``, and its ``fields`` keyword is read by a decorator, which a type checker
+#: does not see; elasticsearch-py's declares ``fields``, a field of the request body, and deprecates ``params``. So a
+#: client is asked the way its ``field_caps`` declares (``_ask_field_caps``)
+class SyncParamsCaps(Protocol):
+    def field_caps(self, *, index: str, params: Mapping[str, str]) -> object: ...
+
+
+class SyncFieldsCaps(Protocol):
+    def field_caps(self, *, index: str, fields: list[str], include_unmapped: bool) -> object: ...
+
+
+class AsyncParamsCaps(Protocol):
+    def field_caps(self, *, index: str, params: Mapping[str, str]) -> Awaitable[object]: ...
+
+
+class AsyncFieldsCaps(Protocol):
+    def field_caps(self, *, index: str, fields: list[str], include_unmapped: bool) -> Awaitable[object]: ...
+
+
+#: What the vector check asks of a client's ``indices``: ``get_field_mapping``, on Elasticsearch with the keyword
+#: ``include_defaults`` (``_ask_field_mapping``)
+class PlainMappings(Protocol):
+    def get_field_mapping(self, *, fields: str, index: str) -> object: ...
+
+
+class DefaultsMappings(Protocol):
+    def get_field_mapping(self, *, fields: str, index: str, include_defaults: bool) -> object: ...
+
+
+class AsyncPlainMappings(Protocol):
+    def get_field_mapping(self, *, fields: str, index: str) -> Awaitable[object]: ...
+
+
+class AsyncDefaultsMappings(Protocol):
+    def get_field_mapping(self, *, fields: str, index: str, include_defaults: bool) -> Awaitable[object]: ...
+
+
+def answer_body(answer: object) -> object:
+    """An answer as the mapping it holds: itself when it is one, else its ``body`` when that is one (elasticsearch-py's
+    ``ObjectApiResponse``), else itself, which ``partial_answer`` then calls unverifiable."""
+    if isinstance(answer, Mapping):
+        return cast('Mapping[str, object]', answer)
+    body: object = getattr(answer, 'body', None)
+    return cast('Mapping[str, object]', body) if isinstance(body, Mapping) else answer
+
+
+def from_elasticsearch(answer: object) -> bool:
+    """Whether an answer says it comes from Elasticsearch: elasticsearch-py checks the header on every answer, and
+    keeps the headers in ``meta``. A plain mapping carries none, so it reads as OpenSearch."""
+    headers: object = getattr(getattr(answer, 'meta', None), 'headers', None)
+    return isinstance(headers, Mapping) and cast('Mapping[str, object]', headers).get(_PRODUCT) == 'Elasticsearch'
+
+
+def is_elastic(client: object) -> bool:
+    """Whether ``client`` is elasticsearch-py's, which serves Elasticsearch alone (``_not_checked``)."""
+    return type(client).__module__.partition('.')[0] == 'elasticsearch'
+
+
+#: ``info()`` could not be asked: the client has none, or the server does not serve it (404, as a serverless
+#: collection may not, INFERRED); or the server refused it (403) (``version_warning``)
+_NO_INFO = object()
+
+
+_INFO_REFUSED = object()
+
+
+#: The privilege OpenSearch asks for ``info()`` (``GET /``)
+_INFO_PRIVILEGE = 'cluster:monitor/main'
+
+
+_NOT_SERVED = 404
+
+
+#: Why an ``info()`` could not be read, by what ``ask_info`` left
+INFO_UNREAD = (
+    (
+        _INFO_REFUSED,
+        f'the server refused (403) info(), so its version is not checked; the user may lack {_INFO_PRIVILEGE}',
+    ),
+    (_NO_INFO, 'the client has no info(), or the server does not serve it, so its version is not checked'),
+)
+
+
+def ask_info(client: object) -> object:
+    """The server's ``info()`` answer, ``_NO_INFO`` when the client has none or the server does not serve it, or
+    ``_INFO_REFUSED`` for a 403; any other failure raises."""
+    info = getattr(client, 'info', None)
+    if not callable(info):
+        return _NO_INFO
+    try:
+        return info()
+    except Exception as error:
+        return _info_failed(error)
+
+
+async def ask_info_async(client: object) -> object:
+    """``ask_info`` with an async client."""
+    info = getattr(client, 'info', None)
+    if not callable(info):
+        return _NO_INFO
+    try:
+        return await cast('Awaitable[object]', info())
+    except Exception as error:
+        return _info_failed(error)
+
+
+def _info_failed(error: Exception) -> object:
+    """What a failed ``info()`` call leaves (``ask_info``): a refusal or an unserved call, else ``error`` raised."""
+    if forbidden(error):
+        return _INFO_REFUSED
+    if getattr(error, 'status_code', None) == _NOT_SERVED:
+        return _NO_INFO
+    raise error
+
+
+def hit_id(hit: Hit) -> str:
+    return cast('str', hit.get(DOCUMENT_ID))
+
+
+def lower_bound(answer: Mapping[str, object]) -> bool:
+    """Whether the search's total says only "at least this many" (PRD-C9): ``track_total_hits`` is sent, but a server
+    or a proxy in between may not honour it."""
+    total = cast('SearchAnswer', answer)['hits']['total']
+    return isinstance(total, Mapping) and total.get('relation') == 'gte'
+
+
+_FORBIDDEN = 403
+
+
+def forbidden(error: Exception) -> bool:
+    """Whether the server refused the call with a 403, as for a privilege the user lacks: opensearch-py's
+    ``AuthorizationException`` carries 403; any other error whose ``status_code`` is 403 counts too."""
+    status: object = getattr(error, 'status_code', None)
+    return status == _FORBIDDEN
+
+
+def whole_number(value: object, minimum: int) -> int | None:
+    return value if type(value) is int and value >= minimum else None
+
+
+def aggregations_of(answer: Mapping[str, object]) -> Mapping[str, Mapping[str, object]] | None:
+    """The aggregations of a complete answer; None for one with no shard (a pattern that matches no index), which holds
+    none (RUN on OpenSearch 3.10.0), so every list it reads is empty. Any other answer without them raises
+    ``KeyError``, never reads as no lists."""
+    if cast('Mapping[str, object]', answer['_shards'])['total'] == 0:
+        return None
+    return cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
+
+
+def is_partial(fields: Mapping[str, object], counts: Mapping[str, int | None], index: str) -> bool:
+    """Whether the answer says it is partial (``partial_answer``), logged at ERROR when it is."""
+    total, successful, failed = counts['total'], counts['successful'], counts['failed']
+    # A shard may be missing from the answer without being counted as failed
+    missing = total is not None and successful is not None and successful < total
+    timed_out = fields.get('timed_out') is True
+    if not (failed or missing or timed_out or _lost_clusters(fields)):
+        return False
+    log.error(
+        'opensearch_answer_partial',
+        extra={
+            'index': index,
+            'timed_out': timed_out,
+            'shards_total': total,
+            'shards_successful': successful,
+            'shards_failed': failed,
+        },
+    )
+    return True
+
+
+def _lost_clusters(fields: Mapping[str, object]) -> bool:
+    """Whether a cross-cluster search did not get a whole answer from every cluster: one was skipped, or (as
+    Elasticsearch reports) failed, answered in part or is still running, whose shards may be in no count of
+    ``_shards``; or fewer clusters answered than it searched, whatever the others are called."""
+    clusters = fields.get('_clusters')
+    if not isinstance(clusters, Mapping):
+        return False
+    counts = cast('Mapping[str, object]', clusters)
+    total, successful = counts.get('total'), counts.get('successful')
+    if type(total) is int and type(successful) is int and successful < total:
+        return True
+    lost = ('skipped', 'failed', 'partial', 'running')
+    return any(type(count := counts.get(name)) is int and count > 0 for name in lost)
+
+
+def unread_parts(fields: Mapping[str, object], counts: Mapping[str, int | None]) -> list[str]:
+    """What of the answer could not be read, by its path: ``_shards`` or its counts, and ``timed_out``."""
+    if isinstance(fields.get('_shards'), Mapping):
+        unreadable = [f'_shards.{name}' for name, value in counts.items() if value is None]
+    else:
+        unreadable = ['_shards']
+    if 'timed_out' in fields and not isinstance(fields['timed_out'], bool):
+        unreadable.append('timed_out')
+    return unreadable

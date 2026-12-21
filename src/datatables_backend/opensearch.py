@@ -20,21 +20,38 @@ from dataclasses import dataclass
 from dataclasses import replace
 import inspect
 import logging
-import re
 from typing import TYPE_CHECKING
 from typing import Protocol
 from typing import SupportsFloat
 from typing import TypedDict
 from typing import cast
 
+from ._opensearch.clients import AsyncDefaultsMappings
+from ._opensearch.clients import AsyncFieldsCaps
+from ._opensearch.clients import AsyncParamsCaps
+from ._opensearch.clients import AsyncPlainMappings
+from ._opensearch.clients import DefaultsMappings
+from ._opensearch.clients import PlainMappings
+from ._opensearch.clients import SyncFieldsCaps
+from ._opensearch.clients import SyncParamsCaps
+from ._opensearch.clients import aggregations_of
+from ._opensearch.clients import answer_body
+from ._opensearch.clients import ask_info
+from ._opensearch.clients import ask_info_async
+from ._opensearch.clients import forbidden
+from ._opensearch.clients import from_elasticsearch
+from ._opensearch.clients import hit_id
+from ._opensearch.clients import is_elastic
+from ._opensearch.clients import is_partial
+from ._opensearch.clients import lower_bound
+from ._opensearch.clients import unread_parts
+from ._opensearch.clients import whole_number
 from ._opensearch.columns import DOCUMENT_ID
-from ._opensearch.columns import NUMBER_KINDS
 from ._opensearch.columns import IndexColumn
 from ._opensearch.columns import NumberKind
 from ._opensearch.columns import TextKind
 from ._opensearch.columns import describe
 from ._opensearch.columns import keyword_field
-from ._opensearch.columns import text_kind
 from ._opensearch.columns import type_of
 from ._opensearch.columns import unlistable
 from ._opensearch.declaration import check_number_kinds
@@ -42,6 +59,18 @@ from ._opensearch.declaration import check_orderable
 from ._opensearch.declaration import check_unused_kinds
 from ._opensearch.declaration import checked_key
 from ._opensearch.declaration import held_column
+from ._opensearch.lists import ListBody
+from ._opensearch.lists import Terms
+from ._opensearch.lists import bucket_value
+from ._opensearch.mapping import ELASTIC_FIELD_CAPS_PRIVILEGE
+from ._opensearch.mapping import FIELD_CAPS_PRIVILEGE
+from ._opensearch.mapping import FieldCaps
+from ._opensearch.mapping import index_mismatch
+from ._opensearch.mapping import key_mismatch
+from ._opensearch.mapping import keyword_mismatch
+from ._opensearch.mapping import list_mismatch
+from ._opensearch.mapping import sort_mismatch
+from ._opensearch.mapping import type_mismatch
 from ._opensearch.query import Query
 from ._opensearch.query import all_of
 from ._opensearch.query import any_of
@@ -51,6 +80,30 @@ from ._opensearch.query import sort_entries
 from ._opensearch.ranked import first_place
 from ._opensearch.ranked import ranked_clause
 from ._opensearch.ranked import ranked_key
+from ._opensearch.vector import LOST_DOCUMENTS
+from ._opensearch.vector import Draw
+from ._opensearch.vector import Nearest
+from ._opensearch.vector import Vector
+from ._opensearch.vector import check_nested
+from ._opensearch.vector import draw_of
+from ._opensearch.vector import engine_full_text
+from ._opensearch.vector import engine_vector
+from ._opensearch.vector import text_query
+from ._opensearch.vector import within_ids
+from ._opensearch.vector_check import ELASTICSEARCH
+from ._opensearch.vector_check import NOT_ASKED
+from ._opensearch.vector_check import OPENSEARCH
+from ._opensearch.vector_check import UNCHECKED
+from ._opensearch.vector_check import Engine
+from ._opensearch.vector_check import engine_of
+from ._opensearch.vector_check import parent_paths
+from ._opensearch.vector_check import path_findings
+from ._opensearch.vector_check import shape_text
+from ._opensearch.vector_check import unreported_by_index
+from ._opensearch.vector_check import vector_mappings
+from ._opensearch.vector_check import vector_mismatch
+from ._opensearch.vector_check import vector_shape
+from ._opensearch.vector_check import version_warning
 from ._plan import MAX_OPTIONS
 from ._plan import Counted
 from ._plan import Filter
@@ -82,7 +135,6 @@ from ._plan import read_query_text
 from ._plan import refused
 from ._plan import refused_with_counts
 from ._plan import too_many_rows
-from ._plan import vector_declaration
 from .cache import AsyncTotalStore
 from .cache import AsyncWaits
 from .cache import KeptList
@@ -99,10 +151,6 @@ from .cache import drive
 from .cache import exact_json
 from .cache import lists_of
 from .cache import require_sync_store
-from .columns import Column
-from .columns import Distance
-from .columns import FullTextSearch
-from .columns import VectorSearch
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
@@ -116,6 +164,9 @@ if TYPE_CHECKING:
     from ._opensearch.clients import CountAnswer
     from ._opensearch.clients import Hit
     from ._opensearch.clients import SearchAnswer
+    from .columns import Column
+    from .columns import FullTextSearch
+    from .columns import VectorSearch
 
 __all__ = [
     'AsyncMappingClient',
@@ -136,8 +187,6 @@ log = logging.getLogger('datatables_backend')
 
 #: OpenSearch's default ``index.max_result_window``: ``from + size`` beyond it fails the whole search
 _MAX_RESULT_WINDOW = 10_000
-#: The header Elasticsearch sends on every answer, and elasticsearch-py checks (``from_elasticsearch``)
-_PRODUCT = 'x-elastic-product'
 #: The aggregation of the counts search that holds the selection of the pane changed last (PRD-R8)
 _SELECTED = 'selected'
 
@@ -160,48 +209,10 @@ class AsyncSearchClient(Protocol):
     def count(self, *, index: str, body: dict[str, object]) -> Awaitable[object]: ...
 
 
-#: What the start-up check asks of a client: `_field_caps` only, so a client for requests need not offer it.
-#: opensearch-py's signature has ``params``, and its ``fields`` keyword is read by a decorator, which a type checker
-#: does not see; elasticsearch-py's declares ``fields``, a field of the request body, and deprecates ``params``. So a
-#: client is asked the way its ``field_caps`` declares (``_ask_field_caps``)
-class SyncParamsCaps(Protocol):
-    def field_caps(self, *, index: str, params: Mapping[str, str]) -> object: ...
-
-
-class SyncFieldsCaps(Protocol):
-    def field_caps(self, *, index: str, fields: list[str], include_unmapped: bool) -> object: ...
-
-
-class AsyncParamsCaps(Protocol):
-    def field_caps(self, *, index: str, params: Mapping[str, str]) -> Awaitable[object]: ...
-
-
-class AsyncFieldsCaps(Protocol):
-    def field_caps(self, *, index: str, fields: list[str], include_unmapped: bool) -> Awaitable[object]: ...
-
-
 #: What ``check_mapping_sync`` takes: a client with either form of ``field_caps``
 type MappingClient = SyncParamsCaps | SyncFieldsCaps
 #: What ``check_mapping`` takes
 type AsyncMappingClient = AsyncParamsCaps | AsyncFieldsCaps
-
-
-#: What the vector check asks of a client's ``indices``: ``get_field_mapping``, on Elasticsearch with the keyword
-#: ``include_defaults`` (``_ask_field_mapping``)
-class PlainMappings(Protocol):
-    def get_field_mapping(self, *, fields: str, index: str) -> object: ...
-
-
-class DefaultsMappings(Protocol):
-    def get_field_mapping(self, *, fields: str, index: str, include_defaults: bool) -> object: ...
-
-
-class AsyncPlainMappings(Protocol):
-    def get_field_mapping(self, *, fields: str, index: str) -> Awaitable[object]: ...
-
-
-class AsyncDefaultsMappings(Protocol):
-    def get_field_mapping(self, *, fields: str, index: str, include_defaults: bool) -> Awaitable[object]: ...
 
 
 class VectorMappingClient(Protocol):
@@ -234,22 +245,6 @@ def _ask_field_caps(client: MappingClient | AsyncMappingClient, index: str, fiel
         return cast('SyncFieldsCaps', client).field_caps(index=index, fields=fields, include_unmapped=True)
     params = {'fields': ','.join(fields), 'include_unmapped': 'true'}
     return cast('SyncParamsCaps', client).field_caps(index=index, params=params)
-
-
-def answer_body(answer: object) -> object:
-    """An answer as the mapping it holds: itself when it is one, else its ``body`` when that is one (elasticsearch-py's
-    ``ObjectApiResponse``), else itself, which ``partial_answer`` then calls unverifiable."""
-    if isinstance(answer, Mapping):
-        return cast('Mapping[str, object]', answer)
-    body: object = getattr(answer, 'body', None)
-    return cast('Mapping[str, object]', body) if isinstance(body, Mapping) else answer
-
-
-def from_elasticsearch(answer: object) -> bool:
-    """Whether an answer says it comes from Elasticsearch: elasticsearch-py checks the header on every answer, and
-    keeps the headers in ``meta``. A plain mapping carries none, so it reads as OpenSearch."""
-    headers: object = getattr(getattr(answer, 'meta', None), 'headers', None)
-    return isinstance(headers, Mapping) and cast('Mapping[str, object]', headers).get(_PRODUCT) == 'Elasticsearch'
 
 
 class _SyncOS(SyncWaits):
@@ -300,9 +295,6 @@ type _Waits = _SyncOS | _AsyncOS
 
 #: What a request carries beside its parameters: the app's ranked list, its query vector and its query text
 type _Beside = tuple[tuple[object, ...] | None, Vector | None, str | None]
-#: A draw: the search of the nearest documents, and with a query text the search of its matches, whose ids are fused
-#: with the nearest ones (PRD-F50)
-type Draw = tuple[Query, Query | None]
 
 
 #: The body of a search (``from`` is a keyword, hence the functional form)
@@ -314,59 +306,6 @@ _SearchBody = TypedDict(
 
 class _CountBody(TypedDict):
     query: Query
-
-
-class ListBody(TypedDict):
-    """The search of the option lists (PRD-R8): no hits, an aggregation of each listed column's values and one of its
-    empty documents."""
-
-    query: Query
-    size: int
-    aggs: dict[str, Query]
-
-
-class _Bucket(TypedDict):
-    key: object
-    doc_count: int
-
-
-class _BooleanBucket(_Bucket):
-    """A boolean field's bucket, whose ``key`` is 1 or 0."""
-
-    key_as_string: str
-
-
-class Terms(TypedDict):
-    buckets: list[_Bucket]
-    sum_other_doc_count: int
-    doc_count_error_upper_bound: int
-
-
-@dataclass(frozen=True)
-class Vector:
-    """A query vector as floats, with the table's declaration (``query_vector``)."""
-
-    declaration: VectorSearch
-    floats: tuple[float, ...]
-    #: The client is elasticsearch-py's: the draw takes Elasticsearch's form (``_knn``)
-    elastic: bool
-    #: The nested field that holds the vectors (PRD-D26), else None
-    nested: str | None = None
-
-
-@dataclass(frozen=True)
-class Nearest:
-    """A query vector's draw (PRD-F49, decision 029): the search of the nearest documents under the request's filters,
-    ``within``, under which the page and the counts find its hits' ids again, and the draw of the pane
-    ``searchPanesLast`` names (PRD-R8)."""
-
-    draw: Draw
-    within: Query
-    #: The rows come in the draw's order (PRD-O10): no order applies
-    by_rank: bool
-    #: The pane's key, its own draw and the filters it is drawn under (the request's without its selection); None when
-    #: the request names no listed pane holding a value
-    last: tuple[str, Draw, Query] | None
 
 
 @dataclass(frozen=True)
@@ -1399,318 +1338,6 @@ class SearchTable:
 # -- a query vector (PRD-F49, PRD-D25, decision 029) ---
 
 
-#: What loses a nearest document between the draw and the page (``lost_rows``)
-LOST_DOCUMENTS = 'a document changed or was deleted between the draw and the page.'
-
-
-def engine_vector(vector_search: object, window: int) -> VectorSearch | None:
-    """A search engine's ``vector_search``, a ``VectorSearch`` it takes, or None (PRD-D25).
-
-    Raises:
-        TypeError: it is neither.
-        ValueError: it sets what the engine has not (``_engine_refusals``).
-    """
-    declaration = vector_declaration(vector_search)
-    if declaration is not None and (found := _engine_refusals(declaration, window)):
-        raise ValueError(
-            f'vector_search does not fit a search engine: {"; ".join(found)}. Pass VectorSearch(field, dimensions, '
-            'distance=..., top_k=...) naming the knn_vector field, with a top_k of at most max_result_window.'
-        )
-    return declaration
-
-
-def _engine_refusals(declaration: VectorSearch, window: int) -> list[str]:
-    """What a search engine's table refuses in ``declaration``, each with its reason (PRD-D25): SQL's exact side and
-    pgvector's settings, the document id, and a draw larger than a search reads."""
-    found = (
-        (
-            declaration.max_exact_rows is not None,
-            'max_exact_rows is set, and the engine answers the nearest documents at every size, with no exact side',
-        ),
-        (declaration.extension_schema is not None, "extension_schema is set, and it names pgvector's schema"),
-        (declaration.vector_type != 'vector', f"vector_type is '{declaration.vector_type}', a type of pgvector's"),
-        (declaration.field == DOCUMENT_ID, 'field is _id, the document id, which holds no vector'),
-        (
-            declaration.top_k > window,
-            f'top_k is {declaration.top_k}, above max_result_window, {window}, the most hits a search reads',
-        ),
-    )
-    return [reason for refused, reason in found if refused]
-
-
-def is_elastic(client: object) -> bool:
-    """Whether ``client`` is elasticsearch-py's, which serves Elasticsearch alone (``_not_checked``)."""
-    return type(client).__module__.partition('.')[0] == 'elasticsearch'
-
-
-def _draw_body(vector: Vector, query: Query, key: list[Query]) -> Query:
-    """The search of a query vector's nearest documents under ``query`` (PRD-F49, decision 029): one query-level
-    ``knn`` clause of ``k`` = ``top_k`` with the filters inside it (none when nothing filters), sorted by the score and
-    then the key, which orders ties (measured in 219 of 219 runs); no ``_source``, as only the ids are read, and no
-    total, which counts about ``k`` per shard."""
-    return {
-        'size': vector.declaration.top_k,
-        **_knn(vector, query),
-        'sort': [{'_score': {'order': 'desc'}}, *key],
-        '_source': False,
-        'track_total_hits': False,
-    }
-
-
-def _knn(vector: Vector, query: Query) -> Query:
-    """A draw's ``knn`` clause in its engine's form, with the filters inside it: OpenSearch's query-level ``knn``
-    {field: {vector, k, filter}}, Elasticsearch's top-level ``knn`` {field, query_vector, k, num_candidates, filter}
-    (decision 029)."""
-    declaration = vector.declaration
-    knn: Query = {'k': declaration.top_k}
-    if query != all_of(()):
-        knn['filter'] = query
-    if vector.elastic:
-        candidates = {'num_candidates': _candidates(declaration.top_k)}
-        return {'knn': {'field': declaration.field, 'query_vector': list(vector.floats), **candidates, **knn}}
-    clause: Query = {'knn': {declaration.field: {'vector': list(vector.floats), **knn}}}
-    if vector.nested is None:
-        return {'query': clause}
-    # without the wrapper OpenSearch answers a nested field's knn with no hit and no error (MEASURED, #601)
-    return {'query': {'nested': {'path': vector.nested, 'score_mode': 'max', 'query': clause}}}
-
-
-def check_nested(nested_vectors: object, vector_search: VectorSearch | None) -> str | None:
-    """``nested_vectors``, the nested field ``vector_search``'s field is under, or None (PRD-D26).
-
-    Raises:
-        TypeError: it is no ``str``, or it is set without ``vector_search``.
-        ValueError: it is empty, or the field is not under it.
-    """
-    if nested_vectors is None:
-        return None
-    if not isinstance(nested_vectors, str):
-        raise TypeError(f'nested_vectors must be a str, not {type(nested_vectors).__name__}: name the nested field.')
-    if vector_search is None:
-        raise TypeError(
-            'nested_vectors names where the vectors of vector_search are, and vector_search is not set: pass '
-            "vector_search=VectorSearch('chunks.embedding', dimensions) with nested_vectors='chunks'."
-        )
-    return _under_nested(nested_vectors, vector_search)
-
-
-def _under_nested(nested_vectors: str, vector_search: VectorSearch) -> str:
-    """``nested_vectors``, when ``vector_search``'s field is under it (PRD-D26).
-
-    Raises:
-        ValueError: it is empty, or the field is not under it.
-    """
-    if not nested_vectors:
-        raise ValueError("nested_vectors is empty: name the nested field that holds the vectors, as 'chunks'.")
-    if not vector_search.field.startswith(f'{nested_vectors}.'):
-        raise ValueError(
-            f'vector_search names {vector_search.field}, which is not under nested_vectors {nested_vectors}: name the '
-            f"vector field by its full path in the nested field, as '{nested_vectors}.embedding'."
-        )
-    return nested_vectors
-
-
-def engine_full_text(
-    full_text_search: object, vector_search: VectorSearch | None
-) -> FullTextSearch[Mapping[str, object]] | None:
-    """A search engine's ``full_text_search``, checked once with a text of its own, or None (PRD-F50).
-
-    Raises:
-        TypeError: it is no ``FullTextSearch``, it is declared without ``vector_search``, or its ``query`` raises or
-            returns no mapping.
-    """
-    if full_text_search is None:
-        return None
-    if not isinstance(full_text_search, FullTextSearch):
-        raise TypeError(
-            f'full_text_search must be a FullTextSearch, not {type(full_text_search).__name__}: pass '
-            "FullTextSearch(query), query building a query from the text, such as {'match': {'title': text}}."
-        )
-    if vector_search is None:
-        raise TypeError(
-            'full_text_search is fused with the nearest rows of a query vector: build the table with vector_search too.'
-        )
-    declared = cast('FullTextSearch[Mapping[str, object]]', full_text_search)
-    _ = text_query(declared, 'text')
-    return declared
-
-
-def text_query(full_text: FullTextSearch[Mapping[str, object]], text: str) -> Query:
-    """The app's query of ``text`` (PRD-F50); no message shows it or what the callable returned.
-
-    Raises:
-        TypeError: the callable raises or returns no mapping.
-    """
-    try:
-        built = cast('object', full_text.query(text))  # the app's callable may return anything
-    except Exception as error:
-        raise TypeError(
-            f"full_text_search's query raised {type(error).__name__} when it was called with a text: build a query "
-            "from it, such as {'match': {'title': text}}."
-        ) from error
-    if not isinstance(built, Mapping):
-        raise TypeError(
-            f"full_text_search's query returned a {type(built).__name__}, and it returns a query, a mapping such as "
-            "{'match': {'title': text}}."
-        )
-    return dict(cast('Mapping[str, object]', built))
-
-
-def draw_of(vector: Vector, matched: Query | None, query: Query, key: list[Query]) -> Draw:
-    """The draw under ``query``: the nearest documents' search, and with the app's query of a text (``matched``) the
-    search of its matches (``_text_body``), built from one call of the app's callable per request."""
-    nearest = _draw_body(vector, query, key)
-    return nearest, None if matched is None else _text_body(matched, query, key, vector.declaration.top_k)
-
-
-def _text_body(matched: Query, query: Query, key: list[Query], top_k: int) -> Query:
-    """The search of a query text's matches under ``query``, the request's filters (PRD-F50): the app's query in
-    ``bool.must``, so that only it scores, and the filters in ``bool.filter`` (none when nothing filters), the best
-    ``top_k`` by the score and then the key, with no ``_source`` and no total, as the draw's."""
-    combined: Query = {'must': [matched]}
-    if query != all_of(()):
-        combined['filter'] = [query]
-    return {
-        'size': top_k,
-        'query': {'bool': combined},
-        'sort': [{'_score': {'order': 'desc'}}, *key],
-        '_source': False,
-        'track_total_hits': False,
-    }
-
-
-def _candidates(top_k: int) -> int:
-    """Elasticsearch's ``num_candidates`` for a draw of ``top_k``: twice it, at least 100 and at most 10,000, as the
-    spike measured (recall 0.96 to 1.0; decision 029), where Elasticsearch's own default is 1.5 times ``k``."""
-    return min(max(2 * top_k, 100), 10_000)
-
-
-def within_ids(ids: Sequence[str], query: Query) -> Query:
-    """The documents of a draw whose ids are ``ids``, found again under ``query``, the filters they were drawn under,
-    so that a document of another index that shares an id, one outside the scope among them, never comes back
-    (PRD-F49)."""
-    return {'bool': {'filter': [{'ids': {'values': list(ids)}}, query]}}
-
-
-@dataclass(frozen=True)
-class Engine:
-    """How one search engine maps a vector field, as ``check_vector_search`` reads it (PRD-D25)."""
-
-    #: The engine's name, as a message names it
-    name: str
-    #: The field type a vector field is mapped as
-    kind: str
-    #: The mapping's key of the vector's length
-    dimension: str
-    #: What the engine calls the measure a field ranks by
-    space_word: str
-    #: The library's distances by the engine's names of its spaces
-    spaces: Mapping[str, Distance]
-    #: The space a mapping ranks by, None where it reports none
-    space: Callable[[Mapping[str, object]], object]
-    #: What the mapping stores or indexes that a query vector cannot be compared with, as a finding (``_stored``)
-    stored: Callable[[str, str, Mapping[str, object]], str | None]
-    #: What the check compares across indices, each with its name (``vector_shape``)
-    shape: Callable[[Mapping[str, object]], tuple[tuple[str, object], ...]]
-    #: The privilege ``indices.get_field_mapping`` needs
-    privilege: str
-
-
-def _knn_param(mapping: Mapping[str, object], key: str) -> object:
-    """A ``knn_vector`` parameter, ``space_type`` or ``engine``: the field's own, else its method's; None where neither
-    is set."""
-    method = cast('Mapping[str, object]', mapping.get('method', {}))
-    return mapping.get(key, method.get(key))
-
-
-def _knn_space(mapping: Mapping[str, object]) -> object:
-    """The space a ``knn_vector`` mapping ranks by (``_knn_param``)."""
-    return _knn_param(mapping, 'space_type')
-
-
-def _knn_stored(index: str, field: str, mapping: Mapping[str, object]) -> str | None:
-    """A ``data_type`` other than ``float``, which a query vector of floats is not compared with, or the ``nmslib``
-    engine, which refuses a filter inside the ``knn`` clause."""
-    data_type = str(mapping.get('data_type', 'float'))
-    if data_type.lower() != 'float':  # OpenSearch spells a type it reports in capitals (BYTE)
-        return f'In "{index}", "{field}" stores {data_type} vectors, and a query vector is floats: map it as float.'
-    if _knn_param(mapping, 'engine') == 'nmslib':
-        return (
-            f'In "{index}", "{field}" is indexed by nmslib, which refuses a filter inside the knn query: map it with '
-            'the lucene or the faiss engine.'
-        )
-    return None
-
-
-def _knn_shape(mapping: Mapping[str, object]) -> tuple[tuple[str, object], ...]:
-    return (
-        ('type', mapping.get('type')),
-        ('dimension', mapping.get('dimension')),
-        ('data_type', str(mapping.get('data_type', 'float')).lower()),
-        ('engine', _knn_param(mapping, 'engine') or 'default'),
-        ('space', _knn_space(mapping)),
-    )
-
-
-def _dense_shape(mapping: Mapping[str, object]) -> tuple[tuple[str, object], ...]:
-    return (
-        ('type', mapping.get('type')),
-        ('dims', mapping.get('dims')),
-        ('element_type', mapping.get('element_type', 'float')),
-        ('index', mapping.get('index', True)),
-        ('similarity', mapping.get('similarity')),
-    )
-
-
-def _dense_space(mapping: Mapping[str, object]) -> object:
-    return mapping.get('similarity')
-
-
-def _dense_stored(index: str, field: str, mapping: Mapping[str, object]) -> str | None:
-    """An ``element_type`` that holds no floats (``byte``, ``bit``), which a query vector of floats is not compared
-    with, or a field mapped ``index: false``, which no ``knn`` search reaches. ``bfloat16`` (Elasticsearch 9.3) holds
-    floats of less precision, as ``float`` does in full."""
-    element_type = mapping.get('element_type', 'float')
-    if element_type not in ('float', 'bfloat16'):
-        return f'In "{index}", "{field}" stores {element_type} vectors, and a query vector is floats: map it as float.'
-    if mapping.get('index') is False:
-        return f'In "{index}", "{field}" is mapped index: false, which no knn search reaches: map it index: true.'
-    return None
-
-
-#: OpenSearch's ``knn_vector`` (PRD-D25)
-OPENSEARCH = Engine(
-    'OpenSearch',
-    'knn_vector',
-    'dimension',
-    'space',
-    {'cosinesimil': 'cosine', 'l2': 'l2', 'innerproduct': 'inner_product'},
-    _knn_space,
-    _knn_stored,
-    _knn_shape,
-    'indices:admin/mappings/fields/get',
-)
-#: Elasticsearch's ``dense_vector`` (PRD-D25): ``dot_product`` ranks as the inner product of unit-length vectors, the
-#: only ones it takes, a rule Elasticsearch enforces itself (PRD-F49)
-ELASTICSEARCH = Engine(
-    'Elasticsearch',
-    'dense_vector',
-    'dims',
-    'similarity',
-    {'cosine': 'cosine', 'l2_norm': 'l2', 'max_inner_product': 'inner_product', 'dot_product': 'inner_product'},
-    _dense_space,
-    _dense_stored,
-    _dense_shape,
-    # READ 2026-12-20: the get field mapping API reference, "Required authorization"
-    'view_index_metadata',
-)
-
-
-def engine_of(client: object) -> Engine:
-    """The engine ``client`` serves: Elasticsearch for elasticsearch-py's (``is_elastic``), else OpenSearch."""
-    return ELASTICSEARCH if is_elastic(client) else OPENSEARCH
-
-
 def _ask_field_mapping(client: VectorMappingClient | AsyncVectorMappingClient, index: str, field: str) -> object:
     """Call ``client.indices.get_field_mapping`` for ``field``: on Elasticsearch with its defaults, which report the
     similarity a field leaves to the engine (``cosine``); on OpenSearch without, as its defaults report no space for
@@ -1720,290 +1347,6 @@ def _ask_field_mapping(client: VectorMappingClient | AsyncVectorMappingClient, i
         indices = cast('DefaultsMappings', client.indices)
         return indices.get_field_mapping(index=index, fields=field, include_defaults=True)
     return cast('PlainMappings', client.indices).get_field_mapping(index=index, fields=field)
-
-
-#: A dotted vector field's path whose types could not be read (``_path_asked``, ``_path_refused``)
-UNCHECKED = object()
-#: The server's version, not asked: no ``nested_vectors``, or Elasticsearch (``version_warning``)
-NOT_ASKED = object()
-#: The first OpenSearch whose nested ``knn`` query applies a filter other than exact values on the document's fields:
-#: 2.19.7, 2.19.9, 3.0.0, 3.1.0, 3.2.0 and 3.4.0 find no document under one, 3.5.0, 3.6.0 and 3.10.0 answer right
-#: (MEASURED 2026-12-20, #615; the fix is k-NN #2990, READ 2026-12-20)
-_NESTED_FILTERS_FROM = (3, 5)
-#: What an older OpenSearch does to a nested search by meaning, as the WARNING says it
-_NESTED_FILTERS_LIMIT = (
-    'before OpenSearch 3.5.0 a search by meaning over nested_vectors finds no row under any filter other than exact '
-    "values: a search text, a range or a test for a value finds nothing, the table's base_filter and scope included."
-)
-
-
-#: ``info()`` could not be asked: the client has none, or the server does not serve it (404, as a serverless
-#: collection may not, INFERRED); or the server refused it (403) (``version_warning``)
-_NO_INFO = object()
-_INFO_REFUSED = object()
-#: The privilege OpenSearch asks for ``info()`` (``GET /``)
-_INFO_PRIVILEGE = 'cluster:monitor/main'
-_NOT_SERVED = 404
-#: Why an ``info()`` could not be read, by what ``ask_info`` left
-INFO_UNREAD = (
-    (
-        _INFO_REFUSED,
-        f'the server refused (403) info(), so its version is not checked; the user may lack {_INFO_PRIVILEGE}',
-    ),
-    (_NO_INFO, 'the client has no info(), or the server does not serve it, so its version is not checked'),
-)
-
-
-def ask_info(client: object) -> object:
-    """The server's ``info()`` answer, ``_NO_INFO`` when the client has none or the server does not serve it, or
-    ``_INFO_REFUSED`` for a 403; any other failure raises."""
-    info = getattr(client, 'info', None)
-    if not callable(info):
-        return _NO_INFO
-    try:
-        return info()
-    except Exception as error:
-        return _info_failed(error)
-
-
-async def ask_info_async(client: object) -> object:
-    """``ask_info`` with an async client."""
-    info = getattr(client, 'info', None)
-    if not callable(info):
-        return _NO_INFO
-    try:
-        return await cast('Awaitable[object]', info())
-    except Exception as error:
-        return _info_failed(error)
-
-
-def _info_failed(error: Exception) -> object:
-    """What a failed ``info()`` call leaves (``ask_info``): a refusal or an unserved call, else ``error`` raised."""
-    if forbidden(error):
-        return _INFO_REFUSED
-    if getattr(error, 'status_code', None) == _NOT_SERVED:
-        return _NO_INFO
-    raise error
-
-
-def version_warning(version: object) -> str | None:
-    """The WARNING of an OpenSearch server's ``info()`` answer under ``nested_vectors`` (PRD-D26): one before 3.5.0,
-    and one when the version could not be read, saying why; None for 3.5.0 or later, or when it was not asked."""
-    if version is NOT_ASKED:
-        return None
-    if (why := next((text for unread, text in INFO_UNREAD if unread is version), None)) is not None:
-        return f'{why}: {_NESTED_FILTERS_LIMIT}'
-    found = _opensearch_version(version)
-    if found is None:
-        return f'the server version was not read, so nested_vectors is not checked against it: {_NESTED_FILTERS_LIMIT}'
-    number, major_minor = found
-    if major_minor >= _NESTED_FILTERS_FROM:
-        return None
-    return f'the server runs OpenSearch {number}, and {_NESTED_FILTERS_LIMIT} Upgrade to 3.5.0 or later.'
-
-
-def _opensearch_version(answer: object) -> tuple[str, tuple[int, int]] | None:
-    """The version number of OpenSearch's ``info()`` ``answer`` and its major and minor, None for none or another
-    distribution."""
-    body = answer_body(answer)
-    found = cast('Mapping[str, object]', body).get('version') if isinstance(body, Mapping) else None
-    if not isinstance(found, Mapping):
-        return None
-    found = cast('Mapping[str, object]', found)
-    number = found.get('number')
-    if found.get('distribution') != 'opensearch' or not isinstance(number, str):
-        return None
-    parsed = re.match(r'(\d+)\.(\d+)', number)
-    return None if parsed is None else (number, (int(parsed[1]), int(parsed[2])))
-
-
-def parent_paths(field: str) -> list[str]:
-    """The object fields on the path of ``field``, outermost first: ``chunks`` for ``chunks.embedding``."""
-    parts = field.split('.')
-    return ['.'.join(parts[:depth]) for depth in range(1, len(parts))]
-
-
-def path_findings(
-    engine: Engine, declaration: VectorSearch, declared: tuple[str | None, set[str]], caps: object
-) -> tuple[list[str], list[str]]:
-    """The errors and the WARNINGs of a dotted vector field's path in each index of a ``field_caps`` answer ``caps``
-    on its object fields against ``nested``, ``nested_vectors`` (PRD-D26); none when the path was not read. A nested
-    field inside another is not supported on either engine; a nested field ``nested`` does not name, or ``nested``
-    naming one that is not nested, is an error on OpenSearch, whose requests find no row or are refused, and a WARNING
-    on Elasticsearch, which answers either way. ``field_caps`` tells a nested field from an object, which
-    ``get_field_mapping`` answers alike (MEASURED on OpenSearch 3.10.0 and 2.19.7, Elasticsearch 9.5.7 and 8.19.26,
-    #601). ``declared`` is ``nested_vectors`` and the indices that map the vector field: under ``nested_vectors`` an
-    index of them whose path the answer leaves out is a WARNING that the path is not checked there, as it is mapped.
-    """
-    errors: list[str] = []
-    warnings: list[str] = []
-    if caps is None or caps is UNCHECKED:
-        return errors, warnings
-    parents = parent_paths(declaration.field)
-    for index, kinds in _kinds_by_index(caps, parents).items():
-        problem = _index_path_problem(index, (parents, kinds), declaration.field, declared)
-        if problem is not None:
-            unsupported, text = problem
-            (errors if unsupported or (engine is OPENSEARCH and unsupported is False) else warnings).append(text)
-    return errors, warnings
-
-
-def _index_path_problem(
-    index: str, path: tuple[list[str], list[str | None]], field: str, declared: tuple[str | None, set[str]]
-) -> tuple[bool | None, str] | None:
-    """``_path_problem`` of one index, the types of the ``path``'s object fields in it, or a WARNING (None as the
-    first item) under ``nested_vectors`` when the answer leaves out the path of an index that maps the vector field;
-    None for no finding, or an index that does not map the path (``get_field_mapping``'s findings name it)."""
-    parents, kinds = path
-    nested, mapped = declared
-    if kinds[0] is None:
-        if nested is not None and index in mapped:
-            return None, f'field_caps gives no type of {parents[0]} in "{index}", so its path is not checked.'
-        return None
-    found = [parent for parent, kind in zip(parents, kinds, strict=True) if kind == 'nested']
-    return _path_problem(index, field, nested, found)
-
-
-def _kinds_by_index(caps: object, fields: list[str]) -> dict[str, list[str | None]]:
-    """Each index of a ``field_caps`` answer with the type of each of ``fields`` in it, None where it does not map
-    one: an entry by type lists its ``indices`` only when the indices differ, else it holds for all."""
-    body = cast('Mapping[str, object]', answer_body(caps))
-    indices = [str(index) for index in cast('list[object]', body.get('indices') or [])]
-    entries = cast('FieldCaps', body.get('fields') or {})
-    return {index: [_kind_in(entries.get(name, {}), index) for name in fields] for index in indices}
-
-
-def _kind_in(by_type: Mapping[str, Mapping[str, object]], index: str) -> str | None:
-    """The type a ``field_caps`` entry gives a field in ``index``, None for none or ``unmapped``."""
-    for kind, entry in by_type.items():
-        listed = cast('list[object] | None', entry.get('indices'))
-        if listed is None or index in listed:
-            return None if kind == 'unmapped' else kind
-    return None
-
-
-def _path_problem(index: str, field: str, nested: str | None, found: list[str]) -> tuple[bool, str] | None:
-    """What contradicts ``nested`` among the nested fields ``found`` on ``field``'s path in ``index``, and whether it
-    is unsupported on both engines; None for no contradiction."""
-    if len(found) > 1:
-        return True, (
-            f'In "{index}", {found[1]} is a nested field inside the nested field {found[0]}, on the path of {field}: '
-            'a nested field inside another is not supported. Map the vectors in one nested field.'
-        )
-    mapped = found[0] if found else None
-    if mapped == nested:
-        return None
-    if mapped is not None:
-        return False, (
-            f'In "{index}", {mapped} is a nested field and nested_vectors does not name it, so on OpenSearch every '
-            f'request finds no document: declare nested_vectors={mapped!r}.'
-        )
-    return False, (
-        f'In "{index}", {nested} is mapped as an object, not as a nested field, and nested_vectors names it, so '
-        f'OpenSearch refuses every request: map {nested} as "type": "nested", or leave nested_vectors unset.'
-    )
-
-
-def vector_mappings(answer: object, field: str) -> dict[str, Mapping[str, object] | None]:
-    """The vector field's mapping in each index of ``get_field_mapping``'s ``answer``, None where the index does not
-    map it."""
-    found: dict[str, Mapping[str, object] | None] = {}
-    for index, entry in cast('Mapping[str, Mapping[str, Mapping[str, object]]]', answer_body(answer)).items():
-        mapped = cast('Mapping[str, Mapping[str, object]]', entry.get('mappings', {})).get(field, {})
-        leaves = cast('Mapping[str, Mapping[str, object]]', mapped.get('mapping', {}))
-        found[index] = next(iter(leaves.values()), None)
-    return found
-
-
-def unreported_by_index(
-    engine: Engine, field: str, mappings: Mapping[str, Mapping[str, object] | None]
-) -> list[tuple[str, str, str]]:
-    """What a vector mapping of the field leaves unreported, by index, so the declaration is not checked for it: a
-    space the index sets (OpenSearch's ``index.knn.space_type``), and a dimension a trained model holds (``model_id``),
-    each logged as a WARNING."""
-    unreported = ((engine.space_word, 'distance', engine.space), ('dimension', 'dimensions', _dimension_of(engine)))
-    found = [
-        (index, what, declared)
-        for index, mapping in mappings.items()
-        if mapping is not None and mapping.get('type') == engine.kind
-        for what, declared, reported in unreported
-        if reported(mapping) is None
-    ]
-    for index, what, declared in found:
-        log.warning(
-            'datatables_vector_search_check: the mapping of "%s" in "%s" reports no %s, so %s is not checked.',
-            field,
-            index,
-            what,
-            declared,
-            extra={'vector_field': field, 'index': index},
-        )
-    return found
-
-
-def _dimension_of(engine: Engine) -> Callable[[Mapping[str, object]], object]:
-    """How a mapping of ``engine`` gives the vector's length; None for one a trained model holds."""
-    return lambda mapping: mapping.get(engine.dimension)
-
-
-def vector_shape(engine: Engine, mapping: Mapping[str, object] | None) -> tuple[tuple[str, object], ...]:
-    """What the check compares across the indices of a vector field's mappings; nothing where an index does not map
-    it."""
-    return () if mapping is None else engine.shape(mapping)
-
-
-def shape_text(engine: Engine, mapping: Mapping[str, object] | None) -> str:
-    """How an index maps the vector field, as the finding of a field mapped two ways names it."""
-    if mapping is None:
-        return 'does not map it'
-    return 'maps ' + ', '.join(f'{key} {value}' for key, value in engine.shape(mapping))
-
-
-def vector_mismatch(
-    engine: Engine, declaration: VectorSearch, index: str, mapping: Mapping[str, object] | None
-) -> list[str]:
-    """What does not fit between ``declaration`` and its field's ``mapping`` in ``index``, each with the fix."""
-    field, kind = declaration.field, engine.kind
-    if mapping is None:
-        return [f'"{index}" does not map "{field}": map it as a {kind} of {declaration.dimensions} dimensions.']
-    if mapping.get('type') != kind:
-        return [f'In "{index}", "{field}" is a {mapping.get("type")}, no {kind}: name the {kind} field.']
-    found = (
-        _dimension_mismatch(engine, declaration, index, mapping),
-        engine.stored(index, field, mapping),
-        _space_mismatch(engine, declaration, index, mapping),
-    )
-    return [problem for problem in found if problem is not None]
-
-
-def _dimension_mismatch(
-    engine: Engine, declaration: VectorSearch, index: str, mapping: Mapping[str, object]
-) -> str | None:
-    dimension = mapping.get(engine.dimension)
-    if dimension is None or dimension == declaration.dimensions:
-        return None
-    return (
-        f'In "{index}", "{declaration.field}" has {dimension} dimensions, and vector_search declares '
-        f'{declaration.dimensions}: declare dimensions={dimension}.'
-    )
-
-
-def _space_mismatch(engine: Engine, declaration: VectorSearch, index: str, mapping: Mapping[str, object]) -> str | None:
-    """A space other than ``distance`` names; one the mapping does not report is a WARNING (``unreported_by_index``)."""
-    space = engine.space(mapping)
-    fits = engine.spaces.get(cast('str', space))
-    if space is None or fits == declaration.distance:
-        return None
-    *others, last = engine.spaces
-    fix = f"declare distance='{fits}'" if fits else f'map the field with {", ".join(others)} or {last}'
-    return (
-        f'In "{index}", "{declaration.field}" is ranked by the {engine.space_word} {space}, and vector_search '
-        f"declares distance='{declaration.distance}': {fix}."
-    )
-
-
-def hit_id(hit: Hit) -> str:
-    return cast('str', hit.get(DOCUMENT_ID))
 
 
 def _last_pane(
@@ -2021,195 +1364,7 @@ def _last_pane(
 # -- a ranked list of keys (PRD-F48, PRD-O9) ---
 
 
-def lower_bound(answer: Mapping[str, object]) -> bool:
-    """Whether the search's total says only "at least this many" (PRD-C9): ``track_total_hits`` is sent, but a server
-    or a proxy in between may not honour it."""
-    total = cast('SearchAnswer', answer)['hits']['total']
-    return isinstance(total, Mapping) and total.get('relation') == 'gte'
-
-
 # -- the start-up check (PRD-D8, decision 013) ---
-
-#: The privilege ``_field_caps`` needs (MEASURED, decision 013): the ``read`` action group has it, ``search`` not
-FIELD_CAPS_PRIVILEGE = 'indices:data/read/field_caps'
-#: What Elasticsearch grants for it: the index privilege ``view_index_metadata`` or ``read`` (READ 2026-12-16, the
-#: "Required privileges" of its field capabilities API page)
-ELASTIC_FIELD_CAPS_PRIVILEGE = 'view_index_metadata or read'
-_FORBIDDEN = 403
-#: A ``_field_caps`` answer's ``fields``: each field's entries by mapped type
-type FieldCaps = Mapping[str, Mapping[str, Mapping[str, object]]]
-#: The mapping types each declaration reads; ``match_only_text`` is ``text`` without positions or scores
-_TEXT_TYPES = frozenset({'text', 'match_only_text'})
-#: ``wildcard`` answers every search of a keyword column, though not its descending sort (MEASURED, decision 013)
-_KEYWORD_TYPES = frozenset({'keyword', 'constant_keyword', 'wildcard'})
-_DATE_TYPES = frozenset({'date', 'date_nanos'})
-#: The declaration that reads a field of each mapping type; a type that is not here no column type reads
-_FITTING: dict[str, str] = {
-    **dict.fromkeys(_KEYWORD_TYPES, 'IndexColumn(..., text="keyword")'),
-    **dict.fromkeys(
-        _TEXT_TYPES, 'IndexColumn(..., text="text"), or text="text+keyword" if the field has a keyword sub-field'
-    ),
-    **{kind: f'IndexColumn(..., type="number", number="{kind}")' for kind in NUMBER_KINDS},
-    **dict.fromkeys(_DATE_TYPES, 'Column(..., type="date")'),
-    'boolean': 'Column(..., type="boolean")',
-}
-
-
-def forbidden(error: Exception) -> bool:
-    """Whether the server refused the call with a 403, as for a privilege the user lacks: opensearch-py's
-    ``AuthorizationException`` carries 403; any other error whose ``status_code`` is 403 counts too."""
-    status: object = getattr(error, 'status_code', None)
-    return status == _FORBIDDEN
-
-
-def _types(fields: FieldCaps, field: str) -> dict[str, Mapping[str, object]]:
-    """The types ``field`` is mapped as. ``unmapped`` marks the indices that lack it, whose documents just do not
-    match, so it is no type."""
-    return {kind: entry for kind, entry in fields.get(field, {}).items() if kind != 'unmapped'}
-
-
-def _expected(column: Column) -> frozenset[str]:
-    """The mapping types that fit ``column``'s declaration."""
-    kind = column.number if isinstance(column, IndexColumn) else None
-    return {
-        'string': _KEYWORD_TYPES if text_kind(column) == 'keyword' else _TEXT_TYPES,
-        'number': frozenset({kind} if kind else NUMBER_KINDS),
-        'date': _DATE_TYPES,
-        'boolean': frozenset({'boolean'}),
-    }[type_of(column)]
-
-
-def _steps(flags: list[str], *, key: bool) -> str:
-    """The fix that takes a column out of what it cannot serve: declare each of ``flags`` False, and for the key, name
-    another key, which is the whole fix when no flag is left to declare."""
-    declare = f'Declare it {", ".join(f"{flag}=False" for flag in flags)}' if flags else ''
-    if not key:
-        return declare
-    return f'{declare} and name another key' if declare else 'Name another key'
-
-
-def type_mismatch(column: Column, fields: FieldCaps, *, key: bool) -> str | None:
-    """Whether ``column``'s field is mapped once, as a type its declaration reads."""
-    where = f'The column "{column.name}" reads the field "{column.source}"'
-    types = _types(fields, column.source)
-    if not types:
-        return f"{where}, which is not mapped. Map the field, or correct the column's field=."
-    if len(types) > 1:
-        each = '; '.join(
-            f'{kind} in {", ".join(cast("list[str]", entry.get("indices", [])))}' for kind, entry in types.items()
-        )
-        return f'{where}, which is mapped as {each}. No declaration fits each; map it one way in every index.'
-    [mapped] = types
-    if mapped in _expected(column):
-        return None
-    fix = _FITTING.get(mapped)
-    if fix is None:
-        reached = {'searchable': column.searchable, 'orderable': describe(column).orderable}
-        flags = [flag for flag, set_ in reached.items() if set_]
-        return f'{where}, mapped as {mapped}, which no column type reads. {_steps(flags, key=key)}.'
-    return f'{where}, mapped as {mapped}, which its declaration does not read. Declare it {fix}.'
-
-
-def keyword_mismatch(column: Column, fields: FieldCaps) -> str | None:
-    """Whether a ``text+keyword`` column's keyword sub-field exists: without it an exact match, a wildcard and an
-    order would find nothing or fail."""
-    if type_of(column) != 'string' or text_kind(column) != 'text+keyword':
-        return None
-    sub = f'{column.source}.keyword'
-    if set(_types(fields, sub)) <= _KEYWORD_TYPES and _types(fields, sub):
-        return None
-    return (
-        f'The column "{column.name}" is read as text with a keyword sub-field, but "{column.source}" has no keyword '
-        f'sub-field "{sub}". Declare it IndexColumn(..., text="text"), or map the sub-field.'
-    )
-
-
-def _searched(entry: Mapping[str, object], *, string: bool) -> bool:
-    """Whether a filter answers on a field of this ``_field_caps`` entry. One mapped ``index: false`` answers
-    ``searchable: false``; a number, date or boolean filter is then answered from doc values (``aggregatable``), and
-    a string column's substring search finds nothing (MEASURED, decision 013)."""
-    return entry.get('searchable') is not False or (not string and entry.get('aggregatable') is not False)
-
-
-def index_mismatch(column: Column, fields: FieldCaps) -> str | None:
-    """Whether every field a filter of ``column`` reads can be searched; a column no filter reaches reads none."""
-    if not column.searchable:
-        return None
-    string = type_of(column) == 'string'
-    read = [column.source, *([sub] if (sub := keyword_field(column)) else [])]
-    for name in dict.fromkeys(read):
-        if not all(_searched(entry, string=string) for entry in _types(fields, name).values()):
-            return (
-                f'The column "{column.name}" searches the field "{name}", which is not indexed, so a filter on it '
-                'fails or finds nothing. Declare it searchable=False, or map the field with index: true.'
-            )
-    return None
-
-
-def sort_mismatch(column: Column, fields: FieldCaps, *, key: bool, elastic: bool) -> str | None:
-    """Whether the field an order or the key sorts ``column`` by can be sorted: one without doc values answers
-    ``aggregatable: false``, and a sort on it fails the whole search; a ``wildcard`` field sorts descending in
-    ascending order on OpenSearch 3 (MEASURED on 3.10.0, decision 013), and a page read from the end sorts descending
-    even for an ascending order. Elasticsearch (``elastic``) sorts it right both ways (MEASURED 2026-12-16 on 9.5.7 and
-    8.19.26), so there it fits."""
-    if not (key or describe(column).orderable):
-        return None
-    field = keyword_field(column) or column.source
-    types = _types(fields, field)
-    fix = _steps(['orderable'] if describe(column).orderable else [], key=key)
-    if 'wildcard' in types and not elastic:
-        return f'The column "{column.name}" is sorted by "{field}", a wildcard field, which sorts wrongly. {fix}.'
-    if all(entry.get('aggregatable') is not False for entry in types.values()):
-        return None
-    return (
-        f'The column "{column.name}" is sorted by "{field}", which cannot be sorted (it has no doc values). {fix}, '
-        'or map the field with doc values.'
-    )
-
-
-def key_mismatch(column: Column, fields: FieldCaps, *, key: bool) -> str | None:
-    """Whether every index maps the field the key sorts ``column`` by. An order on another column names the type an
-    index without its field assumes (``_unmapped_type``); the key does not, so that a key some documents lack fails
-    loudly instead of leaving their order to chance, and a search fails on an index that does not map it."""
-    field = keyword_field(column) or column.source
-    unmapped = fields.get(field, {}).get('unmapped')
-    if not key or unmapped is None:
-        return None
-    indices = ', '.join(cast('list[str]', unmapped.get('indices', [])))
-    return (
-        f'The column "{column.name}" is the key, sorted by "{field}", which is not mapped in {indices}, so every '
-        'search fails on them. Map the field in every index (an index template does it, also for an index a rollover '
-        'creates before its first document), or name another key.'
-    )
-
-
-def list_mismatch(column: Column, fields: FieldCaps) -> str | None:
-    """Whether the field ``column``'s option list reads can be listed: one without doc values answers ``aggregatable:
-    false``, and a ``terms`` aggregation on a ``wildcard`` field returns wrong buckets (OpenSearch issue 22992, open on
-    2026-11-30)."""
-    if not column.options:
-        return None
-    field = keyword_field(column) or column.source
-    types = _types(fields, field)
-    if 'wildcard' in types:
-        return (
-            f'The column "{column.name}" lists the values of "{field}", a wildcard field, whose counts OpenSearch gets '
-            'wrong (Elasticsearch is not tested for them). Remove options=True, or map the field as keyword.'
-        )
-    if all(entry.get('aggregatable') is not False for entry in types.values()):
-        return None
-    return (
-        f'The column "{column.name}" lists the values of "{field}", which has no doc values to count. Remove '
-        'options=True, or map the field with doc values.'
-    )
-
-
-def bucket_value(column: Column, bucket: _Bucket) -> object:
-    """A ``terms`` bucket's value as the column's type holds it: a boolean's key is 1 or 0, its text ``true`` or
-    ``false``."""
-    if type_of(column) == 'boolean':
-        return cast('_BooleanBucket', bucket)['key_as_string'] == 'true'
-    return bucket['key']
 
 
 # -- query building ---
@@ -2230,19 +1385,6 @@ def _get(source: Mapping[str, object], path: str) -> object:
 
 
 # -- answers ---
-
-
-def whole_number(value: object, minimum: int) -> int | None:
-    return value if type(value) is int and value >= minimum else None
-
-
-def aggregations_of(answer: Mapping[str, object]) -> Mapping[str, Mapping[str, object]] | None:
-    """The aggregations of a complete answer; None for one with no shard (a pattern that matches no index), which holds
-    none (RUN on OpenSearch 3.10.0), so every list it reads is empty. Any other answer without them raises
-    ``KeyError``, never reads as no lists."""
-    if cast('Mapping[str, object]', answer['_shards'])['total'] == 0:
-        return None
-    return cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
 
 
 def partial_answer(answer: object, *, index: str) -> bool:
@@ -2275,50 +1417,3 @@ def partial_answer(answer: object, *, index: str) -> bool:
     if counts['total'] == 0:
         log.warning('opensearch_answer_no_shard', extra={'index': index})
     return False
-
-
-def is_partial(fields: Mapping[str, object], counts: Mapping[str, int | None], index: str) -> bool:
-    """Whether the answer says it is partial (``partial_answer``), logged at ERROR when it is."""
-    total, successful, failed = counts['total'], counts['successful'], counts['failed']
-    # A shard may be missing from the answer without being counted as failed
-    missing = total is not None and successful is not None and successful < total
-    timed_out = fields.get('timed_out') is True
-    if not (failed or missing or timed_out or _lost_clusters(fields)):
-        return False
-    log.error(
-        'opensearch_answer_partial',
-        extra={
-            'index': index,
-            'timed_out': timed_out,
-            'shards_total': total,
-            'shards_successful': successful,
-            'shards_failed': failed,
-        },
-    )
-    return True
-
-
-def _lost_clusters(fields: Mapping[str, object]) -> bool:
-    """Whether a cross-cluster search did not get a whole answer from every cluster: one was skipped, or (as
-    Elasticsearch reports) failed, answered in part or is still running, whose shards may be in no count of
-    ``_shards``; or fewer clusters answered than it searched, whatever the others are called."""
-    clusters = fields.get('_clusters')
-    if not isinstance(clusters, Mapping):
-        return False
-    counts = cast('Mapping[str, object]', clusters)
-    total, successful = counts.get('total'), counts.get('successful')
-    if type(total) is int and type(successful) is int and successful < total:
-        return True
-    lost = ('skipped', 'failed', 'partial', 'running')
-    return any(type(count := counts.get(name)) is int and count > 0 for name in lost)
-
-
-def unread_parts(fields: Mapping[str, object], counts: Mapping[str, int | None]) -> list[str]:
-    """What of the answer could not be read, by its path: ``_shards`` or its counts, and ``timed_out``."""
-    if isinstance(fields.get('_shards'), Mapping):
-        unreadable = [f'_shards.{name}' for name, value in counts.items() if value is None]
-    else:
-        unreadable = ['_shards']
-    if 'timed_out' in fields and not isinstance(fields['timed_out'], bool):
-        unreadable.append('timed_out')
-    return unreadable
