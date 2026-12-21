@@ -43,7 +43,12 @@ APPROVED = {
         'VectorSearch',  # #569 (PRD-D25)
         'FullTextSearch',  # #580 (PRD-F50)
     },
-    'datatables_backend.sqlalchemy': {'SQLTable', 'SyncSource', 'AsyncSource'},  # #456: the handle types
+    'datatables_backend.sqlalchemy': {
+        'SQLTable',
+        'SyncSource',  # #456: the handle types
+        'AsyncSource',
+        'ChildVectors',  # #579 (PRD-D26)
+    },
     'datatables_backend.mongodb': {'MongoTable'},  # #459
     'datatables_backend.opensearch': {
         'SearchTable',

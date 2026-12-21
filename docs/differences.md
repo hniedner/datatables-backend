@@ -48,6 +48,12 @@ past 9999).
 - With a query text beside the vector (PRD-F50), a row found by its words alone is kept, so a row without a vector
   can appear, and the two rankings are fused by rank, not by score: a row's place in each counts, its score in neither,
   since a distance and a full-text score have no common scale. A text alone ranks nothing in this release (#603).
+- Vectors in a child table, any number per row (PRD-D26), are read by `SQLTable` alone in this release: `DjangoTable`'s
+  form is #600, the search engines' nested vectors #601. Above `max_exact_rows` child rows with a vector, one draw takes
+  that many child rows from the index; when a few rows hold them all, fewer than `top_k` rows come back though more
+  match, logged as `datatables_nearest_rows_short` with `cause` `capped`. A second, larger draw would make the cost a
+  client can drive unbounded; a larger `max_exact_rows` finds more
+  ([decision 029](decisions/029-search-by-meaning.md#the-child-shape)).
 - The rows carry no score: the rank is their order while the request applies none. A score is part of the answer's
   wire format and differs by distance and by engine; adding one later is a minor release
   ([decision 029](decisions/029-search-by-meaning.md#settled-in-review-with-reasons-listed-in-the-release-text-when-built)).

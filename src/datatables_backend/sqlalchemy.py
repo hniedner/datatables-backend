@@ -94,6 +94,7 @@ from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import ClauseElement
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.elements import TextClause
+from sqlalchemy.sql.expression import CTE
 from sqlalchemy.sql.expression import CompoundSelect
 from sqlalchemy.sql.expression import FunctionElement
 from sqlalchemy.sql.util import find_tables
@@ -198,7 +199,7 @@ if TYPE_CHECKING:
     from .columns import Distance
     from .columns import VectorType
 
-__all__ = ['AsyncSource', 'SQLTable', 'SyncSource']
+__all__ = ['AsyncSource', 'ChildVectors', 'SQLTable', 'SyncSource']
 
 log = logging.getLogger('datatables_backend')
 
@@ -322,6 +323,42 @@ def _scan_settings(vector_type: str) -> Select[str | None, str | None, str, str,
     )
 
 
+@final
+@dataclass(frozen=True)
+class ChildVectors:
+    """A table's vectors in a child table that holds any number of them per row (PRD-D26), passed as
+    ``child_vectors=`` beside ``vector_search``, whose ``field`` then names the child's vector column: a row's distance
+    is that of its nearest vector.
+
+    Attributes:
+        source: The child table, a ``FromClause``.
+        parent_key: The child's name for its column that holds the row's unique key.
+
+    Raises:
+        TypeError: ``source`` is no ``FromClause``, or ``parent_key`` no ``str``.
+        ValueError: ``parent_key`` is empty.
+    """
+
+    source: FromClause
+    parent_key: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source, FromClause):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
+            raise TypeError(
+                f'ChildVectors source must be a table, a join or a subquery, not {type(self.source).__name__}: pass '
+                'the child table, a mapped class as Model.__table__.'
+            )
+        if not isinstance(self.parent_key, str):  # pyright: ignore[reportUnnecessaryIsInstance]  # an app's mistake
+            raise TypeError(
+                f'ChildVectors parent_key must be a str, not {type(self.parent_key).__name__}: name the child '
+                "table's column that holds the row's key."
+            )
+        if not self.parent_key:
+            raise ValueError(
+                "ChildVectors parent_key is empty: name the child table's column that holds the row's key."
+            )
+
+
 @dataclass(frozen=True)
 class _Nearest:
     """A query vector's draw (PRD-F49, PRD-C21), built before any statement runs. ``counted`` counts the rows with a
@@ -344,6 +381,9 @@ class _Nearest:
     #: With a query text, the keys of the rows its full-text query matches, best first, which are fused with the
     #: draw's (PRD-F50); None without one
     text: Select[object] | None = None
+    #: Under child vectors (PRD-D26), the child rows the ``index`` draw takes, ``exact_up_to``, whose keys come each
+    #: with the number of child rows drawn; None for the table's own column
+    capped_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -546,6 +586,10 @@ class SQLTable:
             match condition and the score, a higher score ranking better. Raises ``TypeError`` unless a
             ``FullTextSearch`` or None, beside no ``vector_search``, or when its ``query`` raises or returns no such
             pair.
+        child_vectors: Where the vectors are when they are in a child table, any number per row, a ``ChildVectors``
+            (PRD-D26): ``vector_search``'s ``field`` then names the child's vector column, and a row's distance is
+            that of its nearest one. Raises ``TypeError`` unless a ``ChildVectors`` or None, or beside no
+            ``vector_search``, and ``SchemaError`` when the child has no column of ``field`` or of its ``parent_key``.
     """
 
     _source: FromClause
@@ -570,6 +614,7 @@ class SQLTable:
         max_filtered_count: int | None = None,
         vector_search: VectorSearch | None = None,
         full_text_search: FullTextSearch[_TextQuery] | None = None,
+        child_vectors: ChildVectors | None = None,
     ) -> None:
         self._options_cache: OptionsCache | None = check_options_cache(options_cache)
         self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
@@ -589,7 +634,9 @@ class SQLTable:
         _check_declared_types(self._columns, source)
         check_options(self._columns, self._describe, self._unlistable)
         self._tie_breakers = _tie_breakers_of(self._columns, source, unique_key)
-        self._vector_search: VectorSearch | None = _check_vector_search(vector_search, source)
+        self._child: ChildVectors | None = _check_child_vectors(child_vectors, vector_search, self._tie_breakers[0])
+        vectors = source if self._child is None else self._child.source
+        self._vector_search: VectorSearch | None = _check_vector_search(vector_search, vectors)
         self._full_text: _TextQuery | None = _full_text_query(full_text_search, self._vector_search)
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
@@ -811,15 +858,16 @@ class SQLTable:
         indexes on it, read from the catalogue where the table's source is a table; any other source is one WARNING."""
         errors, warnings = findings
         declaration = cast('VectorSearch', self._vector_search)
-        source = self._source
+        source = self._source if self._child is None else self._child.source
         if not isinstance(source, Table):
+            named = "the table's source" if self._child is None else 'the child table of child_vectors'
             warnings.append(
-                "the table's source is no Table but a join, a select or an alias, so the vector column's type and "
-                'its index are not checked.'
+                f"{named} is no Table but a join, a select or an alias, so the vector column's type and its index "
+                'are not checked.'
             )
             return
-        name = _relation_name((source.schema, source.name), await waits.running(self._source), dialect)
-        column = cast('ColumnClause[object]', self._source.c[declaration.field]).name
+        name = _relation_name((source.schema, source.name), await waits.running(cast('FromClause', source)), dialect)
+        column = cast('ColumnClause[object]', source.c[declaration.field]).name
         found = (await waits.execute(_VECTOR_COLUMN.params(relation=name, column=column), beside=True)).one_or_none()
         error, warning = _column_findings(name, column, found, declaration)
         if error is not None:
@@ -1031,12 +1079,13 @@ class SQLTable:
         whose distance is a number: neither NULL nor NaN (a zero vector under cosine), which sorts above every number.
         The exact draw computes it for every row the filters leave in a ``MATERIALIZED`` CTE, which no index can
         order, and sorts them; the other orders by the distance alone, the index's own operator ascending, takes
-        ``top_k`` and ranks them, since an index returns rows slightly out of distance order. The page finds the
-        draw's keys through ``_in_draw``. Rows without a vector are left out of both, so the exact draw computes no
-        distance for them."""
+        ``top_k`` and ranks them, since an index returns rows slightly out of distance order (``_own_draws``). Under
+        child vectors both draw the rows' child rows, joined on the key, and group them to rows, the other taking
+        ``max_exact_rows`` child rows (``_child_draws``, PRD-D26). The page finds the draw's keys through
+        ``_in_draw``. Rows without a vector are left out of both, so the exact draw computes no distance for them."""
         declaration, floats = vector
         key = _ranked_key(self._tie_breakers[0], dialect, 'query_vector')
-        vectors = self._source.columns[declaration.field]
+        vectors = (self._source if self._child is None else self._child.source).columns[declaration.field]
         text = '[' + ','.join(map(repr, floats)) + ']'
         vector_type, operator = _pgvector_names(declaration, dialect)
         column: _Expr = vectors
@@ -1047,24 +1096,24 @@ class SQLTable:
         distance = column.op(operator, return_type=Float())(
             sql_cast(bindparam(_QUERY_VECTOR, text, type_=String()), compared)
         )
-        nan = sql_cast(literal_column("'NaN'"), DOUBLE_PRECISION)
-        drawn = rows.with_only_columns(key.column.label('k'), distance.label('d')).where(vectors.is_not(None), _fresh())
-        within = drawn.cte('dtb_nearest').prefix_with('MATERIALIZED')
-        exact = select(within.c.k).where(within.c.d < nan).order_by(within.c.d, within.c.k).limit(declaration.top_k)
-        served = drawn.order_by(distance).limit(declaration.top_k).subquery('dtb_nearest')
-        with_vector = rows.with_only_columns(literal(1)).where(vectors.is_not(None))
+        # under child vectors each row comes once for each of its child rows, its key read from the row's side
+        pairs = rows if self._child is None else rows.join(self._child.source, self._joined(self._child))
+        drawn = pairs.with_only_columns(key.column.label('k'), distance.label('d')).where(
+            vectors.is_not(None), _fresh()
+        )
+        with_vector = pairs.with_only_columns(literal(1)).where(vectors.is_not(None))
+        exact, index = (_own_draws if self._child is None else _child_draws)(drawn, distance, declaration)
         nearest = _Nearest(
             select(func.count()).select_from(with_vector.limit(declaration.exact_up_to + 1).subquery()),
             declaration.exact_up_to,
             exact,
-            # `+ 0`: the subquery is sorted by `d` as the index returned it, so `ORDER BY d, k` would only sort ties
-            # (an incremental sort, measured on pgvector 1.0.0) and keep the index's rows out of distance order
-            select(served.c.k).where(served.c.d < nan).order_by(served.c.d + 0, served.c.k),
+            index,
             window,
             not request.order,
             declaration.top_k,
             declaration.field,
             vector_type,
+            capped_at=None if self._child is None else declaration.exact_up_to,
         )
         start, length = window
         if not length:
@@ -1073,6 +1122,10 @@ class SQLTable:
         if request.order:
             return nearest, self._ordered(keyed, request, dialect).offset(start).limit(length)
         return nearest, keyed.add_columns(key.column.label(_RANKED_KEY))
+
+    def _joined(self, child: ChildVectors) -> ColumnElement[bool]:
+        """The join of the rows to their child rows (PRD-D26): the child's ``parent_key`` is the table's key."""
+        return child.source.columns[child.parent_key] == self._tie_breakers[0]
 
     def _with_text(self, nearest: _Nearest, rows: _Rows, dialect: Dialect, text: str | None) -> _Nearest:
         """``nearest`` with the text half of a query text over ``rows`` (PRD-F50): the keys of the rows its full-text
@@ -1426,12 +1479,30 @@ class SQLTable:
         matching = (await waits.execute(nearest.counted)).scalar_one()
         if matching <= nearest.exact_up_to:
             return (await waits.execute(nearest.exact)).scalars().all()
+        if nearest.capped_at is not None:
+            return await self._child_keys(waits, nearest)
         drawn = (await waits.execute(nearest.index)).scalars().all()
         if len(drawn) < nearest.top_k:
             await self._short(waits, nearest, len(drawn))
         return drawn
 
-    async def _short(self, waits: _Waits, nearest: _Nearest, found: int) -> None:
+    async def _child_keys(self, waits: _Waits, nearest: _Nearest) -> Sequence[object]:
+        """The keys an index's draw of child rows finds, each beside the number of child rows drawn (PRD-D26): fewer
+        than ``top_k`` rows in a draw of ``capped_at`` child rows are kept, with the WARNING
+        ``datatables_nearest_rows_short`` of ``cause`` ``capped``; in a shorter draw they are PRD-C21's short
+        answer."""
+        found = (await waits.execute(nearest.index)).all()
+        keys = [row[0] for row in found]
+        if len(keys) >= nearest.top_k:
+            return keys
+        drawn = cast('int', tuple(found[0])[1]) if found else 0
+        if drawn < cast('int', nearest.capped_at):
+            await self._short(waits, nearest, len(keys), drawn=drawn)
+        else:
+            _log_short(nearest, len(keys), cause='capped', drawn=drawn)
+        return keys
+
+    async def _short(self, waits: _Waits, nearest: _Nearest, found: int, *, drawn: int | None = None) -> None:
         """An index's draw of fewer than ``top_k`` rows (PRD-C21): with neither of pgvector's iterative scans on, or
         neither known (pgvector before 0.8.0), ``SchemaError``, as a scan under a filter then stops at its candidate
         list; else the rows are kept and the WARNING ``datatables_nearest_rows_short`` gives the vector column, the
@@ -1441,15 +1512,7 @@ class SQLTable:
         hnsw, ivfflat, role, database, _ = (await waits.execute(_scan_settings(nearest.vector_type), beside=True)).one()
         if all(setting in (None, 'off') for setting in (hnsw, ivfflat)):
             raise SchemaError(_scans_off(nearest, found, (hnsw, ivfflat), (role, database)))
-        log.warning(
-            'datatables_nearest_rows_short',
-            extra={
-                'vector_field': nearest.field,
-                'max_exact_rows': nearest.exact_up_to,
-                'top_k': nearest.top_k,
-                'rows': found,
-            },
-        )
+        _log_short(nearest, found, cause='short', drawn=drawn)
 
     def _response(
         self, params: DTParams, total: int, filtered: int, rows: Sequence[Mapping[str, object]]
@@ -1910,6 +1973,107 @@ def _without_collation(stored: TypeEngine[object]) -> TypeEngine[object]:
     return element
 
 
+def _log_short(nearest: _Nearest, found: int, *, cause: Literal['short', 'capped'], drawn: int | None) -> None:
+    """The WARNING ``datatables_nearest_rows_short`` of a draw kept with fewer than ``top_k`` rows: ``cause`` ``short``
+    for an index's short answer (PRD-C21), ``capped`` for a draw of ``max_exact_rows`` child rows (PRD-D26), and under
+    child vectors ``drawn``, the child rows drawn."""
+    extra: dict[str, object] = {
+        'vector_field': nearest.field,
+        'max_exact_rows': nearest.exact_up_to,
+        'top_k': nearest.top_k,
+        'rows': found,
+        'cause': cause,
+    }
+    if drawn is not None:
+        extra['drawn'] = drawn
+    log.warning('datatables_nearest_rows_short', extra=extra)
+
+
+_NAN = sql_cast(literal_column("'NaN'"), DOUBLE_PRECISION)
+
+
+def _own_draws(
+    drawn: _Rows, distance: ColumnElement[float], declaration: VectorSearch
+) -> tuple[Select[object], Select[object]]:
+    """The exact draw and the one an index serves over the table's own vector column (PRD-C21, PRD-O10): the keys
+    of the ``top_k`` rows nearest, from ``drawn``'s keys ``k`` and distances ``d``."""
+    within = drawn.cte('dtb_nearest').prefix_with('MATERIALIZED')
+    exact = select(within.c.k).where(within.c.d < _NAN).order_by(within.c.d, within.c.k).limit(declaration.top_k)
+    served = drawn.order_by(distance).limit(declaration.top_k).subquery('dtb_nearest')
+    # `+ 0`: the subquery is sorted by `d` as the index returned it, so `ORDER BY d, k` would only sort ties (an
+    # incremental sort, measured on pgvector 1.0.0) and keep the index's rows out of distance order
+    return exact, select(served.c.k).where(served.c.d < _NAN).order_by(served.c.d + 0, served.c.k)
+
+
+def _child_draws(
+    drawn: _Rows, distance: ColumnElement[float], declaration: VectorSearch
+) -> tuple[Select[object], Select[object]]:
+    """The exact draw and the one an index serves under child vectors (PRD-D26): ``drawn`` holds a row's key ``k``
+    and distance ``d`` for each of its child rows. The exact draw groups every child row; the other groups the
+    ``max_exact_rows`` child rows an index serves, each key beside the number of child rows it drew."""
+    within = drawn.cte('dtb_nearest').prefix_with('MATERIALIZED')
+    served = drawn.order_by(distance).limit(declaration.exact_up_to).cte('dtb_drawn').prefix_with('MATERIALIZED')
+    taken = select(func.count()).select_from(served).scalar_subquery()
+    return _nearest_rows(within, declaration.top_k), _nearest_rows(served, declaration.top_k).add_columns(taken)
+
+
+def _nearest_rows(drawn: CTE, top_k: int) -> Select[object]:
+    """The keys of the ``top_k`` rows whose nearest child row in ``drawn`` is nearest, a tie by the key (PRD-D26,
+    PRD-O10). Each row's distance is the least of its child rows': at or below 10,000 child rows the grouping costs
+    as ``DISTINCT ON`` does (decision 029), which SQLAlchemy 2.1 spells otherwise than 2.0."""
+    best = (
+        select(drawn.c.k, func.min(drawn.c.d).label('d'))
+        .where(drawn.c.d < _NAN)
+        .group_by(drawn.c.k)
+        .subquery('dtb_best')
+    )
+    return select(best.c.k).order_by(best.c.d, best.c.k).limit(top_k)
+
+
+def _check_child_vectors(child_vectors: object, vector_search: object, key: _Expr) -> ChildVectors | None:
+    """``child_vectors``, a ``ChildVectors`` beside a ``vector_search`` whose child has its ``parent_key``, of the kind
+    of the table's ``key``, or None (PRD-D26); its ``field`` is checked in the child by ``_check_vector_search``.
+
+    Raises:
+        TypeError: it is neither, or it is declared without ``vector_search``.
+        SchemaError: the child has no column of its ``parent_key``, or one of another kind than the key (a text
+            against a whole number), which the database would refuse at the first request with an error that carries
+            the request's values.
+    """
+    if child_vectors is None:
+        return None
+    if not isinstance(child_vectors, ChildVectors):
+        raise TypeError(
+            f'child_vectors must be a ChildVectors, not {type(child_vectors).__name__}: pass '
+            'child_vectors=ChildVectors(child_table, parent_key).'
+        )
+    if vector_search is None:
+        raise TypeError(
+            'child_vectors names where the vectors of vector_search are, and vector_search is not set: pass '
+            "vector_search=VectorSearch(field, dimensions) with field the child's vector column."
+        )
+    if child_vectors.parent_key not in child_vectors.source.columns:
+        raise SchemaError(
+            f'{child_vectors.source} has no column {child_vectors.parent_key}, which ChildVectors names as its '
+            'parent_key: name the column as the child table names it.'
+        )
+    _check_parent_key_kind(child_vectors, key)
+    return child_vectors
+
+
+def _check_parent_key_kind(child_vectors: ChildVectors, key: _Expr) -> None:
+    """Raises ``SchemaError`` when the child's ``parent_key`` holds another kind of key than the table's ``key`` (a text
+    against a whole number), which the database would refuse at the first request with an error that carries the
+    request's values (PRD-D26); a type of no kind of key is left to the database."""
+    held = child_vectors.source.columns[child_vectors.parent_key].type
+    kinds = {_key_kind(_impl(stored)) for stored in (held, key.type)}
+    if None not in kinds and len(kinds) > 1:
+        raise SchemaError(
+            f"{child_vectors.source}.{child_vectors.parent_key} is declared {held}, and the table's key {key} is "
+            f"declared {key.type}: the child's parent_key holds the key, so declare both of one kind."
+        )
+
+
 def _check_vector_search(vector_search: object, source: FromClause) -> VectorSearch | None:
     """``vector_search``, a ``VectorSearch`` whose field the source has, or None (PRD-D25).
 
@@ -2114,6 +2278,11 @@ def _check_library_type(stored: TypeEngine[object], dialect: Dialect, name: str)
         f'{type(stored).__name__} of {module}: declare the key column with the SQLAlchemy type it is stored as, or '
         'with a TypeDecorator over that type.'
     )
+
+
+def _impl(declared: TypeEngine[object]) -> TypeEngine[object]:
+    """The type ``declared`` stores: a ``TypeDecorator``'s own, else itself."""
+    return cast('TypeEngine[object]', declared.impl_instance) if isinstance(declared, TypeDecorator) else declared
 
 
 def _key_kind(stored: TypeEngine[object]) -> _KeyKind | None:

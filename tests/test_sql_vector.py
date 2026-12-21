@@ -25,8 +25,8 @@ on is asserted first with `precondition`, whose `Failed` no xfail names. The ref
 (tests/test_reference_properties.py) holds the answer against the filters, the order, NULL and zero vectors and the
 bound in combinations these tests do not list.
 
-The tables: `dtb_test_vec_items` and `dtb_test_vec_keys` (tests/conftest.py, PGVECTOR_TABLES), created only by the tests of
-the second part; the first part's are never created, so a refusal that came after a statement fails as the database's
+The tables: `dtb_test_vec_items`, `dtb_test_vec_keys` and `dtb_test_vec_chunks`, the child table of child vectors
+(PRD-D26), (tests/conftest.py, PGVECTOR_TABLES), created only by the tests of the second part; the first part's are never created, so a refusal that came after a statement fails as the database's
 missing table too. The extension schema's tests own the database `dtb_test_vec_ext` on the leg's server
 (`EXTENSION_DATABASE`, created when it is missing), its schema `Ext-Vec` with pgvector, and its `dtb_test_vec_items`,
 in `public` and in `Ext-Vec`. The declaration check's tests create `dtb_test_vec_items` in raw SQL as each case needs
@@ -96,6 +96,7 @@ from datatables_backend import FullTextSearch
 from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
 from datatables_backend import parse_request
+from datatables_backend.sqlalchemy import ChildVectors
 from datatables_backend.sqlalchemy import SQLTable
 
 from .conftest import DJANGO_ON_POSTGRESQL
@@ -144,6 +145,38 @@ ITEM_NAMES = ('id', 'label', 'team')
 def searching(dimensions: int = 3, **options: Any) -> SQLTable:
     """`items` declaring its vector column `v` of 3 dimensions (or ``dimensions``), with ``options`` (PRD-D25)."""
     return SQLTable(items, ITEM_COLUMNS, vector_search=VectorSearch('v', dimensions, **options))
+
+
+#: The parents of child vectors (PRD-D26): `items`' key, label and team, and no vector column of their own
+parents = Table(
+    'dtb_test_vec_items',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('label', String(20)),
+    SQLColumn('team', String(10)),
+)
+#: Their child table: any number of vectors per parent, `parent_id` holding the parent's key. The first part never
+#: creates it
+chunks = Table(
+    'dtb_test_vec_chunks',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('parent_id', Integer),
+    SQLColumn('embedding', Vector(3)),
+)
+
+
+def child_vectors(source: object = chunks, parent_key: object = 'parent_id') -> Any:
+    """`ChildVectors(source, parent_key)` (PRD-D26), `chunks` under its `parent_id` by default."""
+    return ChildVectors(cast('Any', source), cast('Any', parent_key))
+
+
+def by_children(**options: Any) -> SQLTable:
+    """`parents` ranked by their nearest vector in `chunks`' column `embedding` of 3 dimensions, with ``options``
+    (PRD-D26): the field names the child's column, which `parents` lacks."""
+    return SQLTable(
+        parents, ITEM_COLUMNS, vector_search=VectorSearch('embedding', 3, **options), child_vectors=child_vectors()
+    )
 
 
 # -- the first part: refusals before any query, on SQLite (PRD-D25, PRD-F49) ---------------------------------------
@@ -291,6 +324,111 @@ def test_a_vector_search_that_is_no_declaration_raises_type_error_naming_vectors
     with pytest.raises(TypeError) as raised:
         SQLTable(items, ITEM_COLUMNS, vector_search=cast('Any', 'v'))
     assert 'VectorSearch(' in str(raised.value), str(raised.value)
+
+
+#: `chunks` without its vector column
+unvectored_chunks = Table(
+    'dtb_test_vec_chunks',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('parent_id', Integer),
+)
+
+
+@pytest.mark.parametrize(
+    ('table', 'error', 'named'),
+    [
+        pytest.param(
+            lambda: SQLTable(parents, ITEM_COLUMNS, child_vectors=child_vectors()),
+            TypeError,
+            'vector_search',
+            id='child vectors without vector_search',
+        ),
+        pytest.param(
+            lambda: SQLTable(
+                parents,
+                ITEM_COLUMNS,
+                vector_search=VectorSearch('embedding', 3),
+                child_vectors=child_vectors('dtb_test_vec_chunks'),
+            ),
+            TypeError,
+            'source',
+            id="a source that is no FromClause, the child table's name",
+        ),
+        pytest.param(
+            lambda: SQLTable(
+                parents,
+                ITEM_COLUMNS,
+                vector_search=VectorSearch('embedding', 3),
+                child_vectors=child_vectors(chunks, ''),
+            ),
+            ValueError,
+            'parent_key',
+            id='an empty parent_key',
+        ),
+        pytest.param(
+            # `declared` has a column `embedding` of its own: only the child's is checked
+            lambda: SQLTable(
+                declared,
+                ITEM_COLUMNS,
+                vector_search=VectorSearch('embedding', 3),
+                child_vectors=child_vectors(unvectored_chunks),
+            ),
+            SchemaError,
+            'embedding',
+            id='a vector field the child lacks, which the parent has',
+        ),
+        pytest.param(
+            lambda: SQLTable(
+                parents,
+                ITEM_COLUMNS,
+                vector_search=VectorSearch('embedding', 3),
+                child_vectors=child_vectors(chunks, 'item_id'),
+            ),
+            SchemaError,
+            'item_id',
+            id='a parent_key the child lacks',
+        ),
+        pytest.param(
+            # PostgreSQL would refuse `text = integer` at the first request, its error carrying the request's values
+            lambda: SQLTable(
+                parents,
+                ITEM_COLUMNS,
+                vector_search=VectorSearch('embedding', 3),
+                child_vectors=child_vectors(
+                    Table(
+                        'dtb_test_vec_chunks',
+                        MetaData(),
+                        SQLColumn('parent_id', String(10)),
+                        SQLColumn('embedding', Vector(3)),
+                    )
+                ),
+            ),
+            SchemaError,
+            'parent_id',
+            id="a parent_key of another kind than the table's key",
+        ),
+    ],
+)
+def test_child_vectors_that_break_a_rule_raise_when_the_table_is_built(
+    table: Callable[[], SQLTable], error: type[Exception], named: str
+):
+    """PRD-D26: `child_vectors` without `vector_search` raises `TypeError` naming `vector_search`, a `source` that is
+    no `FromClause` (the child table's name) `TypeError` naming `source`, an empty `parent_key` `ValueError` naming it,
+    and a child source without the vector field or without `parent_key` `SchemaError` naming the column, each when the
+    table is built; the test below holds the declaration that is taken. Catches a rule left to the first request
+    (where the database's error carries the request's bound values), child vectors silently ignored without a
+    vector column to rank by, and the vector field looked up in the parent, which has one here."""
+    error_raised = raised(table)
+    assert isinstance(error_raised, error), repr(error_raised)
+    assert named in str(error_raised), error_raised
+
+
+def test_child_vectors_name_the_childs_vector_column_which_the_parent_need_not_have():
+    """PRD-D26: `vector_search`'s `field` names the child's vector column, so `parents`, which has none, is built with
+    `ChildVectors(chunks, 'parent_id')`. Catches the field still required of the parent's source, which refuses every
+    table whose vectors live only in a child table."""
+    assert isinstance(by_children(), SQLTable)
 
 
 @pytest.mark.parametrize(
@@ -813,6 +951,39 @@ def loaded(session: Session, rows: list[dict[str, Any]], *, index: bool = False)
     session.commit()
 
 
+#: An HNSW index under cosine on the child table's vector column
+CHUNKS_INDEX = text(
+    'CREATE INDEX dtb_test_vec_chunks_embedding ON dtb_test_vec_chunks USING hnsw (embedding vector_cosine_ops)'
+)
+#: The child draw an index serves under the parents' filter, in raw SQL: what the forced settings make of it
+CHUNKS_DRAW = text(
+    'SELECT c.parent_id FROM dtb_test_vec_chunks AS c JOIN dtb_test_vec_items AS p ON p.id = c.parent_id '
+    'WHERE p.team = :team ORDER BY c.embedding <=> CAST(:q AS vector) LIMIT :k'
+)
+
+
+def parent(key: int, team: str) -> dict[str, Any]:
+    return {'id': key, 'label': f'item {key}', 'team': team}
+
+
+def chunk(key: int, parent_key: int, vector: Sequence[float] | None) -> dict[str, Any]:
+    return {'id': key, 'parent_id': parent_key, 'embedding': vector}
+
+
+def children_loaded(
+    session: Session, parent_rows: list[dict[str, Any]], chunk_rows: list[dict[str, Any]], *, index: bool = False
+) -> None:
+    """`parents` and `chunks` created and loaded, with `CHUNKS_INDEX` where asked, and committed (PRD-D26)."""
+    pgvector_installed(session)
+    parents.create(session.connection())
+    chunks.create(session.connection())
+    session.execute(parents.insert(), parent_rows)
+    session.execute(chunks.insert(), chunk_rows)
+    if index:
+        session.execute(CHUNKS_INDEX)
+    session.commit()
+
+
 def set_locally(session: Session | Connection, settings: dict[str, str]) -> None:
     for name, value in settings.items():
         session.execute(SET_LOCALLY, {'name': name, 'value': value})
@@ -869,19 +1040,39 @@ def exact(rows: list[dict[str, Any]], query: list[int], top_k: int, distance: Di
 QUERY = [4, 1, 0]
 FAR_ROWS = [item(key, 'crimson', [-1, key % 3, 2]) for key in range(1, 7)]
 NEAR_ROWS = [item(key, 'blue', [4, key % 3, key % 2]) for key in range(7, 61)]
+#: `FAR_ROWS` and `NEAR_ROWS` as parents, each with one child row that holds the row's vector (PRD-D26)
+ONE_CHILD_PARENTS = [parent(row['id'], row['team']) for row in [*FAR_ROWS, *NEAR_ROWS]]
+ONE_CHILD_CHUNKS = [chunk(100 + row['id'], row['id'], row['v']) for row in [*FAR_ROWS, *NEAR_ROWS]]
+
+
+def own_column(session: Session) -> Callable[..., SQLTable]:
+    """`items` loaded with `FAR_ROWS` and `NEAR_ROWS`, and its builder."""
+    loaded(session, [*FAR_ROWS, *NEAR_ROWS])
+    return searching
+
+
+def one_child_each(session: Session) -> Callable[..., SQLTable]:
+    """The same rows as parents with one child vector each (PRD-D26), and their builder."""
+    children_loaded(session, ONE_CHILD_PARENTS, ONE_CHILD_CHUNKS)
+    return by_children
 
 
 @ON_PGVECTOR
-def test_no_statement_that_carries_the_query_vector_runs_twice_with_the_same_text(session: Session):
-    """PRD-F49, #609: a driver that prepares a statement it sees again (asyncpg always, psycopg 3 from its sixth
-    execution) lets PostgreSQL switch it to a generic plan after five custom ones, which never uses the HNSW index under
-    a scope (measured: 1,460 ms against 44). So the same request, the same vector and the same scope sent twice on one
-    connection, at or below `max_exact_rows` and above it, sends each statement that carries the vector with a text of
-    its own. Catches a draw whose text repeats, which a page, a sort or a filter
-    under one query vector sends over and over."""
+@pytest.mark.parametrize(
+    'shape', [pytest.param(own_column, id='own column'), pytest.param(one_child_each, id='child vectors')]
+)
+def test_no_statement_that_carries_the_query_vector_runs_twice_with_the_same_text(
+    session: Session, shape: Callable[[Session], Callable[..., SQLTable]]
+):
+    """PRD-F49, PRD-D26, #609: a driver that prepares a statement it sees again (asyncpg always, psycopg 3 from its
+    sixth execution) lets PostgreSQL switch it to a generic plan after five custom ones, which never uses the HNSW index
+    under a scope (measured: 1,460 ms against 44). So the same request, the same vector and the same scope sent twice on
+    one connection, at or below `max_exact_rows` and above it, sends each statement that carries the vector with a text
+    of its own, on a table's own vector column and on child vectors. Catches a draw whose text repeats, which a page, a
+    sort or a filter under one query vector sends over and over."""
     from sqlalchemy import event
 
-    loaded(session, [*FAR_ROWS, *NEAR_ROWS])
+    build = shape(session)
     sent: list[str] = []
     engine = session.get_bind().engine
 
@@ -892,7 +1083,7 @@ def test_no_statement_that_carries_the_query_vector_runs_twice_with_the_same_tex
     event.listen(engine, 'before_cursor_execute', record)
     try:
         for options in ({}, {'max_exact_rows': 3}):
-            table = searching(top_k=3, **options)
+            table = build(top_k=3, **options)
             params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
             for _ in range(2):
                 assert table.fetch_sync(params, session, **nearest(QUERY)).error is None
@@ -1589,10 +1780,11 @@ async def test_a_short_answer_above_max_exact_rows_keeps_the_rows_found_and_says
     """PRD-C21, PRD-D25: above `max_exact_rows` (40 `crimson` rows over a bound of 37, `top_k` 37), with the iterative
     scan on but cut after one tuple, the index's short answer is kept through `fetch_sync` and `fetch`: no exact rerun
     (fewer than 37 rows), `recordsFiltered` their number, each row of the filter, and one WARNING
-    `datatables_nearest_rows_short` each that gives the vector field `v` and 37, and no value of the request; no
-    statement sets a pgvector setting. Catches an exact rerun (whose cost a client could drive), a count of the
-    matching rows, the short answer raised or answered with an error code, a warning missing, repeated, without the
-    field or the bound, or with the filter's value, and the library setting `hnsw.*` itself."""
+    `datatables_nearest_rows_short` each that gives the vector field `v` and 37, with `cause` `short` (PRD-D26's other
+    cause is `capped`), and no value of the request; no statement sets a pgvector setting. Catches an exact rerun
+    (whose cost a client could drive), a count of the matching rows, the short answer raised or answered with an error
+    code, a warning missing, repeated, without the field, the bound or the cause, or with the filter's value, and the
+    library setting `hnsw.*` itself."""
     table = searching(top_k=37, max_exact_rows=37)
     loaded(session, [*MANY_FAR, *NEAR_ROWS], index=True)
     sent: list[str] = []
@@ -1618,7 +1810,7 @@ async def test_a_short_answer_above_max_exact_rows_keeps_the_rows_found_and_says
         assert {row['team'] for row in response.data} <= {'crimson'}
     told = short_answers(caplog)
     assert len(told) == 2, told
-    assert all({'v', 37} <= set(each.values()) for each in told), told
+    assert all({'v', 37} <= set(each.values()) and each.get('cause') == 'short' for each in told), told
     assert 'crimson' not in logged_text(caplog)
     assert statements_setting_pgvector(sent) == []
 
@@ -2177,6 +2369,35 @@ def test_searchpanes_counts_are_read_within_the_nearest_rows_and_totals_are_not(
         for entry in entries
         if entry['count'] != entry['total']
     ] == []
+
+
+@ON_PGVECTOR
+def test_searchpanes_counts_under_child_vectors_count_rows_not_their_child_rows(session: Session):
+    """PRD-R8, PRD-D26: `PANE_ROWS`' rows as parents with two child vectors each (at `key` and `key + 0.5` from the
+    zero query under l2), team `red` selected last in the cascade mode, `top_k` 3: the rows are the 3 nearest red
+    parents (1, 3, 5), and team's counts, within the pane's own draw without its selection (1, 2, 3), are red 2, blue 1,
+    green 0, each `total` every parent's. Catches counts or totals read over the rows joined to their child rows (each
+    doubled), and the pane's draw ranked by child rows instead of rows."""
+    children_loaded(
+        session,
+        [parent(row['id'], row['team']) for row in PANE_ROWS],
+        [
+            chunk(10 * row['id'] + offset, row['id'], [row['v'][0] + offset / 2, 0, 0])
+            for row in PANE_ROWS
+            for offset in (0, 1)
+        ],
+    )
+    panes = SQLTable(
+        parents,
+        [Column('id'), Column('team', options=True)],
+        vector_search=VectorSearch('embedding', 3, distance='l2', top_k=3),
+        child_vectors=child_vectors(),
+    )
+    params = request('id', 'team', searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE)
+    response = panes.fetch_sync(params, session, **nearest([0, 0, 0]))
+    assert (ids(response), response.recordsFiltered) == ([1, 3, 5], 3)
+    teams = {entry['value']: (entry['total'], entry['count']) for entry in listed(response)['team']}
+    assert teams == {'blue': (2, 1), 'green': (1, 0), 'red': (4, 2)}
 
 
 #: The draw an index serves without a filter, in raw SQL: what the forced settings make of the team pane's own draw
@@ -2915,6 +3136,198 @@ async def test_a_table_the_schema_translate_map_puts_off_the_search_path_is_chec
         fetched = await checked_async(table, moved_async, caplog)
     for outcome in (synced, fetched):
         assert (outcome.returned, outcome.error, outcome.warnings) == (True, None, ()), outcome
+
+
+# -- child vectors: a parent's distance is its nearest child vector's (PRD-D26, #579) ---------------------------------
+
+#: Parents of child vectors around the query `[1, 0, 0]`, each child's cosine distance in its comment
+FAMILY_QUERY = [1, 0, 0]
+FAMILY_PARENTS = [parent(1, 'blue'), *(parent(key, 'crimson') for key in range(2, 9))]
+FAMILY_CHUNKS = [
+    chunk(30, 1, [1, 0, 0]),  # 0, but blue: the column search leaves parent 1 out
+    chunk(31, 2, [2, 0, 0]),  # 0, but the scope leaves parent 2 out
+    chunk(32, 3, [-1, 0, 0]),  # 2
+    chunk(33, 3, [1, 0, 0]),  # 0: parent 3's nearest
+    chunk(34, 3, [0, 1, 0]),  # 1
+    # parent 4 has no child
+    chunk(35, 5, None),  # parent 5 has no usable vector: NULL, and the zero vector, NaN under cosine
+    chunk(36, 5, [0, 0, 0]),
+    chunk(11, 6, [3, 0, 0]),  # 0: tied with parent 3, through a child of a lower key
+    chunk(37, 7, [1, 1, 0]),  # 0.29
+    chunk(38, 7, [0, 0, 1]),  # 1
+    chunk(39, 8, [1, 3, 0]),  # 0.68
+]
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(('top_k', 'expected'), [(2, [3, 6]), (10, [3, 6, 7, 8])], ids=['top_k 2', 'top_k 10'])
+async def test_child_vectors_rank_each_parent_once_by_its_nearest_child_at_or_below_the_bound(
+    session: Session, async_session: AsyncSession, top_k: int, expected: list[int]
+):
+    """PRD-D26, PRD-F49, PRD-O10: at or below `max_exact_rows`, through `fetch_sync` and `fetch`, each parent the
+    column search and the scope leave is ranked by its nearest child vector, once, ties by the parent's key (3 before
+    6, whose nearest child has the lower key), at most `top_k` parents; a parent without a child (4) or with only a NULL
+    and a zero vector (5) takes no part; `recordsFiltered` counts parents kept, `recordsTotal` the parents the scope
+    leaves. Catches a parent ranked by its farthest or average child, a parent repeated per child, a tie broken by the
+    child's key, a parent without a usable vector joined in, the column search or the scope applied to the child rows
+    or dropped, `top_k` counted in child rows, and child rows counted in either total."""
+    children_loaded(session, FAMILY_PARENTS, FAMILY_CHUNKS)
+    table = by_children(top_k=top_k)
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    scope = parents.c.id != 2
+    synced = table.fetch_sync(params, session, scope=scope, **nearest(FAMILY_QUERY))
+    fetched = await table.fetch(params, async_session, scope=scope, **nearest(FAMILY_QUERY))
+    for response in (synced, fetched):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 7, len(expected))
+
+
+#: Five `crimson` children without a vector, beside the one child each of `ONE_CHILD_CHUNKS`
+NULL_CHUNKS = [chunk(300 + key, key, None) for key in range(1, 6)]
+
+
+@ON_PGVECTOR
+async def test_max_exact_rows_counts_the_child_rows_with_a_vector_that_join_the_filtered_parents(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-D26, PRD-C21: the count that decides the side is of the child rows with a vector that join the parents the
+    filter leaves: six `crimson` children with a vector, at a bound of 6, beside five `crimson` children without one
+    and the 54 children of `blue` parents, so the side is the exact one, and the 3 nearest `crimson` parents are
+    answered through `fetch_sync` and `fetch` though an HNSW index on the child's column is forced with its iterative
+    scan off, under which the child draw an index serves finds fewer (asserted). Catches the child rows counted
+    without the parents' filter or with NULL vectors, which takes the request above the bound, where the index's short
+    answer raises."""
+    children_loaded(session, ONE_CHILD_PARENTS, [*ONE_CHILD_CHUNKS, *NULL_CHUNKS], index=True)
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    set_locally(session, SCAN_OFF)
+    missed = session.execute(CHUNKS_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all()
+    precondition(len(missed) < 3, 'the forced index found every row: the test would not tell the exact side from it')
+    table = by_children(top_k=3, max_exact_rows=6)
+    synced = table.fetch_sync(params, session, **nearest(QUERY))
+    await set_locally_async(async_session, SCAN_OFF)
+    fetched = await table.fetch(params, async_session, **nearest(QUERY))
+    for response in (synced, fetched):
+        assert (ids(response), response.recordsFiltered) == (exact(FAR_ROWS, QUERY, 3), 3)
+
+
+@ON_PGVECTOR
+async def test_a_child_draw_shorter_than_max_exact_rows_is_a_short_answer_that_raises_with_both_scans_off(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-D26, PRD-C21: above `max_exact_rows` (six `crimson` children over a bound of 3, `top_k` 3), with an HNSW
+    index on the child's column forced and both iterative scans off, the child draw comes back with fewer than
+    `max_exact_rows` child rows (asserted), and that is PRD-C21's short answer: `SchemaError` from `fetch_sync` and
+    `fetch` naming the setting. Catches every short child draw taken for one that the bound capped, which keeps a page
+    the index's settings cut short."""
+    children_loaded(session, ONE_CHILD_PARENTS, ONE_CHILD_CHUNKS, index=True)
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    settings = {**SCAN_OFF, 'ivfflat.iterative_scan': 'off'}
+    set_locally(session, settings)
+    missed = session.execute(CHUNKS_DRAW, {'team': 'crimson', 'q': vector_literal(QUERY), 'k': 3}).scalars().all()
+    precondition(len(missed) < 3, 'the forced index found every child row: the test would not see a short draw')
+    table = by_children(top_k=3, max_exact_rows=3)
+    await set_locally_async(async_session, settings)
+    synced = raised(lambda: table.fetch_sync(params, session, **nearest(QUERY)))
+    fetched = await raised_async(lambda: table.fetch(params, async_session, **nearest(QUERY)))
+    for error in (synced, fetched):
+        assert isinstance(error, SchemaError), repr(error)
+        assert 'hnsw.iterative_scan: off' in str(error), error
+
+
+#: Parents 1 and 2 with twenty children each near the query `[1, 0, 0]`, parents 3 to 10 with one farther child each:
+#: the ten nearest child rows belong to parents 1 and 2 alone
+CAPPED_PARENTS = [parent(key, 'crimson') for key in range(1, 11)]
+CAPPED_CHUNKS = [
+    *(chunk(100 + step, 1, [20, step, 0]) for step in range(20)),
+    *(chunk(200 + step, 2, [20, -step - 1, 0]) for step in range(20)),
+    *(chunk(300 + key, key, [1, 2, 0]) for key in range(3, 11)),
+]
+
+
+@ON_PGVECTOR
+async def test_a_child_draw_of_max_exact_rows_that_holds_fewer_than_top_k_parents_keeps_them_and_says_capped(
+    session: Session, async_session: AsyncSession, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D26, PRD-C21: above `max_exact_rows` (48 child rows over a bound of 10, `top_k` 5), the one draw of 10 child
+    rows holds parents 1 and 2 alone; with both iterative scans off, through `fetch_sync` and `fetch`, the two are kept
+    nearest first, `recordsFiltered` 2, and one WARNING `datatables_nearest_rows_short` each gives `cause` `capped`,
+    `drawn` 10, `top_k` 5, `rows` 2, the vector field and the bound. Catches a second draw to fill `top_k` (parents 3 to
+    10 come in), a draw of `top_k` child rows, a capped draw read as a short answer (with the scans off it raises), and
+    a warning missing, repeated or without its cause or counts."""
+    children_loaded(session, CAPPED_PARENTS, CAPPED_CHUNKS)
+    table = by_children(top_k=5, max_exact_rows=10)
+    params = request(*ITEM_NAMES)
+    set_locally(session, BOTH_OFF)
+    await set_locally_async(async_session, BOTH_OFF)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    responses = [
+        table.fetch_sync(params, session, **nearest(FAMILY_QUERY)),
+        await table.fetch(params, async_session, **nearest(FAMILY_QUERY)),
+    ]
+    for response in responses:
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([1, 2], 10, 2)
+    told = short_answers(caplog)
+    capped = {'cause': 'capped', 'drawn': 10, 'top_k': 5, 'rows': 2, 'vector_field': 'embedding', 'max_exact_rows': 10}
+    assert len(told) == 2, told
+    assert all(capped.items() <= each.items() for each in told), told
+
+
+def child_created(session: Session, vector_type: str, index: bool) -> None:
+    """`chunks` created as the database holds it, committed: its vector column `embedding` of ``vector_type``, with an
+    HNSW index under cosine where asked."""
+    session.execute(
+        text(f'CREATE TABLE dtb_test_vec_chunks (id integer PRIMARY KEY, parent_id integer, embedding {vector_type})')
+    )
+    if index:
+        session.execute(CHUNKS_INDEX)
+    session.commit()
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('held', 'outcome'),
+    [
+        pytest.param(
+            (None, 'vector(3)', True), ('returns True',), id='a fitting child beside a parent without the column'
+        ),
+        pytest.param(('vector(3)', 'vector(5)', True), ('raises', 'vector(5)'), id='a child of other dimensions'),
+        pytest.param(
+            ('vector(3)', 'vector(3)', False), ('warns', 'no index', 'embedding'), id='a child without an index'
+        ),
+    ],
+)
+async def test_the_declaration_check_reads_the_vector_column_and_its_index_in_the_childs_table(
+    session: Session,
+    async_session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    held: tuple[str | None, str, bool],
+    outcome: tuple[str, ...],
+):
+    """PRD-D26, PRD-D25: under child vectors, `check_vector_search_sync` and `check_vector_search` look the vector
+    column and its index up in the child's table (``held``: the parent's vector column, the child's, and whether the
+    child's has an HNSW index): a fitting child beside a parent without the column returns True with no WARNING;
+    beside a parent whose own `embedding vector(3)` has a fitting index, a child column of 5 dimensions is a
+    `SchemaError` naming `vector(5)`, and a child column without an index one WARNING of no index naming the column,
+    returning False. Catches the parent's table checked in place of the child's (the parent's column missing, or
+    fitting where the child's does not)."""
+    kind, *named = outcome
+    parent_vector, child_vector, child_index = held
+    created(session, parent_vector, None if parent_vector is None else COSINE_HNSW)
+    child_created(session, child_vector, child_index)
+    table = SQLTable(declared, ITEM_COLUMNS, vector_search=VectorSearch('embedding', 3), child_vectors=child_vectors())
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    set_locally(session, HNSW_ON)
+    synced = checked_sync(table, session, caplog)
+    await set_locally_async(async_session, HNSW_ON)
+    fetched = await checked_async(table, async_session, caplog)
+    for checked in (synced, fetched):
+        if kind == 'raises':
+            assert isinstance(checked.error, SchemaError), checked
+            assert [each for each in named if each not in str(checked.error)] == [], str(checked.error)
+        elif kind == 'warns':
+            assert (checked.returned, checked.error, len(checked.warnings)) == (False, None, 1), checked
+            assert [each for each in named if each not in checked.warnings[0]] == [], checked.warnings
+        else:
+            assert (checked.returned, checked.error, checked.warnings) == (True, None, ()), checked
 
 
 # -- docs/usage.md's route of a search by meaning, as written --------------------------------------------------------

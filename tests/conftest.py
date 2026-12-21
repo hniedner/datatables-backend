@@ -363,8 +363,9 @@ metadata = MetaData()
 #: and the reference property, and `dtb_test_panes` by the option-list property (tests/test_reference_properties.py)
 TEST_TABLES = frozenset({'dtb_test_people', 'dtb_test_tags', 'dtb_test_stamps', 'dtb_test_panes'})
 #: The tables of search by meaning, created on PostgreSQL with pgvector only, so dropped there only: `dtb_test_vec_items`
-#: and `dtb_test_vec_keys` by tests/test_sql_vector.py, `dtb_test_vec_tags` by the reference property's vector leg
-PGVECTOR_TABLES = frozenset({'dtb_test_vec_items', 'dtb_test_vec_keys', 'dtb_test_vec_tags'})
+#: `dtb_test_vec_keys` and `dtb_test_vec_chunks` by tests/test_sql_vector.py, `dtb_test_vec_tags` by the reference
+#: property's vector leg
+PGVECTOR_TABLES = frozenset({'dtb_test_vec_items', 'dtb_test_vec_keys', 'dtb_test_vec_tags', 'dtb_test_vec_chunks'})
 
 people = Table(
     'dtb_test_people',

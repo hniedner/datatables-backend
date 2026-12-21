@@ -7,6 +7,13 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Added
 
+- Search by meaning over a child table of vectors on `SQLTable` (PRD-D26, #579): `child_vectors=ChildVectors(source,
+  parent_key)` beside `vector_search`, whose `field` then names the child's vector column. A row's distance is that of
+  its nearest child vector; the filters and `recordsFiltered` stay the rows'. `max_exact_rows` counts the child rows
+  with a vector:
+  at or below it the nearest rows are exact, above it one draw of `max_exact_rows` child rows is grouped, and when it
+  holds fewer than `top_k` rows the WARNING `datatables_nearest_rows_short` gives `cause` `capped` and `drawn`. Its
+  `cause` is `short` for an index's short answer (PRD-C21). `check_vector_search` checks the child's table.
 - A full-text ranking fused with search by meaning on `SQLTable`, `DjangoTable` and `SearchTable` (PRD-F50, PRD-O11,
   #580, #599):
   `full_text_search=FullTextSearch(query)` beside `vector_search`, and `fetch(..., query_text=)` beside

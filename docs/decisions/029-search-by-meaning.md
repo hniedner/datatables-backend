@@ -134,6 +134,20 @@ returned rows by (distance, key).
   10: 7.5 draws and 257 ms under the tenant against 39 ms for the exact grouping (`DISTINCT ON` the parent, best 10);
   3 draws and 4.6 ms without a filter against 1,630 ms for the exact grouping (5 queries). The cap (10,240 chunks) was
   never reached. The best chunk's columns came back with each parent.
+- MEASURED for the build (#579, 2026-12-20; pgvector 1.0.0 and 0.8.7 on PostgreSQL 18.7, the setup above; 200,000
+  parents, 1,051,676 chunks of 768 dimensions, 20 parents of 500 to 5,000 chunks; tenants of 10,007, 30,000, 100,000
+  and 300,005 chunks; 20 queries per cell, p50, custom plans): the exact grouping (`DISTINCT ON` the parent) took 20,
+  42, 96 and 561 ms (`GROUP BY` with `min`: 19, 56, 166 and 545), and 1,476 unfiltered; doubling draws in the hard
+  case (queries near a tenant's large parents) took 56 to 77, 142 to 176 and 264 ms at the first three tenants. Under
+  a tenant join the planner serves a draw of more than about 100 chunks (1,000 at the largest tenant) by a full scan
+  of the tenant's chunks, never by HNSW, so each doubling step costs about one exact grouping. Unfiltered, HNSW serves
+  a draw of 10,000 chunks in 63 to 65 ms. One draw of 5,000 chunks under a tenant found the exact top 100 parents
+  (recall 0.997 to 1.0); unfiltered, `relaxed_order` gave 0.998 at 5,000 and 10,000, `strict_order` at most 0.91. The
+  generic plan of a prepared draw never used HNSW, even unfiltered (#609).
+- So the build takes the exact grouping up to `max_exact_rows` child rows and, above it, one draw of `max_exact_rows`
+  child rows, grouped (PRD-D26); no doubling, so a client drives one nearest-rows query. It groups by `GROUP BY` with
+  `min`, as fast as `DISTINCT ON` at the default 10,000 child rows and written alike on every SQLAlchemy release the
+  library supports (2.1 spells `DISTINCT ON` otherwise).
 
 ## SearchPanes
 
@@ -279,7 +293,8 @@ returned rows by (distance, key).
     benefit: nothing above T is promised that only HNSW's behaviour could keep.
 16. **The cost a client can drive** is bounded by N, T and at most two draws, except the text half of fusion (it grows
     with the rows a word matches and doubles with the `searchPanesLast` pane) and the child shape's cap (no setting
-    declares it yet).
+    declares it yet). Built (#579): the child shape draws once, `max_exact_rows` child rows at most, so its cost is
+    bounded as the rest.
 
 Settled in review (listed in the release text when built): SearchPanes keeps PRD-R8's rule under
 a draw, the `searchPanesLast` pane taking a second draw without its own selection and counting within its best N, as
