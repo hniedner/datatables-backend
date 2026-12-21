@@ -476,6 +476,46 @@ class Not:
         return self.node.column
 
 
+# -- rules every backend applies the same way ---
+
+
+#: The column classes that declare what one backend reads, as a message names them (``for_one_backend``)
+_FOR_ONE_BACKEND: dict[type[Column], str] = {}
+
+
+def for_one_backend(kind: type[Column], described: str) -> None:
+    """Record that ``kind`` declares what one backend reads, ``described`` as a message names it, so another backend
+    refuses it (``one_backend``) without importing that backend."""
+    _FOR_ONE_BACKEND[kind] = described
+
+
+def one_backend(column: Column) -> str | None:
+    """What ``column`` declares for one backend, as ``for_one_backend`` described it; None for a plain column."""
+    return next((_FOR_ONE_BACKEND[kind] for kind in type(column).__mro__ if kind in _FOR_ONE_BACKEND), None)
+
+
+def folds(column: Column) -> bool:
+    """Whether an exact match on the column ignores case, as far as the declaration says: not when it is declared
+    ``fold_case=False`` (a SearchPanes selection too, PRD-F47) or a hook transforms what is searched for, whose result
+    is then sent plain and the source decides (PRD-D21, PRD-F9). A backend adds what its source's type says."""
+    return column.fold_case and column.search_value is None
+
+
+def value_at(document: Mapping[str, object], path: str) -> object:
+    """``document[path]``, or the value at a dotted path through nested mappings (a document's sub-documents or a
+    JSON source's objects); None where it is missing."""
+    if path in document:
+        return document[path]
+    node = document
+    *parents, last = path.split('.')
+    for part in parents:
+        child = node.get(part)
+        if not isinstance(child, Mapping):
+            return None
+        node = cast('Mapping[str, object]', child)  # a JSON object's or a BSON document's keys are text
+    return node.get(last)
+
+
 #: One condition on one column
 type Filter = Contains | AnyEquals | AnyOneOf | Part | Range | Days | Empty | Not
 

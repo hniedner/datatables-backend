@@ -26,8 +26,8 @@ from .._plan import Range
 from .._plan import TextOneOf
 from .._plan import by_kind
 from .._plan import day_bounds
+from .._plan import folds
 from .._plan import mistake
-from ..columns import folds
 from .columns import IndexColumn
 from .columns import keyword_field
 from .columns import text_kind

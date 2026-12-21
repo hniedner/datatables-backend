@@ -6,7 +6,6 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from typing import cast
 
 #: `Any`, not `object`: a hook reads a row's values as the source's own types (`Model(**row)`) without a cast
 type Row = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # the reason is above
@@ -47,18 +46,3 @@ def check_row_hooks(row_hooks: object) -> RowHooks:
         f'row_hooks must be a RowHooks, not {type(row_hooks).__name__}: '
         'pass RowHooks(shape=..., row_id=..., row_data=...).'
     )
-
-
-def value_at(document: Mapping[str, object], path: str) -> object:
-    """``document[path]``, or the value at a dotted path through nested mappings (a document's sub-documents or a
-    JSON source's objects); None where it is missing."""
-    if path in document:
-        return document[path]
-    node = document
-    *parents, last = path.split('.')
-    for part in parents:
-        child = node.get(part)
-        if not isinstance(child, Mapping):
-            return None
-        node = cast('Mapping[str, object]', child)  # a JSON object's or a BSON document's keys are text
-    return node.get(last)

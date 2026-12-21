@@ -8,9 +8,9 @@ from typing import cast
 from typing import get_args
 
 from .._plan import Capabilities
+from .._plan import for_one_backend
 from ..columns import Column
 from ..columns import ColumnType
-from ..columns import for_one_backend
 
 #: How a string field is mapped: ``keyword``; ``text`` (analysed only); or ``text`` with a ``.keyword`` subfield,
 #: which is what dynamic mapping creates for a string

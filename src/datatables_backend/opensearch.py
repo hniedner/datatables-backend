@@ -136,6 +136,7 @@ from ._plan import read_query_text
 from ._plan import refused
 from ._plan import refused_with_counts
 from ._plan import too_many_rows
+from ._plan import value_at
 from .cache import AsyncTotalStore
 from .cache import AsyncWaits
 from .cache import KeptList
@@ -161,7 +162,6 @@ from .protocol import PartialResultError
 from .protocol import SchemaError
 from .rows import RowHooks
 from .rows import check_row_hooks
-from .rows import value_at
 
 if TYPE_CHECKING:
     from ._opensearch.clients import CountAnswer
