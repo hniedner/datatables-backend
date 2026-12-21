@@ -5,6 +5,42 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-21
+
+This release makes a request cheaper and changes no answer. On SQL a request whose total and option lists come from
+their caches no longer compiles the statements of its cache keys each time (0.89 to 0.50 ms a request on SQLite), the
+pane counts are built only when the request asks for them, and on SQL and MongoDB the pane `searchPanesLast` names,
+when its own selection is the only filter, is grouped once instead of twice. Writing the answer skips the walk for rows
+of plain values (`model_dump_json()` of 1,000 rows of 20 cells: 4.0 to 2.5 ms). Inside, the large modules are split
+into private packages, every block of the package is at radon grade A (complexity 1 to 5), and gates in pre-commit and
+CI hold complexity, duplicated code, import layering, dead code and the statements of a plain request per backend.
+
+**Upgrade impact:** none; no change to your code is needed. The public modules export the same names with the same
+signatures, and a cache key's text is unchanged, so a shared total or options cache stays warm across the upgrade.
+Private names (those starting with `_`) moved: `datatables_backend._plan`'s search-by-meaning helpers and option lists
+are in `_meaning` and `_lists`, and the backends' internals in `_sqlalchemy`, `_opensearch`, `_mongodb` and
+`_django`; code that imported them must follow.
+
+**Security:** none; this release fixes no known vulnerability.
+
+### Changed
+
+- SQL: the compiled SQL of a cache key's statements is kept in the library's compiled-statement cache under
+  SQLAlchemy's own cache key for the statement, and the request's bound values are read each time, so a value the app
+  changes in place, by reassignment, through `callable_` or through `.params()` keys its own entry (#666). A statement
+  SQLAlchemy cannot key is compiled each time, as before.
+- SQL: the pane count statements, and with a query vector the last pane's draw, are built only when the request asks
+  for counts (#625; 2.0 to 1.3 ms a request on SQLite with five cached lists).
+- SearchPanes on SQL, and on MongoDB without an options cache: where nothing but the pane's own selection filters (the
+  pane `searchPanesLast` names), its counts are its totals and the rows are grouped once (PRD-R8, #633).
+- The answer's rows: a row whose values are all of the plain types the backends read (text, numbers, `bool`, `None`,
+  `Decimal`, dates, times, `timedelta`, `UUID`) is passed on without the walk for binary values (#634).
+- Internals: `sqlalchemy`, `opensearch`, `mongodb` and `django` are split into private packages, `protocol` gives up
+  `_cells` and `_plan` gives up `_meaning` and `_lists`; rules shared by the backends live in the core (#617 to #631,
+  #652). Gates in pre-commit and CI's lint job: xenon at grade A for every block, `scripts/duplicate_check.py`,
+  import-linter contracts for the layering, vulture with a whitelist and ruff's `ERA`, and a pinned statement count
+  per backend (#589, #619, #620, #624, #653).
+
 ## [2.3.0] - 2026-12-21
 
 This release lets a document keep many vectors, one per chunk, and be found by its nearest one, on every table that runs
