@@ -1290,6 +1290,25 @@ async def test_cascade_counts_are_read_under_the_whole_filter_without_the_last_p
     assert pane_options(response, 'active') == {'false': (1, 0), 'true': (2, 1)}
 
 
+@MODES
+async def test_the_last_panes_list_is_grouped_once_when_its_own_selection_is_the_only_filter(mode: str):
+    """PRD-R8, SPEC-M1.12, through `fetch_sync` and `fetch`: with `active` `true` selected and changed last and nothing
+    else filtering, `active`'s counts leave out its own selection and so are its totals: it is read by one `aggregate`,
+    its list's, and each other pane by two, its list and its counts under that selection. Catches the counts' `aggregate`
+    sent again with the list's own pipeline, and counts that then differ from the totals."""
+    db = database(mode, groups=answering(LIST_ANSWERS, {'name': [group('Bo', 1)]}))
+    body = {'searchPanes': {'active': ['true']}, 'searchPanesLast': 'active'}
+    response = await fetch(MongoTable('people', LISTED), request(*LISTED_NAMES, **body, **CASCADE), db)
+    assert {field: len(sent) for field, sent in pipelines(db).items()} == {
+        'name': 2,
+        'address.city': 2,
+        'age': 2,
+        'active': 1,
+    }
+    assert pane_options(response, 'active') == {'false': (1, 1), 'true': (2, 2)}
+    assert pane_options(response, 'name') == {'Bo': (2, 1), 'a<b': (2, 0), 'ann': (1, 0), None: (3, 0)}
+
+
 async def test_a_pane_whose_counts_are_over_max_options_gets_no_list():
     """SPEC-M1.12, PRD-R8: a pane whose counts hold more groups than the bound is left out, though its list fits, and the
     other panes keep theirs. Catches counts that are cut at the bound, and counts over the cap that fail the answer."""
