@@ -316,9 +316,9 @@ class _Request:
     #: which the filtered count sizes
     counted: bool
     flipped: list[Query]  # the sort of a reversed page (PRD-C10), if counted
-    #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
-    #: async requests of one table run half way together. Empty when the table has no cache.
-    #: The exact JSON of the total's count, which the cache key holds; None: not cached (no cache, or no exact text)
+    #: The exact JSON of the total's count (the base filter and this request's scope), which the total cache's key is
+    #: built from. It belongs to the request, since two async requests of one table run half way together. None: not
+    #: cached (no cache, or no exact text)
     key: str | None
     #: Every list the answer carries (PRD-R8)
     listing: Listing
