@@ -120,8 +120,6 @@ OPENSEARCH = Engine(
     _knn_shape,
     'indices:admin/mappings/fields/get',
 )
-
-
 #: Elasticsearch's ``dense_vector`` (PRD-D25): ``dot_product`` ranks as the inner product of unit-length vectors, the
 #: only ones it takes, a rule Elasticsearch enforces itself (PRD-F49)
 ELASTICSEARCH = Engine(
@@ -145,18 +143,12 @@ def engine_of(client: object) -> Engine:
 
 #: A dotted vector field's path whose types could not be read (``_path_asked``, ``_path_refused``)
 UNCHECKED = object()
-
-
 #: The server's version, not asked: no ``nested_vectors``, or Elasticsearch (``version_warning``)
 NOT_ASKED = object()
-
-
 #: The first OpenSearch whose nested ``knn`` query applies a filter other than exact values on the document's fields:
 #: 2.19.7, 2.19.9, 3.0.0, 3.1.0, 3.2.0 and 3.4.0 find no document under one, 3.5.0, 3.6.0 and 3.10.0 answer right
 #: (MEASURED 2026-12-20, #615; the fix is k-NN #2990, READ 2026-12-20)
 _NESTED_FILTERS_FROM = (3, 5)
-
-
 #: What an older OpenSearch does to a nested search by meaning, as the WARNING says it
 _NESTED_FILTERS_LIMIT = (
     'before OpenSearch 3.5.0 a search by meaning over nested_vectors finds no row under any filter other than exact '

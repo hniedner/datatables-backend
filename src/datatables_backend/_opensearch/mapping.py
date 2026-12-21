@@ -18,8 +18,6 @@ if TYPE_CHECKING:
 
 #: The privilege ``_field_caps`` needs (MEASURED, decision 013): the ``read`` action group has it, ``search`` not
 FIELD_CAPS_PRIVILEGE = 'indices:data/read/field_caps'
-
-
 #: What Elasticsearch grants for it: the index privilege ``view_index_metadata`` or ``read`` (READ 2026-12-16, the
 #: "Required privileges" of its field capabilities API page)
 ELASTIC_FIELD_CAPS_PRIVILEGE = 'view_index_metadata or read'
@@ -27,19 +25,11 @@ ELASTIC_FIELD_CAPS_PRIVILEGE = 'view_index_metadata or read'
 
 #: A ``_field_caps`` answer's ``fields``: each field's entries by mapped type
 type FieldCaps = Mapping[str, Mapping[str, Mapping[str, object]]]
-
-
 #: The mapping types each declaration reads; ``match_only_text`` is ``text`` without positions or scores
 _TEXT_TYPES = frozenset({'text', 'match_only_text'})
-
-
 #: ``wildcard`` answers every search of a keyword column, though not its descending sort (MEASURED, decision 013)
 _KEYWORD_TYPES = frozenset({'keyword', 'constant_keyword', 'wildcard'})
-
-
 _DATE_TYPES = frozenset({'date', 'date_nanos'})
-
-
 #: The declaration that reads a field of each mapping type; a type that is not here no column type reads
 _FITTING: dict[str, str] = {
     **dict.fromkeys(_KEYWORD_TYPES, 'IndexColumn(..., text="keyword")'),

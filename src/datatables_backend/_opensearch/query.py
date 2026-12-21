@@ -41,8 +41,6 @@ if TYPE_CHECKING:
 #: floats' range is where a number rounds to infinity in their format, as the field reads it (``_FLOAT_FORMATS``),
 #: which ``_accepted`` asks of ``struct``: ``half_float`` takes 65519.99, which is 65504 in half.
 INTEGER_BOUNDS = (-(2**31), 2**31 - 1)
-
-
 _NUMBER_BOUNDS: dict[str, tuple[int | float, int | float]] = {
     'byte': INTEGER_BOUNDS,
     'short': INTEGER_BOUNDS,
@@ -61,22 +59,14 @@ _NUMBER_BOUNDS: dict[str, tuple[int | float, int | float]] = {
 #: OpenSearch 3.10.0 and 2.19.7: its 400 for 65519.999 names the float 65520.0; the exact edge, 65519.998046875, is
 #: computed from that).
 _FLOAT_FORMATS = {'float': ('<f',), 'half_float': ('<f', '<e')}
-
-
 #: The largest float, and the tie between it and 2^128, which rounds to infinity. A float field rounds a whole number
 #: straight from its digits, so it holds every one below the tie (MEASURED 2026-12-01 on 3.10.0 and 2.19.7, #353)
 _FLOAT_MAX = 2**128 - 2**104
-
-
 _FLOAT_TIE = 2**128 - 2**103
-
-
 #: The largest scaled value a ``scaled_float`` field reads as it is: the number times its factor, as a double, is
 #: rounded to a long, and one beyond ±2^63 is clamped to the largest value the field holds (MEASURED 2026-11-29 on
 #: 3.10.0 and 2.19.7 with the factors 100 and 0.5, decision 011)
 _SCALED_EDGE = 2.0**63
-
-
 _AN = frozenset({'integer', 'unsigned_long'})  # the kinds whose name takes "an"
 
 

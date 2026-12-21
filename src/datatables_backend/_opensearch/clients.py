@@ -109,18 +109,10 @@ def is_elastic(client: object) -> bool:
 #: ``info()`` could not be asked: the client has none, or the server does not serve it (404, as a serverless
 #: collection may not, INFERRED); or the server refused it (403) (``version_warning``)
 _NO_INFO = object()
-
-
 _INFO_REFUSED = object()
-
-
 #: The privilege OpenSearch asks for ``info()`` (``GET /``)
 _INFO_PRIVILEGE = 'cluster:monitor/main'
-
-
 _NOT_SERVED = 404
-
-
 #: Why an ``info()`` could not be read, by what ``ask_info`` left
 INFO_UNREAD = (
     (

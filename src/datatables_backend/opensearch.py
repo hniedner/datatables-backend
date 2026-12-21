@@ -1335,7 +1335,7 @@ class SearchTable:
         }
 
 
-# -- a query vector (PRD-F49, PRD-D25, decision 029) ---
+# -- the vector check's call of the client (PRD-D25) ---
 
 
 def _ask_field_mapping(client: VectorMappingClient | AsyncVectorMappingClient, index: str, field: str) -> object:
@@ -1347,6 +1347,9 @@ def _ask_field_mapping(client: VectorMappingClient | AsyncVectorMappingClient, i
         indices = cast('DefaultsMappings', client.indices)
         return indices.get_field_mapping(index=index, fields=field, include_defaults=True)
     return cast('PlainMappings', client.indices).get_field_mapping(index=index, fields=field)
+
+
+# -- the pane changed last (PRD-R8) ---
 
 
 def _last_pane(
@@ -1361,13 +1364,7 @@ def _last_pane(
     return key, selection, all_of([*limits, *(clause for each, clause in clauses if each is not node)])
 
 
-# -- a ranked list of keys (PRD-F48, PRD-O9) ---
-
-
-# -- the start-up check (PRD-D8, decision 013) ---
-
-
-# -- query building ---
+# -- rows and answers ---
 
 
 def _get(source: Mapping[str, object], path: str) -> object:
@@ -1382,9 +1379,6 @@ def _get(source: Mapping[str, object], path: str) -> object:
             return None
         node = cast('Mapping[str, object]', child)  # a JSON object's keys are text
     return node.get(last)
-
-
-# -- answers ---
 
 
 def partial_answer(answer: object, *, index: str) -> bool:
