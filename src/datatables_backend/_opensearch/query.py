@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Sequence
 from decimal import Decimal
 import struct
@@ -33,6 +34,7 @@ from .columns import IndexColumn
 from .columns import keyword_field
 from .columns import text_kind
 from .columns import type_of
+from .columns import whole_field
 
 if TYPE_CHECKING:
     from ..columns import Column
@@ -120,14 +122,28 @@ def _may_fold_to_a_wildcard(char: str) -> bool:
     return char in _FOLDED_TO_A_MARK or not forms.isdisjoint({'*', '?', '\\'})
 
 
-def _bare(char: str) -> bool:
-    """Whether ``char`` goes into a ``regexp`` without a backslash (``_regexp`` says why each kind does)."""
-    if char.isalnum() or _cased(char) or char.isspace():
-        return True
-    if unicodedata.category(char)[0] == 'M' or unicodedata.category(char) == 'Cf':
-        return True
+#: The categories of a combining mark and of a format character, which go into a ``regexp`` bare (``_literal``)
+_DROPPED_CATEGORIES = frozenset({'Mn', 'Mc', 'Me', 'Cf'})
+
+
+def _dropped(char: str) -> bool:
+    """Whether ``char`` is a combining mark or a format character, which a normalizer may drop or compose."""
+    return unicodedata.category(char) in _DROPPED_CATEGORIES
+
+
+def _folds_to_alnum(char: str) -> bool:
+    """Whether the NFKC form of ``char`` starts with an ASCII letter or digit (``™``, ``㎗``)."""
     folded = unicodedata.normalize('NFKC', char)[:1]
     return folded.isascii() and folded.isalnum()
+
+
+#: The five kinds of character that go into a ``regexp`` without a backslash, in the order ``_literal`` names them
+_BARE: tuple[Callable[[str], bool], ...] = (str.isalnum, _cased, _folds_to_alnum, str.isspace, _dropped)
+
+
+def _bare(char: str) -> bool:
+    """Whether ``char`` goes into a ``regexp`` without a backslash (``_literal`` says why each kind does)."""
+    return any(kind(char) for kind in _BARE)
 
 
 def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = False) -> Query | None:
@@ -135,12 +151,23 @@ def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = Fa
     that keeps its ``term`` or ``wildcard`` query: one without a cased character outside ASCII (and, where ``marks``
     is asked, without a character a ``wildcard`` could misread, ``_may_fold_to_a_wildcard``). A value is at most
     255 code points (PRD-F14), the longest measured as a ``regexp`` on every server: a pattern is then at most 768
-    UTF-16 units, under the 1,000 of the default ``index.max_regex_length``.
+    UTF-16 units, under the 1,000 of the default ``index.max_regex_length``."""
+    if not _wants_regexp(value, marks=marks):
+        return None
+    return {'regexp': {field: {'value': f'{before}{_literal(value)}{after}', 'case_insensitive': True}}}
 
-    A character of ``value`` gets a backslash, also when it is outside ASCII: the server runs the pattern through
-    the field's normalizer, which can make an ASCII bracket of a fullwidth one. The backslash makes it that
-    character and nothing else, except where a normalizer turns one character into several (PRD section 5 states
-    that limit). Five kinds of character get none (``_bare``):
+
+def _wants_regexp(value: str, *, marks: bool) -> bool:
+    """Whether ``value`` needs a ``regexp``: it holds a cased character outside ASCII, or, where ``marks`` is asked,
+    a character a ``wildcard`` could misread (``_may_fold_to_a_wildcard``)."""
+    return _cased_beyond_ascii(value) or (marks and any(map(_may_fold_to_a_wildcard, value)))
+
+
+def _literal(value: str) -> str:
+    """``value`` as a ``regexp`` pattern that matches it alone. A character of ``value`` gets a backslash, also when
+    it is outside ASCII: the server runs the pattern through the field's normalizer, which can make an ASCII bracket
+    of a fullwidth one. The backslash makes it that character and nothing else, except where a normalizer turns one
+    character into several (PRD section 5 states that limit). Five kinds of character get none (``_bare``):
 
     - an alphanumeric one, which is no operator of the syntax;
     - a cased one that is not alphanumeric (a circled letter): a normalizer can make it an ASCII letter, and a
@@ -151,11 +178,7 @@ def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = Fa
     - a combining mark or a format character (an accent, a variation selector, a joiner), which a normalizer may
       drop, leaving its backslash before what follows, or compose with the character before it. No such character
       has a compatibility form that is an operator of the syntax."""
-    wanted = _cased_beyond_ascii(value) or (marks and any(map(_may_fold_to_a_wildcard, value)))
-    if not wanted:
-        return None
-    literal = ''.join(char if _bare(char) else f'\\{char}' for char in value)
-    return {'regexp': {field: {'value': f'{before}{literal}{after}', 'case_insensitive': True}}}
+    return ''.join(char if _bare(char) else f'\\{char}' for char in value)
 
 
 def _term(column: Column, field: str, value: str) -> Query:
@@ -169,11 +192,20 @@ def _part(column: Column, field: str, value: str, *, start: bool = False, end: b
     """The whole string holds ``value`` in any case: anywhere, or at its ``start`` or its ``end``. A value with a
     mark that a ``wildcard`` could misread (``_may_fold_to_a_wildcard``) is a ``regexp`` too. A hooked column's
     value is what its hook made of the text, and is sent as before."""
-    pattern = f'{"" if start else "*"}{_escape_wildcard(value)}{"" if end else "*"}'
-    wildcard: Query = {'wildcard': {field: {'value': pattern, 'case_insensitive': True}}}
+    before, after = _ends(start, end, '*')
+    wildcard: Query = {
+        'wildcard': {field: {'value': f'{before}{_escape_wildcard(value)}{after}', 'case_insensitive': True}}
+    }
     if column.search_value is not None:
         return wildcard
-    return _regexp(field, '' if start else '.*', value, '' if end else '.*', marks=True) or wildcard
+    before, after = _ends(start, end, '.*')
+    return _regexp(field, before, value, after, marks=True) or wildcard
+
+
+def _ends(start: bool, end: bool, anything: str) -> tuple[str, str]:
+    """The patterns before and after a value held at the string's ``start``, its ``end``, both or neither:
+    ``anything`` where the value is not held at that end."""
+    return '' if start else anything, '' if end else anything
 
 
 def _escape_wildcard(value: str) -> str:
@@ -322,18 +354,22 @@ def _number(column: Column, value: object) -> object:
     kind, factor = (column.number, column.scaling_factor) if isinstance(column, IndexColumn) else (None, None)
     if kind is None or not isinstance(sent, int | float) or _accepted(kind, sent, factor):
         return sent
-    field = f'{"an" if kind in _AN else "a"} {kind} field'
-    if factor is not None:
-        field = f'{field} with scaling_factor {factor}'
-        low, high = -_SCALED_EDGE / factor, _SCALED_EDGE / factor
-    else:
-        low, high = _NUMBER_BOUNDS[kind]
+    field, (low, high) = _field_bounds(kind, factor)
     raise mistake(
         'datatables_number_out_of_range',
         f'A number in the filter on "{column.name}" must be one the server accepts for {field}, between {low} and '
         f'{high}; use a number within that range.',
         column,
     )
+
+
+def _field_bounds(kind: str, factor: float | None) -> tuple[str, tuple[float, float]]:
+    """A number field of ``kind`` as a message names it, and the numbers it accepts: a ``scaled_float``'s those
+    whose product with its ``factor`` stays within ±2^63."""
+    field = f'{"an" if kind in _AN else "a"} {kind} field'
+    if factor is None:
+        return field, _NUMBER_BOUNDS[kind]
+    return f'{field} with scaling_factor {factor}', (-_SCALED_EDGE / factor, _SCALED_EDGE / factor)
 
 
 def _json(value: object) -> object:
@@ -404,10 +440,7 @@ def sort_entries(request: Plan, key: tuple[Column, ...], *, flip: bool = False) 
     staying the lowest, so that the rows come back in exactly the reverse order. A field of several values is sorted by
     its least value ascending and its greatest descending, so a flipped entry names the ``mode`` of the direction it
     flips, or it would not reverse the order it flips."""
-    return [
-        {keyword_field(column) or column.source: _placed(column, key, down, flip)}
-        for column, down in _entries(request, key)
-    ]
+    return [{whole_field(column): _placed(column, key, down, flip)} for column, down in _entries(request, key)]
 
 
 def _entries(request: Plan, key: tuple[Column, ...]) -> list[tuple[Column, bool]]:
@@ -436,6 +469,12 @@ def _placed(column: Column, key: tuple[Column, ...], descending: bool, flip: boo
     return placed
 
 
+#: The field type a sort assumes for an unmapped field of each column type but a number (``_unmapped_type``)
+_UNMAPPED_TYPES = {'string': 'keyword', 'date': 'date', 'boolean': 'boolean'}
+#: The type a number kind sorts as where it is not its own: a ``scaled_float`` needs its scaling factor
+_SORTED_AS: dict[str | None, str] = {'scaled_float': 'double'}
+
+
 def _unmapped_type(column: Column, key: tuple[Column, ...]) -> str | None:
     """The field type a sort assumes on an index that does not map the column's field, whose documents then have no
     value: without it OpenSearch fails that index's shards (PRD-O2), as one of a pattern or an alias that predates the
@@ -445,11 +484,7 @@ def _unmapped_type(column: Column, key: tuple[Column, ...]) -> str | None:
     map it fails loudly (PRD section 5; ``check_mapping`` reports it) and never sorts its documents as tied."""
     if any(column is part for part in key):
         return None
-    match type_of(column):
-        case 'string':
-            return 'keyword'
-        case 'date' | 'boolean' as kind:
-            return kind
-        case 'number':
-            kind = column.number if isinstance(column, IndexColumn) else None
-            return 'double' if kind == 'scaled_float' else kind
+    if type_of(column) != 'number':
+        return _UNMAPPED_TYPES.get(type_of(column))
+    kind = column.number if isinstance(column, IndexColumn) else None
+    return _SORTED_AS.get(kind, kind)

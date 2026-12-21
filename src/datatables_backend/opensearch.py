@@ -49,8 +49,8 @@ from ._opensearch.columns import IndexColumn
 from ._opensearch.columns import NumberKind
 from ._opensearch.columns import TextKind
 from ._opensearch.columns import describe
-from ._opensearch.columns import keyword_field
 from ._opensearch.columns import unlistable
+from ._opensearch.columns import whole_field
 from ._opensearch.declaration import check_number_kinds
 from ._opensearch.declaration import check_orderable
 from ._opensearch.declaration import check_unused_kinds
@@ -841,7 +841,7 @@ class SearchTable:
     def _ranked_clauses(self, request: Plan) -> list[Query]:
         """The clause of the app's ranked list on the key's whole field, or none without one (PRD-F48)."""
         key = self._unique_key[0]
-        return [] if request.ranked is None else [ranked_clause(keyword_field(key) or key.source, request.ranked)]
+        return [] if request.ranked is None else [ranked_clause(whole_field(key), request.ranked)]
 
     def _search_body(self, request: Plan, query: Query, start: int, size: int) -> _SearchBody:
         """The page's search: the documents ``query`` matches from ``start``, ``size`` of them (all rows:

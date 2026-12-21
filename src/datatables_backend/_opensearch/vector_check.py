@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
 import logging
@@ -320,8 +321,13 @@ def version_warning(version: object) -> str | None:
     and one when the version could not be read, saying why; None for 3.5.0 or later, or when it was not asked."""
     if version is NOT_ASKED:
         return None
-    if (why := next((text for unread, text in INFO_UNREAD if unread is version), None)) is not None:
-        return f'{why}: {_NESTED_FILTERS_LIMIT}'
+    why = next((text for unread, text in INFO_UNREAD if unread is version), None)
+    return _version_limit(version) if why is None else f'{why}: {_NESTED_FILTERS_LIMIT}'
+
+
+def _version_limit(version: object) -> str | None:
+    """The WARNING of an ``info()`` answer that was read: before 3.5.0, or no OpenSearch version in it; None for
+    3.5.0 or later."""
     found = _opensearch_version(version)
     if found is None:
         return f'the server version was not read, so nested_vectors is not checked against it: {_NESTED_FILTERS_LIMIT}'
@@ -334,16 +340,19 @@ def version_warning(version: object) -> str | None:
 def _opensearch_version(answer: object) -> tuple[str, tuple[int, int]] | None:
     """The version number of OpenSearch's ``info()`` ``answer`` and its major and minor, None for none or another
     distribution."""
-    body = answer_body(answer)
-    found = cast('Mapping[str, object]', body).get('version') if isinstance(body, Mapping) else None
-    if not isinstance(found, Mapping):
-        return None
-    found = cast('Mapping[str, object]', found)
+    found = _version_fields(answer)
     number = found.get('number')
     if found.get('distribution') != 'opensearch' or not isinstance(number, str):
         return None
     parsed = re.match(r'(\d+)\.(\d+)', number)
     return None if parsed is None else (number, (int(parsed[1]), int(parsed[2])))
+
+
+def _version_fields(answer: object) -> Mapping[str, object]:
+    """The ``version`` object of an ``info()`` ``answer``; empty where it has none."""
+    body = answer_body(answer)
+    found = cast('Mapping[str, object]', body).get('version') if isinstance(body, Mapping) else None
+    return cast('Mapping[str, object]', found) if isinstance(found, Mapping) else {}
 
 
 def parent_paths(field: str) -> list[str]:
@@ -364,16 +373,25 @@ def path_findings(
     #601). ``declared`` is ``nested_vectors`` and the indices that map the vector field: under ``nested_vectors`` an
     index of them whose path the answer leaves out is a WARNING that the path is not checked there, as it is mapped.
     """
+    if caps is None or caps is UNCHECKED:
+        return [], []
+    parents = parent_paths(declaration.field)
+    found = (
+        _index_path_problem(index, (parents, kinds), declaration.field, declared)
+        for index, kinds in _kinds_by_index(caps, parents).items()
+    )
+    return _by_severity(filter(None, found), engine)  # an index without a finding gives None
+
+
+def _by_severity(found: Iterable[tuple[bool | None, str]], engine: Engine) -> tuple[list[str], list[str]]:
+    """The errors and the WARNINGs among the path's findings, in order: one unsupported on both engines (True) is an
+    error, a contradiction of ``nested_vectors`` (False) an error on OpenSearch and a WARNING on Elasticsearch, and a
+    path left unchecked (None) a WARNING."""
     errors: list[str] = []
     warnings: list[str] = []
-    if caps is None or caps is UNCHECKED:
-        return errors, warnings
-    parents = parent_paths(declaration.field)
-    for index, kinds in _kinds_by_index(caps, parents).items():
-        problem = _index_path_problem(index, (parents, kinds), declaration.field, declared)
-        if problem is not None:
-            unsupported, text = problem
-            (errors if unsupported or (engine is OPENSEARCH and unsupported is False) else warnings).append(text)
+    for unsupported, text in found:
+        error = unsupported or (unsupported is False and engine is OPENSEARCH)
+        (errors if error else warnings).append(text)
     return errors, warnings
 
 
@@ -384,13 +402,19 @@ def _index_path_problem(
     first item) under ``nested_vectors`` when the answer leaves out the path of an index that maps the vector field;
     None for no finding, or an index that does not map the path (``get_field_mapping``'s findings name it)."""
     parents, kinds = path
-    nested, mapped = declared
     if kinds[0] is None:
-        if nested is not None and index in mapped:
-            return None, f'field_caps gives no type of {parents[0]} in "{index}", so its path is not checked.'
-        return None
+        return _path_left_out(index, parents[0], declared)
     found = [parent for parent, kind in zip(parents, kinds, strict=True) if kind == 'nested']
-    return _path_problem(index, field, nested, found)
+    return _path_problem(index, field, declared[0], found)
+
+
+def _path_left_out(index: str, outermost: str, declared: tuple[str | None, set[str]]) -> tuple[None, str] | None:
+    """The WARNING that the path is not checked in ``index``, whose ``outermost`` object field the answer gives no
+    type of: under ``nested_vectors``, where the index maps the vector field; else no finding."""
+    nested, mapped = declared
+    if nested is not None and index in mapped:
+        return None, f'field_caps gives no type of {outermost} in "{index}", so its path is not checked.'
+    return None
 
 
 def _kinds_by_index(caps: object, fields: list[str]) -> dict[str, list[str | None]]:
@@ -399,7 +423,12 @@ def _kinds_by_index(caps: object, fields: list[str]) -> dict[str, list[str | Non
     body = cast('Mapping[str, object]', answer_body(caps))
     indices = [str(index) for index in cast('list[object]', body.get('indices') or [])]
     entries = cast('FieldCaps', body.get('fields') or {})
-    return {index: [_kind_in(entries.get(name, {}), index) for name in fields] for index in indices}
+    return {index: _kinds_in(entries, fields, index) for index in indices}
+
+
+def _kinds_in(entries: FieldCaps, fields: list[str], index: str) -> list[str | None]:
+    """The type of each of ``fields`` in ``index``, None where it does not map one (``_kind_in``)."""
+    return [_kind_in(entries.get(name, {}), index) for name in fields]
 
 
 def _kind_in(by_type: Mapping[str, Mapping[str, object]], index: str) -> str | None:
@@ -450,13 +479,10 @@ def unreported_by_index(
     """What a vector mapping of the field leaves unreported, by index, so the declaration is not checked for it: a
     space the index sets (OpenSearch's ``index.knn.space_type``), and a dimension a trained model holds (``model_id``),
     each logged as a WARNING."""
-    unreported = ((engine.space_word, 'distance', engine.space), ('dimension', 'dimensions', _dimension_of(engine)))
     found = [
         (index, what, declared)
         for index, mapping in mappings.items()
-        if mapping is not None and mapping.get('type') == engine.kind
-        for what, declared, reported in unreported
-        if reported(mapping) is None
+        for what, declared in _unreported_in(engine, mapping)
     ]
     for index, what, declared in found:
         log.warning(
@@ -468,6 +494,15 @@ def unreported_by_index(
             extra={'vector_field': field, 'index': index},
         )
     return found
+
+
+def _unreported_in(engine: Engine, mapping: Mapping[str, object] | None) -> list[tuple[str, str]]:
+    """What one index's vector mapping leaves unreported (``unreported_by_index``), each with what of the declaration
+    is then not checked; none where the index does not map the field as the engine's vector type."""
+    if mapping is None or mapping.get('type') != engine.kind:
+        return []
+    unreported = ((engine.space_word, 'distance', engine.space), ('dimension', 'dimensions', _dimension_of(engine)))
+    return [(what, declared) for what, declared, reported in unreported if reported(mapping) is None]
 
 
 def _dimension_of(engine: Engine) -> Callable[[Mapping[str, object]], object]:

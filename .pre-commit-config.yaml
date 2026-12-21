@@ -81,6 +81,17 @@ repos:
         language: system
         files: ^(src/|pyproject\.toml$)
         pass_filenames: false
+      # The complexity gate (#589), ratcheted: a module is listed once every block of it is at radon grade A
+      - id: complexity
+        name: every block of the listed modules at grade A (xenon)
+        entry: uv run --frozen xenon --max-absolute A --max-modules A --max-average A
+        args:
+          - src/datatables_backend/opensearch.py
+          - src/datatables_backend/elasticsearch.py
+          - src/datatables_backend/_opensearch
+        language: system
+        files: ^src/
+        pass_filenames: false
       - id: uv-lock
         name: uv.lock matches pyproject.toml
         entry: uv lock --check

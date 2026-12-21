@@ -86,6 +86,7 @@ dev = [
     "sqlalchemy[asyncio]>=2.0.31",
     "starlette>=1.2",
     "zizmor>=1.32",
+    "xenon>=0.9.3",
 ]
 # git-cliff computes the release version and notes (decision 009); release.yml and ci.yml run it with
 # `--only-group release` (scripts/check_release.py), and scripts/test_cliff_config.py runs it on every pytest leg. It
