@@ -67,6 +67,11 @@ OPTIONS_OF_ONE_TABLE = {
         "a full-text half fused with search by meaning (PRD-F50) on SQL and the search engines; DjangoTable's is in "
         'its own module, and MongoDB has no vector search to fuse it with',
     ),
+    'child_vectors': (
+        {SQLTable},
+        "a child table's vectors (PRD-D26) on SQL only in this release: DjangoTable's form is #600, the search "
+        "engines' nested vectors #601",
+    ),
 }
 # Options both have, with the same name and default, that mean something else on one (the test cannot see meaning; the
 # list records it so that a reviewer finds it here):
