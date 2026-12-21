@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Awaitable
 from collections.abc import Mapping
 from collections.abc import Sequence
+import inspect
 import logging
 from typing import Protocol
 from typing import TypedDict
@@ -50,7 +51,7 @@ _PRODUCT = 'x-elastic-product'
 #: What the start-up check asks of a client: `_field_caps` only, so a client for requests need not offer it.
 #: opensearch-py's signature has ``params``, and its ``fields`` keyword is read by a decorator, which a type checker
 #: does not see; elasticsearch-py's declares ``fields``, a field of the request body, and deprecates ``params``. So a
-#: client is asked the way its ``field_caps`` declares (``_ask_field_caps``)
+#: client is asked the way its ``field_caps`` declares (``ask_field_caps``)
 class SyncParamsCaps(Protocol):
     def field_caps(self, *, index: str, params: Mapping[str, str]) -> object: ...
 
@@ -85,6 +86,22 @@ class AsyncDefaultsMappings(Protocol):
     def get_field_mapping(self, *, fields: str, index: str, include_defaults: bool) -> Awaitable[object]: ...
 
 
+#: A client with either form of ``field_caps``, sync or async
+type AnyFieldCaps = SyncParamsCaps | SyncFieldsCaps | AsyncParamsCaps | AsyncFieldsCaps
+
+
+def ask_field_caps(client: AnyFieldCaps, index: str, fields: list[str]) -> object:
+    """Call ``client.field_caps`` for ``fields`` with ``include_unmapped``, without which OpenSearch leaves out the
+    ``unmapped`` entry of a field some indices do not map (MEASURED by CI on 3.10.0 and 2.19.7, #418), which the key is
+    checked for. It is asked with keywords when its signature declares ``fields`` (elasticsearch-py, where one
+    comma-joined string would be one field name), else through ``params`` (opensearch-py, and a client written for
+    1.0)."""
+    if 'fields' in inspect.signature(client.field_caps).parameters:
+        return cast('SyncFieldsCaps', client).field_caps(index=index, fields=fields, include_unmapped=True)
+    params = {'fields': ','.join(fields), 'include_unmapped': 'true'}
+    return cast('SyncParamsCaps', client).field_caps(index=index, params=params)
+
+
 def answer_body(answer: object) -> object:
     """An answer as the mapping it holds: itself when it is one, else its ``body`` when that is one (elasticsearch-py's
     ``ObjectApiResponse``), else itself, which ``partial_answer`` then calls unverifiable."""
@@ -102,7 +119,7 @@ def from_elasticsearch(answer: object) -> bool:
 
 
 def is_elastic(client: object) -> bool:
-    """Whether ``client`` is elasticsearch-py's, which serves Elasticsearch alone (``_not_checked``)."""
+    """Whether ``client`` is elasticsearch-py's, which serves Elasticsearch alone (``mapping.not_checked``)."""
     return type(client).__module__.partition('.')[0] == 'elasticsearch'
 
 
@@ -187,6 +204,14 @@ def aggregations_of(answer: Mapping[str, object]) -> Mapping[str, Mapping[str, o
     if cast('Mapping[str, object]', answer['_shards'])['total'] == 0:
         return None
     return cast('Mapping[str, Mapping[str, object]]', answer['aggregations'])
+
+
+def shard_counts(answer: Mapping[str, object]) -> dict[str, int | None]:
+    """The ``_shards`` counts of a search or count answer (``partial_answer``), None for one missing or of the wrong
+    type."""
+    shards = answer.get('_shards')
+    fields: Mapping[str, object] = cast('Mapping[str, object]', shards) if isinstance(shards, Mapping) else {}
+    return {name: whole_number(fields.get(name), 0) for name in ('total', 'successful', 'failed')}
 
 
 def is_partial(fields: Mapping[str, object], counts: Mapping[str, int | None], index: str) -> bool:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -10,13 +11,20 @@ import re
 from typing import TYPE_CHECKING
 from typing import cast
 
+from ..protocol import SchemaError
 from .clients import INFO_UNREAD
 from .clients import answer_body
+from .clients import ask_field_caps
+from .clients import forbidden
 from .clients import is_elastic
+from .mapping import ELASTIC_FIELD_CAPS_PRIVILEGE
+from .mapping import FIELD_CAPS_PRIVILEGE
+from .mapping import unfit
 
 if TYPE_CHECKING:
     from ..columns import Distance
     from ..columns import VectorSearch
+    from .clients import SyncFieldsCaps
     from .mapping import FieldCaps
 
 log = logging.getLogger('datatables_backend')
@@ -145,6 +153,157 @@ def engine_of(client: object) -> Engine:
 UNCHECKED = object()
 #: The server's version, not asked: no ``nested_vectors``, or Elasticsearch (``version_warning``)
 NOT_ASKED = object()
+
+
+@dataclass(frozen=True)
+class VectorCheck:
+    """One ``check_vector_search``: the table's index, its ``vector_search`` and ``nested_vectors``, and the engine of
+    the client that reads the mapping."""
+
+    index: str
+    declaration: VectorSearch
+    nested: str | None
+    engine: Engine
+
+    @property
+    def asks_version(self) -> bool:
+        """Whether the check reads the server's version: under ``nested_vectors`` on OpenSearch, as before 3.5.0 a
+        nested search finds no row under a filter other than exact values (``version_warning``)."""
+        return self.nested is not None and self.engine is OPENSEARCH
+
+
+@dataclass(frozen=True)
+class VectorRead:
+    """What the check read: ``get_field_mapping``'s ``answer``, the ``field_caps`` answer on a dotted field's path
+    (``caps``: None for a field without a path, ``UNCHECKED`` when it could not be read) and the server's ``info()``
+    answer (``version``: ``NOT_ASKED`` when it was not asked)."""
+
+    answer: object
+    caps: object
+    version: object
+
+
+def vector_not_checked(check: VectorCheck) -> bool:
+    """Log that the server refused (403) to read the vector field's mapping, naming the index and the privilege the
+    engine asks for it."""
+    log.warning(
+        'datatables_vector_search_check: the server refused (403) to read the mapping of "%s", so vector_search '
+        'is not checked against it. The user may lack %s, or may not reach that index.',
+        check.index,
+        check.engine.privilege,
+        extra={'index': check.index, 'privilege': check.engine.privilege},
+    )
+    return False
+
+
+def path_caps(client: object, check: VectorCheck) -> object:
+    """The ``field_caps`` answer on the object fields of a dotted vector field's path (PRD-D26): None for a field
+    without a dot, ``UNCHECKED`` when they cannot be read (``_path_asked``, ``_path_refused``)."""
+    if not (parents := parent_paths(check.declaration.field)):
+        return None
+    if (asked := _path_asked(client, check.index, parents)) is None:
+        return UNCHECKED
+    try:
+        return asked()
+    except Exception as error:
+        return _path_refused(error, check)
+
+
+async def path_caps_async(client: object, check: VectorCheck) -> object:
+    """``path_caps`` with an async client."""
+    if not (parents := parent_paths(check.declaration.field)):
+        return None
+    if (asked := _path_asked(client, check.index, parents)) is None:
+        return UNCHECKED
+    try:
+        return await cast('Awaitable[object]', asked())
+    except Exception as error:
+        return _path_refused(error, check)
+
+
+def _path_asked(client: object, index: str, parents: list[str]) -> Callable[[], object] | None:
+    """The call that reads the types of a dotted vector field's ``parents`` with the client's ``field_caps``
+    (PRD-D26); None, after a WARNING that the path is not checked, for a client without it."""
+    if not callable(getattr(client, 'field_caps', None)):
+        log.warning(
+            'datatables_vector_search_check: the client has no field_caps, so the path of the vector field in '
+            '"%s" is not checked: on OpenSearch a nested field on it needs nested_vectors.',
+            index,
+            extra={'index': index},
+        )
+        return None
+    # an object field is answered only under a pattern: `chunks` alone gets no entry (MEASURED on 3.10.0, #615)
+    return lambda: ask_field_caps(cast('SyncFieldsCaps', client), index, [f'{parents[0]}*'])
+
+
+def _path_refused(error: Exception, check: VectorCheck) -> object:
+    """``UNCHECKED`` after a WARNING when the server refused (403) to read the path's types, which leaves the rest of
+    the check to run; any other error is raised."""
+    if not forbidden(error):
+        raise error
+    privilege = ELASTIC_FIELD_CAPS_PRIVILEGE if check.engine is ELASTICSEARCH else FIELD_CAPS_PRIVILEGE
+    log.warning(
+        'datatables_vector_search_check: the server refused (403) to read the field types of "%s", so the path of '
+        'the vector field is not checked. The user may lack %s.',
+        check.index,
+        privilege,
+        extra={'index': check.index, 'privilege': privilege},
+    )
+    return UNCHECKED
+
+
+def vector_fits(check: VectorCheck, read: VectorRead) -> bool:
+    """Log each WARNING of the mapping's ``answer``, of a dotted field's path (``path_findings``) and under
+    ``nested_vectors`` on OpenSearch of the server's ``version`` (``version_warning``), then raise ``SchemaError``
+    listing every finding against the declaration; True when there is neither and the path was read."""
+    field = check.declaration.field
+    mappings = vector_mappings(read.answer, field)
+    if not mappings:
+        raise SchemaError(
+            f'No index matches "{check.index}", so its vector field cannot be checked. Name an index, an alias or '
+            'a pattern that matches one.'
+        )
+    unchecked = unreported_by_index(check.engine, field, mappings)
+    path_errors, warnings = _path_warned(check, mappings, read)
+    if errors := [*_vector_errors(check, mappings), *path_errors]:
+        raise unfit(check.index, 'vector_search', errors)
+    return not (unchecked or warnings or read.caps is UNCHECKED)
+
+
+def _path_warned(
+    check: VectorCheck, mappings: Mapping[str, Mapping[str, object] | None], read: VectorRead
+) -> tuple[list[str], list[str]]:
+    """The errors and the WARNINGs of the path, against the indices of ``mappings`` that map the field, and the
+    version's WARNING; each WARNING is logged."""
+    mapped = {index for index, mapping in mappings.items() if mapping is not None}
+    errors, warnings = path_findings(check.engine, check.declaration, (check.nested, mapped), read.caps)
+    if (older := version_warning(read.version)) is not None:
+        warnings.append(older)
+    for warning in warnings:
+        log.warning('datatables_vector_search_check: %s', warning, extra={'vector_field': check.declaration.field})
+    return errors, warnings
+
+
+def _vector_errors(check: VectorCheck, mappings: Mapping[str, Mapping[str, object] | None]) -> list[str]:
+    """Every finding against the declaration in the vector field's ``mappings``, by index, and one for a field
+    mapped two ways across them."""
+    found = (vector_mismatch(check.engine, check.declaration, index, mapping) for index, mapping in mappings.items())
+    return [*(problem for problems in found for problem in problems), *_two_ways(check, mappings)]
+
+
+def _two_ways(check: VectorCheck, mappings: Mapping[str, Mapping[str, object] | None]) -> list[str]:
+    """The finding of a vector field mapped two ways across the indices of ``mappings``; none when it is mapped
+    alike."""
+    engine = check.engine
+    if len({vector_shape(engine, mapping) for mapping in mappings.values()}) <= 1:
+        return []
+    each = '; '.join(f'"{index}" {shape_text(engine, mapping)}' for index, mapping in mappings.items())
+    return [
+        f'"{check.declaration.field}" is mapped two ways across the indices of "{check.index}" ({each}): map it '
+        'alike in each.'
+    ]
+
+
 #: The first OpenSearch whose nested ``knn`` query applies a filter other than exact values on the document's fields:
 #: 2.19.7, 2.19.9, 3.0.0, 3.1.0, 3.2.0 and 3.4.0 find no document under one, 3.5.0, 3.6.0 and 3.10.0 answer right
 #: (MEASURED 2026-12-20, #615; the fix is k-NN #2990, READ 2026-12-20)
