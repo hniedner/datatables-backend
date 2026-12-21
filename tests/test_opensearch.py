@@ -5325,6 +5325,34 @@ def test_a_list_search_that_missed_a_shard_keeps_nothing():
     assert len(searched) == 1
 
 
+class OneInexactClient(PanesClient):
+    """`PanesClient`, and only ``field``'s `terms` answer says a shard may have counted it wrong; none for None."""
+
+    def __init__(self, field: str | None, **options: Any):
+        super().__init__(**options)
+        self.field = field
+
+    def answered(self, aggregations: Mapping[str, Any]) -> dict[str, Any]:
+        answered = super().answered(aggregations)
+        for name, aggregation in aggregations.items():
+            if aggregation.get('terms', {}).get('field') == self.field:
+                answered[name]['doc_count_error_upper_bound'] = 1
+        return answered
+
+
+def test_a_list_search_with_an_inexact_list_keeps_none_of_its_lists():
+    """PRD-C19, PRD-E9: a list search whose last list may be counted wrong raises, and keeps none of its lists, not
+    even the exact one read before it: the next request searches both again. Catches a list kept as it is read. One
+    client answers both requests, as the cache keys a list by the client's documents."""
+    table = cached_panes_table(OptionsCache(ttl=60))
+    client = OneInexactClient('active')
+    with pytest.raises(PartialResultError):
+        lists_searched(table, client)
+    client.field = None
+    _, searched = lists_searched(table, client)
+    assert [terms_of(body) for body in searched] == [terms_of(list_searches(client)[0])]
+
+
 # -- SearchPanes' cascade and view-total counts (PRD-R8) ---
 
 #: SearchPanes' `searchPanes_options` in its cascade mode (decision 022)
