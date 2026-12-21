@@ -641,8 +641,28 @@ Requests and their filters are the documents', as without chunks, and `recordsFi
 documents (a few long documents near the query), the documents found are kept and the WARNING
 `datatables_nearest_rows_short` gives `cause` `capped`. A larger `max_exact_rows` then finds more, at the cost of a
 larger draw (PRD-D26). `check_vector_search` checks the chunk table's column and index. `DjangoTable` names the chunks
-by a path across the reverse foreign key, `VectorSearch('chunks__embedding', 1536)` ([on Django](django.md));
-`SearchTable` takes no chunk table yet, and a row carries no column of its nearest chunk.
+by a path across the reverse foreign key, `VectorSearch('chunks__embedding', 1536)` ([on Django](django.md)), and a
+row carries no column of its nearest chunk.
+
+On OpenSearch and Elasticsearch the chunks are a `nested` field of each document. Name it with `nested_vectors`, and
+the vector field by its full path in it:
+
+```python
+documents = SearchTable(
+    'documents',
+    [IndexColumn('id', text='keyword'), IndexColumn('title', text='text')],
+    unique_key='id',
+    vector_search=VectorSearch('chunks.embedding', 1536),
+    nested_vectors='chunks',
+)
+```
+
+A document is ranked by its nearest chunk, with the request's filters on the document's own fields. The engines count
+documents, so a draw holds `top_k` of them whenever that many match, and there is no capped draw; a document without
+chunks is never among the nearest rows, though a query text beside the vector can still find it by its words. On
+Elasticsearch `nested_vectors` changes no request; it tells `check_vector_search` what the mapping must hold, and the
+check raises on OpenSearch, where a nested field without it finds no row ([the
+entry](databases.md#a-nested-vector-field-needs-nested_vectors-or-every-search-by-meaning-finds-nothing)).
 
 ### On OpenSearch and Elasticsearch
 

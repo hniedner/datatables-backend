@@ -14,6 +14,19 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   inherited vector field, a hop before or after the reverse foreign key), or a `unique_key` other than the primary key
   beside it, raises `SchemaError` naming the part and the shape that works, where it raised one for any many-valued
   path.
+- Several vectors per document on OpenSearch and Elasticsearch (PRD-D26, #601): `SearchTable(...,
+  vector_search=VectorSearch('chunks.embedding', 1536), nested_vectors='chunks')` ranks each document by its nearest
+  vector in a `nested` field, with the request's filters on the document's fields inside the draw. On OpenSearch the
+  draw is a `nested` query around the `knn` query; on Elasticsearch the top-level `knn` on the path, unchanged.
+- `check_vector_search` reads the path of a dotted vector field with `indices.get_mapping` (PRD-D25): on OpenSearch a
+  nested field `nested_vectors` does not name, or `nested_vectors` naming an object field, raises `SchemaError`; on
+  Elasticsearch each logs a WARNING; a nested field inside another raises on both. `VectorMappingClient` and
+  `AsyncVectorMappingClient` take `indices.get_mapping` too.
+
+### Fixed
+
+- On OpenSearch a `vector_search` on a nested field (`chunks.embedding`) found no row on every request, without an
+  error, and `check_vector_search` passed it (PRD-D26, #601): the check now raises naming `nested_vectors`.
 
 ## [2.2.0] - 2026-12-21
 
