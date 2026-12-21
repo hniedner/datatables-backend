@@ -1258,24 +1258,17 @@ def _number_range(node: Range) -> _Query:
     number is compared as a Decimal128 with the field's ints, longs and Decimal128s and as its nearest double with its
     doubles, as ``_number_in`` compares a list."""
     field = node.column.source
-    bounds = [
-        (bound, op)
-        for bound, op in (
-            (node.lower, '$gte' if node.lower is not None and node.lower.included else '$gt'),
-            (node.upper, '$lte' if node.upper is not None and node.upper.included else '$lt'),
-        )
-        if bound is not None
-    ]
-    if all(_whole(bound.value) is not None for bound, _ in bounds):
-        return {field: {op: _whole(bound.value) for bound, op in bounds}}
+    bounds = [(f'${comparison}', value) for comparison, value in node.comparisons()]
+    if all(_whole(value) is not None for _, value in bounds):
+        return {field: {op: _whole(value) for op, value in bounds}}
     decimal: _Query = {'$type': list(_EXACT_NUMBERS)}
     binary: _Query = {'$type': 'double'}
-    for bound, op in bounds:
-        whole = _whole(bound.value)
+    for op, value in bounds:
+        whole = _whole(value)
         if whole is not None:
             decimal[op] = binary[op] = whole
             continue
-        exact = Decimal(bound.value)
+        exact = Decimal(value)
         binary[op] = float(exact)
         decimal_op, decimal_bound = _decimal_bound(exact, op)
         decimal[decimal_op] = decimal_bound
@@ -1303,7 +1296,7 @@ def _sort(request: Plan, key: tuple[Column, ...]) -> list[tuple[str, int]]:
     there is none (PRD-O4). A field is named once, by its first entry: PyMongo keeps the last pair of a field, so a
     key on a field the order names (``_id`` under a column that reads it) would undo the direction asked for. MongoDB
     sorts a missing or null value lowest, as PRD-O2 asks."""
-    descending = bool(request.order) and request.order[0].descending
+    descending = request.key_descending
     entries = [(item.column.source, item.descending) for item in request.order]
     entries += [(column.source, descending) for column in key]
     first = dict(reversed(entries))  # each field with its first entry's direction, in the order of its first entry

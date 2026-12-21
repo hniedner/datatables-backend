@@ -258,10 +258,7 @@ def _range_clause(node: Range | Days) -> Query:
     bounds: Query = {}
     match node:
         case Range():
-            if node.lower is not None:
-                bounds['gte' if node.lower.included else 'gt'] = _number(column, node.lower.value)
-            if node.upper is not None:
-                bounds['lte' if node.upper.included else 'lt'] = _number(column, node.upper.value)
+            bounds = {comparison: _number(column, value) for comparison, value in node.comparisons()}
         case Days():
             return _days_clause(node)
         case _:  # pragma: no cover  # unreachable, as in _filter_clause
@@ -388,7 +385,7 @@ def sort_entries(request: Plan, key: tuple[Column, ...], *, flip: bool = False) 
     staying the lowest, so that the rows come back in exactly the reverse order. A field of several values is sorted by
     its least value ascending and its greatest descending, so a flipped entry names the ``mode`` of the direction it
     flips, or it would not reverse the order it flips."""
-    descending = bool(request.order) and request.order[0].descending
+    descending = request.key_descending
     entries = [(item.column, item.descending) for item in request.order]
     entries += [(column, descending) for column in key if all(column is not item.column for item in request.order)]
     sort: list[Query] = []

@@ -109,6 +109,7 @@ from ._plan import AnyEquals
 from ._plan import AnyOneOf
 from ._plan import Bound
 from ._plan import Capabilities
+from ._plan import Comparison
 from ._plan import Contains
 from ._plan import Counted
 from ._plan import Days
@@ -1298,7 +1299,7 @@ class SQLTable:
         """The user's order with NULL as the lowest value, then the unique key (the declared one, else the primary
         key) in the direction of the first entry: the same rows come in the same order, a tie never splits across
         pages, and a descending order is the exact reverse of the ascending one."""
-        descending = bool(request.order) and request.order[0].descending
+        descending = request.key_descending
         ordered = [self._sql(item.column) for item in request.order]
         for column, item in zip(ordered, request.order, strict=True):
             stmt = stmt.order_by(self._by(column, item.descending, dialect))
@@ -2690,7 +2691,9 @@ def _range_condition(node: Range | Days, column: _Expr, dialect: Dialect) -> Col
             several = node.lower is not None and node.upper is not None  # the two values of a `between`
             lower, upper = _whole_bounds(node, column)
             return _between(
-                column, lower, upper, lambda value: _number(column, value, node.column, dialect, listed=several)
+                column,
+                replace(node, lower=lower, upper=upper).comparisons(),
+                lambda value: _number(column, value, node.column, dialect, listed=several),
             )
         case Days():
             return _days(column, node.start, node.end)
@@ -2936,16 +2939,20 @@ def _empty(column: _Expr, declared: ColumnType, dialect: Dialect) -> ColumnEleme
 
 
 def _between(
-    column: _Expr, lower: Bound | None, upper: Bound | None, value: Callable[[int | Decimal], _Compared]
+    column: _Expr, comparisons: Sequence[tuple[Comparison, int | Decimal]], value: Callable[[int | Decimal], _Compared]
 ) -> ColumnElement[bool]:
-    """The column lies between the bounds, each included or not as it says; one of them may be open. ``value``
-    gives a bound's value as the column compares it."""
-    parts: list[ColumnElement[bool]] = []
-    if lower is not None:
-        parts.append(column >= value(lower.value) if lower.included else column > value(lower.value))
-    if upper is not None:
-        parts.append(column <= value(upper.value) if upper.included else column < value(upper.value))
-    return _all_of(column, parts)
+    """The column lies between the bounds, each compared as it says (``Range.comparisons``); one of them may be open.
+    ``value`` gives a bound's value as the column compares it."""
+    return _all_of(column, [_COMPARED[comparison](column, value(bound)) for comparison, bound in comparisons])
+
+
+#: Each end's comparison as SQLAlchemy writes it
+_COMPARED: dict[Comparison, Callable[[_Expr, _Compared], ColumnElement[bool]]] = {
+    'gte': lambda column, bound: column >= bound,
+    'gt': lambda column, bound: column > bound,
+    'lte': lambda column, bound: column <= bound,
+    'lt': lambda column, bound: column < bound,
+}
 
 
 def _all_of(column: _Expr, parts: list[ColumnElement[bool]]) -> ColumnElement[bool]:

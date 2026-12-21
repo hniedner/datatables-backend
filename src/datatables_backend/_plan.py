@@ -416,6 +416,10 @@ class Part:
     where: Literal['any', 'start', 'end']
 
 
+#: How one end of a ``Range`` compares: OpenSearch's ``range`` keys, and MongoDB's operators without their ``$``
+type Comparison = Literal['gte', 'gt', 'lte', 'lt']
+
+
 @dataclass(frozen=True)
 class Bound:
     """One end of a ``Range``."""
@@ -432,6 +436,15 @@ class Range:
     column: Column
     lower: Bound | None
     upper: Bound | None
+
+    def comparisons(self) -> list[tuple[Comparison, int | Decimal]]:
+        """Each end that is not open as its comparison and value, the lower first: ``gte`` or ``gt``, then ``lte`` or
+        ``lt``, as each end is included or not."""
+        ends: tuple[tuple[Bound | None, Comparison, Comparison], ...] = (
+            (self.lower, 'gte', 'gt'),
+            (self.upper, 'lte', 'lt'),
+        )
+        return [(included if end.included else excluded, end.value) for end, included, excluded in ends if end]
 
 
 @dataclass(frozen=True)
@@ -523,6 +536,12 @@ class Plan:
     def filtered(self) -> bool:
         """Whether the request narrows the rows beyond the table's base filter and the scope."""
         return bool(self.filters) or self.ranked is not None
+
+    @property
+    def key_descending(self) -> bool:
+        """The unique key's direction, the tie-breaker of every order: its first applied entry's, ascending without
+        one (PRD-O3, PRD-O4), so a descending order is the exact reverse of the ascending one."""
+        return bool(self.order) and self.order[0].descending
 
     @property
     def by_rank(self) -> bool:
