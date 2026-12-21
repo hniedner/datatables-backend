@@ -13,6 +13,7 @@ import unicodedata
 from .._plan import AnyEquals
 from .._plan import AnyOneOf
 from .._plan import Contains
+from .._plan import DateOneOf
 from .._plan import Days
 from .._plan import Empty
 from .._plan import Equals
@@ -356,22 +357,40 @@ def empty_option(column: Column, *, blank: bool) -> list[Query]:
 
 def _one_of(node: AnyOneOf) -> Query:
     """A list of exact values, and the documents without the field where the list holds an empty entry (PRD-F17,
-    PRD-F20), which is never one of the values sent."""
-    column = node.column
-    # `blank`: a pane's empty option or a ColumnControl list's (PRD-F47, PRD-F45), never set without `empty`
-    missing = empty_option(column, blank=isinstance(node, TextOneOf) and node.blank) if node.empty else []
-    if node.type == 'date':  # each day as the range `=` gives it
-        days = [compile_node(Days(column, *day_bounds(day))) for day in node.values]
-        return any_of([*days, *missing])
+    PRD-F20), which is never one of the values sent. A date is each day as the range ``=`` gives it; a string that
+    folds is one ``term`` query for each value, as a ``terms`` query takes no ``case_insensitive``."""
+    missing = _missing(node)
+    if node.type == 'date':
+        return any_of([*_days(node), *missing])
     # The plan lets no list of values through on analysed text (PRD-D19), only an all-empty one, which names no field
-    field = keyword_field(column)
-    if field is not None and node.type == 'string' and folds(column):
-        # A terms query takes no case_insensitive, so a list of strings is one term query for each value
-        return any_of([*(_term(column, field, str(value)) for value in node.values), *missing])
-    clauses: list[Query] = [
-        *([{'terms': {field: [_number(column, value) for value in node.values]}}] if node.values else []),
-        *missing,
-    ]
+    field = keyword_field(node.column)
+    if field is not None and node.type == 'string' and folds(node.column):
+        return any_of([*_folded(node, field), *missing])
+    return _terms(node, field, missing)
+
+
+def _days(node: DateOneOf) -> list[Query]:
+    """Each day of a list of dates as the range ``=`` gives it."""
+    return [compile_node(Days(node.column, *day_bounds(day))) for day in node.values]
+
+
+def _folded(node: AnyOneOf, field: str) -> list[Query]:
+    """A ``term`` query in any case for each string of a list."""
+    return [_term(node.column, field, str(value)) for value in node.values]
+
+
+def _missing(node: AnyOneOf) -> list[Query]:
+    """The clauses of a list's empty entry; ``blank``, a pane's empty option or a ColumnControl list's (PRD-F47,
+    PRD-F45), is never set without ``empty``."""
+    if not node.empty:
+        return []
+    return empty_option(node.column, blank=isinstance(node, TextOneOf) and node.blank)
+
+
+def _terms(node: AnyOneOf, field: str | None, missing: list[Query]) -> Query:
+    """The values as one ``terms`` query, beside the empty entry's clauses; the one clause alone."""
+    values: list[Query] = [{'terms': {field: [_number(node.column, v) for v in node.values]}}] if node.values else []
+    clauses: list[Query] = [*values, *missing]
     return clauses[0] if len(clauses) == 1 else any_of(clauses)
 
 
@@ -385,20 +404,36 @@ def sort_entries(request: Plan, key: tuple[Column, ...], *, flip: bool = False) 
     staying the lowest, so that the rows come back in exactly the reverse order. A field of several values is sorted by
     its least value ascending and its greatest descending, so a flipped entry names the ``mode`` of the direction it
     flips, or it would not reverse the order it flips."""
-    descending = request.key_descending
+    return [
+        {keyword_field(column) or column.source: _placed(column, key, down, flip)}
+        for column, down in _entries(request, key)
+    ]
+
+
+def _entries(request: Plan, key: tuple[Column, ...]) -> list[tuple[Column, bool]]:
+    """Each column the rows are sorted by, with its direction: the order's entries, then each key column it does not
+    name, in the key's direction (``Plan.key_descending``)."""
     entries = [(item.column, item.descending) for item in request.order]
-    entries += [(column, descending) for column in key if all(column is not item.column for item in request.order)]
-    sort: list[Query] = []
-    for column, original in entries:
-        name = keyword_field(column) or column.source
-        reverse = original != flip
-        placed = {'order': 'desc', 'missing': '_last'} if reverse else {'order': 'asc', 'missing': '_first'}
-        if flip:
-            placed['mode'] = 'max' if original else 'min'
-        if (unmapped := _unmapped_type(column, key)) is not None:
-            placed['unmapped_type'] = unmapped
-        sort.append({name: placed})
-    return sort
+    named = [column for column, _ in entries]
+    return entries + [(column, request.key_descending) for column in key if all(column is not each for each in named)]
+
+
+#: How one entry sorts, by its direction and whether the page is flipped: a missing value always the lowest, and a
+#: flipped entry the ``mode`` of the direction it flips
+_PLACED: dict[tuple[bool, bool], Query] = {
+    (False, False): {'order': 'asc', 'missing': '_first'},
+    (True, False): {'order': 'desc', 'missing': '_last'},
+    (False, True): {'order': 'desc', 'missing': '_last', 'mode': 'min'},
+    (True, True): {'order': 'asc', 'missing': '_first', 'mode': 'max'},
+}
+
+
+def _placed(column: Column, key: tuple[Column, ...], descending: bool, flip: bool) -> Query:
+    """One entry's sort: its direction and its missing values (``_PLACED``), and the type an unmapped field takes."""
+    placed = dict(_PLACED[descending, flip])
+    if (unmapped := _unmapped_type(column, key)) is not None:
+        placed['unmapped_type'] = unmapped
+    return placed
 
 
 def _unmapped_type(column: Column, key: tuple[Column, ...]) -> str | None:
