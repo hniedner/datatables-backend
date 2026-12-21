@@ -89,6 +89,7 @@ dev = [
     "xenon>=0.9.3",
     # vulture finds unused code: the dead-code hook of .pre-commit-config.yaml (#589)
     "vulture>=2.16",
+    "sqlite-vec==0.1.9",
 ]
 # git-cliff computes the release version and notes (decision 009); release.yml and ci.yml run it with
 # `--only-group release` (scripts/check_release.py), and scripts/test_cliff_config.py runs it on every pytest leg. It
