@@ -10,28 +10,8 @@ The names are those of ``datatables_backend.opensearch``, the same objects: one 
 
 from __future__ import annotations
 
-from .opensearch import AsyncMappingClient
-from .opensearch import AsyncSearchClient
-from .opensearch import AsyncVectorMappingClient
-from .opensearch import IndexColumn
-from .opensearch import MappingClient
-from .opensearch import NumberKind
-from .opensearch import SearchClient
-from .opensearch import SearchTable
-from .opensearch import TextKind
-from .opensearch import VectorMappingClient
-from .opensearch import partial_answer
+from . import opensearch
+from .opensearch import *  # noqa: F403  # every name of opensearch.__all__, below
 
-__all__ = [
-    'AsyncMappingClient',
-    'AsyncSearchClient',
-    'AsyncVectorMappingClient',
-    'IndexColumn',
-    'MappingClient',
-    'NumberKind',
-    'SearchClient',
-    'SearchTable',
-    'TextKind',
-    'VectorMappingClient',
-    'partial_answer',
-]
+__all__: list[str] = []
+__all__ += opensearch.__all__  # the same names: one backend answers both servers
