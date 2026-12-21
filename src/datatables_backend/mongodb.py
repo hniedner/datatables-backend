@@ -159,8 +159,9 @@ class _Mongo[DB: Database[Any] | AsyncDatabase[Any]]:
 
     def key(self, collection: str, document: Query) -> str | None:
         """A key of the total cache or the options cache (PRD-C15): whose documents (the app's ``cache_namespace``,
-        else this client: a stand-in has none, so no key), the database's name, the collection and ``document`` (the
-        limits, or a list's pipeline) as BSON, so that two values of different types (an ObjectId and its text) never
+        else the database's client, or the database itself without one; no key when no weak reference can follow it,
+        ``cache_identity``), the database's name, the collection and ``document`` (the limits, or a list's pipeline) as
+        BSON, so that two values of different types (an ObjectId and its text) never
         share one. The document is encoded with the database's own codec options, as PyMongo sends it: a value only
         they encode (a UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused."""
         identity = cache_identity(self.namespace, getattr(self.database, 'client', self.database))
