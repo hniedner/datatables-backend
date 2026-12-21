@@ -21,6 +21,7 @@ from dataclasses import replace
 from decimal import Decimal
 import inspect
 import logging
+import re
 import struct
 import sys
 from typing import Literal
@@ -946,7 +947,10 @@ class SearchTable:
                 raise
             return self._vector_not_checked(engine)
         caps = await self._path_caps_async(client, declaration.field, engine)
-        return self._vector_fits(engine, declaration, answer, caps)
+        version = _NOT_ASKED
+        if self._nested is not None and engine is _OPENSEARCH:
+            version = await _ask_info_async(client)
+        return self._vector_fits(engine, declaration, answer, caps, version)
 
     def check_vector_search_sync(self, client: VectorMappingClient, /) -> bool:
         """``check_vector_search`` with a sync client (``OpenSearch``).
@@ -966,7 +970,8 @@ class SearchTable:
                 raise
             return self._vector_not_checked(engine)
         caps = self._path_caps(client, declaration.field, engine)
-        return self._vector_fits(engine, declaration, answer, caps)
+        version = _ask_info(client) if self._nested is not None and engine is _OPENSEARCH else _NOT_ASKED
+        return self._vector_fits(engine, declaration, answer, caps, version)
 
     def _vector_declared(self) -> VectorSearch:
         """The table's ``vector_search``, which the check reads the mapping for."""
@@ -1023,7 +1028,8 @@ class SearchTable:
                 extra={'index': self._index},
             )
             return None
-        return lambda: _ask_field_caps(cast('MappingClient', client), self._index, parents)
+        # an object field is answered only under a pattern: `chunks` alone gets no entry (MEASURED on 3.10.0, #615)
+        return lambda: _ask_field_caps(cast('MappingClient', client), self._index, [f'{parents[0]}*'])
 
     def _path_refused(self, error: Exception, engine: _Engine) -> object:
         """``_UNCHECKED`` after a WARNING when the server refused (403) to read the path's types, which leaves the
@@ -1040,9 +1046,12 @@ class SearchTable:
         )
         return _UNCHECKED
 
-    def _vector_fits(self, engine: _Engine, declaration: VectorSearch, answer: object, caps: object) -> bool:
-        """Log each WARNING of the mapping's ``answer`` and, for a dotted field, of its path's types in ``caps``
-        (``_path_findings``; ``_UNCHECKED`` when they could not be read, None for a field without a path), then raise
+    def _vector_fits(  # the check's answers, each read by its own call
+        self, engine: _Engine, declaration: VectorSearch, answer: object, caps: object, version: object
+    ) -> bool:
+        """Log each WARNING of the mapping's ``answer``, for a dotted field of its path's types in ``caps``
+        (``_path_findings``; ``_UNCHECKED`` when they could not be read, None for a field without a path), and under
+        ``nested_vectors`` on OpenSearch of the server's ``version`` (``_version_warning``), then raise
         ``SchemaError`` listing every finding against ``declaration``; True when there is neither."""
         mappings = _vector_mappings(answer, declaration.field)
         if not mappings:
@@ -1054,6 +1063,8 @@ class SearchTable:
         unchecked = _unchecked(engine, declaration.field, mappings)
         path_errors, path_warnings = _path_findings(engine, declaration, self._nested, caps)
         errors.extend(path_errors)
+        if (older := _version_warning(version)) is not None:
+            path_warnings.append(older)
         for warning in path_warnings:
             log.warning('datatables_vector_search_check: %s', warning, extra={'vector_field': declaration.field})
         if errors:
@@ -1855,6 +1866,69 @@ def _ask_field_mapping(client: VectorMappingClient | AsyncVectorMappingClient, i
 
 #: A dotted vector field's path whose types could not be read (``_path_refused``)
 _UNCHECKED = object()
+#: The server's version, not asked: no ``nested_vectors``, or Elasticsearch (``_version_warning``)
+_NOT_ASKED = object()
+#: The first OpenSearch whose nested ``knn`` query applies a filter other than exact values on the document's fields:
+#: 2.19.7, 2.19.9, 3.0.0, 3.1.0, 3.2.0 and 3.4.0 find no document under one, 3.5.0, 3.6.0 and 3.10.0 answer right
+#: (MEASURED 2026-12-20, #615; the fix is k-NN #2990, READ 2026-12-20)
+_NESTED_FILTERS_FROM = (3, 5)
+#: What an older OpenSearch does to a nested search by meaning, as the WARNING says it
+_NESTED_FILTERS_LIMIT = (
+    'before OpenSearch 3.5.0 a search by meaning over nested_vectors finds no row under any filter other than exact '
+    "values: a search text, a range or a test for a value finds nothing, the table's base_filter and scope included."
+)
+
+
+def _ask_info(client: object) -> object:
+    """The server's ``info()`` answer, or None when the client has no ``info`` or the server refuses it (403)."""
+    info = getattr(client, 'info', None)
+    if not callable(info):
+        return None
+    try:
+        return info()
+    except Exception as error:
+        if not _forbidden(error):
+            raise
+        return None
+
+
+async def _ask_info_async(client: object) -> object:
+    """``_ask_info`` with an async client."""
+    info = getattr(client, 'info', None)
+    if not callable(info):
+        return None
+    try:
+        return await cast('Awaitable[object]', info())
+    except Exception as error:
+        if not _forbidden(error):
+            raise
+        return None
+
+
+def _version_warning(version: object) -> str | None:
+    """The WARNING of an OpenSearch server's ``info()`` answer under ``nested_vectors`` (PRD-D26): one before 3.5.0,
+    and one when the version could not be read; None for 3.5.0 or later, or when it was not asked."""
+    if version is _NOT_ASKED:
+        return None
+    number = _opensearch_version(version)
+    if number is None:
+        return f'the server version was not read, so nested_vectors is not checked against it: {_NESTED_FILTERS_LIMIT}'
+    if tuple(int(part) for part in number.split('.')[:2]) >= _NESTED_FILTERS_FROM:
+        return None
+    return f'the server runs OpenSearch {number}, and {_NESTED_FILTERS_LIMIT} Upgrade to 3.5.0 or later.'
+
+
+def _opensearch_version(answer: object) -> str | None:
+    """The version number of OpenSearch's ``info()`` ``answer``, None for none or another distribution."""
+    body = _body(answer)
+    found = cast('Mapping[str, object]', body).get('version') if isinstance(body, Mapping) else None
+    if not isinstance(found, Mapping):
+        return None
+    found = cast('Mapping[str, object]', found)
+    number = found.get('number')
+    if found.get('distribution') != 'opensearch' or not isinstance(number, str):
+        return None
+    return number if re.fullmatch(r'\d+\.\d+(\.\d+)?\S*', number) else None
 
 
 def _parents(field: str) -> list[str]:

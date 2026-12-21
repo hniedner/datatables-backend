@@ -860,6 +860,15 @@ def mappings(by_index: Mapping[str, Mapping[str, Any] | None]) -> dict[str, Any]
     }
 
 
+def object_paths(mapping: Mapping[str, Any], prefix: str = '') -> list[str]:
+    """The paths of the object fields (those holding `properties`) in ``mapping``."""
+    found: list[str] = []
+    for name, node in mapping.get('properties', {}).items():
+        if 'properties' in node:
+            found.extend([f'{prefix}{name}', *object_paths(node, f'{prefix}{name}.')])
+    return found
+
+
 def field_caps_of(tree: Mapping[str, Any], fields: Sequence[str]) -> dict[str, Any]:
     """The `field_caps` answer (`include_unmapped`) for ``fields`` of the indices whose mappings ``tree`` holds by
     index, as `get_mapping` would give them: a field's type `nested`, or `object` for an object without a `type`, or
@@ -867,7 +876,16 @@ def field_caps_of(tree: Mapping[str, Any], fields: Sequence[str]) -> dict[str, A
     OpenSearch 3.10.0 and 2.19.7, Elasticsearch 9.5.7 and 8.19.26, #601's spike)."""
     indices = sorted(tree)
     answer: dict[str, Any] = {}
-    for name in fields:
+    # an object field is answered only under a pattern (MEASURED on OpenSearch 3.10.0, #615): `chunks*` names each
+    # object field under `chunks`, `chunks` alone none
+    asked = [
+        name
+        for pattern in fields
+        if pattern.endswith('*')
+        for name in sorted({path for index in indices for path in object_paths(tree[index]['mappings'])})
+        if name.startswith(pattern[:-1])
+    ]
+    for name in asked:
         kinds: dict[str, list[str]] = {}
         for index in indices:
             node: Any = {'properties': tree[index]['mappings']['properties']}
@@ -928,9 +946,19 @@ class AsyncIndices:
         return self.inner.get_field_mapping(fields=fields, index=index, params=params, headers=headers)
 
 
+def opensearch_info(version: str) -> dict[str, Any]:
+    """OpenSearch's answer to `info()` for ``version``, the part the check reads."""
+    return {'version': {'distribution': 'opensearch', 'number': version}}
+
+
+#: The `info()` of the release the library is optimised for, which the stand-ins answer unless told otherwise
+CURRENT_INFO = opensearch_info('3.10.0')
+
+
 class Mapped:
-    """A client whose `indices.get_field_mapping` answers as `Indices` says, and whose `field_caps`, of
-    opensearch-py's signature (``params``), answers its mappings ``tree``."""
+    """A client whose `indices.get_field_mapping` answers as `Indices` says, whose `field_caps`, of
+    opensearch-py's signature (``params``), answers its mappings ``tree``, and whose `info()` answers ``info`` (or
+    raises it, an exception; a client without `info` for None); ``infos`` counts its calls."""
 
     def __init__(
         self,
@@ -939,15 +967,26 @@ class Mapped:
         error: Exception | None = None,
         tree: Any = None,
         caps_error: Exception | None = None,
+        info: Any = CURRENT_INFO,
     ):
         self.indices = Indices(answer, error, tree, caps_error=caps_error)
+        self.infos = 0
+        if info is not None:
+
+            def answered() -> Any:
+                self.infos += 1
+                if isinstance(info, Exception):
+                    raise info
+                return info
+
+            self.info = answered
 
     def field_caps(self, *, index: Any = None, body: Any = None, params: Any = None, headers: Any = None) -> Any:
         return self.indices.caps(index, params['fields'])
 
 
 class AsyncMapped:
-    """`Mapped` behind an async `get_field_mapping` and `field_caps`."""
+    """`Mapped` behind an async `get_field_mapping`, `field_caps` and `info`."""
 
     def __init__(
         self,
@@ -956,8 +995,17 @@ class AsyncMapped:
         error: Exception | None = None,
         tree: Any = None,
         caps_error: Exception | None = None,
+        info: Any = CURRENT_INFO,
     ):
         self.indices = AsyncIndices(Indices(answer, error, tree, caps_error=caps_error))
+        if info is not None:
+
+            async def answered() -> Any:
+                if isinstance(info, Exception):
+                    raise info
+                return info
+
+            self.info = answered
 
     async def field_caps(self, *, index: Any = None, body: Any = None, params: Any = None, headers: Any = None) -> Any:
         return self.indices.inner.caps(index, params['fields'])
@@ -2289,9 +2337,8 @@ def test_a_dotted_field_on_a_client_without_field_caps_is_checked_but_its_path_a
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
     fitting = FieldMappingOnly(field_mappings(NESTED_FIELD, {'docs-1': knn_mapping()}))
     assert searched.check_vector_search_sync(cast('Any', fitting)) is False
-    told = [record.getMessage() for record in caplog.records]
+    told = [record.getMessage() for record in caplog.records if 'field_caps' in record.getMessage()]
     assert len(told) == 1, told
-    assert 'field_caps' in told[0], told
     assert 'nested_vectors' in told[0], told
     wrong = FieldMappingOnly(field_mappings(NESTED_FIELD, {'docs-1': knn_mapping(5)}))
     with pytest.raises(SchemaError, match='dimension'):
@@ -2322,3 +2369,54 @@ def test_a_refused_field_caps_leaves_the_path_unchecked_and_the_mapping_checked(
     told = [record.getMessage() for record in caplog.records]
     assert len(told) == 2, told
     assert all('indices:data/read/field_caps' in message for message in told), told
+
+
+#: A fitting nested mapping, as `get_field_mapping` and `field_caps` read it
+FITTING = field_mappings(NESTED_FIELD, {'docs-1': knn_mapping()})
+FITTING_TREE = {'docs-1': mapping_tree(NESTED_FIELD, (NESTED,), knn_mapping())}
+
+
+@pytest.mark.parametrize(
+    ('info', 'expected', 'named'),
+    [
+        pytest.param(
+            opensearch_info('3.4.0'), False, ('3.4.0', '3.5.0', 'exact'), id='3.4.0-finds-no-row-under-most-filters'
+        ),
+        pytest.param(opensearch_info('2.19.9'), False, ('2.19.9', '3.5.0'), id='2.19.9-too'),
+        pytest.param(opensearch_info('3.5.0'), True, None, id='3.5.0-the-first-measured-right'),
+        pytest.param(None, False, ('not read', '3.5.0'), id='a-client-without-info'),
+        pytest.param(REFUSAL, False, ('not read', '3.5.0'), id='a-refused-info'),
+        pytest.param({'version': {'number': 'x'}}, False, ('not read', '3.5.0'), id='an-unreadable-answer'),
+    ],
+)
+async def test_nested_vectors_on_opensearch_before_3_5_logs_that_a_filter_finds_no_row(
+    info: Any, expected: bool, named: tuple[str, ...] | None, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D26, PRD-C21 (#615): before OpenSearch 3.5.0 a nested knn query finds no document under a filter on the
+    document's fields other than exact values (MEASURED: 2.19.7 to 3.4.0 wrong, 3.5.0 to 3.10.0 right; k-NN #2990), so
+    with `nested_vectors` the check reads the server's version through `info()` and, through both checks, below 3.5.0
+    returns False with one WARNING naming the version found, 3.5.0 and that only exact values work; a version it cannot
+    read (no `info`, a refusal, an answer without one) is one WARNING too. Catches the limit left to an empty page, a
+    threshold other than the measured one, and an unread version passed as a fit."""
+    searched = nested_check_table(nested_vectors=NESTED)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    synced = searched.check_vector_search_sync(cast('Any', Mapped(FITTING, tree=FITTING_TREE, info=info)))
+    asynced = await searched.check_vector_search(cast('Any', AsyncMapped(FITTING, tree=FITTING_TREE, info=info)))
+    assert (synced, asynced) == (expected, expected)
+    told = [record.getMessage() for record in caplog.records]
+    if named is None:
+        assert told == []
+    else:
+        assert len(told) == 2, told
+        assert [message for message in told for name in named if name not in message] == [], told
+
+
+def test_the_version_is_read_only_for_nested_vectors_on_opensearch():
+    """PRD-D26 (#615): a table without `nested_vectors` (a plain field, and a dotted field in an object) reads no
+    version, so its check is the same calls as before. Catches `info()` asked of every table, which a minimal client
+    would not answer."""
+    plain = Mapped(field_mappings('embedding', {'docs-1': knn_mapping()}))
+    assert vector_table().check_vector_search_sync(cast('Any', plain)) is True
+    dotted = Mapped(FITTING, tree={'docs-1': mapping_tree(NESTED_FIELD, (), knn_mapping())})
+    assert nested_check_table().check_vector_search_sync(cast('Any', dotted)) is True
+    assert (plain.infos, dotted.infos) == (0, 0)

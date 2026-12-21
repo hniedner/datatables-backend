@@ -17,7 +17,11 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 - Several vectors per document on OpenSearch and Elasticsearch (PRD-D26, #601): `SearchTable(...,
   vector_search=VectorSearch('chunks.embedding', 1536), nested_vectors='chunks')` ranks each document by its nearest
   vector in a `nested` field, with the request's filters on the document's fields inside the draw. On OpenSearch the
-  draw is a `nested` query around the `knn` query; on Elasticsearch the top-level `knn` on the path, unchanged.
+  draw is a `nested` query around the `knn` query; on Elasticsearch the top-level `knn` on the path, unchanged. On
+  OpenSearch before 3.5.0 such a table finds no row under any filter other than exact values (a search text, a range,
+  a test for a value, its `base_filter` and scope included): the engine's nested `knn` query drops the filter, fixed
+  in 3.5.0 (measured 2.19.7 to 3.4.0); `check_vector_search` logs a WARNING below 3.5.0 and when it cannot read the
+  version (`info()`).
 - `check_vector_search` reads the path of a dotted vector field through the client's `field_caps` (PRD-D25): on
   OpenSearch a nested field `nested_vectors` does not name, or `nested_vectors` naming an object field, raises
   `SchemaError`; on Elasticsearch each logs a WARNING; a nested field inside another raises on both. A client without

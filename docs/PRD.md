@@ -3125,6 +3125,14 @@ decides. Each difference is stated here; every other answer is the same.
   short page would hide it.
   - **Between:** A request at or below `max_exact_rows`, and one above it
   - **Requirement:** PRD-C21
+- On OpenSearch before 3.5.0 a search by meaning over `nested_vectors` finds no row under any filter other than
+  exact values: a search text, a range or a test for a value finds nothing, the table's `base_filter` and scope
+  included, as the engine's nested `knn` query drops such a filter on the document's fields (MEASURED: 2.19.7, 2.19.9,
+  3.0.0 to 3.4.0 wrong, 3.5.0 to 3.10.0 right; fixed by k-NN #2990). Filtering after the draw kept 3 to 8% of the
+  nearest documents, so the library sends the one query; `check_vector_search` logs a WARNING below 3.5.0, and when it
+  cannot read the server's version.
+  - **Between:** OpenSearch before 3.5.0, and 3.5.0 or later and Elasticsearch
+  - **Requirement:** PRD-D26
 - With `cascade` or `viewTotal`, a SearchPanes `count` under a query vector is counted within the nearest rows; selecting the entry takes the nearest
   rows again under the new filter, so a `count` of 3 can be followed by up to `top_k` rows. A search value never does
   that. Every count is taken under the request's filters, and the query vector is one of them.

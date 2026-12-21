@@ -1212,6 +1212,9 @@ async def test_the_async_check_reads_the_live_mapping(async_client: AsyncSearchC
 # The descending sort of the wildcard field `wd` (doc values on) came back in ascending order on 3.10.0 (MEASURED
 # 2026-11-30, that version only; 3.0 to 3.9 were not tried) and in descending order on 2.19.7.
 WILDCARD_DESCENDS_ASCENDING = bool(URL) and not ELASTIC and SEARCH_VERSION >= (3, 0)  # ES sorts it right
+#: OpenSearch before 3.5.0 finds no document under a nested knn filter other than exact values (MEASURED: 2.19.7 to
+#: 3.4.0 wrong, 3.5.0 to 3.10.0 right; k-NN #2990): PRD-D26's stated limit, docs/databases.md
+NESTED_FILTERS_FAIL = bool(URL) and not ELASTIC and SEARCH_VERSION < (3, 5)
 
 
 def string_table(field: str, **column: Any) -> SearchTable:
@@ -2718,7 +2721,18 @@ def nested_client() -> Iterator[SearchClient]:
     ('declared', 'column_search', 'expected'),
     [
         pytest.param({}, None, ['m', 'p', 'u'], id='cosine'),
-        pytest.param({}, {'tenant': {'value': 'a'}}, ['m', 'r', 't'], id='cosine-under-a-tenant-filter'),
+        pytest.param(
+            {},
+            {'tenant': {'value': 'a'}},
+            ['m', 'r', 't'],
+            id='cosine-under-a-tenant-filter',
+            marks=pytest.mark.xfail(
+                NESTED_FILTERS_FAIL,
+                reason='PRD-D26, #601: before OpenSearch 3.5.0 a nested knn finds no document under a search filter',
+                raises=AssertionError,
+                strict=True,
+            ),
+        ),
         pytest.param({'top_k': 8}, None, ['m', 'p', 'u', 'r', 's', 't', 'v'], id='a-top_k-past-the-documents'),
         pytest.param({'field': 'chunks.embedding_l2', 'distance': 'l2'}, None, ['m', 'r', 's'], id='l2'),
     ],
@@ -2755,11 +2769,13 @@ async def test_the_vector_check_reads_the_nested_mapping_on_the_cluster(
     """PRD-D25, PRD-D26 on the cluster, through `check_vector_search_sync` and `check_vector_search`: both nested
     tables fit the mapping (True), and a table of `chunks.embedding` without `nested_vectors` is the finding the
     recording tests pin: on OpenSearch a `SchemaError` naming `nested_vectors='chunks'`, on Elasticsearch False with one
-    WARNING. Catches a `field_caps` answer the cluster shapes otherwise than the recording tests assume (the nested
-    type under `properties`), and a call of it the client refuses."""
-    assert nested_table().check_vector_search_sync(nested_client) is True
-    assert await nested_table().check_vector_search(async_client) is True
-    assert nested_table('chunks.embedding_l2', distance='l2').check_vector_search_sync(nested_client) is True
+    WARNING. Before OpenSearch 3.5.0 the nested tables return False, the version's WARNING (PRD-D26's stated limit).
+    Catches a `field_caps` or `info()` answer the cluster shapes otherwise than the recording tests assume (the nested
+    type under `properties`), and a call of either the client refuses."""
+    fits = not NESTED_FILTERS_FAIL
+    assert nested_table().check_vector_search_sync(nested_client) is fits
+    assert await nested_table().check_vector_search(async_client) is fits
+    assert nested_table('chunks.embedding_l2', distance='l2').check_vector_search_sync(nested_client) is fits
     unnamed = nested_table(nested=False)
     if not ELASTIC:
         with pytest.raises(SchemaError, match="nested_vectors='chunks'"):

@@ -660,6 +660,9 @@ documents = SearchTable(
 A document is ranked by its nearest chunk, with the request's filters on the document's own fields. The engines count
 documents, so a draw holds `top_k` of them whenever that many match, and there is no capped draw; a document without
 chunks is never among the nearest rows, though a query text beside the vector can still find it by its words. On
+OpenSearch before 3.5.0 such a table finds no row under any filter other than exact values: a search text, a range or
+a test for a value finds nothing, its `base_filter` and scope included, and `check_vector_search` says so; use 3.5.0 or
+later. On
 Elasticsearch `nested_vectors` changes no request; it tells `check_vector_search` what the mapping must hold, and the
 check raises on OpenSearch, where a nested field without it finds no row ([the
 entry](databases.md#a-nested-vector-field-needs-nested_vectors-or-every-search-by-meaning-finds-nothing)).

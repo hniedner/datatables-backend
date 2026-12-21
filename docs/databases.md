@@ -935,13 +935,22 @@ values, and it sees nothing else.
   query keeps fewer of the true nearest documents: recall 0.70 (0.34 over 3 shards) where `lucene` kept 0.98;
   `method_parameters.ef_search` 500 on the query gave 0.94 to 1.0, 100 or 200 did not help. On 2.19.7 `lucene` kept
   0.775 at `k` 10 unfiltered (0.96 at `k` 50); `nmslib` refuses a nested `knn` under a filter, and 3.10.0 refuses
-  to create an `nmslib` index.
-- **What to do:** declare `nested_vectors` for a nested vector field, index it with `lucene`, and run
-  `check_vector_search` at start-up.
+  to create an `nmslib` index. Before 3.5.0 the nested `knn` query finds no document under a filter on the
+  document's fields other than exact values: `term`, `terms` and `match` answer, while `wildcard`, `prefix`, `range`,
+  `regexp`, `exists` and those inside `bool` or `constant_score` find nothing, on `lucene` and `faiss` alike, so a
+  search text, a range or a test for a value empties the page, the table's `base_filter` and scope included. The
+  flat `knn` query is not affected. With `nested_vectors` the check reads the version through `info()` and logs a
+  WARNING below 3.5.0, and one when it cannot read the version.
+- **What to do:** declare `nested_vectors` for a nested vector field, index it with `lucene`, run OpenSearch 3.5.0
+  or later for nested vectors under filters, and run `check_vector_search` at start-up.
 - **How it is known:** MEASURED on 3.10.0 and 2.19.7, `lucene` and `faiss`, 5,006 documents of 32 dimensions with 1
   to 20 chunks each and 3 documents of 500 chunks each near a query, exact truth in Python, 2026-12-20 (#601); one data
-  set at a small dimension, so the recall figures are this set's. CI's OpenSearch legs run the nested draw under
-  cosine and `l2`, a filter inside it and the check on `dtb-test-docs-nested` (`tests/test_opensearch_live.py`).
+  set at a small dimension, so the recall figures are this set's. The filter fault MEASURED 2026-12-20 on 2.19.7,
+  2.19.9, 3.0.0, 3.1.0, 3.2.0 and 3.4.0 (wrong) and 3.5.0, 3.6.0 and 3.10.0 (right), 3.3 not run; the fix is k-NN
+  PR #2990, "Join filter clauses of nested k-NN queries to root-parent scope", merged 2026-01-14
+  (https://github.com/opensearch-project/k-NN/pull/2990, READ 2026-12-20), not backported to 2.19. CI's OpenSearch
+  legs run the nested draw under cosine and `l2`, a filter inside it (a strict xfail on 2.19.7) and the check on
+  `dtb-test-docs-nested` (`tests/test_opensearch_live.py`).
 - **Requirement:** PRD-D25, PRD-D26.
 
 ### Sorting on the document `_id` is deprecated
