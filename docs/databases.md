@@ -545,6 +545,23 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   `tests/test_sql_vector_sqlite.py`.
 - **Requirement:** PRD-D25, PRD-F49.
 
+### FTS5 raises on its own query syntax, and `bm25()` scores only beside its MATCH
+
+- **What you see:** with a query text ranked by FTS5 (PRD-F50), a MATCH given the user's text as it is fails the
+  request with an `OperationalError` on much of what a user types: `fts5: syntax error near "AND"` for a trailing
+  `AND`, `unterminated string` for a stray `"`, `no such column: apple` for `-apple`, and so for `(`, `+`, `!`, `'`, `.`
+  and `name:word`. `bm25()` in a statement whose FROM does not name the FTS5 table with its MATCH returns 0, with no
+  error. A SQLite built without FTS5 fails with `no such module: fts5`.
+- **What to do:** quote each word and join the words with `OR`, in SQL, as the callable's recipe does, and let its
+  condition join the FTS5 table to the rows by the `rowid`
+  ([the recipe](usage.md#fused-with-a-full-text-ranking)); `SELECT sqlite_compileoption_used('ENABLE_FTS5')` tells
+  whether FTS5 is built in. `check_vector_search` does not check the text half.
+- **How it is known:** MEASURED 2026-12-21 on SQLite 3.53.1
+  ([decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md)); the missing module's error is INFERRED
+  from SQLite's answer to a module it does not have (`no such module: fts9`), as no SQLite without FTS5 was at hand.
+  The recipe is pinned by `tests/test_sql_vector_sqlite.py`.
+- **Requirement:** PRD-F50.
+
 ## DuckDB
 
 CI's `duckdb` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on a

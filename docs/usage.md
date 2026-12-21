@@ -666,8 +666,9 @@ What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
   1,000,000; from a cold disk it is several times that, and more under a filter SQLite serves by an index
   ([decision 030](decisions/030-search-by-meaning-on-sqlite.md#time)).
 - **Two distances**, `'cosine'` and `'l2'`. `'inner_product'`, `extension_schema` and `vector_type='halfvec'` raise
-  `SchemaError` at the first request with a query vector, and so do `child_vectors` and a `query_text` beside the
-  vector; `check_vector_search` raises for them too.
+  `SchemaError` at the first request with a query vector, and `check_vector_search` raises for them too. Child vectors
+  ([below](#over-a-child-table-of-chunks)) and a query text ranked by FTS5 ([below](#fused-with-a-full-text-ranking))
+  run as on PostgreSQL.
 - **A stored value that is no vector of the declared length** (another length, a number, a text that is no JSON array
   of `dimensions` numbers) fails every request whose filters keep its row, with the extension's own error ([the
   entry][databases-sqlite-vec] lists them); a JSON array text of the right length is read as a vector. Run
@@ -705,6 +706,13 @@ documents (a few long documents near the query), the documents found are kept an
 larger draw (PRD-D26). `check_vector_search` checks the chunk table's column and index. `DjangoTable` names the chunks
 by a path across the reverse foreign key, `VectorSearch('chunks__embedding', 1536)` ([on Django](django.md)), and a
 row carries no column of its nearest chunk.
+
+On SQLite with sqlite-vec the same declaration measures every chunk with a vector that the request's documents have,
+at every size, so `max_exact_rows` has no effect and no draw is capped. It needs no index: unfiltered at 1,000,000
+chunks of 768 dimensions a request took 1.3 s warm. An index on the chunk table's document key speeds up a filter that
+leaves few documents (52 ms against 574 where 3% of them were left), and costs more unfiltered (1.8 s;
+[decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md#the-child-shape)). `check_vector_search` counts
+the malformed vectors of the chunk table.
 
 On OpenSearch and Elasticsearch the chunks are a `nested` field of each document. Name it with `nested_vectors`, and
 the vector field by its full path in it:
@@ -840,6 +848,44 @@ row not yet embedded can still be found by its words. `recordsFiltered` is the n
   `top_k`: 136 ms where a word matched 257,000 of 1,000,000 rows in decision 029. A GIN index on the `tsvector` serves
   the match.
 
+On SQLite with sqlite-vec, SQLite's own full-text index, FTS5, ranks the words. The app creates an FTS5 table over the
+documents and keeps it in step, as [FTS5's documentation](https://www.sqlite.org/fts5.html#external_content_tables)
+shows with triggers; the declaration names it as a table of two columns, its `rowid` and the column FTS5 names after
+the table:
+
+```python
+from sqlalchemy import Column, Integer, MetaData, String, Table, and_, func, literal
+
+# CREATE VIRTUAL TABLE documents_fts USING fts5(title, body, content='documents', content_rowid='id')
+documents_fts = Table('documents_fts', MetaData(), Column('rowid', Integer), Column('documents_fts', String))
+
+
+def by_words(text):
+    spaced = func.trim(func.replace(func.replace(text, '\n', ' '), '\r', ' '))
+    quoted = func.replace(spaced, '"', '""')
+    words = literal('"', String()) + func.replace(quoted, ' ', '" OR "', type_=String()) + literal('"', String())
+    matched = and_(documents_fts.c.rowid == documents_table.c.id, documents_fts.c.documents_fts.match(words))
+    return matched, -func.bm25(documents_fts.c.documents_fts)
+```
+
+The table is then declared as on PostgreSQL, with `full_text_search=FullTextSearch(by_words)`.
+
+- **The condition joins the FTS5 table to the rows.** `bm25()` scores only in a statement whose FROM names the FTS5
+  table with its MATCH, so the condition carries the join, and only the text half's statement reads the FTS5 table.
+  `content_rowid` names the table's INTEGER PRIMARY KEY, which the condition joins on; for a table keyed otherwise,
+  leave `content_rowid` out and join on the table's `rowid`, declared on its `Table` as
+  `Column('rowid', Integer, system=True)`, which `CREATE TABLE` leaves out. `bm25()` is lower for a better match, so its negation is
+  the score.
+- **Each word is quoted, and the words are joined by `OR`.** FTS5 reads its own syntax in a MATCH text and raises on
+  much of what a user types (a stray `"`, `AND` at the end, `it's`, `a.b`, `-word`, `name:word`); a text quoted word by
+  word never raises, whatever it holds ([decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md)). A text
+  passed to MATCH as it is fails the request in the database.
+- **The cost** grows with the rows a word matches, as FTS5 reads every match before the filters and the ranking: 104
+  ms where a word matched 257,565 of 1,000,000 rows, 41 ms when a filter left 7,743 of them.
+- **A SQLite built without FTS5** cannot create the table, and a statement that reads one fails with `no such
+  module: fts5`; `SELECT sqlite_compileoption_used('ENABLE_FTS5')` tells. `check_vector_search` checks the vectors
+  only, not the text half, on every database.
+
 On `DjangoTable` the callable returns Django expressions over the QuerySet's fields and the table's `annotations` and is
 called with the text on each request, which Django binds, and once when the table is built, to check it (one across a
 many-valued relation, which would repeat rows, raises `SchemaError`):
@@ -881,9 +927,10 @@ each half, are one row of the fusion (section 5 of the PRD).
 
 The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
 
-- Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, `DjangoTable` over it, and `SearchTable` on OpenSearch
-  and Elasticsearch. On another database a request with a query vector raises `SchemaError` before any query, after
-  the app's own mistakes above, so the app's tests on SQLite find those. `query_vector` is not in the `SyncTable` and
+- Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later and on SQLite with sqlite-vec, `DjangoTable` over
+  PostgreSQL, and `SearchTable` on OpenSearch and Elasticsearch. On another database a request with a query vector
+  raises `SchemaError` before any query, after the app's own mistakes above, so the app's tests on any database find
+  those. `query_vector` is not in the `SyncTable` and
   `AsyncTable` Protocols.
 - A row without a vector (not yet embedded, NULL), or with a zero vector under cosine, is never found by meaning,
   however well it matches the filters.
