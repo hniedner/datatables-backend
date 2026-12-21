@@ -278,6 +278,8 @@ source_modules = [
     "datatables_backend._cells",
     "datatables_backend.columns",
     "datatables_backend._plan",
+    "datatables_backend._meaning",
+    "datatables_backend._lists",
     "datatables_backend.rows",
     "datatables_backend.cache",
     "datatables_backend.tables",

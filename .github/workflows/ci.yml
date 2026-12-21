@@ -236,7 +236,7 @@ jobs:
           from importlib.metadata import distribution, packages_distributions
           extra = os.environ['EXTRA']
           backend = extra.removesuffix('-async')  # an async extra adds packages to its backend's module
-          modules = ('protocol', '_cells', 'columns', '_plan', 'rows', 'cache', 'tables', '_backends')
+          modules = ('protocol', '_cells', 'columns', '_plan', '_meaning', '_lists', 'rows', 'cache', 'tables', '_backends')
           core = ['datatables_backend', *(f'datatables_backend.{m}' for m in modules)]
           for module in core if extra == 'core' else [*core, f'datatables_backend.{backend}']:
               importlib.import_module(module)

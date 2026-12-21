@@ -28,7 +28,7 @@ from sqlalchemy import false
 from sqlalchemy import literal
 from sqlalchemy.types import NullType
 
-from .._plan import full_text_declaration
+from .._meaning import full_text_declaration
 from ..columns import Column
 from ..columns import FullTextSearch
 from ..columns import VectorSearch

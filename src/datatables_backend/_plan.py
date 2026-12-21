@@ -11,8 +11,6 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
-from collections.abc import Set as AbstractSet
-from collections.abc import Sized
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
@@ -21,32 +19,22 @@ from datetime import time
 from datetime import timedelta
 from decimal import Decimal
 from decimal import InvalidOperation
-from fractions import Fraction
 from functools import partial
-import html
 import logging
 import math
-from numbers import Real
 import re
-import struct
-import sys
 from typing import Literal
 from typing import assert_never
 from typing import cast
 from typing import get_args
 import unicodedata
 
-from .cache import KeptList
 from .cache import check_at_least_one
 from .columns import Column
 from .columns import ColumnType
-from .columns import FullTextSearch
-from .columns import VectorSearch
-from .columns import VectorType
 from .protocol import ALL_ROWS
 from .protocol import BuilderCriterion
 from .protocol import BuilderGroup
-from .protocol import BuilderLists
 from .protocol import Condition
 from .protocol import DTColumn
 from .protocol import DTOrder
@@ -55,9 +43,6 @@ from .protocol import DTResponse
 from .protocol import ErrorCode
 from .protocol import GroupedSearch
 from .protocol import InvalidFilterError
-from .protocol import ListOption
-from .protocol import PaneLists
-from .protocol import PaneOption
 from .protocol import SchemaError
 from .protocol import Search
 from .protocol import values_taken
@@ -798,7 +783,7 @@ def plan(
     return Plan(filters=filters, order=tuple(order), last_pane=last_pane, ranked=ranked)
 
 
-def _resolved(requested: DTColumn, declared: Mapping[str, Column]) -> str:
+def resolved_name(requested: DTColumn, declared: Mapping[str, Column]) -> str:
     """The name of the declared column a request column is: the one its ``name`` names, else the one its ``data``
     names (PRD-P15). With neither declared, its own key, which no declared column has."""
     for name in (requested.name, requested.data):
@@ -817,7 +802,7 @@ def _by_origin(params: DTParams, declared: Mapping[str, Column]) -> Mapping[str,
     for requested in params.columns:
         if requested.data and requested.data not in seen:
             seen.add(requested.data)
-            if (column := declared.get(_resolved(requested, declared))) is not None:
+            if (column := declared.get(resolved_name(requested, declared))) is not None:
                 found[requested.data] = column
     return found
 
@@ -912,7 +897,7 @@ def _column_filter(
 ) -> Filter | Group | None:
     """The filter of one column search. It checks the control characters and the bounds first, since they come before
     every refusal of step 4 (PRD-E3), then the column."""
-    if isinstance(part, _FixedTerm) and _control_character([part.value]):
+    if isinstance(part, _FixedTerm) and has_control_character([part.value]):
         raise mistake('datatables_control_character', FIXED_CONTROL_CHARACTER, declared.get(key))
     _no_control_character([part.value, *(part.multi_values or [])], declared.get(key))
     _within_the_bounds_of(part, declared.get(key), describe)  # before step 4 can hide them
@@ -950,331 +935,6 @@ def _too_many_conditions(parts: Sequence[Filter | Group], mistakes: Mistakes, ke
     with mistakes.part():
         raise mistake('datatables_request_too_large', REQUEST_TOO_LARGE)
     return True
-
-
-def ranked_key_column[K](key: Sequence[K], name: str = 'ranked') -> K:
-    """The one column of a table's unique key that a ranked list, or the nearest rows of a query vector (``name``), is
-    matched on (PRD-F48, PRD-F49).
-
-    Raises:
-        ValueError: the key has several columns.
-    """
-    if len(key) != 1:
-        raise ValueError(
-            f"{name} needs a unique key of one column, and this table's has {len(key)}: declare unique_key= with one "
-            'column whose values are unique for every row.'
-        )
-    return key[0]
-
-
-def ranked_keys(ranked: object, key_of: Callable[[int, object], object]) -> tuple[object, ...]:
-    """The app's ranked list (PRD-F48) as each key once, at its first place, in the form the backend ranks the rows
-    by. ``key_of`` is the backend's word on one key and its place in the list: that form, which is hashable, or
-    ``TypeError`` or ``ValueError`` for a key the key column cannot hold. Duplicates are removed in that form, so two
-    spellings of one key are one key, and no key is hashed as the app passed it (PRD-O9).
-
-    Raises:
-        TypeError: the list is no sequence or is text or bytes, or a key is None or is refused.
-        ValueError: a key is refused, or more than ``MAX_LIST_VALUES`` keys are left once duplicates are removed.
-    """
-    keys = _ranked_sequence(ranked)
-    unique = tuple(dict.fromkeys(_ranked_key(place, key, key_of) for place, key in enumerate(keys)))
-    if len(unique) > MAX_LIST_VALUES:
-        raise ValueError(
-            f'ranked holds {len(unique)} different keys, and a list holds at most {MAX_LIST_VALUES}: pass the best '
-            f'{MAX_LIST_VALUES}.'
-        )
-    return unique
-
-
-def _ranked_sequence(ranked: object) -> Sequence[object]:
-    """``ranked`` as a sequence of keys; ``TypeError`` for text, bytes and anything that is no sequence: a set, whose
-    order is no rank, a generator, or an array, which is none of the sequences ``collections.abc`` names."""
-    name = type(ranked).__name__
-    if isinstance(ranked, str | bytes | bytearray | memoryview):
-        raise TypeError(f'ranked takes a list of row keys, best first, not one {name}: pass [key] for one key.')
-    if not isinstance(ranked, Sequence):
-        raise TypeError(
-            f'ranked takes a list or a tuple of row keys, best first, and got a {name}, which is neither: pass '
-            'list(...) of the keys in the order of their rank.'
-        )
-    return ranked
-
-
-def _ranked_key(place: int, key: object, key_of: Callable[[int, object], object]) -> object:
-    """A key of a ranked list in the backend's form; ``TypeError`` for None, which is no row key."""
-    if key is None:
-        raise TypeError(
-            f'ranked[{place}] is None, which is no row key: leave a key out of the list when it has no row.'
-        )
-    return key_of(place, key)
-
-
-def ranked_rows[R](rows: Sequence[R], ranked: Sequence[object], key_of: Callable[[R], object]) -> list[R]:
-    """``rows``, read in the tie-breaker's ascending order, in the order of the ranked list (PRD-O9): each row at the
-    first place of its key, and a row whose key the database matched under another spelling after every ranked row,
-    in the order it was read."""
-    place = {key: index for index, key in enumerate(ranked)}
-    last = len(place)
-    return sorted(rows, key=lambda row: place.get(key_of(row), last))
-
-
-#: The largest magnitude a vector element is stored with, single precision's largest as PRD-F49 writes it: pgvector's
-#: ``vector`` and the search engines' vector fields store single-precision numbers
-LARGEST_VECTOR_ELEMENT = 3.4028235e38
-
-
-def query_vector(
-    vector: object, declaration: VectorSearch | None, *, ranked: bool
-) -> tuple[VectorSearch, tuple[float, ...]]:
-    """The app's query vector (PRD-F49), not None, as floats, checked against the table's declaration of its vector
-    column, with that declaration. No message quotes the vector or an element of it.
-
-    Raises:
-        TypeError: the table declares no vector column; ``ranked`` is passed beside it; or the vector is no sized,
-            ordered iterable of real numbers: text, bytes, a mapping, a set, an iterator, or an element that is a bool
-            or no ``numbers.Real``.
-        ValueError: its length is not the declared dimensions; an element is NaN, infinite or larger in magnitude
-            than ``LARGEST_VECTOR_ELEMENT``, or under ``vector_type='halfvec'`` one halfvec cannot hold; or it is the
-            zero vector under cosine once rounded to the type the distance is computed in.
-    """
-    if declaration is None:
-        raise TypeError(
-            'query_vector needs a table that declares a vector column: build the table with '
-            'vector_search=VectorSearch(field, dimensions).'
-        )
-    if ranked:
-        raise TypeError(
-            'query_vector and ranked were both passed, and a request takes one of them: pass query_vector for the '
-            'nearest rows the database finds, or ranked for the keys the app found.'
-        )
-    return declaration, _stored_vector(vector, declaration)
-
-
-def vector_declaration(vector_search: object) -> VectorSearch | None:
-    """A table's ``vector_search``, a ``VectorSearch`` or None (PRD-D25); ``TypeError`` for anything else."""
-    if vector_search is None or isinstance(vector_search, VectorSearch):
-        return vector_search
-    raise TypeError(
-        f'vector_search must be a VectorSearch, not {type(vector_search).__name__}: pass '
-        'VectorSearch(field, dimensions) for the vector column.'
-    )
-
-
-def full_text_declaration(
-    full_text_search: object, vector_search: object, builds: str
-) -> FullTextSearch[object] | None:
-    """A table's ``full_text_search``, a ``FullTextSearch`` beside a vector declaration, or None (PRD-F50); ``builds``
-    ends the message with what the backend's callable builds from the text.
-
-    Raises:
-        TypeError: it is no ``FullTextSearch``, or it is declared without ``vector_search``.
-    """
-    if full_text_search is None:
-        return None
-    if not isinstance(full_text_search, FullTextSearch):
-        raise TypeError(
-            f'full_text_search must be a FullTextSearch, not {type(full_text_search).__name__}: pass '
-            f'FullTextSearch(query), query building {builds}'
-        )
-    if vector_search is None:
-        raise TypeError(
-            'full_text_search is fused with the nearest rows of a query vector: build the table with vector_search too.'
-        )
-    return full_text_search
-
-
-def read_query_text(text: object, *, declared: bool, vector: bool, ranked: bool) -> str | None:
-    """The app's query text (PRD-F50), as it is fused with a query vector; None for none, and for a text that is empty
-    once trimmed and that the search text's reading does not refuse. The user's mistakes in it are
-    ``check_query_text``'s.
-
-    Raises:
-        TypeError: the table declares no full-text ranking, the text is no ``str``, or it is passed without a query
-            vector or beside ``ranked``.
-    """
-    if text is None:
-        return None
-    _query_text_taken(text, declared=declared)
-    if not cast('str', text).strip():  # an empty box: none, unless the search text's reading refuses it (answered)
-        return cast('str', text) if refused_query_text(cast('str', text)) else None
-    if ranked:
-        raise TypeError(
-            'query_text and ranked were both passed, and query_text is fused with a query_vector: pass query_vector '
-            'with it, not ranked.'
-        )
-    if not vector:
-        raise TypeError(
-            'query_text is fused with the nearest rows of a query_vector, and none was passed: pass query_vector, the '
-            'vector of the same words, with it.'
-        )
-    return cast('str', text)
-
-
-def _query_text_taken(text: object, *, declared: bool) -> None:
-    """``TypeError`` unless the table declares a full-text ranking and ``text`` is a ``str`` (PRD-F50)."""
-    if not declared:
-        raise TypeError(
-            'query_text needs a table that declares its full-text ranking: build the table with '
-            'full_text_search=FullTextSearch(query) beside vector_search.'
-        )
-    if not isinstance(text, str):
-        raise TypeError(f'query_text must be a str, not {type(text).__name__}: pass the text the user typed.')
-
-
-def refused_query_text(text: str) -> bool:
-    """Whether the user's text is refused as the search text is: a control character, or more than
-    ``MAX_VALUE_LENGTH`` code points (``check_query_text``), which wins over its being empty once trimmed."""
-    return _control_character([text]) or len(text) > MAX_VALUE_LENGTH
-
-
-def check_query_text(text: str | None) -> None:
-    """The user's mistakes in a query text, read as the search text is (PRD-F50, PRD-F14, PRD-F15): a control
-    character, or more than ``MAX_VALUE_LENGTH`` code points; none without a text. Raise inside ``Mistakes.part``."""
-    if text is None:
-        return
-    if _control_character([text]):
-        raise mistake('datatables_control_character', SEARCH_CONTROL_CHARACTER)
-    if len(text) > MAX_VALUE_LENGTH:
-        raise mistake('datatables_value_too_long', SEARCH_TOO_LONG)
-
-
-#: The constant of reciprocal rank fusion, as decision 029 measured it (PRD-F50)
-FUSION_K = 60
-
-
-def fused[K](nearest: Sequence[K], matched: Sequence[K], top_k: int) -> list[K]:
-    """The keys of the ``top_k`` best rows when the ``nearest`` rows and the text ``matched`` rows, each best first,
-    are fused by reciprocal rank (PRD-F50, PRD-O11): each row scores ``1/(FUSION_K + place)`` for each list it is in,
-    its place counted from 1, the sum exact; a tie goes by the place among the nearest rows (a row missing from them
-    after every row in them), then among the matched rows. Keys are never compared with each other: each list's order
-    is the database's."""
-    near = _first_places(nearest)
-    text = _first_places(matched)
-    missing = len(nearest) + len(matched) + 1  # past every place, a repeated key's included
-
-    def rank(key: K) -> tuple[Fraction, int, int]:
-        score = sum((Fraction(1, FUSION_K + places[key]) for places in (near, text) if key in places), Fraction(0))
-        return -score, near.get(key, missing), text.get(key, missing)
-
-    return sorted({**near, **text}, key=rank)[:top_k]
-
-
-def _first_places[K](keys: Sequence[K]) -> dict[K, int]:
-    """Each key's first place in ``keys``, counted from 1: a search over several indices whose ids repeat can list one
-    id twice (PRD-F50, section 5)."""
-    places: dict[K, int] = {}
-    for place, key in enumerate(keys, start=1):
-        _ = places.setdefault(key, place)
-    return places
-
-
-def draw_window[K](drawn: Sequence[K], window: tuple[int, int], *, by_rank: bool) -> Sequence[K]:
-    """The keys of a draw a page reads (PRD-F49): in the draw's order the window's alone, which the page puts in the
-    draw's order (``ranked_rows``); under an applied order every key, the page cutting its own window."""
-    start, length = window
-    return drawn[start : start + length] if by_rank else drawn
-
-
-def lost_rows(lost: int, key: str | None, cause: str) -> None:
-    """The WARNING ``datatables_nearest_rows_lost``: a page found ``lost`` rows fewer than the draw kept for it
-    (PRD-F49), whose ``recordsFiltered`` still counts them. ``key`` is what the rows are found again by, a name the
-    server declared, and ``cause`` says what loses a row on this backend."""
-    log.warning(
-        'datatables_nearest_rows_lost: %d of the nearest rows were not found again by %s: %s',
-        lost,
-        key,
-        cause,
-        extra={'lost': lost, 'key_column': key},
-    )
-
-
-def _stored_vector(vector: object, declaration: VectorSearch) -> tuple[float, ...]:
-    """The query vector's elements as floats, each one that pgvector stores in the declared ``vector_type``, and not
-    the zero vector under cosine once pgvector has rounded them so (PRD-F49). The floats are the app's own: pgvector
-    rounds them as ``_stored`` does."""
-    values = _vector_values(vector, declaration.dimensions)
-    floats = tuple(_vector_element(place, value, declaration.vector_type) for place, value in enumerate(values))
-    if declaration.distance == 'cosine' and not any(_stored(number, declaration.vector_type) for number in floats):
-        raise ValueError(
-            'query_vector is the zero vector once rounded to the precision the column holds, and its cosine distance '
-            'to any vector is no number: pass a vector with a number other than 0.'
-        )
-    return floats
-
-
-def _vector_values(vector: object, dimensions: int) -> list[object]:
-    """The elements of a query vector, read once, ``dimensions`` of them (PRD-F49)."""
-    name = type(vector).__name__
-    unordered = isinstance(vector, str | bytes | bytearray | memoryview | Mapping | AbstractSet)
-    if unordered or not isinstance(vector, Sized) or not isinstance(vector, Iterable):
-        raise TypeError(
-            f'query_vector takes {dimensions} real numbers in order, and got a {name}: pass a list '
-            'or a tuple of floats, or array.tolist() for an array.'
-        )
-    values = list(cast('Iterable[object]', vector))
-    if len(values) != dimensions:
-        raise ValueError(
-            f'query_vector holds {len(values)} numbers, and the vector column has {dimensions} dimensions: pass a '
-            "vector made by the model that made the column's vectors."
-        )
-    return values
-
-
-def _vector_element(place: int, value: object, vector_type: VectorType) -> float:
-    """An element of a query vector as a float that pgvector stores in ``vector_type`` (PRD-F49)."""
-    number = _real_number(place, value)
-    if math.isnan(number):
-        raise ValueError(
-            f'query_vector[{place}] is NaN, to which no distance is a number: pass the vector the model made.'
-        )
-    if math.isinf(number):
-        raise ValueError(f'query_vector[{place}] is infinite: pass the vector the model made.')
-    if abs(number) > LARGEST_VECTOR_ELEMENT:
-        raise ValueError(
-            f'query_vector[{place}] is larger in magnitude than {LARGEST_VECTOR_ELEMENT}, the largest single-precision '
-            'number, in which vectors are stored: pass the vector the model made.'
-        )
-    if _stored(number, vector_type) is None:
-        raise ValueError(
-            f'query_vector[{place}] is larger in magnitude than halfvec holds (65504, once pgvector has rounded '
-            "it), and vector_type is 'halfvec': pass the vector the model made."
-        )
-    return number
-
-
-def _stored(number: float, vector_type: VectorType) -> float | None:
-    """``number``, at most ``LARGEST_VECTOR_ELEMENT`` in magnitude, rounded to float4 and, under ``'halfvec'``, then to
-    half precision, as pgvector reads the text (decision 029); None where halfvec cannot hold it. Whether pgvector
-    refuses the element or stores 0 is decided alike; the value itself can differ at a float4 midpoint, as pgvector
-    rounds the decimal text and this the float, which only that decision reads."""
-    single: float = struct.unpack('f', struct.pack('f', number))[0]
-    if vector_type == 'vector':
-        return single
-    try:
-        return struct.unpack('e', struct.pack('e', single))[0]
-    except OverflowError:
-        return None
-
-
-def _real_number(place: int, value: object) -> float:
-    """An element of a query vector read through ``float()``: a ``numbers.Real`` that is no bool, so a NumPy number
-    passes without the library importing NumPy. A whole number or a fraction too large for a float reads as the
-    largest float, which is larger than pgvector stores."""
-    if isinstance(value, bool) or not isinstance(value, Real):
-        kind = (
-            'a bool, which is no number of a vector'
-            if isinstance(value, bool)
-            else f'of type {type(value).__name__}, which is no real number'
-        )
-        raise TypeError(
-            f'query_vector[{place}] is {kind}: pass a list of floats, such as array.tolist() for an array of numbers '
-            '(an array of bools converted to floats first).'
-        )
-    try:
-        return float(value)
-    except OverflowError:
-        return sys.float_info.max
 
 
 def _conditions(node: Filter | Group) -> int:
@@ -1353,7 +1013,7 @@ def _group_part(
     """A grouped search: the global search's rules over the request columns it lists, each once (PRD-F46). A column
     the server did not declare, or declares unsearchable, is refused as a column search on it is (PRD-F41), once the
     term is known to add something; the request's ``searchable`` is not read, since the server decides."""
-    keys = dict.fromkeys(_resolved(params.columns[index], declared) for index in group.columns)
+    keys = dict.fromkeys(resolved_name(params.columns[index], declared) for index in group.columns)
     listed = [declared.get(key) for key in keys]
 
     def offered() -> None:
@@ -1375,7 +1035,7 @@ def _smart_search(
     of a hooked column; none for text with no word. ``control_character`` and ``no_column`` are the reasons of those
     two refusals; ``offered`` raises the refusal of a column the search may not be on. Raises the user's mistakes."""
     text = search.value
-    if _control_character([text]):
+    if has_control_character([text]):
         raise mistake('datatables_control_character', control_character)
     if len(text) > MAX_VALUE_LENGTH:  # before every refusal of step 4 that would hide it (PRD-E3)
         raise mistake('datatables_value_too_long', SEARCH_TOO_LONG)
@@ -1397,7 +1057,7 @@ def _searchable_columns(
     for requested in params.columns:
         # A column the server did not declare takes no part, like one that only renders: refusing it would
         # fail every search of a table that shows such a column
-        column = declared.get(_resolved(requested, declared)) if requested.searchable else None
+        column = declared.get(resolved_name(requested, declared)) if requested.searchable else None
         # Nor does a column the backend cannot search for text: a boolean on every backend ("true" as search
         # text is nothing a user reads in the cell), a number or a date on OpenSearch
         if column is not None and column.searchable and describe(column).searched and column.name not in covered:
@@ -1538,7 +1198,7 @@ def _idle_text(search: Search, column: Column | None) -> bool:
         return not search.value
     if not search.value.strip(_SPACES):
         return True
-    if _control_character([search.value]):  # `!` and a tab reduce to no word, yet must be refused (PRD-F15)
+    if has_control_character([search.value]):  # `!` and a tab reduce to no word, yet must be refused (PRD-F15)
         return False
     return (column is None or column.search_value is None) and not _words(search.value)
 
@@ -1588,7 +1248,7 @@ def _column_parts(
     read."""
     held: list[tuple[str, Search | BuilderCriterion]] = []
     for requested in params.columns:
-        key = _resolved(requested, declared)
+        key = resolved_name(requested, declared)
         searches = [requested.search, *(_FixedTerm(value=fixed.term) for fixed in requested.search.fixed)]
         held.extend((key, search) for search in searches if _is_search(search, declared.get(key)))
         held.extend(_control_entries(requested, declared))
@@ -1605,7 +1265,7 @@ def _control_entries(
     """The filters a column's ColumnControl holds, in the order PRD-E3 reads them: its search, then its list."""
     held: list[tuple[str, Search | BuilderCriterion]] = []
     control = requested.columnControl
-    key = _resolved(requested, declared)
+    key = resolved_name(requested, declared)
     if control.search.logic in ('', 'contains'):
         contains = Search(value=control.search.value)
         if _is_search(contains, declared.get(key)):
@@ -1714,7 +1374,7 @@ def _order_entry(
     Skipped: an entry on a column that only renders (no name, or ``function``, how DataTables sends a function
     ``data``, unless the server declares that name), and one the request marks unorderable on a name the server did
     not declare or declares unorderable."""
-    column = declared.get(_resolved(requested, declared))
+    column = declared.get(resolved_name(requested, declared))
     if column is None:
         nameless = not requested.name and requested.data in (None, '', 'function')
         if nameless or not requested.orderable:
@@ -1745,7 +1405,7 @@ def _filterable(column: Column | None) -> Column:
     return column
 
 
-def _control_character(texts: Iterable[str]) -> bool:
+def has_control_character(texts: Iterable[str]) -> bool:
     """Whether a value the request reads holds a control character (Unicode category Cc) other than LF and CR."""
     return any(unicodedata.category(char) == 'Cc' and char not in '\n\r' for text in texts for char in text)
 
@@ -1753,7 +1413,7 @@ def _control_character(texts: Iterable[str]) -> bool:
 def _no_control_character(texts: Iterable[str], column: Column | None) -> None:
     """No value of a column's filter holds a control character. ``column`` is the declared column the filter is on,
     which the reason names; None for a name the server did not declare, which it never does."""
-    if _control_character(texts):
+    if has_control_character(texts):
         where = f'The filter on "{column.name}"' if column else 'A column filter'
         raise mistake(
             'datatables_control_character',
@@ -2185,7 +1845,7 @@ def _plain_text_search(search: Search, column: Column, able: Capabilities) -> Fi
     this is called, so the text holds a word here, or, on a hooked column (PRD-D17), is not spaces only."""
     if column.search_value is not None:  # before the words: its text has no grammar, only a whole value (PRD-D17)
         # Python's strip is Unicode White_Space for admitted text: the characters it adds (U+001C to U+001F) are
-        # control characters, which `_control_character` refuses
+        # control characters, which `has_control_character` refuses
         whole = search.value.strip()
         return TextEquals(column, _hooked(column, whole)) if whole else None
     single = _single_value(search.value, column, able)
@@ -2306,7 +1966,7 @@ def _split_on_bars(body: str, alone: bool) -> list[str] | None:
         if char == _BAR:
             _keep(values, current)
             current = []
-        elif len(current) <= MAX_VALUE_LENGTH or _control_character([char]):
+        elif len(current) <= MAX_VALUE_LENGTH or has_control_character([char]):
             current.append(char)
     _keep(values, current)
     return values
@@ -2333,212 +1993,3 @@ def _keep(values: list[str], current: list[str]) -> None:
     """Keep the value ``current`` holds, unless the list already holds one more than its bound, which refuses it."""
     if len(values) <= MAX_LIST_VALUES:
         values.append(''.join(current))
-
-
-# -- option lists (PRD-R8) ---------------------------------------------------------------------------------------------
-
-#: The most entries of one option list a table answers unless it is given another ``max_options``
-MAX_OPTIONS = 1000
-
-
-def check_max_options(max_options: object) -> int:
-    """``max_options``, a whole number of at least 1: a setting of the server, raised when the table is built."""
-    return check_at_least_one('max_options', max_options, 'the most entries a list holds')
-
-
-def check_searchbuilder_options(searchbuilder_options: object) -> bool:
-    """``searchbuilder_options``, a bool: a setting of the server, raised when the table is built."""
-    if not isinstance(searchbuilder_options, bool):
-        raise TypeError(
-            f'searchbuilder_options must be True or False, not {searchbuilder_options!r}: pass True when the '
-            "page's SearchBuilder offers only columns declared options=True and dates."
-        )
-    return searchbuilder_options
-
-
-def check_options(
-    columns: Sequence[Column], describe: Callable[[Column], Capabilities], unlistable: Callable[[Column], str | None]
-) -> None:
-    """Raise ``SchemaError`` for a column declared ``options=True`` whose values cannot be listed and selected
-    (PRD-R8): an unsearchable one, whose option could not be selected; a hooked one, whose stored text the hook would
-    change again; a date, whose grouping and equality are not shown to agree; and, asked first, one the backend's
-    ``unlistable`` gives a reason for, which completes the sentence "The column ... declares options=True but ..."."""
-    for column in columns:
-        if column.options and (reason := unlistable(column) or _not_listed(column, describe)) is not None:
-            raise SchemaError(f'The column "{column.name}" declares options=True but {reason}. Remove options=True.')
-
-
-def _not_listed(column: Column, describe: Callable[[Column], Capabilities]) -> str | None:
-    """Why no backend lists ``column``'s values, or None."""
-    if not column.searchable:
-        return 'is declared searchable=False, so an option could not be selected'
-    if column.search_value is not None:
-        return 'has a search_value hook, which would change the listed stored value again'
-    if describe(column).type == 'date':
-        return 'is a date, which an option list does not take yet'
-    return None
-
-
-@dataclass(frozen=True)
-class Listing:
-    """The option lists an answer carries (PRD-R8), each by the key it goes under: SearchPanes' (``panes``) and
-    SearchBuilder's (``builder``) by the request column's ``data``, ColumnControl's (``controls``) by its ``name``,
-    else its ``data``. Each list is of the request column's declared column (PRD-P15); the first request column of a
-    key wins."""
-
-    panes: Mapping[str, Column]
-    controls: Mapping[str, Column]
-    builder: Mapping[str, Column]
-
-    def columns(self, *, refused: bool) -> list[Column]:
-        """The columns whose lists are read, each once: on a refused answer only ColumnControl's."""
-        keyed = [self.controls] if refused else [self.panes, self.controls, self.builder]
-        found = {column.name: column for lists in keyed for column in lists.values()}
-        return list(found.values())
-
-
-def listing(params: DTParams, columns: Sequence[Column], *, builder: bool) -> Listing:
-    """The option lists of the request: SearchPanes' when it holds ``searchPanes_options``, ColumnControl's always, as
-    its requests do not say which columns have one, and SearchBuilder's when the table is built with ``builder``."""
-    declared = {column.name: column for column in columns}
-    resolved = [(requested, declared.get(_resolved(requested, declared))) for requested in params.columns]
-    by_data = _listed((requested.data, column) for requested, column in resolved)
-    # ColumnControl's search is its request column's own, named by no key: the first listed column of a key wins
-    listed = [(requested, column) for requested, column in resolved if column is not None and column.options]
-    controls = _listed((requested.name or requested.data, column) for requested, column in listed)
-    return Listing(by_data if params.searchPanes_options is not None else {}, controls, by_data if builder else {})
-
-
-def _listed(keyed: Iterable[tuple[str, Column | None]]) -> dict[str, Column]:
-    """Each key's first column, listed only when it is declared with ``options=True``: a later column of the key is
-    never listed in its place. A pane's or a criterion's ``data`` names the first request column of that ``data``
-    (PRD-F47, PRD-D6), so its list is that column's or none."""
-    found: dict[str, Column | None] = {}
-    for key, column in keyed:
-        if key and key not in found:
-            found[key] = column
-    return {key: column for key, column in found.items() if column is not None and column.options}
-
-
-def extension_lists(response: DTResponse, listing: Listing, kept: Mapping[str, KeptList]) -> DTResponse:
-    """``response`` with ColumnControl's lists, and on an answer that is not refused SearchBuilder's, from ``kept``,
-    each column's list by its name (PRD-R8). A column over ``max_options`` has no entry."""
-    if listing.controls:
-        response.columnControl = _plain_lists(listing.controls, kept, empty=True)
-    if listing.builder and response.errorCode is None:
-        response.searchBuilder = BuilderLists(options=_plain_lists(listing.builder, kept, empty=False))
-    return response
-
-
-def _plain_lists(
-    keyed: Mapping[str, Column], kept: Mapping[str, KeptList], *, empty: bool
-) -> dict[str, list[ListOption]]:
-    """The ``{label, value}`` lists of the ``keyed`` columns, with ColumnControl's empty entry ``{label: '', value:
-    ''}`` when ``empty``, else without one."""
-    lists: dict[str, list[ListOption]] = {}
-    for key, column in keyed.items():
-        entries = kept[column.name].entries
-        if entries is not None:
-            lists[key] = [_plain(value) for value, _ in entries if value is not None or empty]
-    return lists
-
-
-def _plain(value: str | None) -> ListOption:
-    text = '' if value is None else value
-    return ListOption(label=html.escape(text, quote=True), value=text)
-
-
-@dataclass(frozen=True)
-class Counted:
-    """What a backend read of one column's values: each distinct value but the empty ones with the rows that hold it,
-    the rows PRD-F47's empty option finds, and whether there are more values than it read (``over``)."""
-
-    values: Sequence[tuple[object, int]]
-    empty: int
-    over: bool = False
-
-
-def kept_list(column: Column, found: Counted, max_options: int) -> KeptList:
-    """A column's list from what was ``found``, in the answer's order: its values by ``_order``, then the empty entry.
-    A column with more than ``max_options`` entries gets none, with one WARNING, logged here as the column is read."""
-    values = sorted(((_exact(value), total) for value, total in found.values), key=lambda item: _order(item[0]))
-    entries = [(_value_text(value), total) for value, total in values]
-    listed: list[tuple[str | None, int]] = [*entries, *([(None, found.empty)] if found.empty else [])]
-    if found.over or len(listed) > max_options:
-        log.warning('datatables_too_many_options', extra={'column': column.name, 'max_options': max_options})
-        return KeptList(None)
-    return KeptList(tuple(listed))
-
-
-def option_lists(
-    panes: Mapping[str, Column], kept: Mapping[str, KeptList], counted: Mapping[str, KeptList]
-) -> PaneLists | None:
-    """SearchPanes' option lists, each by the key of ``panes`` it goes under, from its column's list in ``kept``, by
-    the column's name; None when no column has one. A key in ``counted`` takes each entry's ``count`` from it, 0 for a
-    value it does not hold, and a value only it holds is left out; one whose counts were over the cap gets no list
-    (PRD-R8). A key not in it has ``count`` equal to ``total``."""
-    lists: dict[str, list[PaneOption]] = {}
-    for key, column in panes.items():
-        found = kept[column.name]
-        if found.entries is None:
-            continue
-        if key not in counted:
-            lists[key] = [_option(value, total, total) for value, total in found.entries]
-            continue
-        counts = counted[key].entries
-        if counts is not None:
-            by_value = dict(counts)
-            lists[key] = [_option(value, total, by_value.get(value, 0)) for value, total in found.entries]
-    return PaneLists(options=lists) if lists else None
-
-
-def _option(value: str | None, total: int, count: int) -> PaneOption:
-    label = '' if value is None else html.escape(value, quote=True)
-    return PaneOption(label=label, value=value, total=total, count=count)
-
-
-def counts_asked(params: DTParams, *, filtered: bool) -> bool:
-    """Whether the request asks for counts that can differ from the totals: it sets ``cascade`` or ``viewTotal`` and
-    filters something (PRD-R8)."""
-    modes = params.searchPanes_options
-    return modes is not None and modes.counted and filtered
-
-
-def last_pane_apart[C](request: Plan, built: Sequence[tuple[Filter | Group, C]]) -> tuple[str, C, list[C]] | None:
-    """The pane ``searchPanesLast`` names (PRD-R8): its key, the clause of its selection, and every other clause of the
-    request, its own list's counts being read without the selection; each clause of ``built`` beside the plan's node it
-    was built from. None when it names no pane holding a value."""
-    if request.last_pane is None:
-        return None
-    key, node = request.last_pane
-    selection = next(clause for each, clause in built if each is node)
-    return key, selection, [clause for each, clause in built if each is not node]
-
-
-def _exact(value: object) -> object:
-    """A float, which a SQL ``Numeric(asdecimal=False)`` hands back, as the decimal its shortest text names, so it is
-    listed and ordered as a decimal is (``-2``, not ``-2.0``; ``Infinity``, not ``inf``); any other value as it is."""
-    return Decimal(repr(value)) if isinstance(value, float) else value
-
-
-def _value_text(value: object) -> str:
-    """A listed value as the text a selection sends back and the column's declared type reads (PRD-F47)."""
-    match value:
-        case bool():
-            return 'true' if value else 'false'
-        case Decimal() if value.is_finite():
-            return format(without_trailing_zeros(value), 'f')
-        case _:  # a PostgreSQL `numeric` NaN or infinity as `NaN`, `Infinity`, `-Infinity`
-            return str(value)
-
-
-def _order(value: object) -> tuple[int, bool, object]:
-    """The order of a column's values: numbers as numbers (a boolean false first; a NaN, which compares with no
-    number, last, as PostgreSQL orders it), text by code point."""
-    match value:
-        case str():
-            return (1, False, value)
-        case Decimal() if value.is_nan():
-            return (0, True, None)
-        case _:
-            return (0, False, value)

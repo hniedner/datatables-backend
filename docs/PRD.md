@@ -2543,8 +2543,8 @@ connection (PRD-J1).
 
 #### PRD-Q3
 
-The core (`protocol`, `columns`, `_plan`, `rows`, `cache`, `tables`) imports only Pydantic and the standard library;
-each backend imports only its own extra; `sqlalchemy.ext.asyncio` is imported only for type checking.
+The core (`protocol`, `_cells`, `columns`, `_plan`, `_meaning`, `_lists`, `rows`, `cache`, `tables`) imports only
+Pydantic and the standard library; each backend imports only its own extra; `sqlalchemy.ext.asyncio` is imported only for type checking.
 
 - **Reason:** A sync-only or single-extra install must work; `sqlalchemy.ext.asyncio` needs `greenlet`.
 - **Priority:** must
