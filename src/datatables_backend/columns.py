@@ -70,6 +70,21 @@ class Column:
         return self.field or self.name
 
 
+#: The column classes that declare what one backend reads, as a message names them (``for_one_backend``)
+_FOR_ONE_BACKEND: dict[type[Column], str] = {}
+
+
+def for_one_backend(kind: type[Column], described: str) -> None:
+    """Record that ``kind`` declares what one backend reads, ``described`` as a message names it, so another backend
+    refuses it (``one_backend``) without importing that backend."""
+    _FOR_ONE_BACKEND[kind] = described
+
+
+def one_backend(column: Column) -> str | None:
+    """What ``column`` declares for one backend, as ``for_one_backend`` described it; None for a plain column."""
+    return next((_FOR_ONE_BACKEND[kind] for kind in type(column).__mro__ if kind in _FOR_ONE_BACKEND), None)
+
+
 def folds(column: Column) -> bool:
     """Whether an exact match on the column ignores case, as far as the declaration says: not when it is declared
     ``fold_case=False`` (a SearchPanes selection too, PRD-F47) or a hook transforms what is searched for, whose result

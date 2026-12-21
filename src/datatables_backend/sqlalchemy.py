@@ -178,7 +178,7 @@ from .columns import Column  # run time: `typing.get_type_hints(SQLTable.__init_
 from .columns import FullTextSearch  # run time, as Column
 from .columns import VectorSearch  # run time, as Column
 from .columns import folds
-from .opensearch import IndexColumn  # loads no OpenSearch client library
+from .columns import one_backend
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
@@ -2415,13 +2415,14 @@ def _check_base_filter(base_filter: object) -> _Limit | None:
 
 
 def _check_columns(columns: Sequence[Column]) -> None:
-    """Raise ``SchemaError`` for the first column, in order, that is an ``IndexColumn`` or has an empty or blank
-    ``name`` or ``field``. One loop, so a table with two bad columns names the first column's mistake first."""
+    """Raise ``SchemaError`` for the first column, in order, that declares what another backend reads (an
+    ``IndexColumn``) or has an empty or blank ``name`` or ``field``. One loop, so a table with two bad columns names the
+    first column's mistake first."""
     for column in columns:
-        if isinstance(column, IndexColumn):
+        if (described := one_backend(column)) is not None:
             raise SchemaError(
-                f'The column "{column.name}" is an IndexColumn, which declares an OpenSearch field, and a SQL '
-                f'table ignores what it adds. Declare it as Column("{column.name}", ...) instead.'
+                f'The column "{column.name}" is {described}, and a SQL table ignores what it adds. Declare it as '
+                f'Column("{column.name}", ...) instead.'
             )
         check_name(column)  # before the missing-column check, which cannot say what an empty name is
 

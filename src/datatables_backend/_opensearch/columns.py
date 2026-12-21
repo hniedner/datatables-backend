@@ -10,6 +10,7 @@ from typing import get_args
 from .._plan import Capabilities
 from ..columns import Column
 from ..columns import ColumnType
+from ..columns import for_one_backend
 
 #: How a string field is mapped: ``keyword``; ``text`` (analysed only); or ``text`` with a ``.keyword`` subfield,
 #: which is what dynamic mapping creates for a string
@@ -67,6 +68,9 @@ class IndexColumn(Column):
     text: TextKind | None = None
     number: NumberKind | None = None
     scaling_factor: float | None = None
+
+
+for_one_backend(IndexColumn, 'an IndexColumn, which declares an OpenSearch field')
 
 
 #: The whole-number kinds a list is read from: a float's bucket key and its equality are not shown to agree (PRD-R8)
