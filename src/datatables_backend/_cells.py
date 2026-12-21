@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import date
+from datetime import datetime
+from datetime import time
+from datetime import timedelta
+from decimal import Decimal
 from itertools import chain
 from typing import cast
+from uuid import UUID
 
 from pydantic_core import PydanticSerializationError
 from pydantic_core import to_json
@@ -15,15 +21,23 @@ _BINARY_TYPES = frozenset(_BINARY)
 _WALKED = (*_BINARY, dict, list, tuple, set, frozenset)
 
 
+#: The exact types of a cell that is never walked, the ones the backends read most: a row of them alone, the most
+#: common one, is not looked into
+_PLAIN = frozenset({str, int, float, bool, type(None), Decimal, date, datetime, time, timedelta, UUID})
+
+
 def readable_rows(rows: list[dict[str, object]]) -> list[dict[str, object]]:
-    """``_readable`` for the rows of an answer. A row's keys are the names the table declares, so a row of plain
-    values, the most common one, is looked at once, by its values alone."""
-    return [
-        cast('dict[str, object]', _readable_mapping(cast('dict[object, object]', row)))
-        if any(isinstance(each, _WALKED) for each in row.values())
-        else row
-        for row in rows
-    ]
+    """``_readable`` for the rows of an answer. A row's keys are the names the table declares, so a row is looked at
+    by its values alone: one whose values all have a type of ``_PLAIN`` by the set of their types, any other by
+    whether a value is one ``_readable`` changes or looks into, a subclass too (a named tuple)."""
+    return [row if _PLAIN.issuperset(map(type, row.values())) else _readable_row(row) for row in rows]
+
+
+def _readable_row(row: dict[str, object]) -> dict[str, object]:
+    """A row with a value of a type outside ``_PLAIN``: itself when none is walked, else read."""
+    if not any(isinstance(each, _WALKED) for each in row.values()):
+        return row
+    return cast('dict[str, object]', _readable_mapping(cast('dict[object, object]', row)))
 
 
 def _readable(value: object) -> object:
