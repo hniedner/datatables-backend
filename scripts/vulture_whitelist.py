@@ -2,9 +2,12 @@
 
 vulture reads this file with the package and never runs it: a name here counts as used wherever it is defined, so
 each is a bare name, defined in the package and not here (pyproject.toml and the comment below let ruff and
-basedpyright pass that). The hook's
-``--ignore-decorators`` and ``--ignore-names`` cover the hooks a library calls through a decorator or reads as a class
-attribute; what they do not cover is listed here. A name joins only with its reason, and leaves once it needs none.
+basedpyright pass that). The hook's ``--ignore-decorators`` and ``--ignore-names`` cover the hooks a library calls
+through a decorator or reads as a class attribute; what they do not cover is listed here. A name joins only with its
+reason, and leaves once it needs none.
+
+The limit: a name here hides every definition of that name, so a new dead function called ``fetch`` or ``sort``
+passes the hook. Keep the list to names a reviewer would not reuse for something else.
 """
 
 # pyright: reportUndefinedVariable=false, reportUnusedExpression=false
