@@ -20,10 +20,12 @@ from datetime import timedelta
 from decimal import Decimal
 from decimal import InvalidOperation
 from functools import partial
+from itertools import filterfalse
 import logging
 import math
 import re
 from typing import Literal
+from typing import TypeGuard
 from typing import assert_never
 from typing import cast
 from typing import get_args
@@ -35,6 +37,8 @@ from .columns import ColumnType
 from .protocol import ALL_ROWS
 from .protocol import BuilderCriterion
 from .protocol import BuilderGroup
+from .protocol import ColumnControl
+from .protocol import ColumnControlSearch
 from .protocol import Condition
 from .protocol import DTColumn
 from .protocol import DTOrder
@@ -268,7 +272,8 @@ _BOOLEANS: Mapping[str, bool] = {'true': True, '1': True, 'false': False, '0': F
 #: The quotes that enclose a phrase, opening and closing: a word shorter than this holds no pair
 _QUOTE_MARKS = 2
 _DECEMBER = 12
-_REGEX_SPECIAL = frozenset('.*+?[]{}()^$|')
+#: The characters that are no literal in a categorical regex unless escaped, the backslash that escapes too
+_REGEX_SPECIAL = frozenset('.*+?[]{}()^$|\\')
 #: The characters a categorical filter's regex may escape: the set of DataTables' ``util.escapeRegex`` (PRD-F19)
 _REGEX_ESCAPED = frozenset('/.*+?|()[]{}\\$^-')
 #: What counts as a space in search text (PRD-F6, PRD-F7): U+0020, LF, CR, U+2028 and U+2029
@@ -304,6 +309,13 @@ class Capabilities:
     orderable: bool
     searched: bool
     whole_string: bool
+
+    @property
+    def words(self) -> bool:
+        """Whether a column search's text on the column is split into words: a string's, and a number's or a date's
+        where the backend searches its text. A boolean's text, and a number's or a date's that is one value to match,
+        is no words (PRD-F14)."""
+        return self.type == 'string' or (self.searched and self.type != 'boolean')
 
 
 @dataclass(frozen=True)
@@ -599,6 +611,21 @@ def check_name(column: Column) -> None:
     or a blank ``field``, was refused only as a missing column (``None`` raised SQLAlchemy's ``ArgumentError``). A name
     or ``field`` that is not a string raised ``AttributeError``: a dataclass field checks nothing at run time. The
     message says which was written."""
+    _check_strings(column)
+    if not (column.name and column.name.strip()):  # `strip` drops exactly what `isspace` calls white space
+        raise SchemaError(
+            f'A column is declared with name={column.name!r}, which is empty or only white space. Give it a '
+            'non-empty name.'
+        )
+    if column.field is not None and not column.field.strip():
+        raise SchemaError(
+            f'The column "{column.name}" declares field={column.field!r}, which is empty or only white space. Drop '
+            "field=, or give the source's name."
+        )
+
+
+def _check_strings(column: Column) -> None:
+    """Raise ``SchemaError`` for a ``name`` or ``field`` that is neither ``None`` nor a string, the name first."""
     name = cast('object', column.name)  # declared str, but nothing checks it at run time
     field = cast('object', column.field)
     if name is not None and not isinstance(name, str):
@@ -608,32 +635,28 @@ def check_name(column: Column) -> None:
             f'The column "{name}" declares field={field!r}, which is not a string. Drop field=, or give the '
             "source's name as a string."
         )
-    if not column.name or column.name.isspace():
-        raise SchemaError(
-            f'A column is declared with name={column.name!r}, which is empty or only white space. Give it a '
-            'non-empty name.'
-        )
-    if column.field is not None and (not column.field or column.field.isspace()):
-        raise SchemaError(
-            f'The column "{column.name}" declares field={column.field!r}, which is empty or only white space. Drop '
-            "field=, or give the source's name."
-        )
+
+
+#: What a flag may be (``isinstance``'s types), and how a message says it
+type _Accepted = tuple[tuple[type[object], ...], str]
+_BOOL: _Accepted = ((bool,), 'True or False')
+_BOOL_OR_NONE: _Accepted = ((bool, type(None)), 'True, False or None')
 
 
 def check_flags(column: Column) -> None:
     """Raise ``SchemaError`` for a ``searchable``, ``orderable``, ``fold_case``, ``options`` or ``many`` that is not a
     bool (``orderable`` may be ``None`` too): a dataclass field checks nothing at run time, and a truthy or falsy
     stand-in such as ``'no'`` or ``0`` would build a table that reads it as the opposite or silently as a bool."""
-    flags = (
-        ('searchable', column.searchable, False),
-        ('orderable', column.orderable, True),
-        ('fold_case', column.fold_case, False),
-        ('options', column.options, False),
-        ('many', column.many, False),
+    # Each value as an `object`: declared a bool, but nothing checks it at run time
+    flags: tuple[tuple[str, object, _Accepted], ...] = (
+        ('searchable', column.searchable, _BOOL),
+        ('orderable', column.orderable, _BOOL_OR_NONE),
+        ('fold_case', column.fold_case, _BOOL),
+        ('options', column.options, _BOOL),
+        ('many', column.many, _BOOL),
     )
-    for name, value, may_be_none in flags:
-        if not isinstance(value, bool) and not (may_be_none and value is None):
-            accepted = 'True, False or None' if may_be_none else 'True or False'
+    for name, value, (kinds, accepted) in flags:
+        if not isinstance(value, kinds):
             raise SchemaError(
                 f'The column "{column.name}" declares {name}={value!r}, which is not a bool. Declare {accepted}.'
             )
@@ -682,13 +705,7 @@ def check_declaration(columns: Sequence[Column], describe: Callable[[Column], Ca
     ``describe`` is the backend's: SQL reads the type of a column it did not declare one for from the source."""
     if not columns:
         raise SchemaError('No column is declared. Declare at least one Column.')
-    _check_names(columns)
-    _check_hooks(columns, describe)
-
-
-def _check_names(columns: Sequence[Column]) -> None:
-    """Raise ``SchemaError`` for the first column, in order, whose type, name, flags or hook cannot be used, or whose
-    name an earlier column has."""
+    # The first column, in order, whose type, name, flags or hook cannot be used, or whose name an earlier column has
     names: set[str] = set()
     for column in columns:
         check_type(column)
@@ -701,31 +718,34 @@ def _check_names(columns: Sequence[Column]) -> None:
                 'Column(name, field=...) reads one field under another name.'
             )
         names.add(column.name)
-
-
-def _check_hooks(columns: Sequence[Column], describe: Callable[[Column], Capabilities]) -> None:
-    """Raise ``SchemaError`` for the first column, in order, whose ``search_value`` hook the column cannot take."""
+    # Then the first whose search_value hook the column cannot take
     for column in columns:
-        if column.search_value is None:
-            continue
-        able = describe(column)
-        if able.type != 'string':
-            raise SchemaError(
-                f'The column "{column.name}" has a search_value hook but is a {able.type} column. Only a string column '
-                'takes one: remove the hook.'
-            )
-        if not able.whole_string:
-            # On an unsearchable column a keyword field would only lead to ``check_hook_is_searched``: say the one fix
-            fix = (
-                'Declare it text="keyword" or "text+keyword", or remove the hook.'
-                if column.searchable
-                else 'Remove the hook.'
-            )
-            raise SchemaError(
-                f'The column "{column.name}" has a search_value hook but holds analysed text only, which a hook '
-                f'compares by equality. {fix}'
-            )
-        check_hook_is_searched(column)
+        _check_hooked(column, describe)
+
+
+def _check_hooked(column: Column, describe: Callable[[Column], Capabilities]) -> None:
+    """Raise ``SchemaError`` for a ``search_value`` hook on a column that is no string, holds analysed text only, or
+    is declared unsearchable, in this order."""
+    if column.search_value is None:
+        return
+    able = describe(column)
+    if able.type != 'string':
+        raise SchemaError(
+            f'The column "{column.name}" has a search_value hook but is a {able.type} column. Only a string column '
+            'takes one: remove the hook.'
+        )
+    if not able.whole_string:
+        # On an unsearchable column a keyword field would only lead to ``check_hook_is_searched``: say the one fix
+        fix = (
+            'Declare it text="keyword" or "text+keyword", or remove the hook.'
+            if column.searchable
+            else 'Remove the hook.'
+        )
+        raise SchemaError(
+            f'The column "{column.name}" has a search_value hook but holds analysed text only, which a hook '
+            f'compares by equality. {fix}'
+        )
+    check_hook_is_searched(column)
 
 
 def declared_key(columns: Sequence[Column], key: str | Sequence[str]) -> tuple[Column, ...]:
@@ -737,12 +757,12 @@ def declared_key(columns: Sequence[Column], key: str | Sequence[str]) -> tuple[C
             f'unique_key={key!r} names no column. Name at least one declared column whose values are unique.'
         )
     by_name = {column.name: column for column in columns}
-    if unknown := [name for name in names if name not in by_name]:
+    if unknown := list(filterfalse(by_name.__contains__, names)):
         raise SchemaError(
             f'unique_key names {", ".join(map(repr, unknown))}, which no declared column has as its name. Name a '
             'declared column: unique_key reads the name the column is declared with, not its field.'
         )
-    return tuple(by_name[name] for name in names)
+    return tuple(map(by_name.__getitem__, names))
 
 
 def plan(
@@ -770,13 +790,8 @@ def plan(
     selections = _pane_selections(params, by_origin, describe, mistakes, (listed, searched))
     column_searches += selections.values()
     last = params.searchPanesLast
-    last_pane = (last, selections[last]) if last is not None and last in selections else None
-    search_builder = None
-    if params.searchBuilder:
-        with mistakes.part():
-            _within_the_bounds(params.searchBuilder)  # before `_node` recurses into it
-            search_builder = _node(params.searchBuilder, by_origin, describe, mistakes)
-    filters = (*global_searches, *column_searches, *([search_builder] if search_builder is not None else []))
+    last_pane = (last, selections[last]) if last in selections else None
+    filters = (*global_searches, *column_searches, *_search_builder(params, by_origin, describe, mistakes))
     # Of step 1, before any mistake a build finds: build none (PRD-C17)
     if _too_many_conditions(filters, mistakes, keys=len(ranked or ())):
         return Plan(filters=(), order=tuple(order), last_pane=None, ranked=ranked)
@@ -837,10 +852,13 @@ def _column_searches(
 ) -> tuple[list[Filter | Group], int, int]:
     """The filters of the column searches and ColumnControl's entries, in the order PRD-E3 reads them; one with a
     mistake (kept in ``mistakes``) or with nothing to add is left out. Also the values their lists hold and the column
-    searches they are, which PRD-F38 bounds together with the SearchPanes panes."""
+    searches they are, which PRD-F38 bounds together with the SearchPanes panes: none when there are more than it
+    allows, since the request is then refused as a whole, and nothing of it is read."""
     column_searches: list[Filter | Group] = []
     listed = 0
-    parts = _column_parts(params, declared, mistakes)
+    parts = _column_parts(params, declared)
+    if _too_many_searches(len(parts), mistakes):
+        parts = []
     for key, part in parts:
         with mistakes.part():
             if isinstance(part, BuilderCriterion):
@@ -866,20 +884,26 @@ def _pane_selections(
     values the column searches list and the column searches there are."""
     listed, searched = held
     panes = [(key, values) for key, values in params.searchPanes.items() if values]
-    if searched + len(panes) > MAX_COLUMN_SEARCHES:
-        with mistakes.part():
-            raise mistake('datatables_too_many_column_searches', TOO_MANY_COLUMN_SEARCHES)
+    if _too_many_searches(searched + len(panes), mistakes):
         return {}
     selections: dict[str, Filter | Group] = {}
     for key, values in panes:
         with mistakes.part():
             column = declared.get(key)
-            texts = [value for value in values if value is not None]
-            _no_control_character(texts, column)
-            _within_the_length(texts, column, search=False)
+            _within_the_value_bounds(values, column)
             listed = _within_the_list_size(len(values), column, listed)
-            selections[key] = _pane(values, _filterable(declared.get(key)), describe)
+            selections[key] = _pane(values, _filterable(column), describe)
     return selections
+
+
+def _too_many_searches(count: int, mistakes: Mistakes) -> bool:
+    """Whether ``count`` column searches are more than PRD-F38 allows, a mistake then kept in ``mistakes``: the request
+    is refused as a whole, and none of them is read."""
+    if count <= MAX_COLUMN_SEARCHES:
+        return False
+    with mistakes.part():
+        raise mistake('datatables_too_many_column_searches', TOO_MANY_COLUMN_SEARCHES)
+    return True
 
 
 def _pane(values: Sequence[str | None], column: Column, describe: Callable[[Column], Capabilities]) -> AnyOneOf:
@@ -905,6 +929,27 @@ def _column_filter(
     return _column_search(part, column, describe(column))
 
 
+def _search_builder(
+    params: DTParams,
+    declared: Mapping[str, Column],
+    describe: Callable[[Column], Capabilities],
+    mistakes: Mistakes,
+) -> tuple[Filter | Group, ...]:
+    """The filter of the SearchBuilder tree: none without one, for one that adds nothing (``_node``), or for one beyond
+    PRD-F38's bounds, which is a mistake (kept in ``mistakes``). The bounds are checked before ``_node`` recurses into
+    the tree, and no check recurses, so no depth can exhaust the stack: the depth is checked first and stops at the
+    first group below level ``MAX_DEPTH``, and the criteria are counted only in a tree that passed, stopping at one too
+    many."""
+    if not params.searchBuilder:
+        return ()
+    with mistakes.part():
+        _check_depth(params.searchBuilder)
+        _check_criteria(params.searchBuilder)
+        built = _node(params.searchBuilder, declared, describe, mistakes)
+        return () if built is None else (built,)
+    return ()
+
+
 def _node(
     item: BuilderGroup | BuilderCriterion,
     declared: Mapping[str, Column],
@@ -912,17 +957,14 @@ def _node(
     mistakes: Mistakes,
 ) -> Filter | Group | None:
     """The filter of a SearchBuilder group or criterion. A criterion with a mistake (kept in ``mistakes``) is left
-    out, like an empty group, which adds nothing. The recursion is as deep as the tree, which ``_within_the_bounds``
-    checked."""
+    out, like an empty group, which adds nothing. The recursion is as deep as the tree, which ``_search_builder``
+    checked; the list is built inline (PEP 709), so each level costs one frame."""
     if isinstance(item, BuilderCriterion):
         with mistakes.part():
             return _criterion(item, declared, describe)
         return None
-    children = (_node(child, declared, describe, mistakes) for child in item.criteria)
-    built = [part for part in children if part is not None]
-    if not built:
-        return None  # an empty group adds nothing
-    return built[0] if len(built) == 1 else Group(item.logic, tuple(built))
+    built = [part for child in item.criteria if (part := _node(child, declared, describe, mistakes)) is not None]
+    return _joined(item.logic, built)  # an empty group adds nothing
 
 
 def _too_many_conditions(parts: Sequence[Filter | Group], mistakes: Mistakes, keys: int) -> bool:
@@ -964,20 +1006,12 @@ def _global_searches(
     Once those built are over ``MAX_CONDITIONS``, each further one is built over one of its columns: it finds the same
     mistakes of step 1, which come before ``request_too_large``, and the request is refused, so the conditions it would
     add over every column are never built (a search costs words times columns; PRD-C17)."""
-    found = _searchable_columns(params, declared, describe)
-    parts: list[_Part] = [
-        (params.search, found, _GLOBAL_REASONS, _nothing),
-        *((Search(value=fixed.term), found, _FIXED_REASONS, _nothing) for fixed in params.search.fixed),
-        *(_group_part(group, params, declared, describe) for group in params.search.grouped),
-    ]
     built: list[Filter | Group] = []
     counted = 0
-    for search, columns, reasons, offered in parts:
-        within = counted <= MAX_CONDITIONS
+    for search, columns, reasons, offered in _global_parts(params, declared, describe):
+        searched, refuse = (columns, offered) if counted <= MAX_CONDITIONS else (_one_of(columns), _nothing)
         with mistakes.part():
-            made = _smart_search(
-                search, columns if within else _one_of(columns), *reasons, offered if within else _nothing
-            )
+            made = _smart_search(search, searched, *reasons, refuse)
             if made is not None:
                 built.append(made)
                 counted += _conditions(made)
@@ -991,6 +1025,19 @@ type _Part = tuple[Search, Sequence[Column], tuple[str, str], Callable[[], None]
 _GLOBAL_REASONS = (SEARCH_CONTROL_CHARACTER, NO_SEARCHABLE_COLUMN)
 #: The reasons of a fixed or grouped search's control character and of its having no column to search
 _FIXED_REASONS = (FIXED_CONTROL_CHARACTER, FIXED_NO_SEARCHABLE_COLUMN)
+
+
+def _global_parts(
+    params: DTParams, declared: Mapping[str, Column], describe: Callable[[Column], Capabilities]
+) -> list[_Part]:
+    """The searches of the global row, in the order PRD-E3 reads them: the global search, its fixed searches, then the
+    grouped searches."""
+    found = _searchable_columns(params, declared, describe)
+    return [
+        (params.search, found, _GLOBAL_REASONS, _nothing),
+        *((Search(value=fixed.term), found, _FIXED_REASONS, _nothing) for fixed in params.search.fixed),
+        *(_group_part(group, params, declared, describe) for group in params.search.grouped),
+    ]
 
 
 def _nothing() -> None:
@@ -1020,8 +1067,15 @@ def _group_part(
         for column in listed:
             _ = _filterable(column)
 
-    found = [column for column in listed if column is not None and column.searchable and describe(column).searched]
+    found = [column for column in listed if _searched_for_text(column, describe)]
     return Search(value=group.term), found, _FIXED_REASONS, offered
+
+
+def _searched_for_text(column: Column | None, describe: Callable[[Column], Capabilities]) -> TypeGuard[Column]:
+    """Whether a search of the global row looks in ``column``: one the server declared searchable, and the backend can
+    search for text. A boolean cannot on any backend ("true" as search text is nothing a user reads in the cell), nor a
+    number or a date on OpenSearch."""
+    return column is not None and column.searchable and describe(column).searched
 
 
 def _smart_search(
@@ -1034,18 +1088,30 @@ def _smart_search(
     """A smart search over the row of ``found``: every word found in some column, or the whole text equal to the value
     of a hooked column; none for text with no word. ``control_character`` and ``no_column`` are the reasons of those
     two refusals; ``offered`` raises the refusal of a column the search may not be on. Raises the user's mistakes."""
-    text = search.value
-    if has_control_character([text]):
-        raise mistake('datatables_control_character', control_character)
-    if len(text) > MAX_VALUE_LENGTH:  # before every refusal of step 4 that would hide it (PRD-E3)
-        raise mistake('datatables_value_too_long', SEARCH_TOO_LONG)
-    searched_words = _words(text)
-    plain = [column for column in found if column.search_value is None]
-    if plain or not found:  # the cap is lifted where every searchable column is hooked (PRD-D12)
-        _within_the_words(searched_words, None, in_column=False)
+    plain: list[Column] = []
+    hooked: list[Column] = []
+    for column in found:
+        (plain if column.search_value is None else hooked).append(column)
+    # The cap is lifted where every searchable column is hooked (PRD-D12)
+    searched_words = _checked_words(search.value, control_character, capped=bool(plain or not hooked))
     if not _adds_something(search, searched_words, found, no_column, offered):
         return None
-    return _alternatives_of(plain, found, searched_words, text)
+    return _alternatives_of(plain, hooked, searched_words, search.value)
+
+
+def _checked_words(text: str, control_character: str, *, capped: bool) -> list[tuple[str, bool]]:
+    """The words of a smart search's ``text`` (``_words``), once its mistakes of step 1 are ruled out, in this order: a
+    control character (``control_character`` is the reason), more than ``MAX_VALUE_LENGTH`` code points, and, where it
+    is ``capped``, more than ``MAX_SEARCH_WORDS`` words. They come before every refusal of step 4 that would hide them
+    (PRD-E3)."""
+    if has_control_character([text]):
+        raise mistake('datatables_control_character', control_character)
+    if len(text) > MAX_VALUE_LENGTH:
+        raise mistake('datatables_value_too_long', SEARCH_TOO_LONG)
+    searched_words = _words(text)
+    if capped:
+        _within_the_words(searched_words, None, in_column=False)
+    return searched_words
 
 
 def _searchable_columns(
@@ -1058,9 +1124,7 @@ def _searchable_columns(
         # A column the server did not declare takes no part, like one that only renders: refusing it would
         # fail every search of a table that shows such a column
         column = declared.get(resolved_name(requested, declared)) if requested.searchable else None
-        # Nor does a column the backend cannot search for text: a boolean on every backend ("true" as search
-        # text is nothing a user reads in the cell), a number or a date on OpenSearch
-        if column is not None and column.searchable and describe(column).searched and column.name not in covered:
+        if _searched_for_text(column, describe) and column.name not in covered:
             covered.add(column.name)
             found.append(column)
     return found
@@ -1090,23 +1154,21 @@ def _adds_something(
 
 def _alternatives_of(
     plain: Sequence[Column],
-    found: Sequence[Column],
+    hooked: Sequence[Column],
     searched_words: Sequence[tuple[str, bool]],
     text: str,
 ) -> Filter | Group | None:
-    """The global search as a filter: the words of the text matched in the plain columns (``_word``), or, for a hooked
-    column, the whole text equal to its value; None where there is neither."""
-    alternatives: list[Filter | Group] = []
-    if plain:
-        alternatives.append(_all('AND', [_word(plain, word, negated) for word, negated in searched_words]))
+    """The global search as a filter: the words of the text matched in the ``plain`` columns (``_word``), or, for a
+    ``hooked`` column, the whole text equal to its value; None where there is neither."""
+    alternatives: list[Filter | Group] = (
+        [_all('AND', [_word(plain, word, negated) for word, negated in searched_words])] if plain else []
+    )
     # A hooked column equals the whole text, trimmed and transformed once (PRD-D12): no words, and no PRD-F7 rewrite
     # of a line break. Python's strip is Unicode White_Space for admitted text (as for a column search, below)
     if whole := text.strip():
-        alternatives.extend(
-            TextEquals(column, _hooked(column, whole)) for column in found if column.search_value is not None
-        )
+        alternatives += [TextEquals(column, _hooked(column, whole)) for column in hooked]
     # Text of White_Space beyond PRD-F7's five has a word for the other columns and none for the hooked ones
-    return _all('OR', alternatives) if alternatives else None
+    return _joined('OR', alternatives)
 
 
 def _words(text: str) -> list[tuple[str, bool]]:
@@ -1115,11 +1177,11 @@ def _words(text: str) -> list[tuple[str, bool]]:
     pair encloses it, and a word that reduces to nothing is dropped."""
     found: list[tuple[str, bool]] = []
     for token in cast('list[str]', _SPLIT.findall(text.translate(_AS_SPACE))):  # `_SPLIT` holds no group: str matches
-        negated = token.startswith('!')
-        word = _unquoted(token[1:] if negated else token)
-        if negated and _counts_when_negated(word):
-            found.append((word, True))
-        elif not negated and (word := word.replace('"', '')):
+        word = _unquoted(token.removeprefix('!'))
+        if token.startswith('!'):
+            if _counts_when_negated(word):
+                found.append((word, True))
+        elif word := word.replace('"', ''):
             found.append((word, False))
     return found
 
@@ -1150,16 +1212,27 @@ def _all(logic: Literal['AND', 'OR'], items: Sequence[Filter | Group]) -> Filter
     return items[0] if len(items) == 1 else Group(logic, tuple(items))
 
 
+def _joined(logic: Literal['AND', 'OR'], items: Sequence[Filter | Group]) -> Filter | Group | None:
+    """``items`` joined by ``logic`` (``_all``), or None for no item, which adds nothing."""
+    return _all(logic, items) if items else None
+
+
+def _named(column: Column | None, where: str, unnamed: str) -> str:
+    """Where a reason says a filter is: ``where``, then the name of ``column``, the declared column it is on, in
+    quotes; ``unnamed`` for a name the server did not declare, which a reason never names."""
+    return unnamed if column is None else f'{where} "{column.name}"'
+
+
 def _within_the_length(texts: Iterable[str], column: Column | None, *, search: bool) -> None:
     """No value of a column's filter holds more than ``MAX_VALUE_LENGTH`` code points (PRD-F14). ``search`` says the
     text is the column's search, not a value of a list or a criterion. ``column`` is the declared column the filter
     is on, which the reason names; None for a name the server did not declare, which it never does."""
     if any(len(text) > MAX_VALUE_LENGTH for text in texts):
         if search:
-            where = f'The search on "{column.name}"' if column else 'A column search'
+            where = _named(column, 'The search on', 'A column search')
             reason = f'{where} holds more than {MAX_VALUE_LENGTH} characters. Shorten it to at most {MAX_VALUE_LENGTH}.'
         else:
-            where = f'A value in the filter on "{column.name}"' if column else 'A value in a column filter'
+            where = _named(column, 'A value in the filter on', 'A value in a column filter')
             reason = (
                 f'{where} holds more than {MAX_VALUE_LENGTH} characters. '
                 f'Shorten each value to at most {MAX_VALUE_LENGTH}.'
@@ -1174,7 +1247,7 @@ def _within_the_words(words: Sequence[tuple[str, bool]], column: Column | None, 
     if len(words) > MAX_SEARCH_WORDS:
         if not in_column:
             raise mistake('datatables_too_many_words', SEARCH_TOO_MANY_WORDS)
-        where = f'The search on "{column.name}"' if column else 'A column search'
+        where = _named(column, 'The search on', 'A column search')
         reason = f'{where} holds more than {MAX_SEARCH_WORDS} words. Search for at most {MAX_SEARCH_WORDS} words.'
         raise mistake('datatables_too_many_words', reason, column)
 
@@ -1182,25 +1255,27 @@ def _within_the_words(words: Sequence[tuple[str, bool]], column: Column | None, 
 def _is_search(search: Search, column: Column | None) -> bool:
     """Whether a column search holds anything: a list, or text that adds something (``_idle_text``). ``column`` is
     the declared column it is on; None for a name the server did not declare."""
-    if not (search.value or search.multi_values):
+    if search.multi_values:
+        return True
+    if not search.value:
         return False
-    if not (search.regex or search.multi_values) and len(search.value) > MAX_VALUE_LENGTH:
+    if not search.regex and len(search.value) > MAX_VALUE_LENGTH:
         return True  # blank or not, it is refused as too long (PRD-F14)
-    return bool(search.multi_values) or not _idle_text(search, column)
+    return not _idle_text(search, column)
 
 
 def _idle_text(search: Search, column: Column | None) -> bool:
-    """Whether a column search's text adds nothing (PRD-F6): no text; with ``regex`` false, spaces only, or text that
-    reduces to no word (a lone `"`, a bare `!`, `!x`). As a regex any other text is a categorical value (PRD-F16), and
-    a hooked column's text has no grammar, only a whole value (PRD-D17). Text with a control character is never idle:
-    it is refused (PRD-F15). ``column`` as for ``_is_search``."""
+    """Whether a column search's text adds nothing (PRD-F6): no text; with ``regex`` false, text that reduces to no
+    word (spaces only, a lone `"`, a bare `!`, `!x`). As a regex any other text is a categorical value (PRD-F16), and
+    a hooked column's text has no grammar, only a whole value, which spaces only do not hold (PRD-D17). Text with a
+    control character is never idle: it is refused (PRD-F15). ``column`` as for ``_is_search``."""
     if search.regex:
         return not search.value
-    if not search.value.strip(_SPACES):
-        return True
     if has_control_character([search.value]):  # `!` and a tab reduce to no word, yet must be refused (PRD-F15)
         return False
-    return (column is None or column.search_value is None) and not _words(search.value)
+    if column is None or column.search_value is None:
+        return not _words(search.value)
+    return not search.value.strip(_SPACES)
 
 
 class _FixedTerm(Search):
@@ -1235,51 +1310,47 @@ _COLUMNCONTROL_CONDITIONS: Mapping[str, Condition] = {
 }
 
 
-def _column_parts(
-    params: DTParams, declared: Mapping[str, Column], mistakes: Mistakes
-) -> list[tuple[str, Search | BuilderCriterion]]:
+def _column_parts(params: DTParams, declared: Mapping[str, Column]) -> list[tuple[str, Search | BuilderCriterion]]:
     """The filters the request's columns hold, each with the request's name for its column, in the order PRD-E3 reads
     them: for each column its search, then its fixed searches (PRD-F46), then its ColumnControl search, then its
-    ColumnControl list. A ColumnControl ``contains`` is a column search and its list the ``multi_values`` of one; every
-    other logic is the SearchBuilder
-    criterion it names, with the control's text as its value. ``null`` and ``!null`` ignore what they carry (PRD-F36),
-    so the text left in the input of ``empty`` and ``notEmpty`` is neither read nor measured. An idle one holds
-    nothing. None if there are more than PRD-F38 allows: the request is refused as a whole, and nothing of it is
-    read."""
+    ColumnControl list (``_control_entries``). An idle one holds nothing."""
     held: list[tuple[str, Search | BuilderCriterion]] = []
     for requested in params.columns:
         key = resolved_name(requested, declared)
         searches = [requested.search, *(_FixedTerm(value=fixed.term) for fixed in requested.search.fixed)]
         held.extend((key, search) for search in searches if _is_search(search, declared.get(key)))
-        held.extend(_control_entries(requested, declared))
-    if len(held) <= MAX_COLUMN_SEARCHES:
-        return held
-    with mistakes.part():
-        raise mistake('datatables_too_many_column_searches', TOO_MANY_COLUMN_SEARCHES)
-    return []
+        held.extend(_control_entries(requested.columnControl, key, declared.get(key)))
+    return held
 
 
 def _control_entries(
-    requested: DTColumn, declared: Mapping[str, Column]
+    control: ColumnControl, key: str, column: Column | None
 ) -> list[tuple[str, Search | BuilderCriterion]]:
-    """The filters a column's ColumnControl holds, in the order PRD-E3 reads them: its search, then its list."""
-    held: list[tuple[str, Search | BuilderCriterion]] = []
-    control = requested.columnControl
-    key = resolved_name(requested, declared)
-    if control.search.logic in ('', 'contains'):
-        contains = Search(value=control.search.value)
-        if _is_search(contains, declared.get(key)):
-            held.append((key, contains))
-    elif control.search.value or control.search.logic in ('empty', 'notEmpty'):
-        condition = _COLUMNCONTROL_CONDITIONS[control.search.logic]
-        named = key or _NO_COLUMN
-        # Built unvalidated: SearchBuilder's HTML escapes are read back on parsing (PRD-F27), a ColumnControl value is
-        # read as sent
-        criterion = BuilderCriterion.model_construct(condition=condition, origData=named, value=[control.search.value])
-        held.append((key, criterion))
+    """The filters a column's ColumnControl holds, in the order PRD-E3 reads them: its search, then its list, which is
+    the ``multi_values`` of a column search. ``key`` is the request's name for the column, and ``column`` the declared
+    column it names; None for a name the server did not declare."""
+    found = _control_search(control.search, key or _NO_COLUMN, column)
+    held: list[tuple[str, Search | BuilderCriterion]] = [] if found is None else [(key, found)]
     if control.list:
         held.append((key, _ControlList(multi_values=control.list)))
     return held
+
+
+def _control_search(search: ColumnControlSearch, named: str, column: Column | None) -> Search | BuilderCriterion | None:
+    """A ColumnControl search, None for an idle one. ``contains`` is a column search; every other logic is the
+    SearchBuilder criterion it names, on the column ``named``, with the control's text as its value. ``null`` and
+    ``!null`` ignore what they carry (PRD-F36), so the text left in the input of ``empty`` and ``notEmpty`` is neither
+    read nor measured, and they are never idle; with any other logic, a search without text is. ``column`` is the
+    declared column the search is on, as for ``_is_search``."""
+    if search.logic in ('', 'contains'):
+        contains = Search(value=search.value)
+        return contains if _is_search(contains, column) else None
+    if not (search.value or search.logic in ('empty', 'notEmpty')):
+        return None
+    # Built unvalidated: SearchBuilder's HTML escapes are read back on parsing (PRD-F27), a ColumnControl value is read
+    # as sent
+    condition = _COLUMNCONTROL_CONDITIONS[search.logic]
+    return BuilderCriterion.model_construct(condition=condition, origData=named, value=[search.value])
 
 
 def _list_size(search: Search) -> int:
@@ -1296,21 +1367,25 @@ def _within_the_bounds_of(search: Search, column: Column | None, describe: Calla
     sent (the text, each entry of a list, each alternative of a categorical regex), or text over
     ``MAX_SEARCH_WORDS`` words where it is split into them. It runs before any refusal of step 4 (PRD-E3). A
     boolean, and a number or date that is one value to match, are no words; nor is a hooked column's text (PRD-D17)."""
-    texts = list(search.multi_values or [])
-    if search.regex:
-        texts += _alternatives(search.value) or []  # a regex that is no categorical form is refused where it is read
-    else:
-        texts.append(search.value)
     listed = bool(search.multi_values or search.regex)
-    _within_the_length(texts, column, search=not listed)
-    if listed:
-        return
-    if column is None or (
-        column.search_value is None
-        and (able := describe(column)).type != 'boolean'
-        and not (not able.searched and able.type in ('number', 'date'))
-    ):
+    _within_the_length(_sent_texts(search), column, search=not listed)
+    if not listed and _split_into_words(column, describe):
         _within_the_words(_words(search.value), column, in_column=True)
+
+
+def _sent_texts(search: Search) -> list[str]:
+    """The texts a column search sends, as PRD-F14 measures them: each entry of its list, then each alternative of its
+    categorical regex, or else its text. A regex that is no categorical form adds none: it is refused where it is
+    read."""
+    sent = (_alternatives(search.value) or []) if search.regex else [search.value]
+    return [*(search.multi_values or []), *sent]
+
+
+def _split_into_words(column: Column | None, describe: Callable[[Column], Capabilities]) -> bool:
+    """Whether a column search's text on ``column`` is split into words, which PRD-F14 counts: on a name the server did
+    not declare, and on a column without a hook (a hooked column's text is one whole value, PRD-D17) whose type the
+    backend searches for words (``Capabilities.words``)."""
+    return column is None or (column.search_value is None and describe(column).words)
 
 
 def _within_the_list_size(size: int, column: Column | None, listed: int) -> int:
@@ -1318,7 +1393,7 @@ def _within_the_list_size(size: int, column: Column | None, listed: int) -> int:
     ``column`` is the declared column the list is on, which the reason names; None for a name the server did not
     declare."""
     if size > MAX_LIST_VALUES:
-        where = f'The filter on "{column.name}"' if column else 'A column filter'
+        where = _named(column, 'The filter on', 'A column filter')
         raise mistake(
             'datatables_list_too_long',
             f'{where} holds more than {MAX_LIST_VALUES} values. Select at most {MAX_LIST_VALUES} values.',
@@ -1327,14 +1402,6 @@ def _within_the_list_size(size: int, column: Column | None, listed: int) -> int:
     if listed + size > MAX_VALUES:
         raise mistake('datatables_too_many_values', TOO_MANY_VALUES)
     return listed + size
-
-
-def _within_the_bounds(root: BuilderGroup) -> None:
-    """Raise the mistake of a SearchBuilder tree beyond PRD-F38's bounds. No call recurses, so no depth can exhaust
-    the stack: the depth is checked first and stops at the first group below level ``MAX_DEPTH``, and the criteria
-    are counted only in a tree that passed, stopping at one too many."""
-    _check_depth(root)
-    _check_criteria(root)
 
 
 def _check_depth(root: BuilderGroup) -> None:
@@ -1376,19 +1443,25 @@ def _order_entry(
     not declare or declares unorderable."""
     column = declared.get(resolved_name(requested, declared))
     if column is None:
-        nameless = not requested.name and requested.data in (None, '', 'function')
-        if nameless or not requested.orderable:
-            return None
+        _check_undeclared_order(requested)
+        return None
+    if describe(column).orderable:
+        return Order(column, item.dir == 'desc')
+    if not requested.orderable:
+        return None
+    raise mistake(
+        'datatables_order_refused',
+        f'The table cannot be sorted by "{column.name}". Sort by another column.',
+        column,
+    )
+
+
+def _check_undeclared_order(requested: DTColumn) -> None:
+    """Raise the mistake of an order entry on a name the server did not declare, unless the entry is skipped: on a
+    column that only renders, and where the request marks it unorderable."""
+    nameless = not requested.name and requested.data in (None, '', 'function')
+    if requested.orderable and not nameless:
         raise mistake('datatables_name_not_declared', SORT_NOT_OFFERED)  # never by its name: the client's text
-    if not describe(column).orderable:
-        if not requested.orderable:
-            return None
-        raise mistake(
-            'datatables_order_refused',
-            f'The table cannot be sorted by "{column.name}". Sort by another column.',
-            column,
-        )
-    return Order(column, item.dir == 'desc')
 
 
 def _filterable(column: Column | None) -> Column:
@@ -1414,12 +1487,21 @@ def _no_control_character(texts: Iterable[str], column: Column | None) -> None:
     """No value of a column's filter holds a control character. ``column`` is the declared column the filter is on,
     which the reason names; None for a name the server did not declare, which it never does."""
     if has_control_character(texts):
-        where = f'The filter on "{column.name}"' if column else 'A column filter'
+        where = _named(column, 'The filter on', 'A column filter')
         raise mistake(
             'datatables_control_character',
             f'{where} holds an invisible control character, such as a tab. Delete its value and type it again.',
             column,
         )
+
+
+def _within_the_value_bounds(values: Sequence[str | None], column: Column | None) -> None:
+    """No value of a list or a criterion on ``column`` holds a control character, then none more than
+    ``MAX_VALUE_LENGTH`` code points (PRD-F15, PRD-F14); a pane's empty option, None, holds neither. ``column`` as for
+    ``_no_control_character``."""
+    texts = [value for value in values if value is not None]
+    _no_control_character(texts, column)
+    _within_the_length(texts, column, search=False)
 
 
 def _criterion(
@@ -1442,10 +1524,9 @@ def _criterion(
     needed = values_taken(condition)
     # A blank value is the empty text, which SearchBuilder's own client does not apply either (PRD-F30); one space is
     # a value. Kept out here, it counts as missing below
-    texts = [text for text in item.value[:needed] if text]
+    texts = list(filter(None, item.value[:needed]))
     column = declared.get(item.origData)
-    _no_control_character(texts, column)
-    _within_the_length(texts, column, search=False)
+    _within_the_value_bounds(texts, column)
     column = _filterable(column)
     able = describe(column)
     _allowed(condition, column, able)
@@ -1457,30 +1538,30 @@ def _criterion(
 
 def _allowed(condition: Condition, column: Column, able: Capabilities) -> None:
     """Raise the mistake of a condition ``column`` does not take: its type's, then its hook's (PRD-D18), then its
-    analysed text's (PRD-D19)."""
+    analysed text's (PRD-D19). Each rule is whether it applies, the conditions it takes, and why it refuses another."""
     kind = able.type
-    if condition not in _CONDITIONS[kind]:
-        # The condition is one of the protocol's literals, never free text
-        raise mistake(
-            'datatables_condition_refused',
-            f'The condition "{condition}" cannot be used on "{column.name}", which holds {_HOLDS[kind]}. '
-            'Choose another condition.',
-            column,
-        )
-    if column.search_value is not None and condition not in _EQUALITY_AND_EMPTY:  # PRD-D18, a protocol literal again
-        raise mistake(
-            'datatables_condition_refused',
-            f'The condition "{condition}" cannot be used on "{column.name}", whose search value is transformed '
-            'before it is compared. Choose =, !=, null or !null.',
-            column,
-        )
-    if not able.whole_string and condition not in _CONTAINS_AND_EMPTY:  # PRD-D19
-        raise mistake(
-            'datatables_condition_refused',
-            f'The condition "{condition}" cannot be used on "{column.name}", which holds analysed text only. Search '
-            'the column for words, or choose contains, !contains, null or !null.',
-            column,
-        )
+    rules = (
+        (True, _CONDITIONS[kind], f'which holds {_HOLDS[kind]}. Choose another condition.'),
+        (
+            column.search_value is not None,
+            _EQUALITY_AND_EMPTY,
+            'whose search value is transformed before it is compared. Choose =, !=, null or !null.',
+        ),
+        (
+            not able.whole_string,
+            _CONTAINS_AND_EMPTY,
+            'which holds analysed text only. Search the column for words, or choose contains, !contains, null or '
+            '!null.',
+        ),
+    )
+    for applies, taken, why in rules:
+        if applies and condition not in taken:
+            # The condition is one of the protocol's literals, never free text
+            raise mistake(
+                'datatables_condition_refused',
+                f'The condition "{condition}" cannot be used on "{column.name}", {why}',
+                column,
+            )
 
 
 def _condition_days(condition: Condition, texts: Sequence[str], column: Column, *, listed: bool) -> tuple[date, ...]:
@@ -1529,26 +1610,22 @@ def _positive(
             assert_never(condition)
 
 
+#: What ``=`` matches on a column of each type, read from one of its texts: the value as the type reads it, a string's
+#: through its hook (PRD-D14); on a date column the whole day (PRD-F21)
+_EQUALS: Mapping[ColumnType, Callable[[str, Column], AnyEquals | Days]] = {
+    'string': lambda text, column: TextEquals(column, _hooked(column, text)),
+    'number': lambda text, column: NumberEquals(column, parse_number(text, column)),
+    'boolean': lambda text, column: BooleanEquals(column, parse_boolean(text, column)),
+    'date': lambda text, column: Days(column, *day_bounds(parse_days([text], column, listed=False)[0])),
+}
+
+
 def _equality(
     column: Column, kind: ColumnType, texts: Sequence[str], complete: Callable[[], bool]
 ) -> AnyEquals | Days | None:
-    """What ``=`` matches: the value as the column's type reads it, a string's through its hook (PRD-D14); on a date
-    column the whole day (PRD-F21)."""
-    match kind:
-        case 'string':
-            values = [_hooked(column, text) for text in texts]
-            return TextEquals(column, values[0]) if complete() else None
-        case 'number':
-            numbers = [parse_number(text, column) for text in texts]
-            return NumberEquals(column, numbers[0]) if complete() else None
-        case 'boolean':
-            booleans = [parse_boolean(text, column) for text in texts]
-            return BooleanEquals(column, booleans[0]) if complete() else None
-        case 'date':
-            days = parse_days(texts, column, listed=False)
-            return Days(column, *day_bounds(days[0])) if complete() else None
-        case _:  # pragma: no cover  # unreachable: the four cases hold every type
-            assert_never(kind)
+    """What ``=`` matches (``_EQUALS``), its texts read before ``complete`` is asked."""
+    matched = [_EQUALS[kind](text, column) for text in texts]
+    return matched[0] if complete() else None
 
 
 def _part(
@@ -1759,9 +1836,10 @@ def _written_day(value: str) -> date | None:
     form = _DAY.fullmatch(value)
     if form is None:
         return None
+    clock = form.groupdict('0')  # a part of the time of day that is not written is 0
     try:
         # raises ValueError for a time of day that does not exist
-        _ = time(int(form['hour'] or 0), int(form['minute'] or 0), int(form['second'] or 0))
+        _ = time(int(clock['hour']), int(clock['minute']), int(clock['second']))
         return date(int(form['year']), int(form['month']), int(form['day']))
     except ValueError:  # a day or a time of day that does not exist
         return None
@@ -1821,22 +1899,18 @@ def _column_search(search: Search, column: Column, able: Capabilities) -> Filter
     On a boolean column a plain value is an exact value too, and so is one on a number or date column where the
     backend has no text of it to search in: one number, or the span a year, a month or a day names. On a date
     column each entry of a list is a day. A hooked column (a string, PRD-D14) is searched for its whole text, trimmed,
-    by equality, and for its list entries by equality (PRD-D15, PRD-D17)."""
-    _refuse_text_and_list(search, column)
-    if not (search.multi_values or search.regex):
-        return _plain_text_search(search, column, able)
-    return _one_of_node(_list_texts(search, column), column, able, blank=isinstance(search, _ControlList))
-
-
-def _refuse_text_and_list(search: Search, column: Column) -> None:
-    """Raise the mistake of a column search that holds both a list and text that adds something."""
-    if search.multi_values and not _idle_text(search, column):  # text that adds nothing (`_idle_text`, PRD-F6)
+    by equality, and for its list entries by equality (PRD-D15, PRD-D17). A search that holds both a list and text
+    that adds something (``_idle_text``, PRD-F6) is refused."""
+    if search.multi_values and not _idle_text(search, column):
         # Only a client that builds its own request sends both, so this one tells the integrator what to send
         raise mistake(
             'datatables_values_refused',
             f'The filter on "{column.name}" holds both text and a list of values. Send only one of them.',
             column,
         )
+    if not (search.multi_values or search.regex):
+        return _plain_text_search(search, column, able)
+    return _one_of_node(_list_texts(search, column), column, able, blank=isinstance(search, _ControlList))
 
 
 def _plain_text_search(search: Search, column: Column, able: Capabilities) -> Filter | Group | None:
@@ -1848,23 +1922,18 @@ def _plain_text_search(search: Search, column: Column, able: Capabilities) -> Fi
         # control characters, which `has_control_character` refuses
         whole = search.value.strip()
         return TextEquals(column, _hooked(column, whole)) if whole else None
-    single = _single_value(search.value, column, able)
-    if single is not None:
-        return single
+    if not able.words:
+        return _ONE_VALUE[able.type](search.value, column)
     return _all('AND', [_word([column], word, negated) for word, negated in _words(search.value)])
 
 
-def _single_value(text: str, column: Column, able: Capabilities) -> Filter | None:
-    """The exact value (for a date, the span) a boolean column's text, or a number or date column's where the backend
-    has no text of it to search in, names; None for a column searched for words."""
-    kind = able.type
-    if kind == 'boolean':
-        return BooleanOneOf(column, (parse_boolean(text, column),))
-    if not able.searched and kind == 'number':
-        return NumberEquals(column, parse_number(text, column))
-    if not able.searched and kind == 'date':
-        return Days(column, *_day_span(text, column))
-    return None
+#: What a column search's text names on a column whose type it is no words on (``Capabilities.words``): a boolean, a
+#: number, or the span of days a year, a month or a day names
+_ONE_VALUE: Mapping[ColumnType, Callable[[str, Column], Filter]] = {
+    'boolean': lambda text, column: BooleanOneOf(column, (parse_boolean(text, column),)),
+    'number': _EQUALS['number'],
+    'date': lambda text, column: Days(column, *_day_span(text, column)),
+}
 
 
 def _list_texts(search: Search, column: Column) -> Sequence[str]:
@@ -1903,23 +1972,21 @@ def _exact_list(held: Sequence[str], column: Column, able: Capabilities, empty: 
             'Type the text to search for instead.',
             column,
         )
-    node = _listed_values(held, column, able.type, empty)
+    node = _LISTED[able.type](held, column, empty)
     return replace(node, blank=node.empty) if blank and isinstance(node, TextOneOf) else node
 
 
-def _listed_values(held: Sequence[str], column: Column, kind: ColumnType, empty: bool) -> AnyOneOf:
-    """The entries of a list read as the values of a ``kind`` column, and ``empty`` as ``OneOf`` holds it."""
-    match kind:
-        case 'boolean':
-            return BooleanOneOf(column, tuple(parse_boolean(text, column) for text in held), empty)
-        case 'date':
-            return DateOneOf(column, parse_days(held, column, listed=True), empty)
-        case 'number':
-            return NumberOneOf(column, tuple(parse_number(text, column, listed=True) for text in held), empty)
-        case 'string':
-            return TextOneOf(column, tuple(_hooked(column, text) for text in held), empty)
-        case _:  # pragma: no cover  # unreachable: the four cases hold every type
-            assert_never(kind)
+#: The entries of a list read as the values of a column of each type, and ``empty`` as ``OneOf`` holds it
+_LISTED: Mapping[ColumnType, Callable[[Sequence[str], Column, bool], AnyOneOf]] = {
+    'boolean': lambda held, column, empty: BooleanOneOf(
+        column, tuple(parse_boolean(text, column) for text in held), empty
+    ),
+    'date': lambda held, column, empty: DateOneOf(column, parse_days(held, column, listed=True), empty),
+    'number': lambda held, column, empty: NumberOneOf(
+        column, tuple(parse_number(text, column, listed=True) for text in held), empty
+    ),
+    'string': lambda held, column, empty: TextOneOf(column, tuple(_hooked(column, text) for text in held), empty),
+}
 
 
 def _alternatives(pattern: str) -> list[str] | None:
@@ -1928,46 +1995,40 @@ def _alternatives(pattern: str) -> list[str] | None:
     (``^a|b$`` anchors each value at one end only), and a backslash escapes only a character of PRD-F19's set
     (``\\d`` is a class, not the letter d). An alternative that holds nothing is the value ``''``, which means
     empty (PRD-F17): ``^(|a)$``, ``a|``, ``^()$``, ``^$``, a bare ``|``."""
-    body, alone = _unanchored(pattern)
-    return _split_on_bars(body, alone)
-
-
-def _unanchored(pattern: str) -> tuple[str, bool]:
-    """``pattern`` without its anchors and the group inside them, and whether it is anchored without a group, which
-    holds one value."""
     # A `$` at the end is taken for the anchor also after a backslash: after escaped backslashes it is one (the
     # value `C:\` is written `^C:\\$`), and were it escaped itself, what is left would end in a lone backslash,
     # which `_split_on_bars` refuses, as it refuses the unanchored `^`
     if not (pattern.startswith('^') and pattern.endswith('$')):
-        return pattern, False
+        return _split_on_bars(pattern, _BAR)
     body = pattern[1:-1]
     if body.startswith('(') and body.endswith(')'):
-        return body[1:-1], False
-    return body, True
+        return _split_on_bars(body[1:-1], _BAR)
+    return _split_on_bars(body, None)  # anchored without a group, it holds one value
 
 
-#: One character of a categorical regex: an escaped one (group 1) or any other (group 2), a lone final backslash too
-_REGEX_TOKEN = re.compile(r'\\(.)|(.)', re.DOTALL)
+#: One token of a categorical regex: an escaped character (its group holds the character) or any other character, a
+#: lone final backslash too
+_REGEX_TOKEN = re.compile(r'\\(.)|.', re.DOTALL)
 
 
-def _split_on_bars(body: str, alone: bool) -> list[str] | None:
+def _split_on_bars(body: str, bar: str | None) -> list[str] | None:
     """The values ``body`` holds, split at each bar that is not escaped, in one pass; None for a backslash at the end or
     before a character PRD-F19 does not allow, for any other regex character that is not escaped, and for a bar where
-    ``alone`` says there is one value. What decides the answer is kept and nothing more, so a long regex costs no more
-    than its length (PRD-P22): no more than ``MAX_LIST_VALUES`` + 1 values, which the list's bound refuses, and of a
-    value its first ``MAX_VALUE_LENGTH`` + 1 characters, which the length's bound refuses, and every control character
-    after them, which comes first (PRD-E3)."""
+    ``bar`` is None, which says there is one value (else it is ``_BAR``). What decides the answer is kept and nothing
+    more, so a long regex costs no more than its length (PRD-P22): no more than ``MAX_LIST_VALUES`` + 1 values, which
+    the list's bound refuses, and of a value its first ``MAX_VALUE_LENGTH`` + 1 characters, which the length's bound
+    refuses, and every control character after them, which comes first (PRD-E3)."""
     values: list[str] = []
     current: list[str] = []
     for found in _REGEX_TOKEN.finditer(body):
-        char = _literal(found)
-        if char is None or (char == _BAR and alone):
+        char = _literal(found, bar)
+        if char is None:
             return None
         if char == _BAR:
             _keep(values, current)
             current = []
-        elif len(current) <= MAX_VALUE_LENGTH or has_control_character([char]):
-            current.append(char)
+        else:
+            _add(current, char)
     _keep(values, current)
     return values
 
@@ -1976,20 +2037,26 @@ def _split_on_bars(body: str, alone: bool) -> list[str] | None:
 _BAR = '||'
 
 
-def _literal(found: re.Match[str]) -> str | None:
-    """The character a token of a categorical regex stands for, ``_BAR`` for a bar that is not escaped, or None for one
+def _literal(found: re.Match[str], bar: str | None) -> str | None:
+    """The character a token of a categorical regex stands for, ``bar`` for a bar that is not escaped, or None for one
     that makes it no categorical regex: an escape PRD-F19 does not allow, a final backslash, another special one."""
-    escaped, char = cast('tuple[str | None, str | None]', found.groups())
+    escaped = cast('str | None', found[1])
     if escaped is not None:
         return escaped if escaped in _REGEX_ESCAPED else None
-    if char == '\\' or char is None:
-        return None
-    if char in _REGEX_SPECIAL:
-        return _BAR if char == '|' else None
-    return char
+    char = found[0]
+    if char == '|':
+        return bar
+    return None if char in _REGEX_SPECIAL else char
 
 
 def _keep(values: list[str], current: list[str]) -> None:
     """Keep the value ``current`` holds, unless the list already holds one more than its bound, which refuses it."""
     if len(values) <= MAX_LIST_VALUES:
         values.append(''.join(current))
+
+
+def _add(current: list[str], char: str) -> None:
+    """Add ``char`` to the value ``current`` holds, unless it already holds one more character than its bound, which
+    refuses it; a control character is added always, since its refusal comes first."""
+    if len(current) <= MAX_VALUE_LENGTH or has_control_character([char]):
+        current.append(char)
