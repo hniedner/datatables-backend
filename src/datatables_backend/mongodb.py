@@ -105,6 +105,7 @@ from .cache import lists_of
 from .cache import require_sync_store
 from .columns import Column
 from .columns import ColumnType
+from .columns import folds
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
@@ -982,12 +983,6 @@ def _and(clauses: Sequence[_Query]) -> _Query:
     return {'$and': list(clauses)} if clauses else {}
 
 
-def _folds(column: Column) -> bool:
-    """Whether an exact match ignores case: not when the column is declared ``fold_case=False`` (a SearchPanes
-    selection is too, PRD-F47) or a hook transforms what is searched for (PRD-D21, PRD-F9)."""
-    return column.fold_case and column.search_value is None
-
-
 def _pattern(value: str, *, start: bool, end: bool) -> str:
     """``value`` as a pattern that matches it and nothing else, anchored at the ``start`` and the ``end`` of the whole
     string by ``\\A`` and ``\\z``: ``^``, ``$`` and ``\\Z`` also match at a line's end (MEASURED 2026-12-17). Python's
@@ -1151,7 +1146,7 @@ def _equals_clause(node: AnyEquals) -> _Query:
             return _number_equals(field, node.value)
         case 'boolean':
             return {field: {'$eq': node.value}}
-        case 'string' if _folds(node.column):
+        case 'string' if folds(node.column):
             return _matches(field, str(node.value), start=True, end=True)
         case 'string':  # the hook's result, or the text, as it is (PRD-D15, PRD-D21)
             return {field: {'$eq': node.value}}
@@ -1175,7 +1170,7 @@ def _listed(node: AnyOneOf) -> list[_Query]:
             return [_days_clause(field, *day_bounds(day)) for day in node.values]
         case 'number':
             return [_number_in(field, node.values)]
-        case 'string' if _folds(node.column):
+        case 'string' if folds(node.column):
             return [{field: {'$in': [Regex(_pattern(str(value), start=True, end=True), 'i') for value in node.values]}}]
         case _:
             return [{field: {'$in': list(node.values)}}]

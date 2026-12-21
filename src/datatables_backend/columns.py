@@ -70,6 +70,13 @@ class Column:
         return self.field or self.name
 
 
+def folds(column: Column) -> bool:
+    """Whether an exact match on the column ignores case, as far as the declaration says: not when it is declared
+    ``fold_case=False`` (a SearchPanes selection too, PRD-F47) or a hook transforms what is searched for, whose result
+    is then sent plain and the source decides (PRD-D21, PRD-F9). A backend adds what its source's type says."""
+    return column.fold_case and column.search_value is None
+
+
 type Distance = Literal['cosine', 'l2', 'inner_product']
 
 #: The distances a vector column is compared by (PRD-D25), the library's names for pgvector's ``<=>``, ``<->``, ``<#>``

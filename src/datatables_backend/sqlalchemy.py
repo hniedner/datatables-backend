@@ -177,6 +177,7 @@ from .cache import require_sync_store
 from .columns import Column  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
 from .columns import FullTextSearch  # run time, as Column
 from .columns import VectorSearch  # run time, as Column
+from .columns import folds
 from .opensearch import IndexColumn  # loads no OpenSearch client library
 from .protocol import ALL_ROWS
 from .protocol import DTParams
@@ -2972,7 +2973,7 @@ def _folds(declared: Column, column: _Expr) -> bool:
     A column with a type of its own (a ``TypeDecorator``, SQLAlchemy's ``Uuid``) is never folded: such a type
     converts values and compares them in its own way, which a fold would bypass. Neither is an expression declared
     without a type, which the library cannot know to be text."""
-    return declared.fold_case and declared.search_value is None and isinstance(column.type, (String, *_NO_TEXT))
+    return folds(declared) and isinstance(column.type, (String, *_NO_TEXT))
 
 
 #: The SQL types of a column that holds no text and has no conversion of its own: a number, a boolean, a date or a time,

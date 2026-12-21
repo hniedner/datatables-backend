@@ -125,10 +125,3 @@ def describe(column: Column) -> Capabilities:
     kind = type_of(column)
     orderable = can_sort(column) if column.orderable is None else column.orderable
     return Capabilities(kind, orderable, searched=kind == 'string', whole_string=can_sort(column))
-
-
-def folds_case(column: Column) -> bool:
-    """Whether an exact match on a string column ignores case: not when it is declared ``fold_case=False`` or a hook
-    transforms what is searched for. The query is then sent plain, and the field's mapping decides (PRD-D21,
-    PRD-F9)."""
-    return column.fold_case and column.search_value is None

@@ -27,8 +27,8 @@ from .._plan import TextOneOf
 from .._plan import by_kind
 from .._plan import day_bounds
 from .._plan import mistake
+from ..columns import folds
 from .columns import IndexColumn
-from .columns import folds_case
 from .columns import keyword_field
 from .columns import text_kind
 from .columns import type_of
@@ -159,7 +159,7 @@ def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = Fa
 
 def _term(column: Column, field: str, value: str) -> Query:
     """The whole string equals ``value``, in any case where the column folds."""
-    if not folds_case(column):
+    if not folds(column):
         return {'term': {field: value}}
     return _regexp(field, '', value, '') or {'term': {field: {'value': value, 'case_insensitive': True}}}
 
@@ -365,7 +365,7 @@ def _one_of(node: AnyOneOf) -> Query:
         return any_of([*days, *missing])
     # The plan lets no list of values through on analysed text (PRD-D19), only an all-empty one, which names no field
     field = keyword_field(column)
-    if field is not None and node.type == 'string' and folds_case(column):
+    if field is not None and node.type == 'string' and folds(column):
         # A terms query takes no case_insensitive, so a list of strings is one term query for each value
         return any_of([*(_term(column, field, str(value)) for value in node.values), *missing])
     clauses: list[Query] = [
