@@ -1345,7 +1345,7 @@ async def test_a_cached_list_is_read_once_per_scope_collection_and_database_and_
     assert answers[0].searchPanes is not None
     assert pane_options(answers[1], 'name') == {'Bo': (2, 2), 'a<b': (2, 2), 'ann': (1, 1), None: (3, 3)}
     counted = database('sync', groups=answering(LIST_ANSWERS, {'name': [group('Bo', 1)]}))
-    asked = request('name', searchPanes={'name': ['Bo']}, **CASCADE)  # not last: counted under its own selection
+    asked = request('name', searchPanes={'name': ['Bo']}, searchPanesLast='name', **CASCADE)
     asked_again = request(
         'name', search={'value': 'x'}, searchPanes={'name': ['Bo']}, searchPanesLast='name', **CASCADE
     )

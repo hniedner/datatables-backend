@@ -8561,13 +8561,14 @@ def test_counts_are_read_on_every_request_and_attached_to_a_cached_list(session:
 async def test_the_async_fetch_reads_a_list_with_its_counts_and_keeps_it(async_session: AsyncSession):
     """SPEC-C19.9 through `fetch`, which reads and keeps its lists by its own lines: a filtered request with `cascade`
     reads `colour` with its counts and `active` (two statements each) and keeps the lists, so the unfiltered request
-    after it reads none; a column the cache holds as over the cap is neither read nor counted. How each list is grouped
-    is the test of SPEC-R8.14 beside the one of the counts read only when they can differ."""
+    after it reads none; a column the cache holds as over the cap is neither read nor counted. Only `colour`'s list is
+    joined with its counts: `active`'s own selection is the request's only filter, so its counts are its totals."""
     await async_session.execute(people.insert(), ITEM_ROWS)
     table = item_table(options=('colour', 'active'), options_cache=OptionsCache(ttl=60))
     body: dict[str, Any] = {'searchPanes': {'active': ['true']}, 'searchPanesLast': 'active'}
     counted, read = await async_lists_read(async_session, table, modes=CASCADE, **body)
     assert len(read) == 4
+    assert sum('JOIN' in statement.upper() for statement in read) == 1, read
     assert {entry['value']: entry['count'] for entry in listed(counted)['active']} == {'false': 1, 'true': 2, None: 1}
     _, unfiltered_read = await async_lists_read(async_session, table, modes=CASCADE)
     assert unfiltered_read == []
