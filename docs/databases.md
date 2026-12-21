@@ -1571,7 +1571,7 @@ with Elasticsearch's answers.
   are no Serverless or Elastic Cloud deployment. A cross-cluster answer that reports a remote cluster failed,
   answered in part or still running (`_clusters.failed`, `partial`, `running`), or fewer clusters `successful` than
   its `total`, is partial and raises `PartialResultError`, as a skipped one does on both servers (READ,
-  `opensearch.py`'s `_lost_clusters`; pinned by `tests/test_opensearch.py` with a recorded answer).
+  `_opensearch/clients.py`'s `_lost_clusters`; pinned by `tests/test_opensearch.py` with a recorded answer).
 - **How it is known:** unknown, beyond the recorded answer.
 - **Requirement:** PRD-L1, PRD-E9.
 

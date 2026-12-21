@@ -18,8 +18,6 @@ if TYPE_CHECKING:
 #: The prefix of the name of each key's clause of a ranked list (PRD-F48), followed by the key's place: a hit's
 #: ``matched_queries`` names the keys the cluster matched it with, which rank it (PRD-O9)
 _RANKED_NAME = 'datatables_backend.ranked.'
-
-
 #: The whole-number kinds a key column of a ranked list may declare, each with its own range, outside which no key can
 #: match (PRD-F48). Not ``_NUMBER_BOUNDS``, which gives ``byte`` and ``short`` the range a filter's number is refused
 #: beyond

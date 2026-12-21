@@ -1,0 +1,234 @@
+"""Search by meaning, the request side: a query vector's draw and a query text's half (PRD-F49, PRD-F50, PRD-D26)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import cast
+
+from .._plan import vector_declaration
+from ..columns import FullTextSearch
+from ..columns import VectorSearch
+from .columns import DOCUMENT_ID
+from .query import Query
+from .query import all_of
+
+#: A draw: the search of the nearest documents, and with a query text the search of its matches, whose ids are fused
+#: with the nearest ones (PRD-F50)
+type Draw = tuple[Query, Query | None]
+
+
+@dataclass(frozen=True)
+class Vector:
+    """A query vector as floats, with the table's declaration (``query_vector``)."""
+
+    declaration: VectorSearch
+    floats: tuple[float, ...]
+    #: The client is elasticsearch-py's: the draw takes Elasticsearch's form (``_knn``)
+    elastic: bool
+    #: The nested field that holds the vectors (PRD-D26), else None
+    nested: str | None = None
+
+
+@dataclass(frozen=True)
+class Nearest:
+    """A query vector's draw (PRD-F49, decision 029): the search of the nearest documents under the request's filters,
+    ``within``, under which the page and the counts find its hits' ids again, and the draw of the pane
+    ``searchPanesLast`` names (PRD-R8)."""
+
+    draw: Draw
+    within: Query
+    #: The rows come in the draw's order (PRD-O10): no order applies
+    by_rank: bool
+    #: The pane's key, its own draw and the filters it is drawn under (the request's without its selection); None when
+    #: the request names no listed pane holding a value
+    last: tuple[str, Draw, Query] | None
+
+
+#: What loses a nearest document between the draw and the page (``lost_rows``)
+LOST_DOCUMENTS = 'a document changed or was deleted between the draw and the page.'
+
+
+def engine_vector(vector_search: object, window: int) -> VectorSearch | None:
+    """A search engine's ``vector_search``, a ``VectorSearch`` it takes, or None (PRD-D25).
+
+    Raises:
+        TypeError: it is neither.
+        ValueError: it sets what the engine has not (``_engine_refusals``).
+    """
+    declaration = vector_declaration(vector_search)
+    if declaration is not None and (found := _engine_refusals(declaration, window)):
+        raise ValueError(
+            f'vector_search does not fit a search engine: {"; ".join(found)}. Pass VectorSearch(field, dimensions, '
+            'distance=..., top_k=...) naming the knn_vector field, with a top_k of at most max_result_window.'
+        )
+    return declaration
+
+
+def _engine_refusals(declaration: VectorSearch, window: int) -> list[str]:
+    """What a search engine's table refuses in ``declaration``, each with its reason (PRD-D25): SQL's exact side and
+    pgvector's settings, the document id, and a draw larger than a search reads."""
+    found = (
+        (
+            declaration.max_exact_rows is not None,
+            'max_exact_rows is set, and the engine answers the nearest documents at every size, with no exact side',
+        ),
+        (declaration.extension_schema is not None, "extension_schema is set, and it names pgvector's schema"),
+        (declaration.vector_type != 'vector', f"vector_type is '{declaration.vector_type}', a type of pgvector's"),
+        (declaration.field == DOCUMENT_ID, 'field is _id, the document id, which holds no vector'),
+        (
+            declaration.top_k > window,
+            f'top_k is {declaration.top_k}, above max_result_window, {window}, the most hits a search reads',
+        ),
+    )
+    return [reason for refused, reason in found if refused]
+
+
+def _draw_body(vector: Vector, query: Query, key: list[Query]) -> Query:
+    """The search of a query vector's nearest documents under ``query`` (PRD-F49, decision 029): one query-level
+    ``knn`` clause of ``k`` = ``top_k`` with the filters inside it (none when nothing filters), sorted by the score and
+    then the key, which orders ties (measured in 219 of 219 runs); no ``_source``, as only the ids are read, and no
+    total, which counts about ``k`` per shard."""
+    return {
+        'size': vector.declaration.top_k,
+        **_knn(vector, query),
+        'sort': [{'_score': {'order': 'desc'}}, *key],
+        '_source': False,
+        'track_total_hits': False,
+    }
+
+
+def _knn(vector: Vector, query: Query) -> Query:
+    """A draw's ``knn`` clause in its engine's form, with the filters inside it: OpenSearch's query-level ``knn``
+    {field: {vector, k, filter}}, Elasticsearch's top-level ``knn`` {field, query_vector, k, num_candidates, filter}
+    (decision 029)."""
+    declaration = vector.declaration
+    knn: Query = {'k': declaration.top_k}
+    if query != all_of(()):
+        knn['filter'] = query
+    if vector.elastic:
+        candidates = {'num_candidates': _candidates(declaration.top_k)}
+        return {'knn': {'field': declaration.field, 'query_vector': list(vector.floats), **candidates, **knn}}
+    clause: Query = {'knn': {declaration.field: {'vector': list(vector.floats), **knn}}}
+    if vector.nested is None:
+        return {'query': clause}
+    # without the wrapper OpenSearch answers a nested field's knn with no hit and no error (MEASURED, #601)
+    return {'query': {'nested': {'path': vector.nested, 'score_mode': 'max', 'query': clause}}}
+
+
+def check_nested(nested_vectors: object, vector_search: VectorSearch | None) -> str | None:
+    """``nested_vectors``, the nested field ``vector_search``'s field is under, or None (PRD-D26).
+
+    Raises:
+        TypeError: it is no ``str``, or it is set without ``vector_search``.
+        ValueError: it is empty, or the field is not under it.
+    """
+    if nested_vectors is None:
+        return None
+    if not isinstance(nested_vectors, str):
+        raise TypeError(f'nested_vectors must be a str, not {type(nested_vectors).__name__}: name the nested field.')
+    if vector_search is None:
+        raise TypeError(
+            'nested_vectors names where the vectors of vector_search are, and vector_search is not set: pass '
+            "vector_search=VectorSearch('chunks.embedding', dimensions) with nested_vectors='chunks'."
+        )
+    return _under_nested(nested_vectors, vector_search)
+
+
+def _under_nested(nested_vectors: str, vector_search: VectorSearch) -> str:
+    """``nested_vectors``, when ``vector_search``'s field is under it (PRD-D26).
+
+    Raises:
+        ValueError: it is empty, or the field is not under it.
+    """
+    if not nested_vectors:
+        raise ValueError("nested_vectors is empty: name the nested field that holds the vectors, as 'chunks'.")
+    if not vector_search.field.startswith(f'{nested_vectors}.'):
+        raise ValueError(
+            f'vector_search names {vector_search.field}, which is not under nested_vectors {nested_vectors}: name the '
+            f"vector field by its full path in the nested field, as '{nested_vectors}.embedding'."
+        )
+    return nested_vectors
+
+
+def engine_full_text(
+    full_text_search: object, vector_search: VectorSearch | None
+) -> FullTextSearch[Mapping[str, object]] | None:
+    """A search engine's ``full_text_search``, checked once with a text of its own, or None (PRD-F50).
+
+    Raises:
+        TypeError: it is no ``FullTextSearch``, it is declared without ``vector_search``, or its ``query`` raises or
+            returns no mapping.
+    """
+    if full_text_search is None:
+        return None
+    if not isinstance(full_text_search, FullTextSearch):
+        raise TypeError(
+            f'full_text_search must be a FullTextSearch, not {type(full_text_search).__name__}: pass '
+            "FullTextSearch(query), query building a query from the text, such as {'match': {'title': text}}."
+        )
+    if vector_search is None:
+        raise TypeError(
+            'full_text_search is fused with the nearest rows of a query vector: build the table with vector_search too.'
+        )
+    declared = cast('FullTextSearch[Mapping[str, object]]', full_text_search)
+    _ = text_query(declared, 'text')
+    return declared
+
+
+def text_query(full_text: FullTextSearch[Mapping[str, object]], text: str) -> Query:
+    """The app's query of ``text`` (PRD-F50); no message shows it or what the callable returned.
+
+    Raises:
+        TypeError: the callable raises or returns no mapping.
+    """
+    try:
+        built = cast('object', full_text.query(text))  # the app's callable may return anything
+    except Exception as error:
+        raise TypeError(
+            f"full_text_search's query raised {type(error).__name__} when it was called with a text: build a query "
+            "from it, such as {'match': {'title': text}}."
+        ) from error
+    if not isinstance(built, Mapping):
+        raise TypeError(
+            f"full_text_search's query returned a {type(built).__name__}, and it returns a query, a mapping such as "
+            "{'match': {'title': text}}."
+        )
+    return dict(cast('Mapping[str, object]', built))
+
+
+def draw_of(vector: Vector, matched: Query | None, query: Query, key: list[Query]) -> Draw:
+    """The draw under ``query``: the nearest documents' search, and with the app's query of a text (``matched``) the
+    search of its matches (``_text_body``), built from one call of the app's callable per request."""
+    nearest = _draw_body(vector, query, key)
+    return nearest, None if matched is None else _text_body(matched, query, key, vector.declaration.top_k)
+
+
+def _text_body(matched: Query, query: Query, key: list[Query], top_k: int) -> Query:
+    """The search of a query text's matches under ``query``, the request's filters (PRD-F50): the app's query in
+    ``bool.must``, so that only it scores, and the filters in ``bool.filter`` (none when nothing filters), the best
+    ``top_k`` by the score and then the key, with no ``_source`` and no total, as the draw's."""
+    combined: Query = {'must': [matched]}
+    if query != all_of(()):
+        combined['filter'] = [query]
+    return {
+        'size': top_k,
+        'query': {'bool': combined},
+        'sort': [{'_score': {'order': 'desc'}}, *key],
+        '_source': False,
+        'track_total_hits': False,
+    }
+
+
+def _candidates(top_k: int) -> int:
+    """Elasticsearch's ``num_candidates`` for a draw of ``top_k``: twice it, at least 100 and at most 10,000, as the
+    spike measured (recall 0.96 to 1.0; decision 029), where Elasticsearch's own default is 1.5 times ``k``."""
+    return min(max(2 * top_k, 100), 10_000)
+
+
+def within_ids(ids: Sequence[str], query: Query) -> Query:
+    """The documents of a draw whose ids are ``ids``, found again under ``query``, the filters they were drawn under,
+    so that a document of another index that shares an id, one outside the scope among them, never comes back
+    (PRD-F49)."""
+    return {'bool': {'filter': [{'ids': {'values': list(ids)}}, query]}}
