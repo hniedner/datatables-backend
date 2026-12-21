@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 from typing import TypedDict
 from typing import cast
 
-from .._plan import Counted
-from .._plan import kept_list
+from .._lists import Counted
+from .._lists import kept_list
 from ..cache import KeptList
 from ..protocol import PartialResultError
 from .columns import keyword_field

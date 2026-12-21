@@ -38,6 +38,11 @@ go first (they have no dependence on the plan's node types).
 still each within the complexity limit, so the reason above holds; it is split when a change pushes one function past
 what a reviewer can hold in mind, with the parsers first.
 
+**Revisited (2026-12-21).** "The owner decided this on 2026-12-21, through the advisor: the two sections of `_plan.py`
+that `plan()` never calls may leave it. This replaces his "leave _plan.py whole" of 2026-11-23 for these two sections
+only." (#652.) At 2,544 lines, the search-by-meaning helpers (`ranked_key_column` to `_real_number`) moved to `_meaning`
+and the option lists to `_lists`, unchanged; both import from `_plan` and `_plan` imports from neither.
+
 ## Decision 2: the public constructors keep their options as keywords
 
 `SQLTable.__init__` and `SearchTable.__init__` have more than five arguments (`PLR0913`), so each carries one `noqa`.

@@ -85,7 +85,7 @@ repos:
       - id: complexity
         name: every block of the package at grade A but the excluded modules' (xenon)
         entry: uv run --frozen xenon --max-absolute A --max-modules A --max-average A
-        args: [--exclude, '*/sqlalchemy.py,*/_plan.py', src/datatables_backend]
+        args: [--exclude, '*/sqlalchemy.py,*/_plan.py,*/_meaning.py,*/_lists.py', src/datatables_backend]
         language: system
         files: ^src/
         pass_filenames: false
