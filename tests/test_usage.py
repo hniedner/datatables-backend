@@ -1,12 +1,14 @@
 """docs/usage.md's route without FastAPI runs as written: it is the whole route for every other framework, so a renamed
 export or a changed refusal fails here. The block runs on SQLite (sync), with the table it calls `users` supplied.
-Its DuckDB route in an async app runs too, where the `duckdb` group is installed."""
+Its DuckDB route in an async app runs too, where the `duckdb` group is installed, and so does its function for a caller
+without a DataTables client, on SQLite and, with a vector, through sqlite-vec."""
 
 import asyncio
 from collections.abc import Iterator
 import json
 from pathlib import Path
 import re
+import struct
 from typing import Any
 from urllib.parse import urlencode
 
@@ -15,8 +17,11 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from datatables_backend import Column
+from datatables_backend import VectorSearch
 from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
+
+from .conftest import VecEngines
 
 USAGE = (Path(__file__).parents[1] / 'docs' / 'usage.md').read_text()
 SECTION = USAGE.split('## A route without FastAPI\n', 1)[1].split('\n## ', 1)[0]
@@ -235,3 +240,89 @@ def test_the_ranked_route_embeds_no_text_without_a_word_or_past_the_bound(ranked
     answer, calls = ranked_answer(search={'value': 'x' * 256})
     assert answer['errorCode'] == 'value_too_long'
     assert calls == []
+
+
+CALLER_SECTION = USAGE.split('## A table called from your own code\n', 1)[1].split('\n## ', 1)[0]
+(CALLER_BLOCK,) = re.findall(r'```python\n(.*?)```', CALLER_SECTION, re.DOTALL)
+#: Five documents of tenant 1 and one of tenant 2, each with its title and a 2-dimensional vector; under `'l2'` to
+#: `[5, 0]` tenant 1's are nearest in the order 3, 1, 5, 4, 2, which is not the key's, and tenant 2's is nearer still
+DOCUMENTS = [
+    (1, 1, 'Annual report', (4.0, 0.0)),
+    (2, 1, 'Board minutes', (1.0, 0.0)),
+    (3, 1, 'Quarterly report', (5.0, 0.0)),
+    (4, 1, 'Travel policy', (2.0, 0.0)),
+    (5, 1, 'Report archive', (3.0, 0.0)),
+    (6, 2, 'Annual report', (5.0, 0.0)),
+]
+
+
+def list_documents(engine: sa.Engine) -> Any:
+    """docs/usage.md's `list_documents` as written, for tenant 1, on `DOCUMENTS` in a table made on ``engine``, with
+    `top_k` 3: each call opens a session of its own."""
+    metadata = sa.MetaData()
+    documents_table = sa.Table(
+        'documents',
+        metadata,
+        sa.Column('id', sa.Integer, primary_key=True, autoincrement=False),
+        sa.Column('tenant_id', sa.Integer),
+        sa.Column('title', sa.String),
+        sa.Column('embedding', sa.LargeBinary),
+    )
+    metadata.create_all(engine)
+    rows = [
+        {'id': key, 'tenant_id': tenant, 'title': title, 'embedding': struct.pack('2f', *vector)}
+        for key, tenant, title, vector in DOCUMENTS
+    ]
+    with engine.begin() as connection:
+        connection.execute(sa.insert(documents_table), rows)
+    documents = SQLTable(
+        documents_table,
+        [Column('id'), Column('title')],
+        vector_search=VectorSearch('embedding', 2, distance='l2', top_k=3),
+    )
+    scope: dict[str, Any] = {'__name__': 'tools', 'documents_table': documents_table, 'documents': documents}
+    exec(compile(CALLER_BLOCK, 'docs/usage.md', 'exec'), scope)  # noqa: S102
+
+    def call(**arguments: Any) -> dict[str, Any]:
+        with Session(engine) as session:
+            return scope['list_documents'](session, 1, **arguments)
+
+    return call
+
+
+def test_the_recipe_without_a_client_pages_filters_the_tenants_rows_and_returns_a_refusal_as_its_error():
+    """docs/usage.md's function for a caller without DataTables, as written, on SQLite: `offset` and `limit` page the
+    tenant's rows by the key, `total` counts the matches, a title filter keeps the tenant's matching rows only, and a
+    filter past the 255 code points comes back as the error and its code. Catches a recipe whose `start` and `length`
+    are swapped or whose `total` is `recordsTotal` (the filtered call's total would be 5), one that drops the scope
+    (tenant 2's row), and one that reads a refusal as an empty page."""
+    engine = sa.create_engine('sqlite://', poolclass=sa.StaticPool)
+    call = list_documents(engine)
+    assert call(offset=1, limit=2) == {
+        'total': 5,
+        'rows': [{'id': 2, 'title': 'Board minutes'}, {'id': 3, 'title': 'Quarterly report'}],
+    }
+    assert call(title='report') == {
+        'total': 3,
+        'rows': [
+            {'id': 1, 'title': 'Annual report'},
+            {'id': 3, 'title': 'Quarterly report'},
+            {'id': 5, 'title': 'Report archive'},
+        ],
+    }
+    assert call(title='x' * 256) == {
+        'error': 'The search on "title" holds more than 255 characters. Shorten it to at most 255.',
+        'error_code': 'value_too_long',
+    }
+    engine.dispose()
+
+
+async def test_the_recipe_without_a_client_pages_the_tenants_nearest_rows_up_to_top_k(sqlite_vec: VecEngines):
+    """The same function with a vector, through sqlite-vec: the rows are tenant 1's `top_k` nearest, nearest first,
+    and `total` is `top_k`, not the tenant's five. Catches a recipe that sends an order (the page would follow the key:
+    3, 5), drops the scope (tenant 2's row would lead: 3, 1) or does not pass the vector (5 rows by the key)."""
+    call = list_documents(sqlite_vec.engine)
+    assert call(vector=[5.0, 0.0], offset=1, limit=5) == {
+        'total': 3,
+        'rows': [{'id': 1, 'title': 'Annual report'}, {'id': 5, 'title': 'Report archive'}],
+    }
