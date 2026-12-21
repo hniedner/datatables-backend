@@ -163,6 +163,7 @@ select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "A
 "tests/**" = ["S101", "PLR2004", "ARG", "E501", "PLC0415", "ANN401"]
 "examples/test_*.py" = ["S101", "PLR2004", "ANN401"]
 "scripts/trace_check.py" = ["T201"]
+"scripts/duplicate_check.py" = ["T201"]
 "scripts/check_commits.py" = ["S603", "S607", "T201"]
 "scripts/check_api.py" = ["S603", "S607", "T201"]
 "scripts/check_dist.py" = ["S603", "S607", "T201"]
