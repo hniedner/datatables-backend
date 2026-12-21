@@ -872,6 +872,37 @@ NEAR_ROWS = [item(key, 'blue', [4, key % 3, key % 2]) for key in range(7, 61)]
 
 
 @ON_PGVECTOR
+def test_no_statement_that_carries_the_query_vector_runs_twice_with_the_same_text(session: Session):
+    """PRD-F49, #609: a driver that prepares a statement it sees again (asyncpg always, psycopg 3 from its sixth
+    execution) lets PostgreSQL switch it to a generic plan after five custom ones, which never uses the HNSW index under
+    a scope (measured: 1,460 ms against 44). So the same request, the same vector and the same scope sent twice on one
+    connection, at or below `max_exact_rows` and above it, sends each statement that carries the vector with a text of
+    its own. Catches a draw whose text repeats, which a page, a sort or a filter
+    under one query vector sends over and over."""
+    from sqlalchemy import event
+
+    loaded(session, [*FAR_ROWS, *NEAR_ROWS])
+    sent: list[str] = []
+    engine = session.get_bind().engine
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        if '<=>' in statement:
+            sent.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        for options in ({}, {'max_exact_rows': 3}):
+            table = searching(top_k=3, **options)
+            params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+            for _ in range(2):
+                assert table.fetch_sync(params, session, **nearest(QUERY)).error is None
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    precondition(len(sent) >= 4, f'the requests sent {len(sent)} statements that carry the vector')
+    assert len(set(sent)) == len(sent), 'a statement that carries the query vector was sent twice with one text'
+
+
+@ON_PGVECTOR
 async def test_the_exact_side_finds_the_nearest_rows_a_forced_index_would_miss(
     session: Session, async_session: AsyncSession
 ):

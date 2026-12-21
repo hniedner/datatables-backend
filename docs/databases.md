@@ -185,6 +185,40 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   https://github.com/pgvector/pgvector/tree/v0.8.7#iterative-index-scans, opened 2026-12-20).
 - **Requirement:** PRD-O10.
 
+### A statement that carries a query vector holds a number no other request's holds
+
+- **What you see:** nothing; this is why the draw's `WHERE` ends with a condition such as `4611686018427387917 >= 0`,
+  a new number for each request (each process counts from a random start, so processes behind one pooler do not
+  repeat each other). PostgreSQL may run a prepared statement under a generic plan after five custom ones
+  (`plan_cache_mode = auto`, the default), and a draw's generic plan never uses an HNSW index under a filter and
+  parses the query vector's text once per row. Under SQLAlchemy, asyncpg prepares every statement and keeps up to
+  `prepared_statement_cache_size` (100) per connection, so the sixth run of one text can be generic; psycopg 3
+  prepares a statement once it has run `prepare_threshold` (5) times on a connection and keeps up to `prepared_max`
+  (100), so the eleventh can. With a number of its own, no draw's text is sent twice, so each is planned for its own
+  vector and filters; the planner folds the condition away, and SQLAlchemy's compiled cache keeps one entry, as the
+  number is written into the text only when the statement runs. Each draw takes one place in those driver caches, so
+  an app statement unused through the last 100 statements is prepared again (asyncpg) or counted from 0 again
+  (psycopg 3); under asyncpg a connection holds up to about 150 prepared statements, as SQLAlchemy prunes its cache
+  once it passes 150. Nothing is asked of the adopter: neither a cache size nor `plan_cache_mode` needs changing.
+- **Example:** one connection, three tenants' filters over 1,000,000 rows under an HNSW index, 16 requests each,
+  interleaved, so the tenants' draws shared one text: once that text ran generic, a tenant's draw took 1,446 ms on
+  asyncpg and 1,460 ms on psycopg 3 committing each request, against 38 and 44 ms under custom plans; the two other
+  tenants took 4,849 and 13,500 ms against 24 and 5. psycopg 3 never prepared a request that ended in a rollback.
+  Below `max_exact_rows`, the exact draw's generic plan took 29 ms against 6. With the number, over 500,000 rows,
+  every draw of 12 requests per tenant (3, 10 and 28 % of the rows, and none) ran a custom plan under both drivers,
+  with the HNSW index where the first requests used it: 15 and 7 ms where the generic plan took 2,345 and 6,642. A
+  `DjangoTable` sends the number in its text too, and Django prepares nothing unless its `OPTIONS` set
+  `prepare_threshold`.
+- **How it is known:** the generic plans and their timings are MEASURED (pgvector 1.0.0, PostgreSQL 18, counted by
+  `pg_prepared_statements`' `generic_plans` and `custom_plans` and read from `auto_explain`, 2026-12-20, #609), and
+  so are one compiled-cache entry and one `pg_stat_statements` entry for each form of the draw; that each draw's text is new is
+  pinned by `tests/test_sql_vector.py`
+  (`test_no_statement_that_carries_the_query_vector_runs_twice_with_the_same_text`) in CI's PostgreSQL jobs with
+  pgvector. The drivers' defaults are documented in their source: SQLAlchemy's asyncpg dialect
+  (https://docs.sqlalchemy.org/en/20/dialects/postgresql.html#prepared-statement-cache) and psycopg's
+  `PrepareManager` (https://www.psycopg.org/psycopg3/docs/advanced/prepare.html), read 2026-12-20.
+- **Requirement:** PRD-F49.
+
 ### A nearest row the page cannot find again is logged as lost
 
 - **What you see:** a search by meaning runs two statements: the draw finds the nearest rows' keys, and the page reads
