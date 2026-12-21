@@ -1,0 +1,513 @@
+"""What ``DjangoTable`` allows of a model, its columns, its annotations and the QuerySet of a request."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from collections.abc import Sequence
+import inspect
+from typing import TYPE_CHECKING
+from typing import cast
+
+from django.core.exceptions import FieldDoesNotExist
+from django.core.exceptions import FieldError
+from django.db.models import Aggregate
+from django.db.models import Expression
+from django.db.models import Field
+from django.db.models import ForeignObject
+from django.db.models import ForeignObjectRel
+from django.db.models import ManyToOneRel
+from django.db.models import Model
+from django.db.models import QuerySet
+from django.db.models import Subquery
+from django.db.models.expressions import Col
+from sqlalchemy import Column as SQLColumn
+from sqlalchemy import MetaData
+from sqlalchemy import Table
+from sqlalchemy import and_
+from sqlalchemy import false
+from sqlalchemy import literal
+from sqlalchemy.types import NullType
+
+from .._plan import full_text_declaration
+from ..columns import Column
+from ..columns import FullTextSearch
+from ..columns import VectorSearch
+from ..protocol import SchemaError
+from ..sqlalchemy import ChildVectors
+from .source import KEY
+from .source import TEXT_MATCH
+from .source import TEXT_SCORE
+from .source import DjangoQuery
+from .source import Selected
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from sqlalchemy import ColumnElement
+    from sqlalchemy import FromClause
+
+_REPEATS = (
+    'The QuerySet joins over a many-valued relation, so it can repeat rows: add .distinct() to it, or filter with '
+    'Exists() instead of across the relation.'
+)
+
+
+def check_full_text(full_text_search: object, vector_search: object) -> FullTextSearch[tuple[object, object]] | None:
+    """``full_text_search``, a ``FullTextSearch`` beside a vector declaration, or None (PRD-F50).
+
+    Raises:
+        TypeError: it is no ``FullTextSearch``, or it is declared without ``vector_search``.
+    """
+    declared = full_text_declaration(full_text_search, vector_search, '(match condition, score) from the text.')
+    return cast('FullTextSearch[tuple[object, object]] | None', declared)
+
+
+def django_pair(built: object) -> tuple[object, object]:
+    """The app's query's answer as a pair of Django expressions (PRD-F50); no message shows it.
+
+    Raises:
+        TypeError: it is no pair.
+    """
+    kind = type(built).__name__
+    pair: tuple[object, ...] = cast('tuple[object, ...]', built) if isinstance(built, tuple) else ()
+    if len(pair) != 2:  # noqa: PLR2004  # a pair
+        raise TypeError(
+            f"full_text_search's query returned a {kind}, and it returns a pair of Django expressions: "
+            "(match condition, score), such as (Q(search_vector=query), SearchRank('search_vector', query))."
+        )
+    return pair[0], pair[1]
+
+
+def _never_read(_: object) -> tuple[ColumnElement[bool], ColumnElement[object]]:
+    return false(), literal(0)
+
+
+#: The full-text search of a request whose text the search text's reading refuses (``refused_query_text``): SQLTable
+#: answers the mistake before any statement runs, so this pair is never read
+REFUSED_TEXT = FullTextSearch(_never_read)
+
+
+def selected_text(
+    source: FromClause, texts: FromClause
+) -> FullTextSearch[tuple[ColumnElement[bool], ColumnElement[object]]]:
+    """The query text's match condition and score as ``texts`` selects them by the key of ``source``'s rows, for
+    ``SQLTable``'s full-text search: the text is bound in Django's SQL already, so the bind parameter ``SQLTable``
+    passes is not read."""
+    # The column bare, not `IS true`: PostgreSQL pulls the subquery up, and `(tsv @@ q) IS TRUE` is no clause a GIN
+    # index serves, where `tsv @@ q` is (MEASURED on PostgreSQL 18, docs/databases.md)
+    match = and_(texts.c[KEY] == source.c[KEY], cast('ColumnElement[bool]', texts.c[TEXT_MATCH]))
+    score = cast('ColumnElement[object]', texts.c[TEXT_SCORE])
+
+    def selected(_: object) -> tuple[ColumnElement[bool], ColumnElement[object]]:
+        return match, score
+
+    return FullTextSearch(selected)
+
+
+def check_store(total_cache: object) -> None:
+    """Raise ``TypeError`` for an ``AsyncTotalStore``: ``fetch`` runs ``fetch_sync`` in a thread, which cannot await
+    it."""
+    if any(inspect.iscoroutinefunction(getattr(total_cache, method, None)) for method in ('get', 'put')):
+        raise TypeError(
+            'total_cache is an AsyncTotalStore, which DjangoTable cannot await: its fetch runs fetch_sync in a worker '
+            "thread, as Django's ORM runs. Pass a TotalStore, such as TotalCache(ttl=...)."
+        )
+
+
+def annotated_fields(model: type[Model], annotations: Mapping[str, Expression]) -> dict[str, Field[object, object]]:
+    """The output field of each of ``annotations``.
+
+    Raises:
+        SchemaError: an annotation cannot be selected, or one reads across a many-valued relation without
+            aggregating it, which repeats the rows (``.distinct()`` cannot help: the related values differ).
+    """
+    if not annotations:
+        return {}
+    try:
+        query = cast('DjangoQuery', cast('object', model._default_manager.annotate(**annotations).query))
+        fields = {name: cast('Selected', query.annotations[name]).output_field for name in annotations}
+    except (FieldError, ValueError) as found:  # ValueError: a name that is a field's
+        raise SchemaError(f'The annotations cannot be selected: {found}') from None
+    _check_annotations_repeat(query, annotations)
+    return fields
+
+
+def _check_annotations_repeat(query: DjangoQuery, annotations: Mapping[str, Expression]) -> None:
+    """Raise ``SchemaError`` when ``annotations``, selected in ``query``, read across a many-valued relation without
+    aggregating it, which repeats the rows."""
+    if (
+        any(reads_across(query, annotation) for annotation in query.annotations.values())
+        if query.group_by is not None  # an aggregate among them groups by the others
+        else _repeats_rows(query)
+    ):
+        named = ', '.join(f'{name}={expression}' for name, expression in annotations.items())
+        raise SchemaError(
+            f'An annotation reads across a many-valued relation, so it repeats rows ({named}): aggregate the '
+            'related values (Count, ArrayAgg, StringAgg), or select one of them with a Subquery.'
+        )
+
+
+def check_path(model: type[Model], column: Column, annotated: Mapping[str, Field[object, object]]) -> None:
+    """Raise ``SchemaError`` for a column whose ``field`` is no path of single-valued fields from ``model`` nor an
+    annotation, or that reads a field converting its values in Python, which the SQL the library runs does not."""
+    path = column.source
+    field = _path_field(model, f'The column "{column.name}"', path, annotated)
+    if hasattr(field, 'from_db_value'):  # Django's Field has none: a field class that defines or inherits one converts
+        raise SchemaError(
+            f'The column "{column.name}" reads {path!r}, whose values Django converts in Python (from_db_value), '
+            'which the table does not run: annotate it with a Cast to a plain type, or shape the value in RowHooks.'
+        )
+
+
+#: The shape of a path to child vectors, which each refusal of another shape names (PRD-D26)
+_CHILD_SHAPE = (
+    "name a reverse foreign key of the model to its primary key and the related model's vector field, as "
+    "'chunks__embedding'"
+)
+
+
+def _child_vectors(
+    model: type[Model], path: str, annotated: Mapping[str, Field[object, object]]
+) -> ChildVectors | None:
+    """The child vectors ``vector_search``'s ``path`` names (PRD-D26): a reverse foreign key of ``model`` to its
+    primary key and the related model's vector field, read as ``ChildVectors`` over the related model's table, its
+    ``parent_key`` the foreign key's column and its vector column under the path, which the WARNINGs name. None for a
+    path that crosses no many-valued relation, or an annotation, which ``_path_field`` reads.
+
+    Raises:
+        SchemaError: it crosses a many-valued relation in another shape, naming the part that breaks it, or it is no
+            field path of ``model``, as ``_path_field`` says.
+    """
+    if path in annotated:
+        return None
+    for place, field in enumerate(_fields_along(model, 'vector_search', path)):
+        if field.many_to_many or field.one_to_many:
+            return _child_at(model, path, place, field)
+    return None
+
+
+def vector_location(
+    model: type[Model],
+    vector_search: object,
+    columns: Sequence[Column],
+    unique_key: str | Sequence[str] | None,
+    annotated: Mapping[str, Field[object, object]],
+) -> tuple[str | None, ChildVectors | None]:
+    """Where ``vector_search``'s vectors are: the path the rows' select reads them under, or the child vectors it names
+    (PRD-D26), beside a ``unique_key`` that allows them; neither for None or another object (which SQLTable refuses).
+
+    Raises:
+        SchemaError: the path is none the rows or child vectors can be read under, or the key is refused beside child
+            vectors.
+    """
+    if not isinstance(vector_search, VectorSearch):
+        return None, None
+    child = _child_vectors(model, vector_search.field, annotated)
+    if child is not None:
+        _check_child_key(model, columns, unique_key, annotated)
+        return None, child
+    _ = _path_field(model, 'vector_search', vector_search.field, annotated)
+    return vector_search.field, None
+
+
+def _child_at(
+    model: type[Model], path: str, place: int, relation: Field[object, object] | ForeignObjectRel
+) -> ChildVectors:
+    """``_child_vectors`` for the many-valued ``relation`` at ``place`` in ``path``."""
+    parts = path.split('__')
+    if place > 0:
+        raise SchemaError(
+            f'vector_search reads {path!r}, which reaches its vectors through {parts[place - 1]} first, so they are '
+            f"not the rows' own: {_CHILD_SHAPE}."
+        )
+    foreign_key = _reverse_foreign_key(model, path, parts[0], relation)
+    vector = _child_vector(foreign_key.model, path, parts)
+    source = Table(
+        _child_table(foreign_key.model, path),
+        MetaData(),
+        SQLColumn(foreign_key.column, NullType()),
+        SQLColumn(vector.column, NullType(), key=path),
+    )
+    return ChildVectors(source, foreign_key.column)
+
+
+def _child_vector(child: type[Model], path: str, parts: list[str]) -> Field[object, object]:
+    """The vector field ``path`` ends at, a field of ``child``'s own table (PRD-D26).
+
+    Raises:
+        SchemaError: the path ends at the relation, goes on past the vector field's model, or ends at a field
+            ``child`` inherits from a model of another table.
+    """
+    if len(parts) == 1:
+        raise _goes_on(path, parts[0])
+    vector = _field(child, 'vector_search', path, parts[1])
+    if vector.is_relation or len(parts) > 2:  # noqa: PLR2004  # the relation and the vector field
+        raise _goes_on(path, parts[1])
+    owner = cast('type[Model]', vector.model)
+    if owner._meta.db_table != child._meta.db_table:
+        raise SchemaError(
+            f'vector_search reads {path!r}, whose vector field {parts[1]} is in the table of {owner.__name__}, which '
+            f'{child.__name__} inherits, and child vectors are read from one table: {_CHILD_SHAPE}, the field in '
+            "the related model's own table."
+        )
+    return cast('Field[object, object]', vector)
+
+
+def _goes_on(path: str, part: str) -> SchemaError:
+    return SchemaError(
+        f'vector_search reads {path!r}, which goes on through {part} instead of ending at a vector field of the '
+        f'related model: {_CHILD_SHAPE}.'
+    )
+
+
+def _child_table(child: type[Model], path: str) -> str:
+    """``child``'s table, as the library names it in its own SQL (PRD-D26).
+
+    Raises:
+        SchemaError: its ``db_table`` is quoted already (Django's way to name a schema).
+    """
+    table = child._meta.db_table
+    if '"' in table:
+        raise SchemaError(
+            f'vector_search reads {path!r}, and the table of {child.__name__} is declared quoted ({table}), which the '
+            'library cannot name in its own SQL: declare db_table unquoted, with its schema on the search_path, and '
+            f'{_CHILD_SHAPE}.'
+        )
+    return table
+
+
+def _check_child_key(
+    model: type[Model],
+    columns: Sequence[Column],
+    unique_key: str | Sequence[str] | None,
+    annotated: Mapping[str, Field[object, object]],
+) -> None:
+    """Raises ``SchemaError`` when ``unique_key`` names another column than the model's primary key beside child
+    vectors (PRD-D26): the rows are joined to their chunks on the table's key, and the foreign key holds the primary
+    key."""
+    if unique_key is None:
+        return
+    names = [unique_key] if isinstance(unique_key, str) else list(unique_key)
+    if not _names_the_primary_key(model, columns, names, annotated):
+        raise SchemaError(
+            f'unique_key names {", ".join(names)}, and vector_search names child vectors, whose foreign key holds the '
+            "model's primary key, which the rows are joined to their chunks on: leave unique_key unset, or name the "
+            "primary key's column."
+        )
+
+
+def _names_the_primary_key(
+    model: type[Model], columns: Sequence[Column], names: list[str], annotated: Mapping[str, Field[object, object]]
+) -> bool:
+    """Whether ``names`` is one declared column, which reads a key of the model itself, not one reached across a
+    relation (under multi-table inheritance its parent's key holds the same values)."""
+    declared = {column.name: column for column in columns}
+    if len(names) != 1 or names[0] not in declared:
+        return False
+    source = declared[names[0]].source
+    return '__' not in source and _path_field(model, 'unique_key', source, annotated).primary_key
+
+
+def _reverse_foreign_key(
+    model: type[Model], path: str, part: str, relation: Field[object, object] | ForeignObjectRel
+) -> Field[object, object]:
+    """The foreign key ``relation`` reverses, when it is one to ``model``'s primary key from another model (PRD-D26).
+
+    Raises:
+        SchemaError: it is a many-to-many, a GenericRelation, another relation, one to another column than the
+            primary key, or one from ``model`` to itself.
+    """
+    found = _not_a_child(model, relation)
+    if found is not None:
+        raise SchemaError(f'vector_search reads {path!r}, whose relation {part} is {found}: {_CHILD_SHAPE}.')
+    return cast('Field[object, object]', cast('ManyToOneRel', relation).field)
+
+
+def _not_a_child(model: type[Model], relation: Field[object, object] | ForeignObjectRel) -> str | None:
+    """What ``relation`` is when it is no reverse foreign key to ``model``'s primary key from another model, else
+    None."""
+    if relation.many_to_many:
+        return 'a many-to-many relation, whose join repeats a row for each related row'
+    if isinstance(relation, ForeignObject):
+        return 'a GenericRelation, whose join would leave out its content type'
+    if not isinstance(relation, ManyToOneRel):
+        return 'no reverse foreign key'
+    return _not_to_the_key(model, relation)
+
+
+def _not_to_the_key(model: type[Model], relation: ManyToOneRel) -> str | None:
+    """What the reverse foreign key ``relation`` is when it is not one to ``model``'s primary key from another model,
+    else None."""
+    target = relation.field.target_field
+    # under multi-table inheritance the model's key is its pointer to the parent, whose key holds the same values
+    if not (target.primary_key and issubclass(model, target.model)):
+        return f'a reverse foreign key to {target.name}, not to the primary key'
+    if relation.related_model is model:
+        return 'a reverse foreign key from the model to itself'
+    return None
+
+
+def _path_field(
+    model: type[Model], reader: str, path: str, annotated: Mapping[str, Field[object, object]]
+) -> Field[object, object]:
+    """The field ``path`` names: an annotation's output field, else the field at the end of single-valued relations
+    from ``model``. ``reader`` names what reads it, for the ``SchemaError`` of a path that is neither."""
+    return annotated[path] if path in annotated else _last_field(model, reader, path)
+
+
+def _last_field(model: type[Model], reader: str, path: str) -> Field[object, object]:
+    """The field ``path`` names, walking single-valued relations from ``model``."""
+    field: Field[object, object] | ForeignObjectRel | None = None
+    for field in _fields_along(model, reader, path):
+        if field.many_to_many or field.one_to_many:
+            raise SchemaError(
+                f'{reader} reads {path!r} across a many-valued relation, which holds several values per row: name a '
+                'single-valued path, or show the values through RowHooks.'
+            )
+    return cast('Field[object, object]', field)
+
+
+def _fields_along(model: type[Model], reader: str, path: str) -> Iterator[Field[object, object] | ForeignObjectRel]:
+    """The field each part of ``path`` names, in order, walking from ``model`` across the relation before each part.
+    A reader that refuses a many-valued relation stops at it.
+
+    Raises:
+        SchemaError: a part is no field of its model, or one before the last is no relation (``_unknown``).
+    """
+    parts = path.split('__')
+    current = model
+    for part in parts[:-1]:
+        field = _field(current, reader, path, part)
+        yield field
+        related = field.related_model if field.is_relation else None
+        if not isinstance(related, type):
+            raise _unknown(reader, path, model)
+        current = cast('type[Model]', related)
+    yield _field(current, reader, path, parts[-1])
+
+
+def _field(model: type[Model], reader: str, path: str, part: str) -> Field[object, object] | ForeignObjectRel:
+    meta = model._meta
+    try:
+        found = meta.pk if part == 'pk' else meta.get_field(part)
+    except FieldDoesNotExist:
+        raise _unknown(reader, path, model) from None
+    # `pk` is None only on an abstract model, which has no rows to show
+    return cast('Field[object, object] | ForeignObjectRel', found)
+
+
+def _unknown(reader: str, path: str, model: type[Model]) -> SchemaError:
+    return SchemaError(
+        f'{reader} reads {path!r}, which is no field path of {model.__name__}: name a field, a path across forward '
+        'relations (author__name), or an annotation'
+        + (
+            "; or, for child vectors, a reverse foreign key as a QuerySet filter names it and the related model's "
+            'vector field (chunks__embedding).'
+            if reader == 'vector_search'
+            else '.'
+        )
+    )
+
+
+def own_field(model: type[Model], name: str, annotations: Mapping[str, Expression]) -> Field[object, object] | None:
+    """The field ``name`` of ``model`` itself, or None for a forward path or an annotation, which no table holds, and
+    for a field whose model's ``db_table`` is quoted already (``'reports"."document'``, Django's way to name a schema),
+    which no plain table name holds."""
+    if name in annotations or '__' in name:
+        return None
+    field = cast('Field[object, object]', model._meta.get_field(name))
+    return None if '"' in field.model._meta.db_table else field
+
+
+def check_queryset(model: type[Model], queryset: object) -> None:
+    """Raise ``TypeError`` for an argument that is no QuerySet, and ``SchemaError`` for one the table cannot serve."""
+    if not isinstance(queryset, QuerySet):
+        raise TypeError(f'DjangoTable takes a QuerySet of {model.__name__}, not {type(queryset).__name__}.')
+    query = cast('DjangoQuery', cast('object', queryset.query))
+    if queryset.model is not model:
+        raise SchemaError(f'The QuerySet is of {queryset.model.__name__}; this table shows {model.__name__}.')
+    reshaped = _reshaped(queryset, query)
+    if reshaped is not None:
+        raise SchemaError(reshaped)
+    if _repeats_rows(query):
+        raise SchemaError(_REPEATS)
+
+
+def queryset_rows(queryset: QuerySet[Model], *, grouped: bool) -> QuerySet[Model]:
+    """The rows the table selects from: ``queryset`` without its order, or the model's rows whose keys it selects when
+    its own SQL would change the table's answer: a join over a many-valued relation (or its own aggregate) would
+    multiply or narrow what a ``grouped`` table's aggregates count (#523), and ``DISTINCT ON`` keeps the row its order
+    picks, which the table's own order would replace (#524). No manager's filter is added to the keys it selects."""
+    query = cast('DjangoQuery', cast('object', queryset.query))
+    if query.distinct_fields or (grouped and _joins(query)):
+        unfiltered: QuerySet[Model] = QuerySet(model=queryset.model, using=queryset.db)  # on the QuerySet's database
+        return unfiltered.filter(pk__in=queryset.values('pk'))
+    return queryset.order_by()
+
+
+def _joins(query: DjangoQuery) -> bool:
+    """Whether ``query`` joins over a many-valued relation, or tables of its own (``extra()``), or groups by an
+    aggregate of its own, any of which a ``GROUP BY`` of the table's would read."""
+    return query.group_by is not None or bool(query.extra_tables) or any(_repeats(j) for j in query.alias_map.values())
+
+
+def annotations_group(model: type[Model], annotations: Mapping[str, Expression]) -> bool:
+    """Whether ``annotations`` group the model's rows: one of them aggregates."""
+    if not annotations:
+        return False
+    query = cast('DjangoQuery', cast('object', model._default_manager.annotate(**annotations).query))
+    return query.group_by is not None
+
+
+def _reshaped(queryset: object, query: DjangoQuery) -> str | None:
+    """Why ``queryset`` gives other rows than its model's, which the table pages and selects itself, if it does."""
+    if query.is_sliced or query.combinator:
+        return 'The QuerySet is sliced or combined: pass the QuerySet itself; the table pages it.'
+    if cast('object', getattr(queryset, '_fields', None)) is not None:
+        return (
+            "The QuerySet selects rows of its own (values() or values_list()): pass the model's QuerySet; the table "
+            'selects the declared columns.'
+        )
+    return None
+
+
+def _repeats_rows(query: DjangoQuery) -> bool:
+    """Whether ``query`` can give a row of its model more than once in the table's rows: it joins over a many-valued
+    relation, or tables of its own (``extra()``), and is neither distinct nor grouped. A grouped one (by an aggregate
+    annotation) is grouped by the model's fields and the columns the table selects, which ``annotated_fields`` checks,
+    not by a request QuerySet's own annotations: the table does not select those."""
+    if query.distinct or query.group_by is not None:
+        return False
+    return bool(query.extra_tables) or any(_repeats(join) for join in query.alias_map.values())
+
+
+def reads_across(query: DjangoQuery, expression: object) -> bool:
+    """Whether ``expression`` reads, outside an aggregate or a subquery, a column of a table that ``query`` reaches
+    over a many-valued relation: the column's table, or one on the way to it, is joined over one."""
+    if isinstance(expression, Aggregate | Subquery):
+        return False
+    if _column_across(query, expression):
+        return True
+    sources = cast('Selected', expression).get_source_expressions()
+    return any(reads_across(query, source) for source in sources if source is not None)
+
+
+def _column_across(query: DjangoQuery, expression: object) -> bool:
+    """Whether ``expression`` is a column of a table that ``query`` reaches over a many-valued relation: the column's
+    table, or one on the way to it, is joined over one."""
+    alias = cast('str | None', getattr(expression, 'alias', None)) if isinstance(expression, Col) else None
+    while alias is not None:
+        join = query.alias_map.get(alias)
+        if _repeats(join):
+            return True
+        alias = cast('str | None', getattr(join, 'parent_alias', None))
+    return False
+
+
+def _repeats(join: object) -> bool:
+    """Whether a join of a query can give a row of the model more than once: one over a many-valued relation."""
+    field = cast('object', getattr(join, 'join_field', None))
+    if field is None:
+        return False
+    many = bool(getattr(field, 'many_to_many', False) or getattr(field, 'one_to_many', False))
+    return many or (bool(getattr(field, 'multiple', False)) and not bool(getattr(field, 'concrete', True)))

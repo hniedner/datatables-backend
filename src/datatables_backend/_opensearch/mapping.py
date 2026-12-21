@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Mapping
+from collections.abc import Sequence
+import logging
 from typing import TYPE_CHECKING
 from typing import cast
 
+from ..protocol import SchemaError
+from .clients import answer_body
+from .clients import from_elasticsearch
 from .columns import NUMBER_KINDS
 from .columns import IndexColumn
 from .columns import describe
@@ -15,6 +21,8 @@ from .columns import type_of
 
 if TYPE_CHECKING:
     from ..columns import Column
+
+log = logging.getLogger('datatables_backend')
 
 #: The privilege ``_field_caps`` needs (MEASURED, decision 013): the ``read`` action group has it, ``search`` not
 FIELD_CAPS_PRIVILEGE = 'indices:data/read/field_caps'
@@ -68,7 +76,7 @@ def _steps(flags: list[str], *, key: bool) -> str:
     return f'{declare} and name another key' if declare else 'Name another key'
 
 
-def type_mismatch(column: Column, fields: FieldCaps, *, key: bool) -> str | None:
+def _type_mismatch(column: Column, fields: FieldCaps, *, key: bool) -> str | None:
     """Whether ``column``'s field is mapped once, as a type its declaration reads."""
     where = f'The column "{column.name}" reads the field "{column.source}"'
     types = _types(fields, column.source)
@@ -90,7 +98,7 @@ def type_mismatch(column: Column, fields: FieldCaps, *, key: bool) -> str | None
     return f'{where}, mapped as {mapped}, which its declaration does not read. Declare it {fix}.'
 
 
-def keyword_mismatch(column: Column, fields: FieldCaps) -> str | None:
+def _keyword_mismatch(column: Column, fields: FieldCaps) -> str | None:
     """Whether a ``text+keyword`` column's keyword sub-field exists: without it an exact match, a wildcard and an
     order would find nothing or fail."""
     if type_of(column) != 'string' or text_kind(column) != 'text+keyword':
@@ -111,7 +119,7 @@ def _searched(entry: Mapping[str, object], *, string: bool) -> bool:
     return entry.get('searchable') is not False or (not string and entry.get('aggregatable') is not False)
 
 
-def index_mismatch(column: Column, fields: FieldCaps) -> str | None:
+def _index_mismatch(column: Column, fields: FieldCaps) -> str | None:
     """Whether every field a filter of ``column`` reads can be searched; a column no filter reaches reads none."""
     if not column.searchable:
         return None
@@ -126,7 +134,7 @@ def index_mismatch(column: Column, fields: FieldCaps) -> str | None:
     return None
 
 
-def sort_mismatch(column: Column, fields: FieldCaps, *, key: bool, elastic: bool) -> str | None:
+def _sort_mismatch(column: Column, fields: FieldCaps, *, key: bool, elastic: bool) -> str | None:
     """Whether the field an order or the key sorts ``column`` by can be sorted: one without doc values answers
     ``aggregatable: false``, and a sort on it fails the whole search; a ``wildcard`` field sorts descending in
     ascending order on OpenSearch 3 (MEASURED on 3.10.0, decision 013), and a page read from the end sorts descending
@@ -147,7 +155,7 @@ def sort_mismatch(column: Column, fields: FieldCaps, *, key: bool, elastic: bool
     )
 
 
-def key_mismatch(column: Column, fields: FieldCaps, *, key: bool) -> str | None:
+def _key_mismatch(column: Column, fields: FieldCaps, *, key: bool) -> str | None:
     """Whether every index maps the field the key sorts ``column`` by. An order on another column names the type an
     index without its field assumes (``_unmapped_type``); the key does not, so that a key some documents lack fails
     loudly instead of leaving their order to chance, and a search fails on an index that does not map it."""
@@ -163,7 +171,7 @@ def key_mismatch(column: Column, fields: FieldCaps, *, key: bool) -> str | None:
     )
 
 
-def list_mismatch(column: Column, fields: FieldCaps) -> str | None:
+def _list_mismatch(column: Column, fields: FieldCaps) -> str | None:
     """Whether the field ``column``'s option list reads can be listed: one without doc values answers ``aggregatable:
     false``, and a ``terms`` aggregation on a ``wildcard`` field returns wrong buckets (OpenSearch issue 22992, open on
     2026-11-30)."""
@@ -182,3 +190,83 @@ def list_mismatch(column: Column, fields: FieldCaps) -> str | None:
         f'The column "{column.name}" lists the values of "{field}", which has no doc values to count. Remove '
         'options=True, or map the field with doc values.'
     )
+
+
+def _checked_columns(columns: Sequence[Column], key: Sequence[Column]) -> list[Column]:
+    """The columns whose field a query reaches: by a filter, an order or the ``key``. One for the document id is held
+    unsearchable and unorderable, so it is never among them."""
+    return [column for column in columns if column.searchable or describe(column).orderable or column in key]
+
+
+def mapped_fields(columns: Sequence[Column], key: Sequence[Column]) -> list[str]:
+    """The fields the check asks about, each once: each checked column's field and the keyword sub-field of a
+    ``text+keyword`` one."""
+    fields = [
+        field
+        for column in _checked_columns(columns, key)
+        for field in (column.source, keyword_field(column))
+        if field is not None
+    ]
+    return list(dict.fromkeys(fields))
+
+
+def not_checked(index: str, refusal: Exception) -> bool:
+    """Log that the check could not run, naming the privilege of the server that refused: Elasticsearch's when
+    elasticsearch-py raised the refusal, else OpenSearch's. Elasticsearch's 403 carries no ``x-elastic-product``
+    header (MEASURED 2026-12-17 on 9.5.7 with security on), so the client's error decides: elasticsearch-py serves
+    only Elasticsearch (it refuses another server's first 2xx answer, READ). The server's reason is not logged: it
+    holds the user's name."""
+    elastic = type(refusal).__module__.partition('.')[0] == 'elasticsearch'
+    privilege = ELASTIC_FIELD_CAPS_PRIVILEGE if elastic else FIELD_CAPS_PRIVILEGE
+    log.warning(
+        'datatables_mapping_not_checked: the server refused (403) to read the field types of "%s", so the '
+        'declaration is not checked against its mapping. The user may lack %s, or may not reach that index.',
+        index,
+        privilege,
+        extra={'index': index, 'privilege': privilege},
+    )
+    return False
+
+
+def fits(index: str, columns: Sequence[Column], key: Sequence[Column], answer: object) -> bool:
+    """Raise ``SchemaError`` listing every column whose field does not fit it; True when none. An answer from
+    Elasticsearch lets a ``wildcard`` field sort (``_sort_mismatch``)."""
+    elastic = from_elasticsearch(answer)
+    body = cast('Mapping[str, object]', answer_body(answer))
+    if not body.get('indices'):
+        raise SchemaError(
+            f'No index matches "{index}", so its mapping cannot be checked. Name an index, an alias or a pattern '
+            'that matches one.'
+        )
+    fields = cast('FieldCaps', body.get('fields') or {})
+    if found := _mismatches(columns, key, fields, elastic=elastic):
+        raise unfit(index, 'the declaration', found)
+    return True
+
+
+def unfit(index: str, declared: str, problems: list[str]) -> SchemaError:
+    """The ``SchemaError`` that lists each of ``problems`` between the mapping of ``index`` and what is
+    ``declared``."""
+    listed = '\n'.join(f'- {problem}' for problem in problems)
+    return SchemaError(f'The mapping of "{index}" does not fit {declared}:\n{listed}')
+
+
+def _mismatches(columns: Sequence[Column], key: Sequence[Column], fields: FieldCaps, *, elastic: bool) -> list[str]:
+    """What does not fit, for each checked column that has a mismatch, in the order of ``columns``."""
+    checked = _checked_columns(columns, key)
+    return [found for column in checked if (found := _mismatch(column, fields, key=column in key, elastic=elastic))]
+
+
+def _mismatch(column: Column, fields: FieldCaps, *, key: bool, elastic: bool) -> str | None:
+    """What does not fit between ``column`` and the mapping of its field, or None: the type first, then the keyword
+    sub-field of a ``text+keyword`` column, then whether a filter can search it, then whether an order or the key can
+    sort by it (``elastic``: the answer is Elasticsearch's), then whether its list can be read."""
+    checks: tuple[Callable[[], str | None], ...] = (
+        lambda: _type_mismatch(column, fields, key=key),
+        lambda: _keyword_mismatch(column, fields),
+        lambda: _index_mismatch(column, fields),
+        lambda: _sort_mismatch(column, fields, key=key, elastic=elastic),
+        lambda: _key_mismatch(column, fields, key=key),
+        lambda: _list_mismatch(column, fields),
+    )
+    return next((found for check in checks if (found := check())), None)

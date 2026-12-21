@@ -1,0 +1,199 @@
+"""A QuerySet as a SQLAlchemy source: Django's SQL of its values as a subquery of typed columns."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from collections.abc import Mapping
+from collections.abc import Sequence
+import re
+from typing import TYPE_CHECKING
+from typing import Protocol
+from typing import cast
+from typing import final
+
+from django.conf import settings
+from sqlalchemy import BigInteger
+from sqlalchemy import Boolean
+from sqlalchemy import Column as SQLColumn
+from sqlalchemy import Date
+from sqlalchemy import DateTime
+from sqlalchemy import Float
+from sqlalchemy import Integer
+from sqlalchemy import Numeric
+from sqlalchemy import SmallInteger
+from sqlalchemy import String
+from sqlalchemy import TextClause
+from sqlalchemy import Time
+from sqlalchemy import Uuid
+from sqlalchemy import bindparam
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql import column as sql_column
+from sqlalchemy.types import NullType
+
+from ..protocol import SchemaError
+
+if TYPE_CHECKING:
+    from django.db.models import Field
+    from django.db.models import Model
+    from django.db.models import QuerySet
+    from sqlalchemy import BindParameter
+    from sqlalchemy import ColumnClause
+    from sqlalchemy import FromClause
+    from sqlalchemy.sql.compiler import SQLCompiler
+    from sqlalchemy.types import TypeEngine
+
+#: The column of the subquery that holds the row's primary key: the tie-breaker of every order (PRD-O3) unless the
+#: table names a unique key
+KEY = 'dtb_key'
+#: The alias of the declared vector column (PRD-D25), selected for the draw and never shown
+VECTOR = 'dtb_vector'
+#: The aliases of a query text's match condition and score (PRD-F50), selected for the text half only
+TEXT_MATCH = 'dtb_text_match'
+TEXT_SCORE = 'dtb_text_score'
+
+#: Django's SQL placeholders: ``%s`` for a parameter and ``%%`` for a percent sign
+_DJANGO_PLACEHOLDER = re.compile(r'%(%|s)')
+
+
+class DjangoQuery(Protocol):
+    """What the table reads of a QuerySet's ``query`` (Django's ``Query``, which its stubs leave thin)."""
+
+    is_sliced: bool
+    combinator: str | None
+    distinct: bool
+    distinct_fields: tuple[str, ...]
+    extra_tables: tuple[str, ...]
+    alias_map: Mapping[str, object]
+    annotations: Mapping[str, object]
+    group_by: Sequence[object] | bool | None
+
+    def get_compiler(self, using: str, *, elide_empty: bool = ...) -> _Compiler: ...
+
+
+class _Compiler(Protocol):
+    def as_sql(self) -> tuple[str, Sequence[object]]: ...
+
+
+def selectable(
+    values: QuerySet[Model], vector: str | None = None, *, name: str = 'dtb_rows', binds: str = 'dtb_p'
+) -> FromClause:
+    """``values``'s SQL as a subquery of typed columns (``_DjangoSQL``): Django's ``%s`` placeholders become named binds
+    sent as they are (``NullType``), so each parameter reaches the driver as Django would send it, ``%%`` becomes ``%``,
+    and every other character stays as Django wrote it. A QuerySet Django knows selects nothing (``none()``) is
+    compiled too, as a condition that never holds, where Django would raise ``EmptyResultSet``. The key column is the
+    primary key, the tie-breaker of ``SQLTable``. The vector column, which only the draw reads, is untyped, as the
+    distance operator types what it computes, and keyed by its declared path, ``vector``, so that ``vector_search``
+    names it and so do the draw's messages. The subquery is ``name``d and its binds named from ``binds``, so that two
+    of them, the rows and a query text's (``DjangoTable._text_source``), can meet in one statement."""
+    query = cast('DjangoQuery', cast('object', values.query))
+    sql, params = query.get_compiler(using=values.db, elide_empty=False).as_sql()
+    bound = [bindparam(f'{binds}{index}', value, type_=NullType()) for index, value in enumerate(params)]
+    typed = [_typed(alias, query.annotations[alias], vector) for alias in query.annotations if alias.startswith('dtb_')]
+    return _DjangoSQL(sql, bound).columns(*typed).subquery(name)
+
+
+def _typed(alias: str, expression: object, vector: str | None) -> ColumnClause[object]:
+    """The column ``selectable`` reads under ``alias``: the key, the vector keyed by its path ``vector``, or a
+    declared column's, typed by ``expression``'s output field."""
+    if alias == KEY:
+        return SQLColumn(alias, _sql_type(expression), primary_key=True)
+    if alias == VECTOR:
+        return SQLColumn(alias, NullType(), key=vector)
+    return sql_column(alias, _sql_type(expression))
+
+
+@final
+class _DjangoSQL(TextClause):
+    """Django's SQL of a QuerySet, compiled with its ``%s`` placeholders as ``binds`` in order and ``%%`` as ``%``, and
+    every other character as Django wrote it. ``text()`` would read a colon before a name as a bind of its own, and
+    escaping it cannot give back every literal (#525)."""
+
+    __visit_name__ = 'dtb_django_sql'
+    inherit_cache = True  # TextClause's cache key: the SQL and the binds
+
+    def __init__(self, sql: str, binds: Sequence[BindParameter[None]]) -> None:  # pyright: ignore[reportMissingSuperCall]  # TextClause's parses the binds
+        self.text = sql
+        self.binds: tuple[BindParameter[None], ...] = tuple(binds)
+        self._bindparams = {bind.key: bind for bind in binds}
+
+
+@compiles(_DjangoSQL)
+def _compile_django_sql(element: _DjangoSQL, compiler: SQLCompiler, **kw: object) -> str:
+    """The SQL as the database runs it: each literal piece as SQLAlchemy writes text (a ``%`` doubled where the
+    driver's placeholders use it) and each placeholder as its bind."""
+    binds = iter(element.binds)
+    pieces = _DJANGO_PLACEHOLDER.split(element.text)  # text, then the captured `%` or `s`, then text, and so on
+    as_text = cast('Callable[[str], str]', compiler.post_process_text)  # typed with an unknown parameter
+    return ''.join(
+        compiler.process(next(binds), **kw) if index % 2 and piece == 's' else as_text(piece)
+        for index, piece in enumerate(pieces)
+    )
+
+
+class Selected(Protocol):
+    """A selected expression of a query: its type is its output field's."""
+
+    output_field: Field[object, object]
+
+    def get_source_expressions(self) -> Sequence[object | None]: ...
+
+
+class _Related(Protocol):
+    """A relation's field: its values are those of the field it targets."""
+
+    target_field: Field[object, object]
+
+
+def _sql_type(expression: object) -> TypeEngine[object]:
+    """The SQLAlchemy type of a selected expression, from its Django output field."""
+    field = cast('Selected', expression).output_field
+    if field.is_relation:
+        field = cast('_Related', cast('object', field)).target_field
+    kind = field.get_internal_type()
+    maker = _TYPES.get(kind)
+    if maker is None:
+        raise SchemaError(f'A {kind} is not a type DjangoTable reads: annotate it with a Cast to a plain type.')
+    return maker(field)
+
+
+def _decimal(field: Field[object, object]) -> TypeEngine[object]:
+    digits = cast('int | None', getattr(field, 'max_digits', None))
+    places = cast('int | None', getattr(field, 'decimal_places', None))
+    return cast('TypeEngine[object]', Numeric(digits, places))
+
+
+def _string(field: Field[object, object]) -> TypeEngine[object]:
+    return cast('TypeEngine[object]', String(field.max_length))
+
+
+def _plain(kind: type[TypeEngine[object]]) -> Callable[[Field[object, object]], TypeEngine[object]]:
+    return lambda _: kind()
+
+
+def _datetime(_: Field[object, object]) -> TypeEngine[object]:
+    return cast('TypeEngine[object]', DateTime(timezone=bool(getattr(settings, 'USE_TZ', False))))
+
+
+#: Django's internal types the table reads, and the SQLAlchemy type of each. A field reports its type with
+#: ``get_internal_type()``: an ``EmailField`` or a ``URLField`` reports ``CharField``
+_TYPES: dict[str, Callable[[Field[object, object]], TypeEngine[object]]] = {
+    'CharField': _string,
+    'TextField': _string,
+    'SlugField': _string,
+    'AutoField': _plain(cast('type[TypeEngine[object]]', Integer)),
+    'IntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
+    'PositiveIntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
+    'SmallAutoField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
+    'SmallIntegerField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
+    'PositiveSmallIntegerField': _plain(cast('type[TypeEngine[object]]', SmallInteger)),
+    'BigAutoField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
+    'BigIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
+    'PositiveBigIntegerField': _plain(cast('type[TypeEngine[object]]', BigInteger)),
+    'DecimalField': _decimal,
+    'FloatField': _plain(cast('type[TypeEngine[object]]', Float)),
+    'BooleanField': _plain(cast('type[TypeEngine[object]]', Boolean)),
+    'DateField': _plain(cast('type[TypeEngine[object]]', Date)),
+    'DateTimeField': _datetime,
+    'TimeField': _plain(cast('type[TypeEngine[object]]', Time)),
+    'UUIDField': _plain(cast('type[TypeEngine[object]]', Uuid)),
+}
