@@ -68,7 +68,13 @@ repos:
         language: system
         files: ^(docs/PRD\.md|tests/|scripts/|examples/)
         pass_filenames: false
-      # The layering gate (#589); its contracts are in pyproject.toml
+      # The duplicate-code and layering gates (#589); the layering contracts are in pyproject.toml
+      - id: duplicate-code
+        name: no block repeated across modules (scripts/duplicate_check.py)
+        entry: uv run --frozen python scripts/duplicate_check.py
+        language: system
+        files: ^(src/|scripts/duplicate_check\.py$)
+        pass_filenames: false
       - id: import-layers
         name: the import layering holds (import-linter)
         entry: uv run --frozen lint-imports
