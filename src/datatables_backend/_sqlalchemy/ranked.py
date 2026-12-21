@@ -145,7 +145,7 @@ _READ_AS: dict[_KeyKind, tuple[type, Callable[[object], object]]] = {
 
 
 def _whole_decimal(place: int, value: Decimal) -> Decimal:
-    """``value``, a ``Decimal`` that is a whole number."""
+    """``value``, a ``Decimal`` that is a whole number; ``ValueError`` for one that is not, or is not finite."""
     if not value.is_finite() or value != value.to_integral_value():
         raise ValueError(
             f'ranked[{place}] is a Decimal that is no whole number, and the key column stores whole numbers: '

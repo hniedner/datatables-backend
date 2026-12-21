@@ -361,9 +361,10 @@ def _fraction(value: int | Decimal) -> bool:
 def _decimal(
     column: Expr, value: int | Decimal, needed: str, declared: Column, dialect: Dialect
 ) -> int | Decimal | Expr:
-    """``value``, without a fraction's trailing zeros, for a column that compares exactly: an ``int`` within 64 bits as
-    that ``int`` (the driver's own integer), any other number as a ``Decimal`` with every digit written. SQL Server
-    refuses a number of more than 38 digits in all, which is the user's mistake here (``_number``)."""
+    """``value``, already without a fraction's trailing zeros (``_exact_number``), for a column that compares exactly:
+    an ``int`` within 64 bits as that ``int`` (the driver's own integer), any other number as a ``Decimal`` with every
+    digit written. SQL Server refuses a number of more than 38 digits in all, counted without those zeros, which is the
+    user's mistake here (``_number``)."""
     if dialect.name == 'mssql' and _digits(value) > _MSSQL_DECIMAL_DIGITS:
         raise mistake(
             'datatables_number_out_of_range',
