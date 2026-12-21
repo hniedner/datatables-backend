@@ -13,11 +13,13 @@ from .._plan import check_hook
 from .._plan import check_name
 from .._plan import check_one_of
 from .._plan import check_type
+from .._plan import declared_key
 from ..protocol import SchemaError
 from .columns import DOCUMENT_ID
 from .columns import NUMBER_KINDS
 from .columns import TEXT_KINDS
 from .columns import IndexColumn
+from .columns import can_sort
 from .columns import type_of
 from .ranked import WHOLE_KINDS
 
@@ -205,3 +207,34 @@ def check_number_kinds(columns: Sequence[Column]) -> None:
                 f'IndexColumn("{column.name}", type="number", number=...) with the mapping type of its field, one of '
                 f'{", ".join(NUMBER_KINDS)}; a number that field refuses is then answered with invalid_number.'
             )
+
+
+def checked_key(columns: Sequence[Column], unique_key: str | Sequence[str] | None) -> tuple[Column, ...]:
+    """The key's columns, or ``SchemaError``: an index has no primary key, so the table needs one declared, which the
+    server can sort by: not the document id, not analysed text."""
+    if unique_key is None:
+        raise SchemaError(
+            'An index has no primary key to break ties with. Declare one: SearchTable(..., unique_key="id") with '
+            'the name of a declared column whose values are unique (a tuple of names for a key of several).'
+        )
+    key = declared_key(columns, unique_key)
+    if any(column.source == DOCUMENT_ID for column in key):
+        raise SchemaError(
+            'The server deprecates sorting on `_id` (field data). Copy the id into a `keyword` field of the '
+            'documents and name that column as the key.'
+        )
+    if unkeyable := [column.name for column in key if not can_sort(column)]:
+        raise SchemaError(
+            f'unique_key {", ".join(unkeyable)}: analysed text has no whole string to sort by. Declare the '
+            'column IndexColumn(..., text="keyword") (or "text+keyword"), or name a number or a date.'
+        )
+    return key
+
+
+def check_orderable(columns: Sequence[Column]) -> None:
+    """``SchemaError`` for an orderable column of analysed text only, which has no whole string to sort by."""
+    unsortable = [column.name for column in columns if column.orderable and not can_sort(column)]
+    if unsortable:
+        raise SchemaError(
+            f'{", ".join(unsortable)}: analysed text has no whole string to sort by, so it cannot be orderable'
+        )

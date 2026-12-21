@@ -32,14 +32,15 @@ from ._opensearch.columns import NUMBER_KINDS
 from ._opensearch.columns import IndexColumn
 from ._opensearch.columns import NumberKind
 from ._opensearch.columns import TextKind
-from ._opensearch.columns import can_sort
 from ._opensearch.columns import describe
 from ._opensearch.columns import keyword_field
 from ._opensearch.columns import text_kind
 from ._opensearch.columns import type_of
 from ._opensearch.columns import unlistable
 from ._opensearch.declaration import check_number_kinds
+from ._opensearch.declaration import check_orderable
 from ._opensearch.declaration import check_unused_kinds
+from ._opensearch.declaration import checked_key
 from ._opensearch.declaration import held_column
 from ._opensearch.query import Query
 from ._opensearch.query import all_of
@@ -64,7 +65,6 @@ from ._plan import check_query_text
 from ._plan import check_searchbuilder_options
 from ._plan import check_single_values
 from ._plan import counts_asked
-from ._plan import declared_key
 from ._plan import draw_window
 from ._plan import extension_lists
 from ._plan import fused
@@ -484,27 +484,8 @@ class SearchTable:
         self._max_options: int = check_max_options(max_options)
         check_declaration(self._columns, describe)
         check_single_values(self._columns)
-        if unique_key is None:
-            raise SchemaError(
-                'An index has no primary key to break ties with. Declare one: SearchTable(..., unique_key="id") with '
-                'the name of a declared column whose values are unique (a tuple of names for a key of several).'
-            )
-        self._unique_key: tuple[Column, ...] = declared_key(self._columns, unique_key)
-        if any(column.source == DOCUMENT_ID for column in self._unique_key):
-            raise SchemaError(
-                'The server deprecates sorting on `_id` (field data). Copy the id into a `keyword` field of the '
-                'documents and name that column as the key.'
-            )
-        if unkeyable := [column.name for column in self._unique_key if not can_sort(column)]:
-            raise SchemaError(
-                f'unique_key {", ".join(unkeyable)}: analysed text has no whole string to sort by. Declare the '
-                'column IndexColumn(..., text="keyword") (or "text+keyword"), or name a number or a date.'
-            )
-        unsortable = [column.name for column in self._columns if column.orderable and not can_sort(column)]
-        if unsortable:
-            raise SchemaError(
-                f'{", ".join(unsortable)}: analysed text has no whole string to sort by, so it cannot be orderable'
-            )
+        self._unique_key: tuple[Column, ...] = checked_key(self._columns, unique_key)
+        check_orderable(self._columns)
         check_unused_kinds(self._columns, self._unique_key)
         check_number_kinds(self._columns)
         check_options(self._columns, describe, unlistable)
