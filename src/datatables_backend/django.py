@@ -42,7 +42,9 @@ from django.db.models import Expression
 from django.db.models import ExpressionWrapper
 from django.db.models import F
 from django.db.models import Field
+from django.db.models import ForeignObject
 from django.db.models import ForeignObjectRel
+from django.db.models import ManyToOneRel
 from django.db.models import Model
 from django.db.models import QuerySet
 from django.db.models import Subquery
@@ -89,6 +91,7 @@ from .columns import VectorSearch
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import SchemaError
+from .sqlalchemy import ChildVectors
 from .sqlalchemy import SQLTable
 
 if TYPE_CHECKING:
@@ -146,9 +149,11 @@ class DjangoTable:
         total_cache: As for ``SQLTable``, a ``TotalStore``: ``fetch`` runs ``fetch_sync`` in a thread, so an
             ``AsyncTotalStore`` raises ``TypeError``.
         vector_search: As for ``SQLTable``, a ``VectorSearch`` whose ``field`` is a field path or an annotation, as a
-            column's is; the vector is selected for the draw only, so a field that converts in Python (pgvector's
-            ``VectorField``) is accepted. Under an annotation that aggregates, or for a ``distinct()`` QuerySet, the
-            draw cannot use the index and sorts every row the filters leave (exact, and slower).
+            column's is, or a reverse foreign key's query name and a vector field of the related model, which names
+            child vectors (``chunks__embedding``, PRD-D26); the vector is selected for the draw only, so a field that
+            converts in Python (pgvector's ``VectorField``) is accepted. Under an annotation that aggregates, or for a
+            ``distinct()`` QuerySet, the draw cannot use the index and sorts every row the filters leave (exact, and
+            slower).
         full_text_search: As for ``SQLTable``, a ``FullTextSearch`` beside ``vector_search``, whose ``query`` takes the
             text and returns a pair of Django expressions over the QuerySet's fields and ``annotations``: the match
             condition (a ``Q`` or a boolean expression) and the score, a higher score ranking better, such as
@@ -189,9 +194,15 @@ class DjangoTable:
         #: column's path, read under `_VECTOR` for a request with a query vector only
         self._vector_search: VectorSearch | None = vector_search
         self._vector: str | None = None
+        #: Where the vectors are when ``vector_search``'s path crosses a reverse foreign key (PRD-D26), else None
+        self._child: ChildVectors | None = None
         if isinstance(vector_search, VectorSearch):
-            self._vector = vector_search.field
-            _ = _path_field(model, 'vector_search', vector_search.field, selected)
+            self._child = _child_vectors(model, vector_search.field, selected)
+            if self._child is not None:
+                _check_child_key(model, self._columns, unique_key, selected)
+            self._vector = None if self._child is not None else vector_search.field
+            if self._child is None:
+                _ = _path_field(model, 'vector_search', vector_search.field, selected)
         self._full_text: FullTextSearch[tuple[object, object]] | None = _check_full_text(
             full_text_search, vector_search
         )
@@ -274,9 +285,9 @@ class DjangoTable:
     def check_vector_search_sync(self, queryset: QuerySet[Model], /) -> bool:
         """Check, reading only the catalogue and the settings of ``queryset``'s database, that it can answer the
         table's ``vector_search``, as ``SQLTable.check_vector_search`` checks it (PRD-D25): optional, at start-up, and
-        nothing else depends on it. A field of the model itself is looked up in its table under its column; a forward
-        path, an annotation or a model whose ``db_table`` is quoted already (a schema) is not, so its type and index are
-        not checked (one WARNING).
+        nothing else depends on it. A field of the model itself is looked up in its table under its column, and child
+        vectors' field in the related model's table (PRD-D26); a forward path, an annotation or a model whose
+        ``db_table`` is quoted already (a schema) is not, so its type and index are not checked (one WARNING).
 
         Returns:
             False when it logged a WARNING, True when it found nothing.
@@ -330,6 +341,7 @@ class DjangoTable:
             columns,
             vector_search=self._vector_search if vector else None,
             full_text_search=self._full_text_of(queryset, source, text),
+            child_vectors=self._child if vector else None,
         )
 
     def _full_text_of(
@@ -491,6 +503,164 @@ def _check_path(model: type[Model], column: Column, annotated: Mapping[str, Fiel
         )
 
 
+#: The shape of a path to child vectors, which each refusal of another shape names (PRD-D26)
+_CHILD_SHAPE = (
+    "name a reverse foreign key of the model to its primary key and the related model's vector field, as "
+    "'chunks__embedding'"
+)
+
+
+def _child_vectors(
+    model: type[Model], path: str, annotated: Mapping[str, Field[object, object]]
+) -> ChildVectors | None:
+    """The child vectors ``vector_search``'s ``path`` names (PRD-D26): a reverse foreign key of ``model`` to its
+    primary key and the related model's vector field, read as ``ChildVectors`` over the related model's table, its
+    ``parent_key`` the foreign key's column and its vector column under the path, which the WARNINGs name. None for a
+    path that crosses no many-valued relation, or an annotation, which ``_path_field`` reads.
+
+    Raises:
+        SchemaError: it crosses a many-valued relation in another shape, naming the part that breaks it.
+    """
+    if path in annotated:
+        return None
+    parts = path.split('__')
+    current = model
+    for place, part in enumerate(parts):
+        field = _field(current, 'vector_search', path, part)
+        if field.many_to_many or field.one_to_many:
+            return _child_at(model, path, place, field)
+        if place == len(parts) - 1 or not isinstance(field.related_model, type):
+            break
+        current = cast('type[Model]', field.related_model)
+    return None
+
+
+def _child_at(
+    model: type[Model], path: str, place: int, relation: Field[object, object] | ForeignObjectRel
+) -> ChildVectors:
+    """``_child_vectors`` for the many-valued ``relation`` at ``place`` in ``path``."""
+    parts = path.split('__')
+    if place > 0:
+        raise SchemaError(
+            f'vector_search reads {path!r}, which reaches its vectors through {parts[place - 1]} first, so they are '
+            f"not the rows' own: {_CHILD_SHAPE}."
+        )
+    foreign_key = _reverse_foreign_key(model, path, parts[0], relation)
+    vector = _child_vector(foreign_key.model, path, parts)
+    source = Table(
+        _child_table(foreign_key.model, path),
+        MetaData(),
+        SQLColumn(foreign_key.column, NullType()),
+        SQLColumn(vector.column, NullType(), key=path),
+    )
+    return ChildVectors(source, foreign_key.column)
+
+
+def _child_vector(child: type[Model], path: str, parts: list[str]) -> Field[object, object]:
+    """The vector field ``path`` ends at, a field of ``child``'s own table (PRD-D26).
+
+    Raises:
+        SchemaError: the path ends at the relation, goes on past the vector field's model, or ends at a field
+            ``child`` inherits from a model of another table.
+    """
+    vector = _field(child, 'vector_search', path, parts[1]) if len(parts) > 1 else None
+    if vector is None or vector.is_relation or len(parts) > 2:  # noqa: PLR2004  # the relation and the vector field
+        part = parts[1] if len(parts) > 1 else parts[0]
+        raise SchemaError(
+            f'vector_search reads {path!r}, which goes on through {part} instead of ending at a vector field of the '
+            f'related model: {_CHILD_SHAPE}.'
+        )
+    owner = cast('type[Model]', vector.model)
+    if owner._meta.db_table != child._meta.db_table:
+        raise SchemaError(
+            f'vector_search reads {path!r}, whose vector field {parts[1]} is in the table of {owner.__name__}, which '
+            f'{child.__name__} inherits, and child vectors are read from one table: {_CHILD_SHAPE}, the field in '
+            "the related model's own table."
+        )
+    return cast('Field[object, object]', vector)
+
+
+def _child_table(child: type[Model], path: str) -> str:
+    """``child``'s table, as the library names it in its own SQL (PRD-D26).
+
+    Raises:
+        SchemaError: its ``db_table`` is quoted already (Django's way to name a schema).
+    """
+    table = child._meta.db_table
+    if '"' in table:
+        raise SchemaError(
+            f'vector_search reads {path!r}, and the table of {child.__name__} is declared quoted ({table}), which the '
+            'library cannot name in its own SQL: declare db_table unquoted, with its schema on the search_path, and '
+            f'{_CHILD_SHAPE}.'
+        )
+    return table
+
+
+def _check_child_key(
+    model: type[Model],
+    columns: Sequence[Column],
+    unique_key: str | Sequence[str] | None,
+    annotated: Mapping[str, Field[object, object]],
+) -> None:
+    """Raises ``SchemaError`` when ``unique_key`` names another column than the model's primary key beside child
+    vectors (PRD-D26): the rows are joined to their chunks on the table's key, and the foreign key holds the primary
+    key."""
+    if unique_key is None:
+        return
+    names = [unique_key] if isinstance(unique_key, str) else list(unique_key)
+    declared = {column.name: column for column in columns}
+    if len(names) == 1 and names[0] in declared:
+        source = declared[names[0]].source
+        # a key of the model itself, not one reached across a relation (under multi-table inheritance its parent's
+        # key holds the same values)
+        if '__' not in source and _path_field(model, 'unique_key', source, annotated).primary_key:
+            return
+    raise SchemaError(
+        f'unique_key names {", ".join(names)}, and vector_search names child vectors, whose foreign key holds the '
+        "model's primary key, which the rows are joined to their chunks on: leave unique_key unset, or name the "
+        "primary key's column."
+    )
+
+
+def _reverse_foreign_key(
+    model: type[Model], path: str, part: str, relation: Field[object, object] | ForeignObjectRel
+) -> Field[object, object]:
+    """The foreign key ``relation`` reverses, when it is one to ``model``'s primary key from another model (PRD-D26).
+
+    Raises:
+        SchemaError: it is a many-to-many, a GenericRelation, another relation, one to another column than the
+            primary key, or one from ``model`` to itself.
+    """
+    found = _not_a_child(model, relation)
+    if found is not None:
+        raise SchemaError(f'vector_search reads {path!r}, whose relation {part} is {found}: {_CHILD_SHAPE}.')
+    return cast('Field[object, object]', cast('ManyToOneRel', relation).field)
+
+
+def _not_a_child(model: type[Model], relation: Field[object, object] | ForeignObjectRel) -> str | None:
+    """What ``relation`` is when it is no reverse foreign key to ``model``'s primary key from another model, else
+    None."""
+    if relation.many_to_many:
+        return 'a many-to-many relation, whose join repeats a row for each related row'
+    if isinstance(relation, ForeignObject):
+        return 'a GenericRelation, whose join would leave out its content type'
+    if not isinstance(relation, ManyToOneRel):
+        return 'no reverse foreign key'
+    return _not_to_the_key(model, relation)
+
+
+def _not_to_the_key(model: type[Model], relation: ManyToOneRel) -> str | None:
+    """What the reverse foreign key ``relation`` is when it is not one to ``model``'s primary key from another model,
+    else None."""
+    target = relation.field.target_field
+    # under multi-table inheritance the model's key is its pointer to the parent, whose key holds the same values
+    if not (target.primary_key and issubclass(model, target.model)):
+        return f'a reverse foreign key to {target.name}, not to the primary key'
+    if relation.related_model is model:
+        return 'a reverse foreign key from the model to itself'
+    return None
+
+
 def _path_field(
     model: type[Model], reader: str, path: str, annotated: Mapping[str, Field[object, object]]
 ) -> Field[object, object]:
@@ -532,7 +702,13 @@ def _field(model: type[Model], reader: str, path: str, part: str) -> Field[objec
 def _unknown(reader: str, path: str, model: type[Model]) -> SchemaError:
     return SchemaError(
         f'{reader} reads {path!r}, which is no field path of {model.__name__}: name a field, a path across forward '
-        'relations (author__name), or an annotation.'
+        'relations (author__name), or an annotation'
+        + (
+            "; or, for child vectors, a reverse foreign key as a QuerySet filter names it and the related model's "
+            'vector field (chunks__embedding).'
+            if reader == 'vector_search'
+            else '.'
+        )
     )
 
 

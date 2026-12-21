@@ -5,6 +5,16 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+### Added
+
+- Several vectors per row on `DjangoTable` (PRD-D26, #600): `vector_search=VectorSearch('chunks__embedding', 1536)`, a
+  path across a reverse foreign key of the model to the related model's vector field, ranks each row by its nearest
+  related vector, as `SQLTable`'s `child_vectors` does. A path of another shape across a many-valued relation (a
+  many-to-many, a `GenericRelation`, a foreign key to another column than the primary key or to the model itself, an
+  inherited vector field, a hop before or after the reverse foreign key), or a `unique_key` other than the primary key
+  beside it, raises `SchemaError` naming the part and the shape that works, where it raised one for any many-valued
+  path.
+
 ## [2.2.0] - 2026-12-21
 
 This release completes search by meaning. 2.1.0 ran it on PostgreSQL with pgvector; now `SearchTable` runs it on

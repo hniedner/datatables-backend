@@ -640,8 +640,9 @@ Requests and their filters are the documents', as without chunks, and `recordsFi
 `max_exact_rows` chunks the index serves and ranks the documents among them; when those chunks hold fewer than `top_k`
 documents (a few long documents near the query), the documents found are kept and the WARNING
 `datatables_nearest_rows_short` gives `cause` `capped`. A larger `max_exact_rows` then finds more, at the cost of a
-larger draw (PRD-D26). `check_vector_search` checks the chunk table's column and index. `DjangoTable` and
-`SearchTable` take no chunk table yet, and a row carries no column of its nearest chunk.
+larger draw (PRD-D26). `check_vector_search` checks the chunk table's column and index. `DjangoTable` names the chunks
+by a path across the reverse foreign key, `VectorSearch('chunks__embedding', 1536)` ([on Django](django.md));
+`SearchTable` takes no chunk table yet, and a row carries no column of its nearest chunk.
 
 ### On OpenSearch and Elasticsearch
 

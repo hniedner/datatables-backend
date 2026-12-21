@@ -6,7 +6,9 @@ PRD-D25's other dialect). PRD-D25 orders them: the app's mistakes of PRD-F49 (`r
 without a vector column, the vector itself, the table's unique key) come before the `SchemaError` of another dialect,
 so that an app's own tests find them on SQLite too; a vector the rules accept reaches that refusal, and that is how
 the tests below tell an accepted vector from a refused one. The declaration check's refusals before any statement
-(PRD-D25: a table without `vector_search`, another dialect) run there too, SQLTable's and DjangoTable's.
+(PRD-D25: a table without `vector_search`, another dialect) run there too, SQLTable's and DjangoTable's, and so do
+the vector paths DjangoTable takes as child vectors and refuses when it is built (PRD-D26, over the models `Folder` and
+`Leaf`, whose tables are never created).
 
 The second runs on PostgreSQL with pgvector only (`ON_PGVECTOR`; on any other leg each test skips, saying why): the
 exact side below `max_exact_rows` where a forced index would miss rows, NULL and zero vectors in the count that decides
@@ -14,7 +16,7 @@ the side, the key column's own order for a tie on either side, every key column 
 accepted form of a vector, the user's mistakes beside a vector answered before any statement (PRD-A6, PRD-C11), the
 count of rows kept deciding a request for all rows, the total cache, the side `None` chooses, the short answer above
 the bound (PRD-C21), a declared extension schema, both draws under `vector_type='halfvec'` (#576), DjangoTable's query
-vector, SearchPanes within the nearest rows (PRD-R8),
+vector and its child vectors (PRD-D26: `VecDocument` and `VecChunk` over `parents` and `chunks`), SearchPanes within the nearest rows (PRD-R8),
 two engine facts the evaluator and the short answer lean on, and the declaration check, `check_vector_search` and
 `check_vector_search_sync` (PRD-D25), SQLTable's and DjangoTable's, against what the catalogue and the settings
 hold, and docs/usage.md's route of a search by meaning as written, and a query text fused with the nearest rows (PRD-F50,
@@ -455,6 +457,125 @@ def test_a_djangotable_vector_field_that_is_no_single_valued_path_raises_schema_
     assert isinstance(error, SchemaError), repr(error)
     assert path in str(error), error
     assert 'vector_search' in str(error), error
+
+
+@pytest.mark.parametrize(
+    ('path', 'unique_key'),
+    [
+        pytest.param('leaves__embedding', None, id='a reverse foreign key to the primary key: child vectors'),
+        pytest.param('leaves__embedding', 'id', id="child vectors beside a unique_key naming the model's own key"),
+        pytest.param('summary__embedding', None, id='a reverse one-to-one: a single value, as today'),
+    ],
+)
+def test_a_djangotable_vector_path_across_a_reverse_foreign_key_or_one_to_one_is_built(
+    path: str, unique_key: str | None, django_configured: None
+):
+    """PRD-D26, PRD-D25: `DjangoTable(Folder, ..., vector_search=VectorSearch('leaves__embedding', 3))`, a reverse
+    foreign key of the model and the related model's vector field, is built: it names child vectors, beside no
+    `unique_key` or one naming the model's own primary key. A reverse one-to-one (`summary__embedding`) is built as
+    before, a single-valued path. The rows it ranks are the test on PostgreSQL below. Catches the reverse foreign key
+    refused as any many-valued path was before PRD-D26 (which leaves an adopter whose vectors are per chunk no way
+    through DjangoTable), the model's own key refused as a `unique_key` beside it, and a reverse one-to-one refused
+    with the shapes of child vectors that are refused (the test after this one)."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import Folder
+
+    error = raised(
+        lambda: DjangoTable(
+            Folder, [Column('id'), Column('slug')], unique_key=unique_key, vector_search=VectorSearch(path, 3)
+        )
+    )
+    assert error is None, repr(error)
+
+
+def test_a_djangotable_child_path_of_a_multi_table_subclass_whose_key_points_at_its_parent_is_built(
+    django_configured: None,
+):
+    """PRD-D26, #614's review: `SubFolder` inherits `Folder` across tables, so its primary key is its pointer to
+    `Folder`, and `Leaf.folder` points at `Folder`'s key: the same values, so `leaves__embedding` names child vectors
+    of `SubFolder` too. Catches the foreign key refused for pointing at the parent's key, which the model's rows
+    share."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import SubFolder
+
+    error = raised(lambda: DjangoTable(SubFolder, [Column('slug')], vector_search=VectorSearch('leaves__embedding', 3)))
+    assert error is None, repr(error)
+
+
+@pytest.mark.parametrize(
+    'column',
+    [
+        pytest.param(Column('slug'), id='another column of the model'),
+        pytest.param(Column('up_id', field='up__id'), id="a related model's primary key, by a forward path"),
+    ],
+)
+def test_a_djangotable_child_path_beside_a_unique_key_other_than_the_primary_key_raises(
+    column: Column, django_configured: None
+):
+    """PRD-D26, #614's review: the child's foreign key holds the model's primary key, and the rows are joined to their
+    chunks on the table's unique key, so a `unique_key` naming another column (`slug`, or the parent folder's key
+    `up__id`, a primary key but another model's) beside a child path raises `SchemaError` when the table is built,
+    naming `unique_key`. Catches the chunks joined on the other column: a database error for a column of another type,
+    and wrong rows without a word for a whole-number one."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import Folder
+
+    error = raised(
+        lambda: DjangoTable(
+            Folder, [column], unique_key=column.name, vector_search=VectorSearch('leaves__embedding', 3)
+        )
+    )
+    assert isinstance(error, SchemaError), repr(error)
+    assert 'unique_key' in str(error), str(error)
+
+
+def names_alone(message: str, part: str) -> bool:
+    """Whether ``message`` names ``part`` of a path on its own: not only inside the whole path (`tags__embedding`),
+    which a message of any path's refusal holds."""
+    return re.search(rf'(?<![\w])(?<!__){re.escape(part)}(?!__)(?![\w])', message) is not None
+
+
+@pytest.mark.parametrize(
+    ('path', 'part'),
+    [
+        pytest.param('tags__embedding', 'tags', id='a many-to-many'),
+        pytest.param('notes__embedding', 'notes', id='a GenericRelation, whose join would leave out its content type'),
+        pytest.param('keyed_leaves__embedding', 'keyed_leaves', id='a foreign key whose to_field is not the key'),
+        pytest.param('children__embedding', 'children', id='a foreign key from the model to itself'),
+        pytest.param('up__leaves__embedding', 'up', id='a hop before the reverse foreign key'),
+        pytest.param('leaves__source__embedding', 'source', id='a hop after the reverse foreign key'),
+        pytest.param(
+            'linked_leaves__embedding', 'linked_leaves', id='the reverse of a relation that is no foreign key'
+        ),
+        pytest.param('quoted_leaves__embedding', 'QuotedLeaf', id='a child model whose db_table is quoted (a schema)'),
+        pytest.param(
+            'inherited_leaves__embedding',
+            'embedding',
+            id="a vector field the child inherits, in its parent model's table (#614's review)",
+        ),
+    ],
+)
+def test_a_djangotable_vector_path_of_another_shape_than_child_vectors_raises_naming_the_part_and_the_fix(
+    path: str, part: str, django_configured: None
+):
+    """PRD-D26: a `vector_search` path of any shape but a reverse foreign key to the model's primary key followed by
+    the related model's vector field raises `SchemaError` when `DjangoTable` is built, naming `vector_search`, the
+    part of the path that breaks the shape on its own, and the fix, the shape that is taken (a reverse foreign key).
+    Each path ends at `Leaf.embedding` or `Folder.embedding`, as the path taken does, and `Leaf` holds a foreign key to
+    `Folder`'s key in every case, so only the named relation is wrong. Catches each shape taken as child vectors: a
+    many-to-many or a GenericRelation (any `one_to_many` taken), whose join repeats or mixes rows, a `to_field` joined
+    on the key, a foreign key to the model itself, and a path with a hop around the reverse foreign key; and a refusal
+    that names only the whole path, or tells to name a single-valued path, which leaves the adopter to guess the
+    shape that works. No value of a client reaches the message: none exists when the table is built."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import Folder
+
+    error = raised(lambda: DjangoTable(Folder, [Column('slug')], vector_search=VectorSearch(path, 3)))
+    assert isinstance(error, SchemaError), repr(error)
+    message = str(error)
+    assert 'vector_search' in message, message
+    assert names_alone(message, part), message
+    assert 'reverse foreign key' in message, message
 
 
 def test_a_djangotable_vector_search_that_is_no_declaration_raises_type_error_naming_vectorsearch(
@@ -3583,6 +3704,131 @@ async def test_djangotables_check_of_a_field_no_table_name_holds_warns_that_it_i
     for outcome in await django_checked(built, caplog, HNSW_ON):
         assert (outcome.returned, outcome.error, len(outcome.warnings)) == (False, None, 1), outcome
         assert 'not checked' in outcome.warnings[0], outcome.warnings
+
+
+# -- DjangoTable's child vectors: a vector path across a reverse foreign key (PRD-D26, #600) -------------------------
+#
+# `VecDocument` reads `parents` and `VecChunk` reads `chunks`, each field under a column of another name, so the data
+# and the answers of SQLTable's child vectors above hold for DjangoTable over the path `chunks__meaning`.
+
+
+def by_chunks(**options: Any) -> Any:
+    """DjangoTable over `VecDocument`, its vector field the path `chunks__meaning` of 3 dimensions, with ``options``."""
+    from datatables_backend.django import DjangoTable
+    from tests.djangoapp.models import VecDocument
+
+    return DjangoTable(VecDocument, ITEM_COLUMNS, vector_search=VectorSearch('chunks__meaning', 3, **options))
+
+
+@ON_PGVECTOR
+async def test_djangotable_ranks_each_row_once_by_its_nearest_child_of_the_querysets_rows_as_sqltable_does(
+    session: Session, django_configured: None
+):
+    """PRD-D26, PRD-F49, PRD-O10: DjangoTable over `VecDocument` with the path `chunks__meaning`, on Django's alias
+    `reference`, answers `FAMILY_CHUNKS` through `fetch_sync` and `fetch` as SQLTable's `ChildVectors(chunks,
+    'parent_id')` does, the QuerySet leaving out document 2 as SQLTable's scope does: the `crimson` documents ranked by
+    their nearest chunk, each once, ties by the document's key (3 before 6, whose nearest chunk has the lower key),
+    document 4 (no chunk) and 5 (a NULL and a zero vector) left out, `recordsFiltered` 4 and `recordsTotal` the
+    QuerySet's 7. Catches the path read as a column (`F('chunks__meaning')`: a document repeated per chunk, or the
+    draw among the repeats), a document ranked by another chunk than its nearest, a tie broken by the chunk's key, a
+    document without a usable vector joined in, the QuerySet's filter or the column search applied to the chunks or
+    dropped, chunks counted in a total, the child's column taken by the field's name (`meaning`) or the foreign key's
+    `attname` (`document_id`), and `fetch` not passing the vector on."""
+    from asgiref.sync import sync_to_async
+    from django.db import connections
+
+    from tests.djangoapp.models import VecDocument
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    children_loaded(session, FAMILY_PARENTS, FAMILY_CHUNKS)
+    params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
+    expected = by_children(top_k=10).fetch_sync(params, session, scope=parents.c.id != 2, **nearest(FAMILY_QUERY))
+    precondition(ids(expected) == [3, 6, 7, 8], 'SQLTable does not answer the family as its own test states')
+    rows = VecDocument.objects.using('reference').exclude(pk=2)
+    try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
+        table = await sync_to_async(lambda: by_chunks(top_k=10))()
+        synced = await sync_to_async(lambda: table.fetch_sync(params, rows, **nearest(FAMILY_QUERY)))()
+        fetched = await table.fetch(params, rows, **nearest(FAMILY_QUERY))
+    finally:
+        await sync_to_async(connections.close_all)()
+    for response in (synced, fetched):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([3, 6, 7, 8], 7, 4)
+        assert response.model_dump_json() == expected.model_dump_json()
+
+
+@ON_PGVECTOR
+def test_djangotables_child_draw_of_max_exact_rows_keeps_the_rows_it_holds_and_says_capped(
+    session: Session, django_configured: None, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D26, PRD-C21: DjangoTable over `VecDocument` with `chunks__meaning`, `top_k` 5 and `max_exact_rows` 10,
+    over `CAPPED_CHUNKS` (48 chunks with a vector, of 10 documents, so above the bound), with both iterative scans off
+    in a transaction of Django's alias `reference`: the one draw of 10 chunks holds documents 1 and 2 alone, which are
+    kept nearest first with `recordsFiltered` 2, and one WARNING `datatables_nearest_rows_short` gives `cause`
+    `capped`, `drawn` 10, `top_k` 5, `rows` 2, the bound, and the vector field as the app declared it,
+    `chunks__meaning`. Catches `max_exact_rows` counted in documents (10, the exact side: five documents and no
+    WARNING), a second draw to fill `top_k`, a capped draw read as a short answer (with the scans off it raises), and
+    the WARNING naming the column DjangoTable selects or the child's column in place of the declared path."""
+    from django.db import connections
+    from django.db import transaction
+
+    from tests.djangoapp.models import VecDocument
+
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    children_loaded(session, CAPPED_PARENTS, CAPPED_CHUNKS)
+    table = by_chunks(top_k=5, max_exact_rows=10)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    with transaction.atomic(using='reference'), connections['reference'].cursor() as cursor:
+        for name, value in BOTH_OFF.items():
+            cursor.execute('SELECT set_config(%s, %s, true)', [name, value])
+        response = table.fetch_sync(
+            request(*ITEM_NAMES), VecDocument.objects.using('reference').all(), **nearest(FAMILY_QUERY)
+        )
+    assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([1, 2], 10, 2)
+    told = short_answers(caplog)
+    capped = {
+        'cause': 'capped', 'drawn': 10, 'top_k': 5, 'rows': 2, 'vector_field': 'chunks__meaning', 'max_exact_rows': 10
+    }  # fmt: skip
+    assert len(told) == 1, told
+    assert capped.items() <= told[0].items(), told
+
+
+def by_chunks_checked() -> tuple[Any, Any]:
+    """`by_chunks()` and `VecDocument`'s rows on Django's alias `reference`, for `django_checked`."""
+    from tests.djangoapp.models import VecDocument
+
+    return by_chunks(), VecDocument.objects.using('reference').all()
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize(
+    ('vector_type', 'expected'),
+    [
+        # what the check returned, the type of what it raised, its WARNINGs, and whether its error names the type
+        pytest.param('vector(3)', (True, type(None), (), False), id="a fitting chunks' column"),
+        pytest.param('vector(5)', (None, SchemaError, (), True), id="a chunks' column of other dimensions"),
+    ],
+)
+async def test_djangotables_check_of_a_child_vector_path_reads_the_column_and_index_of_the_chunks_table(
+    session: Session,
+    caplog: pytest.LogCaptureFixture,
+    django_configured: None,
+    vector_type: str,
+    expected: tuple[object, type, tuple[str, ...], bool],
+):
+    """PRD-D26, PRD-D25: DjangoTable over `VecDocument` with `chunks__meaning`, beside a documents' table without a
+    vector column, over a chunks' column `embedding` with an HNSW index under cosine and `hnsw.iterative_scan` on:
+    `check_vector_search_sync` and `check_vector_search` look the column and its index up in `VecChunk`'s table, so
+    over `vector(3)` each returns True with no WARNING, and over `vector(5)` each raises `SchemaError` naming the type
+    the chunks' table has. Catches the path checked as a forward path is (one WARNING that it is not checked, and
+    False, for a child that fits), the documents' table checked (no such column), the field's name `meaning` looked
+    up for the column, and a child taken as fitting without reading its column."""
+    precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
+    created(session, None)
+    child_created(session, vector_type, index=True)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    for outcome in await django_checked(by_chunks_checked, caplog, HNSW_ON):
+        named = vector_type in str(outcome.error)
+        assert (outcome.returned, type(outcome.error), outcome.warnings, named) == expected, outcome
 
 
 # -- a full-text half fused with the nearest rows (PRD-F50, PRD-O11, #580) -------------------------------------------
