@@ -24,8 +24,8 @@ requirements and milestones. Notes about the application this was derived from l
   modules of `src` (its docstring states the rule), and `uv run --frozen lint-imports` on an import that breaks the
   layering of the Rules below (its contracts are in `pyproject.toml`); both run in pre-commit and CI's `lint` job.
 - `uv run --frozen pre-commit run complexity --all-files` fails on a block above radon grade A (complexity 1 to 5) in
-  the modules its hook in `.pre-commit-config.yaml` lists (xenon); a module joins the list once all its blocks are at
-  A, and CI's `lint` job runs the same hook.
+  the package but the modules its hook in `.pre-commit-config.yaml` excludes (xenon); a module leaves the exclusion
+  once all its blocks are at A, and CI's `lint` job runs the same hook.
 - `uv run pre-commit install` once per clone (it installs the pre-commit and commit-msg hooks);
   `uv run pre-commit run --all-files` runs every hook by hand.
 - `uv run pytest --cov=datatables_backend --cov=scripts --cov-branch --cov-report=xml && uv run diff-cover coverage.xml
