@@ -706,7 +706,8 @@ find), a vector column that does not exist, is of other dimensions or of a type 
 PRD-C21's `SchemaError` gives. It logs one WARNING for each finding that costs speed or leaves something unchecked: no
 valid index on the column (right for a table that stays at or below `max_exact_rows`), an index on it under another
 operator class (naming the class found and the class needed), an index whose own iterative scan is off while the other's
-is on (its short answers are kept), a `halfvec` column under `'vector'` (requests answer, as pgvector casts the query
+is on (its short answers are kept), an HNSW index under `hnsw.iterative_scan = strict_order`, pgvector 1.0.0's default,
+which cannot give back a nearer row it finds late (the fix `relaxed_order`; #607), a `halfvec` column under `'vector'` (requests answer, as pgvector casts the query
 vector to `halfvec`, but an element above 65,504 fails in the database; the fix `vector_type='halfvec'`, and its index
 is not checked), a column declared without dimensions (under `'vector'` no index can serve it; its dimensions are not
 checked), a table whose source is no `Table` (a join, a select or an alias: its vector column's type and index are not

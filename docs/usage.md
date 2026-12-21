@@ -581,15 +581,17 @@ How many rows, and how exact:
 
   ```sql
   SELECT CAST('[0]' AS vector);  -- extensions.vector with extension_schema='extensions'
-  ALTER DATABASE app SET hnsw.iterative_scan = strict_order;
+  ALTER DATABASE app SET hnsw.iterative_scan = relaxed_order;
   ```
 
   Until a session has used the vector type, PostgreSQL refuses the setting to a role without superuser. The check
   below, and the error itself, give both statements with your role's and database's names.
 
-  The setting also applies to the app's own vector queries ([the entry][databases-iterative-scan] says why
-  `strict_order`, and when a request still comes back short). pgvector 1.0.0 has it on already. The library sets no
-  pgvector setting itself.
+  Choose `relaxed_order`, on pgvector 1.0.0 too, whose default `strict_order` cannot give back a nearer row it finds
+  late and loses nearest rows (the check below warns of it). The setting also applies to the app's own vector
+  queries, whose rows then come slightly out of distance order: sort them again by the distance, as the library sorts
+  its own ([the entry][databases-iterative-scan] gives the figures, and when a request still comes back short). The
+  library sets no pgvector setting itself.
 
 Check the declaration once, at start-up, as the next lines do; nothing else depends on it:
 
@@ -606,7 +608,8 @@ of a type neither `vector_type` takes, and both iterative scans off, with the st
 whatever the table's size and index, so on 0.8.x it fails while a small table's requests still work: they raise only
 once more than `max_exact_rows` rows match a request. One WARNING on the `datatables_backend` logger,
 `datatables_vector_search_check`, names each finding that costs speed or that it could not check: no index on the
-column, an index for another distance, an index whose own iterative scan is off while the other's is on, a `halfvec`
+column, an index for another distance, an index whose own iterative scan is off while the other's is on, an HNSW index
+under `strict_order`, a `halfvec`
 column under `'vector'`, a column declared without dimensions, a source that is no table (a join, a select, an alias) or
 a view. It returns `False` exactly when it logged a WARNING, and `True` when it found nothing (PRD-D25). `DjangoTable`
 has the same check, which takes a QuerySet ([on Django](django.md)).

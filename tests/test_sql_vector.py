@@ -1599,7 +1599,7 @@ async def test_a_short_answer_with_the_iterative_scan_off_raises_naming_both_set
     """PRD-C21: above `max_exact_rows` (40 `crimson` rows over a bound of 2), with both iterative scans off (the test
     sets `hnsw.iterative_scan` off; `ivfflat.iterative_scan` is off by default), pgvector 0.8.x's default, the index's
     short answer raises `SchemaError` from `fetch_sync` and `fetch`, giving each setting with the value the server
-    gave, `off`, the statements that set one (`strict_order`) for the role the app logged in as and for the database, by their names, after the one that loads pgvector in the session
+    gave, `off`, the statements that set one (`relaxed_order`, #607) for the role the app logged in as and for the database, by their names, after the one that loads pgvector in the session
     (`fetch_sync` runs after a `SET ROLE` to `pg_read_all_data`, whose settings would not apply at login), and the
     floor 0.8.0 (the branch pgvector before 0.8.0 also takes, where neither is known), without the filter's value.
     Catches a short answer kept (a page that hides the setting), raised without the fix, the values or the names, the
@@ -1619,8 +1619,9 @@ async def test_a_short_answer_with_the_iterative_scan_off_raises_naming_both_set
         'hnsw.iterative_scan: off',
         'ivfflat.iterative_scan: off',
         "SELECT CAST('[0]' AS vector);",
-        f'ALTER ROLE "{login}" SET hnsw.iterative_scan = strict_order',
-        f'ALTER DATABASE "{database}" SET hnsw.iterative_scan = strict_order',
+        f'ALTER ROLE "{login}" SET hnsw.iterative_scan = relaxed_order',
+        f'ALTER DATABASE "{database}" SET hnsw.iterative_scan = relaxed_order',
+        'ivfflat.iterative_scan = relaxed_order for an IVFFlat index',
         '0.8.0',
     )
     for error in (synced, fetched):
@@ -2287,9 +2288,10 @@ async def test_the_last_panes_own_draw_keeps_the_other_filters_and_their_side(
 # -- the declaration check, `check_vector_search` and `check_vector_search_sync` (PRD-D25) ----------------------------
 
 #: The iterative scans each case sets on its own transaction, whatever the server's defaults (pgvector 0.8.x leaves
-#: both off, 1.0.0 sets `hnsw.iterative_scan` to `strict_order`)
-BOTH_ON = {'hnsw.iterative_scan': 'strict_order', 'ivfflat.iterative_scan': 'relaxed_order'}
-HNSW_ON = {'hnsw.iterative_scan': 'strict_order', 'ivfflat.iterative_scan': 'off'}
+#: both off, 1.0.0 sets `hnsw.iterative_scan` to `strict_order`, which the check warns of: #607); `relaxed_order` is
+#: the setting the library recommends
+BOTH_ON = {'hnsw.iterative_scan': 'relaxed_order', 'ivfflat.iterative_scan': 'relaxed_order'}
+HNSW_ON = {'hnsw.iterative_scan': 'relaxed_order', 'ivfflat.iterative_scan': 'off'}
 IVFFLAT_ON = {'hnsw.iterative_scan': 'off', 'ivfflat.iterative_scan': 'relaxed_order'}
 BOTH_OFF = {'hnsw.iterative_scan': 'off', 'ivfflat.iterative_scan': 'off'}
 #: An HNSW index under cosine, the declaration's default distance, as a CREATE INDEX's tail
@@ -2477,7 +2479,7 @@ REFUSALS = [
         Refusal(
             (
                 "SELECT CAST('[0]' AS vector);",
-                'ALTER ROLE "{login}" SET hnsw.iterative_scan = strict_order',
+                'ALTER ROLE "{login}" SET hnsw.iterative_scan = relaxed_order',
                 'vector(5)',
             ),
             vector_type='vector(5)',
@@ -2676,6 +2678,13 @@ SLOWER_FINDINGS = [
     ),
     pytest.param(
         SlowerFinding(('hnsw.iterative_scan',), settings=dict(IVFFLAT_ON)), id='an HNSW index whose own scan is off'
+    ),
+    pytest.param(
+        SlowerFinding(
+            ('strict_order', 'relaxed_order'),
+            settings={'hnsw.iterative_scan': 'strict_order', 'ivfflat.iterative_scan': 'off'},
+        ),
+        id="an HNSW index under strict_order, pgvector 1.0.0's default, which loses nearer rows found late (#607)",
     ),
     pytest.param(
         SlowerFinding(('dimensions',), vector_type='vector', index=None), id='a vector column without dimensions'

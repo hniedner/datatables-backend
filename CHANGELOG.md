@@ -36,6 +36,12 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Changed
 
+- The `SchemaError` of a short draw with both iterative scans off, and the usage guide, recommend
+  `hnsw.iterative_scan = relaxed_order` where they named `strict_order`, on pgvector 1.0.0 too; `check_vector_search`
+  logs a WARNING for an HNSW index under `strict_order`, pgvector 1.0.0's default (PRD-C21, PRD-D25, #607). Measured:
+  `strict_order` cannot give back a nearer row it finds late, and kept 0.906 of the true best 100 rows of a draw of
+  10,000 where `relaxed_order` kept 0.998. The library sorts its drawn rows itself.
+
 - The `ValueError` of a query-vector element beyond 3.4028235e38 names single precision, in which pgvector and the
   search engines store a vector, not pgvector alone (#577).
 

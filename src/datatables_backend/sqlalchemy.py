@@ -1836,8 +1836,28 @@ def _described(indexes: Sequence[Row[str, str, str, int, bool]]) -> str:
 
 
 def _scan_findings(column: str, serving: list[str], settings: tuple[str | None, str | None]) -> list[str]:
-    """The WARNING of serving indexes (their access methods) whose own iterative scan is off while the other's is
-    on, whose short answers are kept (PRD-D25)."""
+    """The WARNINGs of serving indexes (their access methods): an HNSW index under ``strict_order`` (``_strict``), and
+    indexes whose own iterative scan is off while the other's is on, whose short answers are kept (PRD-D25)."""
+    return _strict(column, serving, settings[0]) + _scan_off(column, serving, settings)
+
+
+def _strict(column: str, serving: list[str], hnsw: str | None) -> list[str]:
+    """The WARNING of an HNSW index under ``hnsw.iterative_scan = strict_order``, pgvector 1.0.0's default, which
+    cannot give back a nearer row it finds late: measured, it kept 0.906 of the best 100 rows of a draw of 10,000
+    where ``relaxed_order`` kept 0.998, and none on one query (#607, docs/databases.md)."""
+    if hnsw != 'strict_order' or 'hnsw' not in serving:
+        return []
+    return [
+        f'the HNSW index on the column {column} runs under hnsw.iterative_scan = strict_order, which cannot give back '
+        'a nearer row it finds late, so answers above max_exact_rows can miss nearest rows. Set it to relaxed_order '
+        'for the role or the database: the library sorts the drawn rows itself, and the setting applies to every '
+        "query there, so the app's own nearest-neighbour queries sort their rows again by the distance."
+    ]
+
+
+def _scan_off(column: str, serving: list[str], settings: tuple[str | None, str | None]) -> list[str]:
+    """The WARNING of serving indexes whose own iterative scan is off while the other's is on, whose short answers
+    are kept (PRD-D25)."""
     on = {method for method, setting in zip(('hnsw', 'ivfflat'), settings, strict=True) if setting not in (None, 'off')}
     if not on or on & set(serving):
         return []
@@ -1862,10 +1882,11 @@ def _scans_fix(settings: tuple[str | None, str | None], connected: tuple[str, st
         '(ivfflat.probes), and returns fewer rows still under a filter. Enable the setting of your index type for the '
         'role the app logs in as or for the database, in a session that has first run SELECT '
         f"CAST('[0]' AS {vector_type}); (until a session has used the vector type, a role without superuser is "
-        f'refused the setting), then reconnect: ALTER ROLE {role} SET hnsw.iterative_scan = strict_order; or ALTER '
-        f'DATABASE {database} SET hnsw.iterative_scan = strict_order; (ivfflat.iterative_scan = relaxed_order for an '
-        "IVFFlat index; relaxed_order for HNSW too after reading the library's docs/databases.md, as it changes the "
-        "order of the app's own vector queries)."
+        f'refused the setting), then reconnect: ALTER ROLE {role} SET hnsw.iterative_scan = relaxed_order; or ALTER '
+        f'DATABASE {database} SET hnsw.iterative_scan = relaxed_order; (ivfflat.iterative_scan = relaxed_order '
+        'for an IVFFlat index). The setting applies to every query of that role or database: under relaxed_order an '
+        "index returns rows slightly out of distance order, so the app's own nearest-neighbour queries sort them "
+        'again by the distance, as the library sorts its own.'
     )
 
 
