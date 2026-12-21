@@ -1207,7 +1207,12 @@ class SQLTable:
         """``_list``'s two statements, each with a second count, the rows under ``conditions`` (PRD-R8). The values are
         grouped twice, over the base filter and the scope and under ``conditions`` too, and the two joined on the
         value: the database compares them, so a count meets its own group whatever spelling a collation that ignores
-        case, accents or trailing spaces names each group by, and each grouping can be served by an index."""
+        case, accents or trailing spaces names each group by, and each grouping can be served by an index. With no
+        condition the counts are the totals (the pane ``searchPanesLast`` names, filtered by its own selection alone):
+        the rows are grouped once, by ``_list``, and each count is read beside its total."""
+        if not conditions:
+            counted, grouped = self._list(column, limits, dialect)
+            return counted.add_columns(func.count()), grouped.add_columns(func.count())
         expr = _as_variant(self._sql(column), dialect)
         empty = _empty(expr, self._type_of(column), dialect)
         value = _as_stored(expr)
