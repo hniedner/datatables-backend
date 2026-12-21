@@ -10,10 +10,14 @@ decides how it is compared (a string when none is declared).
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from collections.abc import Collection
+from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from typing import Any
 from typing import Protocol
 from typing import TypedDict
 from typing import cast
@@ -40,10 +44,9 @@ from ._mongodb.query import type_of
 from ._mongodb.ranked import ANOTHER_SPELLING
 from ._mongodb.ranked import decoding_codec
 from ._mongodb.ranked import key_forms
-from ._mongodb.ranked import ranked_in
+from ._mongodb.ranked import ranked_filter
 from ._mongodb.ranked import ranked_key
 from ._mongodb.ranked import ranked_value
-from ._mongodb.ranked import with_key
 from ._plan import MAX_OPTIONS
 from ._plan import Capabilities
 from ._plan import Counted
@@ -121,7 +124,7 @@ class _Waits(Protocol):
     """The database a flow sends its calls through, and the total store it reads through."""
 
     def key(self, collection: str, document: Query) -> str | None:
-        """A cache key of ``document`` (``_cache_key``) under this database."""
+        """A cache key of ``document`` under this database (``_Mongo.key``)."""
         ...
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]: ...
@@ -147,36 +150,28 @@ class _Waits(Protocol):
 _NATURAL: Query = {'$natural': 1}
 
 
-def _cache_key(identity: str, database: str, collection: str, encoded: bytes) -> str:
-    """A key of the total cache or the options cache: whose data (``identity``: the app's ``cache_namespace``, else the
-    client), the database's name, the collection and a document (the limits, or a list's pipeline) as BSON, so that
-    two values of different types (an ObjectId and its text) never share one. The document is encoded with the
-    database's own codec options, as PyMongo sends it: a value only they encode (a UUID under a ``uuidRepresentation``,
-    a type of a ``TypeRegistry``) is keyed, never refused."""
-    return cache_key('mongodb', identity, database, collection, encoded.hex())
+class _Mongo[DB: Database[Any] | AsyncDatabase[Any]]:
+    """What ``fetch``'s and ``fetch_sync``'s databases share: the database, and the cache key of a document under it."""
 
-
-class _SyncMongo[D: Mapping[str, object]](SyncWaits):
-    """``fetch_sync``'s database in the one flow: each call answers at once."""
-
-    def __init__(self, database: Database[D], namespace: str | None = None) -> None:
-        self.database: Database[D] = database
+    def __init__(self, database: DB, namespace: str | None) -> None:
+        self.database: DB = database
         self.namespace: str | None = namespace
 
     def key(self, collection: str, document: Query) -> str | None:
-        """The cache key of ``document``: whose documents (the app's ``cache_namespace``, else this client: a stand-in
-        has none), which collection, and the document's exact BSON (PRD-C15)."""
+        """A key of the total cache or the options cache (PRD-C15): whose documents (the app's ``cache_namespace``,
+        else this client: a stand-in has none, so no key), the database's name, the collection and ``document`` (the
+        limits, or a list's pipeline) as BSON, so that two values of different types (an ObjectId and its text) never
+        share one. The document is encoded with the database's own codec options, as PyMongo sends it: a value only
+        they encode (a UUID under a ``uuidRepresentation``, a type of a ``TypeRegistry``) is keyed, never refused."""
         identity = cache_identity(self.namespace, getattr(self.database, 'client', self.database))
-        return (
-            None
-            if identity is None
-            else _cache_key(
-                identity,
-                self.database.name,
-                collection,
-                bson.encode(document, codec_options=self.database.codec_options),
-            )
-        )
+        if identity is None:
+            return None
+        encoded = bson.encode(document, codec_options=self.database.codec_options)
+        return cache_key('mongodb', identity, self.database.name, collection, encoded.hex())
+
+
+class _SyncMongo[D: Mapping[str, object]](_Mongo['Database[D]'], SyncWaits):
+    """``fetch_sync``'s database in the one flow: each call answers at once."""
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]:
         cursor = self.database[collection].find(**query)
@@ -193,27 +188,8 @@ class _SyncMongo[D: Mapping[str, object]](SyncWaits):
         return list(found.aggregate(pipeline, hint=_NATURAL) if natural else found.aggregate(pipeline))
 
 
-class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
+class _AsyncMongo[D: Mapping[str, object]](_Mongo['AsyncDatabase[D]'], AsyncWaits):
     """``fetch``'s database in the one flow: each call is awaited."""
-
-    def __init__(self, database: AsyncDatabase[D], namespace: str | None = None) -> None:
-        self.database: AsyncDatabase[D] = database
-        self.namespace: str | None = namespace
-
-    def key(self, collection: str, document: Query) -> str | None:
-        """The cache key of ``document``: whose documents (the app's ``cache_namespace``, else this client: a stand-in
-        has none), which collection, and the document's exact BSON (PRD-C15)."""
-        identity = cache_identity(self.namespace, getattr(self.database, 'client', self.database))
-        return (
-            None
-            if identity is None
-            else _cache_key(
-                identity,
-                self.database.name,
-                collection,
-                bson.encode(document, codec_options=self.database.codec_options),
-            )
-        )
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]:
         cursor = self.database[collection].find(**query)
@@ -250,9 +226,9 @@ class _Request:
     counts_asked: bool
     #: The clauses SearchPanes' counts are read under: the limits and every filter of the request
     clauses: list[Query]
-    #: The pane ``searchPanesLast`` names, by key, and the clauses its own counts are read under, without its
-    #: selection; None when it names no pane holding a value
-    last_pane: tuple[str, list[Query]] | None
+    #: The pane ``searchPanesLast`` names, by key, with the clauses its own counts are read under, without its
+    #: selection; empty when it names no pane holding a value
+    last_pane: dict[str, list[Query]]
     #: In the ranked list's order (PRD-O9): how the rows the page's ``find`` reads are ranked; None otherwise
     ranking: _Ranking | None
 
@@ -316,7 +292,7 @@ class MongoTable:
         self._unique_key: tuple[Column, ...] = (
             (Column(_DOCUMENT_ID),) if unique_key is None else declared_key(self._columns, unique_key)
         )
-        self._projection: Query = _projection(self._columns)
+        self._projection: Query = _projection(column.source for column in self._columns)
 
     async def fetch[D: Mapping[str, object]](
         self,
@@ -410,7 +386,7 @@ class MongoTable:
         """``fetch`` and ``fetch_sync``, written once: each call to the database goes through ``waits``. The lists come
         after the page and the counts, or after a refusal, which carries ColumnControl's only (PRD-R8)."""
         lists = listing(params, self._columns, builder=self._searchbuilder_options)
-        limits = [limit for limit in (self._base_filter, dict(scope) if scope else None) if limit]
+        limits = [dict(limit) for limit in (self._base_filter, scope) if limit]
         try:
             request = self._request(params, (limits, ranked), lists, waits)
         except InvalidFilterError as found:
@@ -443,29 +419,14 @@ class MongoTable:
             InvalidFilterError: the one of the user's mistakes that decides the answer, from the plan.
         """
         limits, ranked = limited
-        mistakes = Mistakes()
-        request = plan(params, self._columns, _describe, mistakes, ranked)
-        compiled: list[tuple[Filter | Group, Query]] = []
-        for node in request.filters:
-            with mistakes.part():
-                compiled.append((node, clause_of(node)))
-        mistakes.raise_first()
+        request, compiled = self._compiled(params, ranked)
         # The ranked list is a filter as any other, under every count (PRD-F48)
         field = self._unique_key[0].source
-        listed: list[Query] = [] if request.ranked is None else [{field: {'$in': ranked_in(request.ranked)}}]
+        listed = ranked_filter(field, request.ranked)
         clauses = [*limits, *(clause for _, clause in compiled), *listed]
-        ranking = _Ranking(field, request.ranked) if request.ranked is not None and request.by_rank else None
-        find: _Find = {
-            'filter': all_of(clauses),
-            'projection': self._projection if ranking is None else with_key(self._projection, field),
-            'sort': _sort(request, self._unique_key),
-            'skip': params.start,
-            'limit': params.length,  # all rows: `_all_rows` sets it from the filtered count
-        }
-        apart = last_pane_apart(request, compiled)
-        last_pane = None if apart is None else (apart[0], [*limits, *apart[2], *listed])
+        ranking = None if request.ranked is None or not request.by_rank else _Ranking(field, request.ranked)
         return _Request(
-            find=find,
+            find=self._find(params, request, clauses, ranking),
             within=all_of(limits),
             filtered=request.filtered,
             key=waits.key(self._collection, {'limits': limits}) if self._total_cache is not None else None,
@@ -473,9 +434,43 @@ class MongoTable:
             listing=lists,
             counts_asked=counts_asked(params, filtered=request.filtered),
             clauses=clauses,
-            last_pane=last_pane,
+            last_pane=_last_pane(request, compiled, limits, listed),
             ranking=ranking,
         )
+
+    def _compiled(
+        self, params: DTParams, ranked: tuple[object, ...] | None
+    ) -> tuple[Plan, list[tuple[Filter | Group, Query]]]:
+        """The request's plan, and each of its filters beside its clause: every mistake of the plan and of the clauses
+        is found before one is answered (``Mistakes``).
+
+        Raises:
+            InvalidFilterError: the one of the user's mistakes that decides the answer.
+        """
+        mistakes = Mistakes()
+        request = plan(params, self._columns, _describe, mistakes, ranked)
+        compiled: list[tuple[Filter | Group, Query]] = []
+        for node in request.filters:
+            with mistakes.part():
+                compiled.append((node, clause_of(node)))
+        mistakes.raise_first()
+        return request, compiled
+
+    def _find(self, params: DTParams, request: Plan, clauses: list[Query], ranking: _Ranking | None) -> _Find:
+        """The page's ``find``: the whole request's filter, the columns' fields, the order and the page. In the ranked
+        list's order it reads the whole key field too, which ranks the rows (PRD-O9); the row is built from the
+        declared columns, so the key goes no further."""
+        return {
+            'filter': all_of(clauses),
+            'projection': (
+                self._projection
+                if ranking is None
+                else _projection([*(column.source for column in self._columns), ranking.field])
+            ),
+            'sort': _sort(request, self._unique_key),
+            'skip': params.start,
+            'limit': params.length,  # all rows: `_all_rows` sets it from the filtered count
+        }
 
     async def _all_rows(self, params: DTParams, request: _Request, waits: _Waits) -> DTResponse:
         """All rows (``length`` -1): the counts first (PRD-C11), then the ``filtered - start`` rows from ``start``. The
@@ -505,7 +500,8 @@ class MongoTable:
     ) -> DTResponse:
         """The answer: ``counted`` is ``recordsFiltered`` and ``recordsFilteredBounded`` (``_bounded``)."""
         data = [
-            cast('dict[str, object]', _json_ready(self._row_hooks.apply(self._row(document)))) for document in documents
+            cast('dict[str, object]', _walked(self._row_hooks.apply(self._row(document)), _json_ready))
+            for document in documents
         ]
         filtered, bounded = counted
         return DTResponse(
@@ -534,47 +530,45 @@ class MongoTable:
         kept = await self._read(request.listing.columns(refused=refusal), request.limits, waits)
         panes = request.listing.panes
         if panes and not refusal:
-            counts: dict[str, KeptList] = {}
-            if request.counts_asked:
-                for key, column in panes.items():
-                    if kept[column.name].entries is not None:
-                        counts[key] = await self._counts_of(key, column, request, waits)
-            response.searchPanes = option_lists(panes, kept, counts)
+            response.searchPanes = option_lists(panes, kept, await self._pane_counts(request, kept, waits))
         return extension_lists(response, request.listing, kept)
 
-    async def _counts_of(self, key: str, column: Column, request: _Request, waits: _Waits) -> KeptList:
-        """The counts of one pane under the whole request; the pane ``searchPanesLast`` names, without its own
-        selection."""
-        last = request.last_pane
-        clauses = last[1] if last is not None and last[0] == key else request.clauses
-        pipeline = list_pipeline(column, clauses, self._max_options)
-        groups = await waits.aggregate(self._collection, pipeline, natural=not clauses)
-        return kept_list(column, self._counted(column, groups), self._max_options)
+    async def _pane_counts(self, request: _Request, kept: dict[str, KeptList], waits: _Waits) -> dict[str, KeptList]:
+        """The counts of each pane that has a list, under the whole request; the pane ``searchPanesLast`` names
+        without its own selection. None are read unless the request asks for them."""
+        counts: dict[str, KeptList] = {}
+        if not request.counts_asked:
+            return counts
+        for key, column in request.listing.panes.items():
+            if kept[column.name].entries is not None:
+                clauses = request.last_pane.get(key, request.clauses)
+                pipeline = list_pipeline(column, clauses, self._max_options)
+                counts[key] = await self._aggregated(column, pipeline, waits, natural=not clauses)
+        return counts
 
     async def _read(self, columns: Sequence[Column], limits: list[Query], waits: _Waits) -> dict[str, KeptList]:
-        """Each column's list under the ``limits``, by its name: from the options cache, else by its ``aggregate``,
-        whose result the cache then keeps (PRD-C19)."""
-        kept: dict[str, KeptList] = {}
-        cache = self._options_cache
-        for column in columns:
-            pipeline = list_pipeline(column, limits, self._max_options)
-            key = waits.key(self._collection, {'pipeline': pipeline}) if cache is not None else None
-            found = lists_of(cache).get(key) if cache is not None and key is not None else None
-            if found is None:
-                found = kept_list(
-                    column,
-                    self._counted(column, await waits.aggregate(self._collection, pipeline, natural=not limits)),
-                    self._max_options,
-                )
-                if cache is not None and key is not None:
-                    lists_of(cache).put(key, found)
-            kept[column.name] = found
-        return kept
+        """Each column's list under the ``limits``, by its name (``_list_of``)."""
+        return {column.name: await self._list_of(column, limits, waits) for column in columns}
 
-    def _counted(self, column: Column, groups: Sequence[Mapping[str, object]]) -> Counted:
-        """A column's values from its groups: the empty group apart, and the values whose text is one merged, their
+    async def _list_of(self, column: Column, limits: list[Query], waits: _Waits) -> KeptList:
+        """A column's list under the ``limits``: from the options cache, else by its ``aggregate``, whose result the
+        cache then keeps (PRD-C19)."""
+        pipeline = list_pipeline(column, limits, self._max_options)
+        cache = self._options_cache
+        key = None if cache is None else waits.key(self._collection, {'pipeline': pipeline})
+        if cache is None or key is None:
+            return await self._aggregated(column, pipeline, waits, natural=not limits)
+        found = lists_of(cache).get(key)
+        if found is None:
+            found = await self._aggregated(column, pipeline, waits, natural=not limits)
+            lists_of(cache).put(key, found)
+        return found
+
+    async def _aggregated(self, column: Column, pipeline: list[Query], waits: _Waits, *, natural: bool) -> KeptList:
+        """A column's list by its ``aggregate``: the empty group apart, and the values whose text is one merged, their
         rows summed (``list_value``); over the cap when the read was cut at ``group_limit``. A read under the limit
         holds every value, and ``kept_list`` counts its entries against the cap."""
+        groups = await waits.aggregate(self._collection, pipeline, natural=natural)
         values: dict[object, int] = {}
         empty = 0
         for group in groups:
@@ -584,7 +578,8 @@ class MongoTable:
             else:
                 value = list_value(group['_id'])
                 values[value] = values.get(value, 0) + rows
-        return Counted(list(values.items()), empty, over=len(groups) >= group_limit(column, self._max_options))
+        counted = Counted(list(values.items()), empty, over=len(groups) >= group_limit(column, self._max_options))
+        return kept_list(column, counted, self._max_options)
 
     def _row(self, document: Mapping[str, object]) -> dict[str, object]:
         return {column.name: _cell(column, value_at(document, column.source)) for column in self._columns}
@@ -626,11 +621,11 @@ def _cell(column: Column, value: object) -> object:
     """A row's value of ``column``: on a column of several values always a list, a scalar as a list of one and a
     missing or null value as an empty list (#489)."""
     if not column.many:
-        return _plain(value)
+        return _walked(value, _plain)
     if value is None:
         return []
     values: list[object] = cast('list[object]', value) if isinstance(value, list) else [value]
-    return _plain(values)
+    return _walked(values, _plain)
 
 
 def _check_field(column: Column) -> None:
@@ -642,23 +637,27 @@ def _check_field(column: Column) -> None:
             'values by its least or greatest element and an empty array before a missing value: declare it without '
             'orderable=True.'
         )
-    parts = column.source.split('.')
-    if any(not part or part.startswith('$') for part in parts):
+    if any(part[:1] in {'', '$'} for part in column.source.split('.')):
         raise SchemaError(
             f'The column "{column.name}" reads the field {column.source!r}, which MongoDB does not read as a field: '
             'name it without a leading "$" and without an empty part between dots.'
         )
 
 
-def _projection(columns: Sequence[Column]) -> Query:
-    """Each column's field, but one inside another that is read (``a.b`` when ``a`` is): MongoDB refuses the two
-    together. The document id is left out unless a column reads it."""
-    fields = list(dict.fromkeys(column.source for column in columns))
-    kept = [field for field in fields if not any(field.startswith(f'{other}.') for other in fields)]
+def _projection(fields: Iterable[str]) -> Query:
+    """Each field once, but one inside another that is read (``_outermost``). The document id is left out unless a
+    field read is it or inside it."""
+    kept = _outermost(dict.fromkeys(fields))
     projection: Query = dict.fromkeys(kept, 1)
-    if not any(field == _DOCUMENT_ID or field.startswith(f'{_DOCUMENT_ID}.') for field in kept):
+    if _DOCUMENT_ID not in {field.partition('.')[0] for field in kept}:
         projection[_DOCUMENT_ID] = 0
     return projection
+
+
+def _outermost(fields: Collection[str]) -> list[str]:
+    """Each field but one inside another of them (``a.b`` when ``a`` is one): MongoDB refuses the two together, and
+    the outer one holds the inner."""
+    return [field for field in fields if not any(field.startswith(f'{other}.') for other in fields)]
 
 
 def _unlistable(column: Column) -> str | None:
@@ -677,7 +676,19 @@ def _describe(column: Column) -> Capabilities:
     return Capabilities(kind, orderable, searched=searched, whole_string=True)
 
 
+def _last_pane(
+    request: Plan, compiled: list[tuple[Filter | Group, Query]], limits: list[Query], listed: list[Query]
+) -> dict[str, list[Query]]:
+    """The pane ``searchPanesLast`` names, by key, with the clauses its own counts are read under: the limits, every
+    other filter's clause and the ranked list's (``last_pane_apart``); empty when it names no pane holding a value."""
+    apart = last_pane_apart(request, compiled)
+    return {} if apart is None else {apart[0]: [*limits, *apart[2], *listed]}
+
+
 # -- order and rows ---
+
+#: PyMongo's direction of an ascending entry and of a descending one
+_DIRECTION = {False: 1, True: -1}
 
 
 def _sort(request: Plan, key: tuple[Column, ...]) -> list[tuple[str, int]]:
@@ -689,21 +700,29 @@ def _sort(request: Plan, key: tuple[Column, ...]) -> list[tuple[str, int]]:
     entries = [(item.column.source, item.descending) for item in request.order]
     entries += [(column.source, descending) for column in key]
     first = dict(reversed(entries))  # each field with its first entry's direction, in the order of its first entry
-    return [(field, -1 if first.pop(field) else 1) for field, _ in entries if field in first]
+    return [(field, _DIRECTION[first.pop(field)]) for field, _ in entries if field in first]
+
+
+def _walked(value: object, convert: Callable[[object], object]) -> object:
+    """``value`` with ``convert`` applied to each value in it that is no sub-document and no list, inside
+    sub-documents and lists too."""
+    match value:
+        case Mapping():
+            return {key: _walked(each, convert) for key, each in cast('Mapping[str, object]', value).items()}
+        case list():
+            return [_walked(each, convert) for each in cast('list[object]', value)]
+        case _:
+            return convert(value)
 
 
 def _plain(value: object) -> object:
-    """``value`` with each ``ObjectId`` as its hex text and each ``Decimal128`` as a ``Decimal``, inside sub-documents
-    and lists too: the row the hooks receive."""
+    """A value of the row the hooks receive (``_walked``): an ``ObjectId`` as its hex text and a ``Decimal128`` as a
+    ``Decimal``."""
     match value:
         case ObjectId():
             return str(value)
         case Decimal128():
             return value.to_decimal()
-        case Mapping():
-            return {key: _plain(each) for key, each in cast('Mapping[str, object]', value).items()}
-        case list():
-            return [_plain(each) for each in cast('list[object]', value)]
         case _:
             return value
 
@@ -716,23 +735,12 @@ _EXTENDED_JSON = (bytes, Regex, Timestamp, MinKey, MaxKey, DatetimeMS)
 
 
 def _json_ready(value: object) -> object:
-    """A shaped row (``RowHooks.apply``) with each BSON value no response can be written from as MongoDB's relaxed
-    Extended JSON (``_EXTENDED_JSON``) and a ``DBRef`` as its document, inside sub-documents and lists too. It runs
-    after the hooks, so a hook receives these values as PyMongo gives them, and a value that was answered before is
-    answered the same."""
-    match value:
-        case Mapping():
-            return {key: _json_ready(each) for key, each in cast('Mapping[str, object]', value).items()}
-        case list():
-            return [_json_ready(each) for each in cast('list[object]', value)]
-        case DBRef():
-            return _json_ready(_plain(value.as_doc()))
-        case _:
-            return _extended_json(value)
-
-
-def _extended_json(value: object) -> object:
-    """``value`` as MongoDB's relaxed Extended JSON where it is one of ``_EXTENDED_JSON``, else as it is."""
+    """A value of a shaped row (``RowHooks.apply``, ``_walked``) as the response writes it: a BSON value no response
+    can be written from as MongoDB's relaxed Extended JSON (``_EXTENDED_JSON``) and a ``DBRef`` as its document; any
+    other as it is. It runs after the hooks, so a hook receives these values as PyMongo gives them, and a value that
+    was answered before is answered the same."""
+    if isinstance(value, DBRef):
+        return _walked(_walked(value.as_doc(), _plain), _json_ready)
     if not isinstance(value, _EXTENDED_JSON) or (isinstance(value, bytes) and _text(value)):
         return value
     return cast('object', json_util.default(value, json_options=json_util.RELAXED_JSON_OPTIONS))

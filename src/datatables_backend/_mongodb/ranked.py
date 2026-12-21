@@ -7,7 +7,6 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from decimal import Decimal
-import math
 import string
 from typing import cast
 from uuid import UUID
@@ -149,21 +148,26 @@ def key_forms(key: object) -> tuple[object, ...]:
     return (key,)
 
 
-def ranked_in(ranked: Sequence[object]) -> list[object]:
-    """The values of the ranked list's ``$in``: each key's forms, each value once."""
-    return list(dict.fromkeys(form for key in ranked for form in key_forms(key)))
+def ranked_filter(field: str, ranked: Sequence[object] | None) -> list[Query]:
+    """The ranked list's clause, the documents whose key ``field`` holds one of its keys' forms, each value once; none
+    without a list."""
+    if ranked is None:
+        return []
+    return [{field: {'$in': list(dict.fromkeys(form for key in ranked for form in key_forms(key)))}}]
 
 
 def ranked_value(value: object) -> object:
     """A row's key in the form a ranked key equals it: of a kind of ``_Key`` as ``_exact`` gives it, and a whole double
-    or a whole ``Decimal128`` as the ``int`` MongoDB finds equal to it; any other value, a ``bool`` and a ``Code``
-    among them, as ``ANOTHER_SPELLING``. It never raises, whatever the thread's decimal context traps: a value the
-    list cannot rank only comes last."""
-    if isinstance(value, float):
-        return int(value) if math.isfinite(value) and value.is_integer() else ANOTHER_SPELLING
-    if isinstance(value, Decimal128):
-        return _whole_key(value.to_decimal())
-    return _exact(cast('_Key', value)) if _is_key(value) else ANOTHER_SPELLING
+    or a whole ``Decimal128`` of at most 19 digits as the ``int`` MongoDB finds equal to it (``_whole_key``); any other
+    value, a ``bool`` and a ``Code`` among them, as ``ANOTHER_SPELLING``. It never raises, whatever the thread's
+    decimal context traps: a value the list cannot rank only comes last."""
+    match value:
+        case float():
+            return _whole_key(Decimal.from_float(value))  # noqa: FURB164  # Decimal(value) raises under a FloatOperation trap
+        case Decimal128():
+            return _whole_key(value.to_decimal())
+        case _:
+            return _exact(cast('_Key', value)) if _is_key(value) else ANOTHER_SPELLING
 
 
 def _whole_key(number: Decimal) -> object:
@@ -173,17 +177,3 @@ def _whole_key(number: Decimal) -> object:
     if not number.is_finite() or (not number.is_zero() and number.adjusted() > _INT64_DIGITS):
         return ANOTHER_SPELLING
     return int(number) if number == number.to_integral_value() else ANOTHER_SPELLING
-
-
-def with_key(projection: Query, field: str) -> Query:
-    """``projection`` reading the whole key field too, which ranks the rows (PRD-O9): unchanged when it reads the field
-    or a field the key is inside, as a declared key column's is; else (the document id) the field replaces its
-    exclusion and the parts of it a column reads (``_id.x``), which MongoDB refuses beside it and which the whole field
-    holds. The row is built from the declared columns, so the key goes no further."""
-    if any(kept == 1 and (field == name or field.startswith(f'{name}.')) for name, kept in projection.items()):
-        return projection
-    inside = f'{field}.'
-    return {
-        **{name: kept for name, kept in projection.items() if name != field and not name.startswith(inside)},
-        field: 1,
-    }

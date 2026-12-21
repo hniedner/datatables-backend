@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from collections.abc import Sequence
 from datetime import date
 from datetime import datetime
@@ -79,11 +80,15 @@ def _matches(field: str, value: str, *, start: bool = False, end: bool = False) 
     return {field: {'$regex': _pattern(value, start=start, end=end), '$options': 'i'}}
 
 
+#: The operator that joins the items of a group of each logic
+_LOGIC = {'AND': '$and', 'OR': '$or'}
+
+
 def clause_of(node: Filter | Group) -> Query:
     """The clause of one node of the plan; on a column of several values a range, a span or a typed number holds on
     one element (``_on_one_element``)."""
     if isinstance(node, Group):
-        return {'$and' if node.logic == 'AND' else '$or': [clause_of(item) for item in node.items]}
+        return {_LOGIC[node.logic]: [clause_of(item) for item in node.items]}
     clause = _filter_clause(node)
     if node.column.many and isinstance(node, Range | Days | Equals | OneOf):
         return _on_one_element(clause, node.column.source)
@@ -246,18 +251,23 @@ def _one_of(node: AnyOneOf) -> Query:
 
 
 def _listed(node: AnyOneOf) -> list[Query]:
-    """The clauses of a list's values: a day each as ``=`` gives it, else one ``$in``, of every number each value is
-    sent as, or of patterns on a string column that folds."""
+    """The clauses of a list's values: a day each as ``=`` gives it, else one (``_values_in``)."""
+    if node.type == 'date':
+        return [_days_clause(node.column.source, *day_bounds(day)) for day in node.values]
+    return [_values_in(node)]
+
+
+def _values_in(node: AnyOneOf) -> Query:
+    """The one clause of a list of values that are no days: of every number each value is sent as (``_number_in``),
+    else one ``$in``, of patterns on a string column that folds."""
     field = node.column.source
     match node.type:
-        case 'date':
-            return [_days_clause(field, *day_bounds(day)) for day in node.values]
         case 'number':
-            return [_number_in(field, node.values)]
+            return _number_in(field, node.values)
         case 'string' if folds(node.column):
-            return [{field: {'$in': [Regex(_pattern(str(value), start=True, end=True), 'i') for value in node.values]}}]
+            return {field: {'$in': [Regex(_pattern(str(value), start=True, end=True), 'i') for value in node.values]}}
         case _:
-            return [{field: {'$in': list(node.values)}}]
+            return {field: {'$in': list(node.values)}}
 
 
 def _days_clause(field: str, start: date | None, end: date | None) -> Query:
@@ -291,11 +301,40 @@ def _whole(value: int | Decimal) -> int | None:
     return value if INT64[0] <= value <= INT64[1] else None
 
 
-def _exact_decimal(value: Decimal) -> Decimal128 | None:
-    """``value`` as a Decimal128, when 34 digits hold it exactly; else None, as no Decimal128 equals it."""
-    context = _DECIMAL128.copy()
-    rounded = context.create_decimal(value)
-    return None if context.flags[Inexact] else Decimal128(rounded)
+def _apart(values: Sequence[int | Decimal]) -> tuple[list[int], list[Decimal]]:
+    """The whole numbers within int64 of ``values`` as ints (``_whole``), and the others as Decimals, each in their
+    order."""
+    wholes: list[int] = []
+    others: list[Decimal] = []
+    for value in values:
+        whole = _whole(value)
+        if whole is None:
+            others.append(Decimal(value))
+        else:
+            wholes.append(whole)
+    return wholes, others
+
+
+def _exact_decimals(values: Sequence[Decimal]) -> list[Decimal128]:
+    """Each of ``values`` 34 digits hold exactly, as a Decimal128; no Decimal128 equals any other."""
+    exact: list[Decimal128] = []
+    for value in values:
+        context = _DECIMAL128.copy()
+        rounded = context.create_decimal(value)
+        if not context.flags[Inexact]:
+            exact.append(Decimal128(rounded))
+    return exact
+
+
+def _by_number_type(field: str, exact: Mapping[str, object], double: Mapping[str, object]) -> Query:
+    """The documents whose field is an int, a long or a Decimal128 that meets ``exact``, or a double that meets
+    ``double``."""
+    return {
+        '$or': [
+            {field: {'$type': list(_EXACT_NUMBERS), **exact}},
+            {field: {'$type': 'double', **double}},
+        ]
+    }
 
 
 def _number_equals(field: str, value: int | Decimal) -> Query:
@@ -311,18 +350,11 @@ def _number_in(field: str, values: Sequence[int | Decimal]) -> Query:
     unless it overflows), and its ints, longs and Decimal128s with the number itself, as a Decimal128 where 34 digits
     hold it: a double does not equal a Decimal128 of the same text (1.01, MEASURED 2026-12-17), and a nearest double
     would find an int or a Decimal128 that only rounds to it."""
-    wholes = [whole for value in values if (whole := _whole(value)) is not None]
-    others = [Decimal(value) for value in values if _whole(value) is None]
+    wholes, others = _apart(values)
     if not others:
         return {field: {'$in': wholes}}
-    exact = [*wholes, *(found for value in others if (found := _exact_decimal(value)) is not None)]
-    doubles = [*wholes, *(double for value in others if abs(double := float(value)) != float('inf'))]
-    return {
-        '$or': [
-            {field: {'$type': list(_EXACT_NUMBERS), '$in': exact}},
-            {field: {'$type': 'double', '$in': doubles}},
-        ]
-    }
+    doubles = (double for value in others if abs(double := float(value)) != float('inf'))
+    return _by_number_type(field, {'$in': [*wholes, *_exact_decimals(others)]}, {'$in': [*wholes, *doubles]})
 
 
 def _range_clause(node: Range | Days) -> Query:
@@ -334,34 +366,35 @@ def _range_clause(node: Range | Days) -> Query:
 
 def _number_range(node: Range) -> Query:
     """A number between bounds. Whole bounds within int64 are compared exactly, as one condition. A bound of any other
-    number is compared as a Decimal128 with the field's ints, longs and Decimal128s and as its nearest double with its
-    doubles, as ``_number_in`` compares a list."""
+    number is compared as a Decimal128 with the field's ints, longs and Decimal128s (``_exact_bound``) and as its
+    nearest double with its doubles, as ``_number_in`` compares a list."""
     field = node.column.source
-    bounds = [(f'${comparison}', value) for comparison, value in node.comparisons()]
-    if all(_whole(value) is not None for _, value in bounds):
-        return {field: {op: _whole(value) for op, value in bounds}}
-    decimal: Query = {'$type': list(_EXACT_NUMBERS)}
-    binary: Query = {'$type': 'double'}
-    for op, value in bounds:
-        whole = _whole(value)
-        if whole is not None:
-            decimal[op] = binary[op] = whole
-            continue
-        exact = Decimal(value)
-        binary[op] = float(exact)
-        decimal_op, decimal_bound = _decimal_bound(exact, op)
-        decimal[decimal_op] = decimal_bound
-    return {'$or': [{field: decimal}, {field: binary}]}
+    exact = dict(_exact_bound(f'${comparison}', value) for comparison, value in node.comparisons())
+    if all(isinstance(bound, int) for bound in exact.values()):  # every bound is whole within int64
+        return {field: exact}
+    doubles = {f'${comparison}': _nearest_double(value) for comparison, value in node.comparisons()}
+    return _by_number_type(field, exact, doubles)
 
 
-def _decimal_bound(value: Decimal, op: str) -> tuple[str, Decimal128]:
-    """``op`` against ``value`` as a condition on Decimal128 values. A value 34 digits do not hold is no Decimal128,
-    so no Decimal128 equals it: a lower bound is the next Decimal128 above it, included, and an upper bound the next
-    one below it, included."""
+def _exact_bound(op: str, value: int | Decimal) -> tuple[str, int | Decimal128]:
+    """``op`` against ``value`` as a condition on the field's ints, longs and Decimal128s: a whole number within int64
+    as itself (``_whole``), any other as a Decimal128. A value 34 digits do not hold is no Decimal128, so no
+    Decimal128 equals it: a lower bound is the next Decimal128 above it, included, and an upper bound the next one
+    below it, included."""
+    whole = _whole(value)
+    if whole is not None:
+        return op, whole
     lower = op in {'$gt', '$gte'}
     context = _DECIMAL128.copy()
     context.rounding = ROUND_CEILING if lower else ROUND_FLOOR
-    rounded = context.create_decimal(value)
+    rounded = context.create_decimal(Decimal(value))
     if not context.flags[Inexact]:
         return op, Decimal128(rounded)
     return ('$gte' if lower else '$lte'), Decimal128(rounded)
+
+
+def _nearest_double(value: int | Decimal) -> int | float:
+    """``value`` as the field's doubles are compared with it: a whole number within int64 as itself (``_whole``), any
+    other as its nearest double."""
+    whole = _whole(value)
+    return float(Decimal(value)) if whole is None else whole
