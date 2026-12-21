@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import Collection
 from collections.abc import Mapping
 from collections.abc import Sequence
-from collections.abc import Sized
 from dataclasses import dataclass
 from dataclasses import replace
 from functools import cached_property
@@ -51,14 +50,12 @@ from sqlalchemy.sql import Select
 from sqlalchemy.sql.elements import TextClause  # noqa: TC002  # run time, as Column
 
 from ._lists import MAX_OPTIONS
-from ._lists import Counted
 from ._lists import Listing
 from ._lists import check_max_options
 from ._lists import check_options
 from ._lists import check_searchbuilder_options
 from ._lists import counts_asked
 from ._lists import extension_lists
-from ._lists import kept_list
 from ._lists import last_pane_apart
 from ._lists import listing
 from ._lists import option_lists
@@ -777,7 +774,7 @@ class SQLTable:
     ) -> Nearest:
         """A query vector's draw (``Nearest``) over ``rows``, the rows under the base filter, the scope and the
         conditions it is drawn under (the request's, or the pane ``searchPanesLast`` names without its selection:
-        PRD-R8) (PRD-F49, PRD-C21, PRD-O10, decision 029). The page over it is ``_page_of``'s.
+        PRD-R8; PRD-F49, PRD-C21, PRD-O10, decision 029). The page over it is ``_page_of``'s.
 
         Both draws compute the distance to the vector (``pgvector.distance``) and keep the rows whose distance is a
         number: neither NULL nor NaN (a zero vector under cosine), which sorts above every number. The exact draw
@@ -914,14 +911,6 @@ class SQLTable:
             select(func.count()).select_from(source).where(*limits, *conditions, empty).scalar_subquery(),
         )
         return counted, grouped
-
-    def _over(self, column: Column, groups: Sized) -> KeptList | None:
-        """No list, with its WARNING, for a column whose grouped values alone are over the cap, or None: counting its
-        empty rows, a full scan where the column has no index (decision 021), could not give it one. With exactly
-        ``max_options`` values the empty entry decides, so they are counted."""
-        if len(groups) <= self._max_options:
-            return None
-        return kept_list(column, Counted((), 0, over=True), self._max_options)
 
     def _unlistable(self, column: Column) -> str | None:
         """Why the column's values cannot be listed and selected, or None when they can: its stored SQL type must be
