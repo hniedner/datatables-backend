@@ -1,5 +1,5 @@
-"""Search by meaning on SQLite through the sqlite-vec extension, through the public API (PRD-D25, PRD-F49, PRD-C21,
-PRD-O10, #640, decision 030).
+"""Search by meaning on SQLite through the sqlite-vec extension, through the public API (PRD-D25, PRD-D26, PRD-F49,
+PRD-F50, PRD-C21, PRD-O10, #640, #642, decision 030).
 
 The app loads the extension on each connection (decision 030, point 6): the fixture `sqlite_vec` (tests/conftest.py)
 adds the sync listener to a pysqlite engine and the `run_async` one to an aiosqlite engine on the same file, and records
@@ -9,9 +9,11 @@ extension each test skips, saying so; nothing else skips. The vector column `emb
 raw SQL, so a stored value can be any of SQLite's types. The expected rows come from the reference evaluator's
 `pgvector_distance` over small whole numbers (sqlite-vec computes in float32 as pgvector does, and its order of these
 rows is the evaluator's, ties included: checked by hand against `vec_distance_cosine` and `vec_distance_l2`), or from
-plain arithmetic where the coordinates are larger. What stays refused on SQLite, the full-text fusion and child
-vectors (#642) and DjangoTable (#640's "Not here"), is pinned here too; a database without vectors is
-tests/test_sql_vector.py's.
+plain arithmetic where the coordinates are larger. Child vectors (PRD-D26) rank the parents of `dtb_test_vec_items`
+by their nearest vector in `dtb_test_vec_chunks`, also created in raw SQL; the full-text fusion (PRD-F50) is reckoned
+with tests/test_sql_vector.py's `FUSED`, through `instr` (`at_position`'s twin) and through docs/usage.md's FTS5
+recipe as printed. What stays refused on SQLite, DjangoTable (#640's "Not here"), is pinned here too; a database
+without vectors is tests/test_sql_vector.py's.
 
 A refusal is asserted on what `raised` returns, never with `pytest.raises`, so an answer where the library should
 raise fails by an `AssertionError` that shows what came instead. A setup a test leans on is asserted first with
@@ -19,11 +21,15 @@ raise fails by an `AssertionError` that shows what came instead. A setup a test 
 """
 
 from collections.abc import Sequence
+from functools import partial
 import logging
 import math
+from pathlib import Path
 import re
 import struct
 from typing import Any
+from typing import cast
+import uuid
 
 import pytest
 from sqlalchemy import Boolean
@@ -33,6 +39,7 @@ from sqlalchemy import LargeBinary
 from sqlalchemy import MetaData
 from sqlalchemy import String
 from sqlalchemy import Table
+from sqlalchemy import Uuid
 from sqlalchemy import create_engine
 from sqlalchemy import func
 from sqlalchemy.exc import OperationalError
@@ -55,7 +62,9 @@ from .conftest import request
 from .reference_evaluator import Distance
 from .reference_evaluator import pgvector_distance
 from .test_sql import ids
-from .test_sql_vector import UNSHOWN
+from .test_sql_vector import FUSED
+from .test_sql_vector import FUSION_ROWS
+from .test_sql_vector import ORIGIN
 from .test_sql_vector import precondition
 from .test_sql_vector import raised
 from .test_sql_vector import raised_async
@@ -81,6 +90,20 @@ COLUMNS = [Column('id'), Column('label'), Column('team')]
 NAMES = ('id', 'label', 'team')
 
 type Stored = tuple[int, str, str, bool | None, object]
+
+
+#: What every log record carries whatever the library logs: its time, line, thread and process, whose numbers could
+#: hold a needle's digits by chance; the message and the extra fields the library adds are what it says
+_RECORD_FIELDS = frozenset(vars(logging.makeLogRecord({}))) - {'msg', 'args'}
+
+
+def logged_by_library(caplog: pytest.LogCaptureFixture) -> str:
+    """Every log line of the library: each message with its arguments and the extra fields it adds."""
+    return ' '.join(
+        record.getMessage() + repr({name: value for name, value in vars(record).items() if name not in _RECORD_FIELDS})
+        for record in caplog.records
+        if record.name.startswith('datatables')
+    )
 
 
 def blob(vector: Sequence[float]) -> bytes:
@@ -391,10 +414,7 @@ async def test_the_check_counts_every_stored_value_that_is_no_vector_over_the_wh
         assert re.search(r'(?<![\d.])13(?![\d.])', message), message
         assert [each for each in ('embedding', 'length(') if each not in message] == [], message
         assert [key for key in MALFORMED_KEYS if str(key) in message] == [], message
-    library = [
-        record.getMessage() + repr(vars(record)) for record in caplog.records if record.name.startswith('datatables')
-    ]
-    assert [key for key in MALFORMED_KEYS if str(key) in ' '.join(library)] == []
+    assert [key for key in MALFORMED_KEYS if str(key) in logged_by_library(caplog)] == []
 
 
 @pytest.mark.parametrize(
@@ -492,33 +512,40 @@ async def test_draws_of_different_lengths_read_their_page_through_one_compiled_s
     assert [each == texts[0] for each in texts] == [True, True, True], texts
 
 
-#: A query vector and a search value no statement, message or log line may hold (PRD-F49, decision 030, point 3): each
-#: element's first digits, which its float32 form and any rendering of it share
+#: A query vector, a search value and a query text no statement, message or log line may hold (PRD-F49, PRD-F50,
+#: decision 030, point 3): each element's first digits, which its float32 form and any rendering of it share
 UNSAID_VECTOR = [0.123456789, 0.987654321, 0.456789123]
-UNSAID = ('0.1234', '0.9876', '0.4567', 'qz7')
+UNSAID_TEXT = 'zq8'
+UNSAID = ('0.1234', '0.9876', '0.4567', 'qz7', UNSAID_TEXT)
 
 
-async def test_the_query_vector_is_bound_and_no_statement_message_or_log_line_holds_it_or_a_search_value(
+async def test_the_query_vector_and_text_are_bound_and_no_statement_message_or_log_line_holds_them_or_a_search_value(
     sqlite_vec: VecEngines, caplog: pytest.LogCaptureFixture
 ):
-    """PRD-F49, PRD-A6 on SQLite (decision 030, points 3 and 4): through `fetch_sync` and `fetch`, a query vector and a
-    search value (`qz7`, which every label holds) are bound: no statement's text holds either, and the draw binds the
-    vector as its float32 BLOB; no log line of the library holds either, at DEBUG, nor does any message it answers or
-    raises: a user's mistake beside the vector (a control character), and the refusal of `vector_type='halfvec'` and
-    of `extension_schema`. The requests are answered (the rows are found). Catches the vector or the value rendered
-    into the SQL (as a JSON text or a literal), the vector bound as text, and either quoted by a log line or a message.
-    It cannot see a log line or message of a path it does not run, nor the database's own error, which carries the
-    bound parameters unless the engine sets `hide_parameters=True` (decision 030, point 3)."""
+    """PRD-F49, PRD-F50, PRD-A6 on SQLite (decision 030, points 3 and 4): through `fetch_sync` and `fetch`, a query
+    vector, a search value (`qz7`) and a query text (`zq8`), which every label holds, are bound: no statement's text
+    holds any, the draw binds the vector as its float32 BLOB and the text half binds the text; no log line of the
+    library holds any, at DEBUG, nor does any message it answers or raises: a user's mistake beside the vector (a
+    control character), and the refusal of `vector_type='halfvec'` and of `extension_schema`. The requests are answered
+    (the rows are found). Catches the vector, the value or the text rendered into the SQL (as a JSON text or a
+    literal), the vector bound as text, and any of them quoted by a log line or a message. It cannot see a log line or
+    message of a path it does not run, nor the database's own error, which carries the bound parameters unless the
+    engine sets `hide_parameters=True` (decision 030, point 3)."""
     caplog.set_level(logging.DEBUG, logger='datatables_backend')
-    rows = [row(key, 'crimson', [key * 0.25, 1.5, -0.75], label=f'qz7 item {key}') for key in range(1, 6)]
+    rows = [row(key, 'crimson', [key * 0.25, 1.5, -0.75], label=f'qz7 {UNSAID_TEXT} item {key}') for key in range(1, 6)]
     stored(sqlite_vec, rows)
-    table = searching(top_k=3)
+    table = SQLTable(
+        vectors, COLUMNS, vector_search=VectorSearch('embedding', 3, top_k=3), full_text_search=FullTextSearch(instr)
+    )
     searched = request(*NAMES, search={'value': 'qz7', 'regex': False})
+    asked = {**nearest(UNSAID_VECTOR), 'query_text': UNSAID_TEXT}
     messages: list[str] = []
-    for response in await answered(table, sqlite_vec, searched, **nearest(UNSAID_VECTOR)):
+    for response in await answered(table, sqlite_vec, searched, **asked):
         assert len(ids(response)) == 3
+    texts = [parameters for _, parameters, _ in sqlite_vec.sent if UNSAID_TEXT in tuple(parameters)]
+    assert len(texts) == 2, sqlite_vec.statements()
     mistaken = request(*NAMES, search={'value': 'qz7\x01', 'regex': False})
-    for response in await answered(table, sqlite_vec, mistaken, **nearest(UNSAID_VECTOR)):
+    for response in await answered(table, sqlite_vec, mistaken, **asked):
         precondition(response.errorCode == 'invalid_character', f'answered {response.errorCode}')
         messages.append(str(response.error))
     for options in ({'vector_type': 'halfvec'}, {'extension_schema': 'extensions'}):
@@ -530,77 +557,23 @@ async def test_the_query_vector_is_bound_and_no_statement_message_or_log_line_ho
     draws = [parameters for statement, parameters, _ in sqlite_vec.sent if 'vec_distance_' in statement]
     precondition(len(draws) == 2, f'{len(draws)} statements computed a distance')
     assert [blob(UNSAID_VECTOR) in tuple(parameters) for parameters in draws] == [True, True]
-    logged = ' '.join(
-        record.getMessage() + repr(vars(record)) for record in caplog.records if record.name.startswith('datatables')
-    )
+    logged = logged_by_library(caplog)
     assert [needle for needle in UNSAID if needle in logged] == []
     assert [(needle, each) for each in messages for needle in UNSAID if needle in each] == []
 
 
-def instr(text: Any) -> tuple[Any, Any]:
-    """A full-text query SQLite runs: a row matches where its label holds the text, nearer its start scoring higher."""
-    position = func.instr(vectors.c.label, text)
+def instr(text: Any, table: Table = vectors) -> tuple[Any, Any]:
+    """A full-text query SQLite runs without FTS5, tests/test_sql_vector.py's `at_position`: a row of ``table`` matches
+    where its label holds the text, nearer its start scoring higher, so `FUSED`'s reckoning holds on SQLite too."""
+    position = func.instr(table.c.label, text)
     return position > 0, -position
-
-
-#: The child table of child vectors (PRD-D26), never created: a refusal after a statement fails as its missing table
-chunks = Table(
-    'dtb_test_vec_chunks',
-    MetaData(),
-    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
-    SQLColumn('parent_id', Integer),
-    SQLColumn('embedding', LargeBinary),
-)
-
-
-@pytest.mark.parametrize(
-    ('table', 'keywords'),
-    [
-        pytest.param(
-            lambda: SQLTable(
-                vectors, COLUMNS, vector_search=VectorSearch('embedding', 3), full_text_search=FullTextSearch(instr)
-            ),
-            lambda: {**nearest(QUERY), 'query_text': UNSHOWN},
-            id='a query text beside the vector',
-        ),
-        pytest.param(
-            lambda: SQLTable(
-                vectors,
-                COLUMNS,
-                vector_search=VectorSearch('embedding', 3),
-                child_vectors=ChildVectors(chunks, 'parent_id'),
-            ),
-            lambda: nearest(QUERY),
-            id='child vectors',
-        ),
-    ],
-)
-async def test_the_full_text_fusion_and_child_vectors_stay_refused_on_sqlite_before_any_statement(
-    sqlite_vec: VecEngines, table: Any, keywords: Any
-):
-    """PRD-F50, PRD-D26, PRD-D25 (#642 builds them on SQLite): on SQLite with sqlite-vec loaded, a query text beside
-    the vector and child vectors keep today's refusal, `SchemaError` before any
-    statement through `fetch_sync` and `fetch`, naming PostgreSQL, where they run, and never the text; the table's
-    own vector column is answered (the tests above). Catches the PostgreSQL statements of the fusion or of child
-    vectors sent to SQLite, where they fail as the database's error or answer without a word of what they left out."""
-    stored(sqlite_vec, NEAR_ROWS)
-    with Session(sqlite_vec.engine) as session:
-        synced = raised(lambda: table().fetch_sync(request(*NAMES), session, **keywords()))
-    async with AsyncSession(sqlite_vec.async_engine) as async_session:
-        fetched = await raised_async(lambda: table().fetch(request(*NAMES), async_session, **keywords()))
-    for error in (synced, fetched):
-        assert isinstance(error, SchemaError), repr(error)
-        assert 'PostgreSQL' in str(error), str(error)
-        assert UNSHOWN not in str(error), str(error)
-    assert sqlite_vec.statements() == []
 
 
 async def test_a_table_declaring_full_text_search_answers_a_query_vector_alone_on_sqlite(sqlite_vec: VecEngines):
     """PRD-D25, PRD-F50 (decision 030, point 1: one declaration serves PostgreSQL and SQLite): a table that declares
-    `full_text_search` for PostgreSQL answers a query vector without a query text on SQLite with the rows the same
-    table without the declaration answers, through `fetch_sync` and `fetch`; only a query text beside it is refused
-    (the test above). Catches the declaration refused on SQLite though the request needs no text ranking, which would
-    make an app's PostgreSQL table unusable in its SQLite tests."""
+    `full_text_search` answers a query vector without a query text on SQLite with the rows the same table without the
+    declaration answers, through `fetch_sync` and `fetch`. Catches the declaration refused on SQLite though the request
+    needs no text ranking, which would make an app's PostgreSQL table unusable in its SQLite tests."""
     stored(sqlite_vec, NEAR_ROWS)
     declared = SQLTable(
         vectors, COLUMNS, vector_search=VectorSearch('embedding', 3, top_k=4), full_text_search=FullTextSearch(instr)
@@ -608,6 +581,446 @@ async def test_a_table_declaring_full_text_search_answers_a_query_vector_alone_o
     params = request(*NAMES, column_search=CRIMSON)
     for response in await answered(declared, sqlite_vec, params, **nearest(QUERY)):
         assert ids(response) == nearest_of(CRIMSON_ROWS, 'cosine', 4)
+
+
+# -- a query text fused with the vector (PRD-F50, #642) ------------------------------------------------------------
+
+#: tests/test_sql_vector.py's `FUSION_ROWS` as `dtb_test_vec_items` holds them
+FUSION_STORED: list[Stored] = [
+    (each['id'], each['label'], each['team'], each['active'], None if each['v'] is None else blob(each['v']))
+    for each in FUSION_ROWS
+]
+
+
+def fusing(query: Any = instr) -> SQLTable:
+    """`vectors` under l2 with `top_k` 3 and the full-text ranking ``query``, as tests/test_sql_vector.py's `fusing`."""
+    return SQLTable(
+        vectors,
+        COLUMNS,
+        vector_search=VectorSearch('embedding', 3, distance='l2', top_k=3),
+        full_text_search=FullTextSearch(query),
+    )
+
+
+@pytest.mark.parametrize(('words', 'column_search', 'expected'), FUSED)
+async def test_a_query_text_and_a_query_vector_answer_the_top_k_rows_fused_by_reciprocal_rank_on_sqlite(
+    sqlite_vec: VecEngines, words: str, column_search: dict[str, dict[str, Any]], expected: list[int]
+):
+    """PRD-F50, PRD-O11 on SQLite: with a query text beside a query vector, `fetch_sync` and `fetch` answer the rows
+    PostgreSQL answers (tests/test_sql_vector.py's `FUSED`, reckoned by hand): the `top_k` best sums of 1/(60 + place)
+    over the text half (`instr`: best score first, a tie by the key, at most `top_k`) and the nearest rows, a tie by
+    the nearest place; a row without a vector (1) enters through the text; `recordsTotal` is every row,
+    `recordsFiltered` the rows kept. Catches the refusal kept (today's `SchemaError`), the halves not summed, a row
+    without a vector dropped from the text half, the text half not cut at `top_k`, a filter applied to one half only,
+    and `recordsFiltered` read as `top_k` or as the rows the filters leave."""
+    stored(sqlite_vec, FUSION_STORED)
+    params = request(*NAMES, column_search=column_search)
+    for response in await answered(fusing(), sqlite_vec, params, **nearest(ORIGIN), query_text=words):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 6, len(expected))
+
+
+#: A table keyed by a `Uuid`, held as SQLite holds SQLAlchemy's `Uuid`: 32 hex digits in a CHAR(32)
+keyed = Table(
+    'dtb_test_vec_keys',
+    MetaData(),
+    SQLColumn('k', Uuid, primary_key=True),
+    SQLColumn('label', String(20)),
+    SQLColumn('embedding', LargeBinary),
+)
+#: Its rows by label: `fig` the nearest to `ORIGIN` under l2 and matched by no text, `x kiwi` the second nearest and
+#: the second match of `kiwi`, `kiwi` its first match, without a vector
+KEYED = {'fig': [1, 0, 0], 'x kiwi': [2, 0, 0], 'kiwi': None}
+
+
+async def test_a_row_both_halves_find_under_a_uuid_key_is_one_row_scored_by_both_on_sqlite(sqlite_vec: VecEngines):
+    """PRD-F50, PRD-F49 on SQLite: under a `sqlalchemy.Uuid` unique key, held as SQLite holds it (CHAR(32) hex), the
+    text half and the draw read the key alike, so a row both find is one row of the fusion, scored by both, and the
+    page reads its rows. `kiwi`'s text half is `kiwi` (at 1), `x kiwi` (at 3); the nearest rows are `fig`, `x kiwi`.
+    Sums: `x kiwi` = 1/62 + 1/62; `fig` = 1/61 = `kiwi`, `fig` first by its nearest place; so `x kiwi`, `fig`, `kiwi`,
+    `recordsFiltered` 3, through `fetch_sync` and `fetch`; the vector alone answers `fig`, `x kiwi` (asserted first).
+    Catches the text half's keys read as `uuid.UUID` and the draw's as their hex text (each half's form of the key
+    today): the fusion keeps `x kiwi` twice, each scored by one half (behind `fig` and `kiwi`), and the page's JSON
+    array of keys cannot bind a `uuid.UUID`."""
+    with sqlite_vec.engine.begin() as connection:
+        connection.exec_driver_sql(
+            'CREATE TABLE dtb_test_vec_keys (k CHAR(32) PRIMARY KEY, label TEXT, embedding BLOB)'
+        )
+        connection.exec_driver_sql(
+            'INSERT INTO dtb_test_vec_keys (k, label, embedding) VALUES (?, ?, ?)',
+            [
+                (uuid.UUID(int=place + 1).hex, label, None if vector is None else blob(vector))
+                for place, (label, vector) in enumerate(KEYED.items())
+            ],
+        )
+    table = SQLTable(
+        keyed,
+        [Column('label')],
+        vector_search=VectorSearch('embedding', 3, distance='l2', top_k=3),
+        full_text_search=FullTextSearch(partial(instr, table=keyed)),
+    )
+    for response in await answered(table, sqlite_vec, request('label'), **nearest(ORIGIN)):
+        precondition([row['label'] for row in response.data] == ['fig', 'x kiwi'], f'the vector alone: {response}')
+    for response in await answered(table, sqlite_vec, request('label'), **nearest(ORIGIN), query_text='kiwi'):
+        assert response.error is None, response.error
+        assert ([row['label'] for row in response.data], response.recordsFiltered) == (['x kiwi', 'fig', 'kiwi'], 3)
+
+
+USAGE = (Path(__file__).parents[1] / 'docs' / 'usage.md').read_text()
+#: Texts FTS5's MATCH raises on as they are (its own syntax: a stray quote, an operator, a column filter, an open
+#: parenthesis, a character that is no token), LF and CRLF between words, and the longest text the 255 code points
+#: allow of one-letter words, single and double spaced
+FTS5_TEXTS = [
+    '"',
+    'apple AND',
+    'AND',
+    '(apple',
+    '+',
+    '!!!',
+    "it's",
+    'a.b',
+    '-apple',
+    'nosuch:apple',
+    'NEAR(a b',
+    'kiwi\nfig',
+    'kiwi\r\nfig',
+    ' '.join(['a'] * 128)[:255],
+    '  '.join(['a'] * 128)[:255],
+]
+
+
+def fts5_recipe() -> str:
+    """docs/usage.md's python block that declares `documents_fts` and `by_words`, as printed."""
+    blocks = [each for each in re.findall(r'```python\n(.*?)```', USAGE, re.DOTALL) if 'documents_fts = Table(' in each]
+    precondition(len(blocks) == 1, f'docs/usage.md holds {len(blocks)} blocks that declare documents_fts')
+    return blocks[0]
+
+
+async def test_the_usage_guides_fts5_recipe_as_printed_fuses_by_bm25_and_answers_any_text(sqlite_vec: VecEngines):
+    """PRD-F50 on SQLite, docs/usage.md's FTS5 recipe as printed (`documents_fts` and `by_words`, run with
+    `documents_table` bound to `vectors`), over an FTS5 table `documents_fts` of the labels (`content=`,
+    `content_rowid='id'`) on SQLite's own FTS5 (asserted compiled in): through `fetch_sync` and `fetch`, `kiwi` is
+    fused as `FUSED`'s first case reckons it, 2, 4, 1 (bm25 ranks `kiwi` before `xx kiwi` and `a kiwi`, the shorter
+    label first; with the nearest rows 4, 2, 3: 2 = 1/62 + 1/62 or 1/62 + 1/63, 4 = 1/61 = 1, 4 first by its nearest
+    place), and each of `FTS5_TEXTS`, which FTS5's MATCH raises on as typed or which sit at the text's bounds, is
+    answered. Catches a recipe that passes the text to MATCH as it is (the database's error fails the request), a score
+    that ranks the worse match first (`bm25()` not negated: 2, 4, 5), a condition that does not join the FTS5 table to
+    the rows, a text half that cannot read `bm25()` where the table's statement puts the condition, and a guide whose
+    recipe no longer runs as printed."""
+    with sqlite_vec.engine.connect() as connection:
+        compiled = connection.exec_driver_sql("SELECT sqlite_compileoption_used('ENABLE_FTS5')").scalar_one()
+    precondition(compiled == 1, "this Python's SQLite is built without FTS5")
+    stored(sqlite_vec, FUSION_STORED)
+    with sqlite_vec.engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE VIRTUAL TABLE documents_fts USING fts5(label, content='dtb_test_vec_items', content_rowid='id')"
+        )
+        connection.exec_driver_sql("INSERT INTO documents_fts(documents_fts) VALUES ('rebuild')")
+    scope: dict[str, Any] = {'__name__': 'recipe', 'documents_table': vectors}
+    exec(compile(fts5_recipe(), 'docs/usage.md', 'exec'), scope)  # noqa: S102
+    table = fusing(scope['by_words'])
+    for response in await answered(table, sqlite_vec, request(*NAMES), **nearest(ORIGIN), query_text='kiwi'):
+        assert (ids(response), response.recordsFiltered) == ([2, 4, 1], 3)
+    failed: list[tuple[str, str]] = []
+    for words in FTS5_TEXTS:
+        outcomes = await refused(table, sqlite_vec, request(*NAMES), **nearest(ORIGIN), query_text=words)
+        failed += [(words, repr(each)) for each in outcomes if each is not None]
+    assert failed == []
+
+
+# -- child vectors: a parent's distance is its nearest child vector's (PRD-D26, decision 030, point 7, #642) ---------
+
+#: The parents of child vectors: `vectors` without its vector column, which a parent need not have
+parents = Table(
+    'dtb_test_vec_items',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('label', String(20)),
+    SQLColumn('team', String(10)),
+    SQLColumn('active', Boolean),
+)
+#: Their child table: any number of vectors per parent, `parent_id` holding the parent's key, created by `family`
+chunks = Table(
+    'dtb_test_vec_chunks',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('parent_id', Integer),
+    SQLColumn('embedding', LargeBinary),
+)
+CREATE_CHUNKS = 'CREATE TABLE dtb_test_vec_chunks (id INTEGER PRIMARY KEY, parent_id INTEGER, embedding BLOB)'
+#: The same child table without its vector column
+CREATE_CHUNKS_UNVECTORED = 'CREATE TABLE dtb_test_vec_chunks (id INTEGER PRIMARY KEY, parent_id INTEGER)'
+
+type Parent = tuple[int, str, str, bool | None]
+#: A child row: its key, its parent's key and its vector (a list is stored as its BLOB, any other value as it is)
+type Child = tuple[int, int, object]
+
+
+def family(
+    engines: VecEngines,
+    parent_rows: Sequence[Parent],
+    children: Sequence[Child],
+    *,
+    create: str = CREATE_UNVECTORED,
+    create_chunks: str = CREATE_CHUNKS,
+) -> None:
+    """``parent_rows`` in a new `dtb_test_vec_items` (``create``) and ``children`` in a new `dtb_test_vec_chunks`
+    (``create_chunks``), through the sync engine; what that sent is forgotten."""
+    with engines.engine.begin() as connection:
+        connection.exec_driver_sql(create)
+        connection.exec_driver_sql(create_chunks)
+        connection.exec_driver_sql(
+            'INSERT INTO dtb_test_vec_items (id, label, team, active) VALUES (?, ?, ?, ?)', [*parent_rows]
+        )
+        if children:
+            connection.exec_driver_sql(
+                'INSERT INTO dtb_test_vec_chunks (id, parent_id, embedding) VALUES (?, ?, ?)',
+                [
+                    (key, parent, blob(vector) if isinstance(vector, list) else vector)
+                    for key, parent, vector in children
+                ],
+            )
+    engines.sent.clear()
+
+
+def by_children(**options: Any) -> SQLTable:
+    """`parents` ranked by their nearest vector in `chunks`' column `embedding` of 3 dimensions, with ``options`` of
+    `VectorSearch` (PRD-D26); `base_filter` and `full_text_search` go to the table."""
+    table_options = {name: options.pop(name) for name in ('base_filter', 'full_text_search') if name in options}
+    return SQLTable(
+        parents,
+        COLUMNS,
+        vector_search=VectorSearch('embedding', 3, **options),
+        child_vectors=ChildVectors(chunks, 'parent_id'),
+        **table_options,
+    )
+
+
+def nearest_parents(children: Sequence[Child], kept: set[int], distance: Distance, top_k: int) -> list[int]:
+    """The keys of the ``top_k`` parents of ``kept`` whose nearest child vector in ``children`` is nearest to `QUERY`,
+    a tie by the parent's key (PRD-D26, PRD-O10). Every child vector here is usable: the tests add the others."""
+    best: dict[int, float] = {}
+    for _, parent, vector in children:
+        gap = pgvector_distance(distance, cast('list[int]', vector), QUERY)
+        if parent in kept and gap is not None:
+            best[parent] = min(gap, best.get(parent, gap))
+    return sorted(best, key=lambda key: (best[key], key))[:top_k]
+
+
+#: Parents 1 to 9 `crimson` and active, which every filter of the test below keeps; 10 inactive (the base filter),
+#: 11 left out by the scope, 12 `blue` (the request's filter), each with a child at the query itself; 13 with no child
+#: vector that has a distance, 14 with no child
+FAMILY_PARENTS: list[Parent] = [
+    *((key, label_of(key), 'crimson', True) for key in range(1, 10)),
+    (10, 'item 10', 'crimson', False),
+    (11, 'item 11', 'crimson', True),
+    (12, 'item 12', 'blue', True),
+    (13, 'item 13', 'crimson', True),
+    (14, 'item 14', 'crimson', True),
+]
+#: The child vectors with a distance: a near and a far one for some parents, so a parent ranked by its farthest or
+#: average child moves; 3 and 6 tie on `[3, 1, 1]` under either distance, 6's child with the lower key
+FAMILY_CHILDREN: list[Child] = [
+    (101, 1, [1, 0, 0]),
+    (102, 1, [-4, -1, 0]),
+    (103, 2, [0, 1, 0]),
+    (140, 3, [3, 1, 1]),
+    (104, 3, [-1, 2, 2]),
+    (105, 4, [-1, 2, 2]),
+    (106, 5, [2, 2, 0]),
+    (100, 6, [3, 1, 1]),
+    (108, 7, [1, 1, 1]),
+    (110, 8, [4, 2, 0]),
+    (111, 8, [0, 0, -3]),
+    (112, 9, [0, 0, 2]),
+    (115, 10, QUERY),
+    (116, 11, QUERY),
+    (117, 12, QUERY),
+]
+
+
+@pytest.mark.parametrize(
+    ('distance', 'undistanced'),
+    [
+        pytest.param('cosine', [0, 0, 0], id='a zero vector under cosine'),
+        pytest.param('l2', [math.nan, 1, 0], id='a NaN element under l2'),
+    ],
+)
+async def test_child_vectors_rank_each_parent_once_by_its_nearest_child_under_every_filter_paged_and_ordered(
+    sqlite_vec: VecEngines, distance: Distance, undistanced: list[float]
+):
+    """PRD-D26, PRD-F49, PRD-O10, PRD-C21 on SQLite (decision 030, point 7): `fetch_sync` and `fetch` with a query
+    vector rank each parent the base filter, the scope and the request's filter leave once, by its nearest child
+    vector (cosine, l2), exact, a tie by the parent's key (3 before 6, whose child has the lower key), at most `top_k`
+    (4): a child whose vector is NULL, or whose distance comes back NULL (a zero vector under cosine, a NaN element
+    under l2), takes no part, a parent with only such children (13) or with none (14) takes no part, so `top_k` 20
+    answers the 9 parents with a distance; `recordsTotal` counts parents under the base filter and the scope (12),
+    `recordsFiltered` the parents kept; `start` and `length` walk the draw, and a client's order sorts the draw's
+    parents (by label) and then cuts its window. Each filter leaves out a parent with a child at the query itself.
+    Catches the refusal kept (today's `SchemaError`), a parent ranked by its farthest or average child, a parent
+    repeated per child, a tie broken by the child's key, a NULL child left in the draw (it aborts the statement), a
+    parent whose distance is NULL sorted first (SQLite's ascending order), a filter dropped or applied to the child
+    rows, `top_k` or either count taken in child rows, and the page cut from the whole table."""
+    children = [*FAMILY_CHILDREN, (107, 5, None), (109, 7, undistanced), (113, 13, undistanced), (114, 13, None)]
+    family(sqlite_vec, FAMILY_PARENTS, children)
+    active = parents.c.active.is_(True)
+    drawn = nearest_parents(FAMILY_CHILDREN, set(range(1, 10)), distance, 4)
+    precondition({3, 6} <= set(drawn), f'the draw {drawn} holds no tie')
+    every = nearest_parents(FAMILY_CHILDREN, set(range(1, 10)), distance, 20)
+    by_label = sorted(drawn, key=label_of)
+    label_order = [{'column': 1, 'dir': 'asc'}]
+    four, twenty = (
+        by_children(distance=distance, top_k=4, base_filter=active),
+        by_children(distance=distance, top_k=20, base_filter=active),
+    )
+    cases = [
+        ('the whole draw', four, request(*NAMES, column_search=CRIMSON), drawn, 4),
+        ('its first page of 2', four, request(*NAMES, column_search=CRIMSON, length=2), drawn[:2], 4),
+        ('its second page of 2', four, request(*NAMES, column_search=CRIMSON, start=2, length=2), drawn[2:], 4),
+        ('ordered by label', four, request(*NAMES, column_search=CRIMSON, order=label_order), by_label, 4),
+        (
+            'ordered by label from 1, 2 rows',
+            four,
+            request(*NAMES, column_search=CRIMSON, order=label_order, start=1, length=2),
+            by_label[1:3],
+            4,
+        ),
+        ('top_k 20', twenty, request(*NAMES, column_search=CRIMSON, length=20), every, 9),
+    ]
+    for case, table, params, expected, filtered in cases:
+        for response in await answered(table, sqlite_vec, params, scope=parents.c.id != 11, **nearest(QUERY)):
+            assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 12, filtered), case
+
+
+#: Four parents; the three child rows nearest to `QUERY` under cosine are all parent 1's, so a draw of
+#: `max_exact_rows` (3) child rows, PostgreSQL's above the bound, holds one parent
+BOUND_PARENTS: list[Parent] = [(key, f'item {key}', 'crimson', True) for key in range(1, 5)]
+BOUND_CHILDREN: list[Child] = [
+    (1, 1, [4, 1, 0]),
+    (2, 1, [8, 2, 0]),
+    (3, 1, [4, 1, 1]),
+    (4, 2, [1, 0, 0]),
+    (5, 3, [0, 1, 0]),
+    (6, 4, [-1, 0, 0]),
+]
+
+
+async def test_max_exact_rows_changes_nothing_under_child_vectors_on_sqlite_and_no_count_runs_beside_the_total(
+    sqlite_vec: VecEngines, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D26, PRD-C21 on SQLite (decision 030, points 1 and 7): with `max_exact_rows` at `top_k` (3) and six child
+    rows, more than that, `fetch_sync` and `fetch` answer the exact 3 nearest parents, log no WARNING
+    `datatables_nearest_rows_short`, and send three statements each: the total, the draw and the page, so no count of
+    the child rows runs before the draw. Catches the bound honoured as on PostgreSQL (the count, then a draw of 3 child
+    rows, which holds parent 1 alone: a capped answer of one parent and its WARNING), and a count that decides nothing
+    sent on every request."""
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    family(sqlite_vec, BOUND_PARENTS, BOUND_CHILDREN)
+    expected = nearest_parents(BOUND_CHILDREN, {1, 2, 3, 4}, 'cosine', 3)
+    by_child = sorted(
+        BOUND_CHILDREN, key=lambda each: (pgvector_distance('cosine', cast('list[int]', each[2]), QUERY), each[0])
+    )
+    precondition({parent for _, parent, _ in by_child[:3]} == {1}, f'the 3 nearest child rows are {by_child[:3]}')
+    table = by_children(top_k=3, max_exact_rows=3)
+    params = request(*NAMES)
+    with Session(sqlite_vec.engine) as session:
+        session.connection()  # a first connection learns the dialect, which is no statement of the request
+        sqlite_vec.sent.clear()
+        synced = table.fetch_sync(params, session, **nearest(QUERY))
+        sent_sync = sqlite_vec.statements()
+    async with AsyncSession(sqlite_vec.async_engine) as async_session:
+        await async_session.connection()
+        sqlite_vec.sent.clear()
+        fetched = await table.fetch(params, async_session, **nearest(QUERY))
+        sent_async = sqlite_vec.statements()
+    for response, sent in ((synced, sent_sync), (fetched, sent_async)):
+        assert ids(response) == expected
+        assert (len(sent), len([each for each in sent if COUNT.search(each)])) == (3, 1), sent
+    assert [record for record in caplog.records if record.getMessage() == 'datatables_nearest_rows_short'] == []
+
+
+@pytest.mark.parametrize(
+    ('create', 'create_chunks', 'children', 'named'),
+    [
+        pytest.param(
+            CREATE_UNVECTORED,
+            CREATE_CHUNKS,
+            [(1, 1, [1, 0, 0]), (2, 1, None)],
+            (),
+            id='a fitting child beside a parent without the column',
+        ),
+        pytest.param(
+            CREATE,
+            CREATE_CHUNKS,
+            [
+                (1, 1, [1, 0, 0]),
+                (2, 1, None),
+                (3, 1, blob([1, 2])),
+                (4, 1, b'\x00' * 5),
+                (5, 2, 7),
+                (6, 2, 'no vector'),
+            ],
+            ('embedding', 'length('),
+            id='four malformed values in the child beside a fitting parent',
+        ),
+        pytest.param(
+            CREATE,
+            CREATE_CHUNKS_UNVECTORED,
+            [],
+            ('embedding', 'dtb_test_vec_chunks'),
+            id='a child without the column beside a parent with it',
+        ),
+    ],
+)
+async def test_the_check_under_child_vectors_reads_the_childs_table(
+    sqlite_vec: VecEngines, create: str, create_chunks: str, children: list[Child], named: tuple[str, ...]
+):
+    """PRD-D26, PRD-D25 on SQLite (decision 030, points 3 and 7): under child vectors, `check_vector_search_sync` and
+    `check_vector_search` read the vector column in the child's table: a fitting child (a BLOB and a NULL) beside a
+    parent without the column returns True; four values in the child that are no BLOB of 3 float32 values, beside a
+    parent whose own column holds only NULL, raise `SchemaError` with their count, the column and the condition that
+    finds them; a child without the column, beside a parent with it, raises `SchemaError` naming the column and the
+    child's table. Catches the refusal kept (today's `SchemaError`, which names none of these), and the parent's table
+    checked in place of the child's (the parent's column missing, or fitting where the child's does not)."""
+    family(
+        sqlite_vec,
+        [(1, 'item 1', 'crimson', True), (2, 'item 2', 'crimson', True)],
+        children,
+        create=create,
+        create_chunks=create_chunks,
+    )
+    outcomes = await checked(by_children(), sqlite_vec)
+    if not named:
+        assert outcomes == [True, True]
+        return
+    for outcome in outcomes:
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        message = str(outcome)
+        assert [each for each in named if each not in message] == [], message
+        if create_chunks == CREATE_CHUNKS:
+            assert re.search(r'(?<![\d.])4(?![\d.])', message), message
+
+
+#: `FUSION_ROWS` as parents, each vector moved to a child of its own beside a far one, and parent 1, which has no
+#: vector, with a child whose vector is NULL: each parent's nearest child is the row's vector, so `FUSED` holds
+FUSION_PARENTS: list[Parent] = [(each['id'], each['label'], each['team'], each['active']) for each in FUSION_ROWS]
+FUSION_CHILDREN: list[Child] = [
+    (101, 1, None),
+    *((100 + each['id'], each['id'], each['v']) for each in FUSION_ROWS if each['v'] is not None),
+    *((200 + each['id'], each['id'], [50, 0, 0]) for each in FUSION_ROWS if each['v'] is not None),
+]
+
+
+async def test_a_query_text_is_fused_with_the_nearest_parents_of_child_vectors_on_sqlite(sqlite_vec: VecEngines):
+    """PRD-F50, PRD-D26 on SQLite: with child vectors, a query text beside the query vector is fused with the nearest
+    parents, each ranked once by its nearest child, through `fetch_sync` and `fetch`, as `FUSED`'s first case reckons
+    it: `kiwi` answers 2, 4, 1 (a row in both halves first, a tie by the nearest place, parent 1, whose only child has
+    no vector, entering through the text), `recordsTotal` the 6 parents and `recordsFiltered` the 3 rows kept. Catches
+    the refusal kept (today's `SchemaError`), and the fusion fed child rows instead of parents (a parent's far child
+    ranked, a parent repeated per child, the parents' rows crossed with every child row)."""
+    family(sqlite_vec, FUSION_PARENTS, FUSION_CHILDREN)
+    table = by_children(distance='l2', top_k=3, full_text_search=FullTextSearch(partial(instr, table=parents)))
+    for response in await answered(table, sqlite_vec, request(*NAMES), **nearest(ORIGIN), query_text='kiwi'):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([2, 4, 1], 6, 3)
 
 
 async def test_a_djangotable_on_sqlite_keeps_refusing_a_query_vector_before_any_statement(django_configured: None):

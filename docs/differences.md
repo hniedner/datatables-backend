@@ -23,9 +23,11 @@ past 9999).
   disk 2.7 s unfiltered at 1,000,000 rows, but up to 23 s when a filter leaves 30% of them and SQLite reads those rows
   through an index, in random order ([decision 030](decisions/030-search-by-meaning-on-sqlite.md#time)). A client's
   filter can cause that. A table larger than the app can afford to scan per request belongs on PostgreSQL with
-  pgvector. The extension is the app's to install and load on each connection ([the recipe][usage-sqlite-vec]); the
-  vectors are a BLOB of float32 values, one vector per row in this release (child vectors and a query text beside the
-  vector raise there), and pgvector's `extension_schema`, `vector_type='halfvec'` and `inner_product` raise.
+  pgvector. Under child vectors the cost is every child row with a vector that the filters' rows have: 1.3 s
+  unfiltered at 1,000,000 child rows, warm ([decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md#the-child-shape)).
+  The extension is the app's to install and load on each connection ([the recipe][usage-sqlite-vec]); the
+  vectors are a BLOB of float32 values, one per row or per child row (PRD-D26), and pgvector's `extension_schema`,
+  `vector_type='halfvec'` and `inner_product` raise.
 - On SQLite a stored value that is no vector of `dimensions` float32 values (another length, a number, a text that is
   no JSON array of `dimensions` numbers) fails every request whose filters keep its row, with the extension's own
   error: the column cannot declare its dimension as pgvector's does, and leaving the row out would hide the app's data
@@ -64,14 +66,15 @@ past 9999).
   can appear, and the two rankings are fused by rank, not by score: a row's place in each counts, its score in neither,
   since a distance and a full-text score have no common scale. A text alone ranks nothing in this release (#603).
 - Vectors in a child table, any number per row (PRD-D26), are read by `SQLTable`, by `DjangoTable` through a reverse
-  foreign key, and by `SearchTable` from a `nested` field (`nested_vectors`). On SQL, above `max_exact_rows` child rows
-  with a vector, one draw takes that many child rows from the index; when a few rows hold them all, fewer than `top_k`
-  rows come back though more match, logged as `datatables_nearest_rows_short` with `cause` `capped`. A second, larger
-  draw would make the cost a client can drive unbounded; a larger `max_exact_rows` finds more ([decision
-  029](decisions/029-search-by-meaning.md#the-child-shape)). The search engines count documents, so a draw there holds
-  `top_k` documents whenever that many match; on OpenSearch before 3.5.0 a nested draw finds no row under any filter
-  other than exact values, as the engine's nested `knn` query finds no document under it (fixed in 3.5.0, [the
-  entry][databases-nested]), and filtering after the draw would keep few of the nearest.
+  foreign key, and by `SearchTable` from a `nested` field (`nested_vectors`). On PostgreSQL, above `max_exact_rows`
+  child rows with a vector, one draw takes that many child rows from the index; when a few rows hold them all, fewer
+  than `top_k` rows come back though more match, logged as `datatables_nearest_rows_short` with `cause` `capped`. A
+  second, larger draw would make the cost a client can drive unbounded; a larger `max_exact_rows` finds more ([decision
+  029](decisions/029-search-by-meaning.md#the-child-shape)). On SQLite every child row is measured, so no draw is
+  capped. The search engines count documents, so a draw there holds `top_k` documents whenever that many match; on
+  OpenSearch before 3.5.0 a nested draw finds no row under any filter other than exact values, as the engine's nested
+  `knn` query finds no document under it (fixed in 3.5.0, [the entry][databases-nested]), and filtering after the draw
+  would keep few of the nearest.
 - The rows carry no score: the rank is their order while the request applies none. A score is part of the answer's
   wire format and differs by distance and by engine; adding one later is a minor release
   ([decision 029](decisions/029-search-by-meaning.md#settled-in-review-with-reasons-listed-in-the-release-text-when-built)).

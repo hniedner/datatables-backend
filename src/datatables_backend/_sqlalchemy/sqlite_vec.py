@@ -1,10 +1,10 @@
-"""Search by meaning, what only SQLite with the sqlite-vec extension reads: its distance functions, the exact draw, the
-keys a page takes as one JSON array, and the declaration check (PRD-D25, PRD-C21, decision 030). Which databases run a
-search by meaning, and what each refuses, is ``unanswered``'s."""
+"""Search by meaning, what only SQLite with the sqlite-vec extension reads: its distance functions, the exact draw and
+its grouping of child rows, the keys a page takes as one JSON array, and the declaration check (PRD-D25, PRD-D26,
+PRD-C21, decisions 030 and 031). Which databases run a search by meaning, and what each refuses, is
+``unanswered``'s."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import struct
 from typing import TYPE_CHECKING
 from typing import cast
@@ -42,76 +42,45 @@ _FUNCTIONS: dict[Distance, str] = {'cosine': 'vec_distance_cosine', 'l2': 'vec_d
 #: The bound parameter of a query vector, its float32 values as a BLOB (decision 030, point 4)
 QUERY_BLOB = 'dtb_query_vector'
 #: What SQLite cannot answer of a search by meaning (PRD-D25, decision 030, points 1 and 5), each with its message:
-#: pgvector's options, a distance sqlite-vec lacks, child vectors (PRD-D26) and a query text fused with the vector
-#: (PRD-F50), read from the declaration, whether the table has child vectors and whether a text is given
-_NOT_ON_SQLITE: tuple[tuple[Callable[[VectorSearch, bool, bool], bool], str], ...] = (
+#: pgvector's options and a distance sqlite-vec lacks, read from the declaration
+_NOT_ON_SQLITE: tuple[tuple[Callable[[VectorSearch], bool], str], ...] = (
     (
-        lambda declared, _child, _text: declared.extension_schema is not None,
+        lambda declared: declared.extension_schema is not None,
         'extension_schema names the schema of pgvector, which SQLite does not have: leave it unset there.',
     ),
     (
-        lambda declared, _child, _text: declared.vector_type == 'halfvec',
+        lambda declared: declared.vector_type == 'halfvec',
         "vector_type='halfvec' is pgvector's half-precision type; sqlite-vec reads a BLOB of float32 values: declare "
         "vector_type='vector' (the default) there.",
     ),
     (
-        lambda declared, _child, _text: declared.distance not in _FUNCTIONS,
+        lambda declared: declared.distance not in _FUNCTIONS,
         f"distance='inner_product' has no function in sqlite-vec, which computes {' and '.join(_FUNCTIONS)}: declare "
         'one of those, or use PostgreSQL with pgvector.',
-    ),
-    (
-        lambda _declared, child, _text: child,
-        'child_vectors runs on PostgreSQL with pgvector; on SQLite declare the vectors in the table.',
-    ),
-    (
-        lambda _declared, _child, text: text,
-        'a query_text beside the query vector runs on PostgreSQL; on SQLite pass the vector alone.',
     ),
 )
 
 
-def unanswered(dialect: str, declaration: VectorSearch, *, child: bool, text: bool, subject: str) -> str | None:
+def unanswered(dialect: str, declaration: VectorSearch, *, subject: str) -> str | None:
     """The message of what a database cannot answer of a search by meaning, or None (PRD-D25): ``subject`` is what
-    asks (``query_vector``, ``vector_search``), ``child`` whether the table declares child vectors (PRD-D26) and
-    ``text`` whether a query text is fused with the vector (PRD-F50). PostgreSQL with pgvector answers all of it;
-    SQLite with sqlite-vec a vector of the table's own column, without pgvector's options (``_on_sqlite``); no other
-    database any (``_elsewhere``)."""
-    refusal = _REFUSALS.get(dialect, _elsewhere)
-    return refusal(_Asked(dialect, declaration, child, text), subject)
-
-
-@dataclass(frozen=True)
-class _Asked:
-    """What a search by meaning asks of a database: its dialect's name, the declaration, whether the table has child
-    vectors and whether a query text is fused with the vector."""
-
-    dialect: str
-    declaration: VectorSearch
-    child: bool
-    text: bool
-
-
-def _on_postgresql(_asked: _Asked, _subject: str) -> None:
-    """PostgreSQL with pgvector answers every search by meaning."""
-
-
-def _on_sqlite(asked: _Asked, subject: str) -> str | None:
-    """What SQLite with sqlite-vec cannot answer (``_NOT_ON_SQLITE``), or None."""
-    found = [message for refused, message in _NOT_ON_SQLITE if refused(asked.declaration, asked.child, asked.text)]
-    return f'On SQLite, {subject} cannot be answered: ' + ' '.join(found) if found else None
-
-
-def _elsewhere(asked: _Asked, subject: str) -> str:
-    """The refusal of a database the library runs no search by meaning on."""
+    asks (``query_vector``, ``vector_search``). PostgreSQL with pgvector answers all of it, child vectors (PRD-D26)
+    and a query text (PRD-F50) included; SQLite with sqlite-vec all but pgvector's options and the inner product
+    (``_NOT_ON_SQLITE``); no other database any."""
+    if dialect == 'postgresql':
+        return None
+    if dialect == 'sqlite':
+        return _on_sqlite(declaration, subject)
     return (
-        f'{subject} needs PostgreSQL with pgvector or SQLite with sqlite-vec, and this table reads a {asked.dialect} '
+        f'{subject} needs PostgreSQL with pgvector or SQLite with sqlite-vec, and this table reads a {dialect} '
         'database: a search by meaning runs where the vectors are stored. Elsewhere, find the nearest rows in the '
         'store that holds the vectors and pass their keys as ranked.'
     )
 
 
-#: The databases that run a search by meaning, each with what it refuses of one
-_REFUSALS: dict[str, Callable[[_Asked, str], str | None]] = {'postgresql': _on_postgresql, 'sqlite': _on_sqlite}
+def _on_sqlite(declaration: VectorSearch, subject: str) -> str | None:
+    """What SQLite with sqlite-vec cannot answer of ``declaration`` (``_NOT_ON_SQLITE``), or None."""
+    found = [message for refused, message in _NOT_ON_SQLITE if refused(declaration)]
+    return f'On SQLite, {subject} cannot be answered: ' + ' '.join(found) if found else None
 
 
 def distance(query: Query, vectors: Expr) -> ColumnElement[float]:
@@ -130,6 +99,16 @@ def exact_draw(drawn: RowsSelect, top_k: int) -> Select[object]:
     reader drops (``drawn_keys``). Testing the distance in ``WHERE`` would compute it twice a row (decision 030)."""
     selected = drawn.selected_columns
     return cast('Select[object]', drawn.order_by(selected.d.nulls_last(), selected.k).limit(top_k))
+
+
+def nearest_children(drawn: RowsSelect) -> RowsSelect:
+    """Under child vectors (PRD-D26), ``drawn``'s keys ``k`` and distances ``d``, one for each child row, grouped to
+    one per key, its least distance, which leaves a NULL distance out, so a row whose child rows have none comes back
+    with NULL (decision 030, point 7). The distances are computed in a subquery that ``LIMIT -1`` keeps SQLite from
+    folding into the grouping, which would sort the child rows' vectors and compute the distance after the sort: 4
+    times the time at 1,000,000 child rows without an index on the child's key (decision 031)."""
+    children = drawn.limit(-1).subquery('dtb_children')
+    return select(children.c.k, func.min(children.c.d).label('d')).group_by(children.c.k)
 
 
 def drawn_keys(rows: Iterable[tuple[object, object]]) -> list[object]:

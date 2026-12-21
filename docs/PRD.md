@@ -682,11 +682,10 @@ A declaration that breaks one of these rules, or names an empty `field` or `exte
 `ValueError` when it is built. A `fetch` with a query vector on another dialect raises `SchemaError` before any query,
 naming PostgreSQL with pgvector and SQLite with sqlite-vec, after the app's mistakes of PRD-F49, so that an app's own
 tests find those on any database. On SQLite, where the dialect is known only at the request, `extension_schema`,
-`vector_type='halfvec'`, `distance='inner_product'` (sqlite-vec has no inner product), child vectors (PRD-D26) and a
-query text (PRD-F50) raise `SchemaError` there, before any query, naming what to change; a table that declares a
-`full_text_search` answers a query vector alone, and `DjangoTable` on SQLite raises, as Django has no vector field
-there, after the mistakes of the vector itself (a unique key of several columns is refused only where a search by
-meaning runs). A stored value that is no vector of `dimensions` float32 values (another length, a number, a text that is no
+`vector_type='halfvec'` and `distance='inner_product'` (sqlite-vec has no inner product) raise `SchemaError` there,
+before any query, naming what to change; child vectors (PRD-D26) and a query text (PRD-F50) run there as on
+PostgreSQL, and `DjangoTable` on SQLite raises, as Django has no vector field there, after the mistakes of the vector
+itself (a unique key of several columns is refused only where a search by meaning runs). A stored value that is no vector of `dimensions` float32 values (another length, a number, a text that is no
 JSON array of `dimensions` numbers) fails in the database for a request whose filters keep its row, with the
 extension's own error, unwrapped; a JSON array text of `dimensions` numbers is read as a vector. A
 column of other dimensions or of a type `vector_type` does not take (a `halfvec` column under `'vector'` answers, as
@@ -734,9 +733,9 @@ that is no `Table`, whose type and index are not checked (one WARNING).
 
 On SQLite the check raises `SchemaError` for what the request refuses there (above), for sqlite-vec not loaded on the
 connection (`vec_version()` fails), for a vector column the table cannot read, and for the rows whose value is no BLOB
-of `dimensions` float32 values, NULL aside: it counts them over the whole table, under no base filter, as one such row
-fails every request that keeps it, and names their number and the condition that finds them, never a key. It logs no
-WARNING. `DjangoTable`'s check raises on SQLite, as its requests do.
+of `dimensions` float32 values, NULL aside: it counts them over the whole table (under child vectors, the child
+table), under no base filter, as one such row fails every request that keeps it, and names their number and the
+condition that finds them, never a key. It logs no WARNING. `DjangoTable`'s check raises on SQLite, as its requests do.
 
 `SearchTable.check_vector_search(client)` (`check_vector_search_sync` with a sync client) reads the vector field's
 mapping (on Elasticsearch with its defaults) in every index the table's `index` names, through `indices.get_field_mapping` (the clients
@@ -797,7 +796,8 @@ every one is computed and each row ranked by its nearest; above it, one nearest-
 child rows the index serves, and the rows among them are ranked by their nearest drawn vector (PRD-O10). When the
 drawn child rows hold fewer than `top_k` rows, no second draw runs: a draw of `max_exact_rows` child rows keeps the
 rows found and logs `datatables_nearest_rows_short` with `cause` `capped`, and a shorter one is PRD-C21's short answer;
-under child vectors that WARNING also gives `drawn`, the number of child rows drawn.
+under child vectors that WARNING also gives `drawn`, the number of child rows drawn. On SQLite every child row with a
+vector the join leaves is measured, at every size (PRD-C21): `max_exact_rows` has no effect, and no draw is capped.
 `check_vector_search` looks the vector column and its index up in the child's table. No column of a row's nearest
 child row is returned (#602); `docs/differences.md` states it and the capped draw.
 
@@ -1566,7 +1566,8 @@ from the text to its full-text query: on SQL a pair of a match condition and a s
 `SearchTable` a query, which the text half puts in `bool.must` beside the request's filters in `bool.filter`, so that
 only it scores, and which is built with the text on each request and once when the table is built, so that a callable
 that raises or returns no mapping raises `TypeError` there. On `SQLTable` both are SQL expressions over the source's
-columns, and `query` is called once, when the table is built, with a bind parameter in place of the text, so the text is
+columns, or over a table the condition joins to them (SQLite's FTS5 table, whose `bm25()` scores only in a statement
+that names it: the usage guide gives the form), and `query` is called once, when the table is built, with a bind parameter in place of the text, so the text is
 always bound and the statement is cached as a query vector's is; a callable that raises, or returns no such pair, raises
 `TypeError` there, with a message that never shows what it returned. On `DjangoTable` both are Django expressions over
 the QuerySet's fields and the table's `annotations`, built with the text on each request, which Django binds, and once
@@ -2047,8 +2048,8 @@ vectors (section 5).
 
 On SQLite the nearest rows are exact at every size, as sqlite-vec has no index for them: no count runs before the
 nearest-rows query, and `max_exact_rows` is validated and has no effect, so one declaration serves PostgreSQL and SQLite.
-The query computes each distance once, sorts a row without one (a zero vector under cosine, an element that is NaN)
-last, and such rows are left out of the rows kept. Its time grows with the rows the filters leave, and from a cold disk
+The query computes each distance once (under child vectors, each child row's, grouped to the row's nearest), sorts a
+row without one (a zero vector under cosine, an element that is NaN) last, and such rows are left out of the rows kept. Its time grows with the rows the filters leave, and from a cold disk
 it can grow beyond the cost of reading the whole table (decision 030).
 
 On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query of `top_k`, the
@@ -2065,7 +2066,8 @@ than Lucene's (decision 029).
   An exact rerun above the bound has no bounded cost, and a client could trigger it; the user cannot fix a short answer,
   so it is no user error (PRD-E2). The library sets no pgvector setting: a setting changes the app's own vector queries
   too. The measurements are [decision 029](decisions/029-search-by-meaning.md); SQLite's are
-  [decision 030](decisions/030-search-by-meaning-on-sqlite.md).
+  [decision 030](decisions/030-search-by-meaning-on-sqlite.md) and, for child vectors and FTS5,
+  [decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md).
 - **Priority:** should
 
 ### 4.6 Errors (E)
@@ -3142,8 +3144,9 @@ decides. Each difference is stated here; every other answer is the same.
   - **Requirement:** PRD-F49
 - On SQLite every search by meaning is exact and reads every row the filters leave: its time grows with them (about
   0.1 s at 100,000 rows of 768 dimensions and 1.2 s at 1,000,000, warm), and from a cold disk a filter that SQLite
-  serves by an index can cost more than reading the whole table (decision 030). A table larger than the app can scan
-  per request belongs on PostgreSQL with pgvector.
+  serves by an index can cost more than reading the whole table (decision 030). Under child vectors it reads every
+  child row with a vector that those rows have (1.3 s unfiltered at 1,000,000 child rows, warm: decision 031). A table
+  larger than the app can scan per request belongs on PostgreSQL with pgvector.
   - **Between:** A search by meaning and SQLite
   - **Requirement:** PRD-C21
 - Above `max_exact_rows`, the nearest rows are the index's answer, as an exact answer's cost grows with the matching
