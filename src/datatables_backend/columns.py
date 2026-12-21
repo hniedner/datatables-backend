@@ -7,6 +7,8 @@ from dataclasses import KW_ONLY
 from dataclasses import dataclass
 from typing import Literal
 
+from .cache import check_at_least_one
+
 type ColumnType = Literal['string', 'number', 'date', 'boolean']
 
 
@@ -129,7 +131,7 @@ class VectorSearch:
             )
         _check_whole('top_k', self.top_k, MAX_TOP_K, 'the most rows one request ranks')
         if self.max_exact_rows is not None:
-            _check_whole('max_exact_rows', self.max_exact_rows, None, 'None for 10,000, or a whole number')
+            _ = check_at_least_one('max_exact_rows', self.max_exact_rows, 'None for 10,000, or a whole number')
             if self.max_exact_rows < self.top_k:
                 raise ValueError(
                     f'max_exact_rows is {self.max_exact_rows}, below top_k, {self.top_k}: pass a max_exact_rows of at '
@@ -165,14 +167,13 @@ def _check_vector_type(value: object) -> None:
         raise ValueError(fix)
 
 
-def _check_whole(name: str, value: object, highest: int | None, meaning: str) -> None:
+def _check_whole(name: str, value: object, highest: int, meaning: str) -> None:
     """``TypeError`` unless ``value`` is a whole number (a bool is none), ``ValueError`` unless it is from 1 to
-    ``highest`` (no upper bound for None)."""
-    within = 'of at least 1' if highest is None else f'from 1 to {highest:,}'
-    fix = f'{name} must be a whole number {within}, not {value!r}: pass {meaning}.'
+    ``highest``."""
+    fix = f'{name} must be a whole number from 1 to {highest:,}, not {value!r}: pass {meaning}.'
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(fix)
-    if value < 1 or (highest is not None and value > highest):
+    if not 1 <= value <= highest:
         raise ValueError(fix)
 
 

@@ -1,8 +1,10 @@
-"""Server-side processing for DataTables from SQL (SQLAlchemy 2) and OpenSearch.
+"""Server-side processing for DataTables from SQL (SQLAlchemy 2), Django models, OpenSearch, Elasticsearch and MongoDB.
 
 The core needs only Pydantic. The backends are imported from their own modules, so each needs only its own extra:
-``datatables_backend.sqlalchemy`` (``[sqlalchemy]``), ``datatables_backend.opensearch`` (no client library is
-imported; ``[opensearch]`` installs one) and ``datatables_backend.fastapi`` (``[fastapi]``).
+``datatables_backend.sqlalchemy`` (``[sqlalchemy]``), ``datatables_backend.django`` (``[django]``),
+``datatables_backend.opensearch`` and ``datatables_backend.elasticsearch`` (no client library is imported;
+``[opensearch]`` or ``[elasticsearch]`` installs one), ``datatables_backend.mongodb`` (``[mongodb]``) and
+``datatables_backend.fastapi`` (``[fastapi]``).
 """
 
 __version__ = '2.3.0'
