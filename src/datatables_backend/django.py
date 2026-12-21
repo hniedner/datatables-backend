@@ -37,18 +37,16 @@ from ._django.connection import django_engine
 from ._django.declaration import REFUSED_TEXT
 from ._django.declaration import annotated_fields
 from ._django.declaration import annotations_group
-from ._django.declaration import check_child_key
 from ._django.declaration import check_full_text
 from ._django.declaration import check_path
 from ._django.declaration import check_queryset
 from ._django.declaration import check_store
 from ._django.declaration import django_pair
 from ._django.declaration import own_field
-from ._django.declaration import path_field
 from ._django.declaration import queryset_rows
-from ._django.declaration import read_child_vectors
 from ._django.declaration import reads_across
 from ._django.declaration import selected_text
+from ._django.declaration import vector_location
 from ._django.source import KEY
 from ._django.source import TEXT_MATCH
 from ._django.source import TEXT_SCORE
@@ -135,22 +133,16 @@ class DjangoTable:
         check_store(total_cache)
         selected = annotated_fields(model, self._annotations)
         #: Whether an annotation aggregates, so that the table groups each row's related values
-        self._grouped: bool = bool(self._annotations) and annotations_group(model, self._annotations)
+        self._grouped: bool = annotations_group(model, self._annotations)
         for column in self._columns:
             check_path(model, column, selected)
+        vector, child = vector_location(model, vector_search, self._columns, unique_key, selected)
         #: The declaration, passed to SQLTable as it is (one that is no VectorSearch, SQLTable refuses), and the vector
         #: column's path, read under `VECTOR` for a request with a query vector only
         self._vector_search: VectorSearch | None = vector_search
-        self._vector: str | None = None
+        self._vector: str | None = vector
         #: Where the vectors are when ``vector_search``'s path crosses a reverse foreign key (PRD-D26), else None
-        self._child: ChildVectors | None = None
-        if isinstance(vector_search, VectorSearch):
-            self._child = read_child_vectors(model, vector_search.field, selected)
-            if self._child is not None:
-                check_child_key(model, self._columns, unique_key, selected)
-            self._vector = None if self._child is not None else vector_search.field
-            if self._child is None:
-                _ = path_field(model, 'vector_search', vector_search.field, selected)
+        self._child: ChildVectors | None = child
         self._full_text: FullTextSearch[tuple[object, object]] | None = check_full_text(full_text_search, vector_search)
         self._sql_table: partial[SQLTable] = partial(
             SQLTable,
@@ -313,9 +305,8 @@ class DjangoTable:
         full_text = cast('FullTextSearch[tuple[object, object]]', self._full_text)
         match, score = django_pair(full_text.query(text))
         wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
-        rows = queryset_rows(queryset, grouped=self._grouped).annotate(
-            **self._annotations
-        )  # the rows as `_values` reads them
+        # the rows as `_values` reads them
+        rows = queryset_rows(queryset, grouped=self._grouped).annotate(**self._annotations)
         values = rows.values(**{KEY: F('pk'), TEXT_MATCH: wrapped, TEXT_SCORE: score})
         query = cast('DjangoQuery', cast('object', values.query))
         if any(reads_across(query, query.annotations[alias]) for alias in (TEXT_MATCH, TEXT_SCORE)):

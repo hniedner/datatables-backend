@@ -63,14 +63,10 @@ def django_engine(alias: str) -> Engine:
 
 
 def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
-    """The SQLAlchemy URL and engine options for Django's database. The URL names the dialect and, as its database,
-    a digest of the alias and the settings that decide what the database holds (``_IDENTITY``), so an alias whose
-    settings change gets a new engine (``django_engine``), and with it a new pool, of which the caches' keys are
-    unless the app passes a ``cache_namespace``; the engine never connects by it. SQLite writes ``%s`` binds, which
-    Django's SQLite cursor turns into its own; PostgreSQL uses the driver Django uses, without hstore, which would
-    register a type on Django's connection; on psycopg2 through ``_DjangoPsycopg2``. MySQL and MariaDB, which Django's
-    MySQL backend serves through mysqlclient alone, use ``_DjangoMySQLdb`` under the dialect of the server Django
-    connected to.
+    """The SQLAlchemy URL and engine options for Django's database. The URL names the dialect (``_VENDORS``) and, as
+    its database, a digest of the alias and the settings that decide what the database holds (``_IDENTITY``), so an
+    alias whose settings change gets a new engine (``django_engine``), and with it a new pool, of which the caches'
+    keys are unless the app passes a ``cache_namespace``; the engine never connects by it.
 
     Raises:
         SchemaError: the database is not SQLite, PostgreSQL, MySQL or MariaDB.
@@ -79,22 +75,43 @@ def _dialect(wrapper: BaseDatabaseWrapper) -> tuple[URL, dict[str, object]]:
     # The alias too: two aliases of equal settings can be two databases (SQLite's `:memory:`, one per connection)
     identity = repr([wrapper.alias, *(settings_dict.get(name) for name in _IDENTITY)])
     database = hashlib.sha256(identity.encode()).hexdigest()
-    match wrapper.vendor:
-        case 'sqlite':
-            return URL.create('sqlite+pysqlite', database=database), {'paramstyle': 'format'}
-        case 'postgresql':
-            driver = cast('_Backend', cast('object', wrapper)).Database.__name__  # psycopg or psycopg2
-            dialect = 'postgresql+psycopg' if driver == 'psycopg' else f'postgresql+{_PSYCOPG2}'
-            return URL.create(dialect, database=database), {'use_native_hstore': False}
-        case 'mysql':
-            wrapper.ensure_connection()  # `mysql_is_mariadb` reads the open connection, else opens one of its own
-            name = 'mariadb' if cast('_MySQLBackend', cast('object', wrapper)).mysql_is_mariadb else 'mysql'
-            return URL.create(f'{name}+{_MYSQLDB}', database=database), {}
-        case vendor:
-            raise SchemaError(
-                f'DjangoTable answers from SQLite, PostgreSQL, MySQL and MariaDB; this database is {vendor}. Answer it '
-                'with SQLTable over SQLAlchemy (docs/django.md).'
-            )
+    vendor = _VENDORS.get(wrapper.vendor)
+    if vendor is None:
+        raise SchemaError(
+            f'DjangoTable answers from SQLite, PostgreSQL, MySQL and MariaDB; this database is {wrapper.vendor}. '
+            'Answer it with SQLTable over SQLAlchemy (docs/django.md).'
+        )
+    driver, options = vendor(wrapper)
+    return URL.create(driver, database=database), options
+
+
+def _sqlite(_: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:
+    """SQLite writes ``%s`` binds, which Django's SQLite cursor turns into its own."""
+    return 'sqlite+pysqlite', {'paramstyle': 'format'}
+
+
+def _postgresql(wrapper: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:
+    """PostgreSQL uses the driver Django uses, without hstore, which would register a type on Django's connection; on
+    psycopg2 through ``_DjangoPsycopg2``."""
+    driver = cast('_Backend', cast('object', wrapper)).Database.__name__  # psycopg or psycopg2
+    dialect = 'postgresql+psycopg' if driver == 'psycopg' else f'postgresql+{_PSYCOPG2}'
+    return dialect, {'use_native_hstore': False}
+
+
+def _mysql(wrapper: BaseDatabaseWrapper) -> tuple[str, dict[str, object]]:
+    """MySQL and MariaDB, which Django's MySQL backend serves through mysqlclient alone, use ``_DjangoMySQLdb`` under
+    the dialect of the server Django connected to."""
+    wrapper.ensure_connection()  # `mysql_is_mariadb` reads the open connection, else opens one of its own
+    name = 'mariadb' if cast('_MySQLBackend', cast('object', wrapper)).mysql_is_mariadb else 'mysql'
+    return f'{name}+{_MYSQLDB}', {}
+
+
+#: Each Django database vendor the table answers from, and how it names the SQLAlchemy driver and its engine options
+_VENDORS: dict[str, Callable[[BaseDatabaseWrapper], tuple[str, dict[str, object]]]] = {
+    'sqlite': _sqlite,
+    'postgresql': _postgresql,
+    'mysql': _mysql,
+}
 
 
 #: The name ``_DjangoPsycopg2`` is registered under, as the driver of a ``postgresql+...`` URL
