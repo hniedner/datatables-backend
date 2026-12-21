@@ -694,11 +694,11 @@ class DTResponse(_Model):
                 Pydantic reports it inside its own ``PydanticSerializationError``. Any other failure, such as one inside
                 a serializer of the app's own model, is Pydantic's own, unchanged.
         """
-        rows = _readable_rows(data)
+        rows = readable_rows(data)
         try:
             return cast('object', handler(rows))
         except (PydanticSerializationError, UnicodeDecodeError) as error:  # UnicodeDecodeError: bytes inside a model
-            unwritable = _unwritable(rows) if _no_json_form(error) else None
+            unwritable = unwritable_cell(rows) if no_json_form(error) else None
             if unwritable is None:  # raised for another reason, which is Pydantic's to report
                 raise
             column, value = unwritable
@@ -741,7 +741,7 @@ _BINARY_TYPES = frozenset(_BINARY)
 _WALKED = (*_BINARY, dict, list, tuple, set, frozenset)
 
 
-def _readable_rows(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+def readable_rows(rows: list[dict[str, object]]) -> list[dict[str, object]]:
     """``_readable`` for the rows of an answer. A row's keys are the names the table declares, so a row of plain
     values, the most common one, is looked at once, by its values alone."""
     return [
@@ -788,7 +788,7 @@ def _readable_mapping(mapping: dict[object, object]) -> dict[object, object]:
     return mapping if unchanged else changed
 
 
-def _unwritable(rows: list[dict[str, object]]) -> tuple[str, object] | None:
+def unwritable_cell(rows: list[dict[str, object]]) -> tuple[str, object] | None:
     """The first cell of ``rows`` that no JSON can hold, as its column and the value inside it that cannot be written,
     or None; looked for only once writing the rows failed."""
     for row in rows:
@@ -806,11 +806,11 @@ _WRITABLE = object()
 def _unwritable_value(cell: object) -> object:
     """The innermost value in ``cell`` that ``to_json`` cannot write, looking into mappings, lists, tuples and sets
     (``_inside``) but not into a model or a dataclass, or ``_WRITABLE``; a value whose own serializer fails is not
-    looked for (``_no_json_form``)."""
+    looked for (``no_json_form``)."""
     try:
         _ = to_json(cell)
     except PydanticSerializationError as error:  # to_json wraps every failure in its own class
-        if not _no_json_form(error):
+        if not no_json_form(error):
             return _WRITABLE
         found = (_unwritable_value(each) for each in _inside(cell))
         return next((each for each in found if each is not _WRITABLE), cell)
@@ -824,7 +824,7 @@ def _unwritable_value(cell: object) -> object:
 _NO_JSON_FORM = ('Unable to serialize unknown type', 'invalid utf-8', 'incomplete utf-8')
 
 
-def _no_json_form(error: Exception) -> bool:
+def no_json_form(error: Exception) -> bool:
     """Whether ``error``, raised writing a value, says the value has no JSON form, rather than that a serializer of the
     app's own failed."""
     return any(text in str(error) for text in _NO_JSON_FORM)
