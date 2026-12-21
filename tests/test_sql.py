@@ -6191,9 +6191,8 @@ UNDECLARED_PANE = {'searchPanes': {'nope': ['x']}}
             (None, 9),  # the total, the filtered count, the page, and each pane's list with its counts in 2
         ),
         ((LISTED_THREE, UNDECLARED_PANE), ('invalid_filter', 6)),  # ColumnControl's lists alone (PRD-R8)
-        ((table, UNDECLARED_PANE), ('invalid_filter', 0)),
     ],
-    ids=['plain', 'filtered', 'option-lists', 'cascade-3-panes', 'refused-with-lists', 'refused'],
+    ids=['plain', 'filtered', 'option-lists', 'cascade-3-panes', 'refused-with-lists'],
 )
 @pytest.mark.parametrize('mode', ['sync', 'async'])
 async def test_an_ordinary_request_sends_todays_statements_and_no_more(

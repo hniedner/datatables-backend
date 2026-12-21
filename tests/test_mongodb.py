@@ -295,6 +295,9 @@ async def test_an_ordinary_request_sends_todays_calls_and_no_more(mode: str, bod
     assert response.error is None, response.error
     assert sorted(kind for kind, _ in db.calls) == calls
 
+
+@MODES
+async def test_a_column_that_reads_the_id_keeps_it_in_the_projection(mode: str):
     """SPEC-M1.1: `_id` is excluded unless a column's field is `_id` or inside it; catches an `_id: 0` that hides a
     column the adopter declared."""
     db = database(mode)
