@@ -81,11 +81,11 @@ repos:
         language: system
         files: ^(src/|pyproject\.toml$)
         pass_filenames: false
-      # The complexity gate (#589), ratcheted: a module leaves --exclude once every block of it is at radon grade A
+      # The complexity gate (#589): every block of the package at radon grade A (complexity 1 to 5)
       - id: complexity
-        name: every block of the package at grade A but the excluded modules' (xenon)
+        name: every block of the package at grade A (xenon)
         entry: uv run --frozen xenon --max-absolute A --max-modules A --max-average A
-        args: [--exclude, '*/_sqlalchemy/stored.py,*/_sqlalchemy/functions.py,*/_sqlalchemy/declaration.py,*/_sqlalchemy/conditions.py,*/_sqlalchemy/running.py,*/_sqlalchemy/ranked.py', src/datatables_backend]
+        args: [src/datatables_backend]
         language: system
         files: ^src/
         pass_filenames: false

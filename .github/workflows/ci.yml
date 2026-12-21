@@ -46,7 +46,7 @@ jobs:
       # The duplicate-code and layering gates (#589); the layering contracts are in pyproject.toml
       - run: uv run --frozen python scripts/duplicate_check.py
       - run: uv run --frozen lint-imports
-      # The complexity gate (#589): its hook names the modules it does not yet hold at grade A
+      # The complexity gate (#589): every block of the package at grade A, as its pre-commit hook says
       - run: uv run --frozen pre-commit run complexity --all-files
 
   types:
