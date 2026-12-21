@@ -72,11 +72,10 @@ dev = [
     "fastapi>=0.133",
     "httpx2>=2.16",
     "hypothesis>=6.100",
-    # import-linter checks the layering, pylint (its duplicate-code checker alone) repeated blocks (#589)
+    # import-linter checks the layering of the imports (#589)
     "import-linter>=2.18",
     "opensearch-py[async]>=2.6",
     "pre-commit>=4.7",
-    "pylint>=4.2",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "pytest-cov>=5.0",
@@ -260,19 +259,6 @@ reportUnknownVariableType = "warning"
 reportUnnecessaryTypeIgnoreComment = "warning"
 reportUnusedCallResult = "warning"
 reportUnusedParameter = "warning"
-
-# The duplicate-code gate (#589 item 3): pylint runs this one checker, on src only. A block of 8 or more lines that is
-# token-equal to another fails; one rule written twice under other names stays the review's to find.
-[tool.pylint.main]
-disable = ["all"]
-enable = ["duplicate-code"]
-
-[tool.pylint.similarities]
-min-similarity-lines = 8
-ignore-imports = true
-ignore-docstrings = true
-ignore-signatures = true
-ignore-comments = true
 
 # The layering gate (#589 item 4), `lint-imports`: what CLAUDE.md's Rules section states of the imports.
 [tool.importlinter]

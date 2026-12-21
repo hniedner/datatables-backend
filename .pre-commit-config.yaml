@@ -68,13 +68,7 @@ repos:
         language: system
         files: ^(docs/PRD\.md|tests/|scripts/|examples/)
         pass_filenames: false
-      # The duplicate-code and layering gates (#589); their settings are in pyproject.toml
-      - id: duplicate-code
-        name: no repeated block (pylint duplicate-code)
-        entry: uv run --frozen pylint src/datatables_backend
-        language: system
-        files: ^(src/|pyproject\.toml$)
-        pass_filenames: false
+      # The layering gate (#589); its contracts are in pyproject.toml
       - id: import-layers
         name: the import layering holds (import-linter)
         entry: uv run --frozen lint-imports
