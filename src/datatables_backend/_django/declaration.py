@@ -194,8 +194,7 @@ def vector_location(
     annotated: Mapping[str, Field[object, object]],
 ) -> tuple[str | None, ChildVectors | None]:
     """Where ``vector_search``'s vectors are: the path the rows' select reads them under, or the child vectors it names
-    (PRD-D26), beside a ``unique_key`` that allows them; neither for a declaration that is no ``VectorSearch``, which
-    SQLTable refuses.
+    (PRD-D26), beside a ``unique_key`` that allows them; neither for None or another object (which SQLTable refuses).
 
     Raises:
         SchemaError: the path is none the rows or child vectors can be read under, or the key is refused beside child
