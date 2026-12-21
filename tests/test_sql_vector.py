@@ -496,17 +496,27 @@ def test_a_djangotable_child_path_of_a_multi_table_subclass_whose_key_points_at_
     assert error is None, repr(error)
 
 
-def test_a_djangotable_child_path_beside_a_unique_key_other_than_the_primary_key_raises(django_configured: None):
+@pytest.mark.parametrize(
+    'column',
+    [
+        pytest.param(Column('slug'), id='another column of the model'),
+        pytest.param(Column('up_id', field='up__id'), id="a related model's primary key, by a forward path"),
+    ],
+)
+def test_a_djangotable_child_path_beside_a_unique_key_other_than_the_primary_key_raises(
+    column: Column, django_configured: None
+):
     """PRD-D26, #614's review: the child's foreign key holds the model's primary key, and the rows are joined to their
-    chunks on the table's unique key, so a `unique_key` naming another column (`slug`) beside a child path raises
-    `SchemaError` when the table is built, naming `unique_key`. Catches the chunks joined on the other column: a
-    database error for a column of another type, and wrong rows without a word for a whole-number one."""
+    chunks on the table's unique key, so a `unique_key` naming another column (`slug`, or the parent folder's key
+    `up__id`, a primary key but another model's) beside a child path raises `SchemaError` when the table is built,
+    naming `unique_key`. Catches the chunks joined on the other column: a database error for a column of another type,
+    and wrong rows without a word for a whole-number one."""
     from datatables_backend.django import DjangoTable
     from tests.djangoapp.models import Folder
 
     error = raised(
         lambda: DjangoTable(
-            Folder, [Column('slug')], unique_key='slug', vector_search=VectorSearch('leaves__embedding', 3)
+            Folder, [column], unique_key=column.name, vector_search=VectorSearch('leaves__embedding', 3)
         )
     )
     assert isinstance(error, SchemaError), repr(error)

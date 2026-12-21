@@ -610,8 +610,10 @@ def _check_child_key(
     names = [unique_key] if isinstance(unique_key, str) else list(unique_key)
     declared = {column.name: column for column in columns}
     if len(names) == 1 and names[0] in declared:
-        column = declared[names[0]]
-        if _path_field(model, 'unique_key', column.source, annotated).primary_key:
+        source = declared[names[0]].source
+        # a key of the model itself, not one reached across a relation (under multi-table inheritance its parent's
+        # key holds the same values)
+        if '__' not in source and _path_field(model, 'unique_key', source, annotated).primary_key:
             return
     raise SchemaError(
         f'unique_key names {", ".join(names)}, and vector_search names child vectors, whose foreign key holds the '
