@@ -55,8 +55,8 @@ past 9999).
   draw would make the cost a client can drive unbounded; a larger `max_exact_rows` finds more ([decision
   029](decisions/029-search-by-meaning.md#the-child-shape)). The search engines count documents, so a draw there holds
   `top_k` documents whenever that many match; on OpenSearch before 3.5.0 a nested draw finds no row under any filter
-  other than exact values, as the engine's nested `knn` query drops it (fixed in 3.5.0, [the entry][databases-nested]),
-  and filtering after the draw would keep few of the nearest.
+  other than exact values, as the engine's nested `knn` query finds no document under it (fixed in 3.5.0, [the
+  entry][databases-nested]), and filtering after the draw would keep few of the nearest.
 - The rows carry no score: the rank is their order while the request applies none. A score is part of the answer's
   wire format and differs by distance and by engine; adding one later is a minor release
   ([decision 029](decisions/029-search-by-meaning.md#settled-in-review-with-reasons-listed-in-the-release-text-when-built)).

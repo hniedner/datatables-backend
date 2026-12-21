@@ -5,6 +5,37 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-21
+
+This release lets a document keep many vectors, one per chunk, and be found by its nearest one, on every table that runs
+a search by meaning. `DjangoTable` takes it through the reverse foreign key of a chunk model,
+`vector_search=VectorSearch('chunks__embedding', 1536)`, as `SQLTable`'s `child_vectors` does since 2.2.0, and a path of
+another shape across a many-valued relation raises naming the part that breaks it. `SearchTable` takes a `nested` field,
+`vector_search=VectorSearch('chunks.embedding', 1536), nested_vectors='chunks'`, on OpenSearch and Elasticsearch; the
+engines count documents, so a draw holds `top_k` documents whenever that many match. On OpenSearch before 3.5.0 such a
+table finds no row under any filter other than exact values (a search text, a range, a test for a value, the table's
+`base_filter` and scope included), as the engine's nested `knn` query finds no document under such a filter (measured
+from 2.19.7 to 3.4.0; k-NN #2990, fixed in 3.5.0): `check_vector_search` warns there, and the usage guide states it
+where the option is declared. The check also closes a trap of 2.2.0: on OpenSearch a vector field inside a nested field,
+declared without `nested_vectors`, found no row on every request while the check passed.
+
+New is one table option, `nested_vectors` on `SearchTable`; there is no new declaration, parameter, requirement or error
+code. Changed are PRD-D26 (its `DjangoTable` and `SearchTable` paragraphs), PRD-D25 (the check's reading of a dotted
+field's path and of the server's version) and section 5 (the entry for OpenSearch before 3.5.0). Not in this release: a
+row's nearest chunk's own columns beside it (#602), and a text ranking without a vector (#603).
+
+**Upgrade impact:** nothing changes for a table without a search by meaning, and the `SyncTable`, `AsyncTable`,
+`VectorMappingClient` and `AsyncVectorMappingClient` Protocols are unchanged. On `SearchTable`, `check_vector_search` of
+a vector field with a dot in its path (`meta.embedding`) also calls the client's `field_caps` (the privilege
+`check_mapping` needs): on OpenSearch a nested field on the path without `nested_vectors` now raises, where 2.2.0 passed
+a table that found no row; on Elasticsearch it logs a WARNING and returns False, where 2.2.0 returned True; and a client
+without `field_caps`, or a server that refuses it, now gets a WARNING and False for any such field, a plain object
+(`meta.embedding`) included, where 2.2.0 returned True. With `nested_vectors` on OpenSearch the check also calls
+`info()`, which needs `cluster:monitor/main`; without it the check returns False with a WARNING. On `DjangoTable` a
+`vector_search` path across a reverse foreign key, which raised `SchemaError`, now names child vectors.
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Added
 
 - Several vectors per row on `DjangoTable` (PRD-D26, #600): `vector_search=VectorSearch('chunks__embedding', 1536)`, a
@@ -19,8 +50,8 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   vector in a `nested` field, with the request's filters on the document's fields inside the draw. On OpenSearch the
   draw is a `nested` query around the `knn` query; on Elasticsearch the top-level `knn` on the path, unchanged. On
   OpenSearch before 3.5.0 such a table finds no row under any filter other than exact values (a search text, a range,
-  a test for a value, its `base_filter` and scope included): the engine's nested `knn` query drops the filter, fixed
-  in 3.5.0 (measured 2.19.7 to 3.4.0); `check_vector_search` logs a WARNING below 3.5.0 and when it cannot read the
+  a test for a value, its `base_filter` and scope included): the engine's nested `knn` query finds no document under
+  such a filter (k-NN #2990), fixed in 3.5.0 (measured 2.19.7 to 3.4.0); `check_vector_search` logs a WARNING below 3.5.0 and when it cannot read the
   version (`info()`).
 - `check_vector_search` reads the path of a dotted vector field through the client's `field_caps` (PRD-D25): on
   OpenSearch a nested field `nested_vectors` does not name, or `nested_vectors` naming an object field, raises
