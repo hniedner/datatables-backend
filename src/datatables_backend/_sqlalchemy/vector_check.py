@@ -185,7 +185,7 @@ async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: 
             'dimensions) to SQLTable, or do not call it.'
         )
     dialect = dialect_of(waits.source, waits.table)
-    refusal = unanswered(dialect.name, declaration, child=vectors[1], text=False, subject='vector_search')
+    refusal = unanswered(dialect.name, declaration, subject='vector_search')
     if refusal is not None:
         raise SchemaError(refusal)
     if dialect.name == 'sqlite':

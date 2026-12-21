@@ -113,6 +113,7 @@ from ._sqlalchemy.sqlite_vec import distance as sqlite_distance
 from ._sqlalchemy.sqlite_vec import drawn_keys
 from ._sqlalchemy.sqlite_vec import exact_draw
 from ._sqlalchemy.sqlite_vec import in_draw as sqlite_in_draw
+from ._sqlalchemy.sqlite_vec import nearest_children
 from ._sqlalchemy.sqlite_vec import unanswered
 from ._sqlalchemy.stored import Expr
 from ._sqlalchemy.stored import RowsSelect
@@ -320,8 +321,9 @@ class SQLTable:
             ``None``, the default, counts every match and leaves the key out. Raises ``TypeError`` or ``ValueError``
             unless None or a whole number of at least 1.
         vector_search: The table's vector column, a ``VectorSearch``, which a ``query_vector`` passed to ``fetch`` is
-            compared with, on PostgreSQL with pgvector 0.8.0 or later (PRD-D25). Raises ``TypeError`` unless a
-            ``VectorSearch`` or None, and ``SchemaError`` when the source has no column of its ``field``.
+            compared with, on PostgreSQL with pgvector 0.8.0 or later or on SQLite with sqlite-vec (PRD-D25). Raises
+            ``TypeError`` unless a ``VectorSearch`` or None, and ``SchemaError`` when the source has no column of its
+            ``field``.
         full_text_search: The table's full-text ranking, a ``FullTextSearch``, whose ranking of a ``query_text`` passed
             to ``fetch`` is fused with the nearest rows (PRD-F50). Its ``query`` is called here, once, with a bind
             parameter in place of the text, and returns a pair of SQL expressions over the source's columns: the
@@ -415,14 +417,14 @@ class SQLTable:
         the column stores; at most 256 different keys, each taking one condition of the request's budget.
 
         ``query_vector`` is a vector, such as a model makes of the user's words, on a table built with
-        ``vector_search`` on PostgreSQL with pgvector: the rows are at most ``top_k`` of those every other filter
-        leaves, the nearest to it by the declared distance, and with no applied order they come nearest first, a tie
-        broken by the key (PRD-F49, PRD-O10). It is a filter, so ``recordsTotal`` and the caches' keys do not change,
-        and ``recordsFiltered`` is the number of rows kept. When at most ``max_exact_rows`` rows with a vector match,
-        the rows are exact; above it they are the database's answer under the index (PRD-C21). A row whose vector is
-        NULL, or a zero vector under cosine, is never kept. The vector is a sized, ordered iterable of
-        ``dimensions`` real numbers (a NumPy array passes), and the table's unique key is one column of the kinds
-        ``ranked`` takes.
+        ``vector_search`` on PostgreSQL with pgvector or SQLite with sqlite-vec: the rows are at most ``top_k`` of those
+        every other filter leaves, the nearest to it by the declared distance, and with no applied order they come
+        nearest first, a tie broken by the key (PRD-F49, PRD-O10). It is a filter, so ``recordsTotal`` and the caches'
+        keys do not change, and ``recordsFiltered`` is the number of rows kept. When at most ``max_exact_rows`` rows
+        with a vector match, the rows are exact; above it they are the database's answer under the index (PRD-C21); on
+        SQLite they are exact at every size. A row whose vector is NULL, or a zero vector under cosine, is never
+        kept. The vector is a sized, ordered iterable of ``dimensions`` real numbers (a NumPy array passes), and the
+        table's unique key is one column of the kinds ``ranked`` takes.
 
         ``query_text`` is the user's text, beside its ``query_vector``, on a table built with ``full_text_search``: the
         rows are at most ``top_k``, the best when the text's full-text ranking and the nearest rows are fused by
@@ -455,11 +457,11 @@ class SQLTable:
                 given and the table's unique key has several columns.
             SchemaError: ``query_vector`` is given on a database other than PostgreSQL with pgvector or SQLite with
                 sqlite-vec, or on SQLite beside what only pgvector has (``extension_schema``, ``vector_type='halfvec'``,
-                ``inner_product``), child vectors or a ``query_text``; after every mistake above.
+                ``inner_product``); after every mistake above.
         """
         waits = AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         text = self._query_text(query_text, query_vector, ranked)
-        vector = self._query_vector(query_vector, ranked, source, text=text)
+        vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
         return await self._fetch(params, waits, scope, (keys, vector, text))
 
@@ -488,7 +490,7 @@ class SQLTable:
             require_sync_store(self._total_cache)
         waits = SyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         text = self._query_text(query_text, query_vector, ranked)
-        vector = self._query_vector(query_vector, ranked, source, text=text)
+        vector = self._query_vector(query_vector, ranked, source)
         keys = self._ranked(ranked, source)
         return drive(self._fetch(params, waits, scope, (keys, vector, text)))
 
@@ -523,20 +525,16 @@ class SQLTable:
         vectors = self._vectors, self._child is not None
         return drive(check_vector(SyncSQL(source, self._source), self._vector_search, vectors))
 
-    def _query_vector(
-        self, vector: object, ranked: object, source: AsyncSource | SyncSource, *, text: str | None
-    ) -> Query | None:
+    def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> Query | None:
         """The app's query vector as floats, with the table's declaration (PRD-F49): the app's mistakes first, the
         vector's and then the key column's, so that its own tests on SQLite find them, and then what the database
-        cannot answer (PRD-D25, ``unanswered``), the query ``text`` beside it included."""
+        cannot answer (PRD-D25, ``unanswered``)."""
         if vector is None:
             return None
         checked = query_vector(vector, self._vector_search, ranked=ranked is not None)
         dialect = dialect_of(source, self._source)
         _ = ranked_key(ranked_key_column(self._tie_breakers, 'query_vector'), dialect, 'query_vector')
-        declaration = checked[0]
-        child, fused_text = self._child is not None, text is not None
-        refusal = unanswered(dialect.name, declaration, child=child, text=fused_text, subject='query_vector')
+        refusal = unanswered(dialect.name, checked[0], subject='query_vector')
         if refusal is not None:
             raise SchemaError(refusal)
         return checked
@@ -799,12 +797,7 @@ class SQLTable:
         vectors = self._vectors.columns[declaration.field]
         computed, vector_type = distance(vector, vectors, dialect)
         child = self._child
-        # under child vectors each row comes once for each of its child rows, its key read from the row's side
-        pairs = (
-            rows
-            if child is None
-            else rows.join(child.source, child.source.columns[child.parent_key] == self._tie_breakers[0])
-        )
+        pairs = self._with_children(rows)
         drawn = pairs.with_only_columns(key.column.label('k'), computed.label('d')).where(
             vectors.is_not(None), fresh_condition()
         )
@@ -829,17 +822,29 @@ class SQLTable:
         """A query vector's draw on SQLite with sqlite-vec (PRD-F49, PRD-C21, decision 030): exact at every size, so
         no count decides it and ``max_exact_rows`` changes nothing; the rows with a vector the filters leave, their
         keys as the driver reads them (``_drawn_key``) and their distance (``sqlite_vec.distance``), the ``top_k``
-        nearest, a NULL distance last and dropped when read (``exact_draw``)."""
+        nearest, a NULL distance last and dropped when read (``exact_draw``). Under child vectors (PRD-D26) the
+        distance of each child row with a vector is computed first and then grouped to its row, the least, which
+        leaves a NULL distance out (``nearest_children``); no draw is capped."""
         declaration = vector[0]
         vectors = self._vectors.columns[declaration.field]
         computed = sqlite_distance(vector, vectors)
-        drawn = rows.with_only_columns(self._drawn_key(dialect).label('k'), computed.label('d')).where(
-            vectors.is_not(None)
+        drawn = (
+            self._with_children(rows)
+            .with_only_columns(self._drawn_key(dialect).label('k'), computed.label('d'))
+            .where(vectors.is_not(None))
         )
-        draw = exact_draw(drawn, declaration.top_k)
+        draw = exact_draw(drawn if self._child is None else nearest_children(drawn), declaration.top_k)
         exact_up_to = declaration.exact_up_to
         field = declaration.field
         return Nearest(None, exact_up_to, draw, draw, window, not request.order, declaration.top_k, field, '')
+
+    def _with_children(self, rows: RowsSelect) -> RowsSelect:
+        """``rows`` and, under child vectors (PRD-D26), joined to their child rows on the child's ``parent_key``, so
+        that each row comes once for each of its child rows, its key read from the row's side."""
+        child = self._child
+        if child is None:
+            return rows
+        return rows.join(child.source, child.source.columns[child.parent_key] == self._tie_breakers[0])
 
     def _drawn_key(self, dialect: Dialect) -> Expr:
         """The key column as a draw reads it and the page reads it back: as the driver reads it on SQLite, where the
@@ -854,7 +859,7 @@ class SQLTable:
         if text is None or self._full_text is None:
             return nearest
         match, score = self._full_text
-        key = ranked_key(self._tie_breakers[0], dialect, 'query_text').column
+        key = self._drawn_key(dialect)
         matched = rows.with_only_columns(key.label('k')).where(match).order_by(score.desc().nulls_last(), key)
         return replace(nearest, text=matched.limit(nearest.top_k).params({QUERY_TEXT: text}))
 
