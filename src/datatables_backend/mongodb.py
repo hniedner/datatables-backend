@@ -79,6 +79,7 @@ from ._plan import counts_asked
 from ._plan import day_bounds
 from ._plan import declared_key
 from ._plan import extension_lists
+from ._plan import folds
 from ._plan import kept_list
 from ._plan import last_pane_apart
 from ._plan import listing
@@ -89,6 +90,7 @@ from ._plan import ranked_keys
 from ._plan import ranked_rows
 from ._plan import refused
 from ._plan import too_many_rows
+from ._plan import value_at
 from ._plan import without_trailing_zeros
 from .cache import AsyncTotalStore
 from .cache import AsyncWaits
@@ -107,7 +109,6 @@ from .cache import require_sync_store
 from .cache import stored_total
 from .columns import Column
 from .columns import ColumnType
-from .columns import folds
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
@@ -115,7 +116,6 @@ from .protocol import InvalidFilterError
 from .protocol import SchemaError
 from .rows import RowHooks
 from .rows import check_row_hooks
-from .rows import value_at
 
 if TYPE_CHECKING:
     from pymongo.asynchronous.database import AsyncDatabase

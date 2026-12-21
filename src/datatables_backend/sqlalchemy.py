@@ -142,6 +142,7 @@ from ._plan import declared_key
 from ._plan import draw_window
 from ._plan import extension_lists
 from ._plan import filter_needs
+from ._plan import folds
 from ._plan import full_text_declaration
 from ._plan import fused
 from ._plan import kept_list
@@ -149,6 +150,7 @@ from ._plan import last_pane_apart
 from ._plan import listing
 from ._plan import lost_rows
 from ._plan import mistake
+from ._plan import one_backend
 from ._plan import option_lists
 from ._plan import plan
 from ._plan import query_vector
@@ -179,8 +181,6 @@ from .cache import stored_total
 from .columns import Column  # run time: `typing.get_type_hints(SQLTable.__init__)` resolves it
 from .columns import FullTextSearch  # run time, as Column
 from .columns import VectorSearch  # run time, as Column
-from .columns import folds
-from .columns import one_backend
 from .protocol import ALL_ROWS
 from .protocol import DTParams
 from .protocol import DTResponse
