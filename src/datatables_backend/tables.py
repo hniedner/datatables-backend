@@ -1,12 +1,13 @@
-"""The call every table answers, for an application that serves either backend through one function (PRD-A12).
+"""The call every table answers, for an application that serves any backend through one function (PRD-A12).
 
-``SQLTable`` and ``SearchTable`` both satisfy these Protocols, each with its own handle and scope types, so one generic
-function is typed once and checked for both:
+``SQLTable``, ``SearchTable`` and ``MongoTable`` satisfy these Protocols, each with its own handle and scope types, so
+one generic function is typed once and checked for each:
 
     async def answer[H, S](table: AsyncTable[H, S], params: DTParams, handle: H, scope: S | None) -> DTResponse:
         return await table.fetch(params, handle, scope=scope)
 
-The handle is positional-only because the tables name it for what it is (``source`` on SQL, ``client`` on OpenSearch).
+The handle is positional-only because the tables name it for what it is (``source`` on SQL, ``client`` on OpenSearch,
+``database`` on MongoDB).
 A Protocol sees a method that is lost or retyped, not one that is gained, and not the constructor: a test compares the
 tables' constructor options (``tests/test_tables.py``). They are not ``runtime_checkable``, which would test the name
 of a method and nothing else.

@@ -1263,7 +1263,7 @@ def _smart_search(
     found: Sequence[Column],
     control_character: str,
     no_column: str,
-    offered: Callable[[], None] = lambda: None,
+    offered: Callable[[], None],
 ) -> Filter | Group | None:
     """A smart search over the row of ``found``: every word found in some column, or the whole text equal to the value
     of a hooked column; none for text with no word. ``control_character`` and ``no_column`` are the reasons of those
@@ -2171,7 +2171,7 @@ def _unanchored(pattern: str) -> tuple[str, bool]:
     holds one value."""
     # A `$` at the end is taken for the anchor also after a backslash: after escaped backslashes it is one (the
     # value `C:\` is written `^C:\\$`), and were it escaped itself, what is left would end in a lone backslash,
-    # which `_tokens` refuses, as `_split_on_bars` refuses the unanchored `^`
+    # which `_split_on_bars` refuses, as it refuses the unanchored `^`
     if not (pattern.startswith('^') and pattern.endswith('$')):
         return pattern, False
     body = pattern[1:-1]

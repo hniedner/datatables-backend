@@ -927,13 +927,12 @@ def _datetime(_: Field[object, object]) -> TypeEngine[object]:
     return cast('TypeEngine[object]', DateTime(timezone=bool(getattr(settings, 'USE_TZ', False))))
 
 
-#: Django's internal types the table reads, and the SQLAlchemy type of each
+#: Django's internal types the table reads, and the SQLAlchemy type of each. A field reports its type with
+#: ``get_internal_type()``: an ``EmailField`` or a ``URLField`` reports ``CharField``
 _TYPES: dict[str, Callable[[Field[object, object]], TypeEngine[object]]] = {
     'CharField': _string,
     'TextField': _string,
     'SlugField': _string,
-    'EmailField': _string,
-    'URLField': _string,
     'AutoField': _plain(cast('type[TypeEngine[object]]', Integer)),
     'IntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
     'PositiveIntegerField': _plain(cast('type[TypeEngine[object]]', Integer)),
@@ -946,7 +945,6 @@ _TYPES: dict[str, Callable[[Field[object, object]], TypeEngine[object]]] = {
     'DecimalField': _decimal,
     'FloatField': _plain(cast('type[TypeEngine[object]]', Float)),
     'BooleanField': _plain(cast('type[TypeEngine[object]]', Boolean)),
-    'NullBooleanField': _plain(cast('type[TypeEngine[object]]', Boolean)),
     'DateField': _plain(cast('type[TypeEngine[object]]', Date)),
     'DateTimeField': _datetime,
     'TimeField': _plain(cast('type[TypeEngine[object]]', Time)),
