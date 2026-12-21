@@ -3024,7 +3024,8 @@ async def test_each_finding_that_costs_speed_or_leaves_something_unchecked_logs_
     WARNING that names it and return False, without raising: no index on the column, or only an invalid one (a failed
     `CREATE INDEX CONCURRENTLY`, which no plan uses); an HNSW index under another distance's operator class, naming the
     class found and the class needed; an IVFFlat index with its own scan off while HNSW's is on, and an HNSW index with
-    its own off while IVFFlat's is on, each naming the setting to turn on; a column declared `vector` without
+    its own off while IVFFlat's is on, each naming the setting to turn on; an HNSW index under `strict_order`,
+    pgvector 1.0.0's default, naming `relaxed_order` (#607); a column declared `vector` without
     dimensions; and a vector column over a select or a view, whose index is not checked; an index of the declared
     distance with a WHERE clause, which serves only a request whose filters imply it (#576's review). The same for
     `vector_type` (#576): under `'vector'` a `halfvec(3)` expression index on the `vector(3)` column is an index under
