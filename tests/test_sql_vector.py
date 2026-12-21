@@ -873,7 +873,7 @@ NEAR_ROWS = [item(key, 'blue', [4, key % 3, key % 2]) for key in range(7, 61)]
 
 @ON_PGVECTOR
 def test_no_statement_that_carries_the_query_vector_runs_twice_with_the_same_text(session: Session):
-    """PRD-F49, #609: a driver that prepares a statement it sees again (asyncpg always, psycopg 3 from its fifth
+    """PRD-F49, #609: a driver that prepares a statement it sees again (asyncpg always, psycopg 3 from its sixth
     execution) lets PostgreSQL switch it to a generic plan after five custom ones, which never uses the HNSW index under
     a scope (measured: 1,460 ms against 44). So the same request, the same vector and the same scope sent twice on one
     connection, at or below `max_exact_rows` and above it, sends each statement that carries the vector with a text of

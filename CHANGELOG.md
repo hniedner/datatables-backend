@@ -47,11 +47,12 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ### Fixed
 
-- A search by meaning on PostgreSQL slowed down from the sixth request on one connection under asyncpg, or under
-  psycopg 3 when each request commits (PRD-F49, #609): the driver prepared the draw, and PostgreSQL's generic plan
-  for it never used the HNSW index under a filter (1,460 ms against 44, measured). Each request's draw now carries a
-  number of its own in its text, so it is planned for its own vector and filters; the rows were right before and are
-  the same now, and nothing is asked of the adopter.
+- A search by meaning on PostgreSQL slowed down from the sixth run of the same draw on one connection under asyncpg,
+  or the eleventh under psycopg 3 when each request commits (PRD-F49, #609): the driver prepared it, and PostgreSQL's
+  generic plan for it never used the HNSW index under a filter (1,460 ms against 44, measured). Each request's draw now
+  carries a number of its own in its text, so it is planned for its own vector and filters, and the rows are the
+  index's answer on every request, as on a connection's first ones (the generic plan scanned every row instead).
+  Nothing is asked of the adopter.
 - A query vector under cosine whose every element rounds to 0 in the column's precision (`real`, below about 7e-46)
   raises `ValueError` as the zero vector does (PRD-F49, #576); before, the request found no row without a word.
 - `check_vector_search` reported an expression index over a `vector` column (a `halfvec(n)` cast) as no index; it now

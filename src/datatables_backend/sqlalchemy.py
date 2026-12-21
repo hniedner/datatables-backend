@@ -29,6 +29,7 @@ import logging
 import math
 from numbers import Integral
 import re
+import secrets
 import threading
 from typing import TYPE_CHECKING
 from typing import Literal
@@ -256,8 +257,9 @@ type _Query = tuple[VectorSearch, tuple[float, ...]]
 #: keys of the draw the page reads
 _QUERY_VECTOR = 'dtb_query_vector'
 _NEAREST_KEYS = 'dtb_nearest_keys'
-#: Each request's own number in the statements that carry its query vector (``_fresh``)
-_REQUESTS = itertools.count()
+#: Each request's own number in the statements that carry its query vector (``_fresh``), counted from a random start
+#: so that processes behind one pooler, which may share a prepared statement by its text, do not repeat each other
+_REQUESTS = itertools.count(secrets.randbits(62))
 #: The bind parameter the full-text query is built over, in place of the text (PRD-F50)
 _QUERY_TEXT = 'dtb_query_text'
 #: A full-text query as SQL: its match condition and its score, a higher score ranking better (PRD-F50)
@@ -1930,11 +1932,11 @@ def _fresh() -> ColumnElement[bool]:
     """A condition that always holds, holding a number no other request's statement holds, rendered into the
     statement's text when it runs (``literal_execute``): the planner folds it away, and no statement that carries a
     query vector is ever executed twice with the same text. A driver that prepares a statement it sees again
-    (asyncpg always, psycopg 3 from its fifth execution) would otherwise let PostgreSQL switch it to a generic plan
+    (asyncpg always, psycopg 3 from its sixth execution) would otherwise let PostgreSQL switch it to a generic plan
     after five custom ones, which never uses the HNSW index under a scope and parses the vector's text once per row:
     1,460 ms against 44 (MEASURED, #609, docs/databases.md). SQLAlchemy's compiled cache keeps one entry, as the
     number is a bind until the statement runs."""
-    return bindparam('dtb_request', next(_REQUESTS), type_=BigInteger(), literal_execute=True) >= 0
+    return bindparam('dtb_request', next(_REQUESTS), type_=BigInteger(), literal_execute=True) >= literal_column('0')
 
 
 def _full_text_query(full_text_search: object, vector_search: VectorSearch | None) -> _TextQuery | None:
