@@ -4674,6 +4674,33 @@ async def test_the_async_fetch_reads_the_option_lists_too():
     assert pane_lists(response)['colour'][0] == pane_option('RED')
 
 
+@pytest.mark.parametrize(
+    ('listed', 'body', 'calls'),
+    [
+        (False, {}, (1, 0)),  # one search answers the page and both counts (PRD-C7, PRD-C8)
+        (False, {'search': {'value': 'x'}}, (1, 1)),  # and the total is a count of its own
+        (True, {'search': {'value': 'apple'}, **PANE_OPTIONS}, (2, 1)),  # and one search reads every list
+    ],
+    ids=['plain', 'filtered', 'option-lists'],
+)
+@pytest.mark.parametrize('mode', ['sync', 'async'])
+async def test_an_ordinary_request_sends_todays_calls_and_no_more(
+    mode: str, listed: bool, body: dict[str, Any], calls: tuple[int, int]
+):
+    """The searches and the counts each ordinary request sends, through either fetch; a call of any other kind fails
+    on the client, which has none. Catches a rework that adds a round trip. The other tests read the bodies they
+    were sent, and fail on an added call only where it changes what they read, which a rework may change with it."""
+    on, params = (panes_table, request(*PANE_NAMES, **body)) if listed else (table, request(*NAMES, **body))
+    if mode == 'sync':
+        client = PanesClient()  # a search without aggregations is answered as `Client` answers it
+        response = on.fetch_sync(params, client)
+    else:
+        client = AsyncPanesClient()
+        response = await on.fetch(params, client)
+    assert response.error is None, response.error
+    assert (len(client.searches), len(client.counts)) == calls
+
+
 def test_a_label_is_html_escaped_on_opensearch_too():
     """SPEC-R8.3: SearchPanes writes the label into the page as HTML (decision 020)."""
     buckets = {**ITEM_BUCKETS, 'colour.keyword': [bucket('<b>&\'"')]}

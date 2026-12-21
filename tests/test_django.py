@@ -362,6 +362,26 @@ def test_django_sees_every_statement_a_fetch_runs(books: None):
     assert len(logged.captured_queries) == len(seen)
 
 
+@pytest.mark.parametrize(
+    ('body', 'rows', 'sent'),
+    [({}, 6, 2), ({'search': {'value': 'café'}}, 1, 3)],
+    ids=['plain', 'filtered'],
+)
+def test_an_ordinary_request_sends_todays_statements_and_no_more(
+    books: None, body: dict[str, Any], rows: int, sent: int
+):
+    """Every statement a request sends on Django's connection once SQLAlchemy has connected to it: the count and the
+    page (PRD-C8), and with a search the total, the filtered count and the page. Catches a rework that adds a round
+    trip, such as a statement on the connection before the table answers, which the tests above pass, as they look at
+    the calls and the kinds of statement only. `fetch` runs `fetch_sync` in a worker thread, so it sends the same."""
+    table = books_table()
+    table.fetch_sync(every(*NAMES), app().Book.objects.all())  # SQLAlchemy's first connect, no statement of the request
+    with recorder('default') as recording:
+        answer = table.fetch_sync(every(*NAMES, **body), app().Book.objects.all())
+    assert len(answered(answer)) == rows
+    assert len(recording.statements) == sent, recording.statements
+
+
 def test_a_database_error_in_a_fetch_reaches_the_app_as_djangos_and_the_atomic_block_rolls_back(books: None):
     """SPEC-J1.2: A statement of the fetch fails at the database (its table is missing) inside ``atomic()``: the app gets
     Django's `DatabaseError`, which its own handlers and middleware catch, and the block's earlier write is not

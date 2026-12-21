@@ -279,6 +279,23 @@ async def test_the_base_request_is_one_find_and_one_count(mode: str):
     assert (response.recordsTotal, response.recordsFiltered) == (7, 7)
 
 
+@pytest.mark.parametrize(
+    ('body', 'calls'),
+    [({}, ['count', 'find']), ({'search': {'value': 'ann'}}, ['count', 'count', 'find'])],
+    ids=['plain', 'filtered'],
+)
+@MODES
+async def test_an_ordinary_request_sends_todays_calls_and_no_more(mode: str, body: dict[str, Any], calls: list[str]):
+    """Every call a request makes on the database, through either fetch, in any order: one count answers both totals
+    (PRD-C8), a search adds the filtered count; a call of another kind fails on the collection, which has none.
+    Catches a rework that adds a round trip, such as an `aggregate` on a request that lists nothing, which the base
+    request's test above passes, as it reads the finds and the counts alone."""
+    db = database(mode, {'name': 'Ann'})
+    response = await fetch(table, request(*NAMES, **body), db)
+    assert response.error is None, response.error
+    assert sorted(kind for kind, _ in db.calls) == calls
+
+
 @MODES
 async def test_a_column_that_reads_the_id_keeps_it_in_the_projection(mode: str):
     """SPEC-M1.1: `_id` is excluded unless a column's field is `_id` or inside it; catches an `_id: 0` that hides a
