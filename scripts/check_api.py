@@ -52,7 +52,7 @@ def breaks(old: str, new: str) -> list[str]:
     before, after = (griffe.load_git(PACKAGE, ref=ref, repo='.', search_paths=['src']) for ref in (old, new))
     found = [*griffe.find_breaking_changes(before, after)]
     for was, now in moved(before, after):
-        found += griffe.find_breaking_changes(was, now)
+        found += compared(was, now)
     lines = (CONTROL.sub('?', ESCAPE.sub('', b.explain())) for b in found if not accepted(b))
     return list(dict.fromkeys(lines))
 
@@ -61,14 +61,29 @@ type _Loaded = griffe.Object | griffe.Alias
 
 
 def moved(before: _Loaded, after: _Loaded) -> Iterator[tuple[_Loaded, _Loaded]]:
-    """Each public name that names an object of the package, with the object it named before, where the two differ:
-    griffe compares a name with the class it names only when both sides name the same object, so a class that moves to
-    a private module (``opensearch.IndexColumn``, #617) and breaks in the same range would pass unseen."""
+    """Each public name that names an object of the package, with the object it named before, where the two differ.
+    griffe marks a name seen before it follows an alias, so an object that moves to a private module and is offered
+    from its old place (``opensearch.IndexColumn``, #617) is never compared with what it was: a break made with the
+    move would pass unseen. A name whose alias ends outside the loaded package names no object of ours: left out."""
     for alias in package_aliases(after):
-        now = alias.final_target
+        now = resolved(alias)
         was = previous(before, alias.path)
-        if was is not None and was.path != now.path:
+        if now is not None and was is not None and was.path != now.path:
             yield was, now
+
+
+def compared(was: _Loaded, now: _Loaded) -> list[griffe.Breakage]:
+    """The breaks from ``was`` to ``now``. griffe compares the members of the objects it is given, so a function's own
+    parameters are compared from its parent: the parents are compared and only what concerns the object is kept (griffe
+    files a break under the old object or the new one). An object offered under another name than its own is compared
+    directly, which covers a class's members only."""
+    if was.name != now.name or was.parent is None or now.parent is None:
+        return [*griffe.find_breaking_changes(was, now)]
+    return [
+        b
+        for b in griffe.find_breaking_changes(was.parent, now.parent)
+        if any(b.obj.path == path or b.obj.path.startswith(f'{path}.') for path in (was.path, now.path))
+    ]
 
 
 def package_aliases(module: _Loaded) -> Iterator[griffe.Alias]:
@@ -88,7 +103,16 @@ def previous(before: _Loaded, path: str) -> _Loaded | None:
         was = before[path.removeprefix(f'{PACKAGE}.')]
     except KeyError:
         return None
-    return was.final_target if isinstance(was, griffe.Alias) else was
+    return resolved(was)
+
+
+def resolved(obj: _Loaded) -> _Loaded | None:
+    """The object at the end of an alias's chain, or the object itself; None when the chain leaves the loaded package
+    (a name taken from another library), which griffe cannot follow."""
+    try:
+        return obj.final_target if isinstance(obj, griffe.Alias) else obj
+    except griffe.AliasResolutionError:
+        return None
 
 
 def accepted(breakage: griffe.Breakage) -> bool:
