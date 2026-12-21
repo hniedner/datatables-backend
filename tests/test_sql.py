@@ -112,8 +112,8 @@ from datatables_backend import SchemaError
 from datatables_backend import TotalCache
 from datatables_backend import _backends as backends
 from datatables_backend import parse_request
-from datatables_backend import sqlalchemy as sqlalchemy_backend
 from datatables_backend._backends import Entry
+from datatables_backend._sqlalchemy import running
 from datatables_backend.opensearch import IndexColumn
 from datatables_backend.protocol import ErrorCode
 from datatables_backend.sqlalchemy import SQLTable
@@ -482,7 +482,7 @@ async def test_the_drivers_of_this_run_are_supported_and_log_no_untested_backend
     """SPEC-A14.1: on every leg, so a leg whose driver the registry lacks fails here. The event is logged once per
     process, so the record of what was logged starts empty: an earlier test on the same driver would have used it up.
     A leg without an async driver (DuckDB's) checks its sync one."""
-    monkeypatch.setattr(sqlalchemy_backend, '_untested_logged', set())
+    monkeypatch.setattr(running, '_untested_logged', set())
     with caplog.at_level(logging.WARNING, logger='datatables_backend'):
         assert ids(table.fetch_sync(request(*ALL), session)) == [1, 2, 3, 4, 5]
         if database[1]:
@@ -518,7 +518,7 @@ def test_an_untested_driver_is_logged_once_naming_the_dialect_and_the_driver(
     """SPEC-A14.2: one driver not listed and one listed as untested, each answering two tables. The record of what was
     logged starts empty, so the test also holds when it runs twice in one process. The async `fetch` reads the same
     dialect object as `fetch_sync`, so the sync run stands for both."""
-    monkeypatch.setattr(sqlalchemy_backend, '_untested_logged', set())
+    monkeypatch.setattr(running, '_untested_logged', set())
     listed = Entry('sqlalchemy', 'sqlite', 'dtb_listed', 'untested', 'dtb_listed')
     monkeypatch.setattr(backends, 'ENTRIES', (*backends.ENTRIES, listed))
     with caplog.at_level(logging.WARNING, logger='datatables_backend'):

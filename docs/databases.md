@@ -58,7 +58,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   million, is INFERRED from a `real`'s six digits of precision. The example is INFERRED, not run: the binary value is
   IEEE 754 single precision's nearest to 123456789; the shortest form is what PostgreSQL 12 and later write for a
   `real` (https://www.postgresql.org/docs/current/datatype-numeric.html); the widening to `double precision` is the
-  library's (`_number_text_postgresql` in `src/datatables_backend/sqlalchemy.py`,
+  library's (`_number_text_postgresql` in `src/datatables_backend/_sqlalchemy/functions.py`,
   `docs/decisions/006-number-search-text.md`).
 - **Requirement:** PRD-F23.
 
@@ -449,7 +449,7 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **Example:** a database set to `COMPATIBILITY_LEVEL = 120` is the case no run of this project covers.
 - **How it is known:** the level is MEASURED 2026-11-24 on SQL Server 2022 (16.0.4325.4), CI run 45305352267
   (`docs/decisions/006-number-search-text.md`), and 2026-12-15 on both legs, CI run 49584924263 (2025-CU11-GDR1: 170;
-  2022-CU27-GDR2: 160). The functions are READ in `src/datatables_backend/sqlalchemy.py`
+  2022-CU27-GDR2: 160). The functions are READ in `src/datatables_backend/_sqlalchemy/functions.py`
   (`_utc_mssql`, `_day_text_mssql` and `_number_text_mssql`), and the job in `.github/workflows/ci.yml` (job
   `sqlserver`, both legs, no level set). Documented, not run: the pages for
   [SWITCHOFFSET](https://learn.microsoft.com/en-us/sql/t-sql/functions/switchoffset-transact-sql) and
@@ -469,8 +469,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **Example:** a column holding `Äpfel`: the global search `äpfel` finds no row on SQLite, and `ÄPFEL` finds it.
 - **How it is known:** the global search is pinned by `tests/test_sql.py`
   (`test_the_global_search_finds_a_capital_beyond_ascii_by_its_own_case_and_a_small_one_where_the_database_folds`),
-  which CI's `tests` job runs on SQLite. An exact match is READ (`sqlalchemy.py`, `_equals_condition` and `_lower`:
-  `lower(column) = lower(value)`), and SQLite's manual says `lower()` converts ASCII characters only
+  which CI's `tests` job runs on SQLite. An exact match is READ (`_sqlalchemy/conditions.py`, `_equals_condition`
+  and `_lower`: `lower(column) = lower(value)`), and SQLite's manual says `lower()` converts ASCII characters only
   (https://www.sqlite.org/lang_corefunc.html, opened 2026-11-23): documented, not run for the exact match.
 - **Requirement:** PRD-F9.
 
@@ -525,8 +525,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 CI's `duckdb` job runs `tests/test_sql.py`, `tests/test_sql_search.py` and `tests/test_reference_properties.py` on a
 DuckDB file through duckdb-engine, at the versions `uv.lock` pins (DuckDB 2.0.1, duckdb-engine 0.17.0 on 2026-12-15).
 A day of a `DateTime` is its date and a timezone-aware column's day is its UTC day, by DuckDB's own forms
-(`src/datatables_backend/sqlalchemy.py`, `_day_text_duckdb` and `utc`); the generic ones kept a timestamp's time
-and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the run on issue #440).
+(`src/datatables_backend/_sqlalchemy/functions.py`, `_day_text_duckdb` and `utc`); the generic ones kept a timestamp's
+time and read a `TIMESTAMPTZ` in the session's zone (MEASURED 2026-12-15, the run on issue #440).
 
 ### Only `fetch_sync` runs
 
@@ -587,7 +587,8 @@ unless an entry says otherwise.
   "empty" (PRD-F26) is NULL alone: `null` finds those rows, and an option list has one empty entry for them. Where
   another database tells `''` from NULL, Oracle cannot.
 - **Example:** a row written with `email = ''` shows `email: None` in `data`, and `= ''` is never true in Oracle's SQL,
-  so the library writes "empty" as `IS NULL` there (`empty_condition` in `src/datatables_backend/sqlalchemy.py`).
+  so the library writes "empty" as `IS NULL` there (`empty_condition` in
+  `src/datatables_backend/_sqlalchemy/conditions.py`).
 - **How it is known:** MEASURED in the `oracle` job: a row written with `''` reads back `None`, and
   `NOT (x IS NULL OR x = '')` dropped every row of an option list before the library wrote `IS NULL` alone. Pinned by SPEC-R7.1's and SPEC-F26.3's
   tests and the reference property there.

@@ -304,7 +304,7 @@ A boolean column declared `boolean` takes `1` and `0` too, so the cast is needed
 (`>`, `between`). The function that reads a date stored as a number is the engine's own (`to_timestamp` is
 PostgreSQL's); see [a date stored as a number](databases.md#a-date-stored-as-a-number-is-read-by-the-engines-own-function).
 
-Source: PRD-D22; `datatables_backend/sqlalchemy.py` (`check_declared_types`).
+Source: PRD-D22; `datatables_backend/_sqlalchemy/declaration.py` (`check_declared_types`).
 
 ## Elasticsearch
 

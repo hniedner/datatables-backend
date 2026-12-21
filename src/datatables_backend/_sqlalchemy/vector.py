@@ -1,0 +1,140 @@
+"""Search by meaning, the draw: a query vector's draws, the keys a page takes and a query text's half (PRD-F49, PRD-F50,
+PRD-C21, PRD-D26). What only pgvector reads is in ``pgvector``."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import logging
+from typing import TYPE_CHECKING
+from typing import Literal
+
+from sqlalchemy import DOUBLE_PRECISION
+from sqlalchemy import String
+from sqlalchemy import cast as sql_cast
+from sqlalchemy import func
+from sqlalchemy import literal_column
+from sqlalchemy import select
+from sqlalchemy.sql.elements import ColumnElement
+
+from ..columns import VectorSearch
+
+if TYPE_CHECKING:
+    from sqlalchemy.sql import Select
+    from sqlalchemy.sql.expression import CTE
+    from sqlalchemy.types import TypeEngine
+
+    from .stored import RowsSelect
+
+log = logging.getLogger('datatables_backend')
+
+#: A query vector as floats, with the table's declaration of its vector column (PRD-F49)
+type Query = tuple[VectorSearch, tuple[float, ...]]
+#: The bound parameters of a query vector's nearest rows (PRD-F49): the vector as pgvector reads it in text, and the
+#: keys of the draw the page reads
+QUERY_VECTOR = 'dtb_query_vector'
+NEAREST_KEYS = 'dtb_nearest_keys'
+#: The bind parameter the full-text query is built over, in place of the text (PRD-F50)
+QUERY_TEXT = 'dtb_query_text'
+#: A full-text query as SQL: its match condition and its score, a higher score ranking better (PRD-F50)
+type TextQuery = tuple[ColumnElement[bool], ColumnElement[object]]
+#: What loses a nearest row between the draw and the page on SQL (``lost_rows``): a row deleted or changed between the
+#: two statements, or a key column declared with another type than the database stores (a shorter text, a text over a
+#: ``CHAR(n)`` column), whose array of keys cannot find them all
+LOST_ROWS = (
+    'a row changed between the draw and the page, or the key column is declared with another type than the database '
+    'stores (declare its type as stored).'
+)
+
+
+@dataclass(frozen=True)
+class Nearest:
+    """A query vector's draw (PRD-F49, PRD-C21), built before any statement runs. ``counted`` counts the rows with a
+    vector the filters leave, at most ``exact_up_to`` + 1: at most ``exact_up_to`` take the ``exact`` draw, more the
+    one an ``index`` serves. Each reads the keys of at most ``top_k`` rows with a usable vector, nearest first, a tie by
+    the key (PRD-O10). ``window`` is the page's start and length. ``by_rank``: the page comes in the draw's order and
+    reads only its own keys; under an applied order it reads every key of the draw and cuts its own window. ``field`` is
+    the vector column's name, which the WARNING of a short draw gives (PRD-C21), and ``vector_type`` pgvector's type as
+    the statements name it (``pgvector_names``), which reading the settings after a short draw casts to."""
+
+    counted: Select[int]
+    exact_up_to: int
+    exact: Select[object]
+    index: Select[object]
+    window: tuple[int, int]
+    by_rank: bool
+    top_k: int
+    field: str
+    vector_type: str
+    #: With a query text, the keys of the rows its full-text query matches, best first, which are fused with the
+    #: draw's (PRD-F50); None without one
+    text: Select[object] | None = None
+    #: Under child vectors (PRD-D26), the child rows the ``index`` draw takes, ``exact_up_to``, whose keys come each
+    #: with the number of child rows drawn; None for the table's own column
+    capped_at: int | None = None
+
+
+def without_collation(stored: TypeEngine[object]) -> TypeEngine[object]:
+    """The key column's stored type as an array of keys holds it: without a collation, which no array type takes. The
+    column's collation still decides the comparison, as a value's default collation gives way to a column's."""
+    if not isinstance(stored, String) or stored.collation is None:
+        return stored
+    element = stored.copy()
+    element.collation = None
+    return element
+
+
+def log_short(nearest: Nearest, found: int, *, cause: Literal['short', 'capped'], drawn: int | None) -> None:
+    """The WARNING ``datatables_nearest_rows_short`` of a draw kept with fewer than ``top_k`` rows: ``cause`` ``short``
+    for an index's short answer (PRD-C21), ``capped`` for a draw of ``max_exact_rows`` child rows (PRD-D26), and under
+    child vectors ``drawn``, the child rows drawn."""
+    extra: dict[str, object] = {
+        'vector_field': nearest.field,
+        'max_exact_rows': nearest.exact_up_to,
+        'top_k': nearest.top_k,
+        'rows': found,
+        'cause': cause,
+    }
+    if drawn is not None:
+        extra['drawn'] = drawn
+    log.warning('datatables_nearest_rows_short', extra=extra)
+
+
+_NAN = sql_cast(literal_column("'NaN'"), DOUBLE_PRECISION)
+
+
+def own_draws(
+    drawn: RowsSelect, distance: ColumnElement[float], declaration: VectorSearch
+) -> tuple[Select[object], Select[object]]:
+    """The exact draw and the one an index serves over the table's own vector column (PRD-C21, PRD-O10): the keys
+    of the ``top_k`` rows nearest, from ``drawn``'s keys ``k`` and distances ``d``."""
+    within = drawn.cte('dtb_nearest').prefix_with('MATERIALIZED')
+    exact = select(within.c.k).where(within.c.d < _NAN).order_by(within.c.d, within.c.k).limit(declaration.top_k)
+    served = drawn.order_by(distance).limit(declaration.top_k).subquery('dtb_nearest')
+    # `+ 0`: the subquery is sorted by `d` as the index returned it, so `ORDER BY d, k` would only sort ties (an
+    # incremental sort, measured on pgvector 1.0.0) and keep the index's rows out of distance order
+    return exact, select(served.c.k).where(served.c.d < _NAN).order_by(served.c.d + 0, served.c.k)
+
+
+def child_draws(
+    drawn: RowsSelect, distance: ColumnElement[float], declaration: VectorSearch
+) -> tuple[Select[object], Select[object]]:
+    """The exact draw and the one an index serves under child vectors (PRD-D26): ``drawn`` holds a row's key ``k``
+    and distance ``d`` for each of its child rows. The exact draw groups every child row; the other groups the
+    ``max_exact_rows`` child rows an index serves, each key beside the number of child rows it drew."""
+    within = drawn.cte('dtb_nearest').prefix_with('MATERIALIZED')
+    served = drawn.order_by(distance).limit(declaration.exact_up_to).cte('dtb_drawn').prefix_with('MATERIALIZED')
+    taken = select(func.count()).select_from(served).scalar_subquery()
+    return _nearest_rows(within, declaration.top_k), _nearest_rows(served, declaration.top_k).add_columns(taken)
+
+
+def _nearest_rows(drawn: CTE, top_k: int) -> Select[object]:
+    """The keys of the ``top_k`` rows whose nearest child row in ``drawn`` is nearest, a tie by the key (PRD-D26,
+    PRD-O10). Each row's distance is the least of its child rows': at or below 10,000 child rows the grouping costs
+    as ``DISTINCT ON`` does (decision 029), which SQLAlchemy 2.1 spells otherwise than 2.0."""
+    best = (
+        select(drawn.c.k, func.min(drawn.c.d).label('d'))
+        .where(drawn.c.d < _NAN)
+        .group_by(drawn.c.k)
+        .subquery('dtb_best')
+    )
+    return select(best.c.k).order_by(best.c.d, best.c.k).limit(top_k)
