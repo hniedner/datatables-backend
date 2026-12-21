@@ -543,9 +543,21 @@ class MongoTable:
         for key, column in request.listing.panes.items():
             if kept[column.name].entries is not None:
                 clauses = request.last_pane.get(key, request.clauses)
-                pipeline = list_pipeline(column, clauses, self._max_options)
-                counts[key] = await self._aggregated(column, pipeline, waits, natural=not clauses)
+                counts[key] = await self._pane_count(column, clauses, (kept[column.name], request.limits), waits)
         return counts
+
+    async def _pane_count(
+        self, column: Column, clauses: list[Query], listed: tuple[KeptList, list[Query]], waits: _Waits
+    ) -> KeptList:
+        """One pane's counts under ``clauses``. Where they are the limits alone (the pane ``searchPanesLast`` names,
+        filtered by its own selection alone) the counts are the totals: its list, read in this request without an
+        options cache, is them, and no second ``aggregate`` runs. Else, and from a cache (counts are never cached),
+        they are read by their own ``aggregate``."""
+        kept, limits = listed
+        if clauses == limits and self._options_cache is None:
+            return kept
+        pipeline = list_pipeline(column, clauses, self._max_options)
+        return await self._aggregated(column, pipeline, waits, natural=not clauses)
 
     async def _read(self, columns: Sequence[Column], limits: list[Query], waits: _Waits) -> dict[str, KeptList]:
         """Each column's list under the ``limits``, by its name (``_list_of``)."""
