@@ -171,7 +171,8 @@ __all__ = ['AsyncSource', 'ChildVectors', 'SQLTable', 'SyncSource']
 
 log = logging.getLogger('datatables_backend')
 
-#: What ``fetch`` takes, for an app that types a wrapper or a test fake around it
+#: What ``fetch`` takes, for an app that types a wrapper or a test fake around it (``_sqlalchemy.running`` writes
+#: both aliases again, as a private module never imports its public one: change them together)
 type AsyncSource = AsyncSession | AsyncConnection
 #: What ``fetch_sync`` takes
 type SyncSource = Session | Connection
