@@ -145,6 +145,7 @@ from ._plan import filter_needs
 from ._plan import full_text_declaration
 from ._plan import fused
 from ._plan import kept_list
+from ._plan import last_pane_apart
 from ._plan import listing
 from ._plan import lost_rows
 from ._plan import mistake
@@ -1038,8 +1039,9 @@ class SQLTable:
             nearest, page = self._nearest(vector, filtered_rows, request, dialect, window)
             nearest = self._with_text(nearest, filtered_rows, dialect, text)
             ranking = None
-        last_key, last = request.last_pane or (None, None)
-        without_last = [*(condition for node, condition in built if node is not last), *listed]
+        apart = last_pane_apart(request, built)
+        last_key = None if apart is None else apart[0]
+        without_last = conditions if apart is None else [*apart[2], *listed]
         # With a query vector the counts are taken within a draw's keys (PRD-R8): the request's, and in the list of
         # the pane `searchPanesLast` names, the pane's own draw without its selection
         within = [] if vector is None else [self._in_draw(dialect)]

@@ -122,6 +122,7 @@ from ._plan import draw_window
 from ._plan import extension_lists
 from ._plan import fused
 from ._plan import kept_list
+from ._plan import last_pane_apart
 from ._plan import listing
 from ._plan import lost_rows
 from ._plan import mistake
@@ -1007,7 +1008,8 @@ class SearchTable:
         # A query vector filters: its count is the draw's, the total is counted, and so are the panes (PRD-F49, PRD-R8)
         filters = request.filtered or vector is not None
         asked = counts_asked(params, filtered=filters)
-        last_pane = _last_pane(request, [*limits, *listed], clauses)
+        apart = last_pane_apart(request, clauses)
+        last_pane = None if apart is None else (apart[0], apart[1], all_of([*limits, *listed, *apart[2]]))
         filtered = count if filters else None
         nearest = None if vector is None else self._nearest((vector, text), must, last_pane, (request, lists))
         return _Request(
@@ -1345,21 +1347,6 @@ def _ask_field_mapping(client: VectorMappingClient | AsyncVectorMappingClient, i
         indices = cast('DefaultsMappings', client.indices)
         return indices.get_field_mapping(index=index, fields=field, include_defaults=True)
     return cast('PlainMappings', client.indices).get_field_mapping(index=index, fields=field)
-
-
-# -- the pane changed last (PRD-R8) ---
-
-
-def _last_pane(
-    request: Plan, limits: Sequence[Query], clauses: Sequence[tuple[Filter | Group, Query]]
-) -> tuple[str, Query, Query] | None:
-    """The pane ``searchPanesLast`` names: its key, the clause of its selection and the search's query without it,
-    ``limits`` and the other ``clauses``, each with the plan's node it was built from."""
-    if request.last_pane is None:
-        return None
-    key, node = request.last_pane
-    selection = next(clause for each, clause in clauses if each is node)
-    return key, selection, all_of([*limits, *(clause for each, clause in clauses if each is not node)])
 
 
 # -- rows and answers ---

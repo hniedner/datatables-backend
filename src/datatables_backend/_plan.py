@@ -2464,6 +2464,17 @@ def counts_asked(params: DTParams, *, filtered: bool) -> bool:
     return modes is not None and modes.counted and filtered
 
 
+def last_pane_apart[C](request: Plan, built: Sequence[tuple[Filter | Group, C]]) -> tuple[str, C, list[C]] | None:
+    """The pane ``searchPanesLast`` names (PRD-R8): its key, the clause of its selection, and every other clause of the
+    request, its own list's counts being read without the selection; each clause of ``built`` beside the plan's node it
+    was built from. None when it names no pane holding a value."""
+    if request.last_pane is None:
+        return None
+    key, node = request.last_pane
+    selection = next(clause for each, clause in built if each is node)
+    return key, selection, [clause for each, clause in built if each is not node]
+
+
 def _exact(value: object) -> object:
     """A float, which a SQL ``Numeric(asdecimal=False)`` hands back, as the decimal its shortest text names, so it is
     listed and ordered as a decimal is (``-2``, not ``-2.0``; ``Infinity``, not ``inf``); any other value as it is."""

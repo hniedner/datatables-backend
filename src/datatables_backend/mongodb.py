@@ -80,6 +80,7 @@ from ._plan import day_bounds
 from ._plan import declared_key
 from ._plan import extension_lists
 from ._plan import kept_list
+from ._plan import last_pane_apart
 from ._plan import listing
 from ._plan import option_lists
 from ._plan import plan
@@ -503,10 +504,8 @@ class MongoTable:
             'skip': params.start,
             'limit': params.length,  # all rows: `_all_rows` sets it from the filtered count
         }
-        last_pane = None
-        if request.last_pane is not None:
-            key, selection = request.last_pane
-            last_pane = key, [*limits, *(clause for node, clause in compiled if node is not selection), *listed]
+        apart = last_pane_apart(request, compiled)
+        last_pane = None if apart is None else (apart[0], [*limits, *apart[2], *listed])
         return _Request(
             find=find,
             within=_and(limits),
