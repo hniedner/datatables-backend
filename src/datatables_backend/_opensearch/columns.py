@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 from typing import cast
@@ -82,14 +83,29 @@ def unlistable(column: Column) -> str | None:
     whole-number kinds (PRD-R8)."""
     if column.source == DOCUMENT_ID:  # held unsearchable, so the reason is asked before the generic ones
         return 'shows the document id, which has no value to list'
-    match type_of(column):
-        case 'string' if keyword_field(column) is None:
-            return 'is analysed text only, which has no whole values to list'
-        case 'number' if not (isinstance(column, IndexColumn) and column.number in _LISTED_NUMBERS):
-            kind = column.number if isinstance(column, IndexColumn) else None
-            return f'is a {kind} field: a list takes long, integer, short or byte'
-        case _:
-            return None
+    reason = _UNLISTABLE.get(type_of(column))
+    return None if reason is None else reason(column)
+
+
+def _unlistable_string(column: Column) -> str | None:
+    """Why a string column cannot be listed: it is analysed text only, with no keyword field; None when it has one."""
+    return 'is analysed text only, which has no whole values to list' if keyword_field(column) is None else None
+
+
+def _unlistable_number(column: Column) -> str | None:
+    """Why a number column cannot be listed: its kind is no whole-number kind; None for one."""
+    kind = column.number if isinstance(column, IndexColumn) else None
+    return None if kind in _LISTED_NUMBERS else f'is a {kind} field: a list takes long, integer, short or byte'
+
+
+#: Why a column of each type that may be unlistable cannot be listed (``unlistable``); a date or a boolean always can
+_UNLISTABLE: dict[str, Callable[[Column], str | None]] = {'string': _unlistable_string, 'number': _unlistable_number}
+
+
+def whole_field(column: Column) -> str:
+    """The field that holds a column's whole value, which a sort, a list and the key read: its keyword field, else
+    its own."""
+    return keyword_field(column) or column.source
 
 
 def type_of(column: Column) -> ColumnType:

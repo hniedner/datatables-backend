@@ -45,12 +45,19 @@ def ranked_key(column: Column) -> Callable[[int, object], object]:
         return _text_key
     if kind == 'number' and number in WHOLE_KINDS:
         return _whole_key(number, WHOLE_KINDS[number])
-    held = f'number="{number}"' if number else 'no number kind' if kind == 'number' else f'type="{kind}"'
     raise TypeError(
         f'ranked needs a key column of text or of whole numbers, and this table\'s, "{column.name}", declares '
-        f'{held}: key the table by a string column, or by a number column declared IndexColumn(..., type="number", '
-        f'number=...) with a whole-number kind, one of {", ".join(WHOLE_KINDS)}.'
+        f'{_declared(kind, number)}: key the table by a string column, or by a number column declared '
+        f'IndexColumn(..., type="number", number=...) with a whole-number kind, one of {", ".join(WHOLE_KINDS)}.'
     )
+
+
+def _declared(kind: str, number: str | None) -> str:
+    """What a key column that ``ranked`` refuses declares, as its message names it: its number kind, that it has none,
+    or its type."""
+    if number:
+        return f'number="{number}"'
+    return 'no number kind' if kind == 'number' else f'type="{kind}"'
 
 
 def _text_key(place: int, key: object) -> str:
@@ -107,9 +114,11 @@ def ranked_clause(field: str, keys: Sequence[object]) -> Query:
 def first_place(hit: Hit) -> int | None:
     """The lowest place among the keys of a ranked list that ``hit`` matched, by the names of its ``matched_queries``
     (``ranked_clause``); a name of the app's own named queries is no place. None when it names none."""
-    places = [
-        int(place)
-        for name in hit.get('matched_queries') or ()
-        if (place := name.removeprefix(_RANKED_NAME)) != name and place.isascii() and place.isdigit()
-    ]
+    places = [place for name in hit.get('matched_queries') or () if (place := _place(name)) is not None]
     return min(places, default=None)
+
+
+def _place(name: str) -> int | None:
+    """The place a ``matched_queries`` name gives (``ranked_clause``), None for a name of the app's own."""
+    place = name.removeprefix(_RANKED_NAME)
+    return int(place) if place != name and place.isascii() and place.isdigit() else None
