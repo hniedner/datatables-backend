@@ -29,9 +29,8 @@ log = logging.getLogger('datatables_backend')
 
 #: A query vector as floats, with the table's declaration of its vector column (PRD-F49)
 type Query = tuple[VectorSearch, tuple[float, ...]]
-#: The bound parameters of a query vector's nearest rows (PRD-F49): the vector as pgvector reads it in text, and the
-#: keys of the draw the page reads
-QUERY_VECTOR = 'dtb_query_vector'
+#: The bound parameter of the keys of a query vector's draw that the page reads (PRD-F49); the vector's own is
+#: ``pgvector.QUERY_VECTOR``
 NEAREST_KEYS = 'dtb_nearest_keys'
 #: The bind parameter the full-text query is built over, in place of the text (PRD-F50)
 QUERY_TEXT = 'dtb_query_text'

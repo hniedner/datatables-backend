@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import logging
 from typing import TYPE_CHECKING
 from typing import cast
 
@@ -10,6 +11,7 @@ from sqlalchemy import ARRAY
 from sqlalchemy import Boolean
 from sqlalchemy import Integer
 from sqlalchemy import String
+from sqlalchemy import Table
 from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import cast as sql_cast
@@ -22,6 +24,11 @@ from sqlalchemy import select
 from sqlalchemy import table
 from sqlalchemy.sql import column as sql_column
 
+from ..protocol import SchemaError
+from .pgvector import pgvector_names
+from .pgvector import scan_settings
+from .pgvector import scans_fix
+from .running import dialect_of
 from .running import synced_bind
 
 if TYPE_CHECKING:
@@ -32,10 +39,15 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Engine
     from sqlalchemy.engine import Row
     from sqlalchemy.ext.asyncio import AsyncConnection
+    from sqlalchemy.sql import FromClause
+    from sqlalchemy.sql.expression import ColumnClause
 
     from ..columns import Distance
     from ..columns import VectorSearch
     from ..columns import VectorType
+    from .running import Waits
+
+log = logging.getLogger('datatables_backend')
 
 #: The tail of the operator class an index needs for each distance (PRD-D25), after the type's name: the class alone
 #: orders by the declared operator
@@ -161,6 +173,114 @@ VECTOR_INDEXES = (
 )
 
 
+async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: tuple[FromClause, bool]) -> bool:
+    """``check_vector_search`` and its sync form, written once (PRD-D25): every finding is gathered, the WARNINGs
+    logged, then the errors raised as one. ``vectors`` is where the vector column is, and whether that is the child
+    table of child vectors (PRD-D26)."""
+    if declaration is None:
+        raise TypeError(
+            'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
+            'dimensions) to SQLTable, or do not call it.'
+        )
+    dialect = dialect_of(waits.source, waits.table)
+    if dialect.name != 'postgresql':
+        raise SchemaError(
+            f'vector_search needs PostgreSQL with pgvector, and this table reads a {dialect.name} database: '
+            'search by meaning runs on PostgreSQL only.'
+        )
+    errors, warnings = await _findings(waits, dialect, declaration, vectors)
+    for warning in warnings:
+        log.warning('datatables_vector_search_check: %s', warning, extra={'vector_field': declaration.field})
+    if errors:
+        raise SchemaError(f'vector_search on the column {declaration.field} cannot be answered: ' + ' '.join(errors))
+    return not warnings
+
+
+async def _findings(
+    waits: Waits, dialect: Dialect, declaration: VectorSearch, vectors: tuple[FromClause, bool]
+) -> tuple[list[str], list[str]]:
+    """The errors and the WARNINGs of ``check_vector_search``: the extension, then, with it installed, the settings,
+    read beside a cast to its type in its own schema, and the column."""
+    errors: list[str] = []
+    installed = (await waits.execute(PGVECTOR_EXTENSION, beside=True)).one_or_none()
+    if installed is None:
+        return ['pgvector is not installed in this database: run CREATE EXTENSION vector; (0.8.0 or later).'], []
+    version, schema = cast('tuple[str, str]', tuple(installed))
+    older = await _check_extension(waits, (version, schema), declaration.extension_schema, errors)
+    installed_type = f'{dialect.identifier_preparer.quote_schema(schema)}.vector'
+    hnsw, ivfflat, role, database, _ = (await waits.execute(scan_settings(installed_type), beside=True)).one()
+    if not older and all(setting in (None, 'off') for setting in (hnsw, ivfflat)):
+        errors.append(scans_fix((hnsw, ivfflat), (role, database), pgvector_names(declaration, dialect)[0]))
+    column_errors, warnings = await _check_column(waits, vectors, declaration, dialect, (hnsw, ivfflat))
+    return [*errors, *column_errors], warnings
+
+
+async def _check_extension(waits: Waits, installed: tuple[str, str], declared: str | None, errors: list[str]) -> bool:
+    """The extension's findings (PRD-D25): its version, and its schema against ``extension_schema``, ``declared``
+    (``_schema_error``). True for a version before 0.8.0, which has neither iterative scan, so that only the upgrade is
+    asked for."""
+    version, schema = installed
+    older = tuple(int(part) for part in version.split('.')[:2]) < (0, 8)
+    if older:
+        errors.append(
+            f'pgvector {version} is installed, and vector_search needs 0.8.0 or later, whose iterative scans keep '
+            'an answer above max_exact_rows whole: install a newer pgvector, run ALTER EXTENSION vector UPDATE; '
+            'and enable hnsw.iterative_scan.'
+        )
+    error = await _schema_error(waits, schema, declared)
+    if error is not None:
+        errors.append(error)
+    return older
+
+
+async def _schema_error(waits: Waits, schema: str, declared: str | None) -> str | None:
+    """The error of the extension's schema (PRD-D25): another than the ``extension_schema`` declared, or, with none
+    declared, one the search_path does not reach; None for neither."""
+    if declared is None:
+        on_path = cast('str | None', (await waits.execute(VECTOR_ON_PATH, beside=True)).scalar_one())
+        if on_path is not None:
+            return None
+        return (
+            f'pgvector is installed in the schema {schema}, which the search_path does not reach: declare '
+            f'extension_schema={schema!r}, or add the schema to the search_path.'
+        )
+    if declared == schema:
+        return None
+    return (
+        f'pgvector is installed in the schema {schema}, and extension_schema declares {declared}: declare '
+        f'extension_schema={schema!r}.'
+    )
+
+
+async def _check_column(
+    waits: Waits,
+    vectors: tuple[FromClause, bool],
+    declaration: VectorSearch,
+    dialect: Dialect,
+    settings: tuple[str | None, str | None],
+) -> tuple[list[str], list[str]]:
+    """The vector column's errors and WARNINGs (PRD-D25): that it exists and is of a type ``vector_type`` takes, of
+    ``dimensions``, and the indexes on it, read from the catalogue where the vectors' source is a table; any other
+    source is one WARNING."""
+    source, child = vectors
+    if not isinstance(source, Table):
+        named = 'the child table of child_vectors' if child else "the table's source"
+        return [], [
+            f"{named} is no Table but a join, a select or an alias, so the vector column's type and its index "
+            'are not checked.'
+        ]
+    name = relation_name((source.schema, source.name), await waits.running(cast('FromClause', source)), dialect)
+    column = cast('ColumnClause[object]', source.c[declaration.field]).name
+    found = (await waits.execute(VECTOR_COLUMN.params(relation=name, column=column), beside=True)).one_or_none()
+    error, warning = column_findings(name, column, found, declaration)
+    if error is not None:
+        return [error], []
+    if warning is not None:
+        return [], [warning]
+    indexes = (await waits.execute(VECTOR_INDEXES.params(relation=name, column=column), beside=True)).all()
+    return [], index_findings(column, declaration, indexes, settings)
+
+
 def relation_name(
     table: tuple[str | None, str], running: Engine | Connection | AsyncConnection | None, dialect: Dialect
 ) -> str:
@@ -184,10 +304,10 @@ def column_findings(
             f'the table {name} has no column {column}, which vector_search names, or the connection finds no table '
             f'{name} (its schema, the schema_translate_map and the search_path decide).'
         ), None
-    spelled, type_name, held, _ = found
+    spelled, type_name, held, kind = found
     if type_name not in _COLUMN_TYPES['halfvec'] or held not in (-1, declaration.dimensions):
         return _column_type_error(column, spelled, type_name, declaration), None
-    return None, _column_warning(column, (spelled, type_name, held), declaration)
+    return None, _column_warning((name, column), (spelled, type_name, held, kind), declaration)
 
 
 def _column_type_error(column: str, spelled: str, type_name: str, declaration: VectorSearch) -> str:
@@ -200,18 +320,24 @@ def _column_type_error(column: str, spelled: str, type_name: str, declaration: V
     return f'the column {column} is {spelled}, and vector_search takes {taken}: {fix}.'
 
 
-def _column_warning(column: str, found: tuple[str, str, int], declaration: VectorSearch) -> str | None:
+def _column_warning(named: tuple[str, str], found: tuple[str, str, int, str], declaration: VectorSearch) -> str | None:
     """The WARNING of a vector column whose requests work (PRD-D25): a halfvec column under ``'vector'`` (pgvector
-    casts the query vector to halfvec, and an element halfvec cannot hold fails in the database), or one without
-    dimensions; None for neither. Its index is then not checked."""
-    spelled, type_name, held = found
+    casts the query vector to halfvec, and an element halfvec cannot hold fails in the database), one without
+    dimensions, or one of a view or another relation that is no table (``r`` a table, ``p`` a partitioned one); None
+    for none. Its index is then not checked. ``named`` is the relation's name and the column's."""
+    name, column = named
+    spelled, type_name, held, kind = found
     if type_name not in _COLUMN_TYPES[declaration.vector_type]:
         return (
             f"the column {column} is {spelled}, and vector_type is 'vector': requests work, as pgvector casts the "
             'query vector to halfvec, but an element above 65504 fails in the database, and the index is not checked; '
             "declare vector_type='halfvec'."
         )
-    return _without_dimensions(column, spelled, declaration) if held == -1 else None
+    if held == -1:
+        return _without_dimensions(column, spelled, declaration)
+    if kind not in ('r', 'p'):
+        return f'{name} is no table but a view or another relation, so the index is not checked.'
+    return None
 
 
 def _without_dimensions(column: str, spelled: str, declaration: VectorSearch) -> str:
