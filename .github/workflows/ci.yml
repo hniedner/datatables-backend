@@ -43,7 +43,8 @@ jobs:
       - run: uv run --frozen ruff format --check .
       - run: uv run --frozen ruff check .
       - run: uv run --frozen python scripts/trace_check.py
-      # The layering gate (#589), configured in pyproject.toml
+      # The duplicate-code and layering gates (#589); the layering contracts are in pyproject.toml
+      - run: uv run --frozen python scripts/duplicate_check.py
       - run: uv run --frozen lint-imports
 
   types:
