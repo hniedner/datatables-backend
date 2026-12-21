@@ -148,11 +148,11 @@ type NumberKind = Literal[
 #: never refused here. ``byte`` and ``short`` carry an ``integer``'s, which is where OpenSearch refuses theirs. The
 #: floats' range is where a number rounds to infinity in their format, as the field reads it (``_FLOAT_FORMATS``),
 #: which ``_accepted`` asks of ``struct``: ``half_float`` takes 65519.99, which is 65504 in half.
-_INTEGER_BOUNDS = (-(2**31), 2**31 - 1)
+INTEGER_BOUNDS = (-(2**31), 2**31 - 1)
 _NUMBER_BOUNDS: dict[str, tuple[int | float, int | float]] = {
-    'byte': _INTEGER_BOUNDS,
-    'short': _INTEGER_BOUNDS,
-    'integer': _INTEGER_BOUNDS,
+    'byte': INTEGER_BOUNDS,
+    'short': INTEGER_BOUNDS,
+    'integer': INTEGER_BOUNDS,
     'long': (-(2**63), 2**63 - 1),
     'unsigned_long': (0, 2**64 - 1),
     'float': (-3.4028234663852886e38, 3.4028234663852886e38),
@@ -161,8 +161,8 @@ _NUMBER_BOUNDS: dict[str, tuple[int | float, int | float]] = {
     'scaled_float': (-1.7976931348623157e308, 1.7976931348623157e308),
 }
 # typeshed types `TypeAliasType.__value__` as `Any`
-_TEXT_KINDS: tuple[TextKind, ...] = get_args(cast('object', TextKind.__value__))
-_NUMBER_KINDS: tuple[NumberKind, ...] = get_args(cast('object', NumberKind.__value__))
+TEXT_KINDS: tuple[TextKind, ...] = get_args(cast('object', TextKind.__value__))
+NUMBER_KINDS: tuple[NumberKind, ...] = get_args(cast('object', NumberKind.__value__))
 #: The IEEE 754 formats (``struct``'s single and half precision) a float field rounds a number through, in order: a
 #: ``half_float`` field reads the number as a 32-bit float first and rounds that to half (CI run 46091503895,
 #: OpenSearch 3.10.0 and 2.19.7: its 400 for 65519.999 names the float 65520.0; the exact edge, 65519.998046875, is
@@ -182,7 +182,7 @@ _AN = frozenset({'integer', 'unsigned_long'})  # the kinds whose name takes "an"
 _MAX_RESULT_WINDOW = 10_000
 #: The document's own id: a metadata field, read from the hit (never from ``_source``). OpenSearch deprecates sorting
 #: on it (field data), so a column for it is neither orderable nor a key, and it has no text to search
-_DOCUMENT_ID = '_id'
+DOCUMENT_ID = '_id'
 #: The header Elasticsearch sends on every answer, and elasticsearch-py checks (``_from_elasticsearch``)
 _PRODUCT = 'x-elastic-product'
 #: The aggregation of the counts search that holds the selection of the pane changed last (PRD-R8)
@@ -193,10 +193,10 @@ _RANKED_NAME = 'datatables_backend.ranked.'
 #: The whole-number kinds a key column of a ranked list may declare, each with its own range, outside which no key can
 #: match (PRD-F48). Not ``_NUMBER_BOUNDS``, which gives ``byte`` and ``short`` the range a filter's number is refused
 #: beyond
-_WHOLE_KINDS: dict[str, tuple[int, int]] = {
+WHOLE_KINDS: dict[str, tuple[int, int]] = {
     'byte': (-(2**7), 2**7 - 1),
     'short': (-(2**15), 2**15 - 1),
-    'integer': _INTEGER_BOUNDS,
+    'integer': INTEGER_BOUNDS,
     'long': (-(2**63), 2**63 - 1),
     'unsigned_long': (0, 2**64 - 1),
 }
@@ -240,7 +240,7 @@ class _Total(TypedDict):
     relation: str
 
 
-class _Hit(TypedDict, total=False):
+class Hit(TypedDict, total=False):
     _id: str
     _source: Mapping[str, object]
     #: The names of the named queries the hit matched: a list, or a mapping by name where the scores are asked for
@@ -249,16 +249,16 @@ class _Hit(TypedDict, total=False):
 
 class _Hits(TypedDict):
     total: _Total | int
-    hits: list[_Hit]
+    hits: list[Hit]
 
 
-class _SearchAnswer(TypedDict):
+class SearchAnswer(TypedDict):
     """The keys of a search answer read here; ``partial_answer`` checks ``_shards`` and ``timed_out``."""
 
     hits: _Hits
 
 
-class _CountAnswer(TypedDict):
+class CountAnswer(TypedDict):
     count: int
 
 
@@ -422,31 +422,31 @@ type _Waits = _SyncOS | _AsyncOS
 type _Beside = tuple[tuple[object, ...] | None, _Vector | None, str | None]
 #: A draw: the search of the nearest documents, and with a query text the search of its matches, whose ids are fused
 #: with the nearest ones (PRD-F50)
-type _Draw = tuple[_Query, _Query | None]
+type _Draw = tuple[Query, Query | None]
 
 
 #: A query, a clause of one or a sort entry, as the request body carries it; its values are not looked into, so
 #: ``object`` is enough
-type _Query = dict[str, object]
+type Query = dict[str, object]
 
 #: The body of a search (``from`` is a keyword, hence the functional form)
 _SearchBody = TypedDict(
     '_SearchBody',
-    {'query': _Query, 'from': int, 'size': int, 'track_total_hits': bool, '_source': list[str], 'sort': list[_Query]},
+    {'query': Query, 'from': int, 'size': int, 'track_total_hits': bool, '_source': list[str], 'sort': list[Query]},
 )
 
 
 class _CountBody(TypedDict):
-    query: _Query
+    query: Query
 
 
 class _ListBody(TypedDict):
     """The search of the option lists (PRD-R8): no hits, an aggregation of each listed column's values and one of its
     empty documents."""
 
-    query: _Query
+    query: Query
     size: int
-    aggs: dict[str, _Query]
+    aggs: dict[str, Query]
 
 
 class _Bucket(TypedDict):
@@ -489,12 +489,12 @@ class _Nearest:
     ``searchPanesLast`` names (PRD-R8)."""
 
     draw: _Draw
-    within: _Query
+    within: Query
     #: The rows come in the draw's order (PRD-O10): no order applies
     by_rank: bool
     #: The pane's key, its own draw and the filters it is drawn under (the request's without its selection); None when
     #: the request names no listed pane holding a value
-    last: tuple[str, _Draw, _Query] | None
+    last: tuple[str, _Draw, Query] | None
 
 
 @dataclass(frozen=True)
@@ -504,7 +504,7 @@ class _Request:
     #: The counts run first (PRD-C11): the page is past the result window, or all rows (`length` -1) are asked for,
     #: which the filtered count sizes
     counted: bool
-    flipped: list[_Query]  # the sort of a reversed page (PRD-C10), if counted
+    flipped: list[Query]  # the sort of a reversed page (PRD-C10), if counted
     #: The total cache's key: the index, the base filter and this request's scope. It belongs to the request, since two
     #: async requests of one table run half way together. Empty when the table has no cache.
     #: The exact JSON of the total's count, which the cache key holds; None: not cached (no cache, or no exact text)
@@ -512,12 +512,12 @@ class _Request:
     #: Every list the answer carries (PRD-R8)
     listing: Listing
     #: The query every list is read under: the base filter and the scope
-    list_query: _Query
+    list_query: Query
     #: The counts of PRD-R8 are asked for and can differ from the totals
     counts_asked: bool
     #: The pane ``searchPanesLast`` names, by key, the clause of its selection, which its own list's counts leave out,
     #: and the search's query without it; None when it names no pane holding a value
-    last_pane: tuple[str, _Query, _Query] | None
+    last_pane: tuple[str, Query, Query] | None
     #: The app's ranked list, each key once (PRD-F48): its search reads the window from the first row, and the page is
     #: cut from it; None without one
     ranked: tuple[object, ...] | None = None
@@ -602,7 +602,7 @@ class SearchTable:
         self._options_cache: OptionsCache | None = check_options_cache(options_cache)
         self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
         self._index: str = index
-        self._columns: tuple[Column, ...] = tuple(_held(column) for column in columns)
+        self._columns: tuple[Column, ...] = tuple(held_column(column) for column in columns)
         self._base_filter: dict[str, object] | None = dict(base_filter) if base_filter else None
         self._row_hooks: RowHooks = check_row_hooks(row_hooks)
         self._total_cache: TotalStore | AsyncTotalStore | None = check_total_cache(total_cache)
@@ -610,7 +610,7 @@ class SearchTable:
             'max_result_window', max_result_window, "the index's index.max_result_window, 10000 by default"
         )
         self._max_options: int = check_max_options(max_options)
-        check_declaration(self._columns, _describe)
+        check_declaration(self._columns, describe)
         check_single_values(self._columns)
         if unique_key is None:
             raise SchemaError(
@@ -618,24 +618,24 @@ class SearchTable:
                 'the name of a declared column whose values are unique (a tuple of names for a key of several).'
             )
         self._unique_key: tuple[Column, ...] = declared_key(self._columns, unique_key)
-        if any(column.source == _DOCUMENT_ID for column in self._unique_key):
+        if any(column.source == DOCUMENT_ID for column in self._unique_key):
             raise SchemaError(
                 'The server deprecates sorting on `_id` (field data). Copy the id into a `keyword` field of the '
                 'documents and name that column as the key.'
             )
-        if unkeyable := [column.name for column in self._unique_key if not _sortable(column)]:
+        if unkeyable := [column.name for column in self._unique_key if not can_sort(column)]:
             raise SchemaError(
                 f'unique_key {", ".join(unkeyable)}: analysed text has no whole string to sort by. Declare the '
                 'column IndexColumn(..., text="keyword") (or "text+keyword"), or name a number or a date.'
             )
-        unsortable = [column.name for column in self._columns if column.orderable and not _sortable(column)]
+        unsortable = [column.name for column in self._columns if column.orderable and not can_sort(column)]
         if unsortable:
             raise SchemaError(
                 f'{", ".join(unsortable)}: analysed text has no whole string to sort by, so it cannot be orderable'
             )
-        _check_unused_kinds(self._columns, self._unique_key)
-        _check_number_kinds(self._columns)
-        check_options(self._columns, _describe, _unlistable)
+        check_unused_kinds(self._columns, self._unique_key)
+        check_number_kinds(self._columns)
+        check_options(self._columns, describe, unlistable)
         self._vector_search: VectorSearch | None = _engine_vector(vector_search, self._max_result_window)
         self._nested: str | None = _check_nested(nested_vectors, self._vector_search)
         self._full_text: FullTextSearch[Mapping[str, object]] | None = _engine_full_text(
@@ -713,14 +713,14 @@ class SearchTable:
 
     def _ranked(self, ranked: object) -> tuple[object, ...] | None:
         """The app's ranked list, each key once, checked against the key column's declared type (PRD-F48,
-        ``_ranked_key``).
+        ``ranked_key``).
 
         Raises:
             ValueError: the key has several columns, or the list more different keys than ``max_result_window``.
         """
         if ranked is None:
             return None
-        keys = ranked_keys(ranked, _ranked_key(ranked_key_column(self._unique_key)))
+        keys = ranked_keys(ranked, ranked_key(ranked_key_column(self._unique_key)))
         if len(keys) > self._max_result_window:
             raise ValueError(
                 f'ranked holds {len(keys)} different keys, and this table reads at most {self._max_result_window} '
@@ -798,17 +798,17 @@ class SearchTable:
             return ids
         return fused(ids, await self._hit_ids(waits, matched, 'text matches'), cast('int', nearest['size']))
 
-    async def _hit_ids(self, waits: _Waits, body: _Query, what: str) -> list[str]:
+    async def _hit_ids(self, waits: _Waits, body: Query, what: str) -> list[str]:
         """The ids of a search's hits, in its order (PRD-F49): never its ``hits.total``, which counts about ``k`` per
         shard on a ``knn`` search (decision 029)."""
         hits = self._hits(await waits.search(index=self._index, body=body), what)
         return [_hit_id(hit) for hit in hits]
 
-    def _hits(self, answer: Mapping[str, object], what: str) -> list[_Hit]:
+    def _hits(self, answer: Mapping[str, object], what: str) -> list[Hit]:
         """The hits of a search's ``answer`` of ``what``; ``PartialResultError`` unless it covers every shard."""
         if partial_answer(answer, index=self._index):
             raise PartialResultError(f'The search of the {what} of {self._index} did not cover every shard.')
-        return cast('_SearchAnswer', answer)['hits']['hits']
+        return cast('SearchAnswer', answer)['hits']['hits']
 
     async def _nearest_page(
         self, params: DTParams, request: _Request, nearest: _Nearest, drawn: Sequence[str], waits: _Waits
@@ -831,7 +831,7 @@ class SearchTable:
         if nearest.by_rank:
             hits = ranked_rows(hits, window, _hit_id)
         if len(hits) < len(window):
-            lost_rows(len(window) - len(hits), _DOCUMENT_ID, _LOST_DOCUMENTS)
+            lost_rows(len(window) - len(hits), DOCUMENT_ID, _LOST_DOCUMENTS)
         return [self._row_hooks.apply(self._row(hit)) for hit in hits]
 
     def fetch_sync(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
@@ -1101,14 +1101,14 @@ class SearchTable:
         return [
             column
             for column in self._columns
-            if column.searchable or _describe(column).orderable or column in self._unique_key
+            if column.searchable or describe(column).orderable or column in self._unique_key
         ]
 
     def _mapped_fields(self) -> list[str]:
         """The fields the check asks about, each once: each checked column's field and the keyword sub-field of a
         ``text+keyword`` one."""
         fields = [
-            field for column in self._checked() for field in (column.source, _keyword(column)) if field is not None
+            field for column in self._checked() for field in (column.source, keyword_field(column)) if field is not None
         ]
         return list(dict.fromkeys(fields))
 
@@ -1180,18 +1180,18 @@ class SearchTable:
         """
         scope, ranked, vector, text = limited
         mistakes = Mistakes()
-        request = plan(params, self._columns, _describe, mistakes, ranked)
+        request = plan(params, self._columns, describe, mistakes, ranked)
         limits = self._limits(scope)
-        clauses: list[tuple[Filter | Group, _Query]] = []
+        clauses: list[tuple[Filter | Group, Query]] = []
         for node in request.filters:
             with mistakes.part():  # a number the field refuses (step 3) waits for the plan's own, earlier mistakes
-                clauses.append((node, _compile(node)))
+                clauses.append((node, compile_node(node)))
         with mistakes.part():
             check_query_text(text)
         mistakes.raise_first()
         # The ranked list is a filter as any other, under every count but the total's (PRD-F48)
         key = self._unique_key[0]
-        listed = [] if request.ranked is None else [_ranked_clause(_keyword(key) or key.source, request.ranked)]
+        listed = [] if request.ranked is None else [ranked_clause(keyword_field(key) or key.source, request.ranked)]
         must = [*limits, *(clause for _, clause in clauses), *listed]
         # The last step of PRD-E3, so any other mistake won. A ranked list reads the window from the first row, and its
         # page is cut from that (`_response`), so none is counted
@@ -1199,16 +1199,16 @@ class SearchTable:
         counted = request.ranked is None and vector is None and not within
         start, size = (0, self._max_result_window) if request.ranked is not None else (params.start, params.length)
         search: _SearchBody = {
-            'query': _all(must),
+            'query': all_of(must),
             'from': start,
             'size': size,  # all rows: `_counted_page` sets it from the filtered count
             'track_total_hits': True,
             # The id is in the hit, not in `_source`; the key is a column of another field, so the list is never empty
-            '_source': [column.source for column in self._columns if column.source != _DOCUMENT_ID],
-            'sort': _sort(request, self._unique_key),
+            '_source': [column.source for column in self._columns if column.source != DOCUMENT_ID],
+            'sort': sort_entries(request, self._unique_key),
         }
-        count: _CountBody = {'query': _all(limits)}
-        flipped = _sort(request, self._unique_key, flip=True) if counted else []
+        count: _CountBody = {'query': all_of(limits)}
+        flipped = sort_entries(request, self._unique_key, flip=True) if counted else []
         cached = exact_json(limits) if self._total_cache is not None else None  # None: the request is not cached
         # A query vector filters: its count is the draw's, the total is counted, and so are the panes (PRD-F49, PRD-R8)
         filters = request.filtered or vector is not None
@@ -1234,52 +1234,52 @@ class SearchTable:
     def _nearest(
         self,
         asked: tuple[_Vector, str | None],
-        must: Sequence[_Query],
-        last_pane: tuple[str, _Query, _Query] | None,
+        must: Sequence[Query],
+        last_pane: tuple[str, Query, Query] | None,
         shown: tuple[Plan, Listing],
     ) -> _Nearest:
         """A query vector's draw under ``must``, every filter of the request, and, when ``searchPanesLast`` names a
         listed pane, that pane's own draw under ``last_pane``'s query without its selection (PRD-R8). ``shown`` is the
         plan, whose order says whether the rows come in the draw's order, and the lists the answer carries. A draw is
-        sorted by the score and then the key, ascending as without an order (``_sort``); with a query text, ``asked``'s
-        second half, each draw holds its text half too (``_draw_of``)."""
+        sorted by the score and then the key, ascending as without an order (``sort_entries``); with a query text,
+        ``asked``'s second half, each draw holds its text half too (``_draw_of``)."""
         request, lists = shown
-        key = _sort(replace(request, order=()), self._unique_key)
+        key = sort_entries(replace(request, order=()), self._unique_key)
         vector, text = asked
         matched = None if text is None or self._full_text is None else _text_query(self._full_text, text)
-        within = _all(must)
+        within = all_of(must)
         last = None
         if last_pane is not None and last_pane[0] in lists.panes:
             pane, _, without = last_pane
             last = pane, _draw_of(vector, matched, without, key), without
         return _Nearest(_draw_of(vector, matched, within, key), within, not request.order, last)
 
-    def _limits(self, scope: Mapping[str, object] | None) -> list[_Query]:
+    def _limits(self, scope: Mapping[str, object] | None) -> list[Query]:
         """The base filter and the scope, which limit every count; an empty mapping is no clause, which OpenSearch would
         refuse."""
         return [limit for limit in (self._base_filter, dict(scope) if scope else None) if limit]
 
-    def _limits_query(self, scope: Mapping[str, object] | None) -> _Query:
+    def _limits_query(self, scope: Mapping[str, object] | None) -> Query:
         """The query of the base filter and the scope, the one option lists are read under (PRD-R8)."""
-        return _all(self._limits(scope))
+        return all_of(self._limits(scope))
 
-    def _list_body(self, lists: Sequence[tuple[str, Column]], query: _Query) -> _ListBody:
+    def _list_body(self, lists: Sequence[tuple[str, Column]], query: Query) -> _ListBody:
         """One search of the option lists under ``query``, the base filter and the scope (PRD-R8): for each listed
         column a ``terms`` aggregation of one more bucket than ``max_options``, so that a full list is told from a cut
         one, and a ``filter`` aggregation of the documents its empty option selects (PRD-F47)."""
-        aggs: dict[str, _Query] = {}
+        aggs: dict[str, Query] = {}
         for index, (_, column) in enumerate(lists):
             aggs |= self._column_aggs(index, column)
         return {'query': query, 'size': 0, 'aggs': aggs}
 
-    def _column_aggs(self, index: int, column: Column) -> dict[str, _Query]:
+    def _column_aggs(self, index: int, column: Column) -> dict[str, Query]:
         """A listed column's two aggregations: a ``terms`` aggregation of its values, one more bucket than
         ``max_options``, and a ``filter`` aggregation of the documents its empty option selects (PRD-F47)."""
-        field = cast('str', _keyword(column))  # a listed string has a keyword field; any other column, its own
-        empty = _empty_option(column, blank=_type_of(column) == 'string')
+        field = cast('str', keyword_field(column))  # a listed string has a keyword field; any other column, its own
+        empty = empty_option(column, blank=type_of(column) == 'string')
         return {
             f'values{index}': {'terms': {'field': field, 'size': self._max_options + 1}},
-            f'empty{index}': {'filter': _any(empty) if len(empty) > 1 else empty[0]},
+            f'empty{index}': {'filter': any_of(empty) if len(empty) > 1 else empty[0]},
         }
 
     def _counts_body(self, counted: Sequence[tuple[str, Column]], request: _Request) -> _ListBody:
@@ -1290,8 +1290,8 @@ class SearchTable:
         if last is None or last[0] not in {key for key, _ in counted}:
             return self._list_body(counted, request.search['query'])
         key, selection, without = last
-        aggs: dict[str, _Query] = {}
-        others: dict[str, _Query] = {}
+        aggs: dict[str, Query] = {}
+        others: dict[str, Query] = {}
         for index, (each, column) in enumerate(counted):
             (aggs if each == key else others).update(self._column_aggs(index, column))
         if others:
@@ -1303,7 +1303,7 @@ class SearchTable:
     def _filtered(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self._index):
             raise PartialResultError(f'The search of {self._index} did not cover every shard.')
-        total = cast('_SearchAnswer', answer)['hits']['total']
+        total = cast('SearchAnswer', answer)['hits']['total']
         # track_total_hits asks for it exact (_lower_bound catches a server that does not); an older engine may still
         # answer a bare number
         return int(total['value'] if isinstance(total, Mapping) else total)
@@ -1333,7 +1333,7 @@ class SearchTable:
     def _count(self, answer: Mapping[str, object]) -> int:
         if partial_answer(answer, index=self._index):
             raise PartialResultError(f'The count of {self._index} did not cover every shard.')
-        return int(cast('_CountAnswer', answer)['count'])
+        return int(cast('CountAnswer', answer)['count'])
 
     def _counted_page(
         self, params: DTParams, request: _Request, total: int, filtered: int
@@ -1389,7 +1389,7 @@ class SearchTable:
             response.searchPanes = option_lists(panes, kept, counts)
         return extension_lists(response, request.listing, kept)
 
-    async def _read(self, columns: Sequence[Column], query: _Query, waits: _Waits) -> dict[str, KeptList]:
+    async def _read(self, columns: Sequence[Column], query: Query, waits: _Waits) -> dict[str, KeptList]:
         """Each column's list under ``query``, by its name: from the options cache, else in one search."""
         kept, missing = self._cached(columns, query, waits)
         if missing:
@@ -1421,7 +1421,7 @@ class SearchTable:
         return counts
 
     async def _counted_within(
-        self, counted: Sequence[tuple[str, Column]], query: _Query, waits: _Waits
+        self, counted: Sequence[tuple[str, Column]], query: Query, waits: _Waits
     ) -> dict[str, KeptList]:
         """The counts of the ``counted`` columns under ``query``, in one search; none for no column."""
         if not counted:
@@ -1451,7 +1451,7 @@ class SearchTable:
         return counts
 
     def _cached(
-        self, columns: Sequence[Column], query: _Query, waits: _Waits
+        self, columns: Sequence[Column], query: Query, waits: _Waits
     ) -> tuple[dict[str, KeptList], list[tuple[str, Column]]]:
         """The lists under ``query`` the options cache holds, by the column's name, and the other columns by theirs,
         which are searched for."""
@@ -1467,7 +1467,7 @@ class SearchTable:
                 kept[column.name] = found
         return kept, missing
 
-    def _list_key(self, column: Column, query: _Query, waits: _Waits) -> str | None:
+    def _list_key(self, column: Column, query: Query, waits: _Waits) -> str | None:
         """The options cache's key of a column's list: the column's own list search under ``query``, the base filter
         and the scope, so two scopes never share a list (PRD-C19), and how the column reads its values; None where the
         search has no exact text."""
@@ -1475,7 +1475,7 @@ class SearchTable:
         return self._key(waits, exact_json(body), repr((column.type, column.fold_case, column.many, self._max_options)))
 
     def _lists(
-        self, answer: Mapping[str, object], lists: Sequence[tuple[str, Column]], query: _Query, waits: _Waits
+        self, answer: Mapping[str, object], lists: Sequence[tuple[str, Column]], query: Query, waits: _Waits
     ) -> dict[str, KeptList]:
         """The option lists of the list search's ``answer``, by key, each kept in the options cache. Raises
         ``PartialResultError`` for an answer not known to cover every shard; an aggregation or a count missing from it
@@ -1515,7 +1515,7 @@ class SearchTable:
     def _response(
         self, params: DTParams, answer: Mapping[str, object], total: int, filtered: int, *, reverse: bool = False
     ) -> DTResponse:
-        hits = cast('_SearchAnswer', answer)['hits']['hits']
+        hits = cast('SearchAnswer', answer)['hits']['hits']
         if reverse:  # a reversed page comes back from the end: the rows are shown in the order asked
             hits = hits[::-1]
         data = [self._row_hooks.apply(self._row(hit)) for hit in hits]
@@ -1527,18 +1527,18 @@ class SearchTable:
         """The page of a ranked list, cut from the hits of its one search, which read the window from the first row:
         in the list's order when no order applies (PRD-O9), each hit at the lowest place among the keys the cluster
         reports it matched, else as the search sorted them."""
-        hits = cast('_SearchAnswer', answer)['hits']['hits']
+        hits = cast('SearchAnswer', answer)['hits']['hits']
         if request.by_rank:
-            hits = ranked_rows(hits, range(len(request.ranked or ())), _first_place)
+            hits = ranked_rows(hits, range(len(request.ranked or ())), first_place)
         end = None if params.length == ALL_ROWS else params.start + params.length
         data = [self._row_hooks.apply(self._row(hit)) for hit in hits[params.start : end]]
         total, filtered = counts
         return DTResponse(draw=params.draw, recordsTotal=total, recordsFiltered=filtered, data=data)
 
-    def _row(self, hit: _Hit) -> dict[str, object]:
+    def _row(self, hit: Hit) -> dict[str, object]:
         source = hit.get('_source') or {}
         return {
-            column.name: hit.get(_DOCUMENT_ID) if column.source == _DOCUMENT_ID else _get(source, column.source)
+            column.name: hit.get(DOCUMENT_ID) if column.source == DOCUMENT_ID else _get(source, column.source)
             for column in self._columns
         }
 
@@ -1576,7 +1576,7 @@ def _engine_refusals(declaration: VectorSearch, window: int) -> list[str]:
         ),
         (declaration.extension_schema is not None, "extension_schema is set, and it names pgvector's schema"),
         (declaration.vector_type != 'vector', f"vector_type is '{declaration.vector_type}', a type of pgvector's"),
-        (declaration.field == _DOCUMENT_ID, 'field is _id, the document id, which holds no vector'),
+        (declaration.field == DOCUMENT_ID, 'field is _id, the document id, which holds no vector'),
         (
             declaration.top_k > window,
             f'top_k is {declaration.top_k}, above max_result_window, {window}, the most hits a search reads',
@@ -1590,7 +1590,7 @@ def _elastic(client: object) -> bool:
     return type(client).__module__.partition('.')[0] == 'elasticsearch'
 
 
-def _draw_body(vector: _Vector, query: _Query, key: list[_Query]) -> _Query:
+def _draw_body(vector: _Vector, query: Query, key: list[Query]) -> Query:
     """The search of a query vector's nearest documents under ``query`` (PRD-F49, decision 029): one query-level
     ``knn`` clause of ``k`` = ``top_k`` with the filters inside it (none when nothing filters), sorted by the score and
     then the key, which orders ties (measured in 219 of 219 runs); no ``_source``, as only the ids are read, and no
@@ -1604,18 +1604,18 @@ def _draw_body(vector: _Vector, query: _Query, key: list[_Query]) -> _Query:
     }
 
 
-def _knn(vector: _Vector, query: _Query) -> _Query:
+def _knn(vector: _Vector, query: Query) -> Query:
     """A draw's ``knn`` clause in its engine's form, with the filters inside it: OpenSearch's query-level ``knn``
     {field: {vector, k, filter}}, Elasticsearch's top-level ``knn`` {field, query_vector, k, num_candidates, filter}
     (decision 029)."""
     declaration = vector.declaration
-    knn: _Query = {'k': declaration.top_k}
-    if query != _all(()):
+    knn: Query = {'k': declaration.top_k}
+    if query != all_of(()):
         knn['filter'] = query
     if vector.elastic:
         candidates = {'num_candidates': _candidates(declaration.top_k)}
         return {'knn': {'field': declaration.field, 'query_vector': list(vector.floats), **candidates, **knn}}
-    clause: _Query = {'knn': {declaration.field: {'vector': list(vector.floats), **knn}}}
+    clause: Query = {'knn': {declaration.field: {'vector': list(vector.floats), **knn}}}
     if vector.nested is None:
         return {'query': clause}
     # without the wrapper OpenSearch answers a nested field's knn with no hit and no error (MEASURED, #601)
@@ -1682,7 +1682,7 @@ def _engine_full_text(
     return declared
 
 
-def _text_query(full_text: FullTextSearch[Mapping[str, object]], text: str) -> _Query:
+def _text_query(full_text: FullTextSearch[Mapping[str, object]], text: str) -> Query:
     """The app's query of ``text`` (PRD-F50); no message shows it or what the callable returned.
 
     Raises:
@@ -1703,19 +1703,19 @@ def _text_query(full_text: FullTextSearch[Mapping[str, object]], text: str) -> _
     return dict(cast('Mapping[str, object]', built))
 
 
-def _draw_of(vector: _Vector, matched: _Query | None, query: _Query, key: list[_Query]) -> _Draw:
+def _draw_of(vector: _Vector, matched: Query | None, query: Query, key: list[Query]) -> _Draw:
     """The draw under ``query``: the nearest documents' search, and with the app's query of a text (``matched``) the
     search of its matches (``_text_body``), built from one call of the app's callable per request."""
     nearest = _draw_body(vector, query, key)
     return nearest, None if matched is None else _text_body(matched, query, key, vector.declaration.top_k)
 
 
-def _text_body(matched: _Query, query: _Query, key: list[_Query], top_k: int) -> _Query:
+def _text_body(matched: Query, query: Query, key: list[Query], top_k: int) -> Query:
     """The search of a query text's matches under ``query``, the request's filters (PRD-F50): the app's query in
     ``bool.must``, so that only it scores, and the filters in ``bool.filter`` (none when nothing filters), the best
     ``top_k`` by the score and then the key, with no ``_source`` and no total, as the draw's."""
-    combined: _Query = {'must': [matched]}
-    if query != _all(()):
+    combined: Query = {'must': [matched]}
+    if query != all_of(()):
         combined['filter'] = [query]
     return {
         'size': top_k,
@@ -1732,7 +1732,7 @@ def _candidates(top_k: int) -> int:
     return min(max(2 * top_k, 100), 10_000)
 
 
-def _within(ids: Sequence[str], query: _Query) -> _Query:
+def _within(ids: Sequence[str], query: Query) -> Query:
     """The documents of a draw whose ids are ``ids``, found again under ``query``, the filters they were drawn under,
     so that a document of another index that shares an id, one outside the scope among them, never comes back
     (PRD-F49)."""
@@ -2151,45 +2151,45 @@ def _space_mismatch(
     )
 
 
-def _hit_id(hit: _Hit) -> str:
-    return cast('str', hit.get(_DOCUMENT_ID))
+def _hit_id(hit: Hit) -> str:
+    return cast('str', hit.get(DOCUMENT_ID))
 
 
 def _last_pane(
-    request: Plan, limits: Sequence[_Query], clauses: Sequence[tuple[Filter | Group, _Query]]
-) -> tuple[str, _Query, _Query] | None:
+    request: Plan, limits: Sequence[Query], clauses: Sequence[tuple[Filter | Group, Query]]
+) -> tuple[str, Query, Query] | None:
     """The pane ``searchPanesLast`` names: its key, the clause of its selection and the search's query without it,
     ``limits`` and the other ``clauses``, each with the plan's node it was built from."""
     if request.last_pane is None:
         return None
     key, node = request.last_pane
     selection = next(clause for each, clause in clauses if each is node)
-    return key, selection, _all([*limits, *(clause for each, clause in clauses if each is not node)])
+    return key, selection, all_of([*limits, *(clause for each, clause in clauses if each is not node)])
 
 
 # -- a ranked list of keys (PRD-F48, PRD-O9) ---
 
 
-def _ranked_key(column: Column) -> Callable[[int, object], object]:
+def ranked_key(column: Column) -> Callable[[int, object], object]:
     """The word on one key of a ranked list and its place (``ranked_keys``) for the key ``column``: the key as it is
     sent, a plain ``str`` for a string column and a plain ``int`` within its kind's range for a number column of a
-    whole-number kind (``_WHOLE_KINDS``).
+    whole-number kind (``WHOLE_KINDS``).
 
     Raises:
         TypeError: the column is of another type, whose values the cluster compares otherwise than a key is checked
             here (a float kind or ``scaled_float`` rounds, a number column that declares no kind may be any).
     """
-    kind = _type_of(column)
+    kind = type_of(column)
     number = column.number if isinstance(column, IndexColumn) else None
     if kind == 'string':
         return _text_key
-    if kind == 'number' and number in _WHOLE_KINDS:
-        return _whole_key(number, _WHOLE_KINDS[number])
+    if kind == 'number' and number in WHOLE_KINDS:
+        return _whole_key(number, WHOLE_KINDS[number])
     held = f'number="{number}"' if number else 'no number kind' if kind == 'number' else f'type="{kind}"'
     raise TypeError(
         f'ranked needs a key column of text or of whole numbers, and this table\'s, "{column.name}", declares '
         f'{held}: key the table by a string column, or by a number column declared IndexColumn(..., type="number", '
-        f'number=...) with a whole-number kind, one of {", ".join(_WHOLE_KINDS)}.'
+        f'number=...) with a whole-number kind, one of {", ".join(WHOLE_KINDS)}.'
     )
 
 
@@ -2234,9 +2234,9 @@ def _whole_key(kind: str, bounds: tuple[int, int]) -> Callable[[int, object], ob
     return whole
 
 
-def _ranked_clause(field: str, keys: Sequence[object]) -> _Query:
+def ranked_clause(field: str, keys: Sequence[object]) -> Query:
     """The clause of a ranked list on the key ``field``: a ``term`` for each key, named after its place, so that each
-    hit's ``matched_queries`` says which keys the cluster matched it with (``_first_place``); an empty list matches
+    hit's ``matched_queries`` says which keys the cluster matched it with (``first_place``); an empty list matches
     no document."""
     if not keys:
         return {'match_none': {}}
@@ -2244,9 +2244,9 @@ def _ranked_clause(field: str, keys: Sequence[object]) -> _Query:
     return {'bool': {'should': should, 'minimum_should_match': 1}}
 
 
-def _first_place(hit: _Hit) -> int | None:
+def first_place(hit: Hit) -> int | None:
     """The lowest place among the keys of a ranked list that ``hit`` matched, by the names of its ``matched_queries``
-    (``_ranked_clause``); a name of the app's own named queries is no place. None when it names none."""
+    (``ranked_clause``); a name of the app's own named queries is no place. None when it names none."""
     places = [
         int(place)
         for name in hit.get('matched_queries') or ()
@@ -2258,7 +2258,7 @@ def _first_place(hit: _Hit) -> int | None:
 def _lower_bound(answer: Mapping[str, object]) -> bool:
     """Whether the search's total says only "at least this many" (PRD-C9): ``track_total_hits`` is sent, but a server
     or a proxy in between may not honour it."""
-    total = cast('_SearchAnswer', answer)['hits']['total']
+    total = cast('SearchAnswer', answer)['hits']['total']
     return isinstance(total, Mapping) and total.get('relation') == 'gte'
 
 
@@ -2269,8 +2269,8 @@ def _check_kinds(column: Column) -> None:
     are the server's, never the client's."""
     if not isinstance(column, IndexColumn):
         return
-    check_one_of(column, 'text', column.text, _TEXT_KINDS, 'kind')
-    check_one_of(column, 'number', column.number, _NUMBER_KINDS, 'kind')
+    check_one_of(column, 'text', column.text, TEXT_KINDS, 'kind')
+    check_one_of(column, 'number', column.number, NUMBER_KINDS, 'kind')
 
 
 def _check_scaling_factor(column: Column) -> None:
@@ -2300,8 +2300,8 @@ def _check_text_fits(column: Column) -> None:
     if (
         isinstance(column, IndexColumn)
         and column.text is not None
-        and column.source != _DOCUMENT_ID
-        and _type_of(column) != 'string'
+        and column.source != DOCUMENT_ID
+        and type_of(column) != 'string'
     ):
         raise SchemaError(
             f'The column "{column.name}" declares text={column.text!r} but is not a string column, so no string field '
@@ -2314,8 +2314,8 @@ def _check_number_fits(column: Column) -> None:
     is for another column, and nothing would read it. On a column that no filter reaches (declared unsearchable, or
     reading the document id) the message says only to drop it: declaring ``type="number"``, as it says elsewhere, would
     only lead to the refusal of a ``number`` that nothing reads (``_unused_kind``)."""
-    if isinstance(column, IndexColumn) and column.number is not None and _type_of(column) != 'number':
-        unread = column.source == _DOCUMENT_ID or not column.searchable
+    if isinstance(column, IndexColumn) and column.number is not None and type_of(column) != 'number':
+        unread = column.source == DOCUMENT_ID or not column.searchable
         fix = (
             'Drop number=.'
             if unread
@@ -2333,7 +2333,7 @@ def _check_document_id(column: Column) -> None:
     integrator to declare the column searchable: ``searchable`` is ignored on the id. An empty name and a hook that
     cannot be called are raised first, as for any column, because ``check_declaration`` has not run yet. A ``text`` or
     a ``number`` on the id (a ``number`` on one that is a number column; on another type it was refused earlier, by
-    ``_check_number_fits``) is refused later, by ``_check_unused_kinds``, after the refusals to order or key on it."""
+    ``_check_number_fits``) is refused later, by ``check_unused_kinds``, after the refusals to order or key on it."""
     check_name(column)
     check_hook(column)
     if column.search_value is not None:
@@ -2343,21 +2343,21 @@ def _check_document_id(column: Column) -> None:
         )
 
 
-def _held(column: Column) -> Column:
+def held_column(column: Column) -> Column:
     """The column as the table holds it. One for the document id is held neither searchable nor orderable, so the plan
     refuses a filter or an order on it by its rules for any column the server declares unsearchable or unorderable, and
     the global search leaves it out. ``orderable=True`` on it is the server's mistake, and so is a hook; a ``text`` or a
-    ``number`` on it is refused later, by ``_check_unused_kinds``. A field type declared on a column that is no number
+    ``number`` on it is refused later, by ``check_unused_kinds``. A field type declared on a column that is no number
     column is the server's mistake too, and so is a ``type`` that is none of the four, or a ``text`` or ``number`` other
     than ``None`` that is none of its kinds, or a ``text`` other than ``None`` on a column that is no string column. A
-    ``number`` on a column that no filter reaches is refused too, by ``_check_unused_kinds``, or by the not-a-number-
+    ``number`` on a column that no filter reaches is refused too, by ``check_unused_kinds``, or by the not-a-number-
     column message, which then says only to drop it."""
     check_type(column)  # first: what follows reads the type
     _check_kinds(column)
     _check_scaling_factor(column)
     _check_text_fits(column)
     _check_number_fits(column)
-    if column.source != _DOCUMENT_ID:
+    if column.source != DOCUMENT_ID:
         return column
     check_flags(column)  # before the `replace` below, which would hide a flag that is not a bool from check_declaration
     if column.orderable:
@@ -2393,7 +2393,7 @@ def _unused_on_unsearchable(column: IndexColumn, key: Sequence[Column]) -> str |
     that is also declared ``orderable=False`` and is not in the ``key``; None otherwise. The fix for a ``text`` is to
     let the column be searched, not ordered: ``text='text'`` has no whole string to sort by."""
     # A ranked list checks its keys against the whole-number kind of a key of one column (PRD-F48)
-    read_by_ranked = len(key) == 1 and column in key and column.number in _WHOLE_KINDS
+    read_by_ranked = len(key) == 1 and column in key and column.number in WHOLE_KINDS
     if column.number is not None and not read_by_ranked:
         return (
             f'The column "{column.name}" declares number={column.number!r} but is declared '
@@ -2416,12 +2416,12 @@ def _unused_kind(column: Column, key: Sequence[Column]) -> str | None:
     column with the default ``orderable`` is left alone, though ``text='text'`` then only turns its ordering off."""
     if not isinstance(column, IndexColumn):
         return None
-    if column.source == _DOCUMENT_ID:
+    if column.source == DOCUMENT_ID:
         return _unused_on_document_id(column)
     return None if column.searchable else _unused_on_unsearchable(column, key)
 
 
-def _check_unused_kinds(columns: Sequence[Column], key: Sequence[Column]) -> None:
+def check_unused_kinds(columns: Sequence[Column], key: Sequence[Column]) -> None:
     """Raise ``SchemaError`` for a ``number`` or a ``text`` that nothing reads (``_unused_kind``). It runs after the
     refusals to order or key on the document id, so a ``text`` on the id is told that first."""
     for column in columns:
@@ -2429,18 +2429,18 @@ def _check_unused_kinds(columns: Sequence[Column], key: Sequence[Column]) -> Non
             raise SchemaError(message)
 
 
-def _check_number_kinds(columns: Sequence[Column]) -> None:
+def check_number_kinds(columns: Sequence[Column]) -> None:
     """Raise ``SchemaError`` for a number column that a filter reaches and that declares no ``number`` (PRD-D23):
-    without it a number its field refuses fails the request on the server. The columns are held (``_held``), so one
-    that reads the document id is unsearchable here and needs no kind. It runs last, so every other mistake of the
+    without it a number its field refuses fails the request on the server. The columns are held (``held_column``), so
+    one that reads the document id is unsearchable here and needs no kind. It runs last, so every other mistake of the
     declaration is told first."""
     for column in columns:
         declared = isinstance(column, IndexColumn) and column.number is not None
-        if _type_of(column) == 'number' and column.searchable and not declared:
+        if type_of(column) == 'number' and column.searchable and not declared:
             raise SchemaError(
                 f'The column "{column.name}" is a number column that declares no number kind. Declare '
                 f'IndexColumn("{column.name}", type="number", number=...) with the mapping type of its field, one of '
-                f'{", ".join(_NUMBER_KINDS)}; a number that field refuses is then answered with invalid_number.'
+                f'{", ".join(NUMBER_KINDS)}; a number that field refuses is then answered with invalid_number.'
             )
 
 
@@ -2465,7 +2465,7 @@ _FITTING: dict[str, str] = {
     **dict.fromkeys(
         _TEXT_TYPES, 'IndexColumn(..., text="text"), or text="text+keyword" if the field has a keyword sub-field'
     ),
-    **{kind: f'IndexColumn(..., type="number", number="{kind}")' for kind in _NUMBER_KINDS},
+    **{kind: f'IndexColumn(..., type="number", number="{kind}")' for kind in NUMBER_KINDS},
     **dict.fromkeys(_DATE_TYPES, 'Column(..., type="date")'),
     'boolean': 'Column(..., type="boolean")',
 }
@@ -2488,11 +2488,11 @@ def _expected(column: Column) -> frozenset[str]:
     """The mapping types that fit ``column``'s declaration."""
     kind = column.number if isinstance(column, IndexColumn) else None
     return {
-        'string': _KEYWORD_TYPES if _kind(column) == 'keyword' else _TEXT_TYPES,
-        'number': frozenset({kind} if kind else _NUMBER_KINDS),
+        'string': _KEYWORD_TYPES if text_kind(column) == 'keyword' else _TEXT_TYPES,
+        'number': frozenset({kind} if kind else NUMBER_KINDS),
         'date': _DATE_TYPES,
         'boolean': frozenset({'boolean'}),
-    }[_type_of(column)]
+    }[type_of(column)]
 
 
 def _steps(flags: list[str], *, key: bool) -> str:
@@ -2520,7 +2520,7 @@ def _type_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | No
         return None
     fix = _FITTING.get(mapped)
     if fix is None:
-        reached = {'searchable': column.searchable, 'orderable': _describe(column).orderable}
+        reached = {'searchable': column.searchable, 'orderable': describe(column).orderable}
         flags = [flag for flag, set_ in reached.items() if set_]
         return f'{where}, mapped as {mapped}, which no column type reads. {_steps(flags, key=key)}.'
     return f'{where}, mapped as {mapped}, which its declaration does not read. Declare it {fix}.'
@@ -2529,7 +2529,7 @@ def _type_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | No
 def _keyword_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     """Whether a ``text+keyword`` column's keyword sub-field exists: without it an exact match, a wildcard and an
     order would find nothing or fail."""
-    if _type_of(column) != 'string' or _kind(column) != 'text+keyword':
+    if type_of(column) != 'string' or text_kind(column) != 'text+keyword':
         return None
     sub = f'{column.source}.keyword'
     if set(_types(fields, sub)) <= _KEYWORD_TYPES and _types(fields, sub):
@@ -2551,8 +2551,8 @@ def _index_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     """Whether every field a filter of ``column`` reads can be searched; a column no filter reaches reads none."""
     if not column.searchable:
         return None
-    string = _type_of(column) == 'string'
-    read = [column.source, *([sub] if (sub := _keyword(column)) else [])]
+    string = type_of(column) == 'string'
+    read = [column.source, *([sub] if (sub := keyword_field(column)) else [])]
     for name in dict.fromkeys(read):
         if not all(_searched(entry, string=string) for entry in _types(fields, name).values()):
             return (
@@ -2568,11 +2568,11 @@ def _sort_mismatch(column: Column, fields: _FieldCaps, *, key: bool, elastic: bo
     ascending order on OpenSearch 3 (MEASURED on 3.10.0, decision 013), and a page read from the end sorts descending
     even for an ascending order. Elasticsearch (``elastic``) sorts it right both ways (MEASURED 2026-12-16 on 9.5.7 and
     8.19.26), so there it fits."""
-    if not (key or _describe(column).orderable):
+    if not (key or describe(column).orderable):
         return None
-    field = _keyword(column) or column.source
+    field = keyword_field(column) or column.source
     types = _types(fields, field)
-    fix = _steps(['orderable'] if _describe(column).orderable else [], key=key)
+    fix = _steps(['orderable'] if describe(column).orderable else [], key=key)
     if 'wildcard' in types and not elastic:
         return f'The column "{column.name}" is sorted by "{field}", a wildcard field, which sorts wrongly. {fix}.'
     if all(entry.get('aggregatable') is not False for entry in types.values()):
@@ -2587,7 +2587,7 @@ def _key_mismatch(column: Column, fields: _FieldCaps, *, key: bool) -> str | Non
     """Whether every index maps the field the key sorts ``column`` by. An order on another column names the type an
     index without its field assumes (``_unmapped_type``); the key does not, so that a key some documents lack fails
     loudly instead of leaving their order to chance, and a search fails on an index that does not map it."""
-    field = _keyword(column) or column.source
+    field = keyword_field(column) or column.source
     unmapped = fields.get(field, {}).get('unmapped')
     if not key or unmapped is None:
         return None
@@ -2605,7 +2605,7 @@ def _list_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     2026-11-30)."""
     if not column.options:
         return None
-    field = _keyword(column) or column.source
+    field = keyword_field(column) or column.source
     types = _types(fields, field)
     if 'wildcard' in types:
         return (
@@ -2620,13 +2620,13 @@ def _list_mismatch(column: Column, fields: _FieldCaps) -> str | None:
     )
 
 
-def _unlistable(column: Column) -> str | None:
+def unlistable(column: Column) -> str | None:
     """Why OpenSearch cannot list the column's values, or None: a string needs its keyword field, a number one of the
     whole-number kinds (PRD-R8)."""
-    if column.source == _DOCUMENT_ID:  # held unsearchable, so the reason is asked before the generic ones
+    if column.source == DOCUMENT_ID:  # held unsearchable, so the reason is asked before the generic ones
         return 'shows the document id, which has no value to list'
-    match _type_of(column):
-        case 'string' if _keyword(column) is None:
+    match type_of(column):
+        case 'string' if keyword_field(column) is None:
             return 'is analysed text only, which has no whole values to list'
         case 'number' if not (isinstance(column, IndexColumn) and column.number in _LISTED_NUMBERS):
             kind = column.number if isinstance(column, IndexColumn) else None
@@ -2638,7 +2638,7 @@ def _unlistable(column: Column) -> str | None:
 def _bucket_value(column: Column, bucket: _Bucket) -> object:
     """A ``terms`` bucket's value as the column's type holds it: a boolean's key is 1 or 0, its text ``true`` or
     ``false``."""
-    if _type_of(column) == 'boolean':
+    if type_of(column) == 'boolean':
         return cast('_BooleanBucket', bucket)['key_as_string'] == 'true'
     return bucket['key']
 
@@ -2646,20 +2646,20 @@ def _bucket_value(column: Column, bucket: _Bucket) -> object:
 # -- query building ---
 
 
-def _type_of(column: Column) -> ColumnType:
+def type_of(column: Column) -> ColumnType:
     return column.type or 'string'
 
 
-def _kind(column: Column) -> TextKind:
+def text_kind(column: Column) -> TextKind:
     return column.text or 'text+keyword' if isinstance(column, IndexColumn) else 'text+keyword'
 
 
-def _keyword(column: Column) -> str | None:
+def keyword_field(column: Column) -> str | None:
     """The field that holds the whole value (for exact matches, wildcards and sorting): a column's own field, or a
     string's keyword field; None for a string that is analysed text only."""
-    if _type_of(column) != 'string':
+    if type_of(column) != 'string':
         return column.source
-    match _kind(column):
+    match text_kind(column):
         case 'keyword':
             return column.source
         case 'text+keyword':
@@ -2668,37 +2668,37 @@ def _keyword(column: Column) -> str | None:
             return None
 
 
-def _sortable(column: Column) -> bool:
+def can_sort(column: Column) -> bool:
     """Whether the index holds something to sort the column by: not for a string that is analysed text only, on
     which OpenSearch refuses the whole search."""
-    return _keyword(column) is not None
+    return keyword_field(column) is not None
 
 
-def _describe(column: Column) -> Capabilities:
+def describe(column: Column) -> Capabilities:
     """A column can be sorted by unless it is declared not to, or left undeclared and not sortable. Only a string
     takes part in the global search, and a column search on a number or a date is one value: OpenSearch cannot match
     a number or a date as text without a script (PRD-F32, PRD-F33, PRD-F34). What can be sorted by is also what holds
     a whole string, to equal, to anchor on and to hook; a string that is analysed text only holds none (PRD-D19,
     PRD-D20)."""
-    kind = _type_of(column)
-    orderable = _sortable(column) if column.orderable is None else column.orderable
-    return Capabilities(kind, orderable, searched=kind == 'string', whole_string=_sortable(column))
+    kind = type_of(column)
+    orderable = can_sort(column) if column.orderable is None else column.orderable
+    return Capabilities(kind, orderable, searched=kind == 'string', whole_string=can_sort(column))
 
 
-def _all(clauses: Sequence[_Query]) -> _Query:
+def all_of(clauses: Sequence[Query]) -> Query:
     """Every clause; with none, a query that matches every document."""
     return {'bool': {'must': list(clauses)}} if clauses else {'match_all': {}}
 
 
-def _any(clauses: list[_Query]) -> _Query:
+def any_of(clauses: list[Query]) -> Query:
     return {'bool': {'should': clauses, 'minimum_should_match': 1}}
 
 
-def _not(clause: _Query) -> _Query:
+def _not(clause: Query) -> Query:
     return {'bool': {'must_not': [clause]}}
 
 
-def _folds(column: Column) -> bool:
+def folds_case(column: Column) -> bool:
     """Whether an exact match on a string column ignores case: not when it is declared ``fold_case=False`` or a hook
     transforms what is searched for. The query is then sent plain, and the field's mapping decides (PRD-D21,
     PRD-F9)."""
@@ -2745,7 +2745,7 @@ def _bare(char: str) -> bool:
     return folded.isascii() and folded.isalnum()
 
 
-def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = False) -> _Query | None:
+def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = False) -> Query | None:
     """The whole string is ``value`` in any case, between the patterns ``before`` and ``after``; None for a value
     that keeps its ``term`` or ``wildcard`` query: one without a cased character outside ASCII (and, where ``marks``
     is asked, without a character a ``wildcard`` could misread, ``_may_fold_to_a_wildcard``). A value is at most
@@ -2773,19 +2773,19 @@ def _regexp(field: str, before: str, value: str, after: str, *, marks: bool = Fa
     return {'regexp': {field: {'value': f'{before}{literal}{after}', 'case_insensitive': True}}}
 
 
-def _term(column: Column, field: str, value: str) -> _Query:
+def _term(column: Column, field: str, value: str) -> Query:
     """The whole string equals ``value``, in any case where the column folds."""
-    if not _folds(column):
+    if not folds_case(column):
         return {'term': {field: value}}
     return _regexp(field, '', value, '') or {'term': {field: {'value': value, 'case_insensitive': True}}}
 
 
-def _part(column: Column, field: str, value: str, *, start: bool = False, end: bool = False) -> _Query:
+def _part(column: Column, field: str, value: str, *, start: bool = False, end: bool = False) -> Query:
     """The whole string holds ``value`` in any case: anywhere, or at its ``start`` or its ``end``. A value with a
     mark that a ``wildcard`` could misread (``_may_fold_to_a_wildcard``) is a ``regexp`` too. A hooked column's
     value is what its hook made of the text, and is sent as before."""
     pattern = f'{"" if start else "*"}{_escape_wildcard(value)}{"" if end else "*"}'
-    wildcard: _Query = {'wildcard': {field: {'value': pattern, 'case_insensitive': True}}}
+    wildcard: Query = {'wildcard': {field: {'value': pattern, 'case_insensitive': True}}}
     if column.search_value is not None:
         return wildcard
     return _regexp(field, '' if start else '.*', value, '' if end else '.*', marks=True) or wildcard
@@ -2796,28 +2796,28 @@ def _escape_wildcard(value: str) -> str:
     return value.replace('\\', '\\\\').replace('*', '\\*').replace('?', '\\?')
 
 
-def _string_contains(column: Column, value: str) -> _Query:
+def _string_contains(column: Column, value: str) -> Query:
     """A string column contains ``value``: a wildcard on the whole string, a phrase of its tokens on analysed text, or
     either. A phrase also where the analyser splits one word (``a-b``): a ``match`` would find text with ``a`` alone."""
-    keyword = _keyword(column)
-    text_match: _Query = {'match_phrase': {column.source: value}}
+    keyword = keyword_field(column)
+    text_match: Query = {'match_phrase': {column.source: value}}
     if keyword is None:
         return text_match
     wildcard = _part(column, keyword, value)
-    if _kind(column) == 'keyword':
+    if text_kind(column) == 'keyword':
         return wildcard
-    return _any([text_match, wildcard])
+    return any_of([text_match, wildcard])
 
 
-def _compile(node: Filter | Group) -> _Query:
+def compile_node(node: Filter | Group) -> Query:
     """The clause of one node of the plan."""
     if isinstance(node, Group):
-        clauses = [_compile(item) for item in node.items]
-        return {'bool': {'must': clauses}} if node.logic == 'AND' else _any(clauses)
+        clauses = [compile_node(item) for item in node.items]
+        return {'bool': {'must': clauses}} if node.logic == 'AND' else any_of(clauses)
     return _filter_clause(node)
 
 
-def _filter_clause(node: Filter) -> _Query:
+def _filter_clause(node: Filter) -> Query:
     """The clause of one filter: the kind of ``node`` picks the family that builds it. This match and each family of
     several kinds end in ``assert_never``, so a kind the plan gains and no arm handles is a type error, not a runtime
     miss."""
@@ -2834,21 +2834,21 @@ def _filter_clause(node: Filter) -> _Query:
             assert_never(node)
 
 
-def _wrapper_clause(node: Not | Empty) -> _Query:
+def _wrapper_clause(node: Not | Empty) -> Query:
     """The clause of a negation or an empty test; the one family that recurses, since ``Not`` compiles its node."""
     field = node.column.source
     match node:
         case Not(node=Empty()):  # "not empty" is asked for directly, not as the negation of a negation
             return {'exists': {'field': field}}
         case Not():  # a must_not keeps a document without the field, so a missing value passes (PRD-F37)
-            return _not(_compile(node.node))
+            return _not(compile_node(node.node))
         case Empty():
             return _not({'exists': {'field': field}})
         case _:  # pragma: no cover  # unreachable, as in _filter_clause
             assert_never(node)
 
 
-def _text_clause(node: Contains | Part) -> _Query:
+def _text_clause(node: Contains | Part) -> Query:
     column = node.column
     match node:
         case Contains() | Part(where='any'):  # one word: the query syntax is no part of a search (PRD-F8)
@@ -2856,7 +2856,7 @@ def _text_clause(node: Contains | Part) -> _Query:
         case Part():
             return _part(
                 column,
-                cast('str', _keyword(column)),
+                cast('str', keyword_field(column)),
                 str(node.value),
                 start=node.where == 'start',
                 end=node.where == 'end',
@@ -2865,25 +2865,25 @@ def _text_clause(node: Contains | Part) -> _Query:
             assert_never(node)
 
 
-def _values_clause(node: AnyEquals | AnyOneOf) -> _Query:
+def _values_clause(node: AnyEquals | AnyOneOf) -> Query:
     column = node.column
     match node:
         case Equals() if node.type != 'string':
             return {'term': {column.source: _number(column, node.value)}}
         case Equals() if column.search_value is not None:  # the hook's result as it is, as a list sends it (PRD-D15)
-            return {'term': {cast('str', _keyword(column)): _json(node.value)}}
+            return {'term': {cast('str', keyword_field(column)): _json(node.value)}}
         case Equals():  # the plan lets no analysed-only text through to a match that needs the whole string (PRD-D19)
-            return _term(column, cast('str', _keyword(column)), str(node.value))
+            return _term(column, cast('str', keyword_field(column)), str(node.value))
         case OneOf():
             return _one_of(node)
         case _:  # pragma: no cover  # unreachable, as in _filter_clause
             assert_never(node)
 
 
-def _range_clause(node: Range | Days) -> _Query:
+def _range_clause(node: Range | Days) -> Query:
     """A range of numbers, or of days in the one format every date field reads: ISO days."""
     column = node.column
-    bounds: _Query = {}
+    bounds: Query = {}
     match node:
         case Range():
             if node.lower is not None:
@@ -2897,12 +2897,12 @@ def _range_clause(node: Range | Days) -> _Query:
     return {'range': {column.source: bounds}}
 
 
-def _days_clause(node: Days) -> _Query:
+def _days_clause(node: Days) -> Query:
     """The days from ``start``, included, up to ``end``, not included; with both open (``<=`` the last day there is,
     PRD-F24) every document with a value."""
     if node.start is None and node.end is None:
         return {'exists': {'field': node.column.source}}
-    bounds: _Query = {}
+    bounds: Query = {}
     if node.start is not None:
         bounds['gte'] = str(node.start)
     if node.end is not None:
@@ -2976,37 +2976,37 @@ def _json(value: object) -> object:
     return float(value) or 0  # a falsy float is 0.0 or -0.0
 
 
-def _empty_option(column: Column, *, blank: bool) -> list[_Query]:
+def empty_option(column: Column, *, blank: bool) -> list[Query]:
     """The clauses of a list's empty entry: a document without the field, and with ``blank`` one whose whole string
     is ``''`` too, where the column has a keyword field to hold it."""
-    clauses = [_compile(Empty(column, _type_of(column)))]
-    if blank and (whole := _keyword(column)) is not None:
+    clauses = [compile_node(Empty(column, type_of(column)))]
+    if blank and (whole := keyword_field(column)) is not None:
         clauses.append({'term': {whole: ''}})
     return clauses
 
 
-def _one_of(node: AnyOneOf) -> _Query:
+def _one_of(node: AnyOneOf) -> Query:
     """A list of exact values, and the documents without the field where the list holds an empty entry (PRD-F17,
     PRD-F20), which is never one of the values sent."""
     column = node.column
     # `blank`: a pane's empty option or a ColumnControl list's (PRD-F47, PRD-F45), never set without `empty`
-    missing = _empty_option(column, blank=isinstance(node, TextOneOf) and node.blank) if node.empty else []
+    missing = empty_option(column, blank=isinstance(node, TextOneOf) and node.blank) if node.empty else []
     if node.type == 'date':  # each day as the range `=` gives it
-        days = [_compile(Days(column, *day_bounds(day))) for day in node.values]
-        return _any([*days, *missing])
+        days = [compile_node(Days(column, *day_bounds(day))) for day in node.values]
+        return any_of([*days, *missing])
     # The plan lets no list of values through on analysed text (PRD-D19), only an all-empty one, which names no field
-    field = _keyword(column)
-    if field is not None and node.type == 'string' and _folds(column):
+    field = keyword_field(column)
+    if field is not None and node.type == 'string' and folds_case(column):
         # A terms query takes no case_insensitive, so a list of strings is one term query for each value
-        return _any([*(_term(column, field, str(value)) for value in node.values), *missing])
-    clauses: list[_Query] = [
+        return any_of([*(_term(column, field, str(value)) for value in node.values), *missing])
+    clauses: list[Query] = [
         *([{'terms': {field: [_number(column, value) for value in node.values]}}] if node.values else []),
         *missing,
     ]
-    return clauses[0] if len(clauses) == 1 else _any(clauses)
+    return clauses[0] if len(clauses) == 1 else any_of(clauses)
 
 
-def _sort(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list[_Query]:
+def sort_entries(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list[Query]:
     """The user's order, then the unique key (PRD-O3) in the direction of the first applied entry, ascending when
     there is none (PRD-O4); a key column the order names is not named again. A document without the field is the
     lowest value: left to itself OpenSearch puts it last in either direction. A string is sorted by its keyword
@@ -3019,9 +3019,9 @@ def _sort(request: Plan, key: tuple[Column, ...], *, flip: bool = False) -> list
     descending = bool(request.order) and request.order[0].descending
     entries = [(item.column, item.descending) for item in request.order]
     entries += [(column, descending) for column in key if all(column is not item.column for item in request.order)]
-    sort: list[_Query] = []
+    sort: list[Query] = []
     for column, original in entries:
-        name = _keyword(column) or column.source
+        name = keyword_field(column) or column.source
         reverse = original != flip
         placed = {'order': 'desc', 'missing': '_last'} if reverse else {'order': 'asc', 'missing': '_first'}
         if flip:
@@ -3041,7 +3041,7 @@ def _unmapped_type(column: Column, key: tuple[Column, ...]) -> str | None:
     map it fails loudly (PRD section 5; ``check_mapping`` reports it) and never sorts its documents as tied."""
     if any(column is part for part in key):
         return None
-    match _type_of(column):
+    match type_of(column):
         case 'string':
             return 'keyword'
         case 'date' | 'boolean' as kind:
