@@ -37,13 +37,18 @@ def _readable(value: object) -> object:
         case dict():
             return _readable_mapping(cast('dict[object, object]', value))
         case list() | tuple() | set() | frozenset():
-            items = cast('list[object] | tuple[object, ...] | set[object] | frozenset[object]', value)
-            read = [_readable(each) for each in items]
-            if all(new is old for new, old in zip(read, items, strict=True)):
-                return items
-            return tuple(read) if isinstance(items, tuple) else read
+            return _readable_items(cast('list[object] | tuple[object, ...] | set[object] | frozenset[object]', value))
         case _:
             return value
+
+
+def _readable_items(items: list[object] | tuple[object, ...] | set[object] | frozenset[object]) -> object:
+    """``_readable`` for a list, tuple or set: itself when it holds no binary value, else a list, or a tuple where it
+    was a tuple."""
+    read = [_readable(each) for each in items]
+    if all(new is old for new, old in zip(read, items, strict=True)):
+        return items
+    return tuple(read) if isinstance(items, tuple) else read
 
 
 def _readable_mapping(mapping: dict[object, object]) -> dict[object, object]:
@@ -53,12 +58,16 @@ def _readable_mapping(mapping: dict[object, object]) -> dict[object, object]:
     it. Its keys are looked at by their type alone."""
     if _BINARY_TYPES.isdisjoint(map(type, mapping)) and not any(isinstance(each, _WALKED) for each in mapping.values()):
         return mapping
-    changed = {_readable(key): _readable(each) for key, each in mapping.items()}
-    if len(changed) < len(mapping):
-        return mapping
-    pairs = zip(changed.items(), mapping.items(), strict=True)
-    unchanged = all(new_key is key and new is each for (new_key, new), (key, each) in pairs)
-    return mapping if unchanged else changed
+    return _read_entries(mapping)
+
+
+def _read_entries(mapping: dict[object, object]) -> dict[object, object]:
+    """``mapping`` with its keys and values read, each entry as a pair (``_readable_items``): itself when none
+    changes or two keys merge."""
+    entries: list[object] = [*mapping.items()]
+    read = cast('list[tuple[object, object]]', _readable_items(entries))  # a list of pairs, each read or as it was
+    changed = dict(read)
+    return mapping if read is entries or len(changed) < len(mapping) else changed
 
 
 def unwritable_cell(rows: list[dict[str, object]]) -> tuple[str, object] | None:
@@ -85,7 +94,7 @@ def _unwritable_value(cell: object) -> object:
     except PydanticSerializationError as error:  # to_json wraps every failure in its own class
         if not no_json_form(error):
             return _WRITABLE
-        found = (_unwritable_value(each) for each in _inside(cell))
+        found = map(_unwritable_value, _inside(cell))
         return next((each for each in found if each is not _WRITABLE), cell)
     return _WRITABLE
 

@@ -269,7 +269,8 @@ def check_total_cache(total_cache: object) -> TotalStore | AsyncTotalStore | Non
             f'total_cache must be an instance, not the class {total_cache.__name__}: pass TotalCache(ttl=...), '
             'or an instance of your own store.'
         )
-    if total_cache is None or all(callable(getattr(total_cache, method, None)) for method in ('get', 'put')):
+    methods = (getattr(total_cache, 'get', None), getattr(total_cache, 'put', None))
+    if total_cache is None or all(map(callable, methods)):
         return cast('TotalStore | AsyncTotalStore | None', total_cache)
     raise TypeError(
         f'total_cache must have a get and a put method, not {type(total_cache).__name__}: pass TotalCache(ttl=...), '
@@ -386,7 +387,7 @@ def _check_keys(value: object) -> None:
     match value:
         case dict():
             mapping = cast('dict[object, object]', value)
-            if any(type(key) is not str or key == _TAG for key in mapping):
+            if _inexact_keys(mapping):
                 raise _InexactError
             items: Iterable[object] = mapping.values()
         case list() | tuple():
@@ -395,6 +396,12 @@ def _check_keys(value: object) -> None:
             return
     for item in items:
         _check_keys(item)
+
+
+def _inexact_keys(mapping: dict[object, object]) -> bool:
+    """Whether a key of ``mapping`` is no ``str`` (JSON would write ``1`` as ``'1'``, ``True`` as ``'true'``), or is
+    ``_TAG``."""
+    return any(type(key) is not str or key == _TAG for key in mapping)
 
 
 def _exact(value: object) -> object:
