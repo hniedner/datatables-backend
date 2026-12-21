@@ -223,6 +223,80 @@ class VecQuotedItem(models.Model):
         db_table = 'public"."dtb_test_vec_items'
 
 
+class VecDocument(models.Model):
+    """The parents of child vectors in tests/test_sql_vector.py (PRD-D26), `dtb_test_vec_items` as its `parents`
+    table holds them: a key, a label and a team, no vector column of their own. Their vectors are their chunks'
+    (`VecChunk`, reached by the reverse foreign key `chunks`)."""
+
+    id = models.IntegerField(primary_key=True)
+    label = models.CharField(max_length=20, null=True)
+    team = models.CharField(max_length=10, null=True)
+
+    objects: ClassVar[models.Manager['VecDocument']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_vec_items'
+
+
+class VecChunk(models.Model):
+    """The child rows of `VecDocument`, `dtb_test_vec_chunks` as tests/test_sql_vector.py's `chunks` table holds
+    them (PRD-D26). Each field reads a column of another name (`db_column`): the foreign key `document` the column
+    `parent_id` (its `attname` would be `document_id`), the vector field `meaning` the column `embedding`, so a
+    child read by a field's name instead of its column finds no such column."""
+
+    id = models.IntegerField(primary_key=True)
+    document = models.ForeignKey(VecDocument, models.DO_NOTHING, db_column='parent_id', related_name='chunks')
+    meaning = VectorField(db_column='embedding', null=True)
+
+    objects: ClassVar[models.Manager['VecChunk']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_vec_chunks'
+
+
+class Folder(models.Model):
+    """A model reaching `Leaf`'s vector field by each relation PRD-D26 names, for the tests of what DjangoTable takes
+    and refuses as child vectors when it is built; its table is never created. `leaves` is the shape taken (a
+    reverse foreign key to the primary key); `summary` a reverse one-to-one, a single value; `tags` a many-to-many,
+    `notes` a GenericRelation, `keyed_leaves` a reverse foreign key to `slug`, `children` a reverse foreign key from
+    the model to itself, `up` a hop before `leaves`, and `Leaf.source` a hop after it, each refused."""
+
+    slug = models.CharField(max_length=20, unique=True)
+    up = models.ForeignKey('self', models.DO_NOTHING, null=True, related_name='children')
+    embedding = VectorField(null=True)
+    tags = models.ManyToManyField('Leaf', related_name='tagged')
+    notes = GenericRelation('Leaf')
+
+    objects: ClassVar[models.Manager['Folder']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_dj_folder'
+
+
+class Leaf(models.Model):
+    """A row with a vector that `Folder` reaches by every relation of its docstring: each refused path ends at the
+    same field `embedding` as the path taken, `leaves__embedding`, so only the relation tells them apart. Its table is
+    never created."""
+
+    folder = models.ForeignKey(Folder, models.DO_NOTHING, related_name='leaves')
+    keyed = models.ForeignKey(Folder, models.DO_NOTHING, to_field='slug', null=True, related_name='keyed_leaves')
+    sole = models.OneToOneField(Folder, models.DO_NOTHING, null=True, related_name='summary')
+    source = models.ForeignKey(Folder, models.DO_NOTHING, null=True, related_name='sourced')
+    content_type = models.ForeignKey(ContentType, models.DO_NOTHING, null=True, related_name='+')
+    object_id = models.PositiveIntegerField(null=True)
+    owner = GenericForeignKey('content_type', 'object_id')
+    embedding = VectorField(null=True)
+
+    objects: ClassVar[models.Manager['Leaf']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'dtb_test_dj_leaf'
+
+
 class Member(models.Model):
     """The model of docs/django.md's view, which tests/test_recipes.py runs."""
 

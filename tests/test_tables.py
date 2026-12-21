@@ -69,8 +69,8 @@ OPTIONS_OF_ONE_TABLE = {
     ),
     'child_vectors': (
         {SQLTable},
-        "a child table's vectors (PRD-D26) on SQL only in this release: DjangoTable's form is #600, the search "
-        "engines' nested vectors #601",
+        "a child table's vectors (PRD-D26) on SQL: DjangoTable names them by vector_search's path across a reverse "
+        "foreign key, and the search engines' nested vectors are #601",
     ),
 }
 # Options both have, with the same name and default, that mean something else on one (the test cannot see meaning; the
