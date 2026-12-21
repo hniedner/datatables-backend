@@ -5,13 +5,47 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-21
+
+This release completes search by meaning. 2.1.0 ran it on PostgreSQL with pgvector; now `SearchTable` runs it on
+OpenSearch and Elasticsearch with the same `vector_search=VectorSearch(...)` and `query_vector=`, every filter of the
+request inside the engine's nearest-neighbour query. A full-text ranking can be fused with it on every table that has
+one (`SQLTable`, `DjangoTable`, `SearchTable`): declare `full_text_search=FullTextSearch(query)` and pass the user's
+words as `query_text=` beside the vector, and the rows the app's own full-text query ranks and the nearest rows are
+fused by Reciprocal Rank Fusion. On `SQLTable` a document split into chunks can keep its vectors in a child table,
+`child_vectors=ChildVectors(chunk_table, 'document_id')`, a document ranked by its nearest chunk. A `halfvec` column, or
+a `vector` column under a `halfvec` index, takes `vector_type='halfvec'`, for models of up to 4,000 dimensions. A fix
+keeps PostgreSQL from switching a filtered search to a cached plan that never uses the vector index: from the sixth
+search of one shape on a connection under asyncpg (the eleventh under psycopg 3 when each request commits) it ran 30 to
+2,700 times slower, measured on a table of 1 million rows. The usage guide now recommends `hnsw.iterative_scan =
+relaxed_order`, measured to keep more of the true nearest rows than pgvector 1.0.0's default.
+
+New are three declarations (`FullTextSearch`, `ChildVectors`, and `VectorSearch`'s `vector_type`), three table
+options (`full_text_search`, `child_vectors` on `SQLTable`, and `vector_search` on `SearchTable`), one parameter
+(`query_text`), `check_vector_search` and `check_vector_search_sync` on `SearchTable`, the client protocols
+`VectorMappingClient` and `AsyncVectorMappingClient`, and three requirements (PRD-D26, PRD-F50, PRD-O11), with changed
+rules PRD-D25, PRD-F49, PRD-C11, PRD-C21, PRD-A6 and goal 2. No error code is added. Not in this release:
+`DjangoTable` over a child table (#600), the search engines' nested vectors (#601), a chunk's own columns beside its
+row (#602), and a text ranking without a vector (#603).
+
+**Upgrade impact:** nothing changes for a table without `vector_search`, and the `SyncTable` and `AsyncTable` Protocols
+are unchanged. With `vector_search` on PostgreSQL: `check_vector_search` now logs a WARNING and returns False for an
+HNSW index under `hnsw.iterative_scan = strict_order`, pgvector 1.0.0's default, where 2.1.0 returned True; set
+`relaxed_order` as the usage guide shows (it applies to the app's own vector queries too, whose rows then need sorting
+by distance), or accept the WARNING. The WARNING `datatables_nearest_rows_short` carries a new field, `cause` (`short`,
+or `capped` for a child table's draw, which also gives `drawn`). Each search's statement text now ends its `WHERE` with
+a number of its own, such as `4611686018427387917 >= 0` (`pg_stat_statements` still counts one statement), and takes one
+place in the driver's prepared-statement cache, so an app statement unused through the last 100 statements on a
+connection is prepared again (docs/databases.md gives the drivers' numbers).
+
+**Security:** none; this release fixes no known vulnerability.
+
 ### Added
 
 - Search by meaning over a child table of vectors on `SQLTable` (PRD-D26, #579): `child_vectors=ChildVectors(source,
   parent_key)` beside `vector_search`, whose `field` then names the child's vector column. A row's distance is that of
   its nearest child vector; the filters and `recordsFiltered` stay the rows'. `max_exact_rows` counts the child rows
-  with a vector:
-  at or below it the nearest rows are exact, above it one draw of `max_exact_rows` child rows is grouped, and when it
+  with a vector: at or below it the nearest rows are exact, above it one draw of `max_exact_rows` child rows is grouped, and when it
   holds fewer than `top_k` rows the WARNING `datatables_nearest_rows_short` gives `cause` `capped` and `drawn`. Its
   `cause` is `short` for an index's short answer (PRD-C21). `check_vector_search` checks the child's table.
 - A full-text ranking fused with search by meaning on `SQLTable`, `DjangoTable` and `SearchTable` (PRD-F50, PRD-O11,
@@ -22,7 +56,6 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   text matches. The text is read as the search text is (`invalid_character`, `value_too_long`). On `SQLTable` the
   callable is called once, when the table is built, with a bind parameter for the text; on `SearchTable` it returns a
   query, put in `bool.must` beside the filters in `bool.filter`, on OpenSearch and Elasticsearch alike.
-
 - Search by meaning on OpenSearch and Elasticsearch (PRD-D25, PRD-F49, PRD-C21, #577, #578): `SearchTable` takes
   `vector_search=`, and `fetch` and `fetch_sync` take `query_vector=`, as `SQLTable` does. One search draws the `top_k`
   nearest documents with every filter of the request inside its `knn` clause, sorted by the score and then the key; the
@@ -48,7 +81,6 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   logs a WARNING for an HNSW index under `strict_order`, pgvector 1.0.0's default (PRD-C21, PRD-D25, #607). Measured:
   `strict_order` cannot give back a nearer row it finds late, and kept 0.906 of the true best 100 rows of a draw of
   10,000 where `relaxed_order` kept 0.998. The library sorts its drawn rows itself.
-
 - The `ValueError` of a query-vector element beyond 3.4028235e38 names single precision, in which pgvector and the
   search engines store a vector, not pgvector alone (#577).
 
@@ -58,7 +90,7 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
   or the eleventh under psycopg 3 when each request commits (PRD-F49, #609): the driver prepared it, and PostgreSQL's
   generic plan for it never used the HNSW index under a filter (1,460 ms against 44, measured). Each request's draw now
   carries a number of its own in its text, so it is planned for its own vector and filters, and the rows are the
-  index's answer on every request, as on a connection's first ones (the generic plan scanned every row instead).
+  index's answer on every request, as on a connection's first ones (the generic plan scanned every row the filters leave instead).
   Nothing is asked of the adopter.
 - A query vector under cosine whose every element rounds to 0 in the column's precision (`real`, below about 7e-46)
   raises `ValueError` as the zero vector does (PRD-F49, #576); before, the request found no row without a word.
