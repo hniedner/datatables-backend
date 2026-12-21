@@ -641,8 +641,31 @@ Requests and their filters are the documents', as without chunks, and `recordsFi
 documents (a few long documents near the query), the documents found are kept and the WARNING
 `datatables_nearest_rows_short` gives `cause` `capped`. A larger `max_exact_rows` then finds more, at the cost of a
 larger draw (PRD-D26). `check_vector_search` checks the chunk table's column and index. `DjangoTable` names the chunks
-by a path across the reverse foreign key, `VectorSearch('chunks__embedding', 1536)` ([on Django](django.md));
-`SearchTable` takes no chunk table yet, and a row carries no column of its nearest chunk.
+by a path across the reverse foreign key, `VectorSearch('chunks__embedding', 1536)` ([on Django](django.md)), and a
+row carries no column of its nearest chunk.
+
+On OpenSearch and Elasticsearch the chunks are a `nested` field of each document. Name it with `nested_vectors`, and
+the vector field by its full path in it:
+
+```python
+documents = SearchTable(
+    'documents',
+    [IndexColumn('id', text='keyword'), IndexColumn('title', text='text')],
+    unique_key='id',
+    vector_search=VectorSearch('chunks.embedding', 1536),
+    nested_vectors='chunks',
+)
+```
+
+A document is ranked by its nearest chunk, with the request's filters on the document's own fields. The engines count
+documents, so a draw holds `top_k` of them whenever that many match, and there is no capped draw; a document without
+chunks is never among the nearest rows, though a query text beside the vector can still find it by its words. On
+OpenSearch before 3.5.0 such a table finds no row under any filter other than exact values: a search text, a range or
+a test for a value finds nothing, its `base_filter` and scope included, and `check_vector_search` says so; use 3.5.0 or
+later. On
+Elasticsearch `nested_vectors` changes no request; it tells `check_vector_search` what the mapping must hold, and the
+check raises on OpenSearch, where a nested field without it finds no row ([the
+entry](databases.md#a-nested-vector-field-needs-nested_vectors-or-every-search-by-meaning-finds-nothing)).
 
 ### On OpenSearch and Elasticsearch
 
@@ -691,14 +714,17 @@ if not await documents.check_vector_search(client):  # check_vector_search_sync 
 ```
 
 One `indices.get_field_mapping` call reads the field (on Elasticsearch with its defaults) in every index `index`
-names. One
-`SchemaError` lists every finding, each with the declaration that fits: no index matches, or the field is not mapped,
+names, and for a dotted field (`chunks.embedding`) one `field_caps` call reads the types on its path, when the client
+has `field_caps`, against `nested_vectors` (below). One `SchemaError` lists every finding, each with the declaration that fits: no index matches, or the field is not mapped,
 no `knn_vector` (`dense_vector`), of other dimensions, of a `data_type` (`element_type`) that holds no floats, under
 `nmslib`, mapped `index: false` on Elasticsearch, of another space or similarity than `distance` names, or mapped two
 ways across the indices. A WARNING `datatables_vector_search_check` names each index whose mapping reports no space
 or no dimension (a trained model's), where `distance` or `dimensions` is not checked, and a refusal (403) of the
 call, which needs the privilege `indices:admin/mappings/fields/get` on OpenSearch and `view_index_metadata` on
-Elasticsearch. It returns `False` exactly when it logged a WARNING (PRD-D25).
+Elasticsearch; for a dotted field also a client without `field_caps`, and a refusal of that call, which needs
+`indices:data/read/field_caps` on OpenSearch and `view_index_metadata` or `read` on Elasticsearch, as `check_mapping`
+does; and with `nested_vectors` on OpenSearch a server before 3.5.0 (below) or a version it could not read through
+`info()`, which needs `cluster:monitor/main`. It returns `False` exactly when it logged a WARNING (PRD-D25).
 
 ### Fused with a full-text ranking
 

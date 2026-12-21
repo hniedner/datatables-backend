@@ -1212,6 +1212,9 @@ async def test_the_async_check_reads_the_live_mapping(async_client: AsyncSearchC
 # The descending sort of the wildcard field `wd` (doc values on) came back in ascending order on 3.10.0 (MEASURED
 # 2026-11-30, that version only; 3.0 to 3.9 were not tried) and in descending order on 2.19.7.
 WILDCARD_DESCENDS_ASCENDING = bool(URL) and not ELASTIC and SEARCH_VERSION >= (3, 0)  # ES sorts it right
+#: OpenSearch before 3.5.0 finds no document under a nested knn filter other than exact values (MEASURED: 2.19.7 to
+#: 3.4.0 wrong, 3.5.0 to 3.10.0 right; k-NN #2990): PRD-D26's stated limit, docs/databases.md
+NESTED_FILTERS_FAIL = bool(URL) and not ELASTIC and SEARCH_VERSION < (3, 5)
 
 
 def string_table(field: str, **column: Any) -> SearchTable:
@@ -2635,3 +2638,150 @@ async def test_a_query_text_is_fused_with_the_nearest_documents_by_reciprocal_ra
     for response in responses:
         assert ids(response) == ['b', 'a', 'g', 'e']
         assert (response.recordsTotal, response.recordsFiltered) == (len(VECTOR_DOCUMENTS), 4)
+
+
+# -- nested vectors: a document's vectors in a nested field (PRD-D26, PRD-D25, #601) ---
+
+NESTED_INDEX = 'dtb-test-docs-nested'  # owned by this module too: deleted and recreated on every run
+
+
+def nested_vector(similarity: str, space: str) -> dict[str, Any]:
+    """A vector field of 3 dimensions in the nested `chunks`: on Elasticsearch an indexed `dense_vector` under
+    ``similarity``, unquantized (`hnsw`), so that its scores are as exact as the orders below are reckoned (its
+    default, `int8_hnsw`, rounds them); on OpenSearch a `knn_vector` under Lucene's HNSW in ``space``."""
+    if ELASTIC:
+        options = {'type': 'hnsw'}
+        return {'type': 'dense_vector', 'dims': 3, 'index': True, 'similarity': similarity, 'index_options': options}
+    return {'type': 'knn_vector', 'dimension': 3, 'method': {'name': 'hnsw', 'engine': 'lucene', 'space_type': space}}
+
+
+#: `chunks`, nested, holds each chunk's vector twice: `embedding` under cosine, `embedding_l2` under l2
+NESTED_MAPPING = {
+    'properties': {
+        'id': {'type': 'keyword'},
+        'tenant': {'type': 'keyword'},
+        'chunks': {
+            'type': 'nested',
+            'properties': {
+                'embedding': nested_vector('cosine', 'cosinesimil'),
+                'embedding_l2': nested_vector('l2_norm', 'l2'),
+            },
+        },
+    }
+}
+#: The documents by key: their tenant and their chunks' vectors. To `VECTOR_QUERY`, by each document's nearest chunk,
+#: reckoned in Python (no two alike: the smallest gap is 0.015 in cosine, 0.097 in l2):
+#: cosine: m 0.99995, p 0.98058, u 0.94386, r 0.92848, s 0.83205, t 0.74329, v -0.98058;
+#: l2: m 0.01, r 0.4, s 0.60828, u 0.80306, t 0.9, p 1.41421, v 2.00998.
+#: `m` has six chunks, each nearer than any other document's nearest, so a draw that counted chunks would be `m` alone;
+#: `w` has none. Tenant `a`: m, r, t, v, w
+NESTED_DOCUMENTS: dict[str, tuple[str, list[list[float]]]] = {
+    'm': ('a', [[1, 0.01 * step, 0] for step in range(1, 7)]),
+    'p': ('b', [[0, 1, 0], [3, 0.6, 0]]),
+    'r': ('a', [[1, 0.4, 0]]),
+    's': ('b', [[0.5, 0.5, 0], [0.9, 0.6, 0]]),
+    't': ('a', [[1, 0, 0.9]]),
+    'u': ('b', [[0.2, 0, 0.07]]),
+    'v': ('a', [[-1, 0.2, 0]]),
+    'w': ('a', []),
+}
+
+
+def nested_table(field: str = 'chunks.embedding', *, nested: bool = True, **declared: Any) -> SearchTable:
+    """The nested index's table, declaring ``field`` in `chunks` (named by `nested_vectors` unless ``nested`` is
+    False) with `top_k` 3 unless ``declared`` says otherwise."""
+    options: dict[str, Any] = {'nested_vectors': 'chunks'} if nested else {}
+    return SearchTable(
+        NESTED_INDEX,
+        [IndexColumn('id', text='keyword'), IndexColumn('tenant', text='keyword')],
+        unique_key='id',
+        vector_search=VectorSearch(field, 3, **{'top_k': 3, **declared}),
+        **options,
+    )
+
+
+@pytest.fixture(scope='module')
+def nested_client() -> Iterator[SearchClient]:
+    """The nested index: OpenSearch's needs `index.knn`, a setting Elasticsearch does not have."""
+    client = search_client()
+    if client.indices.exists(index=NESTED_INDEX):  # left by an interrupted run
+        client.indices.delete(index=NESTED_INDEX)
+    settings: dict[str, Any] = {'number_of_replicas': 0} | ({} if ELASTIC else {'knn': True})
+    client.indices.create(index=NESTED_INDEX, body={'mappings': NESTED_MAPPING, 'settings': settings})
+    for key, (tenant, vectors) in NESTED_DOCUMENTS.items():
+        chunks = [{'embedding': vector, 'embedding_l2': vector} for vector in vectors]
+        client.index(index=NESTED_INDEX, id=f'n-{key}', body={'id': key, 'tenant': tenant, 'chunks': chunks})
+    client.indices.refresh(index=NESTED_INDEX)
+    yield client
+    client.indices.delete(index=NESTED_INDEX)
+    client.close()
+
+
+@pytest.mark.parametrize(
+    ('declared', 'column_search', 'expected'),
+    [
+        pytest.param({}, None, ['m', 'p', 'u'], id='cosine'),
+        pytest.param(
+            {},
+            {'tenant': {'value': 'a'}},
+            ['m', 'r', 't'],
+            id='cosine-under-a-tenant-filter',
+            marks=pytest.mark.xfail(
+                NESTED_FILTERS_FAIL,
+                reason='PRD-D26, #601: before OpenSearch 3.5.0 a nested knn finds no document under a search filter',
+                raises=AssertionError,
+                strict=True,
+            ),
+        ),
+        pytest.param({'top_k': 8}, None, ['m', 'p', 'u', 'r', 's', 't', 'v'], id='a-top_k-past-the-documents'),
+        pytest.param({'field': 'chunks.embedding_l2', 'distance': 'l2'}, None, ['m', 'r', 's'], id='l2'),
+    ],
+)
+async def test_nested_vectors_answer_the_documents_of_the_nearest_chunks_each_once_on_the_cluster(
+    nested_client: SearchClient,
+    async_client: AsyncSearchClient,
+    declared: dict[str, Any],
+    column_search: dict[str, dict[str, Any]] | None,
+    expected: list[str],
+):
+    """PRD-D26, PRD-F49 on the cluster, through `fetch_sync` and `fetch`: a table of `chunks.embedding` (or
+    `chunks.embedding_l2` under `distance='l2'`) in the nested `chunks` answers the `top_k` documents of the nearest
+    chunks, nearest first, each once, as `NESTED_DOCUMENTS` reckons them: `m`, whose six chunks are the six nearest,
+    once, then the next documents; under a filter on tenant `a` still `top_k` documents (the filter applies before the
+    nearest are picked); with a `top_k` past the 7 documents that hold a chunk, those 7, `w` (no chunk) never among
+    them; `recordsTotal` every document (8). Catches the knn query sent on a nested field without the `nested` query
+    (OpenSearch answers no row and no error), a draw that counts chunks (`m` alone), a post-filter (`m` alone under
+    the tenant), and on Elasticsearch a body the cluster refuses or ranks otherwise for a nested field."""
+    params = request('id', 'tenant', order=[], column_search=column_search)
+    searched = nested_table(**declared)
+    responses = [
+        searched.fetch_sync(params, nested_client, **nearest(VECTOR_QUERY)),
+        await searched.fetch(params, async_client, **nearest(VECTOR_QUERY)),
+    ]
+    for response in responses:
+        assert ids(response) == expected
+        assert (response.recordsTotal, response.recordsFiltered) == (len(NESTED_DOCUMENTS), len(expected))
+
+
+async def test_the_vector_check_reads_the_nested_mapping_on_the_cluster(
+    nested_client: SearchClient, async_client: AsyncSearchClient, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25, PRD-D26 on the cluster, through `check_vector_search_sync` and `check_vector_search`: both nested
+    tables fit the mapping (True), and a table of `chunks.embedding` without `nested_vectors` is the finding the
+    recording tests pin: on OpenSearch a `SchemaError` naming `nested_vectors='chunks'`, on Elasticsearch False with one
+    WARNING. Before OpenSearch 3.5.0 the nested tables return False, the version's WARNING (PRD-D26's stated limit).
+    Catches a `field_caps` or `info()` answer the cluster shapes otherwise than the recording tests assume (an object
+    field answered under a pattern only), and a call of either the client refuses."""
+    fits = not NESTED_FILTERS_FAIL
+    assert nested_table().check_vector_search_sync(nested_client) is fits
+    assert await nested_table().check_vector_search(async_client) is fits
+    assert nested_table('chunks.embedding_l2', distance='l2').check_vector_search_sync(nested_client) is fits
+    unnamed = nested_table(nested=False)
+    if not ELASTIC:
+        with pytest.raises(SchemaError, match="nested_vectors='chunks'"):
+            unnamed.check_vector_search_sync(nested_client)
+        return
+    caplog.set_level(logging.INFO)
+    assert unnamed.check_vector_search_sync(nested_client) is False
+    told = [record for record in caplog.records if record.name.startswith('datatables_backend')]
+    assert [record.levelname for record in told] == ['WARNING'], caplog.text

@@ -21,6 +21,7 @@ from dataclasses import replace
 from decimal import Decimal
 import inspect
 import logging
+import re
 import struct
 import sys
 from typing import Literal
@@ -325,7 +326,9 @@ class _AsyncDefaultsMappings(Protocol):
 
 class VectorMappingClient(Protocol):
     """What ``check_vector_search_sync`` takes: ``OpenSearch``, ``Elasticsearch`` or a wrapper whose ``indices`` has
-    ``get_field_mapping``."""
+    ``get_field_mapping``. For a dotted vector field the check also reads the path's types through the client's
+    ``field_caps`` when it has one, and with ``nested_vectors`` on OpenSearch the server's version through its
+    ``info()``; it logs what it could not read when the client has neither (PRD-D26)."""
 
     @property
     def indices(self) -> _PlainMappings | _DefaultsMappings: ...
@@ -333,7 +336,9 @@ class VectorMappingClient(Protocol):
 
 class AsyncVectorMappingClient(Protocol):
     """What ``check_vector_search`` takes: ``AsyncOpenSearch``, ``AsyncElasticsearch`` or a wrapper whose ``indices``
-    has ``get_field_mapping``."""
+    has ``get_field_mapping``. For a dotted vector field the check also reads the path's types through the client's
+    ``field_caps`` when it has one, and with ``nested_vectors`` on OpenSearch the server's version through its
+    ``info()``; it logs what it could not read when the client has neither (PRD-D26)."""
 
     @property
     def indices(self) -> _AsyncPlainMappings | _AsyncDefaultsMappings: ...
@@ -473,6 +478,8 @@ class _Vector:
     floats: tuple[float, ...]
     #: The client is elasticsearch-py's: the draw takes Elasticsearch's form (``_knn``)
     elastic: bool
+    #: The nested field that holds the vectors (PRD-D26), else None
+    nested: str | None = None
 
 
 @dataclass(frozen=True)
@@ -567,6 +574,12 @@ class SearchTable:
             ``bool.filter``; it is called here once, with a text of its own, to check that. Raises ``TypeError`` unless
             a ``FullTextSearch`` or None, beside no ``vector_search``, or when its ``query`` raises or returns no
             mapping.
+        nested_vectors: The ``nested`` field that holds the documents' vectors, any number per document, whose path
+            ``vector_search``'s ``field`` is under (``'chunks'`` for ``'chunks.embedding'``, PRD-D26): a document's
+            distance is that of its nearest vector. On OpenSearch the draw is a ``nested`` query around the ``knn``
+            query; on Elasticsearch it changes no request and tells the check what the mapping must hold. Raises
+            ``TypeError`` unless a ``str`` or None, or beside no ``vector_search``, and ``ValueError`` when empty or
+            when ``field`` is not under it.
     """
 
     def __init__(  # noqa: PLR0913  # public constructor: two positional arguments, every option keyword-only with a default
@@ -584,6 +597,7 @@ class SearchTable:
         searchbuilder_options: bool = False,
         vector_search: VectorSearch | None = None,
         full_text_search: FullTextSearch[Mapping[str, object]] | None = None,
+        nested_vectors: str | None = None,
     ) -> None:
         self._options_cache: OptionsCache | None = check_options_cache(options_cache)
         self._searchbuilder_options: bool = check_searchbuilder_options(searchbuilder_options)
@@ -623,6 +637,7 @@ class SearchTable:
         _check_number_kinds(self._columns)
         check_options(self._columns, _describe, _unlistable)
         self._vector_search: VectorSearch | None = _engine_vector(vector_search, self._max_result_window)
+        self._nested: str | None = _check_nested(nested_vectors, self._vector_search)
         self._full_text: FullTextSearch[Mapping[str, object]] | None = _engine_full_text(
             full_text_search, self._vector_search
         )
@@ -859,7 +874,7 @@ class SearchTable:
         if vector is None:
             return None
         declaration, floats = query_vector(vector, self._vector_search, ranked=ranked is not None)
-        return _Vector(declaration, floats, elastic=_elastic(client))
+        return _Vector(declaration, floats, elastic=_elastic(client), nested=self._nested)
 
     # -- the start-up check -----------------------------------------------------------------------------------------
 
@@ -906,12 +921,17 @@ class SearchTable:
     async def check_vector_search(self, client: AsyncVectorMappingClient, /) -> bool:
         """Check, reading the mapping with an async client, that the index can answer the table's ``vector_search``
         and that the mapping agrees with it (PRD-D25): optional, at start-up, and nothing else depends on it. One
-        ``indices.get_field_mapping`` call reads the vector field in every index ``index`` names. A WARNING is logged
-        for each finding that leaves something unchecked, before any raise.
+        ``indices.get_field_mapping`` call reads the vector field in every index ``index`` names; for a dotted field
+        one ``field_caps`` call, when the client has it, reads the types of the object fields on its path against
+        ``nested_vectors`` (PRD-D26); with ``nested_vectors`` on OpenSearch one ``info()`` call reads the server's
+        version, as before 3.5.0 a nested search finds no row under a filter other than exact values. A WARNING is
+        logged for each finding that leaves something unchecked, before any raise.
 
         Returns:
-            False when it logged a WARNING (the server refused the call with a 403, or a mapping reports no space or no
-            dimension, which is then not checked), True when it found nothing.
+            False when it logged a WARNING (the server refused a call with a 403, a mapping reports no space or no
+            dimension, which is then not checked, the client has no ``field_caps`` for a dotted field's path, on
+            Elasticsearch the path contradicts ``nested_vectors``, or with ``nested_vectors`` on OpenSearch the
+            server runs a version before 3.5.0 or its version could not be read), True when it found nothing.
 
         Raises:
             TypeError: the table has no ``vector_search``.
@@ -919,7 +939,9 @@ class SearchTable:
                 ``index``, or the field is not mapped, is no ``knn_vector`` (``dense_vector`` on Elasticsearch), has
                 other dimensions, holds no floats, is indexed by ``nmslib`` (which refuses a filter inside the ``knn``
                 clause) or mapped ``index: false``, is ranked by another space or similarity than ``distance`` names,
-                or is mapped two ways across the indices.
+                or is mapped two ways across the indices; and on OpenSearch a nested field on the path that
+                ``nested_vectors`` does not name, or ``nested_vectors`` naming an object field, and on either engine a
+                nested field inside another.
         """
         declaration, engine = self._vector_declared(), _engine(client)
         try:
@@ -928,7 +950,11 @@ class SearchTable:
             if not _forbidden(error):
                 raise
             return self._vector_not_checked(engine)
-        return self._vector_fits(engine, declaration, answer)
+        caps = await self._path_caps_async(client, declaration.field, engine)
+        version = _NOT_ASKED
+        if self._nested is not None and engine is _OPENSEARCH:
+            version = await _ask_info_async(client)
+        return self._vector_fits(engine, declaration, answer, caps, version)
 
     def check_vector_search_sync(self, client: VectorMappingClient, /) -> bool:
         """``check_vector_search`` with a sync client (``OpenSearch``).
@@ -947,7 +973,9 @@ class SearchTable:
             if not _forbidden(error):
                 raise
             return self._vector_not_checked(engine)
-        return self._vector_fits(engine, declaration, answer)
+        caps = self._path_caps(client, declaration.field, engine)
+        version = _ask_info(client) if self._nested is not None and engine is _OPENSEARCH else _NOT_ASKED
+        return self._vector_fits(engine, declaration, answer, caps, version)
 
     def _vector_declared(self) -> VectorSearch:
         """The table's ``vector_search``, which the check reads the mapping for."""
@@ -970,9 +998,65 @@ class SearchTable:
         )
         return False
 
-    def _vector_fits(self, engine: _Engine, declaration: VectorSearch, answer: object) -> bool:
-        """Log each WARNING of the mapping's ``answer``, then raise ``SchemaError`` listing every finding against
-        ``declaration``; True when there is neither."""
+    def _path_caps(self, client: object, field: str, engine: _Engine) -> object:
+        """The ``field_caps`` answer on the object fields of a dotted ``field``'s path (PRD-D26): None for a field
+        without a dot, ``_UNCHECKED`` when they cannot be read (``_path_asked``, ``_path_refused``)."""
+        if not (parents := _parents(field)):
+            return None
+        if (asked := self._path_asked(client, parents)) is None:
+            return _UNCHECKED
+        try:
+            return asked()
+        except Exception as error:
+            return self._path_refused(error, engine)
+
+    async def _path_caps_async(self, client: object, field: str, engine: _Engine) -> object:
+        """``_path_caps`` with an async client."""
+        if not (parents := _parents(field)):
+            return None
+        if (asked := self._path_asked(client, parents)) is None:
+            return _UNCHECKED
+        try:
+            return await cast('Awaitable[object]', asked())
+        except Exception as error:
+            return self._path_refused(error, engine)
+
+    def _path_asked(self, client: object, parents: list[str]) -> Callable[[], object] | None:
+        """The call that reads the types of a dotted vector field's ``parents`` with the client's ``field_caps``
+        (PRD-D26); None, after a WARNING that the path is not checked, for a client without it."""
+        if not callable(getattr(client, 'field_caps', None)):
+            log.warning(
+                'datatables_vector_search_check: the client has no field_caps, so the path of the vector field in '
+                '"%s" is not checked: on OpenSearch a nested field on it needs nested_vectors.',
+                self._index,
+                extra={'index': self._index},
+            )
+            return None
+        # an object field is answered only under a pattern: `chunks` alone gets no entry (MEASURED on 3.10.0, #615)
+        return lambda: _ask_field_caps(cast('MappingClient', client), self._index, [f'{parents[0]}*'])
+
+    def _path_refused(self, error: Exception, engine: _Engine) -> object:
+        """``_UNCHECKED`` after a WARNING when the server refused (403) to read the path's types, which leaves the
+        rest of the check to run; any other error is raised."""
+        if not _forbidden(error):
+            raise error
+        privilege = _ELASTIC_FIELD_CAPS_PRIVILEGE if engine is _ELASTICSEARCH else _FIELD_CAPS_PRIVILEGE
+        log.warning(
+            'datatables_vector_search_check: the server refused (403) to read the field types of "%s", so the path of '
+            'the vector field is not checked. The user may lack %s.',
+            self._index,
+            privilege,
+            extra={'index': self._index, 'privilege': privilege},
+        )
+        return _UNCHECKED
+
+    def _vector_fits(
+        self, engine: _Engine, declaration: VectorSearch, answer: object, caps: object, version: object
+    ) -> bool:
+        """Log each WARNING of the mapping's ``answer``, for a dotted field of its path's types in ``caps``
+        (``_path_findings``; ``_UNCHECKED`` when they could not be read, None for a field without a path), and under
+        ``nested_vectors`` on OpenSearch of the server's ``version`` (``_version_warning``), then raise
+        ``SchemaError`` listing every finding against ``declaration``; True when there is neither."""
         mappings = _vector_mappings(answer, declaration.field)
         if not mappings:
             raise SchemaError(
@@ -981,10 +1065,17 @@ class SearchTable:
             )
         errors = self._vector_errors(engine, declaration, mappings)
         unchecked = _unchecked(engine, declaration.field, mappings)
+        mapped = {index for index, mapping in mappings.items() if mapping is not None}
+        path_errors, path_warnings = _path_findings(engine, declaration, (self._nested, mapped), caps)
+        errors.extend(path_errors)
+        if (older := _version_warning(version)) is not None:
+            path_warnings.append(older)
+        for warning in path_warnings:
+            log.warning('datatables_vector_search_check: %s', warning, extra={'vector_field': declaration.field})
         if errors:
             listed = '\n'.join(f'- {problem}' for problem in errors)
             raise SchemaError(f'The mapping of "{self._index}" does not fit vector_search:\n{listed}')
-        return not unchecked
+        return not unchecked and not path_warnings and caps is not _UNCHECKED
 
     def _vector_errors(
         self, engine: _Engine, declaration: VectorSearch, mappings: Mapping[str, Mapping[str, object] | None]
@@ -1524,7 +1615,46 @@ def _knn(vector: _Vector, query: _Query) -> _Query:
     if vector.elastic:
         candidates = {'num_candidates': _candidates(declaration.top_k)}
         return {'knn': {'field': declaration.field, 'query_vector': list(vector.floats), **candidates, **knn}}
-    return {'query': {'knn': {declaration.field: {'vector': list(vector.floats), **knn}}}}
+    clause: _Query = {'knn': {declaration.field: {'vector': list(vector.floats), **knn}}}
+    if vector.nested is None:
+        return {'query': clause}
+    # without the wrapper OpenSearch answers a nested field's knn with no hit and no error (MEASURED, #601)
+    return {'query': {'nested': {'path': vector.nested, 'score_mode': 'max', 'query': clause}}}
+
+
+def _check_nested(nested_vectors: object, vector_search: VectorSearch | None) -> str | None:
+    """``nested_vectors``, the nested field ``vector_search``'s field is under, or None (PRD-D26).
+
+    Raises:
+        TypeError: it is no ``str``, or it is set without ``vector_search``.
+        ValueError: it is empty, or the field is not under it.
+    """
+    if nested_vectors is None:
+        return None
+    if not isinstance(nested_vectors, str):
+        raise TypeError(f'nested_vectors must be a str, not {type(nested_vectors).__name__}: name the nested field.')
+    if vector_search is None:
+        raise TypeError(
+            'nested_vectors names where the vectors of vector_search are, and vector_search is not set: pass '
+            "vector_search=VectorSearch('chunks.embedding', dimensions) with nested_vectors='chunks'."
+        )
+    return _under_nested(nested_vectors, vector_search)
+
+
+def _under_nested(nested_vectors: str, vector_search: VectorSearch) -> str:
+    """``nested_vectors``, when ``vector_search``'s field is under it (PRD-D26).
+
+    Raises:
+        ValueError: it is empty, or the field is not under it.
+    """
+    if not nested_vectors:
+        raise ValueError("nested_vectors is empty: name the nested field that holds the vectors, as 'chunks'.")
+    if not vector_search.field.startswith(f'{nested_vectors}.'):
+        raise ValueError(
+            f'vector_search names {vector_search.field}, which is not under nested_vectors {nested_vectors}: name the '
+            f"vector field by its full path in the nested field, as '{nested_vectors}.embedding'."
+        )
+    return nested_vectors
 
 
 def _engine_full_text(
@@ -1737,6 +1867,188 @@ def _ask_field_mapping(client: VectorMappingClient | AsyncVectorMappingClient, i
         indices = cast('_DefaultsMappings', client.indices)
         return indices.get_field_mapping(index=index, fields=field, include_defaults=True)
     return cast('_PlainMappings', client.indices).get_field_mapping(index=index, fields=field)
+
+
+#: A dotted vector field's path whose types could not be read (``_path_asked``, ``_path_refused``)
+_UNCHECKED = object()
+#: The server's version, not asked: no ``nested_vectors``, or Elasticsearch (``_version_warning``)
+_NOT_ASKED = object()
+#: The first OpenSearch whose nested ``knn`` query applies a filter other than exact values on the document's fields:
+#: 2.19.7, 2.19.9, 3.0.0, 3.1.0, 3.2.0 and 3.4.0 find no document under one, 3.5.0, 3.6.0 and 3.10.0 answer right
+#: (MEASURED 2026-12-20, #615; the fix is k-NN #2990, READ 2026-12-20)
+_NESTED_FILTERS_FROM = (3, 5)
+#: What an older OpenSearch does to a nested search by meaning, as the WARNING says it
+_NESTED_FILTERS_LIMIT = (
+    'before OpenSearch 3.5.0 a search by meaning over nested_vectors finds no row under any filter other than exact '
+    "values: a search text, a range or a test for a value finds nothing, the table's base_filter and scope included."
+)
+
+
+#: ``info()`` could not be asked: the client has none, or the server does not serve it (404, as a serverless
+#: collection may not, INFERRED); or the server refused it (403) (``_version_warning``)
+_NO_INFO = object()
+_INFO_REFUSED = object()
+#: The privilege OpenSearch asks for ``info()`` (``GET /``)
+_INFO_PRIVILEGE = 'cluster:monitor/main'
+_NOT_SERVED = 404
+#: Why an ``info()`` could not be read, by what ``_ask_info`` left
+_INFO_UNREAD = (
+    (
+        _INFO_REFUSED,
+        f'the server refused (403) info(), so its version is not checked; the user may lack {_INFO_PRIVILEGE}',
+    ),
+    (_NO_INFO, 'the client has no info(), or the server does not serve it, so its version is not checked'),
+)
+
+
+def _ask_info(client: object) -> object:
+    """The server's ``info()`` answer, ``_NO_INFO`` when the client has none or the server does not serve it, or
+    ``_INFO_REFUSED`` for a 403; any other failure raises."""
+    info = getattr(client, 'info', None)
+    if not callable(info):
+        return _NO_INFO
+    try:
+        return info()
+    except Exception as error:
+        return _info_failed(error)
+
+
+async def _ask_info_async(client: object) -> object:
+    """``_ask_info`` with an async client."""
+    info = getattr(client, 'info', None)
+    if not callable(info):
+        return _NO_INFO
+    try:
+        return await cast('Awaitable[object]', info())
+    except Exception as error:
+        return _info_failed(error)
+
+
+def _info_failed(error: Exception) -> object:
+    """What a failed ``info()`` call leaves (``_ask_info``): a refusal or an unserved call, else ``error`` raised."""
+    if _forbidden(error):
+        return _INFO_REFUSED
+    if getattr(error, 'status_code', None) == _NOT_SERVED:
+        return _NO_INFO
+    raise error
+
+
+def _version_warning(version: object) -> str | None:
+    """The WARNING of an OpenSearch server's ``info()`` answer under ``nested_vectors`` (PRD-D26): one before 3.5.0,
+    and one when the version could not be read, saying why; None for 3.5.0 or later, or when it was not asked."""
+    if version is _NOT_ASKED:
+        return None
+    if (why := next((text for unread, text in _INFO_UNREAD if unread is version), None)) is not None:
+        return f'{why}: {_NESTED_FILTERS_LIMIT}'
+    found = _opensearch_version(version)
+    if found is None:
+        return f'the server version was not read, so nested_vectors is not checked against it: {_NESTED_FILTERS_LIMIT}'
+    number, major_minor = found
+    if major_minor >= _NESTED_FILTERS_FROM:
+        return None
+    return f'the server runs OpenSearch {number}, and {_NESTED_FILTERS_LIMIT} Upgrade to 3.5.0 or later.'
+
+
+def _opensearch_version(answer: object) -> tuple[str, tuple[int, int]] | None:
+    """The version number of OpenSearch's ``info()`` ``answer`` and its major and minor, None for none or another
+    distribution."""
+    body = _body(answer)
+    found = cast('Mapping[str, object]', body).get('version') if isinstance(body, Mapping) else None
+    if not isinstance(found, Mapping):
+        return None
+    found = cast('Mapping[str, object]', found)
+    number = found.get('number')
+    if found.get('distribution') != 'opensearch' or not isinstance(number, str):
+        return None
+    parsed = re.match(r'(\d+)\.(\d+)', number)
+    return None if parsed is None else (number, (int(parsed[1]), int(parsed[2])))
+
+
+def _parents(field: str) -> list[str]:
+    """The object fields on the path of ``field``, outermost first: ``chunks`` for ``chunks.embedding``."""
+    parts = field.split('.')
+    return ['.'.join(parts[:depth]) for depth in range(1, len(parts))]
+
+
+def _path_findings(
+    engine: _Engine, declaration: VectorSearch, declared: tuple[str | None, set[str]], caps: object
+) -> tuple[list[str], list[str]]:
+    """The errors and the WARNINGs of a dotted vector field's path in each index of a ``field_caps`` answer ``caps``
+    on its object fields against ``nested``, ``nested_vectors`` (PRD-D26); none when the path was not read. A nested
+    field inside another is not supported on either engine; a nested field ``nested`` does not name, or ``nested``
+    naming one that is not nested, is an error on OpenSearch, whose requests find no row or are refused, and a WARNING
+    on Elasticsearch, which answers either way. ``field_caps`` tells a nested field from an object, which
+    ``get_field_mapping`` answers alike (MEASURED on OpenSearch 3.10.0 and 2.19.7, Elasticsearch 9.5.7 and 8.19.26,
+    #601). ``declared`` is ``nested_vectors`` and the indices that map the vector field: under ``nested_vectors`` an
+    index of them whose path the answer leaves out is a WARNING that the path is not checked there, as it is mapped.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    if caps is None or caps is _UNCHECKED:
+        return errors, warnings
+    parents = _parents(declaration.field)
+    for index, kinds in _kinds_by_index(caps, parents).items():
+        problem = _index_path_problem(index, (parents, kinds), declaration.field, declared)
+        if problem is not None:
+            unsupported, text = problem
+            (errors if unsupported or (engine is _OPENSEARCH and unsupported is False) else warnings).append(text)
+    return errors, warnings
+
+
+def _index_path_problem(
+    index: str, path: tuple[list[str], list[str | None]], field: str, declared: tuple[str | None, set[str]]
+) -> tuple[bool | None, str] | None:
+    """``_path_problem`` of one index, the types of the ``path``'s object fields in it, or a WARNING (None as the
+    first item) under ``nested_vectors`` when the answer leaves out the path of an index that maps the vector field;
+    None for no finding, or an index that does not map the path (``get_field_mapping``'s findings name it)."""
+    parents, kinds = path
+    nested, mapped = declared
+    if kinds[0] is None:
+        if nested is not None and index in mapped:
+            return None, f'field_caps gives no type of {parents[0]} in "{index}", so its path is not checked.'
+        return None
+    found = [parent for parent, kind in zip(parents, kinds, strict=True) if kind == 'nested']
+    return _path_problem(index, field, nested, found)
+
+
+def _kinds_by_index(caps: object, fields: list[str]) -> dict[str, list[str | None]]:
+    """Each index of a ``field_caps`` answer with the type of each of ``fields`` in it, None where it does not map
+    one: an entry by type lists its ``indices`` only when the indices differ, else it holds for all."""
+    body = cast('Mapping[str, object]', _body(caps))
+    indices = [str(index) for index in cast('list[object]', body.get('indices') or [])]
+    entries = cast('_FieldCaps', body.get('fields') or {})
+    return {index: [_kind_in(entries.get(name, {}), index) for name in fields] for index in indices}
+
+
+def _kind_in(by_type: Mapping[str, Mapping[str, object]], index: str) -> str | None:
+    """The type a ``field_caps`` entry gives a field in ``index``, None for none or ``unmapped``."""
+    for kind, entry in by_type.items():
+        listed = cast('list[object] | None', entry.get('indices'))
+        if listed is None or index in listed:
+            return None if kind == 'unmapped' else kind
+    return None
+
+
+def _path_problem(index: str, field: str, nested: str | None, found: list[str]) -> tuple[bool, str] | None:
+    """What contradicts ``nested`` among the nested fields ``found`` on ``field``'s path in ``index``, and whether it
+    is unsupported on both engines; None for no contradiction."""
+    if len(found) > 1:
+        return True, (
+            f'In "{index}", {found[1]} is a nested field inside the nested field {found[0]}, on the path of {field}: '
+            'a nested field inside another is not supported. Map the vectors in one nested field.'
+        )
+    mapped = found[0] if found else None
+    if mapped == nested:
+        return None
+    if mapped is not None:
+        return False, (
+            f'In "{index}", {mapped} is a nested field and nested_vectors does not name it, so on OpenSearch every '
+            f'request finds no document: declare nested_vectors={mapped!r}.'
+        )
+    return False, (
+        f'In "{index}", {nested} is mapped as an object, not as a nested field, and nested_vectors names it, so '
+        f'OpenSearch refuses every request: map {nested} as "type": "nested", or leave nested_vectors unset.'
+    )
 
 
 def _vector_mappings(answer: object, field: str) -> dict[str, Mapping[str, object] | None]:

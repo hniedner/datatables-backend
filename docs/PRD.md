@@ -740,7 +740,14 @@ older index that sets it as `index.knn.space_type`) or no dimension (a trained
 model's, `model_id`, or an Elasticsearch field whose `dims` the first document sets) logs
 a WARNING for each index and each, that `distance` or `dimensions` is not checked. It
 returns False exactly when it logged a WARNING and True when it found nothing; a table without `vector_search` raises
-`TypeError`.
+`TypeError`. For a `field` whose path holds a dot, the check also reads the type of each object field on the path in
+every index, through the client's `field_caps` when it has one (logging that the path is not checked when it has none, or when the server refuses the call), against `nested_vectors` (PRD-D26). On
+OpenSearch a nested field on the path without `nested_vectors` naming it, whose requests find no row without an
+error, raises, and so does `nested_vectors` naming a field that is not nested, which OpenSearch refuses; on
+Elasticsearch, which answers either way, each logs a WARNING. A nested field inside another nested field is not
+supported and raises. With `nested_vectors` on OpenSearch the check reads the server's version through the client's
+`info()` and logs a WARNING before 3.5.0 (section 5), and one naming why when it cannot read it: a client without
+`info()`, a server that does not serve it, a refusal (naming `cluster:monitor/main`) or an answer without a version.
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters inside
   the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows match further
@@ -776,9 +783,8 @@ child rows the index serves, and the rows among them are ranked by their nearest
 drawn child rows hold fewer than `top_k` rows, no second draw runs: a draw of `max_exact_rows` child rows keeps the
 rows found and logs `datatables_nearest_rows_short` with `cause` `capped`, and a shorter one is PRD-C21's short answer;
 under child vectors that WARNING also gives `drawn`, the number of child rows drawn.
-`check_vector_search` looks the vector column and its index up in the child's table. `SearchTable` takes no child
-vectors in this release (#601), and no column of a row's nearest child row is returned (#602); `docs/differences.md`
-states both and the capped draw.
+`check_vector_search` looks the vector column and its index up in the child's table. No column of a row's nearest
+child row is returned (#602); `docs/differences.md` states it and the capped draw.
 
 On `DjangoTable` the child is named by `vector_search`'s field path, with no declaration of its own:
 `VectorSearch('chunks__embedding', 768)`. The path is exactly two parts: a reverse foreign key of the model (the
@@ -792,6 +798,17 @@ the model to itself, a vector field the related model inherits from another tabl
 foreign key or after it; so does a `unique_key` other than the primary key beside it, as the rows are joined to their
 child rows on the table's key. A reverse one-to-one relation is no child:
 its path reads a single value, as any single-valued path does (PRD-D25).
+
+On `SearchTable` the child vectors are a `nested` field of the mapping: `nested_vectors='chunks'` names it, and
+`vector_search`'s `field` is the vector field's full path in it (`'chunks.embedding'`), a `knn_vector` or a
+`dense_vector` as PRD-D25 says. A `field` outside `nested_vectors`, an empty `nested_vectors`, or `nested_vectors`
+without `vector_search` raises `TypeError` or `ValueError` when the table is built. The nearest-rows query ranks each
+document by its nearest nested vector, with the request's filters inside it, on the document's own fields: on
+OpenSearch a `nested` query, scored by the best of the document's vectors, around the `knn` query; on Elasticsearch the
+top-level `knn` on the field's path, which ranks so on its own. The engines count documents, not vectors, so a draw
+holds `top_k` documents whenever that many match, and none is capped; a document without a nested vector is never
+among them. On Elasticsearch `nested_vectors` changes no request and tells the check what the mapping must hold
+(PRD-D25).
 
 - **Reason:** A document split into chunks keeps one vector per chunk, and its best chunk is what makes it relevant.
   Under a filter, the exact grouping of the child rows (each row's nearest) costs less than repeated larger draws up
@@ -3110,6 +3127,14 @@ decides. Each difference is stated here; every other answer is the same.
   short page would hide it.
   - **Between:** A request at or below `max_exact_rows`, and one above it
   - **Requirement:** PRD-C21
+- On OpenSearch before 3.5.0 a search by meaning over `nested_vectors` finds no row under any filter other than
+  exact values: a search text, a range or a test for a value finds nothing, the table's `base_filter` and scope
+  included, as the engine's nested `knn` query drops such a filter on the document's fields (MEASURED: 2.19.7, 2.19.9,
+  3.0.0 to 3.4.0 wrong, 3.5.0 to 3.10.0 right; fixed by k-NN #2990). Filtering after the draw kept 3 to 8% of the
+  nearest documents, so the library sends the one query; `check_vector_search` logs a WARNING below 3.5.0, and when it
+  cannot read the server's version.
+  - **Between:** OpenSearch before 3.5.0, and 3.5.0 or later and Elasticsearch
+  - **Requirement:** PRD-D26
 - With `cascade` or `viewTotal`, a SearchPanes `count` under a query vector is counted within the nearest rows; selecting the entry takes the nearest
   rows again under the new filter, so a `count` of 3 can be followed by up to `top_k` rows. A search value never does
   that. Every count is taken under the request's filters, and the query vector is one of them.
