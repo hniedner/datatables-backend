@@ -15,10 +15,10 @@ words as `query_text=` beside the vector, and the rows the app's own full-text q
 fused by Reciprocal Rank Fusion. On `SQLTable` a document split into chunks can keep its vectors in a child table,
 `child_vectors=ChildVectors(chunk_table, 'document_id')`, a document ranked by its nearest chunk. A `halfvec` column, or
 a `vector` column under a `halfvec` index, takes `vector_type='halfvec'`, for models of up to 4,000 dimensions. A fix
-keeps PostgreSQL from switching a repeated search to a cached plan that never uses the vector index, which made it 30 to
-2,700 times slower from the sixth search on one connection under asyncpg (the eleventh under psycopg 3). The usage guide
-now recommends `hnsw.iterative_scan = relaxed_order`, measured to keep more of the true nearest rows than pgvector
-1.0.0's default.
+keeps PostgreSQL from switching a filtered search to a cached plan that never uses the vector index: from the sixth
+search of one shape on a connection under asyncpg (the eleventh under psycopg 3 when each request commits) it ran 30 to
+2,700 times slower, measured on a table of 1 million rows. The usage guide now recommends `hnsw.iterative_scan =
+relaxed_order`, measured to keep more of the true nearest rows than pgvector 1.0.0's default.
 
 New are three declarations (`FullTextSearch`, `ChildVectors`, and `VectorSearch`'s `vector_type`), three table
 options (`full_text_search`, `child_vectors` on `SQLTable`, and `vector_search` on `SearchTable`), one parameter
@@ -28,13 +28,15 @@ rules PRD-D25, PRD-F49, PRD-C11, PRD-C21, PRD-A6 and goal 2. No error code is ad
 `DjangoTable` over a child table (#600), the search engines' nested vectors (#601), a chunk's own columns beside its
 row (#602), and a text ranking without a vector (#603).
 
-**Upgrade impact:** nothing changes for a table without `vector_search`, and the `SyncTable` and `AsyncTable`
-Protocols are unchanged. With `vector_search` on PostgreSQL: `check_vector_search` now logs a WARNING and returns
-False for an HNSW index under `hnsw.iterative_scan = strict_order`, pgvector 1.0.0's default, where 2.1.0 returned True;
-set `relaxed_order` as the usage guide shows, or accept the WARNING. The WARNING `datatables_nearest_rows_short` carries
-a new field, `cause`. Each search's statement text now ends its `WHERE` with a number of its own, such as
-`4611686018427387917 >= 0`, and takes one place in the driver's prepared-statement cache (`pg_stat_statements` still
-counts one statement).
+**Upgrade impact:** nothing changes for a table without `vector_search`, and the `SyncTable` and `AsyncTable` Protocols
+are unchanged. With `vector_search` on PostgreSQL: `check_vector_search` now logs a WARNING and returns False for an
+HNSW index under `hnsw.iterative_scan = strict_order`, pgvector 1.0.0's default, where 2.1.0 returned True; set
+`relaxed_order` as the usage guide shows (it applies to the app's own vector queries too, whose rows then need sorting
+by distance), or accept the WARNING. The WARNING `datatables_nearest_rows_short` carries a new field, `cause` (`short`,
+or `capped` for a child table's draw, which also gives `drawn`). Each search's statement text now ends its `WHERE` with
+a number of its own, such as `4611686018427387917 >= 0` (`pg_stat_statements` still counts one statement), and takes one
+place in the driver's prepared-statement cache, so an app statement unused through the last 100 statements on a
+connection is prepared again (docs/databases.md gives the drivers' numbers).
 
 **Security:** none; this release fixes no known vulnerability.
 
@@ -88,7 +90,7 @@ counts one statement).
   or the eleventh under psycopg 3 when each request commits (PRD-F49, #609): the driver prepared it, and PostgreSQL's
   generic plan for it never used the HNSW index under a filter (1,460 ms against 44, measured). Each request's draw now
   carries a number of its own in its text, so it is planned for its own vector and filters, and the rows are the
-  index's answer on every request, as on a connection's first ones (the generic plan scanned every row instead).
+  index's answer on every request, as on a connection's first ones (the generic plan scanned every row the filters leave instead).
   Nothing is asked of the adopter.
 - A query vector under cosine whose every element rounds to 0 in the column's precision (`real`, below about 7e-46)
   raises `ValueError` as the zero vector does (PRD-F49, #576); before, the request found no row without a word.
