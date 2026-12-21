@@ -460,25 +460,31 @@ def test_a_djangotable_vector_field_that_is_no_single_valued_path_raises_schema_
 
 
 @pytest.mark.parametrize(
-    'path',
+    ('path', 'unique_key'),
     [
-        pytest.param('leaves__embedding', id='a reverse foreign key to the primary key: child vectors'),
-        pytest.param('summary__embedding', id='a reverse one-to-one: a single value, as today'),
+        pytest.param('leaves__embedding', None, id='a reverse foreign key to the primary key: child vectors'),
+        pytest.param('leaves__embedding', 'id', id="child vectors beside a unique_key naming the model's own key"),
+        pytest.param('summary__embedding', None, id='a reverse one-to-one: a single value, as today'),
     ],
 )
 def test_a_djangotable_vector_path_across_a_reverse_foreign_key_or_one_to_one_is_built(
-    path: str, django_configured: None
+    path: str, unique_key: str | None, django_configured: None
 ):
     """PRD-D26, PRD-D25: `DjangoTable(Folder, ..., vector_search=VectorSearch('leaves__embedding', 3))`, a reverse
-    foreign key of the model and the related model's vector field, is built: it names child vectors. A reverse
-    one-to-one (`summary__embedding`) is built as before, a single-valued path. The rows it ranks are the test on
-    PostgreSQL below. Catches the reverse foreign key refused as any many-valued path was before PRD-D26 (which leaves
-    an adopter whose vectors are per chunk no way through DjangoTable), and a reverse one-to-one refused with the
-    shapes of child vectors that are refused (the test after this one)."""
+    foreign key of the model and the related model's vector field, is built: it names child vectors, beside no
+    `unique_key` or one naming the model's own primary key. A reverse one-to-one (`summary__embedding`) is built as
+    before, a single-valued path. The rows it ranks are the test on PostgreSQL below. Catches the reverse foreign key
+    refused as any many-valued path was before PRD-D26 (which leaves an adopter whose vectors are per chunk no way
+    through DjangoTable), the model's own key refused as a `unique_key` beside it, and a reverse one-to-one refused
+    with the shapes of child vectors that are refused (the test after this one)."""
     from datatables_backend.django import DjangoTable
     from tests.djangoapp.models import Folder
 
-    error = raised(lambda: DjangoTable(Folder, [Column('slug')], vector_search=VectorSearch(path, 3)))
+    error = raised(
+        lambda: DjangoTable(
+            Folder, [Column('id'), Column('slug')], unique_key=unique_key, vector_search=VectorSearch(path, 3)
+        )
+    )
     assert error is None, repr(error)
 
 
@@ -538,6 +544,10 @@ def names_alone(message: str, part: str) -> bool:
         pytest.param('children__embedding', 'children', id='a foreign key from the model to itself'),
         pytest.param('up__leaves__embedding', 'up', id='a hop before the reverse foreign key'),
         pytest.param('leaves__source__embedding', 'source', id='a hop after the reverse foreign key'),
+        pytest.param(
+            'linked_leaves__embedding', 'linked_leaves', id='the reverse of a relation that is no foreign key'
+        ),
+        pytest.param('quoted_leaves__embedding', 'QuotedLeaf', id='a child model whose db_table is quoted (a schema)'),
         pytest.param(
             'inherited_leaves__embedding',
             'embedding',

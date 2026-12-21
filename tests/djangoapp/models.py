@@ -285,6 +285,11 @@ class Leaf(models.Model):
     keyed = models.ForeignKey(Folder, models.DO_NOTHING, to_field='slug', null=True, related_name='keyed_leaves')
     sole = models.OneToOneField(Folder, models.DO_NOTHING, null=True, related_name='summary')
     source = models.ForeignKey(Folder, models.DO_NOTHING, null=True, related_name='sourced')
+    slug_ref = models.CharField(max_length=20, null=True)
+    #: a relation by a column of its own, which no foreign key is: its reverse is no reverse foreign key
+    linked = models.ForeignObject(
+        Folder, models.DO_NOTHING, from_fields=['slug_ref'], to_fields=['slug'], related_name='linked_leaves'
+    )
     content_type = models.ForeignKey(ContentType, models.DO_NOTHING, null=True, related_name='+')
     object_id = models.PositiveIntegerField(null=True)
     owner = GenericForeignKey('content_type', 'object_id')
@@ -295,6 +300,20 @@ class Leaf(models.Model):
     class Meta:
         managed = False
         db_table = 'dtb_test_dj_leaf'
+
+
+class QuotedLeaf(models.Model):
+    """A child row of `Folder` (`quoted_leaves`) in a table declared quoted, Django's way to name a schema, which the
+    library cannot name in its own SQL. Its table is never created."""
+
+    folder = models.ForeignKey(Folder, models.DO_NOTHING, related_name='quoted_leaves')
+    embedding = VectorField(null=True)
+
+    objects: ClassVar[models.Manager['QuotedLeaf']] = models.Manager()
+
+    class Meta:
+        managed = False
+        db_table = 'reports"."dtb_test_dj_quoted_leaf'
 
 
 class LeafBase(models.Model):

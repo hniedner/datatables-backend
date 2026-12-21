@@ -529,8 +529,8 @@ def _child_vectors(
         field = _field(current, 'vector_search', path, part)
         if field.many_to_many or field.one_to_many:
             return _child_at(model, path, place, field)
-        if not field.is_relation or not isinstance(field.related_model, type):
-            return None
+        if place == len(parts) - 1 or not isinstance(field.related_model, type):
+            break
         current = cast('type[Model]', field.related_model)
     return None
 
