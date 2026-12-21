@@ -197,7 +197,8 @@ class DjangoTable:
         # a text without a vector is one the search text's reading refuses, which SQLTable answers
         table = self._table(queryset, vector=vector or text is not None, text=text)
         if vector:
-            # the app's mistakes with the vector first, as SQLTable finds them before a database's refusal (PRD-D25)
+            # the app's mistakes with the vector itself first, as SQLTable finds them before a database's refusal
+            # (PRD-D25); a unique key of several columns is SQLTable's to refuse, after SQLite's refusal here
             _ = checked_query_vector(query_vector, self._vector_search, ranked=ranked is not None)
             _check_vector_database(queryset.db)
         with django_engine(queryset.db).connect() as connection:
