@@ -2309,7 +2309,7 @@ query; so a `count` of 3 can be followed by more rows when the entry is selected
 and never cached, and an entry no row under the request holds has `count` 0. On SQL the list is read with its counts,
 the two groupings joined on the value so that the database compares them, whatever spelling a collation names a group
 by; where nothing but the pane's own selection filters (the list of the pane `searchPanesLast` names), its counts are
-its totals and the rows are grouped once, on SQL and on MongoDB. On OpenSearch the counts are attached to the list's entries: a value the list does not hold (a list from an
+its totals and the rows are grouped once, on SQL and, without an options cache, on MongoDB. On OpenSearch the counts are attached to the list's entries: a value the list does not hold (a list from an
 options cache, PRD-C19) is not counted, and a column whose counts hold more values than `max_options` gets no list, as
 when its list does. The rows PRD-F47's empty option
 finds are one entry `{label: '', value: null}`, listed when there are any. Entries are in ascending order of the value
