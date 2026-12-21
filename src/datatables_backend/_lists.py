@@ -13,6 +13,7 @@ from decimal import Decimal
 import html
 import logging
 from typing import TYPE_CHECKING
+from typing import TypeGuard
 
 from ._plan import Capabilities
 from ._plan import Filter
@@ -23,6 +24,7 @@ from ._plan import without_trailing_zeros
 from .cache import KeptList
 from .cache import check_at_least_one
 from .protocol import BuilderLists
+from .protocol import DTColumn
 from .protocol import DTParams
 from .protocol import DTResponse
 from .protocol import ListOption
@@ -99,13 +101,22 @@ class Listing:
 def listing(params: DTParams, columns: Sequence[Column], *, builder: bool) -> Listing:
     """The option lists of the request: SearchPanes' when it holds ``searchPanes_options``, ColumnControl's always, as
     its requests do not say which columns have one, and SearchBuilder's when the table is built with ``builder``."""
-    declared = {column.name: column for column in columns}
-    resolved = [(requested, declared.get(resolved_name(requested, declared))) for requested in params.columns]
+    resolved = _resolved(params, columns)
     by_data = _listed((requested.data, column) for requested, column in resolved)
-    # ColumnControl's search is its request column's own, named by no key: the first listed column of a key wins
-    listed = [(requested, column) for requested, column in resolved if column is not None and column.options]
-    controls = _listed((requested.name or requested.data, column) for requested, column in listed)
+    controls = _controls(resolved)
     return Listing(by_data if params.searchPanes_options is not None else {}, controls, by_data if builder else {})
+
+
+def _resolved(params: DTParams, columns: Sequence[Column]) -> list[tuple[DTColumn, Column | None]]:
+    """Each request column with the declared column it is (PRD-P15), None for one it is not."""
+    declared = {column.name: column for column in columns}
+    return [(requested, declared.get(resolved_name(requested, declared))) for requested in params.columns]
+
+
+def _controls(resolved: Iterable[tuple[DTColumn, Column | None]]) -> dict[str, Column]:
+    """ColumnControl's lists, by the request column's ``name``, else its ``data``: its search is its request column's
+    own, named by no key, so the first listed column of a key wins."""
+    return _listed((requested.name or requested.data, column) for requested, column in resolved if _listable(column))
 
 
 def _listed(keyed: Iterable[tuple[str, Column | None]]) -> dict[str, Column]:
@@ -114,9 +125,14 @@ def _listed(keyed: Iterable[tuple[str, Column | None]]) -> dict[str, Column]:
     (PRD-F47, PRD-D6), so its list is that column's or none."""
     found: dict[str, Column | None] = {}
     for key, column in keyed:
-        if key and key not in found:
-            found[key] = column
-    return {key: column for key, column in found.items() if column is not None and column.options}
+        if key:
+            _ = found.setdefault(key, column)
+    return {key: column for key, column in found.items() if _listable(column)}
+
+
+def _listable(column: Column | None) -> TypeGuard[Column]:
+    """Whether ``column`` is a declared column whose values are listed: one declared with ``options=True``."""
+    return column is not None and column.options
 
 
 def extension_lists(response: DTResponse, listing: Listing, kept: Mapping[str, KeptList]) -> DTResponse:
@@ -138,8 +154,13 @@ def _plain_lists(
     for key, column in keyed.items():
         entries = kept[column.name].entries
         if entries is not None:
-            lists[key] = [_plain(value) for value, _ in entries if value is not None or empty]
+            lists[key] = _plain_options(entries, empty=empty)
     return lists
+
+
+def _plain_options(entries: Sequence[tuple[str | None, int]], *, empty: bool) -> list[ListOption]:
+    """One column's ``{label, value}`` list from its list's ``entries``, the empty entry only when ``empty``."""
+    return [_plain(value) for value, _ in entries if value is not None or empty]
 
 
 def _plain(value: str | None) -> ListOption:
@@ -160,8 +181,8 @@ class Counted:
 def kept_list(column: Column, found: Counted, max_options: int) -> KeptList:
     """A column's list from what was ``found``, in the answer's order: its values by ``_order``, then the empty entry.
     A column with more than ``max_options`` entries gets none, with one WARNING, logged here as the column is read."""
-    values = sorted(((_exact(value), total) for value, total in found.values), key=lambda item: _order(item[0]))
-    entries = [(_value_text(value), total) for value, total in values]
+    values = sorted(found.values, key=lambda item: _order(_exact(item[0])))
+    entries = [(_value_text(_exact(value)), total) for value, total in values]
     listed: list[tuple[str | None, int]] = [*entries, *([(None, found.empty)] if found.empty else [])]
     if found.over or len(listed) > max_options:
         log.warning('datatables_too_many_options', extra={'column': column.name, 'max_options': max_options})
@@ -178,17 +199,24 @@ def option_lists(
     (PRD-R8). A key not in it has ``count`` equal to ``total``."""
     lists: dict[str, list[PaneOption]] = {}
     for key, column in panes.items():
-        found = kept[column.name]
-        if found.entries is None:
+        entries = kept[column.name].entries
+        if entries is None:
             continue
-        if key not in counted:
-            lists[key] = [_option(value, total, total) for value, total in found.entries]
-            continue
-        counts = counted[key].entries
-        if counts is not None:
-            by_value = dict(counts)
-            lists[key] = [_option(value, total, by_value.get(value, 0)) for value, total in found.entries]
+        options = _pane_options(entries, counted.get(key))
+        if options is not None:
+            lists[key] = options
     return PaneLists(options=lists) if lists else None
+
+
+def _pane_options(entries: Sequence[tuple[str | None, int]], counts: KeptList | None) -> list[PaneOption] | None:
+    """One pane's options from its list's ``entries``: each ``count`` its ``total`` without ``counts``, else from
+    them, 0 for a value they do not hold; None when the counts were over the cap."""
+    if counts is None:
+        return [_option(value, total, total) for value, total in entries]
+    if counts.entries is None:
+        return None
+    by_value = dict(counts.entries)
+    return [_option(value, total, by_value.get(value, 0)) for value, total in entries]
 
 
 def _option(value: str | None, total: int, count: int) -> PaneOption:
@@ -210,8 +238,11 @@ def last_pane_apart[C](request: Plan, built: Sequence[tuple[Filter | Group, C]])
     if request.last_pane is None:
         return None
     key, node = request.last_pane
-    selection = next(clause for each, clause in built if each is node)
-    return key, selection, [clause for each, clause in built if each is not node]
+    selection: list[C] = []
+    others: list[C] = []
+    for each, clause in built:
+        (selection if each is node else others).append(clause)
+    return key, selection[0], others
 
 
 def _exact(value: object) -> object:
