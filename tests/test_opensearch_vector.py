@@ -49,6 +49,7 @@ from opensearchpy import AsyncOpenSearch
 from opensearchpy import OpenSearch
 from opensearchpy.exceptions import AuthorizationException
 from opensearchpy.exceptions import NotFoundError
+from opensearchpy.exceptions import TransportError
 import pytest
 
 from datatables_backend import Column
@@ -870,7 +871,7 @@ def object_paths(mapping: Mapping[str, Any], prefix: str = '') -> list[str]:
 
 
 def field_caps_of(tree: Mapping[str, Any], fields: Sequence[str]) -> dict[str, Any]:
-    """The `field_caps` answer (`include_unmapped`) for ``fields`` of the indices whose mappings ``tree`` holds by
+    """The `field_caps` answer (`include_unmapped`) for the patterns among ``fields`` (`chunks*`) of the indices whose mappings ``tree`` holds by
     index, as `get_mapping` would give them: a field's type `nested`, or `object` for an object without a `type`, or
     `unmapped`; an entry by type lists its `indices` only when the indices differ, as the engines answer (MEASURED on
     OpenSearch 3.10.0 and 2.19.7, Elasticsearch 9.5.7 and 8.19.26, #601's spike)."""
@@ -2384,9 +2385,21 @@ FITTING_TREE = {'docs-1': mapping_tree(NESTED_FIELD, (NESTED,), knn_mapping())}
         ),
         pytest.param(opensearch_info('2.19.9'), False, ('2.19.9', '3.5.0'), id='2.19.9-too'),
         pytest.param(opensearch_info('3.5.0'), True, None, id='3.5.0-the-first-measured-right'),
-        pytest.param(None, False, ('not read', '3.5.0'), id='a-client-without-info'),
-        pytest.param(REFUSAL, False, ('not read', '3.5.0'), id='a-refused-info'),
-        pytest.param({'version': {'number': 'x'}}, False, ('not read', '3.5.0'), id='an-unreadable-answer'),
+        pytest.param(None, False, ('no info()', '3.5.0'), id='a-client-without-info'),
+        pytest.param(REFUSAL, False, ('403', 'cluster:monitor/main', '3.5.0'), id='a-refused-info'),
+        pytest.param(
+            TransportError(404, 'not found', {}),
+            False,
+            ('does not serve', '3.5.0'),
+            id='an-info-the-server-does-not-serve',
+        ),
+        pytest.param(
+            {'version': {'distribution': 'opensearch', 'number': 'x'}},
+            False,
+            ('not read', '3.5.0'),
+            id='an-unreadable-number',
+        ),
+        pytest.param(opensearch_info('3.5-SNAPSHOT'), True, None, id='a-version-without-a-patch'),
     ],
 )
 async def test_nested_vectors_on_opensearch_before_3_5_logs_that_a_filter_finds_no_row(
@@ -2420,3 +2433,28 @@ def test_the_version_is_read_only_for_nested_vectors_on_opensearch():
     dotted = Mapped(FITTING, tree={'docs-1': mapping_tree(NESTED_FIELD, (), knn_mapping())})
     assert nested_check_table().check_vector_search_sync(cast('Any', dotted)) is True
     assert (plain.infos, dotted.infos) == (0, 0)
+
+
+def test_another_error_of_info_is_raised():
+    """PRD-D26 (#615's re-review): only a refusal (403) or an `info()` the server does not serve (404) is "not read";
+    any other failure raises, as every other call of the check does. Catches every error of `info()` swallowed."""
+    searched = nested_check_table(nested_vectors=NESTED)
+    failing = Mapped(FITTING, tree=FITTING_TREE, info=TransportError(500, 'boom', {}))
+    with pytest.raises(TransportError):
+        searched.check_vector_search_sync(cast('Any', failing))
+
+
+def test_nested_vectors_whose_path_field_caps_does_not_answer_is_unchecked_and_says_so(
+    caplog: pytest.LogCaptureFixture,
+):
+    """PRD-D26 (#615's re-review): an index that maps the vector field maps its path, so a `field_caps` answer
+    without an entry for the outermost object field (as OpenSearch 3.10.0 answers `fields=chunks` asked without a
+    pattern) leaves the path unchecked under `nested_vectors`: False with one WARNING naming the index, not True.
+    Catches a path the answer leaves out passed as a fit."""
+    searched = nested_check_table(nested_vectors=NESTED)
+    caplog.set_level(logging.DEBUG, logger='datatables_backend')
+    unanswered = Mapped(FITTING, tree={'docs-1': {'mappings': {'properties': {}}}})
+    assert searched.check_vector_search_sync(cast('Any', unanswered)) is False
+    told = [record.getMessage() for record in caplog.records]
+    assert len(told) == 1, told
+    assert 'docs-1' in told[0], told

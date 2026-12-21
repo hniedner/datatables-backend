@@ -723,7 +723,8 @@ or no dimension (a trained model's), where `distance` or `dimensions` is not che
 call, which needs the privilege `indices:admin/mappings/fields/get` on OpenSearch and `view_index_metadata` on
 Elasticsearch; for a dotted field also a client without `field_caps`, and a refusal of that call, which needs
 `indices:data/read/field_caps` on OpenSearch and `view_index_metadata` or `read` on Elasticsearch, as `check_mapping`
-does. It returns `False` exactly when it logged a WARNING (PRD-D25).
+does; and with `nested_vectors` on OpenSearch a server before 3.5.0 (below) or a version it could not read through
+`info()`, which needs `cluster:monitor/main`. It returns `False` exactly when it logged a WARNING (PRD-D25).
 
 ### Fused with a full-text ranking
 

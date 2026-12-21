@@ -745,7 +745,9 @@ every index, through the client's `field_caps` when it has one (logging that the
 OpenSearch a nested field on the path without `nested_vectors` naming it, whose requests find no row without an
 error, raises, and so does `nested_vectors` naming a field that is not nested, which OpenSearch refuses; on
 Elasticsearch, which answers either way, each logs a WARNING. A nested field inside another nested field is not
-supported and raises.
+supported and raises. With `nested_vectors` on OpenSearch the check reads the server's version through the client's
+`info()` and logs a WARNING before 3.5.0 (section 5), and one naming why when it cannot read it: a client without
+`info()`, a server that does not serve it, a refusal (naming `cluster:monitor/main`) or an answer without a version.
 
 - **Reason:** A search by meaning whose vectors live in the table's own database can apply the request's filters inside
   the neighbour search, where a list of keys from outside (PRD-F48) can leave a short page while more rows match further

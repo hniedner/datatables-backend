@@ -2770,8 +2770,8 @@ async def test_the_vector_check_reads_the_nested_mapping_on_the_cluster(
     tables fit the mapping (True), and a table of `chunks.embedding` without `nested_vectors` is the finding the
     recording tests pin: on OpenSearch a `SchemaError` naming `nested_vectors='chunks'`, on Elasticsearch False with one
     WARNING. Before OpenSearch 3.5.0 the nested tables return False, the version's WARNING (PRD-D26's stated limit).
-    Catches a `field_caps` or `info()` answer the cluster shapes otherwise than the recording tests assume (the nested
-    type under `properties`), and a call of either the client refuses."""
+    Catches a `field_caps` or `info()` answer the cluster shapes otherwise than the recording tests assume (an object
+    field answered under a pattern only), and a call of either the client refuses."""
     fits = not NESTED_FILTERS_FAIL
     assert nested_table().check_vector_search_sync(nested_client) is fits
     assert await nested_table().check_vector_search(async_client) is fits
