@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from typing import override
 
 from sqlalchemy import BigInteger
+from sqlalchemy import Float
 from sqlalchemy import String
 from sqlalchemy import bindparam
 from sqlalchemy import cast as sql_cast
@@ -18,6 +19,8 @@ from sqlalchemy import select
 from sqlalchemy import true
 from sqlalchemy.types import UserDefinedType
 
+from ..protocol import SchemaError
+
 if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
     from sqlalchemy.sql import Select
@@ -25,13 +28,18 @@ if TYPE_CHECKING:
 
     from ..columns import Distance
     from ..columns import VectorSearch
+    from .running import Waits
+    from .stored import Expr
     from .vector import Nearest
+    from .vector import Query
 
 #: Each request's own number in the statements that carry its query vector (``fresh_condition``), counted from a random
 #: start so that processes behind one pooler, which may share a prepared statement by its text, do not repeat each other
 _REQUESTS = itertools.count(secrets.randbits(62))
 #: pgvector's operator of each distance (PRD-D25)
 _DISTANCE_OPERATORS: dict[Distance, str] = {'cosine': '<=>', 'l2': '<->', 'inner_product': '<#>'}
+#: The bound parameter of a query vector, as pgvector reads it in text (PRD-F49)
+QUERY_VECTOR = 'dtb_query_vector'
 
 
 class PGVector(UserDefinedType[object]):
@@ -62,6 +70,24 @@ def pgvector_names(declaration: VectorSearch, dialect: Dialect) -> tuple[str, st
     return f'{schema}.{declaration.vector_type}', f'OPERATOR({schema}.{operator})'
 
 
+def distance(query: Query, vectors: Expr, dialect: Dialect) -> tuple[ColumnElement[float], str]:
+    """The distance of a row's vector, ``vectors``, to the query vector by the declared distance's operator, and
+    pgvector's type it is computed in (``pgvector_names``): the vector bound as text, ``QUERY_VECTOR``, and cast to that
+    type (under ``vector_type='halfvec'`` the column too, both to ``halfvec(dimensions)``: decision 029)."""
+    declaration, floats = query
+    text = '[' + ','.join(map(repr, floats)) + ']'
+    vector_type, operator = pgvector_names(declaration, dialect)
+    column: Expr = vectors
+    compared = PGVector(vector_type)
+    if declaration.vector_type == 'halfvec':
+        compared = PGVector(f'{vector_type}({declaration.dimensions})')
+        column = sql_cast(vectors, compared)
+    computed = column.op(operator, return_type=Float())(
+        sql_cast(bindparam(QUERY_VECTOR, text, type_=String()), compared)
+    )
+    return computed, vector_type
+
+
 def scan_settings(vector_type: str) -> Select[str | None, str | None, str, str, bool]:
     """pgvector's iterative-scan settings (PRD-C21), the role the app logged in as (whose settings apply at login, also
     after a `SET ROLE`) and the database, read where an index's draw comes back short. `current_setting(name, true)` is
@@ -90,6 +116,16 @@ def scans_off(nearest: Nearest, found: int, settings: tuple[str | None, str | No
         'cosine) also shorten the answer; with the setting on, such a short answer is kept and logged. Neither setting '
         'exists before pgvector 0.8.0: an older pgvector needs an upgrade to 0.8.0 or later.'
     )
+
+
+async def check_scans(waits: Waits, nearest: Nearest, found: int) -> None:
+    """Raises ``SchemaError`` for an index's draw of fewer than ``top_k`` rows (PRD-C21) with neither of pgvector's
+    iterative scans on, or neither known (pgvector before 0.8.0), as a scan under a filter then stops at its candidate
+    list. With one scan on and the other off the rows are kept, as which index answered is not known. The settings are
+    read on the draw's own connection, beside a vector cast (``scan_settings``)."""
+    hnsw, ivfflat, role, database, _ = (await waits.execute(scan_settings(nearest.vector_type), beside=True)).one()
+    if all(setting in (None, 'off') for setting in (hnsw, ivfflat)):
+        raise SchemaError(scans_off(nearest, found, (hnsw, ivfflat), (role, database)))
 
 
 def scans_fix(settings: tuple[str | None, str | None], connected: tuple[str, str], vector_type: str) -> str:

@@ -10,9 +10,9 @@ from __future__ import annotations
 from collections.abc import Collection
 from collections.abc import Mapping
 from collections.abc import Sequence
-from collections.abc import Sized
 from dataclasses import dataclass
 from dataclasses import replace
+from functools import cached_property
 import logging
 from typing import TYPE_CHECKING
 from typing import SupportsFloat
@@ -31,11 +31,15 @@ from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import and_
 from sqlalchemy import any_
+from sqlalchemy import asc
 from sqlalchemy import bindparam
 from sqlalchemy import cast as sql_cast
+from sqlalchemy import desc
 from sqlalchemy import func
 from sqlalchemy import literal
 from sqlalchemy import not_
+from sqlalchemy import nulls_first
+from sqlalchemy import nulls_last
 from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy.engine import Connection
@@ -46,14 +50,12 @@ from sqlalchemy.sql import Select
 from sqlalchemy.sql.elements import TextClause  # noqa: TC002  # run time, as Column
 
 from ._lists import MAX_OPTIONS
-from ._lists import Counted
 from ._lists import Listing
 from ._lists import check_max_options
 from ._lists import check_options
 from ._lists import check_searchbuilder_options
 from ._lists import counts_asked
 from ._lists import extension_lists
-from ._lists import kept_list
 from ._lists import last_pane_apart
 from ._lists import listing
 from ._lists import option_lists
@@ -93,13 +95,11 @@ from ._sqlalchemy.lists import Counts
 from ._sqlalchemy.lists import Held
 from ._sqlalchemy.lists import Listed
 from ._sqlalchemy.lists import over_cap
-from ._sqlalchemy.lists import whole_count
-from ._sqlalchemy.pgvector import PGVector
+from ._sqlalchemy.lists import read_counted
+from ._sqlalchemy.lists import read_list
+from ._sqlalchemy.pgvector import check_scans
+from ._sqlalchemy.pgvector import distance
 from ._sqlalchemy.pgvector import fresh_condition
-from ._sqlalchemy.pgvector import pgvector_names
-from ._sqlalchemy.pgvector import scan_settings
-from ._sqlalchemy.pgvector import scans_fix
-from ._sqlalchemy.pgvector import scans_off
 from ._sqlalchemy.ranked import RankedKey
 from ._sqlalchemy.ranked import key_kind
 from ._sqlalchemy.ranked import ranked_key
@@ -119,7 +119,6 @@ from ._sqlalchemy.stored import stored_type
 from ._sqlalchemy.vector import LOST_ROWS
 from ._sqlalchemy.vector import NEAREST_KEYS
 from ._sqlalchemy.vector import QUERY_TEXT
-from ._sqlalchemy.vector import QUERY_VECTOR
 from ._sqlalchemy.vector import Nearest
 from ._sqlalchemy.vector import Query
 from ._sqlalchemy.vector import TextQuery
@@ -127,13 +126,7 @@ from ._sqlalchemy.vector import child_draws
 from ._sqlalchemy.vector import log_short
 from ._sqlalchemy.vector import own_draws
 from ._sqlalchemy.vector import without_collation
-from ._sqlalchemy.vector_check import PGVECTOR_EXTENSION
-from ._sqlalchemy.vector_check import VECTOR_COLUMN
-from ._sqlalchemy.vector_check import VECTOR_INDEXES
-from ._sqlalchemy.vector_check import VECTOR_ON_PATH
-from ._sqlalchemy.vector_check import column_findings
-from ._sqlalchemy.vector_check import index_findings
-from ._sqlalchemy.vector_check import relation_name
+from ._sqlalchemy.vector_check import check_vector
 from .cache import AsyncTotalStore
 from .cache import KeptList
 from .cache import OptionsCache
@@ -159,11 +152,9 @@ from .rows import check_row_hooks
 
 # Annotations only; the asyncio ones need greenlet, which a sync-only install may not have
 if TYPE_CHECKING:
-    from sqlalchemy.engine import Row
     from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.elements import ColumnElement
-    from sqlalchemy.sql.expression import ColumnClause
 
     from .columns import ColumnType
 
@@ -180,6 +171,11 @@ type SyncSource = Session | Connection
 #: The databases that order NULL as the lowest value themselves. MySQL and SQL Server take no NULLS FIRST or NULLS
 #: LAST; every other database is told where NULL goes
 _NULL_IS_LOWEST = frozenset({'mysql', 'mariadb', 'mssql', 'sqlite'})
+#: A term of the order by its direction, descending or not: how it is written, and where NULL goes so that it is the
+#: lowest value (``_by``)
+_TERMS = {False: (asc, nulls_first), True: (desc, nulls_last)}
+#: How a SearchBuilder group joins its items' conditions, by its logic
+_JOINED = {'AND': and_, 'OR': or_}
 
 
 #: How the list meets the key column, the list, and the start and the length of the page cut from its rows
@@ -245,7 +241,7 @@ class _Statements:
     #: its list, each with a second count, the rows under the whole request (the pane ``searchPanesLast`` names
     #: leaving out its own selection in its own list): the totals and the counts of PRD-R8 in one statement, so an
     #: entry's count is its own group's whatever spelling a collation groups by. With a query vector the second count
-    #: is within a draw's keys, bound as ``NEAREST_KEYS``. Read only when the request asks for counts
+    #: is within a draw's keys, bound as ``NEAREST_KEYS``. Built only when the request asks for counts, else empty
     counts: dict[str, Counts]
     #: The statements of the own list of each column whose list the answer carries (PRD-R8), by the column's name
     plain: dict[str, Listed]
@@ -258,6 +254,32 @@ class _Statements:
     #: With a query vector and a selection in the pane ``searchPanesLast`` names: that pane's key and its own draw,
     #: taken without its selection, whose keys its counts take (PRD-R8). Drawn only when its counts are read
     last_nearest: tuple[str, Nearest] | None = None
+
+
+@dataclass(frozen=True)
+class _Filters:
+    """A request's filters as conditions, built before any statement runs (``_filters``)."""
+
+    request: Plan
+    #: The base filter and the scope, those that are set
+    limits: list[Limit]
+    #: The declared columns of the rows under ``limits`` alone
+    limited: RowsSelect
+    #: The plan's conditions, each beside the node of the plan it was built from (``_conditions``)
+    built: list[tuple[Filter | Group, ColumnElement[bool]]]
+    #: The ranked list's condition, none without one (PRD-F48), and how the list meets the key column
+    listed: list[ColumnElement[bool]]
+    key: RankedKey | None
+
+    @cached_property
+    def conditions(self) -> list[ColumnElement[bool]]:
+        """Every condition of the request: the plan's, then the ranked list's."""
+        return [*(condition for _, condition in self.built), *self.listed]
+
+    @cached_property
+    def rows(self) -> RowsSelect:
+        """The rows under every limit and every condition."""
+        return self.limited.where(*self.conditions)
 
 
 class SQLTable:
@@ -350,8 +372,9 @@ class SQLTable:
         check_options(self._columns, self._describe, self._unlistable)
         self._tie_breakers = tie_breakers_of(self._columns, source, unique_key)
         self._child: ChildVectors | None = _check_child_vectors(child_vectors, vector_search, self._tie_breakers[0])
-        vectors = source if self._child is None else self._child.source
-        self._vector_search: VectorSearch | None = checked_vector_search(vector_search, vectors)
+        #: Where the vector column is: the source, or the child table of child vectors (PRD-D26)
+        self._vectors: FromClause = source if self._child is None else self._child.source
+        self._vector_search: VectorSearch | None = checked_vector_search(vector_search, self._vectors)
         self._full_text: TextQuery | None = full_text_query(full_text_search, self._vector_search)
 
     async def fetch(  # noqa: PLR0913  # public method: two positional arguments, every option keyword-only with a default
@@ -477,7 +500,8 @@ class SQLTable:
                 the search_path does not find it), a vector column that does not exist or is no ``vector`` of
                 ``dimensions``, or neither iterative scan on.
         """
-        return await self._check_vector(AsyncSQL(source, self._source))
+        vectors = self._vectors, self._child is not None
+        return await check_vector(AsyncSQL(source, self._source), self._vector_search, vectors)
 
     def check_vector_search_sync(self, source: SyncSource) -> bool:
         """``check_vector_search`` for a ``Session`` or ``Connection``.
@@ -489,113 +513,8 @@ class SQLTable:
             TypeError: as ``check_vector_search`` raises it.
             SchemaError: as ``check_vector_search`` raises it.
         """
-        return drive(self._check_vector(SyncSQL(source, self._source)))
-
-    async def _check_vector(self, waits: Waits) -> bool:
-        """``check_vector_search`` and its sync form, written once (PRD-D25): every finding is gathered, the WARNINGs
-        logged, then the errors raised as one."""
-        declaration = self._vector_search
-        if declaration is None:
-            raise TypeError(
-                'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
-                'dimensions) to SQLTable, or do not call it.'
-            )
-        dialect = dialect_of(waits.source, self._source)
-        if dialect.name != 'postgresql':
-            raise SchemaError(
-                f'vector_search needs PostgreSQL with pgvector, and this table reads a {dialect.name} database: '
-                'search by meaning runs on PostgreSQL only.'
-            )
-        errors, warnings = await self._vector_findings(waits, dialect)
-        for warning in warnings:
-            log.warning('datatables_vector_search_check: %s', warning, extra={'vector_field': declaration.field})
-        if errors:
-            raise SchemaError(
-                f'vector_search on the column {declaration.field} cannot be answered: ' + ' '.join(errors)
-            )
-        return not warnings
-
-    async def _vector_findings(self, waits: Waits, dialect: Dialect) -> tuple[list[str], list[str]]:
-        """The errors and the WARNINGs of ``check_vector_search``: the extension, then, with it installed, the settings,
-        read beside a cast to its type in its own schema, and the column."""
-        errors: list[str] = []
-        warnings: list[str] = []
-        installed = (await waits.execute(PGVECTOR_EXTENSION, beside=True)).one_or_none()
-        if installed is None:
-            return ['pgvector is not installed in this database: run CREATE EXTENSION vector; (0.8.0 or later).'], []
-        version, schema = cast('tuple[str, str]', tuple(installed))
-        older = await self._check_extension(waits, (version, schema), errors)
-        installed_type = f'{dialect.identifier_preparer.quote_schema(schema)}.vector'
-        hnsw, ivfflat, role, database, _ = (await waits.execute(scan_settings(installed_type), beside=True)).one()
-        if not older and all(setting in (None, 'off') for setting in (hnsw, ivfflat)):
-            vector_type = pgvector_names(cast('VectorSearch', self._vector_search), dialect)[0]
-            errors.append(scans_fix((hnsw, ivfflat), (role, database), vector_type))
-        await self._check_column(waits, (hnsw, ivfflat), dialect, (errors, warnings))
-        return errors, warnings
-
-    async def _check_extension(self, waits: Waits, installed: tuple[str, str], errors: list[str]) -> bool:
-        """The extension's findings (PRD-D25): its version, and its schema against ``extension_schema``, or, with none
-        declared, whether the search_path finds its type. True for a version before 0.8.0, which has neither iterative
-        scan, so that only the upgrade is asked for."""
-        version, schema = installed
-        declared = cast('VectorSearch', self._vector_search).extension_schema
-        older = tuple(int(part) for part in version.split('.')[:2]) < (0, 8)
-        if older:
-            errors.append(
-                f'pgvector {version} is installed, and vector_search needs 0.8.0 or later, whose iterative scans keep '
-                'an answer above max_exact_rows whole: install a newer pgvector, run ALTER EXTENSION vector UPDATE; '
-                'and enable hnsw.iterative_scan.'
-            )
-        if declared is not None and declared != schema:
-            errors.append(
-                f'pgvector is installed in the schema {schema}, and extension_schema declares {declared}: declare '
-                f'extension_schema={schema!r}.'
-            )
-        if (
-            declared is None
-            and cast('str | None', (await waits.execute(VECTOR_ON_PATH, beside=True)).scalar_one()) is None
-        ):
-            errors.append(
-                f'pgvector is installed in the schema {schema}, which the search_path does not reach: declare '
-                f'extension_schema={schema!r}, or add the schema to the search_path.'
-            )
-        return older
-
-    async def _check_column(
-        self,
-        waits: Waits,
-        settings: tuple[str | None, str | None],
-        dialect: Dialect,
-        findings: tuple[list[str], list[str]],
-    ) -> None:
-        """The vector column's findings (PRD-D25): that it exists and is of a type ``vector_type`` takes, of
-        ``dimensions``, and the
-        indexes on it, read from the catalogue where the table's source is a table; any other source is one WARNING."""
-        errors, warnings = findings
-        declaration = cast('VectorSearch', self._vector_search)
-        source = self._source if self._child is None else self._child.source
-        if not isinstance(source, Table):
-            named = "the table's source" if self._child is None else 'the child table of child_vectors'
-            warnings.append(
-                f"{named} is no Table but a join, a select or an alias, so the vector column's type and its index "
-                'are not checked.'
-            )
-            return
-        name = relation_name((source.schema, source.name), await waits.running(cast('FromClause', source)), dialect)
-        column = cast('ColumnClause[object]', source.c[declaration.field]).name
-        found = (await waits.execute(VECTOR_COLUMN.params(relation=name, column=column), beside=True)).one_or_none()
-        error, warning = column_findings(name, column, found, declaration)
-        if error is not None:
-            errors.append(error)
-            return
-        if warning is not None:
-            warnings.append(warning)
-            return
-        if cast('Row[str, str, int, str]', found)[3] not in ('r', 'p'):
-            warnings.append(f'{name} is no table but a view or another relation, so the index is not checked.')
-            return
-        indexes = (await waits.execute(VECTOR_INDEXES.params(relation=name, column=column), beside=True)).all()
-        warnings.extend(index_findings(column, declaration, indexes, settings))
+        vectors = self._vectors, self._child is not None
+        return drive(check_vector(SyncSQL(source, self._source), self._vector_search, vectors))
 
     def _query_vector(self, vector: object, ranked: object, source: AsyncSource | SyncSource) -> Query | None:
         """The app's query vector as floats, with the table's declaration (PRD-F49): the app's mistakes first, the
@@ -644,18 +563,28 @@ class SQLTable:
         filtered, bounded = bounded_count(counted, self._bound, filters=not statements.unfiltered)
         if (refusal := too_many_rows(params, total, filtered, params.max_length, bounded)) is not None:
             return await self._with_lists(refusal, waits, lists, statements.plain, {})
-        # A `start` at or past a count taken here is the empty page (PRD-C3): its statement would sort every matching
-        # row to skip them all. A stored total may be from before rows were added, so its page still runs.
-        counted_here = not statements.unfiltered or self._total_cache is None or statements.all_rows
-        past_the_end = counted_here and not bounded and params.start >= filtered
-        page = statements.page
-        rows: Sequence[Mapping[str, object]] = (
-            () if page is None or past_the_end else await self._page(waits, page, statements, drawn)
-        )
+        rows = await self._rows(waits, statements, (params.start, filtered, bounded), drawn)
         response = self._response(params, total, filtered, rows)
         response.recordsFilteredBounded = bounded
-        response.searchPanes, kept = await self._option_lists(params, waits, statements, lists.panes, drawn)
+        response.searchPanes, kept = await self._option_lists(waits, statements, lists.panes, drawn)
         return await self._with_lists(response, waits, lists, statements.plain, kept)
+
+    async def _rows(
+        self, waits: Waits, statements: _Statements, counted: tuple[int, int, bool | None], drawn: Sequence[object]
+    ) -> Sequence[Mapping[str, object]]:
+        """The rows of the page from ``start``, with the filtered count and whether it is bounded (``counted``). A
+        ``start`` at or past a count taken here is the empty page (PRD-C3): its statement would sort every matching row
+        to skip them all. A stored total may be from before rows were added, so its page still runs."""
+        start, filtered, bounded = counted
+        past_the_end = not bounded and start >= filtered and self._counted_here(statements)
+        page = statements.page
+        if page is None or past_the_end:
+            return ()
+        return await self._page(waits, page, statements, drawn)
+
+    def _counted_here(self, statements: _Statements) -> bool:
+        """Whether the request's filtered count is taken here, not read as the stored total (PRD-C8)."""
+        return not statements.unfiltered or self._total_cache is None or statements.all_rows
 
     async def _page(
         self, waits: Waits, page: RowsSelect, statements: _Statements, drawn: Sequence[object]
@@ -708,7 +637,9 @@ class SQLTable:
         beside: _Beside,
     ) -> _Statements:
         """Every statement of the request, built before any runs: a bad filter never leaves a half-run query. Beside
-        the request come the app's ranked list and its query vector, either or neither.
+        the request come the app's ranked list and its query vector, either or neither: the filters (``_filters``),
+        the counts (``_counted``), the page (``_page_of``) and, when the request asks for them, the panes' counts
+        (``_pane_counts``).
 
         Raises:
             InvalidFilterError: the one of the user's mistakes that decides the answer, from the plan or from the
@@ -717,63 +648,28 @@ class SQLTable:
         ranked, vector, text = beside
         mistakes = Mistakes()
         request = plan(params, self._columns, self._describe, mistakes, ranked)
-        total = select(func.count()).select_from(self._source)
         limits = self._limits(scope)
-        total = total.where(*limits)
-
         limited = select(*(self._sql(column).label(column.name) for column in self._columns)).select_from(self._source)
-        limited = limited.where(*limits)
-        # The ranked list is a filter as any other, under every count (PRD-F48), bound in the stored type
-        key = None if request.ranked is None else ranked_key(self._tie_breakers[0], dialect)
-        listed = [] if key is None else [key.column.in_([key.bound(each) for each in request.ranked or ()])]
-        built = self._conditions(request, dialect, mistakes)
-        conditions = [*(condition for _, condition in built), *listed]
-        filtered_rows = limited.where(*conditions)
+        filters = self._filters(request, limits, limited.where(*limits), dialect, mistakes)
         with mistakes.part():
             check_query_text(text)
         mistakes.raise_first()
-        # A bounded count reads at most one match past the bound (PRD-C20)
-        counted = filtered_rows if self._bound is None or not conditions else filtered_rows.limit(self._bound + 1)
-        filtered = select(func.count()).select_from(counted.subquery())
+        total, filtered = self._counted(filters)
         # All rows are asked for at most the maximum: the filtered count, run first, refuses any more (PRD-P13)
         all_rows = params.length == ALL_ROWS
+        narrows = bool(filters.conditions) or vector is not None
         length = params.max_length if all_rows else params.length
-        filters = bool(conditions) or vector is not None
-        length = bounded_length(length, params.start, self._bound, filters=filters)
-        window = (params.start, length)
-        if vector is None:
-            nearest = None
-            page, ranking = self._paged(filtered_rows, request, dialect, window, key)
-        else:
-            nearest, page = self._nearest(vector, filtered_rows, request, dialect, window)
-            nearest = self._with_text(nearest, filtered_rows, dialect, text)
-            ranking = None
-        apart = last_pane_apart(request, built)
-        last_key = None if apart is None else apart[0]
-        without_last = conditions if apart is None else [*apart[2], *listed]
-        # With a query vector the counts are taken within a draw's keys (PRD-R8): the request's, and in the list of
-        # the pane `searchPanesLast` names, the pane's own draw without its selection
-        within = [] if vector is None else [self._in_draw(dialect)]
-        last_nearest = None
-        if vector is not None and last_key is not None and last_key in lists.panes:
-            last_rows = limited.where(*without_last)
-            last_draw = self._nearest(vector, last_rows, request, dialect, (0, 0))[0]
-            last_nearest = last_key, self._with_text(last_draw, last_rows, dialect, text)
-        counts = {
-            key: (
-                column,
-                *self._counted_list(
-                    column, limits, [*(without_last if key == last_key else conditions), *within], dialect
-                ),
-            )
-            for key, column in lists.panes.items()
-        }
+        length = bounded_length(length, params.start, self._bound, filters=narrows)
+        page, ranking, nearest = self._page_of(filters, dialect, (params.start, length), (vector, text))
+        # The panes' counts are built only for a request that asks for them (PRD-R8)
+        asked = counts_asked(params, filtered=narrows)
+        counts, last_nearest = self._pane_counts(filters, dialect, lists.panes, (vector, text)) if asked else ({}, None)
         plain = self._plain(lists.columns(refused=False), scope, dialect)
         return _Statements(
             total,
             filtered,
             page,
-            unfiltered=not filters,
+            unfiltered=not narrows,
             all_rows=all_rows,
             counts=counts,
             plain=plain,
@@ -782,44 +678,129 @@ class SQLTable:
             last_nearest=last_nearest,
         )
 
+    def _filters(
+        self, request: Plan, limits: list[Limit], limited: RowsSelect, dialect: Dialect, mistakes: Mistakes
+    ) -> _Filters:
+        """The request's filters over ``limited``, the rows under ``limits``: the ranked list's, a filter as any other
+        under every count (PRD-F48), bound in the stored type, and the plan's (``_conditions``)."""
+        key = None if request.ranked is None else ranked_key(self._tie_breakers[0], dialect)
+        listed: list[ColumnElement[bool]] = (
+            [] if key is None else [key.column.in_([key.bound(each) for each in request.ranked or ()])]
+        )
+        return _Filters(request, limits, limited, self._conditions(request, dialect, mistakes), listed, key)
+
+    def _counted(self, filters: _Filters) -> tuple[Select[int], Select[int]]:
+        """The statements of ``recordsTotal``, under the limits, and of ``recordsFiltered``: a bounded count reads at
+        most one match past the bound (PRD-C20)."""
+        total = select(func.count()).select_from(self._source)
+        rows = filters.rows
+        counted = rows if self._bound is None or not filters.conditions else rows.limit(self._bound + 1)
+        return total.where(*filters.limits), select(func.count()).select_from(counted.subquery())
+
+    def _page_of(
+        self, filters: _Filters, dialect: Dialect, window: tuple[int, int], query: tuple[Query | None, str | None]
+    ) -> tuple[RowsSelect | None, _Ranking | None, Nearest | None]:
+        """The page's statement, None for a page of no row (``_paged``); with a query vector its draw (``_nearest``),
+        with the text half of a query text (``_with_text``), and a page that finds the draw's keys through
+        ``_in_draw``: in the draw's order with the key last, under an applied order in it with its own window
+        (PRD-F49, PRD-O10)."""
+        vector, text = query
+        if vector is None:
+            return *self._paged(filters, dialect, window), None
+        rows, request = filters.rows, filters.request
+        nearest = self._nearest(vector, rows, request, dialect, window)
+        start, length = window
+        page = None
+        if length:
+            keyed = rows.where(self._in_draw(dialect))
+            key = ranked_key(self._tie_breakers[0], dialect, 'query_vector').column.label(_RANKED_KEY)
+            page = (
+                self._ordered(keyed, request, dialect).offset(start).limit(length)
+                if request.order
+                else keyed.add_columns(key)
+            )
+        return page, None, self._with_text(nearest, rows, dialect, text)
+
+    def _pane_counts(
+        self,
+        filters: _Filters,
+        dialect: Dialect,
+        panes: Mapping[str, Column],
+        query: tuple[Query | None, str | None],
+    ) -> tuple[dict[str, Counts], tuple[str, Nearest] | None]:
+        """The statements of each pane's list with its counts (``_counted_list``, ``_Statements.counts``), and with a
+        query vector and a selection in the pane ``searchPanesLast`` names, that pane's own draw (``_last_draw``). The
+        pane's counts are taken without its selection (``last_pane_apart``), and with a query vector the counts are
+        taken within a draw's keys (PRD-R8)."""
+        apart = last_pane_apart(filters.request, filters.built)
+        last_key, without_last = (
+            (None, filters.conditions) if apart is None else (apart[0], [*apart[2], *filters.listed])
+        )
+        within = [] if query[0] is None else [self._in_draw(dialect)]
+        counts = {
+            key: (
+                column,
+                *self._counted_list(
+                    column,
+                    filters.limits,
+                    [*(without_last if key == last_key else filters.conditions), *within],
+                    dialect,
+                ),
+            )
+            for key, column in panes.items()
+        }
+        return counts, self._last_draw(filters, dialect, panes, query, (last_key, without_last))
+
+    def _last_draw(
+        self,
+        filters: _Filters,
+        dialect: Dialect,
+        panes: Mapping[str, Column],
+        query: tuple[Query | None, str | None],
+        last: tuple[str | None, list[ColumnElement[bool]]],
+    ) -> tuple[str, Nearest] | None:
+        """With a query vector and a selection in the pane ``searchPanesLast`` names, ``last`` (its key and every other
+        condition), that pane's key and its own draw, taken without its selection, whose keys its counts take (PRD-R8).
+        Drawn only when its counts are read."""
+        (vector, text), (key, without_last) = query, last
+        if vector is None or key is None or key not in panes:
+            return None
+        rows = filters.limited.where(*without_last)
+        drawn = self._nearest(vector, rows, filters.request, dialect, (0, 0))
+        return key, self._with_text(drawn, rows, dialect, text)
+
     def _nearest(
         self, vector: Query, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int]
-    ) -> tuple[Nearest, RowsSelect | None]:
+    ) -> Nearest:
         """A query vector's draw (``Nearest``) over ``rows``, the rows under the base filter, the scope and the
         conditions it is drawn under (the request's, or the pane ``searchPanesLast`` names without its selection:
-        PRD-R8), and the page's statement over them, None for a page of no row (PRD-F49, PRD-C21, PRD-O10, decision
-        029).
+        PRD-R8; PRD-F49, PRD-C21, PRD-O10, decision 029). The page over it is ``_page_of``'s.
 
-        Both draws compute the distance to the vector, bound as text and cast to pgvector's type (under
-        ``vector_type='halfvec'`` the column too, both to ``halfvec(dimensions)``: decision 029), and keep the rows
-        whose distance is a number: neither NULL nor NaN (a zero vector under cosine), which sorts above every number.
-        The exact draw computes it for every row the filters leave in a ``MATERIALIZED`` CTE, which no index can
-        order, and sorts them; the other orders by the distance alone, the index's own operator ascending, takes
-        ``top_k`` and ranks them, since an index returns rows slightly out of distance order (``own_draws``). Under
-        child vectors both draw the rows' child rows, joined on the key, and group them to rows, the other taking
-        ``max_exact_rows`` child rows (``child_draws``, PRD-D26). The page finds the draw's keys through
-        ``_in_draw``. Rows without a vector are left out of both, so the exact draw computes no distance for them."""
-        declaration, floats = vector
+        Both draws compute the distance to the vector (``pgvector.distance``) and keep the rows whose distance is a
+        number: neither NULL nor NaN (a zero vector under cosine), which sorts above every number. The exact draw
+        computes it for every row the filters leave in a ``MATERIALIZED`` CTE, which no index can order, and sorts
+        them; the other orders by the distance alone, the index's own operator ascending, takes ``top_k`` and ranks
+        them, since an index returns rows slightly out of distance order (``own_draws``). Under child vectors both draw
+        the rows' child rows, joined on the key (the child's ``parent_key``), and group them to rows, the other taking
+        ``max_exact_rows`` child rows (``child_draws``, PRD-D26). Rows without a vector are left out of both, so the
+        exact draw computes no distance for them."""
+        declaration = vector[0]
         key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
-        vectors = (self._source if self._child is None else self._child.source).columns[declaration.field]
-        text = '[' + ','.join(map(repr, floats)) + ']'
-        vector_type, operator = pgvector_names(declaration, dialect)
-        column: Expr = vectors
-        compared = PGVector(vector_type)
-        if declaration.vector_type == 'halfvec':
-            compared = PGVector(f'{vector_type}({declaration.dimensions})')
-            column = sql_cast(vectors, compared)
-        distance = column.op(operator, return_type=Float())(
-            sql_cast(bindparam(QUERY_VECTOR, text, type_=String()), compared)
-        )
+        vectors = self._vectors.columns[declaration.field]
+        computed, vector_type = distance(vector, vectors, dialect)
+        child = self._child
         # under child vectors each row comes once for each of its child rows, its key read from the row's side
-        pairs = rows if self._child is None else rows.join(self._child.source, self._joined(self._child))
-        drawn = pairs.with_only_columns(key.column.label('k'), distance.label('d')).where(
+        pairs = (
+            rows
+            if child is None
+            else rows.join(child.source, child.source.columns[child.parent_key] == self._tie_breakers[0])
+        )
+        drawn = pairs.with_only_columns(key.column.label('k'), computed.label('d')).where(
             vectors.is_not(None), fresh_condition()
         )
         with_vector = pairs.with_only_columns(literal(1)).where(vectors.is_not(None))
-        exact, index = (own_draws if self._child is None else child_draws)(drawn, distance, declaration)
-        nearest = Nearest(
+        exact, index = (own_draws if child is None else child_draws)(drawn, computed, declaration)
+        return Nearest(
             select(func.count()).select_from(with_vector.limit(declaration.exact_up_to + 1).subquery()),
             declaration.exact_up_to,
             exact,
@@ -829,19 +810,8 @@ class SQLTable:
             declaration.top_k,
             declaration.field,
             vector_type,
-            capped_at=None if self._child is None else declaration.exact_up_to,
+            capped_at=None if child is None else declaration.exact_up_to,
         )
-        start, length = window
-        if not length:
-            return nearest, None
-        keyed = rows.where(self._in_draw(dialect))
-        if request.order:
-            return nearest, self._ordered(keyed, request, dialect).offset(start).limit(length)
-        return nearest, keyed.add_columns(key.column.label(_RANKED_KEY))
-
-    def _joined(self, child: ChildVectors) -> ColumnElement[bool]:
-        """The join of the rows to their child rows (PRD-D26): the child's ``parent_key`` is the table's key."""
-        return child.source.columns[child.parent_key] == self._tie_breakers[0]
 
     def _with_text(self, nearest: Nearest, rows: RowsSelect, dialect: Dialect, text: str | None) -> Nearest:
         """``nearest`` with the text half of a query text over ``rows`` (PRD-F50): the keys of the rows its full-text
@@ -863,7 +833,7 @@ class SQLTable:
         return key.column == any_(sql_cast(bindparam(NEAREST_KEYS, type_=array), array))
 
     def _paged(
-        self, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int], key: RankedKey | None
+        self, filters: _Filters, dialect: Dialect, window: tuple[int, int]
     ) -> tuple[RowsSelect | None, _Ranking | None]:
         """The page's statement, None for a page of no row. In the ranked list's order (PRD-O9) it reads every match
         in the tie-breaker's order, with the key last, and the page is cut once they are ranked: the list's at most
@@ -872,9 +842,10 @@ class SQLTable:
         start, length = window
         if not length:
             return None, None
+        key, request = filters.key, filters.request
         if key is None or request.ranked is None or not request.by_rank:
-            return self._ordered(rows, request, dialect).offset(start).limit(length), None
-        keyed = rows.add_columns(key.raw.label(_RANKED_KEY))
+            return self._ordered(filters.rows, request, dialect).offset(start).limit(length), None
+        keyed = filters.rows.add_columns(key.raw.label(_RANKED_KEY))
         return self._ordered(keyed, request, dialect), (key, request.ranked, start, length)
 
     def _limits(self, scope: Limit | None) -> list[Limit]:
@@ -941,14 +912,6 @@ class SQLTable:
         )
         return counted, grouped
 
-    def _over(self, column: Column, groups: Sized) -> KeptList | None:
-        """No list, with its WARNING, for a column whose grouped values alone are over the cap, or None: counting its
-        empty rows, a full scan where the column has no index (decision 021), could not give it one. With exactly
-        ``max_options`` values the empty entry decides, so they are counted."""
-        if len(groups) <= self._max_options:
-            return None
-        return kept_list(column, Counted((), 0, over=True), self._max_options)
-
     def _unlistable(self, column: Column) -> str | None:
         """Why the column's values cannot be listed and selected, or None when they can: its stored SQL type must be
         one whose grouping and equality agree, and be of its declared kind (PRD-R8)."""
@@ -1002,86 +965,95 @@ class SQLTable:
 
     def _compile(self, node: Filter | Group, dialect: Dialect, mistakes: Mistakes) -> ColumnElement[bool] | None:
         """The condition of one node of the plan; None for a condition that holds a mistake (a number outside the
-        column's range, kept in ``mistakes``) and for a group left with none."""
+        column's range, kept in ``mistakes``) and for a group left with none (``_group``)."""
         if isinstance(node, Group):
-            built = (self._compile(item, dialect, mistakes) for item in node.items)
-            parts = [part for part in built if part is not None]
-            if not parts:
-                return None
-            return and_(*parts) if node.logic == 'AND' else or_(*parts)
+            return self._group(node, dialect, mistakes)
         with mistakes.part():
             return filter_condition(node, as_variant(self._sql(node.column), dialect), dialect)
         return None
 
+    def _group(self, group: Group, dialect: Dialect, mistakes: Mistakes) -> ColumnElement[bool] | None:
+        """The condition of a group: its items' that hold no mistake, joined by its logic; None when none is left."""
+        built = [self._compile(item, dialect, mistakes) for item in group.items]
+        parts = [part for part in built if part is not None]
+        if not parts:
+            return None
+        return _JOINED[group.logic](*parts)
+
     def _ordered(self, stmt: RowsSelect, request: Plan, dialect: Dialect) -> RowsSelect:
         """The user's order with NULL as the lowest value, then the unique key (the declared one, else the primary
-        key) in the direction of the first entry: the same rows come in the same order, a tie never splits across
-        pages, and a descending order is the exact reverse of the ascending one."""
-        descending = request.key_descending
+        key) in the direction of the first entry (``_tie_breaking``): the same rows come in the same order, a tie never
+        splits across pages, and a descending order is the exact reverse of the ascending one."""
         ordered = [self._sql(item.column) for item in request.order]
-        for column, item in zip(ordered, request.order, strict=True):
-            stmt = stmt.order_by(self._by(column, item.descending, dialect))
-        for key in self._tie_breakers:
-            # A key column the user already orders by is not named again: SQL Server refuses a column named twice.
-            # It is told by the column itself, since a join names its columns `<table>_<column>`, not by their keys
-            if all(key is not column for column in ordered):
-                stmt = stmt.order_by(self._by(key, descending, dialect))
-        return stmt
+        terms = [
+            self._by(column, item.descending, dialect) for column, item in zip(ordered, request.order, strict=True)
+        ]
+        return stmt.order_by(*terms, *self._tie_breaking(ordered, request.key_descending, dialect))
+
+    def _tie_breaking(self, ordered: Sequence[Expr], descending: bool, dialect: Dialect) -> list[Expr]:
+        """The terms of the unique key's columns in the order. A key column the user already orders by is not named
+        again: SQL Server refuses a column named twice. It is told by the column itself, since a join names its columns
+        `<table>_<column>`, not by their keys."""
+        return [
+            self._by(key, descending, dialect)
+            for key in self._tie_breakers
+            if all(key is not column for column in ordered)
+        ]
 
     def _by(self, column: Expr, descending: bool, dialect: Dialect) -> Expr:
-        """One term of the order. Where NULL goes is written only where it must be: not on a database that orders
-        NULL lowest itself, and not for a column that holds none, since on PostgreSQL an index in the default order
-        does not serve an order that says where NULL goes. Only a column of a table, declared not nullable (a
+        """One term of the order (``_TERMS``). Where NULL goes is written only where it must be: not on a database that
+        orders NULL lowest itself, and not for a column that holds none, since on PostgreSQL an index in the default
+        order does not serve an order that says where NULL goes. Only a column of a table, declared not nullable (a
         primary key's are), is known to hold none: a join or a subquery can give NULL for any column, and so can an
         expression."""
-        term = column.desc() if descending else column.asc()
+        order, nulls = _TERMS[descending]
         never_null = isinstance(self._source, Table) and getattr(column, 'nullable', True) is False
         if never_null or dialect.name in _NULL_IS_LOWEST:
-            return term
-        return term.nulls_last() if descending else term.nulls_first()
+            return order(column)
+        return nulls(order(column))
 
     # -- running ----------------------------------------------------------------------------------------------------
 
     async def _kept(self, waits: Waits, listed: Listed, held: Held) -> KeptList:
         """A column's option list: the one the options cache ``held`` (``_held``), else read and then kept."""
         key, kept = held
-        return kept if kept is not None else self._keep(key, await self._read(waits, *listed))
-
-    async def _read(self, waits: Waits, column: Column, empty: Select[int], grouped: Select[object, int]) -> KeptList:
-        """A column's values with their rows, read by its two statements, the second only when the first is within the
-        cap; no list when they are over it."""
-        values = [(value, rows) for value, rows in await waits.execute(grouped)]
-        if (over := self._over(column, values)) is not None:
-            return over
-        return kept_list(column, Counted(values, (await waits.execute(empty)).scalar_one()), self._max_options)
+        return kept if kept is not None else self._keep(key, await read_list(waits, listed, self._max_options))
 
     async def _option_lists(
         self,
-        params: DTParams,
         waits: Waits,
         statements: _Statements,
         panes: Mapping[str, Column],
         drawn: Sequence[object],
     ) -> tuple[PaneLists | None, dict[str, KeptList]]:
         """The answer's SearchPanes lists (PRD-R8), and each column's list they read, by its name: each from the
-        options cache or read, or, when the request asks for counts, read with them in one statement, unless the cache
-        holds it as over the cap. With a query vector the counts take ``drawn``, the request's draw, and the pane
-        ``searchPanesLast`` names its own draw (``_Statements.last_nearest``), taken here by the request's rule."""
-        asked = counts_asked(params, filtered=not statements.unfiltered)
+        options cache or read, or, when the request asks for counts (its ``counts``), read with them in one statement,
+        unless the cache holds it as over the cap. With a query vector the counts take a draw's keys
+        (``_pane_keys``)."""
         kept: dict[str, KeptList] = {}
         counted: dict[str, KeptList] = {}
         for key, column in panes.items():
             listed = statements.plain[column.name]
             held = await self._held(waits, listed)
-            if asked and not over_cap(held):
-                keys = None if statements.nearest is None else drawn
-                if statements.last_nearest is not None and statements.last_nearest[0] == key:
-                    keys = await self._draw(waits, statements.last_nearest[1])
-                found, counted[key] = await self._read_counted(waits, statements.counts[key], keys)
+            counts = statements.counts.get(key)
+            if counts is not None and not over_cap(held):
+                keys = await self._pane_keys(waits, statements, key, drawn)
+                found, counted[key] = await read_counted(waits, counts, keys, self._max_options)
                 kept[column.name] = self._keep(held[0], found)
             else:
                 kept[column.name] = await self._kept(waits, listed, held)
         return option_lists(panes, kept, counted), kept
+
+    async def _pane_keys(
+        self, waits: Waits, statements: _Statements, key: str, drawn: Sequence[object]
+    ) -> Sequence[object] | None:
+        """The draw's keys a pane's counts take with a query vector (PRD-R8): ``drawn``, the request's, and for the
+        pane ``searchPanesLast`` names its own draw (``_Statements.last_nearest``), taken here by the request's rule;
+        None without a query vector."""
+        last = statements.last_nearest
+        if last is not None and last[0] == key:
+            return await _drawn_keys(waits, last[1])
+        return None if statements.nearest is None else drawn
 
     async def _with_lists(
         self,
@@ -1110,33 +1082,6 @@ class SQLTable:
         key = await statements_key(waits, self._source, listed[1], listed[2], facts=facts)
         return ('', None) if key is None else (key, lists_of(cache).get(key))
 
-    async def _read_counted(
-        self, waits: Waits, counts: Counts, keys: Sequence[object] | None
-    ) -> tuple[KeptList, KeptList]:
-        """A column's list and its counts under the request, read in one statement (PRD-R8); the caller keeps the list
-        in the options cache in place of the one it holds. With a query vector the counts take ``keys``, a draw's."""
-        column, empty, grouped = counts
-        if keys is not None:
-            empty, grouped = empty.params({NEAREST_KEYS: list(keys)}), grouped.params({NEAREST_KEYS: list(keys)})
-        rows = [tuple(row) for row in await waits.execute(grouped)]
-        over = self._over(column, rows)
-        if over is not None:
-            return over, over
-        return self._both(column, rows, tuple((await waits.execute(empty)).one()))
-
-    def _both(
-        self, column: Column, rows: Sequence[tuple[object, ...]], empty: tuple[object, ...]
-    ) -> tuple[KeptList, KeptList]:
-        """The list and the counts of one read: each group's value with its total, and with its count. A column over the
-        cap gets no list and so no counts, and its WARNING once."""
-        totals = kept_list(
-            column, Counted([(row[0], whole_count(row[1])) for row in rows], whole_count(empty[0])), self._max_options
-        )
-        if totals.entries is None:  # over the cap: no list, so nothing is counted
-            return totals, totals
-        counts = Counted([(row[0], whole_count(row[2])) for row in rows], whole_count(empty[1]))
-        return totals, kept_list(column, counts, self._max_options)
-
     def _keep(self, key: str, kept: KeptList) -> KeptList:
         """``kept``, put in the options cache under ``key`` (``_held``) where there is one."""
         if self._options_cache is not None and key:  # no key: a source the table does not recognise
@@ -1156,60 +1101,11 @@ class SQLTable:
         fresh = statements.unfiltered and statements.all_rows
         total = await stored_total(waits, self._total_cache, key, count, fresh=fresh)
         if statements.nearest is not None:
-            drawn = await self._draw(waits, statements.nearest)
+            drawn = await _drawn_keys(waits, statements.nearest)
             return total, len(drawn), drawn
         if statements.unfiltered:
             return total, total, ()
         return total, (await waits.execute(statements.filtered)).scalar_one(), ()
-
-    async def _draw(self, waits: Waits, nearest: Nearest) -> Sequence[object]:
-        """The keys a query vector draws: its nearest rows (``_nearest_keys``), fused with the text half's matches when
-        there is a query text (PRD-F50)."""
-        drawn = await self._nearest_keys(waits, nearest)
-        if nearest.text is None:
-            return drawn
-        return fused(drawn, (await waits.execute(nearest.text)).scalars().all(), nearest.top_k)
-
-    async def _nearest_keys(self, waits: Waits, nearest: Nearest) -> Sequence[object]:
-        """The keys of a query vector's nearest rows, nearest first (PRD-F49): the exact draw when at most
-        ``exact_up_to`` rows with a vector match, else the one an index serves (PRD-C21)."""
-        matching = (await waits.execute(nearest.counted)).scalar_one()
-        if matching <= nearest.exact_up_to:
-            return (await waits.execute(nearest.exact)).scalars().all()
-        if nearest.capped_at is not None:
-            return await self._child_keys(waits, nearest)
-        drawn = (await waits.execute(nearest.index)).scalars().all()
-        if len(drawn) < nearest.top_k:
-            await self._short(waits, nearest, len(drawn))
-        return drawn
-
-    async def _child_keys(self, waits: Waits, nearest: Nearest) -> Sequence[object]:
-        """The keys an index's draw of child rows finds, each beside the number of child rows drawn (PRD-D26): fewer
-        than ``top_k`` rows in a draw of ``capped_at`` child rows are kept, with the WARNING
-        ``datatables_nearest_rows_short`` of ``cause`` ``capped``; in a shorter draw they are PRD-C21's short
-        answer."""
-        found = (await waits.execute(nearest.index)).all()
-        keys = [row[0] for row in found]
-        if len(keys) >= nearest.top_k:
-            return keys
-        drawn = cast('int', tuple(found[0])[1]) if found else 0
-        if drawn < cast('int', nearest.capped_at):
-            await self._short(waits, nearest, len(keys), drawn=drawn)
-        else:
-            log_short(nearest, len(keys), cause='capped', drawn=drawn)
-        return keys
-
-    async def _short(self, waits: Waits, nearest: Nearest, found: int, *, drawn: int | None = None) -> None:
-        """An index's draw of fewer than ``top_k`` rows (PRD-C21): with neither of pgvector's iterative scans on, or
-        neither known (pgvector before 0.8.0), ``SchemaError``, as a scan under a filter then stops at its candidate
-        list; else the rows are kept and the WARNING ``datatables_nearest_rows_short`` gives the vector column, the
-        bound in effect, ``top_k`` and the rows found. With one scan on and the other off the rows are kept, as which
-        index answered is not known. The settings are read on the draw's own connection, beside a vector cast
-        (``scan_settings``)."""
-        hnsw, ivfflat, role, database, _ = (await waits.execute(scan_settings(nearest.vector_type), beside=True)).one()
-        if all(setting in (None, 'off') for setting in (hnsw, ivfflat)):
-            raise SchemaError(scans_off(nearest, found, (hnsw, ivfflat), (role, database)))
-        log_short(nearest, found, cause='short', drawn=drawn)
 
     def _response(
         self, params: DTParams, total: int, filtered: int, rows: Sequence[Mapping[str, object]]
@@ -1220,6 +1116,57 @@ class SQLTable:
             recordsFiltered=filtered,
             data=[self._row_hooks.apply(dict(row)) for row in rows],
         )
+
+
+# -- a query vector's draw, read (PRD-F49, PRD-C21) ---
+
+
+async def _drawn_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:
+    """The keys a query vector draws: its nearest rows (``_nearest_keys``), fused with the text half's matches when
+    there is a query text (PRD-F50)."""
+    drawn = await _nearest_keys(waits, nearest)
+    if nearest.text is None:
+        return drawn
+    return fused(drawn, (await waits.execute(nearest.text)).scalars().all(), nearest.top_k)
+
+
+async def _nearest_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:
+    """The keys of a query vector's nearest rows, nearest first (PRD-F49): the exact draw when at most
+    ``exact_up_to`` rows with a vector match, else the one an index serves (PRD-C21)."""
+    matching = (await waits.execute(nearest.counted)).scalar_one()
+    if matching <= nearest.exact_up_to:
+        return (await waits.execute(nearest.exact)).scalars().all()
+    if nearest.capped_at is not None:
+        return await _child_keys(waits, nearest)
+    drawn = (await waits.execute(nearest.index)).scalars().all()
+    if len(drawn) < nearest.top_k:
+        await _short(waits, nearest, len(drawn))
+    return drawn
+
+
+async def _child_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:
+    """The keys an index's draw of child rows finds, each beside the number of child rows drawn (PRD-D26): fewer
+    than ``top_k`` rows in a draw of ``capped_at`` child rows are kept, with the WARNING
+    ``datatables_nearest_rows_short`` of ``cause`` ``capped``; in a shorter draw they are PRD-C21's short
+    answer."""
+    found = (await waits.execute(nearest.index)).all()
+    keys = [row[0] for row in found]
+    if len(keys) >= nearest.top_k:
+        return keys
+    drawn = cast('int', tuple(found[0])[1]) if found else 0
+    if drawn < cast('int', nearest.capped_at):
+        await _short(waits, nearest, len(keys), drawn=drawn)
+    else:
+        log_short(nearest, len(keys), cause='capped', drawn=drawn)
+    return keys
+
+
+async def _short(waits: Waits, nearest: Nearest, found: int, *, drawn: int | None = None) -> None:
+    """An index's draw of fewer than ``top_k`` rows (PRD-C21): ``SchemaError`` where pgvector's settings leave its
+    scan stopped at its candidate list (``check_scans``), else the rows are kept and the WARNING
+    ``datatables_nearest_rows_short`` gives the vector column, the bound in effect, ``top_k`` and the rows found."""
+    await check_scans(waits, nearest, found)
+    log_short(nearest, found, cause='short', drawn=drawn)
 
 
 # -- SQL helpers ---
