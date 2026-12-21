@@ -106,7 +106,7 @@ def nearest_children(drawn: RowsSelect) -> RowsSelect:
     one per key, its least distance, which leaves a NULL distance out, so a row whose child rows have none comes back
     with NULL (decision 030, point 7). The distances are computed in a subquery that ``LIMIT -1`` keeps SQLite from
     folding into the grouping, which would sort the child rows' vectors and compute the distance after the sort: 4
-    times the time at 1,000,000 child rows without an index on the child's key (decision 031)."""
+    times the time unfiltered at 1,000,000 child rows without an index on the child's key (decision 031)."""
     children = drawn.limit(-1).subquery('dtb_children')
     return select(children.c.k, func.min(children.c.d).label('d')).group_by(children.c.k)
 

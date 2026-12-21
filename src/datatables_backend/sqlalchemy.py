@@ -423,9 +423,8 @@ class SQLTable:
         keys do not change, and ``recordsFiltered`` is the number of rows kept. When at most ``max_exact_rows`` rows
         with a vector match, the rows are exact; above it they are the database's answer under the index (PRD-C21); on
         SQLite they are exact at every size. A row whose vector is NULL, or a zero vector under cosine, is never
-        kept. The vector is a sized, ordered iterable of
-        ``dimensions`` real numbers (a NumPy array passes), and the table's unique key is one column of the kinds
-        ``ranked`` takes.
+        kept. The vector is a sized, ordered iterable of ``dimensions`` real numbers (a NumPy array passes), and the
+        table's unique key is one column of the kinds ``ranked`` takes.
 
         ``query_text`` is the user's text, beside its ``query_vector``, on a table built with ``full_text_search``: the
         rows are at most ``top_k``, the best when the text's full-text ranking and the nearest rows are fused by

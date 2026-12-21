@@ -724,6 +724,9 @@ async def test_the_usage_guides_fts5_recipe_as_printed_fuses_by_bm25_and_answers
     for words in FTS5_TEXTS:
         outcomes = await refused(table, sqlite_vec, request(*NAMES), **nearest(ORIGIN), query_text=words)
         failed += [(words, repr(each)) for each in outcomes if each is not None]
+        if not failed:  # answered, and by the text half: a refusal before MATCH would leave the recipe untried
+            responses = await answered(table, sqlite_vec, request(*NAMES), **nearest(ORIGIN), query_text=words)
+            failed += [(words, str(each.errorCode)) for each in responses if each.errorCode is not None]
     assert failed == []
 
 
@@ -936,6 +939,29 @@ async def test_max_exact_rows_changes_nothing_under_child_vectors_on_sqlite_and_
         assert ids(response) == expected
         assert (len(sent), len([each for each in sent if COUNT.search(each)])) == (3, 1), sent
     assert [record for record in caplog.records if record.getMessage() == 'datatables_nearest_rows_short'] == []
+
+
+async def test_the_child_draw_computes_each_distance_before_the_grouping_on_sqlite(sqlite_vec: VecEngines):
+    """PRD-D26, PRD-C21 on SQLite (decision 031, the child shape): the draw under child vectors computes each child
+    row's distance in a subquery SQLite runs on its own (a co-routine in its plan), and groups the distances after it,
+    through `fetch_sync` and `fetch`. Catches the subquery folded into the grouping (its `LIMIT -1` dropped, or the
+    distance written inside `min()`), which answers the same rows but sorts every child row's vector for the GROUP BY
+    and computes the distance after the sort: 4 times the time unfiltered at 1,000,000 child rows without an index on
+    the child's key, which nothing else here would see."""
+    family(sqlite_vec, BOUND_PARENTS, BOUND_CHILDREN)
+    table = by_children(top_k=3)
+    with Session(sqlite_vec.engine) as session:
+        _ = table.fetch_sync(request(*NAMES), session, **nearest(QUERY))
+    async with AsyncSession(sqlite_vec.async_engine) as async_session:
+        _ = await table.fetch(request(*NAMES), async_session, **nearest(QUERY))
+    draws = [(statement, parameters) for statement, parameters, _ in sqlite_vec.sent if 'vec_distance_' in statement]
+    precondition(len(draws) == 2, f'{len(draws)} statements computed a distance')
+    with sqlite_vec.engine.connect() as connection:
+        plans = [
+            [row[3] for row in connection.exec_driver_sql(f'EXPLAIN QUERY PLAN {statement}', parameters)]
+            for statement, parameters in draws
+        ]
+    assert [any(step.startswith('CO-ROUTINE') for step in plan) for plan in plans] == [True, True], plans
 
 
 @pytest.mark.parametrize(

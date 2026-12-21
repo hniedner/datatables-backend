@@ -685,7 +685,8 @@ tests find those on any database. On SQLite, where the dialect is known only at 
 `vector_type='halfvec'` and `distance='inner_product'` (sqlite-vec has no inner product) raise `SchemaError` there,
 before any query, naming what to change; child vectors (PRD-D26) and a query text (PRD-F50) run there as on
 PostgreSQL, and `DjangoTable` on SQLite raises, as Django has no vector field there, after the mistakes of the vector
-itself (a unique key of several columns is refused only where a search by meaning runs). A stored value that is no vector of `dimensions` float32 values (another length, a number, a text that is no
+itself (a unique key of several columns is refused only where a search by meaning runs). A stored value that is no
+vector of `dimensions` float32 values (another length, a number, a text that is no
 JSON array of `dimensions` numbers) fails in the database for a request whose filters keep its row, with the
 extension's own error, unwrapped; a JSON array text of `dimensions` numbers is read as a vector. A
 column of other dimensions or of a type `vector_type` does not take (a `halfvec` column under `'vector'` answers, as
@@ -1567,7 +1568,8 @@ from the text to its full-text query: on SQL a pair of a match condition and a s
 only it scores, and which is built with the text on each request and once when the table is built, so that a callable
 that raises or returns no mapping raises `TypeError` there. On `SQLTable` both are SQL expressions over the source's
 columns, or over a table the condition joins to them (SQLite's FTS5 table, whose `bm25()` scores only in a statement
-that names it: the usage guide gives the form), and `query` is called once, when the table is built, with a bind parameter in place of the text, so the text is
+that names it: the usage guide gives the form), and `query` is called once, when the table is built, with a bind
+parameter in place of the text, so the text is
 always bound and the statement is cached as a query vector's is; a callable that raises, or returns no such pair, raises
 `TypeError` there, with a message that never shows what it returned. On `DjangoTable` both are Django expressions over
 the QuerySet's fields and the table's `annotations`, built with the text on each request, which Django binds, and once
@@ -2049,7 +2051,8 @@ vectors (section 5).
 On SQLite the nearest rows are exact at every size, as sqlite-vec has no index for them: no count runs before the
 nearest-rows query, and `max_exact_rows` is validated and has no effect, so one declaration serves PostgreSQL and SQLite.
 The query computes each distance once (under child vectors, each child row's, grouped to the row's nearest), sorts a
-row without one (a zero vector under cosine, an element that is NaN) last, and such rows are left out of the rows kept. Its time grows with the rows the filters leave, and from a cold disk
+row without one (a zero vector under cosine, an element that is NaN) last, and such rows are left out of the rows kept.
+Its time grows with the rows the filters leave, and from a cold disk
 it can grow beyond the cost of reading the whole table (decision 030).
 
 On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query of `top_k`, the

@@ -873,7 +873,8 @@ The table is then declared as on PostgreSQL, with `full_text_search=FullTextSear
 - **The condition joins the FTS5 table to the rows.** `bm25()` scores only in a statement whose FROM names the FTS5
   table with its MATCH, so the condition carries the join, and only the text half's statement reads the FTS5 table.
   `content_rowid` names the table's INTEGER PRIMARY KEY, which the condition joins on; for a table keyed otherwise,
-  leave `content_rowid` out and join on the table's `rowid`. `bm25()` is lower for a better match, so its negation is
+  leave `content_rowid` out and join on the table's `rowid`, declared on its `Table` as
+  `Column('rowid', Integer, system=True)`, which `CREATE TABLE` leaves out. `bm25()` is lower for a better match, so its negation is
   the score.
 - **Each word is quoted, and the words are joined by `OR`.** FTS5 reads its own syntax in a MATCH text and raises on
   much of what a user types (a stray `"`, `AND` at the end, `it's`, `a.b`, `-word`, `name:word`); a text quoted word by

@@ -146,12 +146,12 @@ Two forms of the draw, with and without an index on `child(parent_id)` (SQLAlche
 3. **Child vectors are exact at every size on SQLite**, as the table's own column is (decision 030, point 1): one
    statement, no count, `max_exact_rows` without effect, and so no capped draw and no WARNING. The statement computes
    the distances first and groups them after, which needs no index: without one it costs a quarter of the grouped
-   form's time, and with one it costs up to 1.5 times as much warm. Nothing asks the app for an index; the usage guide
+   form's time unfiltered and a third at 30% (at 3%, 574 ms against 694), and with one up to 1.5 times as much
+   warm. Nothing asks the app for an index; the usage guide
    names one on the child's key as a speed-up for a filter that leaves few rows (52 ms against 574 at 3% of 1,000,000
    child rows).
-5. **The cost is a stated limit**, as decision 030's point 8: a request reads every child row with a vector that the
+4. **The cost is a stated limit**, as decision 030's point 8: a request reads every child row with a vector that the
    filters' rows have: unfiltered at 1,000,000 child rows, 1.3 s warm without the index and 1.8 s with it, and from a
-   cold disk about 3 s, but up to about 15 s
-   when a filter leaves 30% and SQLite follows the index on the child's key.
-4. **The check** counts the malformed vectors of the child table under child vectors, and checks nothing of the text
+   cold disk about 3 s, but up to about 15 s when a filter leaves 30% and SQLite follows the index on the child's key.
+5. **The check** counts the malformed vectors of the child table under child vectors, and checks nothing of the text
    half.
