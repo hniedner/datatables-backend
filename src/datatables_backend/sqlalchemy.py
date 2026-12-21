@@ -703,14 +703,25 @@ class SQLTable:
     def _page_of(
         self, filters: _Filters, dialect: Dialect, window: tuple[int, int], query: tuple[Query | None, str | None]
     ) -> tuple[RowsSelect | None, _Ranking | None, Nearest | None]:
-        """The page's statement (``_paged``), with a query vector its draw (``_nearest``) and the page of its keys
-        (``_drawn_page``), the draw with the text half of a query text (``_with_text``)."""
+        """The page's statement, None for a page of no row (``_paged``); with a query vector its draw (``_nearest``),
+        with the text half of a query text (``_with_text``), and a page that finds the draw's keys through
+        ``_in_draw``: in the draw's order with the key last, under an applied order in it with its own window
+        (PRD-F49, PRD-O10)."""
         vector, text = query
         if vector is None:
             return *self._paged(filters, dialect, window), None
         rows, request = filters.rows, filters.request
         nearest = self._nearest(vector, rows, request, dialect, window)
-        page = self._drawn_page(rows, request, dialect, window)
+        start, length = window
+        page = None
+        if length:
+            keyed = rows.where(self._in_draw(dialect))
+            key = ranked_key(self._tie_breakers[0], dialect, 'query_vector').column.label(_RANKED_KEY)
+            page = (
+                self._ordered(keyed, request, dialect).offset(start).limit(length)
+                if request.order
+                else keyed.add_columns(key)
+            )
         return page, None, self._with_text(nearest, rows, dialect, text)
 
     def _pane_counts(
@@ -766,7 +777,7 @@ class SQLTable:
     ) -> Nearest:
         """A query vector's draw (``Nearest``) over ``rows``, the rows under the base filter, the scope and the
         conditions it is drawn under (the request's, or the pane ``searchPanesLast`` names without its selection:
-        PRD-R8) (PRD-F49, PRD-C21, PRD-O10, decision 029).
+        PRD-R8) (PRD-F49, PRD-C21, PRD-O10, decision 029). The page over it is ``_page_of``'s.
 
         Both draws compute the distance to the vector (``pgvector.distance``) and keep the rows whose distance is a
         number: neither NULL nor NaN (a zero vector under cosine), which sorts above every number. The exact draw
@@ -804,21 +815,6 @@ class SQLTable:
             vector_type,
             capped_at=None if child is None else declaration.exact_up_to,
         )
-
-    def _drawn_page(
-        self, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int]
-    ) -> RowsSelect | None:
-        """The page's statement over a query vector's draw, None for a page of no row (PRD-F49, PRD-O10): it finds
-        the draw's keys through ``_in_draw``; in the draw's order with the key last, under an applied order in it with
-        its own window."""
-        start, length = window
-        if not length:
-            return None
-        keyed = rows.where(self._in_draw(dialect))
-        if request.order:
-            return self._ordered(keyed, request, dialect).offset(start).limit(length)
-        key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
-        return keyed.add_columns(key.column.label(_RANKED_KEY))
 
     def _with_text(self, nearest: Nearest, rows: RowsSelect, dialect: Dialect, text: str | None) -> Nearest:
         """``nearest`` with the text half of a query text over ``rows`` (PRD-F50): the keys of the rows its full-text
