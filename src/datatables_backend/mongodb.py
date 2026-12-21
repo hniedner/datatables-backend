@@ -124,13 +124,13 @@ if TYPE_CHECKING:
 __all__ = ['MongoTable']
 
 #: A filter document, a clause of one, or a projection, as PyMongo sends it
-type _Query = dict[str, object]
+type Query = dict[str, object]
 
 #: The document id, and the unique key when the table names none: every collection's documents have a unique one
 _DOCUMENT_ID = '_id'
 
 #: The int64 range: a whole number within it is sent as an int, which MongoDB compares exactly with every number type
-_INT64 = (-(2**63), 2**63 - 1)
+INT64 = (-(2**63), 2**63 - 1)
 
 #: The highest power of ten below 2**63, as ``Decimal.adjusted`` gives it: an int64 has at most 19 digits
 _INT64_DIGITS = 18
@@ -152,8 +152,8 @@ _FIRST_INSTANT = datetime(1, 1, 1)
 class _Find(TypedDict):
     """The keywords of one ``find``: the filter, the fields read, the order and the page."""
 
-    filter: _Query
-    projection: _Query
+    filter: Query
+    projection: Query
     sort: list[tuple[str, int]]
     skip: int
     limit: int
@@ -162,18 +162,18 @@ class _Find(TypedDict):
 class _Waits(Protocol):
     """The database a flow sends its calls through, and the total store it reads through."""
 
-    def key(self, collection: str, document: _Query) -> str | None:
+    def key(self, collection: str, document: Query) -> str | None:
         """A cache key of ``document`` (``_cache_key``) under this database."""
         ...
 
     async def find(self, collection: str, query: _Find) -> Sequence[Mapping[str, object]]: ...
 
-    async def count(self, collection: str, flt: _Query, limit: int | None = None) -> int:
+    async def count(self, collection: str, flt: Query, limit: int | None = None) -> int:
         """The documents ``flt`` matches, at most ``limit`` of them when it is given."""
         ...
 
     async def aggregate(
-        self, collection: str, pipeline: list[_Query], *, natural: bool
+        self, collection: str, pipeline: list[Query], *, natural: bool
     ) -> Sequence[Mapping[str, object]]: ...
 
     async def read_total(self, store: TotalStore | AsyncTotalStore, key: str) -> int | None: ...
@@ -186,7 +186,7 @@ class _Waits(Protocol):
 # through it, 4.5 times slower than a scan of the collection (#478); a clause keeps the planner, which an index on the
 # clause's field serves (#478, decision 025). The list of a column of several values matches the clauses alone, and
 # reads every document they leave either way.
-_NATURAL: _Query = {'$natural': 1}
+_NATURAL: Query = {'$natural': 1}
 
 
 def _cache_key(identity: str, database: str, collection: str, encoded: bytes) -> str:
@@ -205,7 +205,7 @@ class _SyncMongo[D: Mapping[str, object]](SyncWaits):
         self.database: Database[D] = database
         self.namespace: str | None = namespace
 
-    def key(self, collection: str, document: _Query) -> str | None:
+    def key(self, collection: str, document: Query) -> str | None:
         """The cache key of ``document``: whose documents (the app's ``cache_namespace``, else this client: a stand-in
         has none), which collection, and the document's exact BSON (PRD-C15)."""
         identity = cache_identity(self.namespace, getattr(self.database, 'client', self.database))
@@ -224,12 +224,12 @@ class _SyncMongo[D: Mapping[str, object]](SyncWaits):
         cursor = self.database[collection].find(**query)
         return list(cursor)
 
-    async def count(self, collection: str, flt: _Query, limit: int | None = None) -> int:
+    async def count(self, collection: str, flt: Query, limit: int | None = None) -> int:
         found = self.database[collection]
         return found.count_documents(flt) if limit is None else found.count_documents(flt, limit=limit)
 
     async def aggregate(
-        self, collection: str, pipeline: list[_Query], *, natural: bool
+        self, collection: str, pipeline: list[Query], *, natural: bool
     ) -> Sequence[Mapping[str, object]]:
         found = self.database[collection]
         return list(found.aggregate(pipeline, hint=_NATURAL) if natural else found.aggregate(pipeline))
@@ -242,7 +242,7 @@ class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
         self.database: AsyncDatabase[D] = database
         self.namespace: str | None = namespace
 
-    def key(self, collection: str, document: _Query) -> str | None:
+    def key(self, collection: str, document: Query) -> str | None:
         """The cache key of ``document``: whose documents (the app's ``cache_namespace``, else this client: a stand-in
         has none), which collection, and the document's exact BSON (PRD-C15)."""
         identity = cache_identity(self.namespace, getattr(self.database, 'client', self.database))
@@ -261,12 +261,12 @@ class _AsyncMongo[D: Mapping[str, object]](AsyncWaits):
         cursor = self.database[collection].find(**query)
         return await cursor.to_list()
 
-    async def count(self, collection: str, flt: _Query, limit: int | None = None) -> int:
+    async def count(self, collection: str, flt: Query, limit: int | None = None) -> int:
         found = self.database[collection]
         return await (found.count_documents(flt) if limit is None else found.count_documents(flt, limit=limit))
 
     async def aggregate(
-        self, collection: str, pipeline: list[_Query], *, natural: bool
+        self, collection: str, pipeline: list[Query], *, natural: bool
     ) -> Sequence[Mapping[str, object]]:
         found = self.database[collection]
         cursor = await (found.aggregate(pipeline, hint=_NATURAL) if natural else found.aggregate(pipeline))
@@ -278,23 +278,23 @@ class _Request:
     #: The page's ``find``, whose filter is the whole request's: the limits and the user's filters
     find: _Find
     #: The limits alone, the base filter and the scope, which ``recordsTotal`` counts
-    within: _Query
+    within: Query
     #: The request narrows the rows beyond the limits
     filtered: bool
     #: The total cache's key; empty when the table has no cache. It belongs to the request, since two async requests
     #: of one table run half way together.
     key: str | None
     #: The base filter and the scope, which every list is read under (PRD-R8)
-    limits: list[_Query]
+    limits: list[Query]
     #: Every list the answer carries (PRD-R8)
     listing: Listing
     #: The counts of PRD-R8 are asked for and can differ from the totals
     counts_asked: bool
     #: The clauses SearchPanes' counts are read under: the limits and every filter of the request
-    clauses: list[_Query]
+    clauses: list[Query]
     #: The pane ``searchPanesLast`` names, by key, and the clauses its own counts are read under, without its
     #: selection; None when it names no pane holding a value
-    last_pane: tuple[str, list[_Query]] | None
+    last_pane: tuple[str, list[Query]] | None
     #: In the ranked list's order (PRD-O9): how the rows the page's ``find`` reads are ranked; None otherwise
     ranking: _Ranking | None
 
@@ -347,7 +347,7 @@ class MongoTable:
         self._bound: int | None = check_max_filtered_count(max_filtered_count)
         self._collection: str = collection
         self._columns: tuple[Column, ...] = tuple(columns)
-        self._base_filter: _Query | None = dict(base_filter) if base_filter else None
+        self._base_filter: Query | None = dict(base_filter) if base_filter else None
         self._row_hooks: RowHooks = check_row_hooks(row_hooks)
         self._total_cache: TotalStore | AsyncTotalStore | None = check_total_cache(total_cache)
         self._max_options: int = check_max_options(max_options)
@@ -358,7 +358,7 @@ class MongoTable:
         self._unique_key: tuple[Column, ...] = (
             (Column(_DOCUMENT_ID),) if unique_key is None else declared_key(self._columns, unique_key)
         )
-        self._projection: _Query = _projection(self._columns)
+        self._projection: Query = _projection(self._columns)
 
     async def fetch[D: Mapping[str, object]](
         self,
@@ -431,7 +431,7 @@ class MongoTable:
 
     def _ranked(self, ranked: object, database: object) -> tuple[object, ...] | None:
         """The app's ranked list, each key once, checked against the database's codec options (PRD-F48,
-        ``_ranked_key``). Without a list nothing of the database is read.
+        ``ranked_key``). Without a list nothing of the database is read.
 
         Raises:
             ValueError: the key is no one column of one value per document.
@@ -444,7 +444,7 @@ class MongoTable:
                 f'ranked needs a unique key of one value per document, and this table\'s, "{column.name}", is declared '
                 'many=True: declare unique_key= with one column whose values are unique for every document.'
             )
-        return ranked_keys(ranked, _ranked_key(_decoding_codec(database)))
+        return ranked_keys(ranked, ranked_key(decoding_codec(database)))
 
     async def _fetch(
         self, params: DTParams, waits: _Waits, scope: Mapping[str, object] | None, ranked: tuple[object, ...] | None
@@ -477,7 +477,7 @@ class MongoTable:
         return self._response(params, documents, total, self._bounded(request, counted))
 
     def _request(
-        self, params: DTParams, limited: tuple[list[_Query], tuple[object, ...] | None], lists: Listing, waits: _Waits
+        self, params: DTParams, limited: tuple[list[Query], tuple[object, ...] | None], lists: Listing, waits: _Waits
     ) -> _Request:
         """What one request sends, built before anything is: ``limited`` is the limits and the app's ranked list.
 
@@ -487,19 +487,19 @@ class MongoTable:
         limits, ranked = limited
         mistakes = Mistakes()
         request = plan(params, self._columns, _describe, mistakes, ranked)
-        compiled: list[tuple[Filter | Group, _Query]] = []
+        compiled: list[tuple[Filter | Group, Query]] = []
         for node in request.filters:
             with mistakes.part():
-                compiled.append((node, _compile(node)))
+                compiled.append((node, clause_of(node)))
         mistakes.raise_first()
         # The ranked list is a filter as any other, under every count (PRD-F48)
         field = self._unique_key[0].source
-        listed: list[_Query] = [] if request.ranked is None else [{field: {'$in': _sent(request.ranked)}}]
+        listed: list[Query] = [] if request.ranked is None else [{field: {'$in': ranked_in(request.ranked)}}]
         clauses = [*limits, *(clause for _, clause in compiled), *listed]
         ranking = _Ranking(field, request.ranked) if request.ranked is not None and request.by_rank else None
         find: _Find = {
-            'filter': _and(clauses),
-            'projection': self._projection if ranking is None else _with_key(self._projection, field),
+            'filter': all_of(clauses),
+            'projection': self._projection if ranking is None else with_key(self._projection, field),
             'sort': _sort(request, self._unique_key),
             'skip': params.start,
             'limit': params.length,  # all rows: `_all_rows` sets it from the filtered count
@@ -508,7 +508,7 @@ class MongoTable:
         last_pane = None if apart is None else (apart[0], [*limits, *apart[2], *listed])
         return _Request(
             find=find,
-            within=_and(limits),
+            within=all_of(limits),
             filtered=request.filtered,
             key=waits.key(self._collection, {'limits': limits}) if self._total_cache is not None else None,
             limits=limits,
@@ -589,17 +589,17 @@ class MongoTable:
         selection."""
         last = request.last_pane
         clauses = last[1] if last is not None and last[0] == key else request.clauses
-        pipeline = _list_pipeline(column, clauses, self._max_options)
+        pipeline = list_pipeline(column, clauses, self._max_options)
         groups = await waits.aggregate(self._collection, pipeline, natural=not clauses)
         return kept_list(column, self._counted(column, groups), self._max_options)
 
-    async def _read(self, columns: Sequence[Column], limits: list[_Query], waits: _Waits) -> dict[str, KeptList]:
+    async def _read(self, columns: Sequence[Column], limits: list[Query], waits: _Waits) -> dict[str, KeptList]:
         """Each column's list under the ``limits``, by its name: from the options cache, else by its ``aggregate``,
         whose result the cache then keeps (PRD-C19)."""
         kept: dict[str, KeptList] = {}
         cache = self._options_cache
         for column in columns:
-            pipeline = _list_pipeline(column, limits, self._max_options)
+            pipeline = list_pipeline(column, limits, self._max_options)
             key = waits.key(self._collection, {'pipeline': pipeline}) if cache is not None else None
             found = lists_of(cache).get(key) if cache is not None and key is not None else None
             if found is None:
@@ -615,7 +615,7 @@ class MongoTable:
 
     def _counted(self, column: Column, groups: Sequence[Mapping[str, object]]) -> Counted:
         """A column's values from its groups: the empty group apart, and the values whose text is one merged, their
-        rows summed (``_list_value``); over the cap when the read was cut at ``_group_limit``. A read under the limit
+        rows summed (``list_value``); over the cap when the read was cut at ``group_limit``. A read under the limit
         holds every value, and ``kept_list`` counts its entries against the cap."""
         values: dict[object, int] = {}
         empty = 0
@@ -624,9 +624,9 @@ class MongoTable:
             if group['_id'] is None:
                 empty += rows
             else:
-                value = _list_value(group['_id'])
+                value = list_value(group['_id'])
                 values[value] = values.get(value, 0) + rows
-        return Counted(list(values.items()), empty, over=len(groups) >= _group_limit(column, self._max_options))
+        return Counted(list(values.items()), empty, over=len(groups) >= group_limit(column, self._max_options))
 
     def _row(self, document: Mapping[str, object]) -> dict[str, object]:
         return {column.name: _cell(column, value_at(document, column.source)) for column in self._columns}
@@ -637,7 +637,7 @@ class MongoTable:
 #: What a row's key is ranked as when no ranked key can equal it: a value of no key kind, such as a fraction, a NaN, a
 #: bool, a document or an array. Its row, which the database matched under another spelling of a key, comes after
 #: every ranked row (PRD-O9)
-_ANOTHER_SPELLING = object()
+ANOTHER_SPELLING = object()
 
 _HEX_DIGITS = frozenset(string.hexdigits)
 
@@ -667,9 +667,9 @@ def _exact(value: _Key) -> _Key:
 _PLAIN_DOCUMENTS = (dict, SON, OrderedDict, RawBSONDocument)
 
 
-def _decoding_codec(database: object) -> CodecOptions[Mapping[str, object]]:
+def decoding_codec(database: object) -> CodecOptions[Mapping[str, object]]:
     """The database's codec options, which decode BSON into PyMongo's own types, as the ranking reads a document's
-    key (``_ranked_value``, PRD-F48).
+    key (``ranked_value``, PRD-F48).
 
     Raises:
         TypeError: the database has no ``CodecOptions``: it is no PyMongo database.
@@ -719,7 +719,7 @@ def _check_kind(place: int, key: object) -> None:
         )
 
 
-def _ranked_key(codec_options: CodecOptions[Mapping[str, object]]) -> Callable[[int, object], object]:
+def ranked_key(codec_options: CodecOptions[Mapping[str, object]]) -> Callable[[int, object], object]:
     """The word on one key of a ranked list and its place (``ranked_keys``): the key as it is sent, of exactly its
     kind's type (``_exact``), once the database's codec options encode it as PyMongo would send it.
 
@@ -731,10 +731,10 @@ def _ranked_key(codec_options: CodecOptions[Mapping[str, object]]) -> Callable[[
     def key_of(place: int, key: object) -> object:
         _check_kind(place, key)
         sent = _exact(cast('_Key', key))
-        if isinstance(sent, int) and not _INT64[0] <= sent <= _INT64[1]:
+        if isinstance(sent, int) and not INT64[0] <= sent <= INT64[1]:
             raise ValueError(
-                f'ranked[{place}] is a whole number outside the signed 64 bits MongoDB holds, {_INT64[0]} to '
-                f'{_INT64[1]}: no document holds it, so leave it out.'
+                f'ranked[{place}] is a whole number outside the signed 64 bits MongoDB holds, {INT64[0]} to '
+                f'{INT64[1]}: no document holds it, so leave it out.'
             )
         try:
             _ = bson.encode({'key': sent}, codec_options=codec_options)
@@ -748,7 +748,7 @@ def _ranked_key(codec_options: CodecOptions[Mapping[str, object]]) -> Callable[[
     return key_of
 
 
-def _forms(key: object) -> tuple[object, ...]:
+def key_forms(key: object) -> tuple[object, ...]:
     """The values a ranked key is sent as: itself, and for text of 24 hex digits the ``ObjectId`` of that text too,
     which a row shows as that text (PRD-F48)."""
     if isinstance(key, str) and len(key) == _OBJECT_ID_DIGITS and _HEX_DIGITS.issuperset(key):
@@ -756,30 +756,30 @@ def _forms(key: object) -> tuple[object, ...]:
     return (key,)
 
 
-def _sent(ranked: Sequence[object]) -> list[object]:
+def ranked_in(ranked: Sequence[object]) -> list[object]:
     """The values of the ranked list's ``$in``: each key's forms, each value once."""
-    return list(dict.fromkeys(form for key in ranked for form in _forms(key)))
+    return list(dict.fromkeys(form for key in ranked for form in key_forms(key)))
 
 
-def _ranked_value(value: object) -> object:
+def ranked_value(value: object) -> object:
     """A row's key in the form a ranked key equals it: of a kind of ``_Key`` as ``_exact`` gives it, and a whole double
     or a whole ``Decimal128`` as the ``int`` MongoDB finds equal to it; any other value, a ``bool`` and a ``Code``
-    among them, as ``_ANOTHER_SPELLING``. It never raises, whatever the thread's decimal context traps: a value the
+    among them, as ``ANOTHER_SPELLING``. It never raises, whatever the thread's decimal context traps: a value the
     list cannot rank only comes last."""
     if isinstance(value, float):
-        return int(value) if math.isfinite(value) and value.is_integer() else _ANOTHER_SPELLING
+        return int(value) if math.isfinite(value) and value.is_integer() else ANOTHER_SPELLING
     if isinstance(value, Decimal128):
         return _whole_key(value.to_decimal())
-    return _exact(cast('_Key', value)) if _is_key(value) else _ANOTHER_SPELLING
+    return _exact(cast('_Key', value)) if _is_key(value) else ANOTHER_SPELLING
 
 
 def _whole_key(number: Decimal) -> object:
     """``number`` as the ``int`` it equals when it is a whole number of at most 19 digits, which every key within
-    signed 64 bits is; else ``_ANOTHER_SPELLING``. The magnitude is read before ``int()``, which would write out every
+    signed 64 bits is; else ``ANOTHER_SPELLING``. The magnitude is read before ``int()``, which would write out every
     digit of an exponent of thousands, and nothing here rounds, so no trap of the decimal context is signalled."""
     if not number.is_finite() or (not number.is_zero() and number.adjusted() > _INT64_DIGITS):
-        return _ANOTHER_SPELLING
-    return int(number) if number == number.to_integral_value() else _ANOTHER_SPELLING
+        return ANOTHER_SPELLING
+    return int(number) if number == number.to_integral_value() else ANOTHER_SPELLING
 
 
 @dataclass(frozen=True)
@@ -800,18 +800,18 @@ class _Ranking:
         found = await waits.find(collection, {**find, 'skip': 0, 'limit': 0})
         first: dict[object, object] = {}
         for key in self.ranked:
-            for form in _forms(key):
+            for form in key_forms(key):
                 _ = first.setdefault(form, key)
         rows = ranked_rows(
             found,
             self.ranked,
-            lambda document: first.get(_ranked_value(value_at(document, self.field)), _ANOTHER_SPELLING),
+            lambda document: first.get(ranked_value(value_at(document, self.field)), ANOTHER_SPELLING),
         )
         start, length = window
         return rows[start : start + length]
 
 
-def _with_key(projection: _Query, field: str) -> _Query:
+def with_key(projection: Query, field: str) -> Query:
     """``projection`` reading the whole key field too, which ranks the rows (PRD-O9): unchanged when it reads the field
     or a field the key is inside, as a declared key column's is; else (the document id) the field replaces its
     exclusion and the parts of it a column reads (``_id.x``), which MongoDB refuses beside it and which the whole field
@@ -853,12 +853,12 @@ def _check_field(column: Column) -> None:
         )
 
 
-def _projection(columns: Sequence[Column]) -> _Query:
+def _projection(columns: Sequence[Column]) -> Query:
     """Each column's field, but one inside another that is read (``a.b`` when ``a`` is): MongoDB refuses the two
     together. The document id is left out unless a column reads it."""
     fields = list(dict.fromkeys(column.source for column in columns))
     kept = [field for field in fields if not any(field.startswith(f'{other}.') for other in fields)]
-    projection: _Query = dict.fromkeys(kept, 1)
+    projection: Query = dict.fromkeys(kept, 1)
     if not any(field == _DOCUMENT_ID or field.startswith(f'{_DOCUMENT_ID}.') for field in kept):
         projection[_DOCUMENT_ID] = 0
     return projection
@@ -878,15 +878,15 @@ def _unlistable(column: Column) -> str | None:
     return None
 
 
-def _many_list_pipeline(column: Column, clauses: Sequence[_Query], max_options: int) -> list[_Query]:
+def _many_list_pipeline(column: Column, clauses: Sequence[Query], max_options: int) -> list[Query]:
     """The ``aggregate`` of the list of a column of several values (#493): each document under ``clauses`` gives its
     distinct elements of the column's type that are not empty, a scalar being one element, so an entry counts the
     documents its selection finds; a double is read as the decimal its text names (``$toString`` writes its shortest
-    round-trip text, as ``_list_value`` reads it), so it is one element with an int or a Decimal128 of that value; a
+    round-trip text, as ``list_value`` reads it), so it is one element with an int or a Decimal128 of that value; a
     document with no element that is not empty is the one empty group (PRD-D24), and one whose only elements are of
-    another type is in no group; and at most ``_group_limit`` groups."""
+    another type is in no group; and at most ``group_limit`` groups."""
     path = f'${column.source}'
-    kind = _type_of(column)
+    kind = type_of(column)
     types = _LISTED_TYPES[kind]
     elements = {'$cond': [{'$isArray': path}, path, [path]]}
     filled = {'$not': [{'$in': ['$$this', [None, '']]}]} if kind == 'string' else {'$ne': ['$$this', None]}
@@ -899,42 +899,42 @@ def _many_list_pipeline(column: Column, clauses: Sequence[_Query], max_options: 
         }
     empty = {'$eq': [{'$size': {'$filter': {'input': elements, 'cond': filled}}}, 0]}
     return [
-        {'$match': _and(clauses)},
+        {'$match': all_of(clauses)},
         {'$project': {'_id': 0, 'v': {'$cond': [empty, [None], {'$setUnion': [listed]}]}}},
         {'$unwind': '$v'},
         {'$group': {'_id': '$v', 'n': {'$sum': 1}}},
-        {'$limit': _group_limit(column, max_options)},
+        {'$limit': group_limit(column, max_options)},
     ]
 
 
-def _list_pipeline(column: Column, clauses: Sequence[_Query], max_options: int) -> list[_Query]:
+def list_pipeline(column: Column, clauses: Sequence[Query], max_options: int) -> list[Query]:
     """The ``aggregate`` of a column's list under ``clauses``: the documents whose value is of the column's type or
     empty, and no array, also none reached through an array of sub-documents (a stated limit); their values grouped, a
-    missing, null or ``''`` value as the one empty group (PRD-F47); and at most ``_group_limit`` groups. A column of
+    missing, null or ``''`` value as the one empty group (PRD-F47); and at most ``group_limit`` groups. A column of
     several values has a pipeline of its own (``_many_list_pipeline``)."""
     if column.many:
         return _many_list_pipeline(column, clauses, max_options)
     field = column.source
-    kind = _type_of(column)
-    match: _Query = {
+    kind = type_of(column)
+    match: Query = {
         '$and': [
             *clauses,
-            {'$or': [{field: {'$type': _LISTED_TYPES[kind]}}, _empty(column, kind)]},
+            {'$or': [{field: {'$type': _LISTED_TYPES[kind]}}, empty_clause(column, kind)]},
             {'$expr': {'$not': {'$isArray': f'${field}'}}},
         ]
     }
     value = f'${field}'
     empty = {'$in': [{'$ifNull': [value, None]}, [None, '']]}
-    group: _Query = {'_id': {'$cond': [empty, None, value]}, 'n': {'$sum': 1}}
-    return [{'$match': match}, {'$group': group}, {'$limit': _group_limit(column, max_options)}]
+    group: Query = {'_id': {'$cond': [empty, None, value]}, 'n': {'$sum': 1}}
+    return [{'$match': match}, {'$group': group}, {'$limit': group_limit(column, max_options)}]
 
 
-def _group_limit(column: Column, max_options: int) -> int:
+def group_limit(column: Column, max_options: int) -> int:
     """The most groups a list is read with: one more than a full list can hold, so that a list over the cap is told
     from a full one, the empty group included. A number's text may be held by three groups (an int, a double and a
-    Decimal128, which ``_list_value`` merges), so a number column reads three for each entry and the empty group: a
+    Decimal128, which ``list_value`` merges), so a number column reads three for each entry and the empty group: a
     read cut at the limit then holds more entries than ``max_options``, and one under it holds them all."""
-    per_entry = 3 if _type_of(column) == 'number' else 1
+    per_entry = 3 if type_of(column) == 'number' else 1
     return per_entry * max_options + 2
 
 
@@ -942,7 +942,7 @@ def _group_limit(column: Column, max_options: int) -> int:
 _NAN = Decimal('NaN')
 
 
-def _list_value(value: object) -> object:
+def list_value(value: object) -> object:
     """A grouped value as the list holds it: a double or a Decimal128 as the decimal its text names, an int as it is
     (which equals that decimal and hashes as it does), so an int 1, a double 1.0 and a Decimal128 ``1`` are one entry,
     and a double 1.01 and a Decimal128 ``1.01`` another. A NaN is the one ``_NAN`` and an infinity its decimal, listed
@@ -959,7 +959,7 @@ def _list_value(value: object) -> object:
     return without_trailing_zeros(number) if number.is_finite() else number
 
 
-def _type_of(column: Column) -> ColumnType:
+def type_of(column: Column) -> ColumnType:
     return column.type or 'string'
 
 
@@ -967,13 +967,13 @@ def _describe(column: Column) -> Capabilities:
     """Every column can be sorted by unless declared not to, holds a whole value, and is searched as its text, as on
     SQL (PRD-F23), unless it is a boolean, whose text is nothing a user reads in the cell. A column of several values
     is not sorted by, and only a string one is searched as text: a number or a date one takes one value (#489)."""
-    kind = _type_of(column)
+    kind = type_of(column)
     orderable = not column.many if column.orderable is None else column.orderable
     searched = kind == 'string' if column.many else kind != 'boolean'
     return Capabilities(kind, orderable, searched=searched, whole_string=True)
 
 
-def _and(clauses: Sequence[_Query]) -> _Query:
+def all_of(clauses: Sequence[Query]) -> Query:
     """Every clause; with none, the filter that matches every document."""
     return {'$and': list(clauses)} if clauses else {}
 
@@ -986,15 +986,15 @@ def _pattern(value: str, *, start: bool, end: bool) -> str:
     return f'{r"\A" if start else ""}{re.escape(value)}{r"\z" if end else ""}'
 
 
-def _matches(field: str, value: str, *, start: bool = False, end: bool = False) -> _Query:
+def _matches(field: str, value: str, *, start: bool = False, end: bool = False) -> Query:
     return {field: {'$regex': _pattern(value, start=start, end=end), '$options': 'i'}}
 
 
-def _compile(node: Filter | Group) -> _Query:
+def clause_of(node: Filter | Group) -> Query:
     """The clause of one node of the plan; on a column of several values a range, a span or a typed number holds on
     one element (``_on_one_element``)."""
     if isinstance(node, Group):
-        return {'$and' if node.logic == 'AND' else '$or': [_compile(item) for item in node.items]}
+        return {'$and' if node.logic == 'AND' else '$or': [clause_of(item) for item in node.items]}
     clause = _filter_clause(node)
     if node.column.many and isinstance(node, Range | Days | Equals | OneOf):
         return _on_one_element(clause, node.column.source)
@@ -1006,32 +1006,32 @@ def _compile(node: Filter | Group) -> _Query:
 _ONE_ELEMENT = frozenset({'$gt', '$gte', '$lt', '$lte', '$type'})
 
 
-def _on_one_element(clause: _Query, field: str) -> _Query:
+def _on_one_element(clause: Query, field: str) -> Query:
     """``clause`` with each condition on ``field`` that holds bounds or a type test held by one element of an array,
     through ``$elemMatch``, or by the field itself when it holds no array, as ``$elemMatch`` matches no scalar (#489):
     so ``[1, 10]`` is not between 4 and 6. An equality or a list (``$eq``, ``$in``) already matches any element."""
     if set(clause) == {'$or'}:
         return {
-            '$or': [_on_one_element(cast('_Query', branch), field) for branch in cast('list[object]', clause['$or'])]
+            '$or': [_on_one_element(cast('Query', branch), field) for branch in cast('list[object]', clause['$or'])]
         }
     ops = clause.get(field)
     if isinstance(ops, dict) and _ONE_ELEMENT & ops.keys():
-        return {'$or': _one_element(field, cast('_Query', ops))}
+        return {'$or': _one_element(field, cast('Query', ops))}
     return clause
 
 
-def _one_element(field: str, ops: _Query) -> list[_Query]:
+def _one_element(field: str, ops: Query) -> list[Query]:
     """The two branches that hold ``ops`` on one value of a field of several: an element of an array, or the field
     when it is a scalar."""
     return [{field: {'$elemMatch': ops}}, {field: {**ops, '$not': {'$type': 'array'}}}]
 
 
-def _filter_clause(node: Filter) -> _Query:
+def _filter_clause(node: Filter) -> Query:
     """The clause of one filter, built by the family of its kind (``by_kind``)."""
     return by_kind(node, _wrapper_clause, _text_clause, _values_clause, _range_clause)
 
 
-def _wrapper_clause(node: Not | Empty) -> _Query:
+def _wrapper_clause(node: Not | Empty) -> Query:
     """A negation or an empty test. "Empty" is a missing or null field, and on a string column ``''`` too (PRD-F26);
     any other negation keeps the documents its condition does not match, a missing or null value among them
     (PRD-F37)."""
@@ -1039,14 +1039,14 @@ def _wrapper_clause(node: Not | Empty) -> _Query:
         case Not(node=Empty() as empty):
             return _filled(empty.column, empty.type)
         case Not():
-            return {'$nor': [_compile(node.node)]}
+            return {'$nor': [clause_of(node.node)]}
         case Empty():
-            return _empty(node.column, node.type)
-        case _:  # pragma: no cover  # unreachable, as in _compile
+            return empty_clause(node.column, node.type)
+        case _:  # pragma: no cover  # unreachable, as in clause_of
             assert_never(node)
 
 
-def _empty(column: Column, kind: ColumnType) -> _Query:
+def empty_clause(column: Column, kind: ColumnType) -> Query:
     """A missing or null value, and ``''`` on a string column (PRD-F26); on a column of several values no element that
     is not empty (#489), so ``[]`` and ``['']`` are empty and ``['', 'a']`` is not."""
     field = column.source
@@ -1055,32 +1055,32 @@ def _empty(column: Column, kind: ColumnType) -> _Query:
     return {field: {'$in': [None, '']}} if kind == 'string' else {field: {'$eq': None}}
 
 
-def _filled(column: Column, kind: ColumnType) -> _Query:
-    """The complement of ``_empty``: a value that is not empty, on a column of several values one such element."""
+def _filled(column: Column, kind: ColumnType) -> Query:
+    """The complement of ``empty_clause``: a value that is not empty, on a column of several values one such element."""
     if column.many:
         return {'$or': _one_element(column.source, _filled_ops(kind))}
     return {column.source: _filled_ops(kind)}
 
 
-def _filled_ops(kind: ColumnType) -> _Query:
+def _filled_ops(kind: ColumnType) -> Query:
     return {'$nin': [None, '']} if kind == 'string' else {'$ne': None}
 
 
-def _text_clause(node: Contains | Part) -> _Query:
+def _text_clause(node: Contains | Part) -> Query:
     """A word or a part of a string, in any case (PRD-F9): the plan lets no hooked column through to one."""
     field = node.column.source
     match node:
-        case Contains() if _type_of(node.column) in ('number', 'date'):
-            return _in_text(field, _type_of(node.column), node.value)
+        case Contains() if type_of(node.column) in ('number', 'date'):
+            return _in_text(field, type_of(node.column), node.value)
         case Contains():
             return _matches(field, node.value)
         case Part():
             return _matches(field, node.value, start=node.where == 'start', end=node.where == 'end')
-        case _:  # pragma: no cover  # unreachable, as in _compile
+        case _:  # pragma: no cover  # unreachable, as in clause_of
             assert_never(node)
 
 
-def _in_text(field: str, kind: ColumnType, value: str) -> _Query:
+def _in_text(field: str, kind: ColumnType, value: str) -> Query:
     """A word in the text of a number or a date (PRD-F23), in any case: a number as ``$toString`` writes it, a date as
     its UTC day, ``YYYY-MM-DD``. A word that text cannot hold matches nothing and is not tested against it. The test
     is ``$indexOfCP``, which took half the time ``$regexMatch`` did; no index serves either (decision 025)."""
@@ -1103,13 +1103,13 @@ def _can_hold(kind: ColumnType, word: str) -> bool:
     return not word.strip(_DIGITS + '.-+e') or any(word in special for special in ('nan', '-infinity'))
 
 
-def _number_text(path: str) -> _Query:
+def _number_text(path: str) -> Query:
     """A number's text as ``$toString`` writes it; none for a value of another type, which it would convert or fail
     on (an array, on 8.0)."""
     return {'$cond': [{'$isNumber': path}, {'$toString': path}, None]}
 
 
-def _day_text(path: str) -> _Query:
+def _day_text(path: str) -> Query:
     """A date's UTC day as ``YYYY-MM-DD``: a day after 9999-12-31 as that day (PRD-F24), and none for a day before
     0001-01-01 or a value of another type. ``$dateToString`` fails the whole command on a year outside 0 to 9999."""
     return {
@@ -1124,7 +1124,7 @@ def _day_text(path: str) -> _Query:
     }
 
 
-def _values_clause(node: AnyEquals | AnyOneOf) -> _Query:
+def _values_clause(node: AnyEquals | AnyOneOf) -> Query:
     match node:
         case Equals():
             return _equals_clause(node)
@@ -1134,7 +1134,7 @@ def _values_clause(node: AnyEquals | AnyOneOf) -> _Query:
             assert_never(node)
 
 
-def _equals_clause(node: AnyEquals) -> _Query:
+def _equals_clause(node: AnyEquals) -> Query:
     field = node.column.source
     match node.type:
         case 'number':
@@ -1147,16 +1147,16 @@ def _equals_clause(node: AnyEquals) -> _Query:
             return {field: {'$eq': node.value}}
 
 
-def _one_of(node: AnyOneOf) -> _Query:
+def _one_of(node: AnyOneOf) -> Query:
     """A list of exact values, and the documents with no value where the list holds an empty entry (PRD-F17,
     PRD-F20), which is never one of the values."""
     clauses = _listed(node) if node.values else []
     if node.empty:
-        clauses.append(_empty(node.column, node.type))
+        clauses.append(empty_clause(node.column, node.type))
     return clauses[0] if len(clauses) == 1 else {'$or': clauses}
 
 
-def _listed(node: AnyOneOf) -> list[_Query]:
+def _listed(node: AnyOneOf) -> list[Query]:
     """The clauses of a list's values: a day each as ``=`` gives it, else one ``$in``, of every number each value is
     sent as, or of patterns on a string column that folds."""
     field = node.column.source
@@ -1171,12 +1171,12 @@ def _listed(node: AnyOneOf) -> list[_Query]:
             return [{field: {'$in': list(node.values)}}]
 
 
-def _days_clause(field: str, start: date | None, end: date | None) -> _Query:
+def _days_clause(field: str, start: date | None, end: date | None) -> Query:
     """The days from ``start``, included, up to ``end``, not included, as BSON dates at UTC midnight; with both open
     (``<=`` the last day there is, PRD-F24) every document whose field is a date."""
     if start is None and end is None:
         return {field: {'$type': 'date'}}
-    bounds: _Query = {}
+    bounds: Query = {}
     if start is not None:
         bounds['$gte'] = _midnight(start)
     if end is not None:
@@ -1199,7 +1199,7 @@ def _whole(value: int | Decimal) -> int | None:
         if value != value.to_integral_value():
             return None
         value = int(value)
-    return value if _INT64[0] <= value <= _INT64[1] else None
+    return value if INT64[0] <= value <= INT64[1] else None
 
 
 def _exact_decimal(value: Decimal) -> Decimal128 | None:
@@ -1209,14 +1209,14 @@ def _exact_decimal(value: Decimal) -> Decimal128 | None:
     return None if context.flags[Inexact] else Decimal128(rounded)
 
 
-def _number_equals(field: str, value: int | Decimal) -> _Query:
+def _number_equals(field: str, value: int | Decimal) -> Query:
     """``=``: a whole number within int64 as one ``$eq``, compared exactly with every number type; any other as
     ``_number_in`` sends a list of one."""
     whole = _whole(value)
     return {field: {'$eq': whole}} if whole is not None else _number_in(field, [value])
 
 
-def _number_in(field: str, values: Sequence[int | Decimal]) -> _Query:
+def _number_in(field: str, values: Sequence[int | Decimal]) -> Query:
     """A list of numbers. Whole numbers within int64 alone are one ``$in``. With any other number, the field's
     doubles are compared with each number's nearest double (as a double field compares on the other backends, and
     unless it overflows), and its ints, longs and Decimal128s with the number itself, as a Decimal128 where 34 digits
@@ -1236,14 +1236,14 @@ def _number_in(field: str, values: Sequence[int | Decimal]) -> _Query:
     }
 
 
-def _range_clause(node: Range | Days) -> _Query:
+def _range_clause(node: Range | Days) -> Query:
     """A range of days (``_days_clause``) or of numbers (``_number_range``)."""
     if isinstance(node, Days):
         return _days_clause(node.column.source, node.start, node.end)
     return _number_range(node)
 
 
-def _number_range(node: Range) -> _Query:
+def _number_range(node: Range) -> Query:
     """A number between bounds. Whole bounds within int64 are compared exactly, as one condition. A bound of any other
     number is compared as a Decimal128 with the field's ints, longs and Decimal128s and as its nearest double with its
     doubles, as ``_number_in`` compares a list."""
@@ -1251,8 +1251,8 @@ def _number_range(node: Range) -> _Query:
     bounds = [(f'${comparison}', value) for comparison, value in node.comparisons()]
     if all(_whole(value) is not None for _, value in bounds):
         return {field: {op: _whole(value) for op, value in bounds}}
-    decimal: _Query = {'$type': list(_EXACT_NUMBERS)}
-    binary: _Query = {'$type': 'double'}
+    decimal: Query = {'$type': list(_EXACT_NUMBERS)}
+    binary: Query = {'$type': 'double'}
     for op, value in bounds:
         whole = _whole(value)
         if whole is not None:

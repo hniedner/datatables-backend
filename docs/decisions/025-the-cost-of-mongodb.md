@@ -48,7 +48,7 @@ The rows without lists did not change with the fix, as expected: only a list's `
 
 ## Why the lists got slower
 
-A list's `$match` asks for the documents whose field is of the column's type or empty (`_list_pipeline`), and that
+A list's `$match` asks for the documents whose field is of the column's type or empty (`list_pipeline`), and that
 predicate can use an index on the field. Explained at 1 million documents, the `city` list:
 
 | Indexes | Plan | Keys / documents examined | Time |
