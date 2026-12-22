@@ -1,6 +1,7 @@
 """Search by meaning, what only Oracle Database reads: its distance over a ``VECTOR`` column, the query vector bound
 natively, the first rows a draw takes, the keys a page binds, the grouping of child rows, and the declaration check
-(PRD-D25, PRD-D26, PRD-C21, decision 035). Every answer is exact: no statement can be served by a vector index."""
+(PRD-D25, PRD-D26, PRD-C21, decision 035). No statement here can be served by a vector index; the one that may, under a
+``max_exact_rows`` the table sets, is ``oracle_index``'s."""
 
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from collections.abc import Sequence
 
+    from sqlalchemy import Table
     from sqlalchemy.engine import Dialect
     from sqlalchemy.sql import FromClause
     from sqlalchemy.sql import Select
@@ -73,7 +75,7 @@ REFUSED_DRIVERS: dict[str, str] = {
 #: Oracle's description of a vector column (``ALL_TAB_COLUMNS.VECTOR_INFO``): its dimensions, its format, each ``*``
 #: where the column is flexible in it, and its storage
 _VECTOR_INFO = re.compile(r'VECTOR\((\*|\d+),(\*|\w+),(\w+)\)')
-_ALL_TAB_COLUMNS = table(
+ALL_TAB_COLUMNS = table(
     'all_tab_columns',
     sql_column('owner', String()),
     sql_column('table_name', String()),
@@ -148,14 +150,13 @@ async def check_oracle(waits: Waits, declaration: VectorSearch, source: FromClau
     ``dimensions``, either flexible; where it is flexible, no value is of another length or format, counted over the
     whole table, as such a value fails a request that keeps its row. A source that is no ``Table`` is not checked: one
     WARNING, and False. The message names no key."""
-    names = table_names(declaration, source)
-    if names is None:
+    if table_names(declaration, source) is None:
         return False
     column = cast('Expr', source.columns[declaration.field])
     dialect = dialect_of(waits.source, waits.table)
-    schema = translated_schema(names[0], await waits.running(source))
-    info = await _vector_info(waits, (schema, names[1], cast('str', column.name)), dialect)
-    if not _check_type(declaration, source, info):
+    held = cast('Table', source)
+    info = await in_catalogue(waits, held, column, ALL_TAB_COLUMNS.c.data_type, ALL_TAB_COLUMNS.c.vector_info)
+    if not _check_type(declaration, source, cast('tuple[str, str | None] | None', info)):
         return True
     width = declaration.dimensions
     malformed = or_(func.vector_dimension_count(column) != width, func.vector_dimension_format(column) != 'FLOAT32')
@@ -171,27 +172,29 @@ async def check_oracle(waits: Waits, declaration: VectorSearch, source: FromClau
     return True
 
 
-async def _vector_info(
-    waits: Waits, names: tuple[str | None, str, str], dialect: Dialect
-) -> tuple[str, str | None] | None:
-    """The type and the ``VECTOR_INFO`` of a column as the catalogue holds them, ``names`` its table's schema as a
-    request reads it (None for the session's current schema), its table's and its own name, each as Oracle stores it
-    (unquoted in capitals, quoted as written); None where there is no such column."""
-    schema, table_name, name = names
+async def in_catalogue(
+    waits: Waits, held: Table, column: Expr, *wanted: ColumnElement[object]
+) -> Sequence[object] | None:
+    """What the catalogue shows of ``column`` of the table ``held``, the values ``wanted`` of its row in
+    ``ALL_TAB_COLUMNS``: the table as a request reads it (its schema translated, else the session's current one, and
+    through synonyms), each name as Oracle stores it (unquoted in capitals, quoted as written); None where there is no
+    such column."""
+    dialect = dialect_of(waits.source, waits.table)
+    schema = translated_schema(held.schema, await waits.running(waits.table))
     owner: ColumnElement[str] = (
         _CURRENT_SCHEMA if schema is None else bindparam('owner', _stored(schema, dialect), type_=String())
     )
-    table_name = _stored(table_name, dialect)
+    table_name = _stored(held.name, dialect)
     public = schema is None  # an unqualified name may be a PUBLIC synonym; a qualified one names its schema's own
     for _ in range(_MOST_SYNONYMS + 1):
-        statement = select(_ALL_TAB_COLUMNS.c.data_type, _ALL_TAB_COLUMNS.c.vector_info).where(
-            _ALL_TAB_COLUMNS.c.owner == owner,
-            _ALL_TAB_COLUMNS.c.table_name == table_name,
-            _ALL_TAB_COLUMNS.c.column_name == _stored(name, dialect),
+        statement = select(*wanted).where(
+            ALL_TAB_COLUMNS.c.owner == owner,
+            ALL_TAB_COLUMNS.c.table_name == table_name,
+            ALL_TAB_COLUMNS.c.column_name == _stored(cast('str', column.name), dialect),
         )
         found = (await waits.execute(statement, beside=True)).one_or_none()
         if found is not None:
-            return cast('tuple[str, str | None]', tuple(found))
+            return cast('Sequence[object]', tuple(found))
         named = await _synonym_target(waits, owner, table_name, public=public)
         if named is None:
             return None

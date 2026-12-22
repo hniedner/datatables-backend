@@ -1107,20 +1107,33 @@ unless an entry says otherwise.
 - **What you see:** Oracle serves `ORDER BY VECTOR_DISTANCE(...) FETCH FIRST n ROWS ONLY` from an HNSW or IVF index on
   the column, approximate, though the query asks for no approximation: at 20,000 rows of 768 dimensions under an HNSW
   index, it found 72 of the exact 100 nearest. The library's draws, its own column's and the child vectors', end in
-  `FETCH EXACT FIRST n ROWS ONLY`, which no index serves, so every answer is exact with any index on the column and
-  `max_exact_rows` has no effect. The draw orders the distances of a subquery: Oracle's SQLAlchemy dialect writes a
+  `FETCH EXACT FIRST n ROWS ONLY`, which no index serves, so every answer is exact with any index on the column while
+  `max_exact_rows` is unset. The draw orders the distances of a subquery: Oracle's SQLAlchemy dialect writes a
   labelled distance again in an `ORDER BY` of the same query, and Oracle computes it twice, 500 ms against 340 ms at
   200,000 rows of 768 dimensions. A query whose metric differs from the index's (an index under `COSINE`, a query under
   `EUCLIDEAN` or `DOT`) runs a full scan, exact, even under `FETCH APPROX`. The draw reads every row the filters
   leave: 935 ms warm at 1,000,000 rows of 768 dimensions, 26 ms under a filter that keeps 1 row in 50 through an index
   on its column.
-- **Example:** with `CREATE VECTOR INDEX ... ORGANIZATION INMEMORY NEIGHBOR GRAPH DISTANCE COSINE` on the column, the
+- **With `max_exact_rows` set:** above it the library asks for `FETCH APPROX`, for the `top_k` rows of a request without
+  a filter and for the 1,000 rows a filter is then applied to; an answer of fewer than `top_k` rows is drawn again with
+  `FETCH EXACT`. Oracle raises nothing when no index can serve it: without an index, with one of another distance, and
+  after a restart, when an HNSW index was not loaded again within 5 minutes though `ALL_INDEXES` showed it `VALID`, the
+  statement measures every row. The rows are then right; a request without a filter costs what it did, and a filtered
+  one whose 1,000 rows do not suffice up to twice that. With an index that serves, such a miss costs 36 to 45 ms more.
+- **What to do:** for the index, set `max_exact_rows` and create it for the declared distance (`CREATE VECTOR INDEX
+  documents_hnsw ON documents (embedding) ORGANIZATION INMEMORY NEIGHBOR GRAPH DISTANCE COSINE`; `EUCLIDEAN` for `'l2'`,
+  `DOT` for `'inner_product'`), with a `vector_memory_size` that holds it. `check_vector_search` warns where
+  `ALL_INDEXES` shows no valid HNSW index on the column; it cannot see the distance, nor whether the index is loaded: the
+  plan of a draw shows `VECTOR INDEX HNSW SCAN` when it is. An IVF index can miss far more
+  ([decision 036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)).
+- **Example:** with `max_exact_rows` unset and `CREATE VECTOR INDEX ... ORGANIZATION INMEMORY NEIGHBOR GRAPH DISTANCE COSINE` on the column, the
   top 100 of a request are the exact top 100.
 - **How it is known:** MEASURED 2026-12-21 on Oracle Database Free 23.26.4 in a container with 2 CPUs, its data files
   on tmpfs (the plans, the recall and the times; decisions [035](decisions/035-search-by-meaning-on-oracle.md) and
-  [036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)), and 2026-12-22 (the repeated distance); pinned by
+  [036](decisions/036-indexes-on-oracle-mariadb-and-sql-server.md)), and 2026-12-22 (the repeated distance, and all of
+  `max_exact_rows`: [decision 041](decisions/041-the-vector-index-on-oracle.md)); pinned by
   `test_every_distance_ordered_statement_is_exact_with_an_approximate_index_on_the_column`, under an HNSW and an IVF
-  index.
+  index, and by the tests of an explicit `max_exact_rows` beside it (`tests/test_sql_vector_oracle.py`).
 - **Requirement:** PRD-C21.
 
 ### The page binds its keys in a list padded to the next power of two
