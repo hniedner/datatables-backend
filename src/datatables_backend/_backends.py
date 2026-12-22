@@ -61,7 +61,11 @@ ENTRIES: tuple[Entry, ...] = (
     ),
     # The `sqlserver` job's matrix
     *_supported_sql(
-        'mssql', ('2025', '2022'), ('pyodbc', 'pyodbc (ODBC Driver 18)'), ('aioodbc', 'aioodbc (ODBC Driver 18)')
+        'mssql',
+        ('2025', '2022'),
+        ('pyodbc', 'pyodbc (ODBC Driver 18)'),
+        ('aioodbc', 'aioodbc (ODBC Driver 18)'),
+        note='A search by meaning needs SQL Server 2025 or later, or Azure SQL (not tested).',
     ),
     # The `oracle` job
     Entry(
@@ -88,7 +92,15 @@ ENTRIES: tuple[Entry, ...] = (
     # The `mongodb` job's matrix
     Entry('mongodb', 'mongodb', None, 'supported', 'pymongo (sync and async)', ('9.0.9', '8.0.40')),
     # The `duckdb` job; the version is the `duckdb` package of uv.lock, as the database runs in the process
-    Entry('sqlalchemy', 'duckdb', 'duckdb_engine', 'supported', 'duckdb-engine (sync only)', ('2.0.1',)),
+    Entry(
+        'sqlalchemy',
+        'duckdb',
+        'duckdb_engine',
+        'supported',
+        'duckdb-engine (sync only)',
+        ('2.0.1',),
+        note='A search by meaning needs DuckDB 1.1 or later; before 2.0 a zero vector ranks farthest under cosine.',
+    ),
     Entry(
         'sqlalchemy',
         'duckdb',

@@ -672,7 +672,9 @@ it, on SQLite with the sqlite-vec extension, which the app loads on each connect
 through python-oracledb over a dense `VECTOR` column of FLOAT32 values of `dimensions`, fixed or flexible
 (`VECTOR(n, FLOAT32)`, `VECTOR(*, *)`), computed by `VECTOR_DISTANCE`, and on MariaDB 11.7 or later, named by
 SQLAlchemy's `mariadb` dialect or by its `mysql` one on a MariaDB server, over a `VECTOR(dimensions)` column, computed
-by `VEC_DISTANCE_COSINE` and `VEC_DISTANCE_EUCLIDEAN`; `SearchTable` takes it on OpenSearch and Elasticsearch, and `MongoTable` has none. `field` is the
+by `VEC_DISTANCE_COSINE` and `VEC_DISTANCE_EUCLIDEAN`, and on SQL Server 2025 or later (or Azure SQL) over a
+`VECTOR(dimensions)` column of float32 values, computed by `VECTOR_DISTANCE`; `SearchTable` takes it on OpenSearch and
+Elasticsearch, and `MongoTable` has none. `field` is the
 source's name for the vector column, as `Column.field` names a column's (it is never shown), and a source without it
 raises `SchemaError` when the table is built; `dimensions` is the vector's length, a whole number from 1 to 16,000,
 declared, so nothing is read from the database per request. `distance` is `'cosine'`, `'l2'` or `'inner_product'`, the
@@ -694,7 +696,7 @@ declared column has raises `SchemaError` when the table is built; `DjangoTable` 
 `SearchTable` as the paragraph on the engines below says.
 A declaration that breaks one of these rules, or names an empty `field` or `extension_schema`, raises `TypeError` or
 `ValueError` when it is built. A `fetch` with a query vector on another dialect raises `SchemaError` before any query,
-naming PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle and MariaDB, after the app's mistakes of PRD-F49, so that an app's own
+naming PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle, MariaDB and SQL Server 2025, after the app's mistakes of PRD-F49, so that an app's own
 tests find those on any database. On SQLite, where the dialect is known only at the request, `extension_schema`,
 `vector_type='halfvec'` and `distance='inner_product'` (sqlite-vec has no inner product) raise `SchemaError` there,
 before any query, naming what to change; child vectors (PRD-D26) and a query text (PRD-F50) run there as on
@@ -708,6 +710,12 @@ text and the row fields. On MariaDB `extension_schema`, `vector_type='halfvec'` 
 has no inner product) raise `SchemaError` in the same way; on SQLAlchemy's `mysql` dialect, whose first connection
 tells a MariaDB server from MySQL, a request with a query vector opens the connection before it decides, and on MySQL
 it raises as on any other dialect. Cosine and l2 run there, and so do child vectors, a query text and the row fields.
+On SQL Server `extension_schema`, `vector_type='halfvec'` and more than 1,998 `dimensions` (the most a `VECTOR` holds)
+raise `SchemaError` in the same way, before any statement; a server without vectors (SQL Server 2022 and earlier)
+raises `SchemaError` naming SQL Server 2025 before any statement reads the table, known by what the server is, not by
+its release alone (Azure SQL reports release 12 and has vectors): a release of 17 or later needs no statement, and
+any other server is asked its edition once for each engine. Every distance runs there (`'inner_product'` as SQL
+Server's `dot`, the inner product negated), and so do child vectors, a query text and the row fields.
 A stored value that is no
 vector of `dimensions` float32 values (another length, a number, a text that is no
 JSON array of `dimensions` numbers) fails in the database for a request whose filters keep its row, with the
@@ -739,8 +747,8 @@ with the server's error.
 The declaration check is `SQLTable.check_vector_search(source)` (`check_vector_search_sync` for a sync source). It is
 optional, and nothing else depends on it; on PostgreSQL it reads only the catalogue and the settings, on SQLite and
 DuckDB it reads every row of the table, on Oracle the catalogue and, for a flexible column, every row, and on MariaDB
-the catalogue (below). It raises one `SchemaError` that
-lists every finding by which a request would raise: another dialect than PostgreSQL, SQLite, DuckDB, Oracle or MariaDB, no pgvector extension or one before
+and SQL Server the catalogue (below). It raises one `SchemaError` that
+lists every finding by which a request would raise: another dialect than PostgreSQL, SQLite, DuckDB, Oracle, MariaDB or SQL Server, no pgvector extension or one before
 0.8.0, the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
 find), a vector column that does not exist, is of other dimensions or of a type neither `vector_type` computes over (a
 `halfvec` one of other dimensions under `'vector'` is named with the fix `vector_type='halfvec'`), and neither
@@ -788,7 +796,12 @@ there, for a vector column the table lacks in the database a request reads it in
 and for one that is no `VECTOR` of `dimensions` (another type, or other dimensions, whose every distance MariaDB gives
 as NULL, so that a request answers no row), read from `information_schema.COLUMNS`; it counts no value, as MariaDB
 refuses NaN, infinity and another length when it stores one. A source that is no `Table` is not checked there (one
-WARNING).
+WARNING). On SQL Server the check raises the same way for what the request refuses there, for a server without vectors
+(naming SQL Server 2025), for a vector column the table lacks (the table resolved by `OBJECT_ID` as a request resolves
+its name, in the schema the connection's `schema_translate_map` gives it, a synonym in the same database followed to
+its table), and for one that is no `VECTOR` of `dimensions` float32 values (another type, other dimensions, the
+preview's float16), read from `sys.columns`; it counts no value, as SQL Server refuses NaN, infinity and another
+length when it stores one. A source that is no `Table` is not checked there (one WARNING).
 
 `SearchTable.check_vector_search(client)` (`check_vector_search_sync` with a sync client) reads the vector field's
 mapping (on Elasticsearch with its defaults) in every index the table's `index` names, through `indices.get_field_mapping` (the clients
@@ -850,7 +863,7 @@ every one is computed and each row ranked by its nearest; above it, one nearest-
 child rows the index serves, and the rows among them are ranked by their nearest drawn vector (PRD-O10). When the
 drawn child rows hold fewer than `top_k` rows, no second draw runs: a draw of `max_exact_rows` child rows keeps the
 rows found and logs `datatables_nearest_rows_short` with `cause` `capped`, and a shorter one is PRD-C21's short answer;
-under child vectors that WARNING also gives `drawn`, the number of child rows drawn. On SQLite, DuckDB, Oracle and MariaDB every
+under child vectors that WARNING also gives `drawn`, the number of child rows drawn. On SQLite, DuckDB, Oracle, MariaDB and SQL Server every
 child row with a vector the join leaves is measured, at every size (PRD-C21): `max_exact_rows` has no effect, and no
 draw is capped.
 `check_vector_search` looks the vector column and its index up in the child's table; `docs/differences.md` states the
@@ -2167,18 +2180,21 @@ rule holds for every nearest-rows query of a request, the `searchPanesLast` pane
 bound, any full answer can miss some of the true nearest rows, most under a filter that selects a region of the
 vectors (section 5).
 
-On SQLite, on DuckDB, on Oracle and on MariaDB the nearest rows are exact at every size, as none has an index the
-library uses for them (DuckDB's `vss` extension is experimental; on Oracle every statement ordered by a distance asks
-for an exact answer, `FETCH EXACT`, so an HNSW or IVF index on the column changes nothing; MariaDB's vector index serves
-no statement the library writes, and its draw is #692): no count runs before the nearest-rows query, and
-`max_exact_rows` is validated and has no effect, so one declaration serves PostgreSQL, SQLite, DuckDB, Oracle and
-MariaDB.
+On SQLite, on DuckDB, on Oracle, on MariaDB and on SQL Server the nearest rows are exact at every size, as none has an
+index the library uses for them (DuckDB's `vss` extension is experimental; on Oracle every statement ordered by a
+distance asks for an exact answer, `FETCH EXACT`, so an HNSW or IVF index on the column changes nothing; MariaDB's
+vector index serves no statement the library writes, and its draw is #692; SQL Server's vector index filters after its
+search, which cannot keep `top_k` rows under a filter, decision 036): no count runs before the nearest-rows query, and
+`max_exact_rows` is validated and has no effect, so one declaration serves PostgreSQL, SQLite, DuckDB, Oracle, MariaDB
+and SQL Server.
 The query computes each distance once (under child vectors, each child row's, grouped to the row's nearest), sorts a
 row without one (a zero vector under cosine, an element that is NaN) last, and such rows are left out of the rows kept;
 on MariaDB, which sends a zero vector's cosine distance as 0.0, such rows are left out before the sort, by a test
-(`d = d`) that also makes MariaDB read the query vector once instead of once a row.
+(`d = d`) that also makes MariaDB read the query vector once instead of once a row; on SQL Server, which gives a zero
+vector's cosine distance as 1.0 and sorts NULL first, a zero vector is left out by its norm (`VECTOR_NORM`) with the
+rows without a vector, and a NULL distance before the sort.
 Its time grows with the rows the filters leave, and from a cold disk
-it can grow beyond the cost of reading the whole table (decisions 030, 034, 035 and 037).
+it can grow beyond the cost of reading the whole table (decisions 030, 034, 035, 037 and 038).
 
 On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query of `top_k`, the
 request's filters inside it, sorted by the score and then the unique key, whose hits are the rows kept. On Elasticsearch
@@ -3261,7 +3277,8 @@ decides. Each difference is stated here; every other answer is the same.
   - **Between:** `DjangoTable` and `SQLTable`
   - **Requirement:** PRD-J1, PRD-C18
 - A search by meaning (PRD-F49) exists only on a table that declares a vector column, and only `SQLTable` on
-  PostgreSQL with pgvector, on SQLite with sqlite-vec, on DuckDB and on Oracle, `DjangoTable` over PostgreSQL, and `SearchTable`
+  PostgreSQL with pgvector, on SQLite with sqlite-vec, on DuckDB, on Oracle, on MariaDB and on SQL Server 2025,
+  `DjangoTable` over PostgreSQL, and `SearchTable`
   on OpenSearch and Elasticsearch take one; it is
   not in the `SyncTable` and `AsyncTable` Protocols. MongoDB has none: its neighbour query has no portable form.
   - **Between:** MongoDB, and the other backends
