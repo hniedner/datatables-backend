@@ -45,6 +45,7 @@ from xml.etree import ElementTree
 import pytest
 from sqlalchemy import CHAR
 from sqlalchemy import UUID
+from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
 from sqlalchemy import DateTime
 from sqlalchemy import Engine
@@ -86,10 +87,13 @@ from .conftest import request
 from .conftest import words_search
 from .reference_evaluator import Distance
 from .reference_evaluator import pgvector_distance
+from .test_sql import CASCADE
 from .test_sql import ids
+from .test_sql import listed
 from .test_sql_vector import FUSED
 from .test_sql_vector import FUSION_ROWS
 from .test_sql_vector import ORIGIN
+from .test_sql_vector import PANE_ROWS
 from .test_sql_vector import child_text
 from .test_sql_vector import precondition
 from .test_sql_vector import raised
@@ -564,14 +568,16 @@ async def test_a_service_that_is_no_sql_server_of_an_older_release_is_asked_and_
     """PRD-D25 (#647): only a SQL Server (`EngineEdition` 1 to 4) below release 17 is refused before the draw. Azure
     SQL Database (5), Azure SQL Managed Instance (8), SQL database in Fabric (12) and an edition not known yet (99),
     which report release 12, are sent the draw. No such service runs in CI, so SQL Server 2022 answers in its place,
-    told to report the edition: its own error, that it has no `VECTOR_DISTANCE`, shows that the draw was sent. The
-    check, which reads the catalogue, raises `SchemaError` there, as the server has no vectors. Catches a service with
-    vectors refused by its release, and the check raising the database's error 207."""
+    told to report the edition: it answers its own error, and the statement it failed on is the draw, the one that
+    calls `VECTOR_DISTANCE`. The check, which reads the catalogue, raises `SchemaError` there, as the server has no
+    vectors. Catches a service with vectors refused by its release, a request that fails on another statement before
+    the draw is sent, and the check raising the database's error 207."""
     monkeypatch.setattr(mssql_vec, '_SERVER', select(literal_column(str(edition)), literal_column('12')))
     without_vectors.run(CREATE_UNVECTORED)
     outcomes = await refused(searching(), without_vectors, request(*NAMES), **nearest(QUERY))
     for outcome in outcomes:
         assert isinstance(outcome, DBAPIError), repr(outcome)
+        assert 'VECTOR_DISTANCE' in str(outcome.statement), str(outcome)
     for outcome in await checked(searching(), without_vectors):
         assert isinstance(outcome, SchemaError), repr(outcome)
         assert 'SQL Server 2025' in str(outcome), str(outcome)
@@ -698,6 +704,44 @@ async def test_the_check_leaves_a_table_of_a_linked_server_unchecked_with_one_wa
     warned = [each.getMessage() for each in caplog.records if 'datatables_vector_search_check' in each.getMessage()]
     assert len(warned) == 2, warned
     assert all('linked server' in each and 'not checked' in each for each in warned), warned
+
+
+async def test_the_check_reads_a_table_where_the_schema_translate_map_puts_it(mss: Mss):
+    """PRD-D25 on SQL Server 2025 (#647): `vectors`, declared without a schema, on engines whose `schema_translate_map`
+    puts it in `dtb_test_vec_other.dbo`, whose requests `fetch_sync` and `fetch` answer from there (asserted first), is
+    checked by `check_vector_search_sync` and `check_vector_search` where it is read: True for a declaration of 3
+    dimensions, `SchemaError` for one of 4, though the default schema holds a `dtb_test_vec_items` of 4. Catches the
+    catalogue read for the declared name (the other table's column), and a translated table left unchecked."""
+    in_other_database(mss)
+    mss.run(CREATE.format(kind='VECTOR(4)'))
+    translated = {'schema_translate_map': {None: f'{OTHER}.dbo'}}
+    moved = Mss(mss.engine.execution_options(**translated), mss.async_engine.execution_options(**translated))
+    for response in await answered(searching(), moved, request(*NAMES), **nearest(QUERY)):
+        precondition(sorted(cast('list[int]', ids(response))) == [1, 2], f'answered {ids(response)}')
+    assert await checked(searching(), moved) == [True, True]
+    for outcome in await checked(named_as('dtb_test_vec_items', None, 4), moved):
+        assert isinstance(outcome, SchemaError), repr(outcome)
+        assert named_in(str(outcome), 'embedding', '3', '4') == [], str(outcome)
+
+
+async def test_the_check_leaves_a_source_that_is_no_table_unchecked_with_one_warning(
+    mss: Mss, caplog: pytest.LogCaptureFixture
+):
+    """PRD-D25 on SQL Server 2025 (#647): for a table declared over a select (a subquery of `vectors`), whose requests
+    `fetch_sync` and `fetch` answer (asserted first), `check_vector_search_sync` and `check_vector_search` return False,
+    each with one WARNING saying that the source is no Table and the column's type is not checked. Catches the check
+    looking the select's name up in the catalogue (`SchemaError`, "no such table", for a table that answers), refusing
+    the source, and passing it over without a word."""
+    stored(mss, [row(1, 'blue', [1, 0, 0])])
+    source = select(vectors).subquery('dtb_vectors')
+    table = SQLTable(source, COLUMNS, vector_search=VectorSearch('embedding', 3))
+    for response in await answered(table, mss, request(*NAMES), **nearest(QUERY)):
+        precondition(ids(response) == [1], f'answered {ids(response)}')
+    caplog.set_level(logging.WARNING, logger='datatables_backend')
+    assert await checked(table, mss) == [False, False]
+    warned = [each.getMessage() for each in caplog.records if 'datatables_vector_search_check' in each.getMessage()]
+    assert len(warned) == 2, warned
+    assert all('no Table' in each and 'not checked' in each for each in warned), warned
 
 
 @pytest.mark.parametrize('through', ['its database and schema', 'a synonym'])
@@ -1123,6 +1167,44 @@ async def test_a_query_text_alone_binds_its_kept_keys_in_an_in_list_of_one_bound
         assert ids(response) == expected
         lists = [listed.count('?') for statement, _ in sent for listed in _IN_LIST.findall(statement)]
         assert lists == [kept], lists
+
+
+# -- SearchPanes within the draw (PRD-R8) -----------------------------------------------------------------------------
+
+
+async def test_searchpanes_counts_are_read_within_the_nearest_rows_and_the_last_panes_within_its_own_draw(mss: Mss):
+    """PRD-R8, PRD-F49 on SQL Server 2025 (#647): in the cascade mode, with a query vector, team `red` selected last and
+    `top_k` 3, `fetch_sync` and `fetch` answer the 3 nearest red rows of tests/test_sql_vector.py's `PANE_ROWS` (1, 3,
+    5); `active`'s counts are read within them, its empty entry too, and team's, the pane `searchPanesLast` names, within
+    its own 3 nearest rows taken without its selection (1, 2, 3: red 2, blue 1, green 0), while each `total` stays every
+    row's. Catches counts SQL Server cannot take over the drawn keys (bound as one JSON array), counts read over every
+    row the filters leave (red 4), and the last pane counted within the request's draw (blue 0) instead of its own."""
+    source = Table(
+        'dtb_test_vec_items',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('label', String(40)),
+        SQLColumn('team', String(10)),
+        SQLColumn('active', Boolean),
+        SQLColumn('embedding', LargeBinary),
+    )
+    table = SQLTable(
+        source,
+        [Column('id'), Column('team', options=True), Column('active', options=True)],
+        vector_search=VectorSearch('embedding', 3, distance='l2', top_k=3),
+    )
+    stored(mss, [(each['id'], each['label'], each['team'], each['active'], each['v']) for each in PANE_ROWS])
+    params = request('id', 'team', 'active', searchPanes={'team': ['red']}, searchPanesLast='team', **CASCADE)
+    for response in await answered(table, mss, params, **nearest(ORIGIN)):
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([1, 3, 5], 7, 3)
+        lists = {
+            name: {entry['value']: (entry['total'], entry['count']) for entry in entries}
+            for name, entries in listed(response).items()
+        }
+        assert lists == {
+            'team': {'blue': (2, 1), 'green': (1, 0), 'red': (4, 2)},
+            'active': {'false': (1, 0), 'true': (4, 2), None: (2, 1)},
+        }
 
 
 # -- nothing said of the client's values (PRD-A6) ---------------------------------------------------------------------
