@@ -1449,6 +1449,30 @@ def test_an_aggregate_annotation_counts_over_the_rows_the_queryset_selects(
     assert (answer.recordsTotal, answer.recordsFiltered) == (len(expected), len(expected))
 
 
+@ON_POSTGRESQL_ONLY
+def test_rows_selected_by_key_carry_no_default_order_of_the_model(books: None):
+    """SPEC-J1.12 (#524): where the table selects the QuerySet's rows by key (a `DISTINCT ON` QuerySet), the model's
+    `Meta.ordering` stays out of the rows' statement, as it does where the table reads the QuerySet itself: an ORDER BY
+    there is a sort PostgreSQL cannot flatten into the table's own statements (#690's review). The rows are Django's.
+    Catches the key path built from a fresh QuerySet that keeps the model's default order."""
+    from django.db import connection
+
+    seen: list[str] = []
+
+    def wrapper(execute: Callable[..., Any], sql: str, params: Any, many: bool, context: Any) -> Any:
+        seen.append(sql)
+        return execute(sql, params, many, context)
+
+    titled = app().TitledBook
+    queryset = titled.objects.order_by('author', 'published').distinct('author')
+    expected = sorted(queryset.values_list('pk', flat=True))
+    with connection.execute_wrapper(wrapper):
+        answer = django_table(titled, COLUMNS, annotations=annotations()).fetch_sync(every(*NAMES), queryset)
+    assert sorted(answered(answer)) == expected
+    assert seen
+    assert [each for each in seen if '"title" DESC' in each] == [], seen
+
+
 @pytest.mark.parametrize('where', ["title = ' :ab:'", r"title = '\:ab'", "title = ':ab'"])
 def test_a_literal_with_a_colon_in_the_querysets_own_sql_finds_what_django_finds(books: None, where: str):
     """SPEC-J1.11 (#525): `extra()` holds SQL of the app's own. Its colons were escaped for SQLAlchemy's `text()`, which

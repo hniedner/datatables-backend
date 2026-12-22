@@ -106,6 +106,15 @@ class Book(models.Model):
         db_table = 'dtb_test_dj_book'
 
 
+class TitledBook(Book):
+    """`Book` in a default order of its own (`Meta.ordering`), a proxy over the same table, for the test that the
+    table's rows carry no such order where it selects them by key (#523, #524)."""
+
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  # Django reads each model's own Meta
+        proxy = True
+        ordering = ('-title',)
+
+
 class Placement(models.Model):
     """A book on a shelf: the `through` model of Book.shelves."""
 
