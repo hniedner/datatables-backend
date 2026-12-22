@@ -4589,6 +4589,8 @@ async def test_postgresqls_full_text_match_and_rank_take_the_text_as_the_tables_
 
 #: Texts PostgreSQL's own query syntax would refuse, or that hold no word it keeps, and the longest query text (#645)
 PG_ODD_TEXTS = ['"', "it's", 'a & b', 'a | b', '!a', 'x:*', '(kiwi', 'the and of', '!!!', 'kiwi\r\nfig', 'k' * 1000]
+#: A text whose first word comes after 255 characters of spaces (#645): a recipe that cuts before it trims reads none
+LATE_WORD = ' ' * 255 + 'kiwi'
 
 
 @ON_PGVECTOR
@@ -4620,6 +4622,8 @@ async def test_the_usage_guides_postgresql_recipe_as_printed_finds_a_sentence_by
         response = table.fetch_sync(request(*ITEM_NAMES), session, query_text=words)
         failed += [] if response.errorCode is None else [(words[:12], response.errorCode)]
     assert failed == []
+    late = table.fetch_sync(request(*ITEM_NAMES), session, query_text=LATE_WORD)
+    assert sorted(ids(late)) == [1, 2, 5]
 
 
 #: `chunk_texts` as PostgreSQL holds it: `words` generated from `body`
@@ -4926,16 +4930,18 @@ async def test_the_usage_guides_djangotable_recipe_as_printed_finds_a_sentence_b
             lambda: DjangoTable(
                 VecItem,
                 ITEM_COLUMNS,
-                annotations={'search_vector': SearchVector('label')},
+                annotations={'search_vector': SearchVector('label', config='english')},
                 full_text_search=FullTextSearch(recipe['by_words'], top_k=3),
             )
         )()
         found = await sync_to_async(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, query_text=sentence))()
         odd = await sync_to_async(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, query_text="a & 'b' !c:*"))()
+        late = await sync_to_async(lambda: table.fetch_sync(request(*ITEM_NAMES), rows, query_text=LATE_WORD))()
     finally:
         await sync_to_async(connections.close_all)()
     assert (sorted(ids(found)), found.recordsFiltered) == ([1, 2, 5], 3)
     assert odd.errorCode is None, odd.error
+    assert sorted(ids(late)) == [1, 2, 5]
 
 
 @ON_PGVECTOR

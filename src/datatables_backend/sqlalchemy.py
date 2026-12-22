@@ -467,9 +467,10 @@ class SQLTable:
         ``query_text`` is the user's text, beside its ``query_vector``, on a table built with ``full_text_search``: the
         rows are at most ``top_k``, the best when the text's full-text ranking and the nearest rows are fused by
         reciprocal rank, each half under every filter (PRD-F50); with no applied order they come in fused order, a tie
-        by the place among the nearest rows, then among the text matches (PRD-O11). It is read as the search text is:
-        a control character is answered ``invalid_character`` and more than 255 characters ``value_too_long``; a text
-        empty once trimmed is none.
+        by the place among the nearest rows, then among the text matches (PRD-O11); without ``query_vector`` the rows
+        are the text's best ``top_k``. A control character is answered ``invalid_character`` and more than 1,000
+        characters ``value_too_long``, with a message of its own (the search text's bound is 255); a text empty once
+        trimmed is none.
 
         A mistake the user can fix is answered with its ``errorCode`` (see ``DTResponse``) and logged once, before
         any statement of the page runs; a refused answer then reads only ColumnControl's lists (PRD-R8). Any other

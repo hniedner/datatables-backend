@@ -815,7 +815,8 @@ from datatables_backend import FullTextSearch
 
 def by_words(text):
     # any of the words, each once, from the first 255 characters, in a subquery of its own
-    lexemes = cast(func.strip(func.to_tsvector('english', func.left(text, 255))), Text)
+    first = func.left(func.btrim(func.regexp_replace(text, r'\s+', ' ', 'g')), 255)
+    lexemes = cast(func.strip(func.to_tsvector('english', first)), Text)
     words = select(cast(func.replace(lexemes, literal("' '"), literal("' | '")), TSQUERY)).scalar_subquery()
     return documents_table.c.search_vector.op('@@')(words), func.ts_rank(documents_table.c.search_vector, words)
 
@@ -829,8 +830,9 @@ documents = SQLTable(
 ```
 
 `SQLTable` calls the callable once, when the table is built, with a bind parameter in place of the text, so the text is
-always bound; a callable that raises or returns no such pair raises `TypeError` there. In the route, pass the same
-text as `query_text` beside the vector, and still clear the search value:
+always bound; a callable that raises or returns no such pair raises `TypeError` there. A query text holds up to 1,000
+characters, so the route bounds the text by that before it embeds it, not by the search box's 255. In the route,
+pass the same text as `query_text` beside the vector, and still clear the search value:
 
 ```python
     vector = await embed(text)
@@ -882,7 +884,7 @@ documents_fts = Table('documents_fts', MetaData(), Column('rowid', Integer), Col
 
 
 def by_words(text):
-    spaced = func.trim(func.replace(func.replace(func.substr(text, 1, 255), '\n', ' '), '\r', ' '))
+    spaced = func.substr(func.trim(func.replace(func.replace(text, '\n', ' '), '\r', ' ')), 1, 255)
     quoted = func.replace(spaced, '"', '""')
     words = literal('"', String()) + func.replace(quoted, ' ', '" OR "', type_=String()) + literal('"', String())
     matched = and_(documents_fts.c.rowid == documents_table.c.id, documents_fts.c.documents_fts.match(words))
@@ -920,7 +922,7 @@ chunk_fts = Table('chunk_fts', MetaData(), Column('rowid', Integer), Column('chu
 
 
 def by_chunk_words(text):
-    spaced = func.trim(func.replace(func.replace(func.substr(text, 1, 255), '\n', ' '), '\r', ' '))
+    spaced = func.substr(func.trim(func.replace(func.replace(text, '\n', ' '), '\r', ' ')), 1, 255)
     quoted = func.replace(spaced, '"', '""')
     words = literal('"', String()) + func.replace(quoted, ' ', '" OR "', type_=String()) + literal('"', String())
     matched = and_(chunk_fts.c.rowid == chunk.c.id, chunk_fts.c.chunk_fts.match(words))
@@ -954,7 +956,8 @@ from django.db.models import Q
 
 def by_words(text):
     # any of the words, each once, from the first 255 characters
-    words = reduce(operator.or_, (SearchQuery(word) for word in dict.fromkeys(text[:255].split())))
+    first = dict.fromkeys(text.strip()[:255].split())  # never empty: the table passes no blank text
+    words = reduce(operator.or_, (SearchQuery(word, config='english') for word in first))
     return Q(search_vector=words), SearchRank('search_vector', words)
 
 

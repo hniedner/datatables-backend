@@ -662,8 +662,9 @@ class DTResponse(_Model):
 
     The library answers a mistake the user can fix with one of eight codes: ``invalid_character`` (a control
     character, which the user cannot see, in a search or filter value), ``value_too_long`` (a value of more than
-    255 code points), ``too_many_words`` (search text of more than 16 words), ``request_too_large`` (a request of
-    more than 960 conditions: words times columns searched, values and ranges), ``invalid_date`` (a date it cannot
+    255 code points, a query text of more than 1,000), ``too_many_words`` (search text of more than 16 words),
+    ``request_too_large`` (a request of more than 960 conditions: words times columns searched, values and ranges),
+    ``invalid_date`` (a date it cannot
     read, or a day after the last day there is), ``invalid_number`` (a number it cannot read, or one outside the
     column's range), ``page_out_of_range``, and ``invalid_filter`` for any other. ``error`` says what is wrong and what
     to do about it. ``query_failed`` is only ever set by an app, through ``DTResponse.query_failed``.

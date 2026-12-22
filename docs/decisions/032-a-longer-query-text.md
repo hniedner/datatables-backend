@@ -97,12 +97,14 @@ log line holds it. Its message was the search box's, which names 255.
 1. **One bound of 1,000 code points** for a query text, the same on every backend and no table option: it meets the
    app that asked for 1,000, the engines' default clause limit holds for a one-field `match`, and an option would let
    an app choose a cost of seconds or `too_many_clauses`. The code stays `value_too_long`; the message is its own.
-2. **The recipes read the first 255 characters by words**; the vector reads the whole text. On PostgreSQL the recipe
+2. **The recipes read the first 255 characters of the trimmed text by words** (trimmed first, so a text that starts
+   with spaces still has its words); the vector reads the whole text. On PostgreSQL the recipe
    asks for any word, each once, ranks by `ts_rank`, and builds the query in a scalar subquery; on SQLite it cuts the
    text before it quotes the words. The guide says why for each, since a simpler form costs 50 times as much or
    matches nothing.
 3. **The guide's AND recipe is corrected as a documentation fix**, and the release notes say so: a sentence beside a
    query vector matched no row by its words. `DjangoTable`'s recipe, `SearchQuery(search_type='websearch')`, asked for
    every word too (INFERRED from the same function); it now joins one `SearchQuery` per word, each once, from the
-   first 255 characters. Django binds its parameters in the client by default with psycopg 3, so it meets no generic
-   plan (INFERRED, not measured).
+   first 255 characters of the trimmed text, each with its configuration: `plainto_tsquery` without one reads the
+   session's and is STABLE, which PostgreSQL computes for every row, where the form with one is IMMUTABLE and is
+   computed once (INFERRED from the functions' volatility, not measured on Django).
