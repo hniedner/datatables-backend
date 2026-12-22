@@ -12,10 +12,6 @@ import math
 from typing import TYPE_CHECKING
 from typing import cast
 
-from sqlalchemy import Integer
-from sqlalchemy import literal_column
-from sqlalchemy import select
-
 from . import duckdb_vec
 from . import mariadb_vec
 from . import mssql_vec
@@ -219,14 +215,7 @@ async def incapable(waits: Waits, dialect: Dialect, *, subject: str) -> str | No
     if engine is None or engine.capable is None:
         return None
     refusal = await engine.capable(waits)
-    await _broken(waits, dialect)
     return None if refusal is None else f'On {engine.name}, {subject} cannot be answered: {refusal}'
-
-
-async def _broken(waits: Waits, dialect: Dialect) -> None:
-    release = cast('tuple[int, ...]', dialect.server_version_info or (99,))
-    if dialect.name == 'mssql' and release < (17,):
-        _ = await waits.execute(select(literal_column('dtb_broken', Integer())))
 
 
 def exact_draw(drawn: RowsSelect, engine: ExactEngine, top_k: int) -> Select[object]:

@@ -891,7 +891,6 @@ class SQLTable:
             (None, filters.conditions) if apart is None else (apart[0], [*apart[2], *filters.listed])
         )
         within = [] if query == (None, None) else [self._in_draw(dialect, by_vector=query[0] is not None)]
-        within = _broken_within(dialect, within)
         counts = {
             key: (
                 column,
@@ -922,7 +921,7 @@ class SQLTable:
             return None
         rows = filters.limited.where(*without_last)
         drawn = self._drawn(vector, rows, filters.request, dialect, (0, 0))
-        return key, self._with_text(drawn, rows, dialect, text)
+        return _broken_last(dialect, (key, self._with_text(drawn, rows, dialect, text)))
 
     def _drawn(
         self, vector: Query | None, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int]
@@ -1337,8 +1336,8 @@ class SQLTable:
 # -- a query vector's draw, read (PRD-F49, PRD-C21) ---
 
 
-def _broken_within(dialect: Dialect, within: list[ColumnElement[bool]]) -> list[ColumnElement[bool]]:
-    return [] if dialect.name == 'mssql' else within
+def _broken_last(dialect: Dialect, last: tuple[str, Nearest]) -> tuple[str, Nearest] | None:
+    return None if dialect.name == 'mssql' else last
 
 
 async def _drawn_keys(waits: Waits, nearest: Nearest) -> Sequence[object]:
