@@ -24,6 +24,7 @@ raise fails by an `AssertionError` that shows what came instead. A setup a test 
 
 from collections.abc import Callable
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import partial
 import logging
 import math
@@ -37,6 +38,7 @@ import uuid
 import pytest
 from sqlalchemy import Boolean
 from sqlalchemy import Column as SQLColumn
+from sqlalchemy import DateTime
 from sqlalchemy import Integer
 from sqlalchemy import LargeBinary
 from sqlalchemy import MetaData
@@ -54,6 +56,7 @@ from datatables_backend import Column
 from datatables_backend import DTParams
 from datatables_backend import DTResponse
 from datatables_backend import FullTextSearch
+from datatables_backend import RowHooks
 from datatables_backend import SchemaError
 from datatables_backend import VectorSearch
 from datatables_backend.sqlalchemy import ChildVectors
@@ -1541,3 +1544,342 @@ async def test_the_check_leaves_a_failure_of_the_database_that_is_no_finding_as_
         await engines.async_engine.dispose()
     for outcome in outcomes:
         assert isinstance(outcome, OperationalError), repr(outcome)
+
+
+# -- the distance and the nearest child's columns as row fields (#602) ------------------------------------------------
+
+#: The row field of each row's distance to the query vector (#602)
+DISTANCE = 'distance'
+#: A child vector whose distance comes back NULL under the test's distance, stored as the test's ``undistanced``
+UNDISTANCED = 'no distance'
+#: A child row: its key among its parent's children, its parent, its text, its time and its vector (a list, None, or
+#: `UNDISTANCED`)
+type Noted = tuple[int, int, str, str, object]
+#: The child columns shown: the nearest child's text under another name, and its time, which a JSON answer writes with
+#: a `T` where SQLite holds a space
+NOTED_COLUMNS = [Column('chunk_text', field='body'), Column('written')]
+#: The fields the row of a table with `NOTED_COLUMNS` and the distance column carries beside its own
+NOTED_FIELDS = (DISTANCE, 'chunk_text', 'written')
+
+
+def noted_table(key: str, *, with_parent: bool) -> Table:
+    """The child table of the tests below, keyed by its column ``key``, with its parent where ``with_parent``: a
+    parent, a text, a time and a vector."""
+    return Table(
+        'dtb_test_vec_chunks',
+        MetaData(),
+        SQLColumn(key, Integer, primary_key=True, autoincrement=False),
+        SQLColumn('parent_id', Integer, primary_key=with_parent, autoincrement=False),
+        SQLColumn('body', String(40)),
+        SQLColumn('written', DateTime),
+        SQLColumn('embedding', LargeBinary),
+    )
+
+
+@dataclass(frozen=True)
+class ChildShape:
+    """How the child table is keyed: its CREATE, its table, its INSERT of a child (its key first), the key a child of
+    a parent stores, and the options of `ChildVectors` it needs."""
+
+    create: str
+    table: Table
+    insert: str
+    stored_key: Callable[[int, int], int]
+    options: dict[str, Any]
+
+
+#: A key of its own, `id`, unique over the table and no rowid (`INT`, not `INTEGER`), so a scan reads the rows in the
+#: order they were stored, not by the key: `ChildVectors` takes the primary key
+OWN_KEY = ChildShape(
+    'CREATE TABLE dtb_test_vec_chunks (id INT PRIMARY KEY, parent_id INTEGER, body TEXT, written DATETIME, '
+    'embedding BLOB)',
+    noted_table('id', with_parent=False),
+    'INSERT INTO dtb_test_vec_chunks (id, parent_id, body, written, embedding) VALUES (?, ?, ?, ?, ?)',
+    lambda parent, key: parent * 100 + key,
+    {},
+)
+#: Keyed by the parent and a position, which repeats across parents: `unique_key='position'`
+POSITIONED = ChildShape(
+    'CREATE TABLE dtb_test_vec_chunks (position INTEGER, parent_id INTEGER, body TEXT, written DATETIME, '
+    'embedding BLOB, PRIMARY KEY (parent_id, position))',
+    noted_table('position', with_parent=True),
+    'INSERT INTO dtb_test_vec_chunks (position, parent_id, body, written, embedding) VALUES (?, ?, ?, ?, ?)',
+    lambda _, key: key,
+    {'unique_key': 'position'},
+)
+CHILD_SHAPES = [
+    pytest.param(OWN_KEY, id="the child's key of one column"),
+    pytest.param(POSITIONED, id="a position unique among a parent's children"),
+]
+UNDISTANCED_CASES = [
+    pytest.param('cosine', [0, 0, 0], id='a zero vector under cosine'),
+    pytest.param('l2', [math.nan, 1, 0], id='a NaN element under l2'),
+]
+
+#: Parents 1 to 5, `crimson` and active, each label `label_of` its key
+NOTED_PARENTS: list[Parent] = [(key, label_of(key), 'crimson', True) for key in range(1, 6)]
+#: Their children, in the order they are stored: 1's nearest has the higher key; 2's two tie (one vector), the lower
+#: key's text sorting last and stored last; 3's usable child beside one without a distance and one without a vector,
+#: each of a lower key; 4's nearest beside a far child at the position of 1's nearest; 5 with no usable child
+NOTED_CHILDREN: list[Noted] = [
+    (3, 1, 'p1 far', '2024-01-03 10:30:00', [-4, -1, 0]),
+    (7, 1, 'p1 nearest', '2024-01-07 10:30:00', [1, 0, 0]),
+    (9, 2, 'a tie, the higher key', '2024-02-09 10:30:00', [3, 1, 1]),
+    (5, 2, 'z tie, the lower key', '2024-02-05 10:30:00', [3, 1, 1]),
+    (1, 3, 'p3 without a distance', '2024-03-01 10:30:00', UNDISTANCED),
+    (2, 3, 'p3 without a vector', '2024-03-02 10:30:00', None),
+    (8, 3, 'p3 usable', '2024-03-08 10:30:00', [2, 2, 0]),
+    (7, 4, 'p4 far', '2024-04-07 10:30:00', [-4, 0, 0]),
+    (4, 4, 'p4 nearest', '2024-04-04 10:30:00', [0, 1, 0]),
+    (1, 5, 'p5 without a distance', '2024-05-01 10:30:00', UNDISTANCED),
+    (2, 5, 'p5 without a vector', '2024-05-02 10:30:00', None),
+]
+
+
+def noted_family(
+    engines: VecEngines,
+    shape: ChildShape,
+    parent_rows: Sequence[Parent],
+    children: Sequence[Noted],
+    undistanced: list[float],
+) -> None:
+    """``parent_rows`` in a new `dtb_test_vec_items` and ``children`` in a new `dtb_test_vec_chunks` of ``shape``, each
+    `UNDISTANCED` vector stored as ``undistanced``, through the sync engine; what that sent is forgotten."""
+    with engines.engine.begin() as connection:
+        connection.exec_driver_sql(CREATE_UNVECTORED)
+        connection.exec_driver_sql(shape.create)
+        connection.exec_driver_sql(
+            'INSERT INTO dtb_test_vec_items (id, label, team, active) VALUES (?, ?, ?, ?)', [*parent_rows]
+        )
+        connection.exec_driver_sql(
+            shape.insert,
+            [
+                (
+                    shape.stored_key(owner, key),
+                    owner,
+                    body,
+                    written,
+                    None
+                    if vector is None
+                    else blob(undistanced if vector == UNDISTANCED else cast('list[int]', vector)),
+                )
+                for key, owner, body, written, vector in children
+            ],
+        )
+    engines.sent.clear()
+
+
+def by_nearest_child(shape: ChildShape, **options: Any) -> SQLTable:
+    """`parents` over child vectors in ``shape``'s table, showing `NOTED_COLUMNS` of the nearest child and the distance
+    (#602); `full_text_search` and `row_hooks` go to the table, the rest of ``options`` to `VectorSearch`."""
+    table_options = {name: options.pop(name) for name in ('full_text_search', 'row_hooks') if name in options}
+    return SQLTable(
+        parents,
+        COLUMNS,
+        vector_search=VectorSearch('embedding', 3, distance_column=DISTANCE, **options),
+        child_vectors=ChildVectors(shape.table, 'parent_id', columns=NOTED_COLUMNS, **shape.options),
+        **table_options,
+    )
+
+
+def nearest_noted(children: Sequence[Noted], distance: Distance) -> dict[int, tuple[float, Noted]]:
+    """Each parent's least distance to `QUERY` among its children with a usable vector, and that child, a tie by the
+    child's key: what its row shows (#602)."""
+    best: dict[int, tuple[float, Noted]] = {}
+    for child in children:
+        key, owner, _, _, vector = child
+        gap = pgvector_distance(distance, vector, QUERY) if isinstance(vector, list) else None
+        if gap is not None and (owner not in best or (gap, key) < (best[owner][0], best[owner][1][0])):
+            best[owner] = (gap, child)
+    return best
+
+
+def close_to(gap: float | None) -> object:
+    """``gap`` as a distance sqlite-vec computes in float32 equals it, None as None."""
+    return None if gap is None else pytest.approx(gap, rel=1e-6, abs=1e-6)
+
+
+@pytest.mark.parametrize('distance', ['cosine', 'l2'])
+async def test_each_row_carries_its_distance_to_the_query_vector_under_every_order_and_page(
+    sqlite_vec: VecEngines, distance: Distance
+):
+    """#602, PRD-D25, PRD-O10 on SQLite: a table that declares `distance_column` answers a query vector, through
+    `fetch_sync` and `fetch`, with each row's distance under that name, as the declared distance defines it (cosine,
+    l2), nearest first, under a client's order (by label) and on each page of the draw, the base filter, the scope and
+    the request's filter leaving out a row at the query each. Catches today's unknown keyword, the distance of another
+    operator, and a distance read from another row than its own (by the place in the draw where the page is ordered or
+    cut otherwise)."""
+    table = SQLTable(
+        vectors,
+        COLUMNS,
+        base_filter=vectors.c.active.is_(True),
+        vector_search=VectorSearch('embedding', 3, distance=distance, top_k=4, distance_column=DISTANCE),
+    )
+    stored(sqlite_vec, NEAR_ROWS)
+    drawn = nearest_of(KEPT, distance, 4)
+    by_label = sorted(drawn, key=label_of)
+    label_order = [{'column': 1, 'dir': 'asc'}]
+    cases = [
+        ('the whole draw', request(*NAMES, column_search=CRIMSON), drawn),
+        ('its second page of 2', request(*NAMES, column_search=CRIMSON, start=2, length=2), drawn[2:]),
+        ('ordered by label', request(*NAMES, column_search=CRIMSON, order=label_order), by_label),
+        (
+            'ordered by label from 1, 2 rows',
+            request(*NAMES, column_search=CRIMSON, order=label_order, start=1, length=2),
+            by_label[1:3],
+        ),
+    ]
+    for case, params, keys in cases:
+        expected = [(key, close_to(pgvector_distance(distance, KEPT[key], QUERY))) for key in keys]
+        for response in await answered(table, sqlite_vec, params, scope=vectors.c.id != 11, **nearest(QUERY)):
+            assert [(row['id'], row[DISTANCE]) for row in response.data] == expected, case
+
+
+@pytest.mark.parametrize('shape', CHILD_SHAPES)
+@pytest.mark.parametrize(('distance', 'undistanced'), UNDISTANCED_CASES)
+async def test_each_row_carries_its_nearest_usable_childs_columns_and_distance_under_every_order_and_page(
+    sqlite_vec: VecEngines, shape: ChildShape, distance: Distance, undistanced: list[float]
+):
+    """#602, PRD-D26 on SQLite: under child vectors that declare child columns, each row of `fetch_sync` and `fetch`
+    carries, in `to_dict()`'s JSON values, its distance and the columns of its nearest child with a usable vector: a
+    tie on distance by the child's key ascending (2's lower key, stored last and its text sorting last), never a child
+    whose vector is NULL or whose distance is NULL (3's, of the lower keys: SQLite sorts NULL first), with a key that
+    need be unique only among one parent's children (a position) or the child table's own key; nearest first, under a
+    client's order (by label), on a page from the second row; a parent with no usable child (5) takes no part; and a
+    global search for a word only a child's text holds finds no row, as a child column is never searched. Catches a
+    child picked by the order it was stored, by its text, by the highest key or by a NULL distance, the child's
+    position joined without its parent (4's far child at 1's nearest's position), a child's time sent as the text
+    SQLite holds, the fields of another row of the page, and a child column searched."""
+    noted_family(sqlite_vec, shape, NOTED_PARENTS, NOTED_CHILDREN, undistanced)
+    best = nearest_noted(NOTED_CHILDREN, distance)
+    precondition(sorted(best) == [1, 2, 3, 4], f'the parents with a usable child are {sorted(best)}')
+    drawn = sorted(best, key=lambda key: (best[key][0], key))
+    by_label = sorted(drawn, key=label_of)
+    label_order = [{'column': 1, 'dir': 'asc'}]
+    cases = [
+        ('nearest first', request(*NAMES), drawn),
+        ('a page of 2 from the second', request(*NAMES, start=1, length=2), drawn[1:3]),
+        ('ordered by label', request(*NAMES, order=label_order), by_label),
+        (
+            'ordered by label, 2 rows from the second',
+            request(*NAMES, order=label_order, start=1, length=2),
+            by_label[1:3],
+        ),
+        ('a word only a child text holds', request(*NAMES, search={'value': 'tie', 'regex': False}), []),
+    ]
+    table = by_nearest_child(shape, distance=distance)
+    for case, params, keys in cases:
+        expected = [
+            {
+                'id': key,
+                'label': label_of(key),
+                'team': 'crimson',
+                DISTANCE: close_to(best[key][0]),
+                'chunk_text': best[key][1][2],
+                'written': best[key][1][3].replace(' ', 'T'),
+            }
+            for key in keys
+        ]
+        for response in await answered(table, sqlite_vec, params, **nearest(QUERY)):
+            assert response.to_dict()['data'] == expected, case
+
+
+#: `FUSION_ROWS` as parents of child vectors: each vector a child `near` beside a `far` one; parent 1, which has no
+#: vector, a child without a vector and one without a distance under l2 (a NaN element)
+FUSION_NOTED: list[Noted] = [
+    (1, 1, 'none 1', '2024-06-01 10:30:00', None),
+    (2, 1, 'no distance 1', '2024-06-01 10:30:00', UNDISTANCED),
+    *((1, each['id'], f'near {each["id"]}', '2024-06-02 10:30:00', each['v']) for each in FUSION_ROWS if each['v']),
+    *((2, each['id'], f'far {each["id"]}', '2024-06-03 10:30:00', [50, 0, 0]) for each in FUSION_ROWS if each['v']),
+]
+#: Each fusion row's distance to `ORIGIN` under l2: its vector's first element
+FUSION_GAPS = {each['id']: None if each['v'] is None else float(each['v'][0]) for each in FUSION_ROWS}
+
+
+def fused_with_fields(engines: VecEngines, shape: str) -> tuple[SQLTable, tuple[str, ...]]:
+    """The fusion rows on their own vector column or as parents of child vectors (`FUSION_NOTED`), `top_k` 3 under l2
+    with `instr`, declaring the distance column and, under child vectors, `NOTED_COLUMNS`; and the fields #602 adds."""
+    if shape == 'own column':
+        stored(engines, FUSION_STORED)
+        own = SQLTable(
+            vectors,
+            COLUMNS,
+            vector_search=VectorSearch('embedding', 3, distance='l2', top_k=3, distance_column=DISTANCE),
+            full_text_search=FullTextSearch(instr),
+        )
+        return own, (DISTANCE,)
+    noted_family(engines, OWN_KEY, FUSION_PARENTS, FUSION_NOTED, [math.nan, 1, 0])
+    texted = by_nearest_child(
+        OWN_KEY, distance='l2', top_k=3, full_text_search=FullTextSearch(partial(instr, table=parents))
+    )
+    return texted, NOTED_FIELDS
+
+
+FUSED_SHAPES = ['own column', 'child vectors']
+
+
+@pytest.mark.parametrize('shape', FUSED_SHAPES)
+async def test_a_request_without_a_query_vector_carries_the_fields_as_none_on_every_row(
+    sqlite_vec: VecEngines, shape: str
+):
+    """#602: a table that declares the distance column (and child columns) answers every request with rows of one
+    shape: a plain request, a ranked list and a query text alone carry each field as None on every row, through
+    `fetch_sync` and `fetch`, the rows being those each request answers. Catches a field left out where no vector was
+    given (a row shape that changes from one request to the next), and a value read without a query vector."""
+    table, fields = fused_with_fields(sqlite_vec, shape)
+    cases = [
+        ('a plain request', {}, [1, 2, 3, 4, 5, 6]),
+        ('a ranked list', {'ranked': [5, 2]}, [5, 2]),
+        ('a query text alone', {'query_text': 'kiwi'}, [1, 5, 2]),
+    ]
+    for case, keywords, keys in cases:
+        for response in await answered(table, sqlite_vec, request(*NAMES), **keywords):
+            shown = [(row['id'], *(row.get(name, 'missing') for name in fields)) for row in response.data]
+            assert shown == [(key, *(None for _ in fields)) for key in keys], case
+
+
+@pytest.mark.parametrize('shape', FUSED_SHAPES)
+async def test_a_row_the_text_half_alone_finds_carries_its_own_distance_and_nearest_child(
+    sqlite_vec: VecEngines, shape: str
+):
+    """#602, PRD-F50 on SQLite: with a query text beside the query vector (`FUSED`'s `kiwi`, alone and among `red`),
+    each row of `fetch_sync` and `fetch` carries its distance (and its nearest child's columns) whichever half found
+    it: 5, which the text alone finds among `red`, its own (9, `near 5`); 1, which the text alone finds and which has
+    no usable vector (NULL on its own column; a NULL and a NaN element as its children), None for each field. Catches a
+    row the text half found given None though it has a vector, and a row without a usable vector given a child's
+    columns."""
+    table, _ = fused_with_fields(sqlite_vec, shape)
+    shown = (DISTANCE,) if shape == 'own column' else (DISTANCE, 'chunk_text')
+    red = {'team': {'value': 'red'}}
+    for column_search, keys in (({}, [2, 4, 1]), (red, [2, 5, 3])):
+        reckoned = {key: (close_to(FUSION_GAPS[key]), None if key == 1 else f'near {key}') for key in keys}
+        expected = [(key, *reckoned[key][: len(shown)]) for key in keys]
+        params = request(*NAMES, column_search=column_search)
+        for response in await answered(table, sqlite_vec, params, **nearest(ORIGIN), query_text='kiwi'):
+            assert [(row['id'], *(row[name] for name in shown)) for row in response.data] == expected
+
+
+async def test_a_distance_that_is_no_finite_number_is_none_in_the_rows_themselves(sqlite_vec: VecEngines):
+    """#602, PRD-R1: a distance that is no finite number (sqlite-vec's l2 between two vectors near float32's largest,
+    infinity) is None in `response.data` itself, through `fetch_sync` and `fetch`, beside the finite distance of the
+    row at the query; the row stays in the answer, as it does without the declaration. Catches infinity passed on as
+    the row's value, which `to_dict` alone would turn into None, so an app reading `data` or a hook would get it."""
+    stored(sqlite_vec, [row(1, 'crimson', [3e38, 0, 0]), row(2, 'crimson', [-3e38, 0, 0])])
+    table = searching(distance='l2', distance_column=DISTANCE)
+    for response in await answered(table, sqlite_vec, request(*NAMES), **nearest([-3e38, 0, 0])):
+        assert [(each['id'], each[DISTANCE]) for each in response.data] == [(2, 0.0), (1, None)]
+
+
+async def test_the_row_hooks_see_the_distance_and_the_nearest_childs_columns(sqlite_vec: VecEngines):
+    """#602, PRD-R3: a `RowHooks(shape=...)` hook is given each row with the distance and the nearest child's columns
+    in it, and what it returns is the row, nothing added after it, through `fetch_sync` and `fetch`. Catches the fields
+    added after the hooks ran, which an app's shaping (a model of the row) never sees, or added again to what the hook
+    returned."""
+    noted_family(sqlite_vec, OWN_KEY, NOTED_PARENTS, NOTED_CHILDREN, [0, 0, 0])
+    best = nearest_noted(NOTED_CHILDREN, 'cosine')
+    drawn = sorted(best, key=lambda key: (best[key][0], key))
+    hooks = RowHooks(shape=lambda shaped: {'id': shaped['id'], 'fields': sorted(shaped), 'text': shaped['chunk_text']})
+    table = by_nearest_child(OWN_KEY, row_hooks=hooks)
+    expected = [{'id': key, 'fields': sorted([*NAMES, *NOTED_FIELDS]), 'text': best[key][1][2]} for key in drawn]
+    for response in await answered(table, sqlite_vec, request(*NAMES), **nearest(QUERY)):
+        assert response.data == expected

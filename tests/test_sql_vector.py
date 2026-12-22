@@ -193,6 +193,49 @@ def by_children(**options: Any) -> SQLTable:
     )
 
 
+#: `chunks` with a text of each child row, `body` (#602: the nearest child's columns shown with the row)
+noted_chunks = Table(
+    'dtb_test_vec_chunks',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('parent_id', Integer),
+    SQLColumn('body', String(40)),
+    SQLColumn('embedding', Vector(3)),
+)
+#: The same child rows keyed by their parent and a position, which repeats across parents: a key of two columns
+positioned_chunks = Table(
+    'dtb_test_vec_chunks',
+    MetaData(),
+    SQLColumn('parent_id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('position', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('body', String(40)),
+    SQLColumn('embedding', Vector(3)),
+)
+#: The row field of each row's distance to the query vector (#602), and the nearest child's text shown as `chunk_text`
+DISTANCE = 'distance'
+CHUNK_TEXT = Column('chunk_text', field='body')
+
+
+def noted_by(*columns: Any, source: Table = noted_chunks, **options: Any) -> SQLTable:
+    """`parents` over child vectors in ``source`` (`noted_chunks`) that show ``columns`` of the nearest child (#602);
+    ``options`` go to `ChildVectors` (`unique_key`), to the table (`full_text_search`) and to `VectorSearch` (the
+    rest)."""
+    child = {'unique_key': options.pop('unique_key')} if 'unique_key' in options else {}
+    texts = {'full_text_search': options.pop('full_text_search')} if 'full_text_search' in options else {}
+    return SQLTable(
+        parents,
+        ITEM_COLUMNS,
+        vector_search=VectorSearch('embedding', 3, **options),
+        child_vectors=ChildVectors(cast('Any', source), 'parent_id', columns=columns, **child),
+        **texts,
+    )
+
+
+#: What a child column declared searchable or orderable may raise when the table is built (#602): the declaration's
+#: own `TypeError` or `ValueError`, or the table's `SchemaError`; the message names the column
+REFUSED = (TypeError, ValueError, SchemaError)
+
+
 #: A child table of texts (PRD-F50 over a child table, #643): `parent_id` holding the parent's key, `body` its text and
 #: `words` the tsvector PostgreSQL generates from it. Only `test_a_query_text_over_child_tsvectors_...` creates it
 chunk_texts = Table(
@@ -321,6 +364,11 @@ DECLARATION_MISTAKES = [
     ),
     # Its fix, the values it takes: Python's own TypeError for an unknown keyword names `vector_type` too
     pytest.param(('v', 3), {'vector_type': 16}, TypeError, "'halfvec'", id='a vector type that is no str'),
+    # #602. Its fix: Python's own TypeError for an unknown keyword names `distance_column` too
+    pytest.param(
+        ('v', 3), {'distance_column': 5}, TypeError, 'distance_column must be a str', id='a distance column of no str'
+    ),
+    pytest.param(('v', 3), {'distance_column': ''}, ValueError, 'distance_column', id='an empty distance column'),
 ]
 
 
@@ -479,17 +527,94 @@ unvectored_chunks = Table(
             'parent_id',
             id="a parent_key of another kind than the table's key",
         ),
+        # #602: a child column is shown, never searched or ordered by, so each flag that would do either is refused
+        pytest.param(
+            lambda: noted_by(Column('chunk_text', field='body', options=True)),
+            REFUSED,
+            'chunk_text',
+            id='a child column with options',
+        ),
+        pytest.param(
+            lambda: noted_by(Column('chunk_text', field='body', search_value=str.upper)),
+            REFUSED,
+            'chunk_text',
+            id='a child column with search_value',
+        ),
+        pytest.param(
+            lambda: noted_by(Column('chunk_text', field='body', many=True)),
+            REFUSED,
+            'chunk_text',
+            id='a child column of many values',
+        ),
+        pytest.param(
+            lambda: noted_by(Column('chunk_text', field='body', orderable=True)),
+            REFUSED,
+            'chunk_text',
+            id='a child column declared orderable',
+        ),
+        # #602: a row field is named once: by a declared column, a child column or the distance column
+        pytest.param(
+            lambda: noted_by(Column('label', field='body')),
+            SchemaError,
+            'label',
+            id='a child column named as a declared column',
+        ),
+        pytest.param(
+            lambda: noted_by(CHUNK_TEXT, Column('chunk_text', field='id')),
+            SchemaError,
+            'chunk_text',
+            id='two child columns of one name',
+        ),
+        pytest.param(
+            lambda: noted_by(Column(DISTANCE, field='body'), distance_column=DISTANCE),
+            SchemaError,
+            DISTANCE,
+            id='a child column named as the distance column',
+        ),
+        pytest.param(
+            lambda: SQLTable(items, ITEM_COLUMNS, vector_search=VectorSearch('v', 3, distance_column='team')),
+            SchemaError,
+            'team',
+            id='a distance column named as a declared column',
+        ),
+        pytest.param(
+            lambda: noted_by(Column('chunk_text', field='summary')),
+            SchemaError,
+            'summary',
+            id="a child column's field the child lacks",
+        ),
+        pytest.param(
+            lambda: noted_by(CHUNK_TEXT, unique_key='position'),
+            SchemaError,
+            'position',
+            id='a unique_key the child lacks',
+        ),
+        pytest.param(
+            lambda: noted_by(CHUNK_TEXT, source=positioned_chunks),
+            SchemaError,
+            'unique_key',
+            id='child columns without a unique_key beside a child key of two columns',
+        ),
     ],
 )
 def test_child_vectors_that_break_a_rule_raise_when_the_table_is_built(
-    table: Callable[[], SQLTable], error: type[Exception], named: str
+    table: Callable[[], SQLTable], error: type[Exception] | tuple[type[Exception], ...], named: str
 ):
     """PRD-D26: `child_vectors` without `vector_search` raises `TypeError` naming `vector_search`, a `source` that is
     no `FromClause` (the child table's name) `TypeError` naming `source`, an empty `parent_key` `ValueError` naming it,
     and a child source without the vector field or without `parent_key` `SchemaError` naming the column, each when the
     table is built; the test below holds the declaration that is taken. Catches a rule left to the first request
     (where the database's error carries the request's bound values), child vectors silently ignored without a
-    vector column to rank by, and the vector field looked up in the parent, which has one here."""
+    vector column to rank by, and the vector field looked up in the parent, which has one here.
+
+    #602: a child column declared with `options`, `search_value`, `many` or `orderable=True` raises naming it (it is
+    shown, never searched or ordered by); a child column or a distance column whose name a declared column, another
+    child column or the distance column has, a child column's field the child lacks, a `unique_key` the child lacks,
+    and child columns beside a child key of two columns without a `unique_key` raise `SchemaError` naming it. Today
+    each fails on Python's own "unexpected keyword argument" (`columns`, `distance_column`), which names none of them.
+    Catches a flag taken and ignored (a list or a search the column cannot serve), one row field silently overwriting
+    another, a missing child column left to the first request's database error, and a tie between two nearest
+    children left to the database's whim."""
     error_raised = raised(table)
     assert isinstance(error_raised, error), repr(error_raised)
     assert named in str(error_raised), error_raised
@@ -500,6 +625,30 @@ def test_child_vectors_name_the_childs_vector_column_which_the_parent_need_not_h
     `ChildVectors(chunks, 'parent_id')`. Catches the field still required of the parent's source, which refuses every
     table whose vectors live only in a child table."""
     assert isinstance(by_children(), SQLTable)
+
+
+def test_child_vectors_without_child_columns_take_a_child_keyed_by_two_columns():
+    """PRD-D26, #602: without child columns no child is shown, so `ChildVectors(positioned_chunks, 'parent_id')`, whose
+    child key is two columns, is built without a `unique_key`, as before #602. Catches the `unique_key` (or a key of
+    one column) required of every child table, which refuses each existing table over such a child."""
+    table = SQLTable(
+        parents,
+        ITEM_COLUMNS,
+        vector_search=VectorSearch('embedding', 3),
+        child_vectors=child_vectors(positioned_chunks),
+    )
+    assert isinstance(table, SQLTable)
+
+
+def test_child_vectors_with_child_columns_compare_and_hash_alike_whatever_sequence_holds_them():
+    """PRD-D26, #602: `ChildVectors` stays a frozen value: given its child columns in a list or in a tuple it is equal
+    and hashes alike, and beside `ChildVectors(chunks, 'parent_id')` the two make a set of two. Catches the columns
+    kept as the list given, which makes every `ChildVectors` with columns unhashable (an app's cache or set of its
+    declarations raises `TypeError`) and unequal to the same declaration in a tuple."""
+    in_a_list = ChildVectors(cast('Any', noted_chunks), 'parent_id', columns=[CHUNK_TEXT])
+    in_a_tuple = ChildVectors(cast('Any', noted_chunks), 'parent_id', columns=(CHUNK_TEXT,))
+    assert (in_a_list == in_a_tuple, hash(in_a_list) == hash(in_a_tuple)) == (True, True)
+    assert len({in_a_list, in_a_tuple, child_vectors()}) == 2
 
 
 def texts_in(**options: Any) -> SQLTable:
@@ -1376,9 +1525,15 @@ def own_column(session: Session) -> Callable[..., SQLTable]:
 
 
 def one_child_each(session: Session) -> Callable[..., SQLTable]:
-    """The same rows as parents with one child vector each (PRD-D26), and their builder."""
+    """The same rows as parents with one child vector each (PRD-D26), and their builder, which shows the nearest
+    child's key as `chunk_id` (#602)."""
     children_loaded(session, ONE_CHILD_PARENTS, ONE_CHILD_CHUNKS)
-    return by_children
+    return lambda **options: SQLTable(
+        parents,
+        ITEM_COLUMNS,
+        vector_search=VectorSearch('embedding', 3, **options),
+        child_vectors=ChildVectors(cast('Any', chunks), 'parent_id', columns=[Column('chunk_id', field='id')]),
+    )
 
 
 @ON_PGVECTOR
@@ -1392,8 +1547,10 @@ def test_no_statement_that_carries_the_query_vector_runs_twice_with_the_same_tex
     sixth execution) lets PostgreSQL switch it to a generic plan after five custom ones, which never uses the HNSW index
     under a scope (measured: 1,460 ms against 44). So the same request, the same vector and the same scope sent twice on
     one connection, at or below `max_exact_rows` and above it, sends each statement that carries the vector with a text
-    of its own, on a table's own vector column and on child vectors. Catches a draw whose text repeats, which a page, a
-    sort or a filter under one query vector sends over and over."""
+    of its own, on a table's own vector column and on child vectors. The tables declare a distance column, and the
+    child vectors a child column (#602), so the page carries the vector too (asserted: at least the draw and the page
+    of each of the four requests). Catches a draw or a page whose text repeats, which a page, a sort or a filter under
+    one query vector sends over and over."""
     from sqlalchemy import event
 
     build = shape(session)
@@ -1407,13 +1564,13 @@ def test_no_statement_that_carries_the_query_vector_runs_twice_with_the_same_tex
     event.listen(engine, 'before_cursor_execute', record)
     try:
         for options in ({}, {'max_exact_rows': 3}):
-            table = build(top_k=3, **options)
+            table = build(top_k=3, distance_column=DISTANCE, **options)
             params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
             for _ in range(2):
                 assert table.fetch_sync(params, session, **nearest(QUERY)).error is None
     finally:
         event.remove(engine, 'before_cursor_execute', record)
-    precondition(len(sent) >= 4, f'the requests sent {len(sent)} statements that carry the vector')
+    precondition(len(sent) >= 8, f'the requests sent {len(sent)} statements that carry the vector')
     assert len(set(sent)) == len(sent), 'a statement that carries the query vector was sent twice with one text'
 
 
@@ -2504,7 +2661,8 @@ async def test_djangotable_answers_a_query_vector_as_sqltable_does(session: Sess
     under a filter through `fetch_sync` and `fetch` as SQLTable does: the whole answer, rows, counts and all. Catches
     DjangoTable without the keywords, its vector field refused as a column reading a `from_db_value` field is (which
     every adopter of pgvector-python's field would meet), the draw dropped or run otherwise, and `fetch` not passing
-    the vector on to `fetch_sync`."""
+    the vector on to `fetch_sync`. The declaration names a distance column (#602), and each row carries its cosine
+    distance: catches `distance_column` lost on DjangoTable's way to SQLTable."""
     from asgiref.sync import sync_to_async
     from django.db import connections
 
@@ -2512,7 +2670,7 @@ async def test_djangotable_answers_a_query_vector_as_sqltable_does(session: Sess
     from tests.djangoapp.models import VecItem
 
     precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
-    declaration = VectorSearch('v', 3, top_k=3)
+    declaration = VectorSearch('v', 3, top_k=3, distance_column=DISTANCE)
     table = SQLTable(items, ITEM_COLUMNS, vector_search=declaration)
     loaded(session, [*FAR_ROWS, *NEAR_ROWS])
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
@@ -2524,8 +2682,11 @@ async def test_djangotable_answers_a_query_vector_as_sqltable_does(session: Sess
         fetched = await django.fetch(params, rows, **nearest(QUERY))
     finally:
         await sync_to_async(connections.close_all)()
+    vectors = {row['id']: row['v'] for row in FAR_ROWS}
+    reckoned = [pgvector_distance('cosine', vectors[key], QUERY) for key in exact(FAR_ROWS, QUERY, 3)]
     for answered in (synced, fetched):
         assert answered.model_dump_json() == expected.model_dump_json()
+        assert [row[DISTANCE] for row in answered.data] == pytest.approx(reckoned, rel=1e-6, abs=1e-6)
 
 
 @ON_PGVECTOR
@@ -3623,6 +3784,206 @@ async def test_a_child_draw_of_max_exact_rows_that_holds_fewer_than_top_k_parent
     assert all(capped.items() <= each.items() for each in told), told
 
 
+# -- the distance and the nearest child's columns as row fields (#602) ------------------------------------------------
+
+#: `FAMILY_CHUNKS` with a text each, and two more: a zero vector of parent 3 (NaN under cosine) under a lower key than
+#: its nearest chunk, and a chunk of parent 7 at its nearest's vector under a lower key, so it is the one shown
+NOTED_FAMILY = [
+    *({**each, 'body': f'chunk {each["id"]}'} for each in FAMILY_CHUNKS),
+    {'id': 29, 'parent_id': 3, 'body': 'chunk 29', 'embedding': [0, 0, 0]},
+    {'id': 12, 'parent_id': 7, 'body': 'chunk 12', 'embedding': [1, 1, 0]},
+]
+#: Own vectors of `items` for the same test: a tie at 0 under cosine (1 and 2), the zero vector (5) and NULL (7)
+OWN_VECTORS = {
+    1: [1, 0, 0],
+    2: [2, 0, 0],
+    3: [-1, 0, 0],
+    4: [0, 1, 0],
+    5: [0, 0, 0],
+    6: [1, 1, 0],
+    7: None,
+    8: [1, 3, 0],
+}
+
+
+def noted_loaded(
+    session: Session, parent_rows: list[dict[str, Any]], chunk_rows: list[dict[str, Any]], *, index: bool = False
+) -> None:
+    """`parents` and `noted_chunks` created and loaded, with `CHUNKS_INDEX` where asked, and committed (#602)."""
+    pgvector_installed(session)
+    parents.create(session.connection())
+    noted_chunks.create(session.connection())
+    session.execute(parents.insert(), parent_rows)
+    session.execute(noted_chunks.insert(), chunk_rows)
+    if index:
+        session.execute(CHUNKS_INDEX)
+    session.commit()
+
+
+def nearest_noted(
+    chunk_rows: list[dict[str, Any]], distance: Distance, query: list[int]
+) -> dict[int, tuple[float, int]]:
+    """Each parent's least distance among its chunks with a usable vector, and that chunk's key, a tie by the key
+    (#602): what a row shows."""
+    best: dict[int, tuple[float, int]] = {}
+    for each in chunk_rows:
+        gap = None if each['embedding'] is None else pgvector_distance(distance, each['embedding'], query)
+        owner = each['parent_id']
+        if gap is not None and (owner not in best or (gap, each['id']) < best[owner]):
+            best[owner] = (gap, each['id'])
+    return best
+
+
+#: A setup of the test below: the table built over the rows it loads, the fields #602 adds that it shows, and each
+#: row's distance followed by the rest of what it shows, by the row's key
+type Distanced = tuple[SQLTable, tuple[str, ...], dict[int, tuple[Any, ...]]]
+
+
+def own_distances(session: Session, distance: Distance) -> Distanced:
+    """`items` with `OWN_VECTORS`, declaring the distance column: each row with a distance shows it."""
+    loaded(session, [item(key, 'crimson', vector) for key, vector in OWN_VECTORS.items()])
+    gaps = {key: pgvector_distance(distance, vector, FAMILY_QUERY) for key, vector in OWN_VECTORS.items() if vector}
+    rows = {key: (gap,) for key, gap in gaps.items() if gap is not None}
+    return searching(distance=distance, top_k=10, distance_column=DISTANCE), (DISTANCE,), rows
+
+
+def child_distances(session: Session, distance: Distance) -> Distanced:
+    """`parents` over `NOTED_FAMILY`, declaring the distance column and `CHUNK_TEXT`: each row with a usable chunk
+    shows its distance and that chunk's text."""
+    noted_loaded(session, FAMILY_PARENTS, NOTED_FAMILY)
+    rows = {
+        key: (gap, f'chunk {chunk}')
+        for key, (gap, chunk) in nearest_noted(NOTED_FAMILY, distance, FAMILY_QUERY).items()
+    }
+    table = noted_by(CHUNK_TEXT, distance=distance, top_k=10, distance_column=DISTANCE)
+    return table, (DISTANCE, 'chunk_text'), rows
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize('distance', ['cosine', 'l2', 'inner_product'])
+@pytest.mark.parametrize(
+    'setup', [pytest.param(own_distances, id='own column'), pytest.param(child_distances, id='child vectors')]
+)
+async def test_each_row_carries_pgvectors_distance_and_its_nearest_usable_childs_columns_under_every_order_and_page(
+    session: Session, async_session: AsyncSession, setup: Callable[[Session, Distance], Distanced], distance: Distance
+):
+    """#602, PRD-D25, PRD-D26: with a query vector and `distance_column`, each row of `fetch_sync` and `fetch` carries
+    its distance as the declared distance defines it (pgvector's `<=>`, `<->`, and `<#>`, the negated product), and
+    under child vectors the columns of its nearest child with a usable vector, a tie by the child's key (parent 7's
+    chunk 12), never a zero vector's whose cosine is NaN (parent 3's chunk 29, the lower key), nearest first, under a
+    client's order (the key descending) and on a page from the second row. Catches the distance of another operator or
+    sign (inner product not negated), a child shown other than the nearest (the first, the lowest key, the farthest),
+    a NaN distance taken for the nearest, a tie broken by the higher key, and the fields of another row of the page."""
+    table, fields, rows = setup(session, distance)
+    drawn = sorted(rows, key=lambda key: (rows[key][0], key))
+    cases = [
+        ('nearest first', request(*ITEM_NAMES), drawn),
+        ('the key descending', request(*ITEM_NAMES, order=[{'column': 0, 'dir': 'desc'}]), sorted(drawn, reverse=True)),
+        ('a page of 2 from the second', request(*ITEM_NAMES, start=1, length=2), drawn[1:3]),
+    ]
+    for case, params, keys in cases:
+        expected = [(key, pytest.approx(rows[key][0], rel=1e-6, abs=1e-6), *rows[key][1:]) for key in keys]
+        synced = table.fetch_sync(params, session, **nearest(FAMILY_QUERY))
+        fetched = await table.fetch(params, async_session, **nearest(FAMILY_QUERY))
+        for response in (synced, fetched):
+            assert [(row['id'], *(row[name] for name in fields)) for row in response.data] == expected, case
+
+
+#: Five parents with thirty chunks each, `[10, step, parent]`: the nearer to `FAMILY_QUERY` the lower the step, so each
+#: parent's nearest is its step 0, under its highest key
+CROWDED_PARENTS = [parent(key, 'crimson') for key in range(1, 6)]
+CROWDED_CHUNKS = [
+    {'id': key * 100 + 29 - step, 'parent_id': key, 'body': f'{key}: step {step}', 'embedding': [10, step, key]}
+    for key in range(1, 6)
+    for step in range(30)
+]
+#: Each parent's nearest chunk as an HNSW index serves a query of one parent's chunks under the forced settings
+WINNERS_BY_INDEX = text(
+    'SELECT p.id, (SELECT c.body FROM dtb_test_vec_chunks AS c WHERE c.parent_id = p.id '
+    'ORDER BY c.embedding <=> CAST(:q AS vector) LIMIT 1) FROM dtb_test_vec_items AS p ORDER BY p.id'
+)
+
+
+@ON_PGVECTOR
+async def test_the_nearest_child_shown_is_the_true_nearest_though_an_index_on_the_childs_vectors_is_forced(
+    session: Session, async_session: AsyncSession
+):
+    """#602, PRD-D26, PRD-C21: with an HNSW index on the child's vector column, forced on the transaction with its
+    iterative scan off, and thirty chunks per parent, each row of `fetch_sync` and `fetch` shows its true nearest chunk
+    (step 0) and its distance, though a query of each parent's nearest chunk that the index serves finds another or
+    none (asserted first, so the test bites). Catches the nearest child picked by a query the index serves and filters
+    afterwards, which shows another chunk, or none, for most rows."""
+    noted_loaded(session, CROWDED_PARENTS, CROWDED_CHUNKS, index=True)
+    truth = [(key, f'{key}: step 0') for key in range(1, 6)]
+    set_locally(session, SCAN_OFF)
+    by_index = session.execute(WINNERS_BY_INDEX, {'q': vector_literal(FAMILY_QUERY)}).all()
+    precondition([tuple(each) for each in by_index] != truth, f'the forced index found every nearest chunk: {by_index}')
+    table = noted_by(CHUNK_TEXT, top_k=5, distance_column=DISTANCE)
+    params = request(*ITEM_NAMES)
+    synced = table.fetch_sync(params, session, **nearest(FAMILY_QUERY))
+    await set_locally_async(async_session, SCAN_OFF)
+    fetched = await table.fetch(params, async_session, **nearest(FAMILY_QUERY))
+    expected = [
+        (key, pytest.approx(pgvector_distance('cosine', [10, 0, key], FAMILY_QUERY), rel=1e-6, abs=1e-6), body)
+        for key, body in truth
+    ]
+    for response in (synced, fetched):
+        assert [(row['id'], row[DISTANCE], row['chunk_text']) for row in response.data] == expected
+
+
+def parent_at_position(text: Any) -> tuple[Any, Any]:
+    """`at_position` over `parents`' label."""
+    position = func.strpos(parents.c.label, text, type_=Integer)
+    return position > 0, -position
+
+
+@ON_PGVECTOR
+@pytest.mark.parametrize('shape', ['own column', 'child vectors'])
+async def test_a_row_the_text_half_alone_finds_with_only_a_zero_vector_carries_none_not_nan_on_postgresql(
+    session: Session, async_session: AsyncSession, shape: str
+):
+    """#602, PRD-F50: under cosine, a query text beside the query vector finds `kiwi`, whose only vectors are the zero
+    vector (NaN under cosine) and NULL, by its text alone, and the vector finds `fig`: the rows are `fig`, then `kiwi`
+    (a tie by the nearest place), through `fetch_sync` and `fetch`; `fig` carries its distance (and its chunk), and
+    `kiwi` None in `response.data` itself for the distance and, under child vectors, for the chunk's columns. Catches
+    PostgreSQL's NaN passed on as the distance (which `to_dict` alone would hide), and the zero vector's chunk shown as
+    the nearest because its NaN was the only distance the row had."""
+    labelled = [{'id': 1, 'label': 'kiwi', 'team': 'red'}, {'id': 2, 'label': 'fig', 'team': 'red'}]
+    gap = pytest.approx(pgvector_distance('cosine', [2, 1, 0], FAMILY_QUERY), rel=1e-6, abs=1e-6)
+    if shape == 'own column':
+        loaded(
+            session, [{**labelled[0], 'active': True, 'v': [0, 0, 0]}, {**labelled[1], 'active': True, 'v': [2, 1, 0]}]
+        )
+        table = SQLTable(
+            items,
+            ITEM_COLUMNS,
+            vector_search=VectorSearch('v', 3, top_k=3, distance_column=DISTANCE),
+            full_text_search=FullTextSearch(at_position),
+        )
+        expected: list[tuple[Any, ...]] = [(2, gap), (1, None)]
+        fields: tuple[str, ...] = ('id', DISTANCE)
+    else:
+        noted_loaded(
+            session,
+            labelled,
+            [
+                {'id': 11, 'parent_id': 1, 'body': 'zero', 'embedding': [0, 0, 0]},
+                {'id': 12, 'parent_id': 1, 'body': 'none', 'embedding': None},
+                {'id': 21, 'parent_id': 2, 'body': 'near', 'embedding': [2, 1, 0]},
+            ],
+        )
+        table = noted_by(
+            CHUNK_TEXT, top_k=3, distance_column=DISTANCE, full_text_search=FullTextSearch(parent_at_position)
+        )
+        expected = [(2, gap, 'near'), (1, None, None)]
+        fields = ('id', DISTANCE, 'chunk_text')
+    params = request(*ITEM_NAMES)
+    synced = table.fetch_sync(params, session, **nearest(FAMILY_QUERY), **fused_text('kiwi'))
+    fetched = await table.fetch(params, async_session, **nearest(FAMILY_QUERY), **fused_text('kiwi'))
+    for response in (synced, fetched):
+        assert [tuple(row[name] for name in fields) for row in response.data] == expected
+
+
 def child_created(session: Session, vector_type: str, index: bool) -> None:
     """`chunks` created as the database holds it, committed: its vector column `embedding` of ``vector_type``, with an
     HNSW index under cosine where asked."""
@@ -3963,7 +4324,9 @@ async def test_djangotable_ranks_each_row_once_by_its_nearest_child_of_the_query
     draw among the repeats), a document ranked by another chunk than its nearest, a tie broken by the chunk's key, a
     document without a usable vector joined in, the QuerySet's filter or the column search applied to the chunks or
     dropped, chunks counted in a total, the child's column taken by the field's name (`meaning`) or the foreign key's
-    `attname` (`document_id`), and `fetch` not passing the vector on."""
+    `attname` (`document_id`), and `fetch` not passing the vector on. Both tables name a distance column (#602), and
+    each document carries its nearest chunk's cosine distance: catches `distance_column` lost on DjangoTable's way to
+    the child vectors it reads from the path."""
     from asgiref.sync import sync_to_async
     from django.db import connections
 
@@ -3972,18 +4335,25 @@ async def test_djangotable_ranks_each_row_once_by_its_nearest_child_of_the_query
     precondition(DJANGO_ON_POSTGRESQL, "Django's alias `reference` is not the leg's PostgreSQL database")
     children_loaded(session, FAMILY_PARENTS, FAMILY_CHUNKS)
     params = request(*ITEM_NAMES, column_search={'team': {'value': 'crimson'}})
-    expected = by_children(top_k=10).fetch_sync(params, session, scope=parents.c.id != 2, **nearest(FAMILY_QUERY))
+    expected = by_children(top_k=10, distance_column=DISTANCE).fetch_sync(
+        params, session, scope=parents.c.id != 2, **nearest(FAMILY_QUERY)
+    )
     precondition(ids(expected) == [3, 6, 7, 8], 'SQLTable does not answer the family as its own test states')
     rows = VecDocument.objects.using('reference').exclude(pk=2)
     try:  # Django keeps a connection per thread: the one sync_to_async's thread opens is closed at the end
-        table = await sync_to_async(lambda: by_chunks(top_k=10))()
+        table = await sync_to_async(lambda: by_chunks(top_k=10, distance_column=DISTANCE))()
         synced = await sync_to_async(lambda: table.fetch_sync(params, rows, **nearest(FAMILY_QUERY)))()
         fetched = await table.fetch(params, rows, **nearest(FAMILY_QUERY))
     finally:
         await sync_to_async(connections.close_all)()
+    # the nearest chunks of 3, 6, 7 and 8: 33, 11, 37 and 39
+    reckoned = [
+        pgvector_distance('cosine', vector, FAMILY_QUERY) for vector in ([1, 0, 0], [3, 0, 0], [1, 1, 0], [1, 3, 0])
+    ]
     for response in (synced, fetched):
         assert (ids(response), response.recordsTotal, response.recordsFiltered) == ([3, 6, 7, 8], 7, 4)
         assert response.model_dump_json() == expected.model_dump_json()
+        assert [row[DISTANCE] for row in response.data] == pytest.approx(reckoned, rel=1e-6, abs=1e-6)
 
 
 @ON_PGVECTOR

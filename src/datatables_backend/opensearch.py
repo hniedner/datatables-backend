@@ -403,8 +403,9 @@ class SearchTable:
         vector_search: The index's vector field, a ``VectorSearch``, which a ``query_vector`` passed to ``fetch`` is
             compared with (PRD-D25): ``field`` names a ``knn_vector`` field, and ``dimensions`` and ``distance`` are its
             mapping's (``check_vector_search`` compares them; the mapping's space ranks). ``TypeError`` unless a
-            ``VectorSearch`` or None; ``ValueError`` when it sets ``max_exact_rows`` or ``extension_schema``, sets
-            ``vector_type='halfvec'``, names ``_id``, or has a ``top_k`` above ``max_result_window``.
+            ``VectorSearch`` or None; ``ValueError`` when it sets ``max_exact_rows``, ``extension_schema`` or
+            ``distance_column``, sets ``vector_type='halfvec'``, names ``_id``, or has a ``top_k`` above
+            ``max_result_window``.
         full_text_search: The index's full-text ranking, a ``FullTextSearch``, which ranks a ``query_text`` passed to
             ``fetch`` alone, or fused with the nearest documents beside a query vector (PRD-F50). Its ``query`` takes
             the text and returns a query, which the text half puts in ``bool.must`` beside the request's filters in

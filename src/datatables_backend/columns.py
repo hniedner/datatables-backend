@@ -107,6 +107,12 @@ class VectorSearch:
         vector_type: pgvector's type the distance is computed in: ``'vector'``, or ``'halfvec'`` for a ``halfvec``
             column or a ``vector`` column under a ``halfvec(dimensions)`` expression index; under ``'halfvec'`` both
             the column and the query vector are cast to ``halfvec(dimensions)``.
+        distance_column: The name of a row field, not a source column, under which every row of every answer carries
+            its distance to the query vector as ``distance`` defines it: the cosine distance, the L2 distance, or the
+            inner product negated (pgvector's ``<#>``), a ``float``; ``None`` for a request without a query vector, a
+            row without a usable vector, or a distance that is no finite number. The field is shown, never searched
+            or ordered by, and named like no declared column. ``None``, the default, adds no field. Taken by
+            ``SQLTable`` and ``DjangoTable``; ``SearchTable`` raises ``ValueError``.
 
     Raises:
         TypeError: an argument of the wrong type (a bool is no whole number).
@@ -122,6 +128,7 @@ class VectorSearch:
     max_exact_rows: int | None = None
     extension_schema: str | None = None
     vector_type: VectorType = 'vector'
+    distance_column: str | None = None
 
     def __post_init__(self) -> None:
         _check_name('field', self.field, 'the name of the vector column in the source')
@@ -139,9 +146,11 @@ class VectorSearch:
                     f'max_exact_rows is {self.max_exact_rows}, below top_k, {self.top_k}: pass a max_exact_rows of at '
                     'least top_k, or None for 10,000.'
                 )
-        if self.extension_schema is not None:
-            _check_name('extension_schema', self.extension_schema, 'the schema pgvector is installed in, or None')
+        _check_optional_name('extension_schema', self.extension_schema, 'the schema pgvector is installed in, or None')
         _check_vector_type(self.vector_type)
+        _check_optional_name(
+            'distance_column', self.distance_column, 'the name of the row field the distance is shown as, or None'
+        )
 
     @property
     def exact_up_to(self) -> int:
@@ -155,6 +164,12 @@ def _check_name(name: str, value: object, meaning: str) -> None:
         raise TypeError(f'{name} must be a str, not {type(value).__name__}: pass {meaning}.')
     if not value:
         raise ValueError(f'{name} is empty: pass {meaning}.')
+
+
+def _check_optional_name(name: str, value: object, meaning: str) -> None:
+    """``_check_name`` unless ``value`` is None."""
+    if value is not None:
+        _check_name(name, value, meaning)
 
 
 def _check_vector_type(value: object) -> None:
