@@ -5,6 +5,83 @@ and the versioning policy is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-22
+
+**Known limit of every release with `vector_search` on PostgreSQL, this one included (#704):** a search by meaning can
+return a full page of wrong rows, with nothing logged. It happens when an HNSW index answers, more rows match the
+filters than `max_exact_rows` (10,000 by default), and the rows the filters keep lie far from the query, such as a
+category about another subject. Measured at 100,000 rows of 768 dimensions under a filter keeping the 30% farthest from
+the query, a page of 10 held 1 to 6% of the true nearest rows. **What to do:** set `max_exact_rows` above the number of
+rows with a vector your filters can leave (over child vectors, their child rows),
+`VectorSearch('embedding', 768, max_exact_rows=40_000)`; every answer up to it is exact, in about 0.09 s for 30,000
+matching rows of 768 dimensions and 0.27 s for 100,000. A fix is planned for the next release (#704). Measured on
+pgvector 1.0.0 with HNSW; pgvector 0.8.7 with `relaxed_order` and `halfvec` columns do the same. IVFFlat, OpenSearch and
+Elasticsearch are not measured: assume the same of them. SQLite, DuckDB, Oracle, MariaDB and SQL Server answer exact
+and do not have it ([the entry](docs/databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)).
+
+This release brings search by meaning to four more databases, each exact at every size and with no index to build:
+`SQLTable` answers a `query_vector` on DuckDB, Oracle, MariaDB and SQL Server 2025, with child vectors, a query text and
+the row fields, as on PostgreSQL. `DjangoTable` shows the columns of a row's nearest child and ranks a query text over a
+related model's texts, and `SearchTable` shows each document's distance and the columns of its nearest nested vector.
+
+**Fix your Django full-text recipe:** the guide's `DjangoTable` recipe of 2.2.0 to 2.4.0 passed `'search_vector'` to
+`SearchRank` as a name, so every match scored alike and the rows came in the order of their keys. Pass
+`F('search_vector')`, as the guide does now.
+
+New are one declaration, `NestedVectors`, from `datatables_backend.opensearch` and `datatables_backend.elasticsearch`;
+and the `DjangoTable` options `nearest_child_columns`, `nearest_child_filter` and `child_text`. There is no new
+parameter or error code. Changed are PRD-D25, PRD-D26, PRD-F50, PRD-C6, PRD-C21 and section 5.
+
+**Upgrade impact:** nothing changes for a table that declares none of the new options and a request that sends what
+2.4.0 answered, except: a `query_vector` on DuckDB, Oracle, MariaDB and SQL Server 2025, which raised `SchemaError`, is
+now answered (`DjangoTable` still raises on every database but PostgreSQL), and the `SchemaError` on any other SQL
+database names the databases that answer; on a `mysql` dialect that has not connected yet, that request opens the
+connection before it raises, to tell MariaDB from MySQL; a `distance_column` on `SearchTable`, which raised
+`ValueError`, is now taken; and a `DjangoTable` full-text query that raises, or returns no pair, now raises `TypeError`
+naming only the exception's type, where the app's own exception came through. The `SyncTable` and `AsyncTable` Protocols
+are unchanged.
+
+**Security:** none; this release fixes no known vulnerability. `SECURITY.md` takes reports through GitHub's private
+vulnerability reporting only.
+
+### Added
+
+- Search by meaning on four databases through `SQLTable` (PRD-D25, PRD-C21), with child vectors, a query text, child
+  texts and the row fields; every answer is exact, so `max_exact_rows` has no effect, and `extension_schema` and
+  `vector_type='halfvec'` raise `SchemaError`. `check_vector_search` checks the column on each.
+  - DuckDB 1.1 or later (#648, decision 034): a list or an array of `FLOAT` or `DOUBLE`; about 0.09 s at 1,000,000 rows
+    of 768 dimensions. Before DuckDB 2.0 a zero vector under cosine ranks farthest instead of being left out.
+  - Oracle Database 23.4 or later through python-oracledb (#646, decision 035): a dense `VECTOR` column of FLOAT32
+    values; exact with a vector index on the column too; 0.94 s at 1,000,000 rows of 768 dimensions. SQLAlchemy's
+    cx_Oracle dialect is refused, and Oracle Text is not tested (#694).
+  - MariaDB 11.7 or later (#649, decision 037): a `VECTOR` column, cosine and l2, under a `mariadb` or a `mysql` URL;
+    0.39 s at 100,000 rows of 768 dimensions. `distance='inner_product'` raises, as MariaDB has none.
+  - SQL Server 2025 (#647, decision 038): a `VECTOR` column of at most 1,998 float32 values; 71 ms at 100,000 rows of
+    768 dimensions. An older server is refused by its edition and release. Azure SQL and
+    SQL database in Fabric are not refused, and not run in CI.
+- `DjangoTable`: `nearest_child_columns` shows fields of the related row nearest to the query vector, and
+  `nearest_child_filter`, a `Q`, keeps the related rows that are ranked and shown (PRD-D26, #682).
+- `DjangoTable`: `child_text='chunks'` ranks a query text over the texts of a reverse foreign key or a many-to-many, a
+  row by its best related row, read through the related model's default manager (PRD-F50, #678).
+- `SearchTable`: `distance_column`, and `nested_vectors=NestedVectors('chunks', columns=[...])` for the columns of the
+  nearest nested vector (PRD-D25, PRD-D26, #681), read by one more search of the page's documents, which needs inline
+  scripts on the cluster.
+
+### Changed
+
+- Oracle: the keys of a query text without a vector are bound padded to a power of two, so the server parses at most 11
+  statements instead of one for each number of keys (#646).
+- `DjangoTable`: rows selected by key (a `DISTINCT ON` QuerySet, or one grouped over a many-valued relation) carry no
+  `Meta.ordering` of the model, a sort nothing read (#693).
+
+### Fixed
+
+- The guide's `DjangoTable` full-text recipe ranked nothing (#688): see "Fix your Django full-text recipe" above.
+- Oracle on SQLAlchemy 2.0: a value cast to text carries a length, where searches on numbers, dates and other columns
+  failed with ORA-00906 (#698). CI runs Oracle on the oldest SQLAlchemy supported.
+- The documentation gave 65 to 86% as the worst share of the true nearest rows under a filter; it states what was
+  measured since (#704).
+
 ## [2.4.0] - 2026-12-22
 
 This release takes search by meaning beyond PostgreSQL and beyond the vector. `SQLTable` on SQLite with the sqlite-vec
