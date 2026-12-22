@@ -165,9 +165,10 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   of 10 held 1% and 6% of the true nearest rows, full in 28 and 30 of 30 queries; at `top_k` 100, 1% and 3%, nearly
   all short; at 1,000 PostgreSQL chose the exact plan, and every row was right. `strict_order` and `relaxed_order` do
   the same, and the best of the settings tried (`hnsw.ef_search` 1,000, `hnsw.max_scan_tuples` 200,000,
-  `hnsw.scan_mem_multiplier` 8) reached 32% and 50%.
-- **What to do:** declare a `max_exact_rows` above the rows a filter can leave. With 40,000 every one of these requests
-  was exact, in 85 to 90 ms for 30,000 matching rows; the time grows with the matching rows. Where that is too slow,
+  `hnsw.scan_mem_multiplier` 8) reached 17% and 32% at `top_k` 10, 32% and 50% at 100.
+- **What to do:** declare a `max_exact_rows` above the rows with a vector a filter can leave (under child vectors, their
+  child rows, which the bound counts there). With 40,000 every one of these requests was exact, on the data set of the
+  1%, in 85 to 90 ms for 30,000 matching rows; the time grows with the matching rows. Where that is too slow,
   pgvector's own ways lie in the schema: a partial index for each value of a filter with few values, or a table
   partitioned by the filter's column (READ, not run with the library:
   https://github.com/pgvector/pgvector/tree/v1.0.0#filtering).

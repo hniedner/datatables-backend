@@ -3283,7 +3283,8 @@ decides. Each difference is stated here; every other answer is the same.
   rows: any full answer can miss some of the true nearest
   rows, most under a filter that selects a region of the vectors: under one that keeps the 30% of 100,000 rows farthest
   from the query a full page of 10 held 1 to 6% of them, with nothing logged (#704; a mean of 65 to 86% in decision
-  029's region cells, on other data). A `max_exact_rows` above the rows such a filter leaves answers it exactly. The rows can change when a filter takes the count across the bound
+  029's region cells, on other data). A `max_exact_rows` above the rows with a vector (under child vectors, the child rows)
+  such a filter leaves answers it exactly. The rows can change when a filter takes the count across the bound
   or when `top_k` changes, and an answer the index cut short keeps fewer rows. On pgvector 0.8.x with its iterative
   scan off, which managed services ship, an answer above the bound comes back short at the defaults (40 candidates
   for a `top_k` of 100, fewer under a filter), so such a request raises while one below the bound works: the library

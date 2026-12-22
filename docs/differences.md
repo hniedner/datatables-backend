@@ -85,8 +85,8 @@ past 9999).
   matching row and its cost grows with their number ([decision 029](decisions/029-search-by-meaning.md)). Any full
   answer can miss some of the true nearest rows, and **under a filter whose rows lie far from the query a full page can
   hold hardly any of them, with nothing logged** (1 to 6% of the true nearest 10 measured,
-  [#704](https://github.com/hniedner/datatables-backend/issues/704)): declare a `max_exact_rows` above the rows such a
-  filter can leave ([the entry][databases-far-filter]). An answer
+  [#704](https://github.com/hniedner/datatables-backend/issues/704)): declare a `max_exact_rows` above the rows
+  with a vector (under child vectors, the child rows) such a filter can leave ([the entry][databases-far-filter]). An answer
   the index cut short keeps fewer rows. The rows can change when a filter takes the count across the bound, or when
   `top_k` changes. On pgvector 0.8.x with its iterative scan off, which managed services ship, an answer above the
   bound comes back short at the defaults (40 candidates for a `top_k` of 100, fewer under a filter), so such a request

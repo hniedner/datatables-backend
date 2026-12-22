@@ -572,7 +572,7 @@ How many rows, and how exact:
   another subject than the words they search for, and the index, which walks the rows nearest the query, finds hardly
   any that the filter keeps. Measured at 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the
   query: 1 to 6% of the true nearest 10 rows came back, on a full page. If your users filter a search by meaning,
-  declare a bound above the rows a filter can leave, `VectorSearch('embedding', 1536, max_exact_rows=40_000)`: every
+  declare a bound above the rows with a vector a filter can leave (over a child table, the chunks of those rows), `VectorSearch('embedding', 1536, max_exact_rows=40_000)`: every
   answer under it is exact, in 85 to 90 ms at 30,000 matching rows of 768 dimensions, a time that grows with the
   matching rows ([the entry](databases.md#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows)).
 - **The index.** Above `max_exact_rows`, create the index for the declared distance, or each request reads and sorts
