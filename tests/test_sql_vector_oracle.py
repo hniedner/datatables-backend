@@ -28,6 +28,10 @@ the index test needs the instance's vector memory, which Oracle Database Free le
 vector_memory_size=400M SCOPE=SPFILE`, then restart the instance (`SHUTDOWN IMMEDIATE`, `STARTUP`, `ALTER PLUGGABLE
 DATABASE ALL OPEN`), as CI's `oracle` job does before the tests; without it that case fails its precondition, saying
 so. The IVF case needs none (MEASURED: it builds at `vector_memory_size` 0).
+
+The tests of docs/databases.md's Oracle Text recipe (#694) run the recipe as printed over a `CTXSYS.CONTEXT` index on
+a table's text, and need a server with Oracle Text (gvenzl's regular image; its slim one has none): without it they
+skip, saying so (`NO_ORACLE_TEXT`), unless DTB_REQUIRE_ORACLE_TEXT=1 (CI's `oracle` job), which makes it a failure.
 """
 
 import array
@@ -41,8 +45,12 @@ from datetime import datetime
 from functools import partial
 import logging
 import math
+import os
+from pathlib import Path
 import random
 import re
+import string
+from types import SimpleNamespace
 from typing import Any
 from typing import cast
 
@@ -85,9 +93,14 @@ from .conftest import words_search
 from .reference_evaluator import Distance
 from .reference_evaluator import pgvector_distance
 from .test_sql import ids
+from .test_sql_vector import CHILD_WORDS
 from .test_sql_vector import FUSED
 from .test_sql_vector import FUSION_ROWS
+from .test_sql_vector import KIWI_RANKED
+from .test_sql_vector import KIWI_SENTENCE
+from .test_sql_vector import LATE_WORD
 from .test_sql_vector import ORIGIN
+from .test_sql_vector import PG_ODD_TEXTS
 from .test_sql_vector import child_text
 from .test_sql_vector import precondition
 from .test_sql_vector import raised
@@ -105,6 +118,7 @@ from .test_sql_vector_sqlite import DISTANCE
 from .test_sql_vector_sqlite import E_TEAMS
 from .test_sql_vector_sqlite import FAMILY_CHILDREN
 from .test_sql_vector_sqlite import FAMILY_PARENTS
+from .test_sql_vector_sqlite import FTS5_TEXTS
 from .test_sql_vector_sqlite import FUSION_CHILDREN
 from .test_sql_vector_sqlite import FUSION_GAPS
 from .test_sql_vector_sqlite import FUSION_NOTED
@@ -1686,3 +1700,273 @@ async def test_a_row_the_text_half_alone_finds_carries_its_own_distance_and_near
         params = request(*NAMES, column_search=column_search)
         for response in await answered(table, ora, params, **nearest(ORIGIN), query_text='kiwi'):
             assert [(each['id'], *(each[name] for name in shown)) for each in response.data] == expected
+
+
+# -- docs/databases.md's Oracle Text recipe, as printed (PRD-F50, #694) -----------------------------------------------
+
+DATABASES = (Path(__file__).parents[1] / 'docs' / 'databases.md').read_text()
+#: The reason a test of the Oracle Text recipe does not run on an Oracle server without Oracle Text, said in its skip
+NO_ORACLE_TEXT = (
+    'this test needs Oracle Text (the CTXSYS schema), which this Oracle server does not have, as '
+    "gvenzl/oracle-free's slim images do not: run it on the regular image"
+)
+#: The index an adopter creates for the recipe: it is synchronised on each commit, so a committed row is found at once
+TEXT_INDEX = (
+    "CREATE INDEX {table}_text ON {table} ({column}) INDEXTYPE IS CTXSYS.CONTEXT PARAMETERS ('SYNC (ON COMMIT)')"
+)
+#: Oracle Text's reserved words, each an operator of CONTAINS when it is typed bare; `and`, `or` and `not` are apart,
+#: as they are also stopwords of the default index, which holds none of them
+RESERVED_WORDS = [
+    'about',
+    'accum',
+    'bt',
+    'btg',
+    'bti',
+    'btp',
+    'equiv',
+    'fuzzy',
+    'haspath',
+    'inpath',
+    'mdata',
+    'mnot',
+    'minus',
+    'near',
+    'nt',
+    'ntg',
+    'nti',
+    'ntp',
+    'pt',
+    'rt',
+    'sdata',
+    'sqe',
+    'syn',
+    'tr',
+    'trsyn',
+    'tt',
+    'within',
+]
+STOPPED_RESERVED_WORDS = ['and', 'not', 'or']
+
+
+def filled(piece: str) -> str:
+    """``piece`` repeated to the longest query text, 1,000 code points."""
+    return (piece * 1000)[:1000]
+
+
+#: What a user can type that CONTAINS reads as something else than words: every ASCII punctuation character (CONTAINS's
+#: operators are among them) alone, between two words and inside a word; each reserved word; a closing brace inside a
+#: word; zero-width characters, which Python does not strip and which may leave no word once escaped; only
+#: punctuation; non-Latin text; and texts of 1,000 code points
+CONTAINS_TEXTS = [
+    *(shape.format(each) for each in string.punctuation for shape in ('{}', 'kiwi {} fig', 'ki{}wi')),
+    *RESERVED_WORDS,
+    *STOPPED_RESERVED_WORDS,
+    *(word.upper() for word in (*RESERVED_WORDS, *STOPPED_RESERVED_WORDS)),
+    *('x}y', 'kiwi}', '}kiwi', '{kiwi}', '}}', '{}', '}{', 'a} OR {b'),
+    *('\u200b', '\ufeff', '\u200b \u200b', 'kiwi \u200b'),
+    *(string.punctuation, '.,;:', '\uff0c\u3002\uff01\uff1f', '\u00ab\u00bb\u201c\u201d \u2014'),
+    *('中文测试', 'Ελληνικά κείμενο', 'हिन्दी भाषा', 'العربية', 'ไทย ภาษา', '\U0001f95d'),
+    *map(filled, ['{', '} ', 'a,', 'ab ', 'kiwi ', '中', string.punctuation]),
+    ' '.join(f'w{n}' for n in range(400))[:1000],
+]
+
+
+def oracle_text_recipe(column: Any) -> Callable[[Any], Any]:
+    """`by_words` of docs/databases.md's Oracle Text recipe, its one Python block that calls `func.contains`, run as
+    printed with `documents_table.c.title` (or `.body`) bound to ``column``; a table the block builds after its callable
+    (`documents = SQLTable(...)`) is the guide's example and is not run."""
+    blocks = [each for each in re.findall(r'```python\n(.*?)```', DATABASES, re.DOTALL) if 'func.contains(' in each]
+    precondition(len(blocks) == 1, f'docs/databases.md holds {len(blocks)} blocks of the Oracle Text recipe')
+    documents = SimpleNamespace(c=SimpleNamespace(title=column, body=column))
+    scope: dict[str, Any] = {'__name__': 'recipe', 'documents_table': documents}
+    exec(compile(blocks[0].split('documents = SQLTable(')[0], 'docs/databases.md', 'exec'), scope)  # noqa: S102
+    return scope['by_words']
+
+
+@pytest.fixture
+def oracle_text(ora: Ora) -> Ora:
+    """`ora` on a server with Oracle Text; on one without it the test skips, saying so (`NO_ORACLE_TEXT`), unless
+    DTB_REQUIRE_ORACLE_TEXT=1."""
+    if ora.found("SELECT COUNT(*) FROM all_users WHERE username = 'CTXSYS'") != [1]:
+        if os.environ.get('DTB_REQUIRE_ORACLE_TEXT') == '1':
+            pytest.fail(f'DTB_REQUIRE_ORACLE_TEXT is set, and {NO_ORACLE_TEXT}')
+        pytest.skip(NO_ORACLE_TEXT)
+    return ora
+
+
+def labelled(ora: Ora, labels: Sequence[str]) -> SQLTable:
+    """`vectors` over rows of ``labels``, keyed from 1, their labels indexed for Oracle Text, ranked by the recipe."""
+    stored(ora, [row(key, 'crimson', None, label=label) for key, label in enumerate(labels, 1)])
+    ora.run(TEXT_INDEX.format(table='dtb_test_vec_items', column='label'))
+    return SQLTable(vectors, COLUMNS, full_text_search=FullTextSearch(oracle_text_recipe(vectors.c.label)))
+
+
+async def found_by(table: SQLTable, ora: Ora, words: str) -> list[list[int]]:
+    """The keys `fetch_sync` and `fetch` answer for the query text ``words`` alone, in their order."""
+    return [ids(response) for response in await answered(table, ora, request(*NAMES), query_text=words)]
+
+
+async def test_the_oracle_text_recipe_as_printed_orders_a_text_alone_and_a_fusion_by_its_score(oracle_text: Ora):
+    """PRD-F50, PRD-O11 (#694): docs/databases.md's Oracle Text recipe, run as printed over a CONTEXT index on the
+    labels, ranks a sentence that holds `kiwi` among words no label holds by SCORE, the more often a label says `kiwi`
+    the better (`KIWI_RANKED`): alone 3, 1, 5, and fused under l2 with the nearest rows 4, 2, 3 it is 3, 4, 2, through
+    `fetch_sync` and `fetch`. Catches a documentation without the recipe or whose recipe no longer runs as printed, a
+    CONTAINS label bound instead of rendered (ORA-29909), one that the statement repeats (ORA-29907), a score that is
+    constant (alone 1, 3, 5) or negated (5, 1, 3), and a condition that keeps rows without the word."""
+    ora = oracle_text
+    stored(ora, [(each['id'], each['label'], each['team'], each['active'], each['v']) for each in KIWI_RANKED])
+    ora.run(TEXT_INDEX.format(table='dtb_test_vec_items', column='label'))
+    table = fusing(oracle_text_recipe(vectors.c.label))
+    for keywords, expected in ((dict[str, Any](), [3, 1, 5]), (nearest(ORIGIN), [3, 4, 2])):
+        for response in await answered(table, ora, request(*NAMES), query_text=KIWI_SENTENCE, **keywords):
+            assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 5, 3), keywords
+
+
+async def test_the_oracle_text_recipe_as_printed_orders_rows_by_their_best_child_texts_score(oracle_text: Ora):
+    """PRD-F50 over a child table (#643, #694): the recipe as printed over a CONTEXT index on the child texts, under
+    `child_text`, scores each row by its best child's SCORE: alone, `kiwi` answers 3, 2, 4 (`CHILD_WORDS`; Oracle's
+    own scores are asserted first), and fused with the nearest rows 4, 2, 3 it is 4, 3, 2, through `fetch_sync` and
+    `fetch`. Catches a recipe whose SCORE cannot be grouped to the row (Oracle's error fails the request), and a text
+    half over child texts that is not ordered by the score (by the key: alone 1, 2, 3)."""
+    ora = oracle_text
+    ora.run(CREATE.format(kind='VECTOR(3, FLOAT32)'))
+    ora.run(INSERT, FUSION_STORED)
+    ora.run(CREATE_TEXTS)
+    ora.run(INSERT_TEXTS, [(*each, None) for each in CHILD_WORDS])
+    ora.run(TEXT_INDEX.format(table='dtb_test_vec_chunks', column='body'))
+    best = ora.found(
+        "SELECT parent_id FROM dtb_test_vec_chunks WHERE CONTAINS(body, '{kiwi}', 1) > 0 "
+        'GROUP BY parent_id ORDER BY MAX(SCORE(1)) DESC, parent_id'
+    )
+    precondition(best == [3, 2, 4, 6, 1, 5], f'Oracle Text ranks the parents otherwise: {best}')
+    table = SQLTable(
+        vectors,
+        COLUMNS,
+        vector_search=VectorSearch('embedding', 3, distance='l2', top_k=3),
+        full_text_search=FullTextSearch(oracle_text_recipe(texts.c.body)),
+        child_text=child_text(texts),
+    )
+    for keywords, expected in ((dict[str, Any](), [3, 2, 4]), (nearest(ORIGIN), [4, 3, 2])):
+        for response in await answered(table, ora, request(*NAMES), query_text='kiwi', **keywords):
+            assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 6, 3), keywords
+
+
+async def test_the_oracle_text_recipe_as_printed_finds_a_sentence_by_any_one_of_its_words(oracle_text: Ora):
+    """PRD-F50 (#694): a sentence finds every row that holds any one of its words that is no stopword, and no other,
+    and a word that comes after 255 spaces is read, through `fetch_sync` and `fetch`. Catches a recipe that asks for
+    every word or for the words as one phrase (no row), and one that cuts the typed text at 255 before it drops the
+    spaces that lead it."""
+    table = labelled(oracle_text, ['kiwi', 'green', 'ripe', 'sweet', 'plum'])
+    for found in await found_by(table, oracle_text, KIWI_SENTENCE):
+        assert sorted(found) == [1, 2, 3, 4]
+    for found in await found_by(table, oracle_text, LATE_WORD):
+        assert found == [1]
+
+
+async def test_the_oracle_text_recipe_as_printed_counts_a_repeated_word_once(oracle_text: Ora):
+    """PRD-F50 (#694): a text that repeats a word ranks as the text that says it once: `fig kiwi`,
+    `kiwi kiwi kiwi fig`, the same in three cases and the same with punctuation around the words all answer the label
+    that says `fig` three times before the label `kiwi`, through `fetch_sync` and `fetch`. Catches a recipe that passes
+    each repeat to ACCUM, which counts it as another word matched and ranks the rows of the word typed most often first,
+    and one that takes `Kiwi`, `kiwi` and `kiwi,`, one word to the index, for different words."""
+    table = labelled(oracle_text, ['kiwi', 'fig fig fig'])
+    for words in ('fig kiwi', 'kiwi kiwi kiwi fig', 'Kiwi kiwi KIWI fig', 'kiwi, kiwi. "kiwi" fig!'):
+        for found in await found_by(table, oracle_text, words):
+            assert found == [2, 1], words
+
+
+async def test_the_oracle_text_recipe_as_printed_answers_whatever_a_user_types(oracle_text: Ora):
+    """PRD-F50 (#694): each text of the other recipes' lists (`FTS5_TEXTS`, `PG_ODD_TEXTS`, `LATE_WORD`) and of
+    `CONTAINS_TEXTS` is answered by `fetch_sync` and `fetch` without an exception or an error code. Catches a word that
+    reaches CONTAINS as its syntax (DRG-50901 and its kind fail the request): a word not put in braces, a closing brace
+    not doubled, and a text with no word left that becomes `{}`. It cannot see a character or a text outside these
+    lists."""
+    ora = oracle_text
+    table = labelled(ora, ['kiwi', 'fig'])
+    failed: list[tuple[str, str]] = []
+    for words in [*FTS5_TEXTS, *PG_ODD_TEXTS, LATE_WORD, *CONTAINS_TEXTS]:
+        outcomes = await refused(table, ora, request(*NAMES), query_text=words)
+        raising = [repr(each).split('\\n')[0][:160] for each in outcomes if each is not None]
+        if not raising:
+            responses = await answered(table, ora, request(*NAMES), query_text=words)
+            raising = [str(each.errorCode) for each in responses if each.errorCode is not None]
+        failed += [(words[:20], each) for each in raising[:1]]
+    assert failed == []
+
+
+@pytest.mark.parametrize('sort', ['GENERIC_M_CI', 'GENERIC_M_AI', 'UCA1210_DUCET_CI', 'UCA1210_DUCET_AI'])
+async def test_the_oracle_text_recipe_as_printed_answers_alike_under_a_session_that_compares_linguistically(
+    oracle_text: Ora, sort: str
+):
+    """PRD-F50 (#694): in a session whose `NLS_COMP` is `LINGUISTIC` and whose ``sort`` ignores case or accents, and so
+    punctuation, the recipe finds what it finds in any other: each word of `kiwi, fig`, a word that holds a closing
+    brace, the number `1.5`, and nothing for a word after the first 255 characters, through `fetch_sync` and `fetch`.
+    Catches a function that follows the session's sort, one for each `COLLATE` of the recipe: a REPLACE of the space
+    that also takes the JSON's brackets, so every text finds nothing; a REPLACE of the closing brace that also takes the
+    point of `1.5`; and a TRIM that drops the 255 leading points, so `kiwi` is among the first 255 characters."""
+    ora = oracle_text
+    table = labelled(ora, ['kiwi', 'fig', 'x}y', 'y x', '1.5'])
+
+    def linguistic(connection: Any, _record: object) -> None:
+        cursor = connection.cursor()
+        cursor.execute('ALTER SESSION SET NLS_COMP = LINGUISTIC')
+        cursor.execute(f'ALTER SESSION SET NLS_SORT = {sort}')
+        cursor.close()
+
+    for each in (ora.engine, ora.async_engine.sync_engine):
+        each.dispose()  # a connection opened before the listener would keep its settings
+        event.listen(each, 'connect', linguistic)
+    precondition(ora.found("SELECT 1 FROM dual WHERE 'kiwi' = 'KIWI'") == [1], 'the session does not ignore case')
+    for words, expected in (
+        ('kiwi, fig', [1, 2]),
+        ('x}y', [3]),
+        ('"x}y" (kiwi)', [1, 3]),
+        ('1.5', [5]),
+        ('.' * 255 + ' kiwi', []),
+    ):
+        for found in await found_by(table, ora, words):
+            assert sorted(found) == expected, words
+
+
+async def test_the_oracle_text_recipe_as_printed_splits_words_at_a_no_break_space(oracle_text: Ora):
+    """PRD-F50 (#694): `fig` and `kiwi` with a no-break space (U+00A0) between them, as pasted from a web page, find the
+    rows of either word, through `fetch_sync` and `fetch`. Catches a recipe that splits at `[[:space:]]` alone, which
+    does not hold that character: the two words are then one phrase, which no row says."""
+    table = labelled(oracle_text, ['kiwi', 'fig'])
+    for found in await found_by(table, oracle_text, 'fig\u00a0kiwi'):
+        assert sorted(found) == [1, 2]
+
+
+async def test_the_oracle_text_recipe_as_printed_searches_a_reserved_word_as_a_word(oracle_text: Ora):
+    """PRD-F50 (#694): a reserved word of CONTAINS typed alone, in either case, finds the row that holds it as a word,
+    and that row alone (`near` and every other one the default index holds), through `fetch_sync` and `fetch`. Catches a
+    recipe that keeps CONTAINS from raising by dropping the word or what it matches."""
+    table = labelled(oracle_text, [f'item {word}' for word in RESERVED_WORDS])
+    wrong: list[tuple[str, list[int]]] = []
+    for key, word in enumerate(RESERVED_WORDS, 1):
+        for typed in (word, word.upper()):
+            wrong += [(typed, found) for found in await found_by(table, oracle_text, typed) if found != [key]]
+    assert wrong == []
+
+
+async def test_under_the_oracle_text_recipe_words_joined_by_punctuation_are_one_phrase(oracle_text: Ora):
+    """PRD-F50 (#694), the limit docs/databases.md states: `kiwi,fig`, without a space, finds the label that says the
+    two words in that order, and no row that holds one of them or both otherwise, while `kiwi, fig` finds every one.
+    Catches a documentation that promises the phrase beside a recipe that splits at punctuation."""
+    table = labelled(oracle_text, ['kiwi fig', 'fig kiwi', 'kiwi', 'fig'])
+    for found in await found_by(table, oracle_text, 'kiwi,fig'):
+        assert found == [1]
+    for found in await found_by(table, oracle_text, 'kiwi, fig'):
+        assert sorted(found) == [1, 2, 3, 4]
+
+
+async def test_under_the_oracle_text_recipe_a_text_of_stopwords_alone_finds_nothing(oracle_text: Ora):
+    """PRD-F50 (#694), the limit docs/databases.md states: a text of stopwords alone finds no row, though the labels
+    hold those words, while a stopword beside another word leaves that word to be found. Catches a documentation that
+    promises this beside a recipe that falls back to every row or to a substring search, and a stopword that keeps the
+    other words from matching."""
+    table = labelled(oracle_text, ['the plum', 'the and of'])
+    for found in await found_by(table, oracle_text, 'the and of'):
+        assert found == []
+    for found in await found_by(table, oracle_text, 'the plum'):
+        assert found == [1]
