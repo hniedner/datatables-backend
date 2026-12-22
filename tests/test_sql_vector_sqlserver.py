@@ -233,6 +233,16 @@ class Mss:
         finally:
             connection.close()
 
+    def configure(self, statement: str) -> None:
+        """``statement`` outside a transaction (autocommit), as SQL Server runs `ALTER DATABASE SCOPED CONFIGURATION`
+        only there (error 226), on a connection discarded after."""
+        connection = self.engine.raw_connection()
+        try:
+            cast('Any', connection.driver_connection).autocommit = True
+            connection.cursor().execute(statement)
+        finally:
+            connection.invalidate()
+
     def found(self, query: str, *binds: object) -> list[Any]:
         """The first column of ``query``'s rows, run in raw SQL with ``binds`` (`bound`)."""
         with self.engine.connect() as connection:
@@ -585,14 +595,14 @@ async def test_the_check_reports_a_missing_vector_column_and_one_that_holds_no_f
     preview = kind is not None and 'float16' in kind
     try:
         if preview:
-            mss.run('ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON')
+            mss.configure('ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON')
         mss.run(create)
         mss.run(INSERT_PARENTS, [(key, f'item {key}', 'crimson', True) for key in UNNAMED_KEYS])
         outcomes = await checked(searching(), mss)
     finally:
         if preview:
             mss.run('DROP TABLE IF EXISTS dtb_test_vec_items')
-            mss.run('ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = OFF')
+            mss.configure('ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = OFF')
     for outcome in outcomes:
         assert isinstance(outcome, SchemaError), repr(outcome)
         message = str(outcome)
@@ -1012,9 +1022,11 @@ async def test_a_query_text_alone_on_a_table_with_vector_search_answers_the_top_
 def any_word_at(text: Any) -> tuple[Any, Any]:
     """An app's ranking of a text by any of its words, in SQL Server's SQL over the bound text: a row matches where its
     label holds one of the text's words (`STRING_SPLIT` on spaces, each found by `CHARINDEX`), nearer its start scoring
-    higher."""
+    higher: the first position by `TOP 1`, as SQL Server refuses `MIN` over an expression that mixes the label with a
+    word (error 8124)."""
     words = func.string_split(text, literal_column("' '")).table_valued('value').alias('dtb_words')
-    position = select(func.min(func.nullif(func.charindex(words.c.value, vectors.c.label), 0))).scalar_subquery()
+    found = func.charindex(words.c.value, vectors.c.label)
+    position = select(found).where(found > 0).order_by(found).limit(1).scalar_subquery()
     return position.is_not(None), -position
 
 
