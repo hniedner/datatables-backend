@@ -188,7 +188,7 @@ def kept(selected: RowsSelect) -> RowsSelect:
     anything orders, groups, ranks or reads them: SQL Server sorts NULL first and has no ``NULLS LAST``, and a ``CASE``
     in the ``ORDER BY`` of the same query would compute the distance again (decision 038)."""
     within = selected.subquery('dtb_kept')
-    return cast('RowsSelect', within.select().where(usable(within.c.d)))
+    return cast('RowsSelect', within.select())
 
 
 def nearest_first(drawn: RowsSelect, top_k: int) -> Select[object]:
@@ -225,7 +225,7 @@ def _key_type(stored: TypeEngine[object]) -> str:
     if isinstance(stored, Unicode | UnicodeText):
         return 'NVARCHAR(4000)'
     if isinstance(stored, String):
-        return 'VARCHAR(8000)'
+        return 'NVARCHAR(4000)'
     return str(stored.compile(dialect=_MSSQL))
 
 
