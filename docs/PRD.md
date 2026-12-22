@@ -2225,16 +2225,6 @@ search, which cannot keep `top_k` rows under a filter, decision 036): no count r
 `max_exact_rows` is validated and has no effect, so one declaration serves PostgreSQL, SQLite, DuckDB, Oracle, MariaDB
 and SQL Server.
 
-Oracle is the exception where the table sets `max_exact_rows`, but not under child vectors. The count of PostgreSQL's
-then decides first, but where every size is answered exactly anyway. Above the bound a request without a filter asks for the index's answer (`FETCH APPROX`), ranked as
-PRD-O10 says, and one with a filter, of a `top_k` of at most 100, is answered by step 2 above, where the database holds
-the key unique on its own (by a usable unique index of that column alone, which Oracle makes for a primary key or a
-unique constraint that is not deferrable). An answer of fewer than `top_k` rows is not kept: it and every other filtered
-request are answered exactly, at every size, and nothing is logged. Without a vector index that serves, Oracle answers
-both exactly and says nothing, so the rows are right and the time is an exact answer's, up to twice it for a filtered
-request; `check_vector_search` then logs a WARNING where the catalogue shows no valid HNSW index on the column, and
-names what it cannot see, the index's distance and whether it is loaded (decision 041).
-
 The query computes each distance once (under child vectors, each child row's, grouped to the row's nearest), sorts a
 row without one (a zero vector under cosine, an element that is NaN) last, and such rows are left out of the rows kept;
 on MariaDB, which sends a zero vector's cosine distance as 0.0, such rows are left out before the sort, by a test
@@ -2243,6 +2233,17 @@ vector's cosine distance as 1.0, a zero vector is left out by its norm (`VECTOR_
 and so is one shorter or longer than SQL Server measures an angle by.
 Its time grows with the rows the filters leave, and from a cold disk
 it can grow beyond the cost of reading the whole table (decisions 030, 034, 035, 037 and 038).
+
+Oracle is the exception where the table sets `max_exact_rows`, but not under child vectors. The count of PostgreSQL's
+then decides first, but where every size is answered exactly anyway. Above the bound a request without a filter asks
+for the index's answer (`FETCH APPROX`), ranked as PRD-O10 says, and one with a filter, of a `top_k` of at most 100,
+is answered by step 2 above, where the database holds the key unique on its own (by a usable unique index of that
+column alone, which Oracle makes for a primary key or a unique constraint that is not deferrable). An answer of fewer
+than `top_k` rows is not kept: it and every other filtered request are answered exactly, at every size, and nothing is
+logged. Without a vector index that serves, Oracle answers both exactly and says nothing, so the rows are right and
+the time is an exact answer's, up to twice it for a filtered request; `check_vector_search` then logs a WARNING where
+the catalogue shows no valid HNSW index on the column, and names what it cannot see, the index's distance and whether
+it is loaded (decision 041).
 
 On the search engines the nearest rows are the engine's answer at every size: one nearest-rows query of `top_k`, the
 request's filters inside it, sorted by the score and then the unique key, whose hits are the rows kept. On Elasticsearch
