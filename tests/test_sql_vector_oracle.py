@@ -1900,10 +1900,12 @@ async def test_the_oracle_text_recipe_as_printed_answers_alike_under_a_session_t
 ):
     """PRD-F50 (#694): in a session whose `NLS_COMP` is `LINGUISTIC` and whose ``sort`` ignores case or accents, and so
     punctuation, the recipe finds what it finds in any other: each word of `kiwi, fig`, a word that holds a closing
-    brace, and a phrase, through `fetch_sync` and `fetch`. Catches a REPLACE that follows the session's sort, where a
-    space is every punctuation character: the list of words is then no JSON, and every text finds nothing."""
+    brace, the number `1.5`, and nothing for a word after the first 255 characters, through `fetch_sync` and `fetch`.
+    Catches a function that follows the session's sort, one for each `COLLATE` of the recipe: a REPLACE of the space
+    that also takes the JSON's brackets, so every text finds nothing; a REPLACE of the closing brace that also takes the
+    point of `1.5`; and a TRIM that drops the 255 leading points, so `kiwi` is among the first 255 characters."""
     ora = oracle_text
-    table = labelled(ora, ['kiwi', 'fig', 'x}y', 'y x'])
+    table = labelled(ora, ['kiwi', 'fig', 'x}y', 'y x', '1.5'])
 
     def linguistic(connection: Any, _record: object) -> None:
         cursor = connection.cursor()
@@ -1915,7 +1917,13 @@ async def test_the_oracle_text_recipe_as_printed_answers_alike_under_a_session_t
         each.dispose()  # a connection opened before the listener would keep its settings
         event.listen(each, 'connect', linguistic)
     precondition(ora.found("SELECT 1 FROM dual WHERE 'kiwi' = 'KIWI'") == [1], 'the session does not ignore case')
-    for words, expected in (('kiwi, fig', [1, 2]), ('x}y', [3]), ('"x}y" (kiwi)', [1, 3])):
+    for words, expected in (
+        ('kiwi, fig', [1, 2]),
+        ('x}y', [3]),
+        ('"x}y" (kiwi)', [1, 3]),
+        ('1.5', [5]),
+        ('.' * 255 + ' kiwi', []),
+    ):
         for found in await found_by(table, ora, words):
             assert sorted(found) == expected, words
 

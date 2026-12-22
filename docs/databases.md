@@ -1172,11 +1172,11 @@ documents = SQLTable(documents_table, [Column('id'), Column('title')], full_text
 
   | Text (rows it matches) | Alone, 100,000 rows | Fused, 100,000 rows | Alone, 1,000,000 rows | Fused, 1,000,000 rows |
   |---|---|---|---|---|
-  | a word in 100 rows | 7 to 8 ms | 23 to 26 ms | 14 to 19 ms | 98 to 146 ms |
-  | a word in 25% of the rows | 20 ms | 35 to 43 ms | 116 to 198 ms | 195 to 288 ms |
-  | a sentence of 20 words (28%) | 22 to 26 ms | 38 to 40 ms | 141 to 169 ms | 217 to 328 ms |
+  | a word in 100 rows | 3 to 4 ms | 13 ms | 11 to 13 ms | 95 to 111 ms |
+  | a word in 25% of the rows | 12 ms | 21 to 22 ms | 103 to 115 ms | 184 to 201 ms |
+  | a sentence of 20 words (28%) | 13 ms | 22 ms | 110 to 123 ms | 196 to 211 ms |
 
-  Keeping each word once added at most 0.4 ms to a text, 1,000 characters included.
+  Keeping each word once added at most 0.3 ms to a text, 1,000 characters included.
 - **How it is known:** MEASURED 2026-12-22 on Oracle Database Free 23.26.4 (`gvenzl/oracle-free:23.26.4-faststart`; its
   slim image has no Oracle Text) with python-oracledb 26.2.0 and SQLAlchemy 2.0.31 and 2.1.10. The recipe is pinned as
   printed by the `oracle_text` tests of `tests/test_sql_vector_oracle.py`, on both legs of the `oracle` job: the order,
