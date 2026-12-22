@@ -59,6 +59,7 @@ from ._lists import last_pane_apart
 from ._lists import listing
 from ._lists import option_lists
 from ._meaning import check_query_text
+from ._meaning import checked_child_columns
 from ._meaning import draw_window
 from ._meaning import fused
 from ._meaning import lost_rows
@@ -103,7 +104,6 @@ from ._sqlalchemy.lists import read_counted
 from ._sqlalchemy.lists import read_list
 from ._sqlalchemy.nearest import Shown
 from ._sqlalchemy.nearest import check_child_key
-from ._sqlalchemy.nearest import checked_child_columns
 from ._sqlalchemy.nearest import fields_statement
 from ._sqlalchemy.nearest import shown_fields
 from ._sqlalchemy.pgvector import check_scans

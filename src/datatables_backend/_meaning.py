@@ -23,9 +23,11 @@ from ._plan import SEARCH_CONTROL_CHARACTER
 from ._plan import has_control_character
 from ._plan import mistake
 from .columns import DEFAULT_TOP_K
+from .columns import Column
 from .columns import FullTextSearch
 from .columns import VectorSearch
 from .columns import VectorType
+from .protocol import SchemaError
 
 log = logging.getLogger('datatables_backend')
 
@@ -287,6 +289,64 @@ def lost_rows(lost: int, key: str | None, cause: str) -> None:
         cause,
         extra={'lost': lost, 'key_column': key},
     )
+
+
+#: The flags a child column may not set, each with the value that leaves it unset: it is shown, never searched or
+#: ordered by (PRD-D26)
+_UNSHOWN = (('options', False), ('search_value', None), ('many', False))
+
+
+def checked_child_columns(columns: object) -> tuple[Column, ...]:
+    """``ChildVectors.columns`` as a tuple, each a ``Column`` that is shown only (PRD-D26, ``_shown_only``).
+
+    Raises:
+        TypeError: ``columns`` is a ``str`` or no sequence.
+    """
+    if isinstance(columns, str) or not isinstance(columns, Sequence):
+        raise TypeError(
+            f'ChildVectors columns must be a sequence of Column, not {type(columns).__name__}: pass '
+            "columns=[Column('chunk_text', field='text')]."
+        )
+    return tuple(_shown_only(column) for column in columns)
+
+
+def _shown_only(column: object) -> Column:
+    """``column``, a child column that is shown, never searched or ordered by.
+
+    Raises:
+        TypeError: ``column`` is no ``Column``.
+        ValueError: it sets ``options``, ``search_value``, ``many`` or ``orderable=True``.
+    """
+    if not isinstance(column, Column):
+        raise TypeError(
+            f"ChildVectors columns must hold Column, not {type(column).__name__}: pass Column('chunk_text', "
+            "field='text')."
+        )
+    flags = [name for name, unset in _UNSHOWN if getattr(column, name) != unset]
+    flags += ['orderable=True'] * bool(column.orderable)
+    if flags:
+        raise ValueError(
+            f'The child column "{column.name}" sets {", ".join(flags)}: a child column is shown, never searched or '
+            'ordered by, so leave those flags unset.'
+        )
+    return column
+
+
+def check_names(declared: Sequence[Column], fields: Sequence[str]) -> None:
+    """``SchemaError`` for a row field named like a declared column or another field (#602)."""
+    taken = {column.name for column in declared}
+    for name in fields:
+        if name in taken:
+            raise SchemaError(
+                f'The row field "{name}" is named twice: a declared column, a child column and the distance column '
+                'each need a name of their own.'
+            )
+        taken.add(name)
+
+
+def finite(gap: object) -> float | None:
+    """``gap``, a distance as the database returns it, when it is a finite number, else None."""
+    return gap if isinstance(gap, float) and math.isfinite(gap) else None
 
 
 def _stored_vector(vector: object, declaration: VectorSearch) -> tuple[float, ...]:
