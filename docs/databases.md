@@ -160,7 +160,9 @@ or an OpenSearch or Elasticsearch setting has an entry below.
   from the query vector, the page is full and holds few or none of the true nearest rows. Nothing is logged:
   `recordsFiltered` is `top_k`, and only a short answer gives the WARNING `datatables_nearest_rows_short`. The index
   walks the rows nearest the query and keeps those the filter lets through; far from the query it meets them in
-  hardly any order, and it stops once the page is full, with the first it met and not the nearest. A filter that has nothing to do with the vectors loses no more than a request without one.
+  hardly any order, and it stops once the page is full, with the first it met and not the nearest. A filter that kept 30% of the
+  rows and had nothing to do with the vectors lost no more than a request without one; in decision 029 one that kept
+  10% did (0.75 to 0.78 against 0.91 to 0.99).
 - **Example:** 100,000 rows of 768 dimensions, a filter keeping the 30% farthest from the query, two data sets: a page
   of 10 held 1% and 6% of the true nearest rows, full in 28 and 30 of 30 queries; at `top_k` 100, 1% and 3%, nearly
   all short; at 1,000 PostgreSQL chose the exact plan, and every row was right. `strict_order` and `relaxed_order` do
@@ -176,8 +178,8 @@ or an OpenSearch or Elasticsearch setting has an entry below.
 - **How it is known:** MEASURED 2026-12-22 on pgvector 1.0.0, PostgreSQL 18, through `fetch_sync`, the plans read by
   `auto_explain`, on synthetic clusters: how often real data does this is not known. pgvector 0.8.7 with
   `relaxed_order`, `halfvec` and child vectors under the index do the same (2 to 8% at `top_k` 10); 0.8.7 with its scan
-  off raises, as the entry above says. Not measured: IVFFlat and the filtered `knn` of OpenSearch and Elasticsearch, so
-  neither is known to be free of it. The defect is [#704](https://github.com/hniedner/datatables-backend/issues/704).
+  off raises, as the entry above says. IVFFlat is not measured, so it is not known to be free of it. OpenSearch and
+  Elasticsearch have [an entry of their own](#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents). The defect is [#704](https://github.com/hniedner/datatables-backend/issues/704).
 - **Requirement:** PRD-C21.
 
 ### A server backend reads pgvector's settings only once it has used a vector
@@ -1343,8 +1345,9 @@ values, and it sees nothing else.
   them, and logs that `distance` is not checked. An older index may set the space as
   `index.knn.space_type`, which the field mapping does not show either. A field a trained model maps (`model_id`)
   shows no dimension, and the check logs that `dimensions` is not checked.
-- **What to do:** index the vector field with `lucene` (recall 0.98 to 1.0 under every filter measured) or `faiss`
-  (0.84 at `k` 1,000 unfiltered and at `k` 100 under a 10% filter, the lowest cells), map its space, and declare
+- **What to do:** index the vector field with `lucene` or `faiss` (decision 029 measured 0.98 to 1.0 of the true
+  nearest with `lucene` and 0.84 at the lowest with `faiss`; under a filter far from the query both can return far fewer, [the entry
+  below](#under-a-filter-far-from-the-query-opensearch-and-elasticsearch-can-fill-the-page-with-wrong-documents)), map its space, and declare
   `distance` as that space; run `check_vector_search` at start-up.
 - **How it is known:** MEASURED in decision 029's spike on 100,000 documents
   ([the section](decisions/029-search-by-meaning.md#opensearch-and-elasticsearch)): the recall by engine, the
@@ -2035,6 +2038,29 @@ with Elasticsearch's answers.
   rule, the defaults, `bfloat16` and the privilege are READ 2026-12-20 from Elasticsearch's `dense_vector` page and
   the get field mapping API reference; that `bfloat16` takes a query vector of floats is INFERRED, not run.
 - **Requirement:** PRD-D25, PRD-F49, PRD-C21.
+
+### Under a filter far from the query, OpenSearch and Elasticsearch can fill the page with wrong documents
+
+- **What you see:** when the documents a request's filters keep lie far from the query vector, the engine's filtered
+  `knn` search can return a full page that holds few of the true nearest documents. Nothing is logged:
+  `recordsFiltered` is `top_k`. It is the defect the PostgreSQL entry
+  [describes](#a-filter-far-from-the-query-can-fill-the-page-with-wrong-rows), and `max_exact_rows`, its remedy there,
+  is refused here, as the library has no exact side on the engines yet.
+- **Example:** 100,000 documents of 768 dimensions, one shard merged to one segment, a filter keeping the 70% farthest
+  from the query, a page of 10, the harder of two data sets: 28% of the true nearest on OpenSearch 3.10.0 and 8% on
+  2.19.7 with `lucene`, and 32% on Elasticsearch 8.19.26 with `int8_hnsw`. Under one keeping the 30% farthest, Lucene
+  answered all of them, as it searches such a filter exactly (INFERRED from the times), and 8.19.26 96%.
+  Elasticsearch 9.5.7 with `hnsw` answered all under both; with `bbq_hnsw`, its default, it kept 48% without any filter
+  too, so that loss is the quantization's. With `faiss` on 3.10.0 the 30% were right at the defaults, and a **higher**
+  `ef_search` in the mapping made it worse (55% at 1,000).
+- **What to do:** on Elasticsearch 9 map the field `index_options: {"type": "hnsw"}`. On OpenSearch 3.10.0 with
+  `faiss`, the index setting `index.knn.advanced.filtered_exact_search_threshold` at 100,000, above the documents the
+  filter kept, answered every document right (measured on the easier data set). For `lucene`, and for Elasticsearch
+  8.19, where `hnsw` lost as much (37%), no mapping or index setting mended it. The fix is
+  [#704](https://github.com/hniedner/datatables-backend/issues/704).
+- **How it is known:** MEASURED 2026-12-22 through `fetch_sync` on synthetic clusters, 30 queries: how often real
+  embeddings do this is not known, and the figures are being checked on real ones.
+- **Requirement:** PRD-D25, PRD-C21.
 
 ### A nested vector field is searched by its path, and 8.19's `int8` default keeps less of the nearest
 

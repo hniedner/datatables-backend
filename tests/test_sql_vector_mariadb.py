@@ -4,7 +4,7 @@
 MariaDB (from 11.7) stores a vector in a `VECTOR(n)` column of float32 values and computes two of the three distances
 (`VEC_DISTANCE_COSINE`, `VEC_DISTANCE_EUCLIDEAN`; it has no inner product), so a table on MariaDB takes
 `vector_search` under cosine and l2, and with it `child_vectors`, `full_text_search` and `child_text`; every answer is
-exact (the index draw is #692), so `max_exact_rows` changes nothing. The query vector is bound, never rendered. A
+exact (decision 036: no index draw), so `max_exact_rows` changes nothing. The query vector is bound, never rendered. A
 `VECTOR(n)` column refuses NaN, infinity, a number float32 cannot hold and any other length when stored (MEASURED on
 12.3.3), so a stored vector has no distance only where it is NULL, or a zero vector under cosine, whose distance is a
 NaN that MariaDB sends as 0.0 (and as NULL once a `SELECT DISTINCT` has written it to a temporary table; `d = d` is

@@ -85,8 +85,9 @@ NOT_ON_SQLSERVER: tuple[tuple[Callable[[VectorSearch], bool], str], ...] = (
 )
 #: The message of a server without vectors, which a request and the check raise (PRD-D25)
 NO_VECTORS = (
-    'this server has no VECTOR type: a search by meaning needs SQL Server 2025 (release 17) or later, or Azure SQL. '
-    'Upgrade the server, or find the nearest rows where the vectors are stored and pass their keys as ranked.'
+    'this server has no VECTOR type: a search by meaning needs SQL Server 2025 (release 17) or later, Azure SQL or '
+    'SQL database in Fabric. Upgrade the server, or find the nearest rows where the vectors are stored and pass their '
+    'keys as ranked.'
 )
 #: ``SERVERPROPERTY('EngineEdition')`` of SQL Server itself, Personal, Standard, Enterprise and Express; Azure SQL's and
 #: Fabric's are others

@@ -1,7 +1,7 @@
 """Search by meaning, what only MariaDB reads: its distance functions over a ``VECTOR`` column, the query vector
 bound as its JSON text, the filter of the hidden NaN, the first rows a draw takes, the grouping of child rows, and the
 declaration check (PRD-D25, PRD-D26, PRD-C21, decision 037). Every answer is exact: no statement is one MariaDB's
-vector index serves (its draw is #692)."""
+vector index serves, as it can lose nearly every row under a filter, unnoticed (decision 036)."""
 
 from __future__ import annotations
 

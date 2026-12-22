@@ -672,7 +672,7 @@ it, on SQLite with the sqlite-vec extension, which the app loads on each connect
 through python-oracledb over a dense `VECTOR` column of FLOAT32 values of `dimensions`, fixed or flexible
 (`VECTOR(n, FLOAT32)`, `VECTOR(*, *)`), computed by `VECTOR_DISTANCE`, and on MariaDB 11.7 or later, named by
 SQLAlchemy's `mariadb` dialect or by its `mysql` one on a MariaDB server, over a `VECTOR(dimensions)` column, computed
-by `VEC_DISTANCE_COSINE` and `VEC_DISTANCE_EUCLIDEAN`, and on SQL Server 2025 or later (or Azure SQL) over a
+by `VEC_DISTANCE_COSINE` and `VEC_DISTANCE_EUCLIDEAN`, and on SQL Server 2025 or later (or Azure SQL, or SQL database in Fabric) over a
 `VECTOR(dimensions)` column of float32 values, computed by `VECTOR_DISTANCE`; `SearchTable` takes it on OpenSearch and
 Elasticsearch, and `MongoTable` has none. `field` is the
 source's name for the vector column, as `Column.field` names a column's (it is never shown), and a source without it
