@@ -98,6 +98,21 @@ def test_the_files_checked_and_released_are_downloaded_by_the_id_dist_reported()
         assert download['with'] == {'artifact-ids': artifact_id, 'path': 'dist'}, name
 
 
+def test_the_release_run_grants_every_permission_a_ci_job_asks_for() -> None:
+    """A job of ci.yml never gets a permission release.yml's `ci` job withholds (it fails the release run or runs
+    without it), which no pull request's CI shows: ci.yml runs as a called workflow only in a release."""
+    jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
+    granted = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())['jobs']['ci']['permissions']
+    rank = {'none': 0, 'read': 1, 'write': 2}
+    asked = {
+        (name, scope, level)
+        for name, job in jobs.items()
+        for scope, level in job.get('permissions', {}).items()
+        if rank[level] > rank[granted.get(scope, 'none')]
+    }
+    assert asked == set()
+
+
 def test_the_release_notes_script_runs_without_the_token() -> None:
     """`draft-release` holds `contents: write`; the repository's script that writes the notes runs in a step whose
     environment holds no token, and only the step running `gh` gets it."""
