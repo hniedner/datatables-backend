@@ -686,8 +686,7 @@ What differs from PostgreSQL ([the limits](differences.md#search-by-meaning)):
 - **The database's error carries the statement's bound values**, the filter values and the query vector included, as
   every SQLAlchemy error does: create the engine with `hide_parameters=True` where such errors reach a log.
 
-`DjangoTable` on SQLite raises for a query vector, as Django has no vector field there: answer such a table with
-`SQLTable`.
+`DjangoTable` raises for a query vector on every database but PostgreSQL: answer such a table with `SQLTable`.
 
 ### On DuckDB
 
@@ -874,6 +873,8 @@ On OpenSearch and Elasticsearch `NestedVectors` names the nested field with the 
 full path, as the vector field is:
 
 ```python
+from datatables_backend.opensearch import NestedVectors
+
 documents = SearchTable(
     'documents',
     [IndexColumn('id', text='keyword'), IndexColumn('title', text='text')],

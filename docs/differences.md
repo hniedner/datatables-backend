@@ -18,7 +18,7 @@ past 9999).
   the `SyncTable` and `AsyncTable` Protocols. MongoDB has none: its `$vectorSearch` needs a separate search process and
   an index that names every filter field, and takes no text-contains filter. MySQL Community stores vectors but has no
   distance function, so MySQL stays refused, under the dialect name MariaDB shares
-  ([the entry][databases-mariadb-name]). `DjangoTable` on SQLite has none, as Django has no vector field there.
+  ([the entry][databases-mariadb-name]). `DjangoTable` runs one on PostgreSQL alone.
 - On SQLite every answer is exact, so `max_exact_rows` has no effect, and its cost is reading every row the filters
   leave: about 0.1 s a request at 100,000 rows of 768 dimensions and 1.2 s at 1,000,000, warm on a laptop; from a cold
   disk 2.7 s unfiltered at 1,000,000 rows, but up to 23 s when a filter leaves 30% of them and SQLite reads those rows

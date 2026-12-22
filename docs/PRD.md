@@ -700,7 +700,7 @@ naming PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle, MariaDB
 tests find those on any database. On SQLite, where the dialect is known only at the request, `extension_schema`,
 `vector_type='halfvec'` and `distance='inner_product'` (sqlite-vec has no inner product) raise `SchemaError` there,
 before any query, naming what to change; child vectors (PRD-D26) and a query text (PRD-F50) run there as on
-PostgreSQL, and `DjangoTable` on SQLite raises, as Django has no vector field there, after the mistakes of the vector
+PostgreSQL, and `DjangoTable` on any database but PostgreSQL raises, before any query, after the mistakes of the vector
 itself (a unique key of several columns is refused only where a search by meaning runs). On DuckDB `extension_schema`
 and `vector_type='halfvec'` raise `SchemaError` in the same way; every distance runs there, and so do child vectors,
 a query text and the row fields. On Oracle the same two raise `SchemaError` in the same way, and so does a table on
@@ -777,7 +777,8 @@ On SQLite the check raises `SchemaError` for what the request refuses there (abo
 connection (`vec_version()` fails), for a vector column the table cannot read, and for the rows whose value is no BLOB
 of `dimensions` float32 values, NULL aside: it counts them over the whole table (under child vectors, the child
 table), under no base filter, as one such row fails every request that keeps it, and names their number and the
-condition that finds them, never a key. It logs no WARNING. `DjangoTable`'s check raises on SQLite, as its requests do.
+condition that finds them, never a key. It logs no WARNING. `DjangoTable`'s check raises on any database but
+PostgreSQL, as its requests do.
 On DuckDB the check raises the same way for what the request refuses there, for a vector column the table lacks or
 whose type is no list or array of FLOAT or DOUBLE (an array of another length included), and for the rows whose value
 is no vector of `dimensions` numbers FLOAT holds (a list of another length, a NULL element, a DOUBLE beyond FLOAT's

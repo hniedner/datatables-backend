@@ -74,3 +74,5 @@ figures are copied from their output. The vector index is decision 036's, and it
 - READ: the `VECTOR` type and `VEC_DISTANCE_*` came with MariaDB Community Server 11.7 and Enterprise Server 11.4.5-3
   (https://mariadb.com/kb/en/vector). What an older server answers is INFERRED (the server's own error for the unknown
   type or function), not run.
+- MEASURED 2026-12-22 on MariaDB 11.7.2 (`mariadb:11.7`), through PyMySQL and aiomysql: every test of
+  `tests/test_sql_vector_mariadb.py` passes (57), the zero vector's 0.0 and its `d = d` among them. CI runs 12.3.3 alone.
