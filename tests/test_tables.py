@@ -64,8 +64,8 @@ OPTIONS_OF_ONE_TABLE = {
     ),
     'full_text_search': (
         {SQLTable, SearchTable},
-        "a full-text half fused with search by meaning (PRD-F50) on SQL and the search engines; DjangoTable's is in "
-        'its own module, and MongoDB has no vector search to fuse it with',
+        'a full-text ranking (PRD-F50) on SQL and the search engines, alone or fused with search by meaning; '
+        "DjangoTable's is in its own module, and MongoTable builds none on MongoDB's `$text`",
     ),
     'child_vectors': (
         {SQLTable},

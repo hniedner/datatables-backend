@@ -58,6 +58,7 @@ from ._lists import MAX_OPTIONS
 from ._meaning import query_vector as checked_query_vector
 from ._meaning import read_query_text
 from ._meaning import refused_query_text
+from ._meaning import text_top_k
 from .cache import check_cache_namespace
 from .columns import Column
 from .columns import FullTextSearch
@@ -102,13 +103,13 @@ class DjangoTable:
             converts in Python (pgvector's ``VectorField``) is accepted. Under an annotation that aggregates, or for a
             ``distinct()`` QuerySet, the draw cannot use the index and sorts every row the filters leave (exact, and
             slower).
-        full_text_search: As for ``SQLTable``, a ``FullTextSearch`` beside ``vector_search``, whose ``query`` takes the
+        full_text_search: As for ``SQLTable``, a ``FullTextSearch``, whose ``query`` takes the
             text and returns a pair of Django expressions over the QuerySet's fields and ``annotations``: the match
             condition (a ``Q`` or a boolean expression) and the score, a higher score ranking better, such as
             ``SearchRank`` (PRD-F50). It is called on each request with a query text, which Django binds, and once here
             with a text of its own, to check what it returns. Raises ``TypeError`` unless a ``FullTextSearch`` or None,
-            beside no ``vector_search``, or when it returns no pair, and ``SchemaError`` when it reads across a
-            many-valued relation, which would repeat rows.
+            or when it returns no pair, ``ValueError`` when its ``top_k`` is other than ``vector_search``'s, and
+            ``SchemaError`` when it reads across a many-valued relation, which would repeat rows.
         row_hooks, max_options, options_cache, searchbuilder_options, max_filtered_count: As for ``SQLTable``.
     """
 
@@ -193,9 +194,8 @@ class DjangoTable:
         namespace = check_cache_namespace(cache_namespace)
         declared = self._full_text is not None
         vector = query_vector is not None
-        text = read_query_text(query_text, declared=declared, vector=vector, ranked=ranked is not None)
-        # a text without a vector is one the search text's reading refuses, which SQLTable answers
-        table = self._table(queryset, vector=vector or text is not None, text=text)
+        text = read_query_text(query_text, declared=declared, ranked=ranked is not None)
+        table = self._table(queryset, vector=vector, text=text)
         if vector:
             # the app's mistakes with the vector itself first, as SQLTable finds them before a database's refusal
             # (PRD-D25); a unique key of several columns is SQLTable's to refuse, after SQLite's refusal here
@@ -300,7 +300,8 @@ class DjangoTable:
             return None
         if refused_query_text(text):
             return REFUSED_TEXT
-        return selected_text(source, self._text_source(queryset, text))
+        top_k = text_top_k(cast('FullTextSearch[object]', self._full_text), self._vector_search)
+        return selected_text(source, self._text_source(queryset, text), top_k)
 
     def _text_source(self, queryset: QuerySet[Model], text: str) -> FromClause:
         """A query text's match condition and score by row key, as the app's ``query`` builds them, in a subquery of

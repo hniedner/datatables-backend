@@ -25,7 +25,9 @@ two engine facts the evaluator and the short answer lean on, and the declaration
 hold, and docs/usage.md's route of a search by meaning as written, and a query text fused with the nearest rows (PRD-F50,
 PRD-O11: the fused order, filters, counts, paging, panes, the total cache, the reading of the text, DjangoTable's
 answer, a text half over a child table's tsvectors (#643); `FUSED` holds each case's reckoning; the refusals of its
-declaration, `ChildText`'s among them, and of the app's mistakes run on every leg, on SQLite, as the first part's do). Each setup that a test leans
+declaration, `ChildText`'s and `top_k`'s among them, and of the app's mistakes run on every leg, on SQLite, as the
+first part's do; a query text alone, #603, is answered in tests/test_sql_ranked.py on every dialect and in
+tests/test_sql_vector_sqlite.py with SQLite's FTS5 and child texts). Each setup that a test leans
 on is asserted first with `precondition`, whose `Failed` no xfail names. The reference property's vector leg
 (tests/test_reference_properties.py) holds the answer against the filters, the order, NULL and zero vectors and the
 bound in combinations these tests do not list.
@@ -120,6 +122,7 @@ from .conftest import logged_text
 from .conftest import nearest
 from .conftest import ranking
 from .conftest import request
+from .conftest import words_search
 from .reference_evaluator import Answer
 from .reference_evaluator import Beside
 from .reference_evaluator import Distance
@@ -911,6 +914,53 @@ dated = Table(
 
 #: What a refusal of a key column of no key kind names: the kinds PRD-F48 takes
 KEY_KINDS = ('whole number', 'text', 'UUID')
+
+#: Tables of a key a query text alone cannot read its rows back by (#603), each with a text column; never created
+TEXT_KEYS = {
+    'several columns': Table(
+        'dtb_test_vec_keys',
+        MetaData(),
+        SQLColumn('a', Integer, primary_key=True),
+        SQLColumn('b', Integer, primary_key=True),
+        SQLColumn('label', String(10)),
+    ),
+    'a date': Table(
+        'dtb_test_vec_keys', MetaData(), SQLColumn('k', Date, primary_key=True), SQLColumn('label', String(10))
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ('keyed', 'error', 'named'),
+    [
+        pytest.param('several columns', ValueError, ('query_text', 'unique_key'), id='a key of several columns'),
+        pytest.param('a date', TypeError, ('query_text', *KEY_KINDS), id='a key of no key kind'),
+    ],
+)
+async def test_a_query_text_alone_on_a_key_it_cannot_read_back_raises_before_any_statement_and_a_users_mistake(
+    memory: Sessions, keyed: str, error: type[Exception], named: tuple[str, ...]
+):
+    """PRD-F50, PRD-F49 (#603): a query text alone keeps rows by the table's unique key, as a query vector does, so on a
+    table whose key has several columns, or is of no kind PRD-F48 takes (a date), `fetch_sync` and `fetch` raise the
+    app's mistake naming `query_text` (and the fix) before any statement, also beside a user's mistake in the same
+    request (a control character in the search), which would otherwise be answered first. Catches a text alone that
+    reads the first key column only (the rows of other keys sharing it come back on the page), a refusal that names
+    `query_vector`, and one raised only once the user's mistakes are out of the way."""
+    source = TEXT_KEYS[keyed]
+    table = SQLTable(
+        source,
+        [Column('label')],
+        full_text_search=words_search(lambda text: (source.c.label.contains(text), func.length(source.c.label))),
+    )
+    params = request('label', search={'value': 'kiwi\x01', 'regex': False})
+    with pytest.raises(error) as synced:
+        table.fetch_sync(params, memory.session, query_text='kiwi')
+    with pytest.raises(error) as fetched:
+        await table.fetch(params, memory.async_session, query_text='kiwi')
+    assert memory.sent == []
+    for raised in (synced, fetched):
+        assert [each for each in named if each not in str(raised.value)] == [], str(raised.value)
+        assert 'query_vector' not in str(raised.value), str(raised.value)
 
 
 @dataclass(frozen=True)
@@ -4082,11 +4132,10 @@ def fused_text(text: object) -> dict[str, Any]:
     return {'query_text': text}
 
 
-def declared_with(full_text_search: object, *, vector: bool = True) -> Callable[[], SQLTable]:
-    """`items` built with ``full_text_search``, beside its vector column unless ``vector`` is False."""
-    vector_search = VectorSearch('v', 3) if vector else None
+def declared_with(full_text_search: object) -> Callable[[], SQLTable]:
+    """`items` built with ``full_text_search`` beside its vector column."""
     return lambda: SQLTable(
-        items, ITEM_COLUMNS, vector_search=vector_search, full_text_search=cast('Any', full_text_search)
+        items, ITEM_COLUMNS, vector_search=VectorSearch('v', 3), full_text_search=cast('Any', full_text_search)
     )
 
 
@@ -4098,9 +4147,6 @@ def raising(text: Any) -> Any:
 #: Python's own "unexpected keyword argument 'full_text_search'" lacks)
 FULL_TEXT_MISTAKES = [
     pytest.param(declared_with(at_position), ('FullTextSearch(',), id='the query itself, no FullTextSearch'),
-    pytest.param(
-        declared_with(FullTextSearch(at_position), vector=False), ('vector_search',), id='no vector_search beside it'
-    ),
     pytest.param(
         declared_with(FullTextSearch(raising)), ('full_text_search', 'bind parameter'), id='a query that raises'
     ),
@@ -4131,11 +4177,10 @@ def test_a_full_text_declaration_that_breaks_a_rule_raises_type_error_when_the_t
     table: Callable[[], SQLTable], named: tuple[str, ...]
 ):
     """PRD-F50: `SQLTable` refuses with `TypeError` when it is built a `full_text_search` that is no `FullTextSearch`,
-    one without `vector_search` (fusion only), and one whose query raises when called with the bind parameter, or
-    returns no pair of SQL expressions (something else, one expression, three, a score that is no SQL expression,
-    None), with a message that says what to change and never shows what the query returned or raised. Catches a
-    mistake left to the first request with a text (or to the database), a text half without the nearest rows it is
-    fused with, and a message that quotes the app's values."""
+    and one whose query raises when called with the bind parameter, or returns no pair of SQL expressions (something
+    else, one expression, three, a score that is no SQL expression, None), with a message that says what to change
+    and never shows what the query returned or raised. Catches a mistake left to the first request with a text (or to
+    the database), and a message that quotes the app's values."""
     with pytest.raises(TypeError) as raised:
         table()
     message = str(raised.value)
@@ -4154,6 +4199,65 @@ def test_a_full_text_query_is_called_once_when_the_table_is_built_with_a_bind_pa
     assert isinstance(recorded.given[0], BindParameter), repr(recorded.given[0])
 
 
+#: `FullTextSearch`'s `top_k` (#603), each rule broken, with the exception: the rules of `VectorSearch`'s `top_k`
+FULL_TEXT_TOP_K_MISTAKES = [
+    pytest.param(0, ValueError, id='top_k 0'),
+    pytest.param(1001, ValueError, id='top_k 1001'),
+    pytest.param(10.0, TypeError, id='top_k as a float'),
+    pytest.param(True, TypeError, id='top_k as a bool'),
+    pytest.param('3', TypeError, id='top_k as text'),
+]
+
+
+@pytest.mark.parametrize(('top_k', 'error'), FULL_TEXT_TOP_K_MISTAKES)
+def test_a_full_text_top_k_that_breaks_a_rule_raises_when_it_is_built(top_k: object, error: type[Exception]):
+    """PRD-F50 (#603): `FullTextSearch(query, top_k=...)` refuses when it is built a `top_k` that is no whole number
+    (a bool is none) with `TypeError`, and one outside 1 to 1,000 with `ValueError`, as `VectorSearch` refuses its own,
+    with a message naming `top_k` and its range (which Python's own "unexpected keyword argument 'top_k'" lacks).
+    Catches a `top_k` left to the first request (a `LIMIT 0` or the database's own error), a bool read as 1, and a
+    bound other than `VectorSearch`'s."""
+    outcome = raised(lambda: words_search(at_position, top_k))
+    assert type(outcome) is error, repr(outcome)
+    assert ['top_k' in str(outcome), '1,000' in str(outcome)] == [True, True], str(outcome)
+
+
+@pytest.mark.parametrize('top_k', [1, 1000])
+def test_a_full_text_top_k_at_each_bound_is_built_and_taken_by_a_table_without_vector_search(top_k: int):
+    """PRD-F50 (#603): `top_k` 1 and 1,000, the bounds of `VectorSearch`'s, are taken, by a table that declares no
+    `vector_search` too (a text alone). Catches a bound off by one, and the table's refusal of a full-text ranking
+    without the nearest rows (the release before #603)."""
+    outcome = raised(lambda: SQLTable(items, ITEM_COLUMNS, full_text_search=words_search(at_position, top_k)))
+    assert outcome is None, repr(outcome)
+
+
+@pytest.mark.parametrize(
+    ('top_k', 'error'),
+    [
+        pytest.param(5, ValueError, id="top_k 5 beside VectorSearch's 3"),
+        pytest.param(3, None, id="top_k 3 beside VectorSearch's 3"),
+        pytest.param(None, None, id="None beside VectorSearch's 3"),
+    ],
+)
+def test_a_full_text_top_k_other_than_the_vector_searchs_raises_value_error_when_the_table_is_built(
+    top_k: int | None, error: type[Exception] | None
+):
+    """PRD-F50 (#603): the fusion keeps one number of rows for both halves, so a table that declares `top_k` 5 for its
+    full-text ranking beside `VectorSearch`'s 3 raises `ValueError` naming `top_k` when it is built (two values of the
+    right type that contradict each other, as `max_exact_rows` below `top_k` is a `ValueError`), while the same number,
+    or None (which takes `VectorSearch`'s), is built. Catches the contradiction left to a request (which half's number
+    wins is then a surprise), and an equal number refused."""
+    outcome = raised(
+        lambda: SQLTable(
+            items,
+            ITEM_COLUMNS,
+            vector_search=VectorSearch('v', 3, top_k=3),
+            full_text_search=words_search(at_position, top_k),
+        )
+    )
+    assert type(outcome) is (type(None) if error is None else error), repr(outcome)
+    assert outcome is None or 'top_k' in str(outcome), str(outcome)
+
+
 #: PRD-F50's mistakes of the app with a query text: whether the table declares `full_text_search` (all declare
 #: `vector_search`), the keywords of `fetch` (made afresh for each call), and what the `TypeError`'s message names
 TEXT_MISTAKES = [
@@ -4170,9 +4274,11 @@ TEXT_MISTAKES = [
         id='bytes',
     ),
     pytest.param(
+        False, lambda: fused_text(UNSHOWN), ('query_text', 'full_text_search'), id='alone, without full_text_search'
+    ),
+    pytest.param(
         True, lambda: {**ranking([1, 2]), **fused_text(UNSHOWN)}, ('query_text', 'ranked'), id='beside ranked'
     ),
-    pytest.param(True, lambda: fused_text(UNSHOWN), ('query_text', 'query_vector'), id='without a query vector'),
 ]
 
 
@@ -4182,11 +4288,12 @@ async def test_an_apps_mistake_with_a_query_text_raises_type_error_before_any_st
 ):
     """PRD-F50, PRD-D25: each mistake of the app with a query text raises `TypeError` from `fetch_sync` and `fetch`
     before any statement, on SQLite before the dialect's `SchemaError` (the module docstring's order, so the app's own
-    tests on SQLite find it, beside a query vector too): a text for a table without `full_text_search`, one that is no
-    `str`, one beside `ranked` (naming `ranked`, the conflict, not the missing vector, whose addition would only meet
-    the vector's own refusal of `ranked`), and one without a query vector. The message names `query_text` and what to
-    change, and never shows the text. Catches the text ignored (the vector's rows answered as if no text was given), a
-    mistake hidden behind the dialect's refusal, bytes read as text, and a message that quotes the text."""
+    tests on SQLite find it, beside a query vector too): a text for a table without `full_text_search`, with a query
+    vector or alone, one that is no `str`, and one beside `ranked` (naming `ranked`, the conflict: a text alone is
+    answered since #603, so `ranked` is what to drop). The message names `query_text` and what to change, and never
+    shows the text. Catches the text ignored (the vector's rows, or every row, answered as if no text was given), a
+    mistake hidden behind the dialect's refusal, bytes read as text, `ranked` beside a text taken for one of the two,
+    and a message that quotes the text."""
     table = fusing() if declared else searching()
     for each in await refusals(table, memory, TypeError, keywords):
         message = str(each.value)
@@ -4197,15 +4304,18 @@ async def test_an_apps_mistake_with_a_query_text_raises_type_error_before_any_st
 @pytest.mark.parametrize('words', ['', '   ', ' \r\n '])
 async def test_a_query_text_empty_once_trimmed_is_no_text_so_it_needs_no_query_vector(tmp_path: Any, words: str):
     """PRD-F50: a query text that is empty once trimmed is no text, so on a table with `full_text_search`, without a
-    query vector, `fetch_sync` and `fetch` answer as without it on SQLite: an app passes the user's box as it is, and
-    no vector for an empty box. Catches an empty box refused as a text without a query vector."""
+    query vector, `fetch_sync` and `fetch` answer as without it on SQLite, every one of the 5 rows: an app passes the
+    user's box as it is, and no vector for an empty box. Catches an empty box run as a text alone (#603), which
+    `at_position` matches in every label, so `top_k` cuts the rows to 3, and one refused."""
     path = tmp_path / 'items.db'
     engine = create_engine(f'sqlite:///{path}')
     async_engine = create_async_engine(f'sqlite+aiosqlite:///{path}')
     try:
         with engine.begin() as connection:
             items.create(connection)
-            connection.execute(items.insert(), [{'id': key, 'label': f'item {key}', 'v': None} for key in (2, 1, 3)])
+            connection.execute(
+                items.insert(), [{'id': key, 'label': f'item {key}', 'v': None} for key in (2, 1, 3, 5, 4)]
+            )
         table = fusing()
         params = request(*ITEM_NAMES)
         with Session(engine) as session:
@@ -4217,57 +4327,75 @@ async def test_a_query_text_empty_once_trimmed_is_no_text_so_it_needs_no_query_v
     finally:
         engine.dispose()
         await async_engine.dispose()
-    assert ids(synced) == ids(fetched) == [1, 2, 3]
+    assert ids(synced) == ids(fetched) == [1, 2, 3, 4, 5]
 
 
-@pytest.mark.parametrize(
-    ('words', 'code'),
-    [(' \t ', 'invalid_character'), (' \x1f ', 'invalid_character'), (' ' * 256, 'value_too_long')],
-)
-def test_a_blank_query_text_the_search_text_refuses_is_answered_without_a_query_vector(
-    tmp_path: Any, words: str, code: str
+#: The texts the search text's reading refuses (PRD-F14, PRD-F15) with their codes: blank ones (no text once trimmed,
+#: were they not refused) and texts of words, each without a query vector
+REFUSED_ALONE = [
+    pytest.param(' \t ', 'invalid_character', id='blank, a tab'),
+    pytest.param(' \x1f ', 'invalid_character', id='blank, a unit separator'),
+    pytest.param(' ' * 256, 'value_too_long', id='256 spaces'),
+    pytest.param('ki\x07wi', 'invalid_character', id='a word with a control character'),
+    pytest.param('k' * 256, 'value_too_long', id='a word of 256 code points'),
+]
+
+
+@pytest.mark.parametrize(('words', 'code'), REFUSED_ALONE)
+async def test_a_query_text_the_search_text_refuses_is_answered_without_a_query_vector_before_any_statement(
+    memory: Sessions, words: str, code: str
 ):
-    """PRD-F50, PRD-F14, PRD-F15: a blank text that the search text's reading refuses (a control character, more than
-    255 code points) is the user's mistake, answered with its code on SQLite too, without a query vector: an app passes
-    the user's box as it is, and no vector for a box empty once trimmed. Catches it read as a text without a vector,
-    which raises `TypeError`, an app mistake, for what the user typed (a 500 where an answer belongs)."""
-    engine = create_engine(f'sqlite:///{tmp_path / "items.db"}')
-    try:
-        with engine.begin() as connection:
-            items.create(connection)
-        with Session(engine) as session:
-            response = fusing().fetch_sync(request(*ITEM_NAMES), session, **fused_text(words))
-    finally:
-        engine.dispose()
-    assert (response.errorCode, response.data) == (code, [])
+    """PRD-F50, PRD-F14, PRD-F15, PRD-C11: a text that the search text's reading refuses (a control character, more
+    than 255 code points), blank or not, is the user's mistake, answered with its code and no row through `fetch_sync`
+    and `fetch` on SQLite without a query vector, on a table that declares one and on one that does not (a text alone,
+    #603), before any statement (`memory` holds no table: one sent fails as the missing table). Catches it read as an
+    app's mistake, a `TypeError` for what the user typed (a 500 where an answer belongs: the release before #603 for a
+    text of words), and the text half run before the refusal."""
+    params = request(*ITEM_NAMES)
+    for table in (fusing(), SQLTable(items, ITEM_COLUMNS, full_text_search=FullTextSearch(at_position))):
+        responses = [
+            table.fetch_sync(params, memory.session, **fused_text(words)),
+            await table.fetch(params, memory.async_session, **fused_text(words)),
+        ]
+        assert [(response.errorCode, response.data) for response in responses] == [(code, [])] * 2
+    assert memory.sent == []
 
 
 @pytest.mark.parametrize(
-    ('options', 'named'),
+    ('options', 'error_type', 'named'),
     [
         pytest.param(
             lambda: {'vector_search': VectorSearch('v', 3), 'full_text_search': django_at_position},
+            TypeError,
             ('FullTextSearch(',),
             id='the query itself, no FullTextSearch',
         ),
         pytest.param(
-            lambda: {'full_text_search': FullTextSearch(django_at_position)},
-            ('vector_search',),
-            id='no vector_search beside it',
+            lambda: {
+                'vector_search': VectorSearch('v', 3, top_k=3),
+                'full_text_search': words_search(django_at_position, 5),
+            },
+            ValueError,
+            ('top_k',),
+            id="top_k 5 beside VectorSearch's 3",
         ),
     ],
 )
-def test_a_djangotable_full_text_declaration_that_breaks_a_rule_raises_type_error_when_built(
-    django_configured: None, options: Callable[[], dict[str, Any]], named: tuple[str, ...]
+def test_a_djangotable_full_text_declaration_that_breaks_a_rule_raises_when_built(
+    django_configured: None,
+    options: Callable[[], dict[str, Any]],
+    error_type: type[Exception],
+    named: tuple[str, ...],
 ):
-    """PRD-F50: `DjangoTable` refuses, as `SQLTable` does, a `full_text_search` that is no `FullTextSearch` and one
-    without `vector_search`, with `TypeError` when it is built (its query takes the text on each request, so nothing
-    else is checked then). Catches either left to the first request with a text."""
+    """PRD-F50: `DjangoTable` refuses, as `SQLTable` does, a `full_text_search` that is no `FullTextSearch` with
+    `TypeError`, and one whose `top_k` contradicts `VectorSearch`'s with `ValueError` naming `top_k` (#603), when it is
+    built (its query takes the text on each request, so nothing else is checked then). Catches either left to the
+    first request with a text."""
     from datatables_backend.django import DjangoTable
     from tests.djangoapp.models import VecItem
 
     error = raised(lambda: DjangoTable(VecItem, ITEM_COLUMNS, **options()))
-    assert isinstance(error, TypeError), repr(error)
+    assert type(error) is error_type, repr(error)
     assert [name for name in named if name not in str(error)] == [], error
 
 
@@ -4319,14 +4447,15 @@ def test_a_djangotables_apps_mistake_with_a_query_text_raises_type_error_before_
     assert UNSHOWN not in str(error), error
 
 
-@pytest.mark.parametrize(('words', 'code'), [(' \x1f ', 'invalid_character'), (' ' * 256, 'value_too_long')])
-def test_a_djangotable_answers_a_blank_query_text_the_search_text_refuses_without_a_query_vector(
+@pytest.mark.parametrize(('words', 'code'), REFUSED_ALONE)
+def test_a_djangotable_answers_a_query_text_the_search_text_refuses_without_a_query_vector(
     django_configured: None, words: str, code: str
 ):
-    """PRD-F50, PRD-F14, PRD-F15: `DjangoTable` answers a blank text the search text's reading refuses with its code,
-    without a query vector, as `SQLTable` does, before any statement on `memory_one` (which holds no table) and without
-    calling the app's query with it. Catches the text dropped with the vector (answered as no text), a `TypeError` for
-    the user's text, and the app's query given a text the request refuses (which may raise in the app's code)."""
+    """PRD-F50, PRD-F14, PRD-F15: `DjangoTable` answers a text the search text's reading refuses, blank or not, with
+    its code, without a query vector, as `SQLTable` does, before any statement on `memory_one` (which holds no table)
+    and without calling the app's query with it. Catches the text dropped with the vector (answered as no text), a
+    `TypeError` for the user's text (the release before #603 for a text of words), and the app's query given a text
+    the request refuses (which may raise in the app's code)."""
     from datatables_backend.django import DjangoTable
     from tests.djangoapp.models import VecItem
 

@@ -540,6 +540,9 @@ async def documents_route(
   `value_too_long`.
 - **Clear `params.search.value`**: the library matches the search text as always (PRD-F1), so a text left in place
   would also have to match the columns, and rows found by meaning alone would drop out.
+- **Where the page lets the user choose** between matching words and meaning, embed only when it asks for meaning, and
+  leave the text as the search value otherwise. SvelteDT's Match select sends one more request parameter,
+  `mode=meaning`, only for meaning; the route reads it as it reads its own parameters.
 - **Nearest first needs a request without an order.** DataTables sends `[[0, 'asc']]` on every request, which orders
   the nearest rows by the first column: set `order: []` on the page, or `params.order = []` in the route to keep the
   nearest first whatever the page sends. A click on a header then orders the nearest rows by that column (the
@@ -842,8 +845,12 @@ row not yet embedded can still be found by its words. `recordsFiltered` is the n
 - **The text is the user's.** A control character is answered `invalid_character`, and more than 255 characters
   `value_too_long`, before anything is queried; any other text that is empty once trimmed is none, and the request
   ranks by the vector alone.
-- **The app's mistakes raise `TypeError`:** `query_text` without `query_vector` (this release fuses; a text alone is
-  #603), beside `ranked`, on a table without `full_text_search`, or as no `str`.
+- **A text alone ranks too.** Without `query_vector`, `query_text` keeps the `top_k` rows the full-text query ranks
+  best, in its order, on a table with or without `vector_search`; `FullTextSearch(query, top_k=50)` sets their number
+  where the table has no `VectorSearch` (it takes `VectorSearch`'s otherwise, and two numbers raise `ValueError`). As
+  with a query vector, `recordsFiltered` is then at most `top_k`, where the search box would filter every match.
+- **The app's mistakes raise `TypeError`:** `query_text` beside `ranked`, on a table without `full_text_search`, or as
+  no `str`.
 - **The cost** of the text half grows with the rows a word matches, as the database ranks every match before it keeps
   `top_k`: 136 ms where a word matched 257,000 of 1,000,000 rows in decision 029. A GIN index on the `tsvector` serves
   the match.

@@ -24,6 +24,7 @@ from sqlalchemy import SmallInteger
 from sqlalchemy import String
 from sqlalchemy import Table
 from sqlalchemy import Uuid
+from sqlalchemy import case as sql_case
 from sqlalchemy import create_engine
 from sqlalchemy import event
 from sqlalchemy import func
@@ -52,6 +53,7 @@ from .conftest import exact_values
 from .conftest import people
 from .conftest import ranking
 from .conftest import request
+from .conftest import words_search
 from .test_sql import ALL
 from .test_sql import BUDGET
 from .test_sql import CASCADE
@@ -1170,3 +1172,189 @@ def test_two_ranked_lists_share_the_cached_option_lists(session: Session):
     assert served < read
     assert len(sent) == served
     assert other.searchPanes == first.searchPanes
+
+
+# -- a query text alone: the rows the app's full-text ranking matches, best first (PRD-F50, #603) --------------------
+# On whatever DTB_SQL_URL names, with a ranking every dialect runs: tests/test_sql_vector_sqlite.py holds SQLite's FTS5,
+# child texts and what the statements carry.
+
+#: The table of a text alone, created by each test that loads it: `dtb_test_tags` (dropped before each test) keyed by
+#: `id`, each key inserted (no identity or serial column), with a label the text is matched in, a weight that scores
+#: it and a team for the filters
+labelled = Table(
+    'dtb_test_tags',
+    MetaData(),
+    SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+    SQLColumn('label', String(20)),
+    SQLColumn('weight', Integer),
+    SQLColumn('team', String(10)),
+)
+LABELLED_COLUMNS = [Column('id'), Column('label'), Column('team')]
+LABELLED = ('id', 'label', 'team')
+
+
+def by_words(text: Any) -> tuple[Any, Any]:
+    """The tests' full-text ranking on every dialect (PRD-F50): a row matches where its label holds the text, and
+    scores its weight, 10 more where the label starts with the text, so that the score reads the bound text too.
+    SQLAlchemy's `contains` and `startswith` write each dialect's LIKE and concatenation."""
+    starts = labelled.c.label.startswith(text)
+    return labelled.c.label.contains(text), sql_case((starts, labelled.c.weight + 10), else_=labelled.c.weight)
+
+
+def loaded_labels(session: Session, rows: list[tuple[int, str, int, str]]) -> None:
+    """`labelled` created and loaded with ``rows`` (id, label, weight, team), committed so the async session reads
+    them."""
+    labelled.create(session.connection())
+    session.execute(
+        labelled.insert(),
+        [{'id': key, 'label': label, 'weight': weight, 'team': team} for key, label, weight, team in rows],
+    )
+    session.commit()
+
+
+#: The rows of a text alone, (id, label, weight, team). `kiwi`'s score, its weight and 10 more at the label's start:
+#: 9, 8 and 7 19, 6 17, 2 and 4 15, 1 12, 5 7 (`a kiwi`, its weight highest but for theirs); 3 matches no `kiwi`. Each
+#: of 7, 8 and 9 is left out by one filter of the tests below: 7 by the base filter (`violet`), 8 by the scope, 9 by
+#: the search `e` (`tan`: no column of it holds an `e`)
+WORDS = [
+    (1, 'kiwi', 2, 'red'),
+    (2, 'kiwi tart', 5, 'blue'),
+    (3, 'fig', 9, 'red'),
+    (4, 'kiwi', 5, 'red'),
+    (5, 'a kiwi', 7, 'red'),
+    (6, 'kiwi', 7, 'blue'),
+    (7, 'kiwi', 9, 'violet'),
+    (8, 'kiwi', 9, 'red'),
+    (9, 'kiwi', 9, 'tan'),
+]
+#: The rows the base filter and the scope leave: every row but 7 and 8
+WORDS_TOTAL = 7
+#: Each case's request and rows for `kiwi` (`top_k` 3), reckoned by hand from `WORDS`' scores, a tie by the key
+WORDS_ALONE = [
+    # 9 (19), 6 (17), 2 and 4 (15): the request filters nothing, so the text alone is what narrows it
+    pytest.param({}, [9, 6, 2], id='no filter of the request'),
+    # without 9: 6 (17), 2 and 4 (15). Without the text's part of the score, 5 and 6 (7) come first
+    pytest.param({'search': {'value': 'e', 'regex': False}}, [6, 2, 4], id='a search, a tie by the key'),
+    # blue rows 2 and 6: 6 (17), 2 (15)
+    pytest.param({'column_search': {'team': {'value': 'blue'}}}, [6, 2], id='a column search, fewer rows than top_k'),
+]
+
+
+def text_alone(**options: Any) -> SQLTable:
+    """`labelled` with the full-text ranking `by_words` and `top_k` 3, no `vector_search`, under the base filter `team`
+    not `violet`, with ``options``."""
+    return SQLTable(
+        labelled,
+        LABELLED_COLUMNS,
+        base_filter=labelled.c.team != 'violet',
+        full_text_search=words_search(by_words, 3),
+        **options,
+    )
+
+
+@pytest.mark.parametrize(('body', 'expected'), WORDS_ALONE)
+async def test_a_query_text_alone_answers_the_top_k_matches_best_score_first_under_every_filter_on_every_dialect(
+    session: Session, async_session: AsyncSession, body: dict[str, Any], expected: list[int]
+):
+    """PRD-F50 (#603), PRD-F1, PRD-F31: on the leg's database, `fetch_sync` and `fetch` answer a query text without a
+    query vector, on a table that declares no `vector_search`, with the rows the app's condition matches among those
+    the base filter, the scope and the request's search or column search leave, best score first, a tie by the key,
+    at most `top_k` (3), in that order (no applied order): `WORDS_ALONE` holds each case's reckoning; `recordsTotal` is
+    the 7 rows the base filter and the scope leave, `recordsFiltered` the rows kept. Catches the text refused (the
+    release before #603), the text half's statement or its binding of the text refused by the dialect, a filter left
+    out (7, 8 or 9 first), the search text dropped (PRD-F1: 9 first), the score read without the text, a tie by the key
+    descending (6, 4, 2), the cut not taken, and `recordsFiltered` read as the total (PRD-C8's shortcut, 7, where the
+    request filters nothing else), as the matches or as `top_k`."""
+    loaded_labels(session, WORDS)
+    table = text_alone()
+    params = request(*LABELLED, **body)
+    scope = labelled.c.id != 8
+    responses = [
+        table.fetch_sync(params, session, scope=scope, query_text='kiwi'),
+        await table.fetch(params, async_session, scope=scope, query_text='kiwi'),
+    ]
+    for response in responses:
+        assert (ids(response), response.recordsTotal, response.recordsFiltered) == (
+            expected,
+            WORDS_TOTAL,
+            len(expected),
+        )
+
+
+async def test_a_query_text_alones_rows_are_ordered_by_an_applied_order_and_paged_on_every_dialect(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-F50 (#603), PRD-O11: the rows `kiwi` keeps under the search `e` (6, 2, 4, `WORDS_ALONE`'s second case) come
+    in an applied order, the key descending (6, 4, 2), and a page of one row from the second is the second row kept
+    (2), `recordsFiltered` 3 in both, through `fetch_sync` and `fetch`. Catches an applied order ignored, one applied
+    before the cut (the three largest keys that match, 6, 5, 4), and a page cut before the ranking or out of its
+    order."""
+    loaded_labels(session, WORDS)
+    table = text_alone()
+    searched = {'search': {'value': 'e', 'regex': False}}
+    cases = [
+        (request(*LABELLED, order=[{'column': 0, 'dir': 'desc'}], **searched), [6, 4, 2]),
+        (request(*LABELLED, start=1, length=1, **searched), [2]),
+    ]
+    scope = labelled.c.id != 8
+    for params, expected in cases:
+        responses = [
+            table.fetch_sync(params, session, scope=scope, query_text='kiwi'),
+            await table.fetch(params, async_session, scope=scope, query_text='kiwi'),
+        ]
+        for response in responses:
+            assert (ids(response), response.recordsFiltered) == (expected, 3)
+
+
+def test_a_bounded_filtered_count_cuts_a_query_text_alones_rows_kept_on_every_dialect(session: Session):
+    """PRD-F50 (#603), PRD-C20: under `max_filtered_count` 2 the text alone is a filter as a query vector is, so the
+    3 rows `kiwi` keeps where the request filters nothing else (9, 6, 2) are counted as 2, bounded, and the page ends
+    at the bound (9, 6); the 2 a column search keeps (6, 2) are counted exactly. Catches the text not taken for a
+    filter (no bound applied: 3, unbounded, or the total, 7), and a page that reads past the bound."""
+    loaded_labels(session, WORDS)
+    table = text_alone(max_filtered_count=2)
+    scope = labelled.c.id != 8
+    answers = [
+        table.fetch_sync(request(*LABELLED, **body), session, scope=scope, query_text='kiwi')
+        for body in ({}, {'column_search': {'team': {'value': 'blue'}}})
+    ]
+    assert [(ids(each), each.recordsFiltered, each.recordsFilteredBounded) for each in answers] == [
+        ([9, 6], 2, True),
+        ([6, 2], 2, False),
+    ]
+
+
+#: 1,200 rows, each weight once and in no order of the keys (37 is a unit modulo the prime 1201); every tenth row's
+#: label matches no `kiwi`, so 1,080 match, every match at the label's start
+MANY_WORDS = [
+    (key, f'fig {key}' if key % 10 == 0 else f'kiwi {key}', (37 * key) % 1201, 'red') for key in range(1, 1201)
+]
+
+
+async def test_a_query_text_alone_reads_its_1000_kept_rows_back_in_its_order_and_under_a_client_order(
+    session: Session, async_session: AsyncSession
+):
+    """PRD-F50 (#603), PRD-O11: with `top_k` 1,000, the most a declaration takes, `kiwi` keeps 1,000 of its 1,080
+    matches, the best weights first, and the page reads them all back in that order (`length` 1,000), through
+    `fetch_sync` and `fetch`; under a client's order (the key, descending) the page reads every row kept and cuts its
+    window (from 5, 10 rows) from them; and a `FullTextSearch` that leaves `top_k` out on a table without
+    `vector_search` keeps 100, the default `VectorSearch` keeps, not every match. Catches a page whose statement the
+    dialect refuses for 1,000 keys (Oracle's 1,000 expressions in a list, SQL Server's 2,100 parameters) or bound to
+    `ranked`'s 256, the keys read back out of their order, a window cut from the whole table under an order, and a text
+    alone without a cap (1,080 rows)."""
+    loaded_labels(session, MANY_WORDS)
+    weights = {key: weight for key, label, weight, _ in MANY_WORDS if label.startswith('kiwi')}
+    kept = sorted(weights, key=lambda key: -weights[key])[:1000]
+    table = SQLTable(labelled, LABELLED_COLUMNS, full_text_search=words_search(by_words, 1000))
+    every_kept = request(*LABELLED, length=1000)
+    ordered = request(*LABELLED, order=[{'column': 0, 'dir': 'desc'}], start=5, length=10)
+    for params, expected in ((every_kept, kept), (ordered, sorted(kept, reverse=True)[5:15])):
+        responses = [
+            table.fetch_sync(params, session, query_text='kiwi'),
+            await table.fetch(params, async_session, query_text='kiwi'),
+        ]
+        for response in responses:
+            assert (ids(response), response.recordsFiltered) == (expected, 1000)
+    capped = SQLTable(labelled, LABELLED_COLUMNS, full_text_search=words_search(by_words))
+    response = capped.fetch_sync(request(*LABELLED), session, query_text='kiwi')
+    assert (ids(response), response.recordsFiltered) == (kept[:10], 100)
