@@ -38,6 +38,8 @@ from fractions import Fraction
 import inspect
 import json
 import logging
+from pathlib import Path
+import re
 from typing import Any
 from typing import cast
 
@@ -1793,8 +1795,8 @@ async def test_a_users_mistake_in_a_query_text_is_answered_before_any_draw_and_n
     through: str, keywords: dict[str, Any], code: str
 ):
     """PRD-F50, PRD-F14, PRD-F15, PRD-A6: a query text is read as the search text is (the bounds are tested on SQL,
-    tests/test_sql_vector.py), so a control character is answered `invalid_character` and more than 255 code points
-    `value_too_long`, through `fetch_sync` and `fetch`, with no row, no draw, no text half and no page, beside a query
+    tests/test_sql_vector.py), so a control character is answered `invalid_character` and more than 1,000 code points
+    (#645) `value_too_long`, through `fetch_sync` and `fetch`, with no row, no draw, no text half and no page, beside a query
     vector and without one (a text alone, #603), blank or not. The app's query is never called with the refused text
     (only once, when the table is built). Catches the text unchecked (its half sent, or the cluster's error), a text
     without a vector raised as the app's mistake (a `TypeError` for what the user typed: the release before #603 for
@@ -2561,3 +2563,54 @@ def test_nested_vectors_whose_path_field_caps_does_not_answer_is_unchecked_and_s
     told = [record.getMessage() for record in caplog.records]
     assert len(told) == 1, told
     assert 'docs-1' in told[0], told
+
+
+USAGE = (Path(__file__).parents[1] / 'docs' / 'usage.md').read_text()
+#: docs/usage.md's SearchTable declaration with a full-text ranking (PRD-F50)
+(SEARCH_FUSION_BLOCK,) = [
+    block
+    for block in re.findall(r'```python\n(.*?)```', USAGE, re.DOTALL)
+    if 'SearchTable(' in block and 'full_text_search=' in block
+]
+
+
+class GuideCluster(Cluster):
+    """`Cluster` answering for the guide's index, `documents`."""
+
+    def search(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        assert index == 'documents', index
+        return super().search(index='docs', body=body)
+
+    def count(self, *, index: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        assert index == 'documents', index
+        return super().count(index='docs', body=body)
+
+
+#: The guide's documents, by their knn score k1, k4, k2 (k3 has no vector); `kiwi` matches k2's title at its start and
+#: k3's later, so the text half is k2, k3
+GUIDE_DOCUMENTS = [
+    stored('doc-1', 'k1', 'red', 'x', 0.9, title='fig jam'),
+    stored('doc-2', 'k2', 'red', 'x', 0.5, title='kiwi'),
+    stored('doc-3', 'k3', 'red', 'x', None, title='a kiwi tart'),
+    stored('doc-4', 'k4', 'red', 'x', 0.7, title='plum'),
+]
+
+
+def test_the_usage_guides_searchtable_fusion_block_as_printed_ranks_the_text_by_its_match_query():
+    """PRD-F50: docs/usage.md's `SearchTable` with `full_text_search`, run as printed, answers a query vector of its 768
+    dimensions and the text `kiwi` with the documents fused by reciprocal rank: the nearest k1, k4, k2 and the text's
+    matches k2, k3 give k2 (1/63 + 1/61), k1 (1/61), then k4 and k3 (1/62 each, k4 first by its nearest place). Catches
+    a block that no longer builds, and a query that matches another field (no text match: k1, k4, k2)."""
+    scope: dict[str, Any] = {
+        '__name__': 'guide',
+        'FullTextSearch': FullTextSearch,
+        'IndexColumn': IndexColumn,
+        'SearchTable': SearchTable,
+        'VectorSearch': VectorSearch,
+    }
+    exec(compile(SEARCH_FUSION_BLOCK, 'docs/usage.md', 'exec'), scope)  # noqa: S102
+    client = GuideCluster(GUIDE_DOCUMENTS)
+    response = scope['documents'].fetch_sync(
+        request('id', 'title'), client, query_vector=[0.5] * 768, query_text='kiwi'
+    )
+    assert row_keys(response) == ['k2', 'k1', 'k4', 'k3']

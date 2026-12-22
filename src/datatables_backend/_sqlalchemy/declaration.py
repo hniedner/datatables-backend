@@ -90,7 +90,7 @@ def full_text_query(full_text_search: object, vector_search: VectorSearch | None
     except Exception as error:
         raise TypeError(
             f"full_text_search's query raised {type(error).__name__} when the table called it with a bind parameter "
-            'in place of the text: build SQL expressions from it, such as func.websearch_to_tsquery(text).'
+            "in place of the text: build SQL expressions from it, such as func.to_tsvector('english', text)."
         ) from error
     return _text_pair(built)
 
@@ -102,7 +102,7 @@ def _text_pair(built: object) -> TextQuery:
     if len(pair) != 2 or not all(isinstance(each, ColumnElement) for each in pair):  # noqa: PLR2004  # a pair
         raise TypeError(
             f"full_text_search's query returned a {kind}, and it returns a pair of SQL expressions: "
-            "(match condition, score), such as (tsv.op('@@')(query), func.ts_rank_cd(tsv, query))."
+            "(match condition, score), such as (tsv.op('@@')(words), func.ts_rank(tsv, words))."
         )
     return cast('TextQuery', pair)
 

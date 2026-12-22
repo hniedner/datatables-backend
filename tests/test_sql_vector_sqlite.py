@@ -254,19 +254,22 @@ async def test_a_query_vector_answers_the_top_k_nearest_rows_under_every_filter_
             assert (ids(response), response.recordsTotal, response.recordsFiltered) == (expected, 10, 4), case
 
 
-@pytest.mark.parametrize(
-    ('distance', 'undistanced'),
-    [
-        pytest.param('cosine', [0, 0, 0], id='a zero vector under cosine'),
-        pytest.param('l2', [math.nan, 1, 0], id='a NaN element under l2'),
-    ],
-)
+#: The vectors whose distance sqlite-vec gives as NULL, with their distance: a zero vector under cosine, and a NaN
+#: element under either distance (SQLite holds a NaN as NULL)
+UNDISTANCED_CASES = [
+    pytest.param('cosine', [0, 0, 0], id='a zero vector under cosine'),
+    pytest.param('l2', [math.nan, 1, 0], id='a NaN element under l2'),
+    pytest.param('cosine', [math.nan, 1, 0], id='a NaN element under cosine'),
+]
+
+
+@pytest.mark.parametrize(('distance', 'undistanced'), UNDISTANCED_CASES)
 async def test_a_row_without_a_vector_or_a_distance_takes_no_part_so_the_answer_holds_fewer_than_top_k(
     sqlite_vec: VecEngines, distance: Distance, undistanced: list[float]
 ):
     """PRD-F49 (decision 030, point 2): a row whose vector is NULL, and one whose distance comes back NULL (a zero vector
-    under cosine, a NaN element under l2), take no part: of seven rows, the two usable ones are answered, nearest first,
-    though `top_k` is 3, and `recordsFiltered` is 2, through `fetch_sync` and `fetch`. The three rows without a
+    under cosine, a NaN element under either distance), take no part: of seven rows, the two usable ones are answered,
+    nearest first, though `top_k` is 3, and `recordsFiltered` is 2, through `fetch_sync` and `fetch`. The three rows without a
     distance outnumber `top_k`'s room beside the two, and they and the NULL vectors have the lowest keys. Catches a
     NULL vector left in the draw (one aborts the statement), a NULL distance sorted first, as an ascending `ORDER BY`
     sorts it in SQLite, where it takes the draw's places from the usable rows, and one kept as a row of the answer and
@@ -713,6 +716,10 @@ FTS5_TEXTS = [
 ]
 
 
+#: A sentence that holds `kiwi` among words no label or child text holds: the FTS5 recipes find it by any of its words
+SENTENCE = 'one ripe kiwi tastes sweet'
+
+
 def fts5_recipe(declared: str = 'documents_fts') -> str:
     """docs/usage.md's python block that declares the FTS5 table ``declared`` (`documents_fts` and `by_words`, or
     `chunk_fts` and `by_chunk_words`), as printed."""
@@ -727,11 +734,14 @@ async def test_the_usage_guides_fts5_recipe_as_printed_fuses_by_bm25_and_answers
     `content_rowid='id'`) on SQLite's own FTS5 (asserted compiled in): through `fetch_sync` and `fetch`, `kiwi` is
     fused as `FUSED`'s first case reckons it, 2, 4, 1 (bm25 ranks `kiwi` before `xx kiwi` and `a kiwi`, the shorter
     label first; with the nearest rows 4, 2, 3: 2 = 1/62 + 1/62 or 1/62 + 1/63, 4 = 1/61 = 1, 4 first by its nearest
-    place), and each of `FTS5_TEXTS`, which FTS5's MATCH raises on as typed or which sit at the text's bounds, is
-    answered. Catches a recipe that passes the text to MATCH as it is (the database's error fails the request), a score
-    that ranks the worse match first (`bm25()` not negated: 2, 4, 5), a condition that does not join the FTS5 table to
-    the rows, a text half that cannot read `bm25()` where the table's statement puts the condition, and a guide whose
-    recipe no longer runs as printed."""
+    place), and so is `SENTENCE`, by its one word a label holds; each of `FTS5_TEXTS`, which FTS5's MATCH raises on as
+    typed or which sit at the text's bounds, is answered; and the block leaves the library's `Column` bound, so the
+    declaration "as on PostgreSQL" after it builds. Catches a recipe that passes the text to MATCH as it is (the
+    database's error fails the request), one that asks for every word (the words joined by a space: the sentence
+    matches nothing, and the vector alone answers 4, 2, 3), a score that ranks the worse match first (`bm25()` not
+    negated: 2, 4, 5), a condition that does not join the FTS5 table to the rows, a text half that cannot read
+    `bm25()` where the table's statement puts the condition, a block that imports SQLAlchemy's `Column` over the
+    library's, and a guide whose recipe no longer runs as printed."""
     with sqlite_vec.engine.connect() as connection:
         compiled = connection.exec_driver_sql("SELECT sqlite_compileoption_used('ENABLE_FTS5')").scalar_one()
     precondition(compiled == 1, "this Python's SQLite is built without FTS5")
@@ -741,11 +751,26 @@ async def test_the_usage_guides_fts5_recipe_as_printed_fuses_by_bm25_and_answers
             "CREATE VIRTUAL TABLE documents_fts USING fts5(label, content='dtb_test_vec_items', content_rowid='id')"
         )
         connection.exec_driver_sql("INSERT INTO documents_fts(documents_fts) VALUES ('rebuild')")
-    scope: dict[str, Any] = {'__name__': 'recipe', 'documents_table': vectors}
+    # the names the guide's blocks before it import, as an adopter's module holds them
+    scope: dict[str, Any] = {
+        '__name__': 'recipe',
+        'documents_table': vectors,
+        'Column': Column,
+        'FullTextSearch': FullTextSearch,
+        'SQLTable': SQLTable,
+        'VectorSearch': VectorSearch,
+    }
     exec(compile(fts5_recipe(), 'docs/usage.md', 'exec'), scope)  # noqa: S102
-    table = fusing(scope['by_words'])
-    for response in await answered(table, sqlite_vec, request(*NAMES), **nearest(ORIGIN), query_text='kiwi'):
-        assert (ids(response), response.recordsFiltered) == ([2, 4, 1], 3)
+    # the declaration "as on PostgreSQL", over `vectors`' columns
+    exec(  # noqa: S102
+        "table = SQLTable(documents_table, [Column('id'), Column('label'), Column('team')], vector_search="
+        "VectorSearch('embedding', 3, distance='l2', top_k=3), full_text_search=FullTextSearch(by_words))",
+        scope,
+    )
+    table = scope['table']
+    for words in ('kiwi', SENTENCE):
+        for response in await answered(table, sqlite_vec, request(*NAMES), **nearest(ORIGIN), query_text=words):
+            assert (ids(response), response.recordsFiltered) == ([2, 4, 1], 3), words
     failed: list[tuple[str, str]] = []
     for words in FTS5_TEXTS:
         outcomes = await refused(table, sqlite_vec, request(*NAMES), **nearest(ORIGIN), query_text=words)
@@ -867,13 +892,7 @@ FAMILY_CHILDREN: list[Child] = [
 ]
 
 
-@pytest.mark.parametrize(
-    ('distance', 'undistanced'),
-    [
-        pytest.param('cosine', [0, 0, 0], id='a zero vector under cosine'),
-        pytest.param('l2', [math.nan, 1, 0], id='a NaN element under l2'),
-    ],
-)
+@pytest.mark.parametrize(('distance', 'undistanced'), UNDISTANCED_CASES)
 async def test_child_vectors_rank_each_parent_once_by_its_nearest_child_under_every_filter_paged_and_ordered(
     sqlite_vec: VecEngines, distance: Distance, undistanced: list[float]
 ):
@@ -881,7 +900,7 @@ async def test_child_vectors_rank_each_parent_once_by_its_nearest_child_under_ev
     vector rank each parent the base filter, the scope and the request's filter leave once, by its nearest child
     vector (cosine, l2), exact, a tie by the parent's key (3 before 6, whose child has the lower key), at most `top_k`
     (4): a child whose vector is NULL, or whose distance comes back NULL (a zero vector under cosine, a NaN element
-    under l2), takes no part, a parent with only such children (13) or with none (14) takes no part, so `top_k` 20
+    under either distance), takes no part, a parent with only such children (13) or with none (14) takes no part, so `top_k` 20
     answers the 9 parents with a distance; `recordsTotal` counts parents under the base filter and the scope (12),
     `recordsFiltered` the parents kept; `start` and `length` walk the draw, and a client's order sorts the draw's
     parents (by label) and then cuts its window. Each filter leaves out a parent with a child at the query itself.
@@ -1228,17 +1247,21 @@ async def test_the_usage_guides_fts5_recipe_over_chunks_as_printed_ranks_each_pa
     `by_chunk_words`, run with `chunk` bound to `texts`), over an FTS5 table `chunk_fts` of the child texts
     (`content=`, `content_rowid='id'`) beside child vectors in the same table (`SAME`): through `fetch_sync` and
     `fetch`, `kiwi` answers `CHILD_FUSED`'s reckoning, 4, 3, 2 under every filter (bm25 ranks a shorter text of one
-    match first, parent 3's one-word text before its six-word one, and 4's and 6's equal texts alike), and each of
-    `FTS5_TEXTS` is answered without an error code. On SQLite, `bm25()` inside an aggregate raises `unable to use
-    function bm25 in the requested context` (decision 031), so the library scores each child row in a subquery SQLite
-    does not flatten (`LIMIT -1`) and groups after it; this test runs the library's statement only. Catches a text half
-    that groups the score directly or lets SQLite flatten its subquery (that `OperationalError`), a recipe that no longer runs as printed, or that passes the text to MATCH as it is (FTS5's
-    syntax error fails the request), and a score that ranks the worse match first."""
+    match first, parent 3's one-word text before its six-word one, and 4's and 6's equal texts alike), and so does
+    `SENTENCE`, by its one word a child text holds; each of `FTS5_TEXTS` is answered without an error code. On SQLite,
+    `bm25()` inside an aggregate raises `unable to use function bm25 in the requested context` (decision 031), so the
+    library scores each child row in a subquery SQLite does not flatten (`LIMIT -1`) and groups after it; this test
+    runs the library's statement only. Catches a text half that groups the score directly or lets SQLite flatten its
+    subquery (that `OperationalError`), a recipe that no longer runs as printed, that passes the text to MATCH as it is
+    (FTS5's syntax error fails the request) or that asks for every word (the sentence matches no chunk, and the vector
+    alone answers 4, 2, 3), a block that imports SQLAlchemy's `Column` over the library's, and a score that ranks the
+    worse match first."""
     with sqlite_vec.engine.connect() as connection:
         compiled = connection.exec_driver_sql("SELECT sqlite_compileoption_used('ENABLE_FTS5')").scalar_one()
     precondition(compiled == 1, "this Python's SQLite is built without FTS5")
-    recipe: dict[str, Any] = {'__name__': 'recipe', 'chunk': texts}
+    recipe: dict[str, Any] = {'__name__': 'recipe', 'chunk': texts, 'Column': Column}
     exec(compile(fts5_recipe('chunk_fts'), 'docs/usage.md', 'exec'), recipe)  # noqa: S102
+    assert recipe['Column'] is Column, "the block imports a Column over the library's"
     table, source = child_texted(sqlite_vec, SAME, recipe['by_chunk_words'])
     with sqlite_vec.engine.begin() as connection:
         connection.exec_driver_sql(
@@ -1247,8 +1270,9 @@ async def test_the_usage_guides_fts5_recipe_over_chunks_as_printed_ranks_each_pa
         connection.exec_driver_sql("INSERT INTO chunk_fts(chunk_fts) VALUES ('rebuild')")
     params = request(*NAMES, column_search=E_TEAMS)
     scope = source.c.id != 8
-    for response in await answered(table, sqlite_vec, params, scope=scope, **nearest(ORIGIN), query_text='kiwi'):
-        assert (ids(response), response.recordsTotal, response.recordsFiltered) == (CHILD_FUSED, 7, 3)
+    for words in ('kiwi', SENTENCE):
+        for response in await answered(table, sqlite_vec, params, scope=scope, **nearest(ORIGIN), query_text=words):
+            assert (ids(response), response.recordsTotal, response.recordsFiltered) == (CHILD_FUSED, 7, 3), words
     failed: list[tuple[str, str]] = []
     for words in FTS5_TEXTS:
         outcomes = await refused(table, sqlite_vec, params, scope=scope, **nearest(ORIGIN), query_text=words)
@@ -1611,10 +1635,6 @@ CHILD_SHAPES = [
     pytest.param(OWN_KEY, id="the child's key of one column"),
     pytest.param(POSITIONED, id="a position unique among a parent's children"),
 ]
-UNDISTANCED_CASES = [
-    pytest.param('cosine', [0, 0, 0], id='a zero vector under cosine'),
-    pytest.param('l2', [math.nan, 1, 0], id='a NaN element under l2'),
-]
 
 #: Parents 1 to 5, `crimson` and active, each label `label_of` its key
 NOTED_PARENTS: list[Parent] = [(key, label_of(key), 'crimson', True) for key in range(1, 6)]
@@ -1886,15 +1906,99 @@ async def test_a_row_the_text_half_alone_finds_carries_its_own_distance_and_near
             assert [(row['id'], *(row[name] for name in shown)) for row in response.data] == expected
 
 
+#: Two vectors whose l2 distance sqlite-vec computes as infinity (each near float32's largest), the second the query
+FAR_APART = ([3e38, 0, 0], [-3e38, 0, 0])
+
+
 async def test_a_distance_that_is_no_finite_number_is_none_in_the_rows_themselves(sqlite_vec: VecEngines):
-    """#602, PRD-R1: a distance that is no finite number (sqlite-vec's l2 between two vectors near float32's largest,
+    """#602, PRD-R1, PRD-D26: a distance that is no finite number (sqlite-vec's l2 between `FAR_APART`'s vectors,
     infinity) is None in `response.data` itself, through `fetch_sync` and `fetch`, beside the finite distance of the
-    row at the query; the row stays in the answer, as it does without the declaration. Catches infinity passed on as
-    the row's value, which `to_dict` alone would turn into None, so an app reading `data` or a hook would get it."""
-    stored(sqlite_vec, [row(1, 'crimson', [3e38, 0, 0]), row(2, 'crimson', [-3e38, 0, 0])])
+    row at the query; the row stays in the answer, as it does without the declaration. Under child vectors the row
+    keeps its nearest child's columns: the child is the nearest, and only its number is unusable. Catches infinity
+    passed on as the row's value, which `to_dict` alone would turn into None, so an app reading `data` or a hook would
+    get it, and the nearest child's columns cleared with the distance."""
+    far, query = FAR_APART
+    stored(sqlite_vec, [row(1, 'crimson', far), row(2, 'crimson', query)])
     table = searching(distance='l2', distance_column=DISTANCE)
-    for response in await answered(table, sqlite_vec, request(*NAMES), **nearest([-3e38, 0, 0])):
+    for response in await answered(table, sqlite_vec, request(*NAMES), **nearest(query)):
         assert [(each['id'], each[DISTANCE]) for each in response.data] == [(2, 0.0), (1, None)]
+    children: list[Noted] = [
+        (1, 1, 'p1 far off', '2024-01-01 10:30:00', far),
+        (1, 2, 'p2 at the query', '2024-02-01 10:30:00', query),
+    ]
+    with sqlite_vec.engine.begin() as connection:
+        connection.exec_driver_sql('DROP TABLE dtb_test_vec_items')
+    noted_family(sqlite_vec, OWN_KEY, NOTED_PARENTS[:2], children, [0, 0, 0])
+    child_table = by_nearest_child(OWN_KEY, distance='l2')
+    expected = [(2, 0.0, 'p2 at the query'), (1, None, 'p1 far off')]
+    for response in await answered(child_table, sqlite_vec, request(*NAMES), **nearest(query)):
+        assert [(each['id'], each[DISTANCE], each['chunk_text']) for each in response.data] == expected
+
+
+def axis(*places: int) -> list[float]:
+    """A vector of the guide's 1,536 dimensions, 1 at each of ``places`` and 0 elsewhere."""
+    return [1.0 if place in places else 0.0 for place in range(1536)]
+
+
+async def test_the_usage_guides_row_fields_declaration_as_printed_shows_the_distance_and_the_nearest_chunk(
+    sqlite_vec: VecEngines,
+):
+    """#602, PRD-D26: docs/usage.md's declaration of the distance and the nearest chunk's columns, run as printed
+    (`document` and `chunk` bound to tables of this test, vectors of its 1,536 dimensions under its default cosine),
+    answers the query vector `axis(0)` with each document's distance and its nearest chunk's `text` as `chunk_text`
+    and `page`, nearest first, through `fetch_sync` and `fetch`: 1 by its chunk at the query (its other chunk is
+    orthogonal), 2 by its one chunk at 45 degrees; 3, without chunks, is not found. Catches a block that no longer
+    builds as printed (a field or a keyword renamed) and a guide whose fields are not what its prose says."""
+    blocks = [
+        each
+        for each in re.findall(r'```python\n(.*?)```', USAGE, re.DOTALL)
+        if "distance_column='distance'" in each and 'ChildVectors(' in each
+    ]
+    precondition(len(blocks) == 1, f'docs/usage.md holds {len(blocks)} blocks of the row fields')
+    document = Table(
+        'dtb_test_vec_items',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('title', String(20)),
+    )
+    chunk = Table(
+        'dtb_test_vec_chunks',
+        MetaData(),
+        SQLColumn('id', Integer, primary_key=True, autoincrement=False),
+        SQLColumn('document_id', Integer),
+        SQLColumn('position', Integer),
+        SQLColumn('text', String(20)),
+        SQLColumn('page', Integer),
+        SQLColumn('embedding', LargeBinary),
+    )
+    with sqlite_vec.engine.begin() as connection:
+        document.create(connection)
+        chunk.create(connection)
+        connection.execute(document.insert(), [{'id': key, 'title': f'document {key}'} for key in (1, 2, 3)])
+        connection.execute(
+            chunk.insert(),
+            [
+                {'id': 11, 'document_id': 1, 'position': 1, 'text': 'one far', 'page': 4, 'embedding': blob(axis(1))},
+                {'id': 12, 'document_id': 1, 'position': 2, 'text': 'one near', 'page': 9, 'embedding': blob(axis(0))},
+                {'id': 21, 'document_id': 2, 'position': 1, 'text': 'two', 'page': 2, 'embedding': blob(axis(0, 1))},
+            ],
+        )
+    scope: dict[str, Any] = {
+        '__name__': 'guide',
+        'document': document,
+        'chunk': chunk,
+        'Column': Column,
+        'VectorSearch': VectorSearch,
+        'SQLTable': SQLTable,
+        'ChildVectors': ChildVectors,
+    }
+    exec(compile(blocks[0], 'docs/usage.md', 'exec'), scope)  # noqa: S102
+    expected = [
+        {'id': 1, 'title': 'document 1', DISTANCE: close_to(0.0), 'chunk_text': 'one near', 'page': 9},
+        {'id': 2, 'title': 'document 2', DISTANCE: close_to(1 - math.sqrt(0.5)), 'chunk_text': 'two', 'page': 2},
+    ]
+    for response in await answered(scope['documents'], sqlite_vec, request('id', 'title'), **nearest(axis(0))):
+        assert response.data == expected
 
 
 async def test_the_row_hooks_see_the_distance_and_the_nearest_childs_columns(sqlite_vec: VecEngines):

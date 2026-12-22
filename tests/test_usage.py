@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from datatables_backend import Column
+from datatables_backend import FullTextSearch
 from datatables_backend import VectorSearch
 from datatables_backend import parse_request
 from datatables_backend.sqlalchemy import SQLTable
@@ -242,6 +243,36 @@ def test_the_ranked_route_embeds_no_text_without_a_word_or_past_the_bound(ranked
     assert calls == []
 
 
+@pytest.mark.usefixtures('sqlite_vec')
+async def test_the_sqlite_vec_block_loads_the_extension_on_each_connection_of_both_its_engines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """PRD-D25 on SQLite (decision 030, point 6): docs/usage.md's block that loads sqlite-vec, run as printed in a
+    folder of its own (its `app.db`), gives each connection of its sync engine and of its async engine sqlite-vec's
+    functions. Every test of search by meaning on SQLite runs the block's two listeners (`sqlite_vec`, which also
+    skips where this Python cannot load an extension); this one runs the block's own engines. Catches a listener the
+    block attaches to the wrong engine (the async engine's own, not its `sync_engine`), the sync listener on the
+    async engine, and `sqlite_vec.load()` on aiosqlite's connection, which never awaits its call (`no such
+    function`)."""
+    from .conftest import SQLITE_VEC_BLOCK
+
+    monkeypatch.chdir(tmp_path)
+    scope: dict[str, Any] = {'__name__': 'app'}
+    exec(compile(SQLITE_VEC_BLOCK, 'docs/usage.md', 'exec'), scope)  # noqa: S102
+    engine: sa.Engine = scope['engine']
+    async_engine = scope['async_engine']
+    try:
+        with engine.connect() as connection:
+            synced = connection.exec_driver_sql('SELECT vec_version()').scalar_one()
+        async with async_engine.connect() as async_connection:
+            fetched = (await async_connection.exec_driver_sql('SELECT vec_version()')).scalar_one()
+    finally:
+        engine.dispose()
+        await async_engine.dispose()
+    assert synced == fetched
+    assert str(synced).startswith('v'), synced
+
+
 CALLER_SECTION = USAGE.split('## A table called from your own code\n', 1)[1].split('\n## ', 1)[0]
 (CALLER_BLOCK,) = re.findall(r'```python\n(.*?)```', CALLER_SECTION, re.DOTALL)
 #: Five documents of tenant 1 and one of tenant 2, each with its title and a 2-dimensional vector; under `'l2'` to
@@ -256,9 +287,8 @@ DOCUMENTS = [
 ]
 
 
-def list_documents(engine: sa.Engine) -> Any:
-    """docs/usage.md's `list_documents` as written, for tenant 1, on `DOCUMENTS` in a table made on ``engine``, with
-    `top_k` 3: each call opens a session of its own."""
+def stored_documents(engine: sa.Engine) -> sa.Table:
+    """`DOCUMENTS` in a table `documents` made on ``engine``, each vector a BLOB as sqlite-vec reads it."""
     metadata = sa.MetaData()
     documents_table = sa.Table(
         'documents',
@@ -275,6 +305,13 @@ def list_documents(engine: sa.Engine) -> Any:
     ]
     with engine.begin() as connection:
         connection.execute(sa.insert(documents_table), rows)
+    return documents_table
+
+
+def list_documents(engine: sa.Engine) -> Any:
+    """docs/usage.md's `list_documents` as written, for tenant 1, on `DOCUMENTS` in a table made on ``engine``, with
+    `top_k` 3: each call opens a session of its own."""
+    documents_table = stored_documents(engine)
     documents = SQLTable(
         documents_table,
         [Column('id'), Column('title')],
@@ -326,3 +363,63 @@ async def test_the_recipe_without_a_client_pages_the_tenants_nearest_rows_up_to_
         'total': 3,
         'rows': [{'id': 1, 'title': 'Annual report'}, {'id': 5, 'title': 'Report archive'}],
     }
+
+
+VECTOR_SECTION = USAGE.split('## Rows found by meaning: the table runs the search\n', 1)[1].split('\n## ', 1)[0]
+#: The section's route of a query vector fused with a query text: the block that passes `query_text`
+(FUSED_ROUTE,) = [
+    block for block in re.findall(r'```python\n(.*?)```', VECTOR_SECTION, re.DOTALL) if 'query_text=text' in block
+]
+
+
+async def test_the_fused_route_embeds_a_query_text_of_up_to_1000_characters_and_passes_it_as_query_text(
+    sqlite_vec: VecEngines,
+):
+    """PRD-F50: docs/usage.md's fused route as printed, called for tenant 1 on `DOCUMENTS` through sqlite-vec (`top_k`
+    3 under l2, the stand-in model's vector `[5, 0]`, a full-text query of the titles that hold the text). `Board`
+    answers 3, 2, 1: the nearest rows 3, 1, 5 fused with the text's one match, 2 (3 and 2 at 1/61, 3 first by its
+    nearest place). A text of 300 characters, past the search box's 255, is embedded and answered (no title holds it:
+    the nearest rows); one of 1,001 is not embedded, and `fetch` answers `value_too_long`. Catches a route that bounds
+    the text by the base route's 255 (the 300 characters answered `value_too_long`), passes the text as a filter
+    (`Board` alone: 2) or not at all (3, 1, 5), drops the scope (tenant 2's 6 first), or embeds any text."""
+    from fastapi import FastAPI
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    documents_table = stored_documents(sqlite_vec.engine)
+    title = documents_table.c.title
+    calls: list[str] = []
+
+    async def embed(text: str) -> list[float]:
+        calls.append(text)
+        return [5.0, 0.0]
+
+    scope: dict[str, Any] = {
+        '__name__': 'routes',
+        'app': FastAPI(),
+        'get_session': lambda: None,
+        'current_tenant': lambda: 1,
+        'documents_table': documents_table,
+        'documents': SQLTable(
+            documents_table,
+            [Column('id'), Column('title')],
+            vector_search=VectorSearch('embedding', 2, distance='l2', top_k=3),
+            full_text_search=FullTextSearch(lambda text: (sa.func.instr(title, text) > 0, -sa.func.instr(title, text))),
+        ),
+        'embed': embed,
+    }
+    exec(compile(FUSED_ROUTE, 'docs/usage.md', 'exec'), scope)  # noqa: S102
+
+    async def answer(text: str) -> dict[str, Any]:
+        body = {**ranked_body(search={'value': text}), 'order': []}
+        async with AsyncSession(sqlite_vec.async_engine) as session:
+            return await scope['documents_route'](parse_request(body), session, 1)
+
+    assert [row['id'] for row in (await answer('Board'))['data']] == [3, 2, 1]
+    assert calls == ['Board']
+    sentence = ('Board ' * 50).strip()
+    long_answer = await answer(sentence)
+    assert (long_answer.get('errorCode'), [row['id'] for row in long_answer['data']]) == (None, [3, 1, 5])
+    assert calls[-1] == sentence
+    too_long = await answer('x' * 1001)
+    assert too_long['errorCode'] == 'value_too_long', too_long
+    assert len(calls) == 2

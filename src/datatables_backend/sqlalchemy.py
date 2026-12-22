@@ -562,9 +562,11 @@ class SQLTable:
         return drive(self._fetch(params, waits, scope, (keys, vector, text)))
 
     async def check_vector_search(self, source: AsyncSource) -> bool:
-        """Check, reading only the catalogue and the settings on an ``AsyncSession`` or ``AsyncConnection``, that the
-        database can answer the table's ``vector_search`` (PRD-D25): optional, at start-up, and nothing else depends on
-        it. A WARNING is logged for each finding that costs speed or leaves something unchecked, before any raise.
+        """Check, on an ``AsyncSession`` or ``AsyncConnection``, that the database can answer the table's
+        ``vector_search`` (PRD-D25): optional, at start-up, and nothing else depends on it. On PostgreSQL it reads only
+        the catalogue and the settings; on SQLite and DuckDB it counts the stored values that are no vector of
+        ``dimensions`` over the whole table (under child vectors, the child table), a read of every row. A WARNING is
+        logged for each finding that costs speed or leaves something unchecked, before any raise.
 
         Returns:
             False when it logged a WARNING, True when it found nothing.
@@ -572,9 +574,12 @@ class SQLTable:
         Raises:
             TypeError: the table has no ``vector_search``.
             SchemaError: one, listing every finding by which a request would raise: another database than PostgreSQL,
-                no pgvector or one before 0.8.0, the extension in another schema than ``extension_schema`` (or where
-                the search_path does not find it), a vector column that does not exist or is no ``vector`` of
-                ``dimensions``, or neither iterative scan on.
+                SQLite or DuckDB; on PostgreSQL no pgvector or one before 0.8.0, the extension in another schema than
+                ``extension_schema`` (or where the search_path does not find it), a vector column that does not exist
+                or is no ``vector`` of ``dimensions``, or neither iterative scan on; on SQLite and DuckDB what a
+                request refuses there, a vector column the table cannot read, and the rows whose value is no vector of
+                ``dimensions`` (their number and the condition that finds them; on SQLite also sqlite-vec not
+                loaded).
         """
         vectors = self._vectors, self._child is not None
         return await check_vector(AsyncSQL(source, self._source), self._vector_search, vectors)

@@ -198,7 +198,7 @@ def _query_text_taken(text: object, *, declared: bool) -> None:
     if not declared:
         raise TypeError(
             'query_text needs a table that declares its full-text ranking: build the table with '
-            'full_text_search=FullTextSearch(query) beside vector_search.'
+            'full_text_search=FullTextSearch(query).'
         )
     if not isinstance(text, str):
         raise TypeError(f'query_text must be a str, not {type(text).__name__}: pass the text the user typed.')

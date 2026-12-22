@@ -92,6 +92,10 @@ DEFAULT_MAX_EXACT_ROWS = 10_000
 class VectorSearch:
     """The table's vector column, which a query vector passed to ``fetch`` is compared with (PRD-D25, PRD-F49).
 
+    On SQLite with sqlite-vec and on DuckDB every answer is exact, at every size, so ``max_exact_rows`` has no effect
+    there; ``extension_schema`` and ``vector_type='halfvec'`` raise ``SchemaError`` at the first request with a query
+    vector there, and on SQLite ``distance='inner_product'`` too (sqlite-vec has none).
+
     Args:
         field: The source's name for the vector column, as ``Column.field`` names a column's. It is never shown.
         dimensions: The vector's length, a whole number from 1 to 16,000 (pgvector's largest), declared so that
@@ -101,7 +105,7 @@ class VectorSearch:
             nearest ones, and ``recordsFiltered`` is their number.
         max_exact_rows: The most rows a request may match for its nearest rows to be exact (PRD-C21); above it they
             are the database's answer under the index. ``None`` means 10,000; any other value is a whole number of at
-            least ``top_k``.
+            least ``top_k``. No effect on SQLite and DuckDB, which answer exact.
         extension_schema: The schema pgvector is installed in, which then qualifies the distance operator and the
             vector type in every statement; ``None`` lets the search_path find it.
         vector_type: pgvector's type the distance is computed in: ``'vector'``, or ``'halfvec'`` for a ``halfvec``
