@@ -1,7 +1,7 @@
 # 036: Vector indexes on Oracle, MariaDB and SQL Server
 
 This is the record of what issue #641's spike measured of the vector indexes of Oracle and MariaDB under a request's
-filters, and what it read of SQL Server's. It decides no build: each database's search by meaning stays exact
+filters, and of SQL Server's, which ran in GitHub Actions as its image does not run on the arm64 machine. It decides no build: each database's search by meaning stays exact
 (decision 035 for Oracle), and the work an index would take is #691 (Oracle) and #692 (MariaDB). Nothing here is a
 requirement, a public name or a first sentence. A fact is MEASURED (2026-12-21, on synthetic data), READ (from a source,
 with where) or INFERRED. The scripts were run by hand and are not kept in the repository; the figures are copied from
@@ -47,6 +47,12 @@ their output.
 
 ## SQL Server
 
-- READ (Microsoft's documentation, as #641 records it): the DiskANN index and `VECTOR_SEARCH` are a preview in SQL
-  Server 2025, and the earlier index version filters after the search and is read-only once built. Not measured. A
-  search by meaning there would be exact only.
+- MEASURED (2026-12-22, SQL Server 2025 RTM-CU11-GDR 17.0.5075.4 in three GitHub Actions runs on a 4-CPU runner,
+  pyodbc 5.5.0, ODBC Driver 18, 100,000 rows of 768 float32 values): `CREATE VECTOR INDEX ... DiskANN` needs
+  `PREVIEW_FEATURES = ON`, took 180 to 241 s to build, and leaves the table read-only (error 42231;
+  `ALLOW_STALE_VECTOR_INDEX` is not recognised). `build_parameters` has no `Version`, so this is the earlier index
+  version; the later one is Azure-only (READ, https://learn.microsoft.com/en-us/sql/t-sql/statements/create-vector-index-transact-sql).
+- MEASURED: `VECTOR_SEARCH` filters after the search. Unfiltered, recall was 1.0 on the clustered data (an optimistic
+  figure); under a filter that keeps 1 row in 50, `TOP_N` 100 returned 2 rows, 1,000 returned 17 to 24 and 5,000
+  returned 85 to 100, against the exact search's 5 ms under the same filter. An answer cut by the filter cannot meet
+  PRD-F49, so a search by meaning on SQL Server stays exact, and #647 builds no index draw.
