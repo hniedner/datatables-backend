@@ -297,7 +297,7 @@ class VisibleChunk(models.Model):
         db_table = 'dtb_test_vec_chunks'
 
 
-def _words_field() -> models.Field[Any, Any]:
+def _words_field() -> 'models.Field[Any, Any]':  # quoted: Django's Field takes no subscript at run time before 3.14
     """A PostgreSQL `tsvector` column `words`, as django.contrib.postgres's `SearchVectorField` declares one; that
     module imports a PostgreSQL driver, which only the PostgreSQL legs install, so another leg (which never reads the
     field) declares a text field in its place."""
