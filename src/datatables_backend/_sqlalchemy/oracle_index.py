@@ -89,7 +89,7 @@ def _has_hnsw(column: ColumnElement[str]) -> ColumnElement[bool]:
         _ALL_INDEXES.c.table_owner == ALL_TAB_COLUMNS.c.owner,
         _ALL_INDEXES.c.table_name == ALL_TAB_COLUMNS.c.table_name,
         _ALL_INDEXES.c.index_subtype == 'INMEMORY_NEIGHBOR_GRAPH_HNSW',
-        _ALL_INDEXES.c.status == 'VALID',
+        _ALL_INDEXES.c.status != 'UNUSABLE',  # a partitioned index shows N/A
         _ALL_INDEXES.c.visibility == 'VISIBLE',
         _ALL_IND_COLUMNS.c.index_owner == _ALL_INDEXES.c.owner,
         _ALL_IND_COLUMNS.c.index_name == _ALL_INDEXES.c.index_name,

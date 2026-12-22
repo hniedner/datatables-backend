@@ -886,8 +886,11 @@ CREATE_INDEXED_CHUNKS = (
 
 def vector_index(ora: Ora, on: str, index: str) -> None:
     """A vector index ``index`` on ``on``, a table and its column, named by the table, unquoted. On an instance without vector
-    memory an HNSW index cannot be built: the precondition says what to set."""
+    memory an HNSW index cannot be built: the precondition says what to set. A `LOCAL` one needs its table partitioned,
+    which it is first."""
     name = on.split(maxsplit=1)[0].strip('"')
+    if index.endswith('LOCAL'):
+        ora.run(f'ALTER TABLE {name} MODIFY PARTITION BY HASH (id) PARTITIONS 2')
     built = raised(lambda: ora.run(f'CREATE VECTOR INDEX {name}_index ON {on} {index}'))
     precondition(
         built is None,
@@ -1426,6 +1429,7 @@ async def test_the_hnsw_index_serves_the_approximate_draws_of_an_explicit_bound(
     ('create', 'alter', 'probed'),
     [
         pytest.param((EMBEDDING, HNSW), None, True, id='an HNSW index, of another distance'),
+        pytest.param((EMBEDDING, f'{HNSW} LOCAL'), None, True, id='an HNSW index on each partition'),
         pytest.param(None, None, False, id='none'),
         pytest.param((EMBEDDING, HNSW), 'UNUSABLE', False, id='an unusable HNSW index'),
         pytest.param((EMBEDDING, HNSW), 'INVISIBLE', False, id='an invisible HNSW index'),
@@ -1441,7 +1445,7 @@ async def test_a_filtered_request_is_probed_only_where_the_catalogue_shows_an_hn
     valid, visible HNSW index, else answered exactly. An unfiltered one asks for no index: `FETCH APPROX` in four
     statements. No index here serves the declared l2, so each answer is the true one, with no error and no WARNING.
     Catches a probe that measures the whole table with no index to take, an unusable, invisible or IVF index, or one on
-    another column, taken for one, a second catalogue statement, and an unfiltered request made to look."""
+    another column, taken for one, a partitioned table's local index, whose status is `N/A`, taken for none, a second catalogue statement, and an unfiltered request made to look."""
     lined(ora, 200, lambda key: key > 100)
     ora.run('ALTER TABLE dtb_test_vec_items ADD (other VECTOR(3, FLOAT32))')
     if create is not None:
@@ -1491,6 +1495,7 @@ async def test_a_filter_that_leaves_out_vectors_of_another_length_is_answered_wi
         pytest.param('INVISIBLE', 'VECTOR(3, FLOAT32)', 100, True, id='an invisible HNSW index'),
         pytest.param('hnsw', 'VECTOR(3, FLOAT32)', 100, False, id='a valid HNSW index'),
         pytest.param('synonym', 'VECTOR(3, FLOAT32)', 100, False, id='a valid HNSW index, through a synonym'),
+        pytest.param('local', 'VECTOR(3, FLOAT32)', 100, False, id='an HNSW index on each partition'),
         pytest.param(None, 'VECTOR(3, FLOAT32)', None, False, id='no index, max_exact_rows unset'),
     ],
 )
@@ -1502,7 +1507,8 @@ async def test_the_check_warns_once_of_an_explicit_bound_without_a_valid_hnsw_in
     column and saying what the check cannot see, the index's distance and whether it is loaded into memory; with such
     an index, or with `max_exact_rows` unset, they log nothing and return True. Catches an app that chose the index and
     is not told that every request reads the whole table, an IVF index, one on another column, an unusable or an invisible one taken
-    for it, the index of the table a synonym names not found, and a WARNING on a table that never asked for one."""
+    for it, the index of the table a synonym names or a partitioned table's local one
+    not found, and a WARNING on a table that never asked for one."""
     owned = 'dtb_test_vec_chunks' if index == 'synonym' else 'dtb_test_vec_items'
     ora.run(CREATE.format(kind=kind).replace('dtb_test_vec_items', owned))
     ora.run(f'ALTER TABLE {owned} ADD (other VECTOR(3, FLOAT32))')
@@ -1511,7 +1517,8 @@ async def test_the_check_warns_once_of_an_explicit_bound_without_a_valid_hnsw_in
     ora.run(INSERT, [row(key, 'blue', [key, 1, 0]) for key in range(1, 11)])
     if index is not None:
         column = 'other' if index == 'elsewhere' else 'embedding'
-        vector_index(ora, f'{owned} ({column})', (IVF if index == 'ivf' else HNSW).format('EUCLIDEAN'))
+        kinds = {'ivf': IVF, 'local': f'{HNSW} LOCAL'}
+        vector_index(ora, f'{owned} ({column})', kinds.get(index, HNSW).format('EUCLIDEAN'))
     if index in {'UNUSABLE', 'INVISIBLE'}:
         ora.run(f'ALTER INDEX {owned}_index {index}')
     assert await checked(searching(distance='l2', max_exact_rows=most), ora) == [not warns] * 2
