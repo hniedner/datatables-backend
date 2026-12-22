@@ -14,7 +14,7 @@ jobs:
     uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
 
   # Temporary, for #647's decision on the zero-vector guard: the warm draw at 100,000 rows of 768 dimensions under
-  # cosine, the library's statement with `VECTOR_NORM(v, 'norm2') > 0` and the same statement without it.
+  # cosine, the library's statement with `VECTOR_NORM(v, 'norm2') > 0` in its WHERE and the same statement without it.
   measure:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -102,10 +102,9 @@ jobs:
               return next((sql, p) for sql, p in sent if 'VECTOR_DISTANCE' in sql and 'TOP' in sql)
 
           def without_guard(sql):
-              start = sql.index('CASE WHEN (VECTOR_NORM(')
-              then = sql.index(' THEN ', start)
-              end = sql.index(' END AS d', then)
-              return sql[:start] + sql[then + 6 : end] + sql[end + 4 :]
+              start = sql.index(' AND VECTOR_NORM(')
+              end = sql.index(' > 0', start) + len(' > 0')
+              return sql[:start] + sql[end:]
 
           def timed(sql, p):
               connection = engine.raw_connection()
