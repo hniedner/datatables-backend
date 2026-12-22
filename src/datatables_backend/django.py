@@ -35,6 +35,8 @@ from sqlalchemy import MetaData
 from sqlalchemy import Table
 from sqlalchemy.types import NullType
 
+from ._django.child_text import ChildTexts
+from ._django.child_text import child_texts
 from ._django.connection import django_engine
 from ._django.declaration import REFUSED_TEXT
 from ._django.declaration import annotated_fields
@@ -71,6 +73,7 @@ from .protocol import DTResponse
 from .protocol import SchemaError
 from .rows import RowHooks
 from .rows import check_row_hooks
+from .sqlalchemy import ChildText
 from .sqlalchemy import ChildVectors
 from .sqlalchemy import SQLTable
 
@@ -114,7 +117,7 @@ class DjangoTable:
             with a text of its own, to check what it returns. Raises ``TypeError`` unless a ``FullTextSearch`` or None,
             or when the query raises or returns no pair (here and on a request; the message names only the exception's
             type), ``ValueError`` when its ``top_k`` is other than ``vector_search``'s, and
-            ``SchemaError`` when it reads across a many-valued relation, which would repeat rows.
+            ``SchemaError`` when it reads across a many-valued relation without ``child_text``, which would repeat rows.
         nearest_child_columns: Beside child vectors, ``Column``s of the related model, each a field across
             ``vector_search``'s relation (``Column('chunk_text', field='chunks__text')``) shown as a row field holding
             that field of the row's nearest child row, as ``ChildVectors(columns=...)`` (PRD-D26, #682); a tie goes to
@@ -126,6 +129,15 @@ class DjangoTable:
             ranks and the nearest child row shown alike (#682), such as ``Q(hidden=False)``. ``TypeError`` unless a
             ``Q`` beside child vectors, and ``SchemaError`` when it is no filter of the related model or crosses a
             many-valued relation of it.
+        child_text: Beside ``full_text_search``, the name of one many-valued relation of the model whose rows hold the
+            texts, a reverse foreign key or a many-to-many as a QuerySet filter names it (``'chunks'``), as
+            ``SQLTable``'s ``ChildText`` (PRD-F50, #678): the query's pair is then over the related model's own fields,
+            and a row scores as its best-matching related row, the related rows read through the related model's
+            default manager on the request QuerySet's database. ``TypeError`` unless a ``str`` beside
+            ``full_text_search``; ``SchemaError`` for a name that is no reverse foreign key or many-to-many of the
+            model (a field, a forward foreign key, a reverse one-to-one, a path of several hops) or a
+            GenericRelation, for a ``unique_key`` other than the primary key, and, when the table is built and on each
+            request, for a pair that reads no field of the related model or aggregates.
         row_hooks, max_options, options_cache, searchbuilder_options, max_filtered_count: As for ``SQLTable``.
     """
 
@@ -146,6 +158,7 @@ class DjangoTable:
         full_text_search: FullTextSearch[tuple[object, object]] | None = None,
         nearest_child_columns: Sequence[Column] = (),
         nearest_child_filter: Q | None = None,
+        child_text: str | None = None,
     ) -> None:
         self._model: type[Model] = model
         self._annotations: dict[str, Expression] = dict(annotations or {})
@@ -169,6 +182,10 @@ class DjangoTable:
             model, (vector_search, child), nearest_child_columns, nearest_child_filter
         )
         self._full_text: FullTextSearch[tuple[object, object]] | None = check_full_text(full_text_search, vector_search)
+        #: The related rows whose texts rank each row (#678), None when the texts are the rows' own
+        self._child_texts: ChildTexts | None = child_texts(
+            model, (child_text, full_text_search), self._columns, (unique_key, selected)
+        )
         #: The row hooks by whether a request has a query vector: without one its SQLTable has no ``vector_search``,
         #: so the distance field and the nearest child's columns are None first, and every row carries them as under a
         #: query vector (#602, #682)
@@ -315,13 +332,15 @@ class DjangoTable:
         columns = [replace(column, field=self._aliases[column.name]) for column in self._columns]
         vector_path = self._vector if vector else None
         source = selectable(self._values(queryset, vector_path), vector_path)
+        text_search, texts = self._full_text_of(queryset, source, text)
         return self._sql_table(
             source,
             columns,
             row_hooks=self._hooks[vector],
             vector_search=self._vector_search if vector else None,
-            full_text_search=self._full_text_of(queryset, source, text),
+            full_text_search=text_search,
             child_vectors=self._children(queryset, nearest=nearest) if vector else None,
+            child_text=texts,
         )
 
     def _children(self, queryset: QuerySet[Model], *, nearest: bool) -> ChildVectors | None:
@@ -334,28 +353,33 @@ class DjangoTable:
 
     def _full_text_of(
         self, queryset: QuerySet[Model], source: FromClause, text: str | None
-    ) -> FullTextSearch[tuple[ColumnElement[bool], ColumnElement[object]]] | None:
+    ) -> tuple[FullTextSearch[tuple[ColumnElement[bool], ColumnElement[object]]] | None, ChildText | None]:
         """SQLTable's full-text search for a request's ``text`` over ``source``: the text's match and score
-        (``_text_source``); for a text the request refuses (``refused_query_text``), one SQLTable answers before
-        reading it, so the app's query never sees it; none without a text."""
+        (``_text_source``), and under ``child_text`` the related rows they are of, each with its row's key (#678); for
+        a text the request refuses (``refused_query_text``), one SQLTable answers before reading it, so the app's query
+        never sees it; none without a text."""
         if not text or self._full_text is None:
-            return None
+            return None, None
         if refused_query_text(text):
-            return REFUSED_TEXT
+            return REFUSED_TEXT, None
         top_k = text_top_k(cast('FullTextSearch[object]', self._full_text), self._vector_search)
-        return selected_text(source, self._text_source(queryset, text), top_k)
+        texts = self._text_source(queryset, text)
+        return selected_text(source, texts, top_k), None if self._child_texts is None else ChildText(texts, KEY)
 
     def _text_source(self, queryset: QuerySet[Model], text: str) -> FromClause:
         """A query text's match condition and score by row key, as the app's ``query`` builds them, in a subquery of
         their own (PRD-F50): the rows' source holds no bound text, so the total's and the lists' cache keys do not
-        change with it.
+        change with it. Under ``child_text``, those of each related row on ``queryset``'s database (``ChildTexts``).
 
         Raises:
             TypeError: the app's query raises or returns no pair (``django_pair``).
-            SchemaError: they read across a many-valued relation, which would repeat a row.
+            SchemaError: they read across a many-valued relation, which would repeat a row; or, under ``child_text``,
+                they read no field of the related model, or aggregate.
         """
         full_text = cast('FullTextSearch[tuple[object, object]]', self._full_text)
         match, score = django_pair(full_text, text)
+        if self._child_texts is not None:
+            return self._child_texts.texts(queryset.db, (match, score))
         wrapped = ExpressionWrapper(cast('Expression', match), output_field=BooleanField())
         # the rows as `_values` reads them
         rows = queryset_rows(queryset, grouped=self._grouped).annotate(**self._annotations)
@@ -364,7 +388,8 @@ class DjangoTable:
         if any(reads_across(query, query.annotations[alias]) for alias in (TEXT_MATCH, TEXT_SCORE)):
             raise SchemaError(
                 "full_text_search's query reads across a many-valued relation, so it repeats rows: rank by the model's "
-                'own fields, or aggregate the related values.'
+                "own fields, or name the relation as child_text='chunks' and rank by the related model's own fields, "
+                'so that a row scores as its best related row.'
             )
         return selectable(cast('QuerySet[Model]', values), name='dtb_text', binds='dtb_t')
 

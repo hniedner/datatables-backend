@@ -105,6 +105,13 @@ example `path('users/table', users_table_view)`, and point a DataTable at it as 
   model whose primary key is several columns. `nearest_child_filter=Q(hidden=False)`, a fixed filter of the chunk
   model, keeps the chunks a row is ranked by and the chunk it shows alike, so a hidden chunk never ranks a row nor is
   shown; a row whose usable chunks it all removes takes no part in the nearest rows.
+- **Words in the chunks.** `full_text_search=FullTextSearch(by_chunk_words), child_text='chunks'` ranks a query text
+  by the chunks' own fields, a reverse foreign key or a many-to-many named as a QuerySet filter names it: a row scores
+  as its best-matching chunk ([the usage guide](usage.md#over-a-child-tables-texts-on-django)). The chunks are those
+  the chunk model's default manager gives, on the request QuerySet's database, without its `Meta.ordering`: a manager
+  that hides deleted chunks hides them from the ranking. The ranking is the same for every request; what must differ
+  per request has to follow from the row's own visibility, which the QuerySet decides, as no request narrows the
+  chunks. Without `child_text`, a pair that reads across a many-valued relation raises `SchemaError`.
 - **The QuerySet.** Pass a QuerySet of the table's model, as the view would list it: filtered, through a manager,
   with `select_related` or `defer` if you like. The table selects the declared columns itself and pages, orders and
   counts the rows, so pass the QuerySet whole: not sliced, not combined (`union`) and not `values()`. A QuerySet that
