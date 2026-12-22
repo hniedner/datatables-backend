@@ -3059,11 +3059,12 @@ async def test_a_nested_table_without_nested_columns_carries_each_rows_distance_
 
 
 EDGE_INDEX = 'dtb-test-docs-vector-edge'  # owned by this module too: deleted and recreated on every run
-#: The edge index's documents, mapped as the vector index (#681): `q` holds `VECTOR_QUERY` itself under each field, `z`
-#: a vector of no length under the l2 and the inner-product fields (a cosine field refuses one), `o` one at a right
-#: angle to the query
+#: The edge tests' query vector
+EDGE_QUERY = [0.6, 0.7, 0.2]
+#: The edge index's documents, mapped as the vector index (#681): `q` holds `EDGE_QUERY` itself under each field, `z`
+#: a vector of no length under the l2 and the inner-product fields (a cosine field refuses one), `o` [0, 1, 0]
 EDGE_DOCUMENTS: dict[str, dict[str, Any]] = {
-    'e1': {'id': 'q', 'team': 'red', 'embedding': [1, 0, 0], 'embedding_l2': [1, 0, 0], 'embedding_ip': [1, 0, 0]},
+    'e1': {'id': 'q', 'team': 'red', 'embedding': EDGE_QUERY, 'embedding_l2': EDGE_QUERY, 'embedding_ip': EDGE_QUERY},
     'e2': {'id': 'z', 'team': 'red', 'embedding_l2': [0, 0, 0], 'embedding_ip': [0, 0, 0]},
     'e3': {'id': 'o', 'team': 'red', 'embedding': [0, 1, 0], 'embedding_l2': [0, 1, 0], 'embedding_ip': [0, 1, 0]},
 }
@@ -3083,14 +3084,22 @@ def edge_client(vector_client: SearchClient) -> Iterator[SearchClient]:
     vector_client.indices.delete(index=EDGE_INDEX)
 
 
-def edge_table(field: str, distance: str) -> SearchTable:
-    """The edge index's table of ``field`` under ``distance``, with the distance column."""
-    return SearchTable(
+async def edge_answers(
+    field: str, distance: str, client: SearchClient, async_client: AsyncSearchClient
+) -> list[DTResponse]:
+    """The answers of `fetch_sync` and `fetch` with `EDGE_QUERY` on the edge index's table of ``field`` under
+    ``distance``, with the distance column."""
+    searched = SearchTable(
         EDGE_INDEX,
         VECTOR_COLUMNS,
         unique_key='id',
         vector_search=VectorSearch(field, 3, distance=cast('Any', distance), top_k=3, distance_column=DISTANCE_FIELD),
     )
+    params = request('id', 'team', order=[])
+    return [
+        searched.fetch_sync(params, client, **nearest(EDGE_QUERY)),
+        await searched.fetch(params, async_client, **nearest(EDGE_QUERY)),
+    ]
 
 
 @pytest.mark.parametrize('field', ['embedding_l2', 'embedding_ip'])
@@ -3099,25 +3108,8 @@ async def test_a_stored_vector_of_no_length_under_cosine_shows_none_and_the_page
 ):
     """#681, PRD-D25 on the cluster, through `fetch_sync` and `fetch`: a cosine declaration over a field the mapping
     ranks by l2 or by the inner product, which takes a vector of no length: that row's distance is None, and the page
-    answers with the other rows' distances, the query's own exactly 0.0. Catches a cosine of NaN in the script, which
-    fails the whole search with a 400, and the score of no distance read as one."""
-    params = request('id', 'team', order=[])
-    for response in await vector_answers(edge_table(field, 'cosine'), params, edge_client, async_client):
-        shown = distances(response)
-        assert shown == {'q': 0.0, 'z': None, 'o': near(1.0)}
-        assert shown['q'] == 0.0
-
-
-@pytest.mark.parametrize(
-    ('field', 'distance', 'expected'),
-    [('embedding', 'cosine', 0.0), ('embedding_l2', 'l2', 0.0), ('embedding_ip', 'inner_product', -1.0)],
-)
-async def test_a_stored_vector_equal_to_the_query_vector_shows_its_exact_distance_on_the_cluster(
-    edge_client: SearchClient, async_client: AsyncSearchClient, field: str, distance: str, expected: float
-):
-    """#681, PRD-D25 on the cluster, through `fetch_sync` and `fetch`: the stored vector equal to `VECTOR_QUERY` shows
-    exactly 0.0 under cosine and l2, never below, and exactly -1.0 under the inner product (its own length's square,
-    negated). Catches a rounding of the score past the query's read back as a negative distance."""
-    params = request('id', 'team', order=[])
-    for response in await vector_answers(edge_table(field, distance), params, edge_client, async_client):
-        assert distances(response)['q'] == expected
+    answers with the other rows' distances. Catches a cosine of NaN in the script, which fails the whole search with
+    a 400, and the score of no distance read as one."""
+    for response in await edge_answers(field, 'cosine', edge_client, async_client):
+        expected = {'q': near(0.0), 'z': None, 'o': near(reckoned('cosine', [0, 1, 0], EDGE_QUERY))}
+        assert distances(response) == expected

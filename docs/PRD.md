@@ -722,7 +722,7 @@ on both engines: its inline Painless script scores each document from its stored
 0 and never NaN (the cosine clamped to [-1, 1] plus 2, 1/(1 + the L2 distance), the inner product as
 `max_inner_product` scores it, whatever similarity the mapping names, and 0 for no distance: a stored vector of no
 length under cosine, an inner product that is no finite number), and the library reads the distance back from that
-score, a single-precision number, a cosine or L2 distance never below 0.0 (#681). A row the search does not answer shows `None`. A cluster that refuses inline scripts fails such a request
+score, a single-precision number (#681). A row the search does not answer shows `None`. A cluster that refuses inline scripts fails such a request
 with the server's error.
 
 The declaration check is `SQLTable.check_vector_search(source)` (`check_vector_search_sync` for a sync source). It is

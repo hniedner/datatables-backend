@@ -1081,8 +1081,8 @@ values, and it sees nothing else.
   requires, and never NaN, which fails the whole search with a 400 ("script_score script returned an invalid score
   [NaN]"): the cosine clamped to [-1, 1] plus 2, and 0 for a stored vector of no length, whose cosine is NaN (an l2 or
   inner-product field takes one; its row shows `None`); 1/(1 + the L2 distance); the inner product as
-  `max_inner_product` scores it, 0 where it is no finite number. A cosine or L2 distance a rounding takes below 0 is
-  shown as 0.0. Elasticsearch keeps a cosine field's vector whose squared length is within 0.001 of 1 as it is and
+  `max_inner_product` scores it, 0 where it is no finite number. The clamp keeps the cosine's score at most 3 and
+  1/(1 + x) is at most 1, so no cosine or L2 distance reads back below 0. Elasticsearch keeps a cosine field's vector whose squared length is within 0.001 of 1 as it is and
   takes it for a unit vector: its `cosineSimilarity` of a stored `[1, 0.01, 0]` and `[1, 0, 0]` is exactly 1, and the
   field's `magnitude` reads 1 (MEASURED on 8.19.26 and 9.5.7), so on Elasticsearch the script divides `dotProduct` with
   the query vector scaled to unit length by the stored vector's own length, `l2norm` from the zero vector: the true

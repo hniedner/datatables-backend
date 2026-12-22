@@ -236,9 +236,10 @@ def found_fields(fields: RowFields, vector: Vector, answered: Sequence[Hit]) -> 
 
 
 def _distance(distance: str, score: object) -> float | None:
-    """The distance PRD-D25 defines, from a score of ``_script``'s: cosine 3 - s (None below 1, the score of no
-    distance), L2 1/s - 1, the inner product negated, 1 - s at or above 1 and 1/s - 1 below; a cosine or L2 distance
-    that a rounding takes below 0 is 0.0; None for a score that stands for no finite distance."""
+    """The distance PRD-D25 defines, from a score of ``_script``'s: cosine 3 - s (None for 0, the score of no
+    distance), L2 1/s - 1, the inner product negated, 1 - s at or above 1 and 1/s - 1 below; None for a score that
+    stands for no finite distance. The scripts keep the cosine's score at most 3 and the L2 distance's at most 1, so
+    neither reads back below 0."""
     if isinstance(score, bool) or not isinstance(score, int | float):
         return None
     return finite(_READ_BACK[distance](float(score)))
@@ -249,15 +250,10 @@ def _reciprocal(score: float) -> float:
     return 1 / score - 1 if score > 0 else math.inf
 
 
-def _cosine(score: float) -> float:
-    """3 - s, at least 0.0, NaN for a score below 1 (no distance, ``_script``)."""
-    return max(3.0 - score, 0.0) if score >= 1 else math.nan
-
-
-#: How ``_distance`` reads each distance back from its score
+#: How ``_distance`` reads each distance back from its score; the cosine's 0 is no distance (``_script``)
 _READ_BACK: dict[str, Callable[[float], float]] = {
-    'cosine': _cosine,
-    'l2': lambda score: max(_reciprocal(score), 0.0),
+    'cosine': lambda score: 3.0 - score if score > 0 else math.nan,
+    'l2': _reciprocal,
     'inner_product': lambda score: 1 - score if score >= 1 else _reciprocal(score),
 }
 

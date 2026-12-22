@@ -3161,11 +3161,8 @@ def test_the_fields_are_read_by_one_script_score_search_of_the_pages_documents_a
         pytest.param('cosine', 1.0, 2.0, id='cosine-opposite-vectors-score-1-and-are-2-not-none'),
         pytest.param('cosine', 2.0, 1.0, id='cosine-orthogonal'),
         pytest.param('cosine', 3.0, 0.0, id='cosine-at-the-query'),
-        pytest.param('cosine', 3.0000002, 0.0, id='cosine-a-rounding-above-the-query-is-0-not-below'),
         pytest.param('cosine', 0.0, None, id='cosine-a-vector-of-no-length-none'),
-        pytest.param('cosine', 0.5, None, id='cosine-below-opposite-vectors-none'),
         pytest.param('l2', 1.0, 0.0, id='l2-at-the-query'),
-        pytest.param('l2', 1.0000001, 0.0, id='l2-a-rounding-above-the-query-is-0-not-below'),
         pytest.param('l2', 0.5, 1.0, id='l2-one-apart'),
         pytest.param('l2', 0.0, None, id='l2-infinitely-far-none'),
         pytest.param('inner_product', 7.5, -6.5, id='a-positive-inner-product-negated'),
@@ -3178,13 +3175,12 @@ def test_each_score_of_the_fields_search_is_read_back_into_the_distance_it_stand
     distance: str, score: float, expected: float | None
 ):
     """#681, PRD-D25, edge cases: the score `FIELD_SCRIPTS`' script of each distance answers is read back into the
-    distance PRD-D25 defines, a `float`: cosine 3 - s (1 for opposite vectors is 2.0, and a score below 1, the script's
-    0 for a vector of no length, None), L2 1/s - 1, the inner product negated from either branch of its script (s - 1
-    at or above 1, 1 - 1/s below); a cosine or L2 score a rounding takes past the query's is exactly 0.0, never below;
-    a score that stands for no finite distance (0 under L2 or the inner product) is None, with no `ZeroDivisionError`.
-    The score is canned, so that each boundary is exact. Catches opposite vectors taken for no vector, a vector of no
-    length shown at a distance, a branch of the inner product's script read with the other's formula, its sign (the
-    inner product itself shown), 1 - s for 1/s - 1, a negative distance, and a division by zero that fails the
+    distance PRD-D25 defines, a `float`: cosine 3 - s (1 for opposite vectors is 2.0, and the script's 0 for a vector
+    of no length None), L2 1/s - 1, the inner product negated from either branch of its script (s - 1 at or above 1,
+    1 - 1/s below); a score that stands for no finite distance (0 under L2 or the inner product) is None, with no
+    `ZeroDivisionError`. The score is canned, so that each boundary is exact. Catches opposite vectors taken for no
+    vector, a vector of no length shown at a distance, a branch of the inner product's script read with the other's
+    formula, its sign (the inner product itself shown), 1 - s for 1/s - 1, and a division by zero that fails the
     request."""
     client = Cluster(FIELD_DOCUMENTS)
     client.canned = {'r-1': score}
