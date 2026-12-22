@@ -36,10 +36,10 @@ parameter or error code. Changed are PRD-D25, PRD-D26, PRD-F50, PRD-C6, PRD-C21 
 2.4.0 answered, except: a `query_vector` on DuckDB, Oracle, MariaDB and SQL Server 2025, which raised `SchemaError`, is
 now answered (`DjangoTable` still raises on every database but PostgreSQL), and the `SchemaError` on any other SQL
 database names the databases that answer; on a `mysql` dialect that has not connected yet, that request opens the
-connection before it raises, to tell MariaDB from MySQL; a `distance_column` on `SearchTable`, which raised
-`ValueError`, is now taken; and a `DjangoTable` full-text query that raises, or returns no pair, now raises `TypeError`
-naming only the exception's type, where the app's own exception came through. The `SyncTable` and `AsyncTable` Protocols
-are unchanged.
+connection before it raises, to tell MariaDB from MySQL, and SQL Server before 2025 is asked for its edition, once for
+each engine, before it raises; a `distance_column` on `SearchTable`, which raised `ValueError`, is now taken; and a
+`DjangoTable` full-text query that raises now raises `TypeError` naming only the exception's type, where the app's own
+exception came through. The `SyncTable` and `AsyncTable` Protocols are unchanged.
 
 **Security:** none; this release fixes no known vulnerability. `SECURITY.md` takes reports through GitHub's private
 vulnerability reporting only.
