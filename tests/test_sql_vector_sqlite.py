@@ -1219,11 +1219,10 @@ async def test_the_usage_guides_fts5_recipe_over_chunks_as_printed_ranks_each_pa
     (`content=`, `content_rowid='id'`) beside child vectors in the same table (`SAME`): through `fetch_sync` and
     `fetch`, `kiwi` answers `CHILD_FUSED`'s reckoning, 4, 3, 2 under every filter (bm25 ranks a shorter text of one
     match first, parent 3's one-word text before its six-word one, and 4's and 6's equal texts alike), and each of
-    `FTS5_TEXTS` is answered without an error code. It also holds a fact of SQLite: `bm25()` inside an aggregate
-    (`max()` with GROUP BY), or in a subquery SQLite flattens into one, or in a correlated subquery, raises `unable to
-    use function bm25 in the requested context`, so the library scores each child row in a subquery SQLite does not
-    flatten (`LIMIT -1`) and groups after it. Catches a text half that groups the score directly (that
-    `OperationalError`), a recipe that no longer runs as printed, or that passes the text to MATCH as it is (FTS5's
+    `FTS5_TEXTS` is answered without an error code. On SQLite, `bm25()` inside an aggregate raises `unable to use
+    function bm25 in the requested context` (decision 031), so the library scores each child row in a subquery SQLite
+    does not flatten (`LIMIT -1`) and groups after it; this test runs the library's statement only. Catches a text half
+    that groups the score directly or lets SQLite flatten its subquery (that `OperationalError`), a recipe that no longer runs as printed, or that passes the text to MATCH as it is (FTS5's
     syntax error fails the request), and a score that ranks the worse match first."""
     with sqlite_vec.engine.connect() as connection:
         compiled = connection.exec_driver_sql("SELECT sqlite_compileoption_used('ENABLE_FTS5')").scalar_one()

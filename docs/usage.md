@@ -916,9 +916,10 @@ as `by_words` above is over the document's. The library scores each chunk first 
 `bm25()` inside an aggregate, so the form a query would write by hand, `max(bm25(...))` with `GROUP BY`, raises
 there. 77 ms where a word was in 100,000 of 1,000,000 chunks
 ([decision 031](decisions/031-child-vectors-and-full-text-on-sqlite.md#a-text-ranking-over-a-child-table-643)).
-`DjangoTable` has no `child_text` (a pair across a reverse relation raises, as above), and on `SearchTable` the
+`DjangoTable` has no `child_text` (a pair across a reverse relation raises, as below; #678), and on `SearchTable` the
 callable returns a `nested` query over the chunks, with `score_mode: max`.
- over the QuerySet's fields and the table's `annotations` and is
+
+On `DjangoTable` the callable returns Django expressions over the QuerySet's fields and the table's `annotations` and is
 called with the text on each request, which Django binds, and once when the table is built, to check it (one across a
 many-valued relation, which would repeat rows, raises `SchemaError`):
 

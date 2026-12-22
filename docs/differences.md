@@ -64,7 +64,9 @@ past 9999).
   filter, so a count of 3 can be followed by up to `top_k` rows.
 - With a query text beside the vector (PRD-F50), a row found by its words alone is kept, so a row without a vector
   can appear, and the two rankings are fused by rank, not by score: a row's place in each counts, its score in neither,
-  since a distance and a full-text score have no common scale. A text alone ranks nothing in this release (#603).
+  since a distance and a full-text score have no common scale. A text alone ranks nothing in this release (#603). A
+  text in a child table, a row scored by its best child (`child_text`), is read by `SQLTable` only: `DjangoTable` has
+  none yet (#678), and on the search engines the app's query is a `nested` one.
 - Vectors in a child table, any number per row (PRD-D26), are read by `SQLTable`, by `DjangoTable` through a reverse
   foreign key, and by `SearchTable` from a `nested` field (`nested_vectors`). On PostgreSQL, above `max_exact_rows`
   child rows with a vector, one draw takes that many child rows from the index; when a few rows hold them all, fewer
