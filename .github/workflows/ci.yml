@@ -886,7 +886,11 @@ jobs:
           ALTER PLUGGABLE DATABASE ALL OPEN;
           EXIT
           SQL
-          timeout 300 sh -c 'until docker exec "$0" healthcheck.sh; do sleep 5; done' "$ORACLE_CONTAINER"
+          for _ in $(seq 60); do
+            if docker exec "$ORACLE_CONTAINER" healthcheck.sh; then exit 0; fi
+            sleep 5
+          done
+          exit 1
       - run: >-
           uv run --frozen pytest --cov=datatables_backend --cov-branch --cov-report=
           tests/test_sql.py tests/test_sql_ranked.py tests/test_sql_search.py tests/test_reference_properties.py
