@@ -752,8 +752,9 @@ async def test_the_page_reads_up_to_1000_drawn_keys_in_one_statement_whose_text_
     """PRD-F49, PRD-D25 on SQL Server 2025 (#647): `top_k` 3 and 1,000 draw that many keys (an `INT`, a `VARCHAR`, an
     `NVARCHAR` holding `Ω`) and the page reads them all back nearest first (`length` 1,000), and under a client's order
     (by key, descending, in the key's own order) reads every key of the draw and cuts its window (from 5, 10 rows);
-    each request sends three statements that read the table, the total, the draw and the page, and the page's text is
-    the same for 3 keys as for 1,000, through `fetch_sync` and `fetch`. Catches a page bound to `ranked`'s 256 keys, a
+    each request sends three statements that read the table, the total, the draw and the page (two where the window
+    starts past the draw's end, as the empty page runs none: PRD-C3), and the page's text is the same for 3 keys as for
+    1,000, through `fetch_sync` and `fetch`. Catches a page bound to `ranked`'s 256 keys, a
     page read in batches, a list of one bound key each (a statement SQL Server compiles again for each number of keys,
     and refuses past 2,100 parameters), keys read back in another type (an `NVARCHAR` key read as `VARCHAR` loses its
     `Ω`: no row found), and a window cut from the whole table under an order."""
@@ -771,7 +772,8 @@ async def test_the_page_reads_up_to_1000_drawn_keys_in_one_statement_whose_text_
             for response, sent in await statements_of_one_request(table, mss, params, **nearest([0, 0, 0])):
                 assert (ids(response), response.recordsFiltered) == (expected, top_k), (top_k, case)
                 read = reading_keys(sent)
-                assert len(read) == 3, (top_k, case, [each for each, _ in read])
+                # a window past the draw's end (3 keys, from 5) is the empty page, which runs no statement (PRD-C3)
+                assert len(read) == (3 if expected else 2), (top_k, case, [each for each, _ in read])
                 if case == 'nearest first':
                     pages.setdefault(top_k, set()).add(read[-1][0])
     assert pages[3] == pages[1000], (pages[3], pages[1000])
