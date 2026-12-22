@@ -1,5 +1,5 @@
 """``check_vector_search``'s findings in PostgreSQL's catalogue (PRD-D25); those of a database that answers every
-request exact (SQLite, DuckDB, Oracle, SQL Server) are its ``ExactEngine.check``'s."""
+request exact (SQLite, DuckDB, Oracle, MariaDB, SQL Server) are its ``ExactEngine.check``'s."""
 
 from __future__ import annotations
 
@@ -26,7 +26,8 @@ from sqlalchemy import table
 from sqlalchemy.sql import column as sql_column
 
 from ..protocol import SchemaError
-from .exact import EXACT
+from .exact import exact_engine
+from .exact import server_unknown
 from .exact import unanswered
 from .pgvector import pgvector_names
 from .pgvector import scan_settings
@@ -183,11 +184,13 @@ async def check_vector(waits: Waits, declaration: VectorSearch | None, vectors: 
             'check_vector_search checks a table built with vector_search: pass vector_search=VectorSearch(field, '
             'dimensions) to SQLTable, or do not call it.'
         )
+    if server_unknown(dialect_of(waits.source, waits.table)):
+        _ = await waits.running(waits.table)  # the first connection tells a MariaDB server from MySQL
     dialect = dialect_of(waits.source, waits.table)
     refusal = unanswered(dialect, declaration, subject='vector_search')
     if refusal is not None:
         raise SchemaError(refusal)
-    exact = EXACT.get(dialect.name)
+    exact = exact_engine(dialect)
     if exact is not None:
         return await exact.check(waits, declaration, vectors[0])
     return await _checked_postgresql(waits, dialect, declaration, vectors)

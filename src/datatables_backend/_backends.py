@@ -29,8 +29,10 @@ class Entry:
     note: str = ''
 
 
-def _supported_sql(engine: str, versions: tuple[str, ...], *drivers: tuple[str, str]) -> tuple[Entry, ...]:
-    return tuple(Entry('sqlalchemy', engine, driver, 'supported', label, versions) for driver, label in drivers)
+def _supported_sql(
+    engine: str, versions: tuple[str, ...], *drivers: tuple[str, str], note: str = ''
+) -> tuple[Entry, ...]:
+    return tuple(Entry('sqlalchemy', engine, driver, 'supported', label, versions, note) for driver, label in drivers)
 
 
 ENTRIES: tuple[Entry, ...] = (
@@ -55,6 +57,7 @@ ENTRIES: tuple[Entry, ...] = (
         ('pymysql', 'pymysql'),
         ('aiomysql', 'aiomysql'),
         ('mysqldb', 'mysqlclient 2.3 (sync only)'),
+        note='A search by meaning needs MariaDB 11.7 or later.',
     ),
     # The `sqlserver` job's matrix
     *_supported_sql(

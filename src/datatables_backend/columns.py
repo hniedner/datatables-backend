@@ -105,7 +105,7 @@ class VectorSearch:
             nearest ones, and ``recordsFiltered`` is their number.
         max_exact_rows: The most rows a request may match for its nearest rows to be exact (PRD-C21); above it they
             are the database's answer under the index. ``None`` means 10,000; any other value is a whole number of at
-            least ``top_k``. No effect on SQLite, DuckDB, Oracle and SQL Server, which answer exact.
+            least ``top_k``. No effect on SQLite, DuckDB, Oracle, MariaDB and SQL Server, which answer exact.
         extension_schema: The schema pgvector is installed in, which then qualifies the distance operator and the
             vector type in every statement; ``None`` lets the search_path find it.
         vector_type: pgvector's type the distance is computed in: ``'vector'``, or ``'halfvec'`` for a ``halfvec``

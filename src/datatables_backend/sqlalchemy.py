@@ -91,12 +91,13 @@ from ._sqlalchemy.declaration import check_source
 from ._sqlalchemy.declaration import checked_vector_search
 from ._sqlalchemy.declaration import full_text_query
 from ._sqlalchemy.declaration import tie_breakers_of
-from ._sqlalchemy.exact import EXACT
 from ._sqlalchemy.exact import bound_keys
 from ._sqlalchemy.exact import drawn_keys
 from ._sqlalchemy.exact import exact_draw
+from ._sqlalchemy.exact import exact_engine
 from ._sqlalchemy.exact import in_keys
 from ._sqlalchemy.exact import incapable
+from ._sqlalchemy.exact import server_unknown
 from ._sqlalchemy.exact import unanswered
 from ._sqlalchemy.lists import Counts
 from ._sqlalchemy.lists import Held
@@ -170,6 +171,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.elements import ColumnElement
 
+    from ._sqlalchemy.exact import ExactEngine
     from .columns import ColumnType
 
 __all__ = ['AsyncSource', 'ChildText', 'ChildVectors', 'SQLTable', 'SyncSource']
@@ -485,12 +487,13 @@ class SQLTable:
         the column stores; at most 256 different keys, each taking one condition of the request's budget.
 
         ``query_vector`` is a vector, such as a model makes of the user's words, on a table built with
-        ``vector_search`` on PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle or SQL Server 2025: the
-        rows are at most ``top_k`` of those every other filter leaves, the nearest to it by the declared distance, and
-        with no applied order they come nearest first, a tie broken by the key (PRD-F49, PRD-O10). It is a filter, so
-        ``recordsTotal`` and the caches' keys do not change, and ``recordsFiltered`` is the number of rows kept. When
-        at most ``max_exact_rows`` rows with a vector match, the rows are exact; above it they are the database's
-        answer under the index (PRD-C21); on SQLite, DuckDB, Oracle and SQL Server they are exact at every size. A row
+        ``vector_search`` on PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle, MariaDB (through a
+        ``mariadb+`` URL, or a ``mysql+`` one on a MariaDB server) or SQL Server 2025: the rows are at most ``top_k``
+        of those every other filter leaves, the nearest to it by the declared distance, and with no applied order they
+        come nearest first, a tie broken by the key (PRD-F49, PRD-O10). It is a filter, so ``recordsTotal`` and the
+        caches' keys do not change, and ``recordsFiltered`` is the number of rows kept. When at most
+        ``max_exact_rows`` rows with a vector match, the rows are exact; above it they are the database's answer under
+        the index (PRD-C21); on SQLite, DuckDB, Oracle, MariaDB and SQL Server they are exact at every size. A row
         whose vector is NULL, or a zero vector under cosine, is never kept. The vector is a sized, ordered iterable of
         ``dimensions`` real numbers (a NumPy array passes), and the table's unique key is one column of the kinds
         ``ranked`` takes.
@@ -526,11 +529,11 @@ class SQLTable:
                 infinite or larger in magnitude than 3.4028235e38, or is the zero vector under cosine; or either is
                 given and the table's unique key has several columns.
             SchemaError: ``query_vector`` is given on a database other than PostgreSQL with pgvector, SQLite with
-                sqlite-vec, DuckDB, Oracle or SQL Server 2025, or on SQLite, DuckDB, Oracle or SQL Server beside what
-                only pgvector has (``extension_schema``, ``vector_type='halfvec'``, and on SQLite ``inner_product``),
-                on SQL Server beside more than 1,998 dimensions or on a server without vectors (before 2025: the one
-                error a statement may precede, which asks the server's edition once per engine), or on Oracle through
-                SQLAlchemy's cx_Oracle dialect; after every mistake above.
+                sqlite-vec, DuckDB, Oracle, MariaDB or SQL Server 2025, or on SQLite, DuckDB, Oracle, MariaDB or SQL
+                Server beside what only pgvector has (``extension_schema``, ``vector_type='halfvec'``, and on SQLite
+                and MariaDB ``inner_product``), on SQL Server beside more than 1,998 dimensions or on a server without
+                vectors (before 2025: the one error a statement may precede, which asks the server's edition once per
+                engine), or on Oracle through SQLAlchemy's cx_Oracle dialect; after every mistake above.
         """
         waits = AsyncSQL(source, self._source, check_cache_namespace(cache_namespace))
         text = self._query_text(query_text, ranked, source)
@@ -572,9 +575,9 @@ class SQLTable:
         ``vector_search`` (PRD-D25): optional, at start-up, and nothing else depends on it. On PostgreSQL it reads only
         the catalogue and the settings; on SQLite and DuckDB it counts the stored values that are no vector of
         ``dimensions`` over the whole table (under child vectors, the child table), a read of every row; on Oracle it
-        reads the column's type in the catalogue, and counts them where the column is flexible; on SQL Server it reads
-        the column's type in the catalogue alone. A WARNING is logged for each finding that costs speed or leaves
-        something unchecked, before any raise.
+        reads the column's type in the catalogue, and counts them where the column is flexible; on MariaDB and SQL
+        Server it reads the column's type in the catalogue alone. A WARNING is logged for each finding that costs speed
+        or leaves something unchecked, before any raise.
 
         Returns:
             False when it logged a WARNING, True when it found nothing.
@@ -582,13 +585,13 @@ class SQLTable:
         Raises:
             TypeError: the table has no ``vector_search``.
             SchemaError: one, listing every finding by which a request would raise: another database than PostgreSQL,
-                SQLite, DuckDB, Oracle or SQL Server 2025; on PostgreSQL no pgvector or one before 0.8.0, the
+                SQLite, DuckDB, Oracle, MariaDB or SQL Server 2025; on PostgreSQL no pgvector or one before 0.8.0, the
                 extension in another schema than ``extension_schema`` (or where the search_path does not find it), a
                 vector column that does not exist or is no ``vector`` of ``dimensions``, or neither iterative scan on;
-                on SQLite, DuckDB,
-                Oracle and SQL Server what a request refuses there, a vector column the table cannot read or of
-                another type, and the rows whose value is no vector of ``dimensions`` (their number and the condition
-                that finds them; on SQLite also sqlite-vec not loaded; on SQL Server a server without vectors).
+                on SQLite, DuckDB, Oracle, MariaDB and SQL Server what a request refuses there, a vector column the
+                table cannot read or of another type, and, but on MariaDB and SQL Server, the rows whose value is no
+                vector of ``dimensions`` (their number and the condition that finds them; on SQLite also sqlite-vec
+                not loaded; on SQL Server a server without vectors).
         """
         vectors = self._vectors, self._child is not None
         return await check_vector(AsyncSQL(source, self._source), self._vector_search, vectors)
@@ -615,10 +618,18 @@ class SQLTable:
         checked = query_vector(vector, self._vector_search, ranked=ranked is not None)
         dialect = dialect_of(source, self._source)
         _ = ranked_key(ranked_key_column(self._tie_breakers, 'query_vector'), dialect, 'query_vector')
-        refusal = unanswered(dialect, checked[0], subject='query_vector')
-        if refusal is not None:
-            raise SchemaError(refusal)
+        if not server_unknown(dialect):  # else ``_refused_on_connection``, once a connection tells the server
+            _refuse(dialect, checked)
         return checked
+
+    async def _refused_on_connection(self, waits: Waits, vector: Query | None) -> None:
+        """A query vector on MySQL's dialect before its first connection (``server_unknown``): the connection, which
+        tells a MariaDB server from MySQL, and then what ``_query_vector`` left, what the database cannot answer, before
+        any statement."""
+        if vector is None or not server_unknown(dialect_of(waits.source, self._source)):
+            return
+        _ = await waits.running(self._source)
+        _refuse(dialect_of(waits.source, self._source), vector)
 
     def _query_text(self, text: object, ranked: object, source: AsyncSource | SyncSource) -> str | None:
         """The app's query text, alone or fused with its query vector (PRD-F50): the app's mistakes raise here, before
@@ -643,6 +654,7 @@ class SQLTable:
     async def _fetch(self, params: DTParams, waits: Waits, scope: Limit | None, beside: _Beside) -> DTResponse:
         """``fetch`` and ``fetch_sync``, written once: each statement runs through ``waits``. Beside the request come
         the app's ranked list, its query vector and its query text."""
+        await self._refused_on_connection(waits, beside[1])
         dialect = dialect_of(waits.source, self._source)
         note_untested(dialect)
         if beside[1] is not None and (refusal := await incapable(waits, dialect, subject='query_vector')) is not None:
@@ -848,19 +860,20 @@ class SQLTable:
         """The statement of the page's row fields under ``vector`` (#602, ``fields_statement``): over the rows whose
         key is among the page's, bound as ``NEAREST_KEYS``, and their vectors with a usable distance, a number on
         PostgreSQL (where the statement holds the vector, so it takes ``fresh_condition``), as the ``ExactEngine``
-        writes it elsewhere (``ExactEngine.usable``). None without a query vector or row fields."""
+        writes it elsewhere (``ExactEngine.usable``), on MariaDB and SQL Server filtered first (``ExactEngine.kept``).
+        None without a query vector or row fields."""
         if vector is None or self._shown is None:
             return None
         declaration = vector[0]
         vectors = self._vectors.columns[declaration.field]
-        exact = EXACT.get(dialect.name)
+        exact = exact_engine(dialect)
         if exact is not None:
-            computed, fresh, usable = exact.distance(vector, vectors), [], exact.usable
+            computed, fresh, usable, kept = exact.distance(vector, vectors), [], exact.usable, exact.kept
         else:
-            computed, fresh, usable = distance(vector, vectors, dialect)[0], [fresh_condition()], a_number
+            computed, fresh, usable, kept = distance(vector, vectors, dialect)[0], [fresh_condition()], a_number, None
         rows = (self._source, self._tie_breakers[0], self._drawn_key(dialect))
         conditions = [self._in_draw(dialect, by_vector=True), vectors.is_not(None), *fresh]
-        return fields_statement(self._shown, rows, computed, (conditions, usable))
+        return fields_statement(self._shown, rows, computed, (conditions, usable), kept=kept)
 
     def _pane_counts(
         self,
@@ -934,8 +947,8 @@ class SQLTable:
         the rows' child rows, joined on the key (the child's ``parent_key``), and group them to rows, the other taking
         ``max_exact_rows`` child rows (``child_draws``, PRD-D26). Rows without a vector are left out of both, so the
         exact draw computes no distance for them. On a database that answers every request exact (SQLite, DuckDB,
-        Oracle, SQL Server) the draw is ``_exact_nearest``'s."""
-        if dialect.name in EXACT:
+        Oracle, MariaDB, SQL Server) the draw is ``_exact_nearest``'s."""
+        if exact_engine(dialect) is not None:
             return self._exact_nearest(vector, rows, request, dialect, window)
         declaration = vector[0]
         key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
@@ -964,15 +977,15 @@ class SQLTable:
     def _exact_nearest(
         self, vector: Query, rows: RowsSelect, request: Plan, dialect: Dialect, window: tuple[int, int]
     ) -> Nearest:
-        """A query vector's draw on a database that answers every request exact (``EXACT``: SQLite with sqlite-vec,
-        DuckDB, Oracle, SQL Server; PRD-F49, PRD-C21, decisions 030, 034, 035 and 038): no count decides it and
-        ``max_exact_rows`` changes nothing; the rows with a vector the filters leave, their keys as the draw reads them
-        (``_drawn_key``) and their distance (``ExactEngine.distance``), the ``top_k`` nearest
+        """A query vector's draw on a database that answers every request exact (``exact_engine``: SQLite with
+        sqlite-vec, DuckDB, Oracle, MariaDB, SQL Server; PRD-F49, PRD-C21, decisions 030, 034, 035, 037 and 038): no
+        count decides it and ``max_exact_rows`` changes nothing; the rows with a vector the filters leave, their keys
+        as the draw reads them (``_drawn_key``) and their distance (``ExactEngine.distance``), the ``top_k`` nearest
         (``ExactEngine.nearest_first``), a distance that is no number last and dropped when read (``exact_draw``).
         Under child vectors (PRD-D26) the distance of each child row with a vector is computed first and then grouped
         to its row, the least, which leaves a NULL distance out (``ExactEngine.nearest_children``); no draw is
         capped."""
-        declaration, engine = vector[0], EXACT[dialect.name]
+        declaration, engine = vector[0], cast('ExactEngine', exact_engine(dialect))
         vectors = self._vectors.columns[declaration.field]
         computed = engine.distance(vector, vectors)
         drawn = (
@@ -997,7 +1010,7 @@ class SQLTable:
         """The key column as a draw reads it and the page reads it back: as the driver reads it on SQLite, where the
         keys go back as one JSON array (``sqlite_vec.in_draw``), else in the type it stores (PRD-F49)."""
         key = ranked_key(self._tie_breakers[0], dialect, 'query_vector')
-        exact = EXACT.get(dialect.name)
+        exact = exact_engine(dialect)
         return key.raw if exact is not None and exact.raw_keys else key.column
 
     def _with_text(self, nearest: Nearest, rows: RowsSelect, dialect: Dialect, text: str | None) -> Nearest:
@@ -1382,10 +1395,17 @@ async def _short(waits: Waits, nearest: Nearest, found: int, *, drawn: int | Non
 # -- SQL helpers ---
 
 
+def _refuse(dialect: Dialect, vector: Query) -> None:
+    """``SchemaError`` where the database cannot answer ``vector`` (PRD-D25, ``unanswered``)."""
+    refusal = unanswered(dialect, vector[0], subject='query_vector')
+    if refusal is not None:
+        raise SchemaError(refusal)
+
+
 def _unflattened(dialect: Dialect) -> bool:
     """Whether a grouped statement on ``dialect`` needs a barrier against folding its subquery in (SQLite's
     ``LIMIT -1``, ``ExactEngine.unflattened``)."""
-    exact = EXACT.get(dialect.name)
+    exact = exact_engine(dialect)
     return exact is not None and exact.unflattened
 
 

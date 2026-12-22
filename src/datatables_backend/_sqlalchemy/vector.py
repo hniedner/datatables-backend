@@ -108,6 +108,20 @@ def in_list(key: Expr, stored: TypeEngine[object]) -> ColumnElement[bool]:
     return key.in_(bindparam(NEAREST_KEYS, expanding=True, type_=without_collation(stored)))
 
 
+def table_names(declaration: VectorSearch, source: FromClause) -> tuple[str | None, str] | None:
+    """The schema and the name of ``source`` as declared, where it is a ``Table``, whose vector column's type a check
+    reads in the catalogue (Oracle, MariaDB, SQL Server); for any other source (a join, a select, an alias) None, after
+    one WARNING that the type is not checked."""
+    if isinstance(source, Table):
+        return source.schema, source.name
+    log.warning(
+        "datatables_vector_search_check: the vector column's source is no Table but a join, a select or an alias, so "
+        "the vector column's type is not checked.",
+        extra={'vector_field': declaration.field},
+    )
+    return None
+
+
 def log_short(nearest: Nearest, found: int, *, cause: Literal['short', 'capped'], drawn: int | None) -> None:
     """The WARNING ``datatables_nearest_rows_short`` of a draw kept with fewer than ``top_k`` rows: ``cause`` ``short``
     for an index's short answer (PRD-C21), ``capped`` for a draw of ``max_exact_rows`` child rows (PRD-D26), and under
@@ -122,20 +136,6 @@ def log_short(nearest: Nearest, found: int, *, cause: Literal['short', 'capped']
     if drawn is not None:
         extra['drawn'] = drawn
     log.warning('datatables_nearest_rows_short', extra=extra)
-
-
-def table_names(declaration: VectorSearch, source: FromClause) -> tuple[str | None, str] | None:
-    """The schema and the name of ``source`` as declared, where it is a ``Table``, whose column type a catalogue
-    check reads (Oracle, SQL Server); for any other source, a join, a select or an alias, one WARNING that the type is
-    not checked, and None."""
-    if isinstance(source, Table):
-        return source.schema, source.name
-    log.warning(
-        "datatables_vector_search_check: the vector column's source is no Table but a join, a select or an alias, so "
-        "the vector column's type is not checked.",
-        extra={'vector_field': declaration.field},
-    )
-    return None
 
 
 _NAN = sql_cast(literal_column("'NaN'"), DOUBLE_PRECISION)

@@ -1,7 +1,7 @@
 """Search by meaning on the databases that answer every request exact, with no index (PRD-D25, PRD-C21, decisions
-030, 034, 035 and 038): SQLite with sqlite-vec, DuckDB, Oracle and SQL Server 2025. Each is an ``ExactEngine``, what
-the draw, the page and the check read of it; which databases run a search by meaning, and what each refuses, is
-``unanswered``'s, and what a server cannot run, ``incapable``'s.
+030, 034, 035, 037 and 038): SQLite with sqlite-vec, DuckDB, Oracle, MariaDB and SQL Server 2025. Each is an
+``ExactEngine``, what the draw, the page and the check read of it; which databases run a search by meaning, and what
+each refuses, is ``unanswered``'s, and what a server cannot run, ``incapable``'s.
 PostgreSQL's draws, the exact one and the one an index serves, are ``vector``'s and ``pgvector``'s."""
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from typing import cast
 
 from . import duckdb_vec
+from . import mariadb_vec
 from . import mssql_vec
 from . import oracle_vec
 from . import sqlite_vec
@@ -83,6 +84,10 @@ class ExactEngine:
     #: Whether the server runs a search by meaning, the message where it does not, read before a query vector's first
     #: statement (SQL Server before 2025: ``mssql_vec.has_vectors``)
     capable: Callable[[Waits], Awaitable[str | None]] | None = None
+    #: The rows of a statement whose distance ``d`` is usable, filtered before anything groups, ranks or reads them
+    #: (``mariadb_vec.kept``: MariaDB's hidden NaN; ``mssql_vec.kept``: SQL Server's NULL, sorted first); None where
+    #: an unusable distance sorts last and is dropped when read
+    kept: Callable[[RowsSelect], RowsSelect] | None = None
 
 
 def _not_null(computed: ColumnElement[float]) -> ColumnElement[bool]:
@@ -129,6 +134,19 @@ EXACT: dict[str, ExactEngine] = {
         bound_keys=oracle_vec.padded,
         refused_drivers=oracle_vec.REFUSED_DRIVERS,
     ),
+    'mariadb': ExactEngine(
+        name='MariaDB',
+        refusals=mariadb_vec.NOT_ON_MARIADB,
+        distance=mariadb_vec.distance,
+        usable=mariadb_vec.usable,
+        nearest_children=mariadb_vec.nearest_children,
+        in_draw=in_list,
+        raw_keys=False,
+        unflattened=False,
+        check=mariadb_vec.check_mariadb,
+        nearest_first=mariadb_vec.nearest_first,
+        kept=mariadb_vec.kept,
+    ),
     'mssql': ExactEngine(
         name='SQL Server',
         refusals=mssql_vec.NOT_ON_SQLSERVER,
@@ -140,26 +158,39 @@ EXACT: dict[str, ExactEngine] = {
         unflattened=False,
         check=mssql_vec.check_sqlserver,
         nearest_first=mssql_vec.nearest_first,
+        kept=mssql_vec.kept,
         in_text_draw=in_list,
         capable=mssql_vec.has_vectors,
     ),
 }
 
 
+def exact_engine(dialect: Dialect) -> ExactEngine | None:
+    """The ``ExactEngine`` of ``dialect``'s database, None for any other: MariaDB's under either name SQLAlchemy gives
+    it, ``mariadb``, and ``mysql`` once a connection has found a MariaDB server (``is_mariadb``, ``server_unknown``)."""
+    return EXACT.get('mariadb' if getattr(dialect, 'is_mariadb', False) else dialect.name)
+
+
+def server_unknown(dialect: Dialect) -> bool:
+    """Whether ``dialect`` is MySQL's before its first connection, which alone tells a MariaDB server, whose search by
+    meaning runs, from MySQL, which has none: SQLAlchemy sets ``is_mariadb`` when it first connects."""
+    return dialect.name == 'mysql' and dialect.server_version_info is None
+
+
 def unanswered(dialect: Dialect, declaration: VectorSearch, *, subject: str) -> str | None:
     """The message of what a database cannot answer of a search by meaning, or None (PRD-D25): ``subject`` is what
     asks (``query_vector``, ``vector_search``). PostgreSQL with pgvector answers all of it, child vectors (PRD-D26)
     and a query text (PRD-F50) included; an ``ExactEngine`` all but its ``refusals``, on a driver it does not refuse;
-    no other database any."""
+    no other database any (MySQL stores vectors from 9.0, and its Community edition computes no distance)."""
     if dialect.name == 'postgresql':
         return None
-    engine = EXACT.get(dialect.name)
+    engine = exact_engine(dialect)
     if engine is None:
         return (
-            f'{subject} needs PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle 23.4 or later or SQL '
-            f'Server 2025, and this table reads a {dialect.name} database: a search by meaning runs where the vectors '
-            'are stored. Elsewhere, find the nearest rows in the store that holds the vectors and pass their keys as '
-            'ranked.'
+            f'{subject} needs PostgreSQL with pgvector, SQLite with sqlite-vec, DuckDB, Oracle 23.4 or later, '
+            f'MariaDB 11.7 or later or SQL Server 2025, and this table reads a {dialect.name} database: a search by '
+            'meaning runs where the vectors are stored. Elsewhere, find the nearest rows in the store that holds the '
+            'vectors and pass their keys as ranked.'
         )
     return _refused(engine, dialect.driver, declaration, subject)
 
@@ -176,7 +207,7 @@ def _refused(engine: ExactEngine, driver: str, declaration: VectorSearch, subjec
 async def incapable(waits: Waits, dialect: Dialect, *, subject: str) -> str | None:
     """The message of a server that cannot run a search by meaning its dialect could (``ExactEngine.capable``: SQL
     Server before 2025), or None."""
-    engine = EXACT.get(dialect.name)
+    engine = exact_engine(dialect)
     if engine is None or engine.capable is None:
         return None
     refusal = await engine.capable(waits)
@@ -187,15 +218,16 @@ def exact_draw(drawn: RowsSelect, engine: ExactEngine, top_k: int) -> Select[obj
     """The draw over ``drawn``'s keys ``k`` and distances ``d``, the rows with a vector the filters leave: the
     ``top_k`` nearest as the database writes them (``ExactEngine.nearest_first``), a tie by the key, a distance that
     is no number last (NULL, and NaN, which DuckDB and Oracle sort after every number and before NULL), which the
-    reader drops (``drawn_keys``). Testing the distance in ``WHERE`` would compute it twice a row (decisions 030, 034
-    and 035); SQL Server, which sorts NULL first, tests it outside a derived table (decision 038)."""
+    reader drops (``drawn_keys``); on MariaDB only the usable rows (``mariadb_vec.nearest_first``). Testing the
+    distance in ``WHERE`` would compute it twice a row (decisions 030, 034 and 035); SQL Server, which sorts NULL
+    first, tests it outside a derived table (decision 038)."""
     return engine.nearest_first(drawn, top_k)
 
 
 def in_keys(dialect: Dialect, key: Expr, stored: TypeEngine[object], *, by_vector: bool) -> ColumnElement[bool] | None:
     """The rows whose key is among a draw's keys on an ``ExactEngine``, a query vector's (``by_vector``) or a query
     text alone's (``ExactEngine.in_text_draw``, where it differs); None on any other database."""
-    engine = EXACT.get(dialect.name)
+    engine = exact_engine(dialect)
     if engine is None:
         return None
     taken = engine.in_draw if by_vector or engine.in_text_draw is None else engine.in_text_draw
@@ -205,7 +237,7 @@ def in_keys(dialect: Dialect, key: Expr, stored: TypeEngine[object], *, by_vecto
 def bound_keys(dialect: Dialect, keys: Sequence[object]) -> list[object]:
     """The keys a statement on ``dialect`` binds as ``NEAREST_KEYS``, a draw's (``ExactEngine.bound_keys``): as they
     are but on Oracle."""
-    engine = EXACT.get(dialect.name)
+    engine = exact_engine(dialect)
     return list(keys) if engine is None else engine.bound_keys(keys)
 
 

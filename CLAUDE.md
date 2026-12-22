@@ -47,6 +47,10 @@ requirements and milestones. Notes about the application this was derived from l
   `tests/test_sql_vector_oracle.py` runs there too, owning `dtb_test_vec_items` (and, quoted in lowercase,
   `"dtb_test_vec_items"`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and `dtb_test_vec_passages` and the indexes on
   them, its HNSW case after `vector_memory_size` is set and the instance restarted, as the `oracle` job's step does;
+  on MariaDB, through `mariadb+` URLs, `tests/test_sql_vector_mariadb.py` runs there too, owning `dtb_test_vec_items`
+  (and, where `lower_case_table_names` is 0, `Dtb_Test_Vec_Items`), `dtb_test_vec_keys`, `dtb_test_vec_chunks` and
+  `dtb_test_vec_passages`, and the database `dtb_test_vec_other`, which it creates when it is missing (so the user must
+  be allowed to create it), with its `dtb_test_vec_items`;
   DuckDB
   needs no server: `uv sync --group duckdb`, `DTB_SQL_URL=duckdb:///<dir>/dtb_test.duckdb` alone (it has no async
   driver, so the async tests skip) and `DTB_SQL_DIALECT=duckdb`; the pgvector search-by-meaning tests that need a database run on PostgreSQL only,

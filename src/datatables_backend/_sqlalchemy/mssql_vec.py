@@ -178,14 +178,20 @@ def usable(computed: ColumnElement[float]) -> ColumnElement[bool]:
     return computed.is_not(None)
 
 
+def kept(selected: RowsSelect) -> RowsSelect:
+    """The rows of ``selected`` whose distance ``d`` is usable (``usable``), read through a derived table before
+    anything orders, groups, ranks or reads them: SQL Server sorts NULL first and has no ``NULLS LAST``, and a ``CASE``
+    in the ``ORDER BY`` of the same query would compute the distance again (decision 038)."""
+    within = selected.subquery('dtb_kept')
+    return cast('RowsSelect', within.select().where(usable(within.c.d)))
+
+
 def nearest_first(drawn: RowsSelect, top_k: int) -> Select[object]:
-    """The ``top_k`` nearest of ``drawn``'s keys ``k`` and distances ``d``, a tie by the key, by ``TOP``: SQL Server
-    sorts NULL first and has no ``NULLS LAST``, so the draw reads ``drawn`` as a derived table and keeps the distances
-    that are not NULL; a ``CASE`` in the ``ORDER BY`` of the same query would compute the distance again (decision
-    038)."""
-    within = drawn.subquery('dtb_drawn')
-    kept = select(within.c.k, within.c.d).where(within.c.d.is_not(None))
-    return cast('Select[object]', kept.order_by(within.c.d, within.c.k).limit(top_k))
+    """The ``top_k`` nearest of ``drawn``'s keys ``k`` and distances ``d`` whose distance is usable (``kept``), a tie
+    by the key, by ``TOP``."""
+    usable_rows = kept(drawn)
+    selected = usable_rows.selected_columns
+    return cast('Select[object]', usable_rows.order_by(selected.d, selected.k).limit(top_k))
 
 
 def nearest_children(drawn: RowsSelect) -> RowsSelect:

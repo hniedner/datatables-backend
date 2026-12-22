@@ -608,8 +608,9 @@ async with engine.connect() as connection:  # check_vector_search_sync on a sync
 
 On PostgreSQL it reads only the catalogue and the settings; on SQLite and DuckDB it reads every row of the table
 ([below](#on-sqlite-with-sqlite-vec)), so at start-up it costs a full scan there, and on Oracle the catalogue and,
-for a flexible column, every row ([below](#on-oracle)). One `SchemaError` lists everything
-by which a request can raise: a database other than PostgreSQL, SQLite, DuckDB or Oracle, no pgvector or one before 0.8.0,
+for a flexible column, every row ([below](#on-oracle)), and on MariaDB the catalogue ([below](#on-mariadb)). One
+`SchemaError` lists everything by which a request can raise: a database other than PostgreSQL, SQLite, DuckDB, Oracle
+or MariaDB, no pgvector or one before 0.8.0,
 the extension in another schema than `extension_schema` (or, with none declared, in one the search_path does not
 reach), a vector column that is missing, of other dimensions or of a type neither `vector_type` takes, and both iterative scans off, with the statements above. The last is reported
 whatever the table's size and index, so on 0.8.x it fails while a small table's requests still work: they raise only
@@ -728,6 +729,30 @@ python-oracledb sends as a VECTOR, so a vector of any length is one bound value.
   counts such values over the whole table and gives the condition that finds them.
 - **A query text** is ranked by the app's `FullTextSearch` callable over Oracle's SQL (`INSTR`, `REGEXP_INSTR`); Oracle
   Text was not tested ([the entry](databases.md#oracle-text-was-not-tested-see-694)).
+
+### On MariaDB
+
+The same declaration runs on MariaDB 11.7 or later, with no extension: MariaDB computes cosine and l2 with
+`VEC_DISTANCE_COSINE` and `VEC_DISTANCE_EUCLIDEAN`. A `mariadb+` URL (`mariadb+pymysql://`, `mariadb+mysqldb://`,
+`mariadb+aiomysql://` for `fetch`) and a `mysql+` one on a MariaDB server serve alike: a request with a query vector
+learns the server from its first connection. The vector column is a `VECTOR(n)` (`embedding VECTOR(768)`), and SQLAlchemy
+cannot reflect a table that has one: declare the table, the vector column in any type (`LargeBinary` serves), or
+reflect it as [the entry](databases.md#a-search-by-meaning-reads-a-vectorn-column-which-sqlalchemy-cannot-reflect)
+shows. The library binds the query vector as one JSON array text, which `VEC_FromText` reads. What differs from
+PostgreSQL ([the limits](differences.md#search-by-meaning)):
+
+- **Every answer is exact**, and `max_exact_rows` has no effect: about 0.39 s warm at 100,000 rows of 768 dimensions,
+  0.008 s under a filter that keeps 1 row in 50 through an index on its column, and several seconds at a million
+  ([decision 037](decisions/037-search-by-meaning-on-mariadb.md)). MariaDB's vector index serves no request of the
+  library's; its draw is [#692](https://github.com/hniedner/datatables-backend/issues/692).
+- **Cosine and l2** run, and child vectors, a query text and the row fields run as on PostgreSQL;
+  `distance='inner_product'` (MariaDB has no function for it), `extension_schema` and `vector_type='halfvec'` raise
+  `SchemaError`.
+- **A column of other dimensions** gives every distance as NULL, so each request answers no row, with no error: run
+  `check_vector_search` after creating the table. It reads the column's type in `information_schema.COLUMNS`. A stored
+  value cannot be malformed, as MariaDB refuses NaN, infinity and another length when it stores one.
+- **A query text** is ranked by the app's `FullTextSearch` callable over MariaDB's SQL (`INSTR`, `REGEXP_INSTR`);
+  MariaDB's own `MATCH ... AGAINST` was not tested.
 
 ### Over a child table of chunks
 
@@ -1119,7 +1144,7 @@ each half, are one row of the fusion (section 5 of the PRD).
 The limits, plainly ([differences.md](differences.md#search-by-meaning) gives each reason):
 
 - Only `SQLTable` on PostgreSQL with pgvector 0.8.0 or later, on SQLite with sqlite-vec, on DuckDB 1.1 or later and
-  on Oracle 23.4 or later through python-oracledb, `DjangoTable` over PostgreSQL, and `SearchTable` on OpenSearch and Elasticsearch. On another database a request with a query vector
+  on Oracle 23.4 or later through python-oracledb and on MariaDB 11.7 or later, `DjangoTable` over PostgreSQL, and `SearchTable` on OpenSearch and Elasticsearch. On another database a request with a query vector
   raises `SchemaError` before any query, after the app's own mistakes above, so the app's tests on any database find
   those. `query_vector` is not in the `SyncTable` and
   `AsyncTable` Protocols.
